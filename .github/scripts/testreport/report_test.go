@@ -69,7 +69,7 @@ func executeWithSpool(args []string, in io.Reader, stdout, stderr io.Writer, fac
 	if !ok {
 		return 2
 	}
-	return runReport(o, in, stdout, stderr, factory)
+	return runReport(o, in, stdout, stderr, factory, spoolLimit)
 }
 
 // section returns the part of a summary from the heading title up to the
@@ -374,7 +374,7 @@ func TestCacheResultRespectsOutputBoundaries(t *testing.T) {
 		for _, spill := range []bool{false, true} {
 			for _, suffix := range []io.Reader{strings.NewReader("{"), iotest.ErrReader(io.ErrClosedPipe)} {
 				var stdout, stderr bytes.Buffer
-				code := runReport(options{spill: spill}, io.MultiReader(strings.NewReader(input), suffix), &stdout, &stderr, createDiagnosticSpool)
+				code := runReport(options{spill: spill}, io.MultiReader(strings.NewReader(input), suffix), &stdout, &stderr, createDiagnosticSpool, spoolLimit)
 				if code != 1 || stdout.Len() != 0 {
 					t.Errorf("spill %t gives exit %d and summary %q", spill, code, stdout.String())
 				}
