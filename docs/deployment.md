@@ -1323,6 +1323,88 @@ before resuming service. Reindex from a fresh checkpoint
 or re-ingest affected documents if an older upsert may already have retained
 stale provenance.
 
+## Durable Maintenance Writer Barrier
+
+Apply migration `045_vector_writer_operations.sql` and the
+[writer operation grants](grant-catalog.md#writer-operation-grants). The barrier
+covers document deletion, held deletion release, and applied hosted
+reconciliation. Deploy compatible binaries before enabling it. Put the intended
+metadata schema first in the database search path, ahead of schemas the
+runtime can write to. Admission and freeze bind the journal, mode getter,
+dispatch mark, finish, drain, and corpus-mode calls to the schema of the
+resolved `vector_writer_state()` function and refuse when `vector_writer_state()`
+and `vector_state` resolve to different schemas.
+
+### Enable the barrier
+
+Stop and drain all serving and maintenance processes that predate the barrier,
+including scheduled jobs. Withdraw their database access and credentials if
+they could reconnect. Before resuming, confirm that prior provider requests
+have settled.
+
+As the metadata schema owner, use the schema-qualified names for
+your corpus and run the following transaction.
+
+```sql
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SELECT singleton FROM public.vector_state WHERE singleton FOR UPDATE;
+SELECT operation_id, sender_id, writer_role, generation, kind, target_reference,
+       pending_provider, process_host, process_id, process_started_at,
+       vector_store, vector_target, vector_host
+FROM public.vector_writer_operations ORDER BY started_at, operation_id;
+-- Proceed after confirming there are no outstanding operations.
+UPDATE public.vector_state SET writer_operations_enabled=TRUE WHERE singleton;
+COMMIT;
+```
+
+### Resolve an abandoned operation
+
+A refused freeze reports the pending count and up to 20 operation IDs. Grants
+activation also refuses while operations remain. Clear an abandoned operation
+only after completing every step below as the metadata owner:
+
+1. Inspect the journal row with the query above to read the sender, writer
+   role, process host, process ID, process start time, and pinned vector store,
+   target, and host. They hold what `vector_writer_state()` returned at
+   admission, so a corpus that was not yet bound records empty values.
+2. Using the deployment's process or pod records, confirm that the process
+   started at `process_started_at` on `process_host` with `process_id` has
+   stopped and cannot resume. `process_started_at` is recorded at process
+   initialization, milliseconds after the executable starts. `process_host` is
+   empty when the hostname is unavailable or not printable.
+3. Confirm that the operation's effect is visible on the pinned target. For
+   `delete`, `held_release`, and `legacy_hosted_release`, the vectors and
+   stored objects of the `target_reference` document must be absent. For
+   `reconcile`, a no-send reconcile dry run against the pinned target must
+   report no remaining difference for the recorded action. If the effect is not
+   yet visible, keep the row and check again later.
+4. Independently confirm the outcome or termination of any database mutation
+   whose reply was lost.
+5. Once confirmed, execute the following as a parameterized transaction with
+   the reported operation and sender UUIDs and confirm that it returns exactly
+   one row.
+
+```sql
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SELECT singleton FROM public.vector_state WHERE singleton FOR UPDATE;
+DELETE FROM public.vector_writer_operations
+WHERE operation_id=$1 AND sender_id=$2 RETURNING operation_id;
+COMMIT;
+```
+
+### Roll back or recover a database
+
+Stop all barrier-aware writers. Under the singleton lock, confirm that the
+journal is empty and that provider work has settled. Set
+`writer_operations_enabled=FALSE` in the locked transaction before allowing
+earlier binaries to start. Disabling the barrier with outstanding operations
+is refused.
+
+Use synchronous replication and fence the former primary so that failover
+preserves every acknowledged journal commit. After a restore or loss of
+acknowledged commits, treat the journal as incomplete. Stop all senders and
+settle their provider requests before allowing writers or freeze operations.
+
 ## Vector Index Maintenance
 
 For PostgreSQL, [scoped metadata backfill](development.md#scoped-metadata-backfill)

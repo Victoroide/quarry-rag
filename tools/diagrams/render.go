@@ -203,23 +203,103 @@ func render(d diagram, theme string, f *fontSet) ([]byte, error) {
 	slices.SortFunc(runKeys, func(a, b runKey) int {
 		return cmp.Or(strings.Compare(a.text, b.text), cmp.Compare(a.size, b.size), cmp.Compare(boolRank(a.bold), boolRank(b.bold)), cmp.Compare(boolRank(a.group), boolRank(b.group)))
 	})
-	writeRunGlyphs := func(out *strings.Builder, key runKey) error {
-		x := 0.0
-		for _, r := range key.text {
-			_, advance, err := f.glyph(key.bold, r)
+	writeGlyphs := func(out *strings.Builder, bold, group bool, text string, startX float64) (float64, error) {
+		x := startX
+		for _, r := range text {
+			_, advance, err := f.glyph(bold, r)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if r != ' ' {
 				if x == 0 {
-					fmt.Fprintf(out, `<use href="#%s"/>`, glyphIDs[glyphKey{key.bold, r}])
+					fmt.Fprintf(out, `<use href="#%s"/>`, glyphIDs[glyphKey{bold, r}])
 				} else {
-					fmt.Fprintf(out, `<use href="#%s" x="%s"/>`, glyphIDs[glyphKey{key.bold, r}], number(math.Round(x)))
+					fmt.Fprintf(out, `<use href="#%s" x="%s"/>`, glyphIDs[glyphKey{bold, r}], number(math.Round(x)))
 				}
 			}
 			x += advance
-			if key.group {
+			if group {
 				x += 1000 * groupTracking
+			}
+		}
+		return x, nil
+	}
+	// Repeated alphanumeric words share one unscaled glyph group across sizes.
+	type wordKey struct {
+		bold, group bool
+		text        string
+	}
+	wordUses := make(map[wordKey]int)
+	countWords := func(bold, group bool, text string) {
+		for _, seg := range splitRunSegments(text) {
+			if isReusableWord(seg) {
+				wordUses[wordKey{bold, group, seg}]++
+			}
+		}
+	}
+	runSet := make(map[runKey]bool, len(runKeys))
+	for _, key := range runKeys {
+		runSet[key] = true
+		countWords(key.bold, key.group, key.text)
+	}
+	for _, l := range labels {
+		k := keyOf(l)
+		if !runSet[k] {
+			countWords(k.bold, k.group, k.text)
+		}
+	}
+	for _, n := range d.Nodes {
+		if len(n.Times) == 0 {
+			continue
+		}
+		for j, l := range labels {
+			if l.Owner == n.ID && (l.Kind == "muted" || l.Kind == "accent") && labelIDs[j] == "" {
+				k := keyOf(l)
+				if !runSet[k] {
+					countWords(k.bold, k.group, k.text)
+				}
+			}
+		}
+	}
+	var wordKeys []wordKey
+	for key, uses := range wordUses {
+		if uses > 1 {
+			wordKeys = append(wordKeys, key)
+		}
+	}
+	slices.SortFunc(wordKeys, func(a, b wordKey) int {
+		return cmp.Or(strings.Compare(a.text, b.text), cmp.Compare(boolRank(a.bold), boolRank(b.bold)), cmp.Compare(boolRank(a.group), boolRank(b.group)))
+	})
+	wordIDs := make(map[wordKey]string, len(wordKeys))
+	wordAdvances := make(map[wordKey]float64, len(wordKeys))
+	for i, key := range wordKeys {
+		id := fmt.Sprintf("w%d", i)
+		wordIDs[key] = id
+		fmt.Fprintf(&b, `<g id="%s">`, id)
+		adv, err := writeGlyphs(&b, key.bold, key.group, key.text, 0)
+		if err != nil {
+			return nil, err
+		}
+		wordAdvances[key] = adv
+		b.WriteString("</g>")
+	}
+	writeRunGlyphs := func(out *strings.Builder, key runKey) error {
+		x := 0.0
+		for _, seg := range splitRunSegments(key.text) {
+			wk := wordKey{key.bold, key.group, seg}
+			if id, ok := wordIDs[wk]; ok {
+				if x == 0 {
+					fmt.Fprintf(out, `<use href="#%s"/>`, id)
+				} else {
+					fmt.Fprintf(out, `<use href="#%s" x="%s"/>`, id, number(math.Round(x)))
+				}
+				x += wordAdvances[wk]
+				continue
+			}
+			var err error
+			x, err = writeGlyphs(out, key.bold, key.group, seg, x)
+			if err != nil {
+				return err
 			}
 		}
 		return nil
@@ -368,6 +448,37 @@ func boolRank(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func splitRunSegments(text string) []string {
+	var out []string
+	start := -1
+	for i, r := range text {
+		isWord := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if isWord {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			out = append(out, text[start:i])
+			start = -1
+		}
+		out = append(out, string(r))
+	}
+	if start >= 0 {
+		out = append(out, text[start:])
+	}
+	return out
+}
+
+func isReusableWord(seg string) bool {
+	if utf8.RuneCountInString(seg) < 3 {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(seg)
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
 func edgeLength(e edge) float64 {
