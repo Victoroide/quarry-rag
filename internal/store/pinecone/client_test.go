@@ -1070,3 +1070,72 @@ func TestDeleteByRevisionAndPresenceChecks(t *testing.T) {
 		t.Fatalf("unexpected present IDs: %v err=%v", present, err)
 	}
 }
+
+func TestWriterDeleteTracksPineconeRetriesAndBatches(t *testing.T) {
+	t.Run("failed dispatch mark gives zero sends", func(t *testing.T) {
+		calls := 0
+		adapter := testClient(&fakeIndexConn{deleteIDs: func(context.Context, []string) error {
+			calls++
+			return nil
+		}})
+		markErr := errors.New("mark failed")
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterAttempt) error {
+			return markErr
+		})
+		require.ErrorIs(t, adapter.Delete(ctx, "", []string{"v1"}), markErr)
+		require.Zero(t, calls)
+	})
+
+	t.Run("retries batches and settlement classification", func(t *testing.T) {
+		var outcomes []bool
+		unsettled := false
+		calls := 0
+		adapter := testClient(&fakeIndexConn{deleteIDs: func(_ context.Context, ids []string) error {
+			calls++
+			if calls == 1 {
+				return status.Error(codes.Unavailable, "provider reply unavailable")
+			}
+			if len(ids) == 1 {
+				return status.Error(codes.PermissionDenied, "provider rejected batch")
+			}
+			return nil
+		}})
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
+			settled, err := attempt(ctx)
+			outcomes = append(outcomes, settled)
+			unsettled = unsettled || !settled
+			return err
+		})
+		err := adapter.Delete(ctx, "", make([]string, 1001))
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		require.Equal(t, 3, calls)
+		require.Equal(t, []bool{false, false, true}, outcomes, "SDK acknowledgments lack an indexed watermark")
+		require.True(t, unsettled, "a later rejection or acknowledgment never clears earlier uncertainty")
+	})
+
+	t.Run("acknowledged delete leaves reservation unsettled", func(t *testing.T) {
+		var outcomes []bool
+		adapter := testClient(&fakeIndexConn{deleteIDs: func(context.Context, []string) error { return nil }})
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
+			settled, err := attempt(ctx)
+			outcomes = append(outcomes, settled)
+			return err
+		})
+		require.NoError(t, adapter.Delete(ctx, "", []string{"v1"}))
+		require.Equal(t, []bool{false}, outcomes)
+	})
+
+	t.Run("definite rejection settles", func(t *testing.T) {
+		var outcomes []bool
+		adapter := testClient(&fakeIndexConn{deleteIDs: func(context.Context, []string) error {
+			return status.Error(codes.InvalidArgument, "rejected before mutation")
+		}})
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
+			settled, err := attempt(ctx)
+			outcomes = append(outcomes, settled)
+			return err
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(adapter.Delete(ctx, "", []string{"v1"})))
+		require.Equal(t, []bool{true}, outcomes)
+	})
+}
