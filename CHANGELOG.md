@@ -29,6 +29,7 @@ Notable changes are grouped by release.
 - Vector reindex activation preserves the hosted-manifest refusal when writing its JSON report fails.
 - The CI race report shows package failures even when diagnostics mention `[no test files]`.
 - Vector reindex activation reports readiness blockers before scanning the corpus.
+- Vector reindex activation bounds PostgreSQL rollback and preserves the original failure.
 - The CI race report prints each shared compiler diagnostic once, preserves standalone build failures, and flags expected packages with missing results.
 - Vector reindex activation reports unsettled freezes and live ingestion jobs before applying and reflects blockers found under the database lock.
 - PostgreSQL client startup returns a configuration error before opening the pool when the effective health check interval is zero or negative.

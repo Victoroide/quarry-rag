@@ -759,6 +759,10 @@ serving and cleanup logins as part of the [serving role setup](grant-catalog.md#
    or the corpus changed, finish catch-up and verify again. If the requested
    generation is already active, continue with deployment in step 6. If
    activation could not be confirmed, check the active generation before retrying.
+
+   After an activation refusal, rollback has its own three-second deadline.
+   If rollback cannot be confirmed, the command discards its dedicated connection.
+   PostgreSQL releases the advisory lock when the old session ends.
 6. Deploy every replica sharing the queue with `VECTOR_GENERATION` set to the new
    generation, the matching embedding deployment and extraction settings, and
    `PINECONE_INDEX_NAME` for a Pinecone target. Apply any [serving grants](grant-catalog.md#database-roles)
