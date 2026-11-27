@@ -350,9 +350,9 @@ func (c *migrationCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (*migrationCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func migrationTestClient(t testing.TB, url string) *Client {
+func migrationTestClient(t testing.TB, url string, opts ...Option) *Client {
 	t.Helper()
-	client, err := NewClient(t.Context(), url)
+	client, err := NewClient(t.Context(), url, opts...)
 	require.NoError(t, err)
 	t.Cleanup(client.Pool.Close)
 	return client
@@ -661,4 +661,37 @@ SELECT pg_relation_filenode('documents')::bigint, untagged_since IS NULL, conten
 	require.Equal(t, before, after)
 	require.True(t, nullStamp)
 	require.Equal(t, "existing", content)
+}
+
+func TestWriterOperationMigrationAppliesAfterLaterVersions(t *testing.T) {
+	c := migrationTestClient(t, startTestDatabase(t))
+	applyMigrationsExcept(t, c, 45)
+	ctx := t.Context()
+	var recorded int
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version IN ('046','047','048')`).Scan(&recorded))
+	require.Equal(t, 3, recorded)
+	require.NoError(t, c.RunMigrations(ctx))
+	requireRecordedMigrations(t, c)
+	var callbacks int
+	require.NoError(t, c.RunWriterOperation(ctx, domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {
+		callbacks++
+		require.False(t, domain.HasExternalWriterDispatch(ctx))
+		return nil
+	}))
+	require.Equal(t, 1, callbacks)
+	require.NoError(t, c.FreezeWriters(ctx, "next"))
+	require.NoError(t, c.ThawWriters(ctx))
+	_, err := c.Pool.Exec(ctx, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
+	require.NoError(t, err)
+	callbacks = 0
+	require.NoError(t, c.RunWriterOperation(ctx, domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {
+		callbacks++
+		var pending *ErrWriterOperationsPending
+		require.ErrorAs(t, c.FreezeWriters(ctx, "next"), &pending)
+		require.EqualValues(t, 1, pending.Count)
+		return nil
+	}))
+	require.Equal(t, 1, callbacks)
+	require.NoError(t, c.FreezeWriters(ctx, "next"))
+	require.NoError(t, c.ThawWriters(ctx))
 }

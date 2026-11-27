@@ -67,7 +67,7 @@ func (f *grpcWriteFixture) allowWrites(t *testing.T) {
 	}, 5*time.Second, 15*time.Millisecond)
 }
 
-func newGRPCWriteFixture(t *testing.T) *grpcWriteFixture {
+func newGRPCWriteFixture(t *testing.T, options ...grpc.DialOption) *grpcWriteFixture {
 	t.Helper()
 	f := new(grpcWriteFixture)
 	var listen net.ListenConfig
@@ -97,10 +97,7 @@ func newGRPCWriteFixture(t *testing.T) *grpcWriteFixture {
 	t.Cleanup(control.Close)
 	pc, err := pinecone.NewClient(pinecone.NewClientParams{ApiKey: "fixture", Host: control.URL, RestClient: control.Client()})
 	require.NoError(t, err)
-	client, err := newPineconeClient(t.Context(), &config.Config{
-		PineconeIndexName: "fixture", IndexVisibilityMode: "sample", PineconeTimeout: 5 * time.Second,
-		PineconeMaxAttempts: 2, PineconeUpsertBatchSize: 10, EmbeddingDimensions: 2,
-	}, pc, grpc.WithConnectParams(grpc.ConnectParams{
+	options = append(options, grpc.WithConnectParams(grpc.ConnectParams{
 		Backoff:           backoff.Config{BaseDelay: 5 * time.Millisecond, Multiplier: 1, MaxDelay: 10 * time.Millisecond},
 		MinConnectTimeout: time.Second,
 	}), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
@@ -110,6 +107,10 @@ func newGRPCWriteFixture(t *testing.T) *grpcWriteFixture {
 		}
 		return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
 	}))
+	client, err := newPineconeClient(t.Context(), &config.Config{
+		PineconeIndexName: "fixture", IndexVisibilityMode: "sample", PineconeTimeout: 5 * time.Second,
+		PineconeMaxAttempts: 2, PineconeUpsertBatchSize: 10, EmbeddingDimensions: 2,
+	}, pc, options...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	f.driver = NewDriver(client)
@@ -125,6 +126,12 @@ func (f *grpcWriteFixture) serve(_ any, stream grpc.ServerStream) error {
 	switch method {
 	case "/VectorService/Query":
 		return stream.SendMsg(&emptypb.Empty{})
+	case "/VectorService/Delete":
+		f.received.Add(1)
+		if f.failAfterReceipt.Load() {
+			return status.Error(codes.Unavailable, "temporary error after receiving the delete")
+		}
+		return stream.SendMsg(&emptypb.Empty{})
 	case "/VectorService/Upsert":
 		f.received.Add(1)
 		if f.failAfterReceipt.Load() {
@@ -135,4 +142,39 @@ func (f *grpcWriteFixture) serve(_ any, stream grpc.ServerStream) error {
 	default:
 		return status.Error(codes.Unimplemented, method)
 	}
+}
+
+func TestStrictWriterTransportRefusesGRPCResend(t *testing.T) {
+	const retry = `{"methodConfig":[{"name":[{"service":"VectorService","method":"Delete"}],
+		"retryPolicy":{"maxAttempts":3,"initialBackoff":"0.001s","maxBackoff":"0.005s",
+		"backoffMultiplier":1,"retryableStatusCodes":["UNAVAILABLE"]}}]}`
+	fixture := newGRPCWriteFixture(t, grpc.WithDefaultServiceConfig(retry))
+	fixture.allowWrites(t)
+	fixture.failAfterReceipt.Store(true)
+	client := fixture.driver.client
+	require.Equal(t, codes.Unavailable, status.Code(client.defaultConn.DeleteVectorsByID(t.Context(), []string{"fixture-vector"})))
+	require.EqualValues(t, 3, fixture.received.Load(), "the service config attempts resends on the same transport")
+	fixture.received.Store(0)
+
+	var dispatches int
+	ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, send domain.ExternalWriterAttempt) error {
+		dispatches++
+		settled, err := send(ctx)
+		require.False(t, settled)
+		return err
+	})
+	send := func(ctx context.Context) error {
+		return client.defaultConn.DeleteVectorsByID(ctx, []string{"fixture-vector"})
+	}
+	require.Equal(t, codes.Unavailable, status.Code(DispatchWriterMutation(ctx, send)))
+	require.EqualValues(t, 1, fixture.received.Load(), "gRPC cannot resend a strict physical attempt")
+	require.NoError(t, DispatchWriterMutation(ctx, func(ctx context.Context) error {
+		fixture.failAfterReceipt.Store(false)
+		index, release, err := client.conn("other-namespace")
+		require.NoError(t, err)
+		defer release()
+		return index.DeleteVectorsByID(ctx, []string{"fixture-vector"})
+	}))
+	require.EqualValues(t, 2, fixture.received.Load())
+	require.Equal(t, 2, dispatches)
 }

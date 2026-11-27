@@ -63,6 +63,51 @@ func (queryAttemptCredentials) GetRequestMetadata(ctx context.Context, _ ...stri
 
 func (queryAttemptCredentials) RequireTransportSecurity() bool { return true }
 
+type writerTransportKey struct{}
+
+type writerTransportAttempt struct {
+	sent atomic.Bool
+}
+
+type writerTransportCredentials struct{ sent *atomic.Bool }
+
+func (c writerTransportCredentials) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	if c.sent.Swap(true) {
+		return nil, status.Error(codes.Unavailable, "pinecone: retry requires another writer attempt")
+	}
+	return nil, nil
+}
+
+// The counter contributes no credentials or headers to the request.
+func (writerTransportCredentials) RequireTransportSecurity() bool { return false }
+
+// WithSingleWriterTransport guards writer calls against transparent resends.
+func WithSingleWriterTransport() grpc.DialOption {
+	return grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any,
+		conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if attempt, ok := ctx.Value(writerTransportKey{}).(*writerTransportAttempt); ok {
+			opts = append(opts, grpc.PerRPCCredentials(writerTransportCredentials{&attempt.sent}))
+		}
+		return invoke(ctx, method, req, reply, conn, opts...)
+	})
+}
+
+// DispatchWriterMutation tracks one SDK mutation attempt. The SDK does not
+// expose a request sequence number, so an accepted mutation remains pending.
+func DispatchWriterMutation(ctx context.Context, op func(context.Context) error) error {
+	if !domain.HasExternalWriterDispatch(ctx) {
+		return op(ctx)
+	}
+	return domain.DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+		transport := new(writerTransportAttempt)
+		ctx = context.WithValue(ctx, writerTransportKey{}, transport)
+		ctx = context.WithValue(ctx, mutationDeliveryKey{}, new(atomic.Bool))
+		err := op(ctx)
+		rejected := err != nil && !domain.VectorMutationUncertain(definiteRejection(err))
+		return rejected, err
+	})
+}
+
 type mutationDeliveryKey struct{}
 
 type mutationDeliveryObserver struct{}

@@ -26,3 +26,15 @@ func DispatchExternalWriter(ctx context.Context, attempt ExternalWriterAttempt) 
 	_, err := attempt(ctx)
 	return err
 }
+
+// DispatchExternalWriterResult records an attempt and transfers its result
+// to the caller. The caller owns any resources in the returned value.
+func DispatchExternalWriterResult[T any](ctx context.Context, attempt func(context.Context) (T, bool, error)) (T, error) {
+	var result T
+	err := DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+		value, settled, err := attempt(ctx)
+		result = value
+		return settled, err
+	})
+	return result, err
+}
