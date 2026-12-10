@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 )
 
 // storeShardEnv selects one of several disjoint shards of this package's
@@ -357,4 +358,101 @@ func runTestBinary(ctx context.Context, executable, shard string, args []string)
 		return output.Bytes(), fmt.Errorf("test binary stopped by its watchdog: %w", ctx.Err())
 	}
 	return output.Bytes(), err
+}
+
+// TestWorkflowShardsTheStoreTests keeps the CI race jobs a complete partition
+// of this package's tests: every job that sets the shard variable names one
+// shard of one count, each shard is run once, the module job holds one of them,
+// and the required race check waits for all of them.
+func TestWorkflowShardsTheStoreTests(t *testing.T) {
+	type step struct {
+		Env map[string]string `yaml:"env"`
+		Run string            `yaml:"run"`
+	}
+	type job struct {
+		Name  string            `yaml:"name"`
+		Needs []string          `yaml:"needs"`
+		Env   map[string]string `yaml:"env"`
+		Steps []step            `yaml:"steps"`
+	}
+	data, err := os.ReadFile("../../../.github/workflows/ci.yml")
+	require.NoError(t, err)
+	var workflow struct {
+		Jobs map[string]job `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &workflow))
+
+	// The variable is job-level in every job because the shard steps are shared.
+	for id, j := range workflow.Jobs {
+		for i, s := range j.Steps {
+			require.NotContains(t, s.Env, storeShardEnv, "%s step %d sets the shard variable; set it on the job", id, i)
+		}
+	}
+
+	var sharded []string
+	for id, j := range workflow.Jobs {
+		if _, ok := j.Env[storeShardEnv]; ok {
+			sharded = append(sharded, id)
+		}
+	}
+	slices.Sort(sharded)
+	require.Contains(t, sharded, "test", "the module race job must set the shard variable or it would run the whole package again")
+
+	var count uint32
+	var indices []uint32
+	for _, id := range sharded {
+		index, n, err := parseStoreShard(workflow.Jobs[id].Env[storeShardEnv])
+		require.NoError(t, err, "job %s", id)
+		if count == 0 {
+			count = n
+		}
+		require.Equal(t, count, n, "job %s uses a different shard count", id)
+		indices = append(indices, index)
+	}
+	require.GreaterOrEqual(t, count, uint32(2), "the store tests must be split")
+	slices.Sort(indices)
+	var want []uint32
+	for i := uint32(1); i <= count; i++ {
+		want = append(want, i)
+	}
+	require.Equal(t, want, indices, "the sharded jobs must run shards 1 to %d once each", count)
+
+	for _, id := range sharded {
+		var suites []string
+		for _, s := range workflow.Jobs[id].Steps {
+			for line := range strings.Lines(s.Run) {
+				command, _, _ := strings.Cut(line, "|")
+				fields := strings.Fields(command)
+				if len(fields) >= 2 && fields[0] == "go" && fields[1] == "test" && slices.Contains(fields, "-json") {
+					suites = append(suites, command)
+				}
+			}
+		}
+		require.Len(t, suites, 1, "job %s must have exactly one race suite command", id)
+		var packages []string
+		for _, field := range strings.Fields(suites[0]) {
+			require.NotRegexp(t, `^-{1,2}(test\.)?(run|skip)\b`, field, "job %s selects tests on its command line: %s", id, suites[0])
+			if strings.HasPrefix(field, "./") {
+				packages = append(packages, field)
+			}
+		}
+		if id == "test" {
+			require.Contains(t, packages, "./...", "the module job must keep running every package")
+		} else {
+			require.Equal(t, []string{"./internal/store/postgres"}, packages, "job %s must run only the store package", id)
+		}
+	}
+
+	var required []string
+	checks := 0
+	for _, j := range workflow.Jobs {
+		if j.Name == "Test with race detection" {
+			checks++
+			required = append(required, j.Needs...)
+		}
+	}
+	require.Equal(t, 1, checks, "exactly one job carries the required check name")
+	for _, id := range sharded {
+		require.Contains(t, required, id, "the required race check must wait for job %s", id)
+	}
 }
