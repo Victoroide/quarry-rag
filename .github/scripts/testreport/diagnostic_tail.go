@@ -14,7 +14,7 @@ type recentOutput struct {
 	text    string
 
 	legacyNext, legacyStart, legacySkip int
-	ringNext, ringStart                 uint64
+	ringChunk, ringNext, ringStart      uint32
 	ringSkip                            int
 
 	diskOffset                uint64
@@ -33,7 +33,9 @@ func (t *recentOutput) init(s *diagnosticStore, out *diagnosticOutput) {
 	if s == nil {
 		t.legacyNext, t.legacyStart = len(out.legacy), len(out.legacy)
 	} else {
-		t.ringNext = s.slots
+		if s.fallback != nil && out.ref.id != 0 {
+			t.ringNext = s.fallback.chains[out.ref.id].last
+		}
 		t.diskOffset = out.ref.last
 		t.diskIndex = out.ref.committedFragments
 		t.diskRemaining = out.ref.committedBytes
@@ -55,14 +57,11 @@ func (t *recentOutput) older(s *diagnosticStore, out *diagnosticOutput) {
 		}
 		return
 	}
-	for t.ringNext > s.firstSlot() {
-		index := t.ringNext
-		t.ringNext--
-		slot := s.slot(t.ringNext)
-		if slot.id == out.ref.id {
-			t.ordinal, t.length, t.ring = index, len(slot.payload), true
-			return
-		}
+	if t.ringNext != 0 {
+		chunk := s.fallback.chunk(t.ringNext)
+		t.ringChunk, t.ringNext = t.ringNext, chunk.chainPrev
+		t.ordinal, t.length, t.ring = chunk.seq, int(chunk.length), true
+		return
 	}
 	if t.diskOffset == 0 {
 		return
@@ -86,7 +85,7 @@ func (t *recentOutput) older(s *diagnosticStore, out *diagnosticOutput) {
 
 func (t *recentOutput) endsLine(s *diagnosticStore, ref *diagnosticRef) bool {
 	if t.ring {
-		return s.slot(t.ringNext).data[t.length-1] == '\n'
+		return s.fallback.chunk(t.ringChunk).data[t.length-1] == '\n'
 	}
 	var suffix [1]byte
 	err := s.readAt(ref, suffix[:], t.diskNext+spoolHeaderSize+uint64(t.diskHeader.length)-1)
@@ -105,7 +104,7 @@ func (t *recentOutput) start(s *diagnosticStore, ref *diagnosticRef, available i
 		return start, true
 	}
 	if t.ring {
-		return runeBoundary(s.slot(t.ringNext).data[:t.length], start), true
+		return runeBoundary(s.fallback.chunk(t.ringChunk).data[:t.length], start), true
 	}
 	var prefix [utf8.UTFMax]byte
 	data := prefix[:min(len(prefix), t.length-start)]
@@ -120,7 +119,7 @@ func (t *recentOutput) keep(skip int) {
 	case t.text != "":
 		t.legacyStart, t.legacySkip = t.legacyNext, skip
 	case t.ring:
-		t.ringStart, t.ringSkip = t.ringNext+1, skip
+		t.ringStart, t.ringSkip = t.ringChunk, skip
 	default:
 		t.diskStart, t.diskFirstHeader = t.diskNext, t.diskHeader
 		t.diskFirstIndex, t.diskSkip = t.diskIndex, skip
@@ -158,11 +157,10 @@ func (t *recentOutput) copyTo(w *bytes.Buffer, s *diagnosticStore, out *diagnost
 			offset, header, skip = header.next, next, 0
 		}
 	}
-	for index := t.ringStart; index != 0 && index <= s.slots; index++ {
-		slot := s.slot(index - 1)
-		if slot.id == out.ref.id {
-			_, _ = w.Write(slot.payload[t.ringSkip:])
-			t.ringSkip = 0
-		}
+	for index := t.ringStart; index != 0; {
+		chunk := s.fallback.chunk(index)
+		_, _ = w.Write(chunk.data[t.ringSkip:chunk.length])
+		t.ringSkip = 0
+		index = chunk.chainNext
 	}
 }

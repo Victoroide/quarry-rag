@@ -11,10 +11,8 @@ import (
 )
 
 const (
-	spoolLimit        = 512 * 1024 * 1024
-	spoolHeaderSize   = 24
-	fallbackSlots     = 128
-	fallbackSlotBytes = 4096
+	spoolLimit      = 512 * 1024 * 1024
+	spoolHeaderSize = 24
 )
 
 var errSpoolRecord = errors.New("invalid spool record")
@@ -55,13 +53,6 @@ type spoolLink struct {
 	id, offset uint64
 }
 
-type fallbackSlot struct {
-	data     [fallbackSlotBytes]byte
-	id       uint64
-	position uint64
-	payload  []byte
-}
-
 type diagnosticStore struct {
 	pageAllocator
 	factory         spoolFactory
@@ -73,8 +64,7 @@ type diagnosticStore struct {
 	failure         string
 	buffer          [32 * 1024]byte
 	record          [spoolHeaderSize]byte
-	fallback        *[fallbackSlots]fallbackSlot
-	slots           uint64
+	fallback        *fallbackArena
 }
 
 func newDiagnosticStore(factory spoolFactory) *diagnosticStore {
@@ -289,34 +279,4 @@ func (s *diagnosticStore) copyPayload(w io.Writer, ref *diagnosticRef, offset ui
 		start += n
 	}
 	return written, nil
-}
-
-func (s *diagnosticStore) appendFallback(id, position uint64, output string) {
-	if s.fallback == nil {
-		s.fallback = new([fallbackSlots]fallbackSlot)
-	}
-	for output != "" {
-		n := min(len(output), fallbackSlotBytes)
-		// Keep each evictable slot's endpoints on rune boundaries.
-		for n < len(output) && n > 0 && !utf8.RuneStart(output[n]) {
-			n--
-		}
-		if n == 0 {
-			n = min(len(output), fallbackSlotBytes)
-		}
-		slot := &s.fallback[s.slots%fallbackSlots]
-		copy(slot.data[:], output[:n])
-		slot.id, slot.position, slot.payload = id, position, slot.data[:n]
-		s.slots = saturatingAdd(s.slots, 1)
-		position = saturatingAdd(position, uint64(len(slot.payload)))
-		output = output[n:]
-	}
-}
-
-func (s *diagnosticStore) firstSlot() uint64 {
-	return s.slots - min(s.slots, fallbackSlots)
-}
-
-func (s *diagnosticStore) slot(index uint64) *fallbackSlot {
-	return &s.fallback[index%fallbackSlots]
 }
