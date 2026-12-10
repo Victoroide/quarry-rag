@@ -224,6 +224,40 @@ func TestHostedActivationReportSuccessKeepsRefusal(t *testing.T) {
 	}
 }
 
+func TestActivationReportWriteError(t *testing.T) {
+	pg := vectorDB(t)
+	opts := prepareHostedActivationReport(t, pg)
+	failure := &hostedReportWriteError{cause: io.ErrClosedPipe}
+
+	t.Run("preview keeps the write error", func(t *testing.T) {
+		out := &hostedReportWriter{err: failure}
+		err := execute(t.Context(), deps{pg: pg}, opts, out, time.Millisecond)
+		require.Same(t, failure, err)
+		require.Equal(t, 1, out.attempts)
+		state, stateErr := pg.VectorState(t.Context())
+		require.NoError(t, stateErr)
+		require.Equal(t, "legacy", state.Active)
+	})
+
+	t.Run("applied activation names the generation", func(t *testing.T) {
+		opts.Apply = true
+		out := &hostedReportWriter{err: failure}
+		err := execute(t.Context(), deps{pg: pg}, opts, out, time.Millisecond)
+		require.ErrorIs(t, err, failure)
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		require.NotErrorIs(t, err, errActivationNotReady)
+		require.EqualError(t, err, `generation "g2" was activated, but its report could not be written: `+failure.Error())
+		require.Equal(t, 1, out.attempts)
+		state, stateErr := pg.VectorState(t.Context())
+		require.NoError(t, stateErr)
+		require.Equal(t, activationTarget, state.Active, "the activation is committed whatever happens to the report")
+
+		var stderr bytes.Buffer
+		slog.New(slog.NewTextHandler(&stderr, nil)).Error("reindex", "error", err)
+		require.Contains(t, stderr.String(), "was activated")
+	})
+}
+
 func TestHostedLockedActivationReportWriteError(t *testing.T) {
 	const reasonWithCounts = "drain hosted work on the original source before activation (writing: 1, active: 0, retired: 0, cleanups: 0)"
 	const sqlRefusal = "drain outstanding hosted manifest work on the original source before activating PostgreSQL"
