@@ -1,6 +1,6 @@
 {
   "Width": 840,
-  "Height": 1378,
+  "Height": 1478,
   "Nodes": {
     "document_deletions": {
       "X": 16,
@@ -54,13 +54,19 @@
       "X": 484,
       "Y": 1022,
       "W": 340,
-      "H": 294
+      "H": 330
     },
     "hosted_vector_cleanups": {
       "X": 484,
       "Y": 648,
       "W": 340,
       "H": 366
+    },
+    "vector_writer_operation_attempts": {
+      "X": 16,
+      "Y": 1212,
+      "W": 352,
+      "H": 204
     }
   },
   "Groups": []
