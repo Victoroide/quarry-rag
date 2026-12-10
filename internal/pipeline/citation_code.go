@@ -14,9 +14,11 @@ const asciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 // spaces, fences inside block quotes and HTML code elements are not recognized.
 // Fence-like openers indented four or more spaces are still tracked until a
 // matching closing line so their closing fences cannot start a stray block, and
-// list-item fences opened with two or three spaces close across four- to
-// six-space closing lines. Lines end at a line feed, so a carriage return
-// before it belongs to the line.
+// fences opened with two or three spaces (list context is not tracked) close
+// across four- to six-space closing lines. While such an opener waits, a non-blank line
+// indented less than two columns (with tabs advancing to the next multiple of
+// four) ends the wait without being consumed and is processed normally. Lines
+// end at a line feed, so a carriage return before it belongs to the line.
 func citationCodeRanges(text string) [][2]int {
 	var ranges [][2]int
 	var fence struct {
@@ -36,6 +38,11 @@ func citationCodeRanges(text string) [][2]int {
 		}
 		line := text[lineStart:lineEnd]
 		indent, char, length := scanFenceLine(line)
+		if unrecognized.open && !isBlankFenceLine(line) && fenceLineColumns(line) < 2 {
+			// A line indented less than two columns cannot continue a list item or
+			// an indented code block, so the unrecognized opener has ended.
+			unrecognized.open = false
+		}
 		switch {
 		case fence.open:
 			maxCloserIndent := 3
@@ -80,6 +87,25 @@ func scanFenceLine(line string) (indent int, char byte, length int) {
 		length++
 	}
 	return indent, char, length
+}
+
+func isBlankFenceLine(line string) bool {
+	return strings.Trim(line, " \t\r") == ""
+}
+
+func fenceLineColumns(line string) int {
+	cols := 0
+	for i := range len(line) {
+		switch line[i] {
+		case ' ':
+			cols++
+		case '\t':
+			cols += 4 - cols%4
+		default:
+			return cols
+		}
+	}
+	return cols
 }
 
 func isFenceCloser(line string, indent int, char byte, length int, openChar byte, openLength int) bool {
