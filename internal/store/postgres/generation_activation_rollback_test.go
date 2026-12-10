@@ -126,10 +126,13 @@ type activationQuery struct {
 }
 
 type activationTrace struct {
-	queries       []activationQuery
-	cancelOnLock  context.CancelFunc
-	faultSQL      string
+	queries      []activationQuery
+	cancelOnLock context.CancelFunc
+	faultSQL     string
+	// faultPrefix matches faultSQL as a statement prefix instead of exactly.
+	faultPrefix   bool
 	mode          activationFaultMode
+	deferredMode  atomic.Int32
 	faultConn     atomic.Pointer[pgx.Conn]
 	parkCancel    atomic.Bool
 	releaseCancel <-chan struct{}
@@ -141,7 +144,7 @@ func (tr *activationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		sql: data.SQL, pid: conn.PgConn().PID(), started: time.Now(), deadline: deadline,
 		value: ctx.Value(activationValueKey{}), entryErr: ctx.Err(),
 	}
-	if tr.faultSQL != "" && data.SQL == tr.faultSQL {
+	if tr.faultSQL != "" && tr.faulted(data.SQL) {
 		transport := conn.PgConn().Conn()
 		if secure, ok := transport.(*tls.Conn); ok {
 			transport = secure.NetConn()
@@ -159,6 +162,43 @@ func (tr *activationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		}
 	}
 	return context.WithValue(ctx, activationQueryKey{}, query)
+}
+
+func (tr *activationTrace) faulted(sql string) bool {
+	if tr.faultPrefix {
+		return strings.HasPrefix(sql, tr.faultSQL)
+	}
+	return sql == tr.faultSQL
+}
+
+// activationFaultSocket returns the fault transport wrapped by the connection.
+func activationFaultSocket(conn *pgx.Conn) (*activationSocket, bool) {
+	transport := conn.PgConn().Conn()
+	if secure, ok := transport.(*tls.Conn); ok {
+		transport = secure.NetConn()
+	}
+	socket, ok := transport.(*activationSocket)
+	return socket, ok
+}
+
+// TracePrepareStart holds an armed fault back while pgx prepares the faulted
+// statement, so the fault hits the response of its execution and not the
+// response of its description.
+func (tr *activationTrace) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if tr.faultSQL != "" && tr.faulted(data.SQL) {
+		if socket, ok := activationFaultSocket(conn); ok {
+			tr.deferredMode.Store(socket.mode.Swap(int32(activationNoFault)))
+		}
+	}
+	return ctx
+}
+
+func (tr *activationTrace) TracePrepareEnd(_ context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if mode := tr.deferredMode.Swap(0); mode != 0 && data.Err == nil {
+		if socket, ok := activationFaultSocket(conn); ok {
+			socket.mode.Store(mode)
+		}
+	}
 }
 
 func (tr *activationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -356,12 +396,19 @@ func awaitActivationBackendExit(t *testing.T, owner *Client, pid uint32, deadlin
 
 func assertActivationRollbackContext(methodCtx context.Context, t *testing.T, trace *activationTrace) {
 	t.Helper()
+	assertRollbackContextWithin(methodCtx, t, trace, generationFenceRollbackTimeout)
+}
+
+// assertRollbackContextWithin checks that the rollback kept the caller's values
+// and ran under its own deadline of the given length.
+func assertRollbackContextWithin(methodCtx context.Context, t *testing.T, trace *activationTrace, timeout time.Duration) {
+	t.Helper()
 	rollback := trace.query(t, "rollback")
 	methodDeadline, _ := methodCtx.Deadline()
 	require.NoError(t, rollback.entryErr)
 	require.Equal(t, methodCtx.Value(activationValueKey{}), rollback.value)
 	require.NotEqual(t, methodDeadline, rollback.deadline)
-	require.WithinDuration(t, rollback.started.Add(3*time.Second), rollback.deadline, 100*time.Millisecond)
+	require.WithinDuration(t, rollback.started.Add(timeout), rollback.deadline, 100*time.Millisecond)
 }
 
 func assertActivationSocketClosed(t *testing.T, socket *activationSocket, fence *GenerationFence) {
