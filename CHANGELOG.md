@@ -32,6 +32,7 @@ Notable changes are grouped by release.
 
 - `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
+- PostgreSQL connection failures at startup and in maintenance commands report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`.
 - The hosted binding deadlock test names the deadlock victim from either side's outcome instead of which one returns first.
 - Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and, when a report cannot be written, keeps the command's own error and names what staging, verification, a freeze, a thaw, an attestation or an activation already changed.
 - The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped.
