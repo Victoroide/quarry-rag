@@ -327,3 +327,61 @@ func TestGuardedDeleteUsesWriterOperation(t *testing.T) {
 	require.Equal(t, []string{"begin", "resume"}, store.events)
 	require.True(t, store.protected, "provider context survives the detached receipt path")
 }
+
+type operationReleaseStore struct {
+	*releasableStore
+	calls       int
+	kind        domain.WriterOperationKind
+	target      string
+	inOperation bool
+}
+
+type operationMarkerKey struct{}
+
+func (s *operationReleaseStore) RunWriterOperation(ctx context.Context, kind domain.WriterOperationKind, target string, work func(context.Context) error) error {
+	s.calls++
+	s.kind, s.target = kind, target
+	return work(context.WithValue(ctx, operationMarkerKey{}, true))
+}
+
+// ReleaseHeldDeletion records whether the release runs on the context that the
+// writer operation handed to its work function, which is how the store reaches
+// the operation's session guard.
+func (s *operationReleaseStore) ReleaseHeldDeletion(ctx context.Context, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
+	s.inOperation = ctx.Value(operationMarkerKey{}) == true
+	return s.releasableStore.ReleaseHeldDeletion(ctx, id, incarnation, ops)
+}
+
+func TestHeldReleaseUsesHeldReleaseWriterOperation(t *testing.T) {
+	inc := uuid.NewString()
+	offlineOpts := WithCleanupTargets(cleanup.Targets{InMemory: true, Memory: stubMemoryIndex{owner: "owner-1"}})
+	for _, tc := range []struct {
+		name, query string
+		status      int
+		wantCalls   int
+	}{
+		{name: "release", query: "release_held=true", status: http.StatusOK, wantCalls: 1},
+		{name: "uppercase value", query: "release_held=True", status: http.StatusBadRequest},
+		{name: "empty value", query: "release_held=", status: http.StatusBadRequest},
+		{name: "numeric value", query: "release_held=1", status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &operationReleaseStore{releasableStore: &releasableStore{checkpointedStore: &checkpointedStore{}}}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/documents/"+deletionTestDocument+"?"+tc.query, http.NoBody)
+			req.SetPathValue("doc_id", deletionTestDocument)
+			req.Header.Set("X-Document-Incarnation", inc)
+			rec := httptest.NewRecorder()
+			DeleteHandler(store, nil, nil, offlineOpts)(rec, req)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			require.Equal(t, tc.wantCalls, store.calls)
+			if tc.wantCalls == 0 {
+				require.Empty(t, store.releasedIDs)
+				return
+			}
+			require.Equal(t, domain.WriterOperationHeldRelease, store.kind)
+			require.Equal(t, deletionTestDocument+":"+inc, store.target)
+			require.Len(t, store.releasedIDs, 1)
+			require.True(t, store.inOperation, "the release runs on the writer operation's context")
+		})
+	}
+}

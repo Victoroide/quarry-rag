@@ -842,8 +842,33 @@ func TestHeldReleaseHonorsTheWriterGate(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 			defer cancel()
 			require.Error(t, metadata.FreezeWriters(ctx, "g2"))
+
+			// A freeze that starts while the admitted release is still running
+			// waits for it, and the release must be able to finish meanwhile.
+			watchdog, cancelWatchdog := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancelWatchdog()
+			frozen := make(chan error, 1)
+			go func() { frozen <- metadata.FreezeWriters(watchdog, "g2") }()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				queryErr := metadata.Pool.QueryRow(watchdog, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+					WHERE datname=current_database() AND wait_event_type='Lock'
+					AND query LIKE '%vector_state s WHERE singleton FOR UPDATE%')`).Scan(&waiting)
+				return queryErr == nil && waiting
+			}, 15*time.Second, 10*time.Millisecond)
 			close(objects.finish)
-			require.NoError(t, <-result)
+			select {
+			case relErr := <-result:
+				require.NoError(t, relErr)
+			case <-watchdog.Done():
+				t.Fatal("release did not finish while a writer freeze was waiting")
+			}
+			select {
+			case freezeErr := <-frozen:
+				require.NoError(t, freezeErr)
+			case <-watchdog.Done():
+				t.Fatal("writer freeze did not finish after the release")
+			}
 			require.NoError(t, metadata.FreezeWriters(t.Context(), "g2"))
 		})
 	}

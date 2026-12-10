@@ -1408,7 +1408,7 @@ func snapshotHeldClaim(ctx context.Context, t *testing.T, owner *Client, id doma
 	return row
 }
 
-func dedicatedHeldClaim(t *testing.T, c *Client) (heldRelease, *pgx.Conn, func()) {
+func dedicatedHeldClaim(t *testing.T, c *Client, legacyOnly bool) (heldRelease, *pgx.Conn, func()) {
 	t.Helper()
 	guard, closeGuard, err := c.AcquireHeldRecoveryWriter(t.Context())
 	require.NoError(t, err)
@@ -1418,7 +1418,7 @@ func dedicatedHeldClaim(t *testing.T, c *Client) (heldRelease, *pgx.Conn, func()
 	conn, err := pgx.ConnectConfig(t.Context(), config)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
-	return heldRelease{db: conn, outcome: guard, legacyOnly: true, claimConnConfig: config}, conn, closeGuard
+	return heldRelease{db: conn, outcome: guard, legacyOnly: legacyOnly, claimConnConfig: config}, conn, closeGuard
 }
 
 func heldSourceOps(t *testing.T, keys *[]string) domain.DeleteOperations {
@@ -1450,7 +1450,7 @@ func TestHeldReleaseAbandonsUncertainClaimCommit(t *testing.T) {
 		name                         string
 		client                       *Client
 		dedicated, cancel, closeConn bool
-		rollback, leaveOpen          bool
+		rollback, leaveOpen, general bool
 	}{
 		{name: "pool commit", client: widePool},
 		{name: "pool rollback", client: widePool, rollback: true},
@@ -1460,6 +1460,9 @@ func TestHeldReleaseAbandonsUncertainClaimCommit(t *testing.T) {
 		{name: "dedicated commit", client: owner, dedicated: true},
 		{name: "dedicated rollback", client: owner, dedicated: true, rollback: true},
 		{name: "canceled with lost dedicated connection", client: owner, dedicated: true, cancel: true, closeConn: true},
+		{name: "dedicated ordinary commit", client: owner, dedicated: true, general: true},
+		{name: "dedicated ordinary rollback", client: owner, dedicated: true, general: true, rollback: true},
+		{name: "canceled with lost dedicated ordinary connection", client: owner, dedicated: true, general: true, cancel: true, closeConn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, incarnation, key := pendingHeldSource(t, owner)
@@ -1474,7 +1477,12 @@ func TestHeldReleaseAbandonsUncertainClaimCommit(t *testing.T) {
 			done := func() {}
 			if tc.dedicated {
 				retry = tc.client.ReleaseLegacyHostedHold
-				h, conn, done = dedicatedHeldClaim(t, tc.client)
+				if tc.general {
+					retry = func(ctx context.Context, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
+						return guardedHeldRelease(ctx, tc.client, id, incarnation, ops)
+					}
+				}
+				h, conn, done = dedicatedHeldClaim(t, tc.client, !tc.general)
 			}
 			lostReply := errors.New("claim commit reply lost")
 			commits := 0
@@ -1673,7 +1681,7 @@ func TestHeldClaimCleanupPreservesOtherOwnership(t *testing.T) {
 	t.Run("both attempts fail then claim expires", func(t *testing.T) {
 		id, incarnation, key := pendingHeldSource(t, owner)
 		before := snapshotHeldClaim(t.Context(), t, owner, id)
-		h, _, closeGuard := dedicatedHeldClaim(t, owner)
+		h, _, closeGuard := dedicatedHeldClaim(t, owner, true)
 		lostReply := errors.New("claim commit reply lost")
 		var persisted heldClaimRow
 		h = interceptFirstHeldReleaseCommit(h, func(ctx context.Context, tx pgx.Tx) error {
