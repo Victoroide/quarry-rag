@@ -80,6 +80,10 @@ func TestCitationCodeRanges(t *testing.T) {
 		{"no inline scan inside a fence", "```\na `b\n```\n`c`", []string{"```\na `b\n```", "`c`"}},
 		{"CRLF line endings", "```\r\nx[0]\r\n```\r\nDone [1].", []string{"```\r\nx[0]\r\n```"}},
 		{"CRLF closes an inline line", "`a`\r\n`b`", []string{"`a`", "`b`"}},
+		{"span does not cross a lone carriage return", "a `b\rc` d", nil},
+		{"span before a lone carriage return and a fence", "Intro `x[1]`\r```\ny\n```", []string{"`x[1]`", "```\ny\n```"}},
+		{"span before a final carriage return", "`a`\r", []string{"`a`"}},
+		{"lone carriage return before a fence", "Intro\r```\nx = a[7]\n```\nThen [1].", []string{"```\nx = a[7]\n```"}},
 		{"multibyte text around a span", "档案 `x[0]` 记录", []string{"`x[0]`"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -24,6 +24,21 @@ func codeStructureLimited(answer string) bool {
 	return len(answer) > maxCodeStructureBytes || containerDepthBound(answer) > maxCodeStructureDepth
 }
 
+// lineBreak returns the end of the line that starts at start and the start of
+// the next line. A line ends at a line feed, a carriage return and line feed,
+// or a carriage return alone, as in CommonMark 0.31.2.
+func lineBreak(s string, start int) (end, next int) {
+	i := strings.IndexAny(s[start:], "\r\n")
+	if i < 0 {
+		return len(s), len(s)
+	}
+	end = start + i
+	if s[end] == '\r' && end+1 < len(s) && s[end+1] == '\n' {
+		return end, end + 2
+	}
+	return end, end + 1
+}
+
 // containerDepthBound returns an upper bound on the block containers open at
 // any line. For each line holding a block quote or list marker in its leading
 // container prefix, the bound is the number of such markers plus half the
@@ -35,12 +50,9 @@ func codeStructureLimited(answer string) bool {
 func containerDepthBound(answer string) int {
 	bound := 0
 	for lineStart := 0; lineStart < len(answer); {
-		lineEnd := len(answer)
-		if i := strings.IndexByte(answer[lineStart:], '\n'); i >= 0 {
-			lineEnd = lineStart + i
-		}
+		lineEnd, next := lineBreak(answer, lineStart)
 		bound = max(bound, linePrefixDepthBound(answer[lineStart:lineEnd]))
-		lineStart = lineEnd + 1
+		lineStart = next
 	}
 	return bound
 }
@@ -218,11 +230,13 @@ func codeBlocksFrom(p parser.Parser, answer string) (ranges [][2]int) {
 			ranges = [][2]int{{0, len(answer)}}
 		}
 	}()
-	// The parser reads a carriage return before a line feed as part of the line,
-	// which CommonMark does not: a marker-only list item such as "12.\r\n" is
-	// not a list item to it. Parsing a copy without those carriage returns and
-	// mapping the offsets back gives CRLF answers the same ranges as LF answers.
-	src, dropped := withoutCRLF(answer)
+	// The parser ends lines only at a line feed. It reads a carriage return
+	// before a line feed as part of the line, so a marker-only list item such
+	// as "12.\r\n" is not a list item to it, and it reads a lone carriage
+	// return as an ordinary byte. CommonMark ends a line at either. Parsing a
+	// copy with every line ending written as a line feed, and mapping the
+	// offsets back, gives CRLF and CR answers the same ranges as LF answers.
+	src, dropped := withLineFeeds(answer)
 	pc := parser.NewContext()
 	pc.Set(fenceSpansKey, make(fenceSpans))
 	doc := p.Parse(text.NewReader(src), parser.WithContext(pc))
@@ -276,20 +290,25 @@ func (d droppedReturns) before(pos int) int {
 	return sort.SearchInts(d, pos)
 }
 
-// withoutCRLF returns answer as bytes with the carriage return of every CRLF
-// pair removed, and the offsets of those removals.
-func withoutCRLF(answer string) ([]byte, droppedReturns) {
-	if !strings.Contains(answer, "\r\n") {
+// withLineFeeds returns answer as bytes with every line ending written as a
+// line feed: the carriage return of every CRLF pair is removed, with the
+// offsets of those removals, and a lone carriage return becomes a line feed,
+// which keeps offsets.
+func withLineFeeds(answer string) ([]byte, droppedReturns) {
+	if strings.IndexByte(answer, '\r') < 0 {
 		return []byte(answer), nil
 	}
 	src := make([]byte, 0, len(answer))
 	var dropped droppedReturns
 	for i := 0; i < len(answer); i++ {
-		if answer[i] == '\r' && i+1 < len(answer) && answer[i+1] == '\n' {
+		switch {
+		case answer[i] != '\r':
+			src = append(src, answer[i])
+		case i+1 < len(answer) && answer[i+1] == '\n':
 			dropped = append(dropped, len(src))
-			continue
+		default:
+			src = append(src, '\n')
 		}
-		src = append(src, answer[i])
 	}
 	return src, dropped
 }
