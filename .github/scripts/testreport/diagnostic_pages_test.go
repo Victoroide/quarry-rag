@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,6 +114,115 @@ func TestDiagnosticPageCoalescesContiguousIO(t *testing.T) {
 			t.Fatalf("contiguous fragment: %d writes, %d reads", probe.writes, probe.reads)
 		}
 		s.discard(&ref)
+	}
+}
+
+// pageSlice returns length distinct pages starting at base inside an array of
+// the given capacity.
+func pageSlice(base uint32, length, capacity int) []uint32 {
+	pages := make([]uint32, length, capacity)
+	for i := range pages {
+		pages[i] = base + uint32(i)
+	}
+	return pages
+}
+
+// discardChain discards a ref that owns pages, the way the reporter releases a
+// finished diagnostic.
+func discardChain(s *diagnosticStore, pages []uint32) {
+	ref := diagnosticRef{spoolPages: spoolPages{pages: pages}}
+	s.discard(&ref)
+}
+
+func TestReleaseChainAllocatesNothingWhenChainHasRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		free, freeCap, chain, chainCap int
+		want                           float64
+	}{
+		{"128 MiB stream", 320, 320, 262336, 266240, 0},
+		{"16 MiB stream", 64, 64, 32792, 33280, 0},
+		{"empty free list", 0, 0, 32792, 32792, 0},
+		{"no room in the chain", 3, 3, 5, 5, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// AllocsPerRun calls the function once to warm up and once to
+			// measure, and each call consumes the chain it releases.
+			stores := make([]*diagnosticStore, 2)
+			chains := make([][]uint32, len(stores))
+			for i := range stores {
+				stores[i] = &diagnosticStore{}
+				stores[i].freePages = pageSlice(1000000, tc.free, tc.freeCap)
+				chains[i] = pageSlice(0, tc.chain, tc.chainCap)
+			}
+			var call int
+			got := testing.AllocsPerRun(1, func() {
+				discardChain(stores[call], chains[call])
+				call++
+			})
+			if got != tc.want {
+				t.Fatalf("allocations = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiscardedChainPagesReturnInOrder(t *testing.T) {
+	s, probe, _ := newProbedDiagnosticStore(t, spoolLimit)
+	const fragment = spoolPageSize - spoolHeaderSize
+	var first, held, next diagnosticRef
+	for range 4 {
+		s.append(&first, strings.Repeat("a", fragment))
+	}
+	s.append(&held, "held")
+	if !reflect.DeepEqual(first.pages, []uint32{0, 1, 2, 3}) || !reflect.DeepEqual(held.pages, []uint32{4}) {
+		t.Fatalf("setup pages: first %v, held %v", first.pages, held.pages)
+	}
+	s.discard(&first)
+	if !reflect.DeepEqual(s.freePages, []uint32{3, 2, 1, 0}) {
+		t.Fatalf("free pages after discard = %v", s.freePages)
+	}
+	payload := strings.Repeat("b", 4*spoolPageSize-spoolHeaderSize)
+	probe.writes, probe.reads = 0, 0
+	s.append(&next, payload)
+	if !reflect.DeepEqual(next.pages, []uint32{0, 1, 2, 3}) {
+		t.Fatalf("reused pages = %v, want the discarded pages in forward order", next.pages)
+	}
+	if probe.writes != 2 {
+		t.Fatalf("%d writes, want a header write and one contiguous payload write", probe.writes)
+	}
+	verifyPageOutput(t, s, &next, payload)
+	verifyPageOutput(t, s, &held, "held")
+	assertPageOwners(t, s, []diagnosticRef{next, held})
+}
+
+func TestFailedWriteReleasesOnlyNewPages(t *testing.T) {
+	s, probe, _ := newProbedDiagnosticStore(t, 8*spoolPageSize)
+	const fragment = spoolPageSize - spoolHeaderSize
+	var ref diagnosticRef
+	for range 3 {
+		s.append(&ref, strings.Repeat("a", fragment))
+	}
+	// Growing one page at a time leaves a spare slot after the live prefix, so
+	// the next reservation extends the same array.
+	if len(ref.pages) != 3 || cap(ref.pages) <= len(ref.pages) {
+		t.Fatalf("setup: %d pages with capacity %d, want spare capacity", len(ref.pages), cap(ref.pages))
+	}
+	prefix := slices.Clone(ref.pages)
+	spare := &ref.pages[:len(ref.pages)+1][len(ref.pages)]
+	probe.write = failWriteAt(int64(ref.pages[len(ref.pages)-1]+1)*spoolPageSize, 0)
+	s.append(&ref, strings.Repeat("b", fragment))
+	if s.failure != "write failed" {
+		t.Fatalf("failure = %q, want a failed write", s.failure)
+	}
+	if !slices.Equal(ref.pages, prefix) {
+		t.Fatalf("pages after failed append = %v, want %v", ref.pages, prefix)
+	}
+	if !reflect.DeepEqual(s.freePages, []uint32{3}) {
+		t.Fatalf("free pages = %v, want only the new page", s.freePages)
+	}
+	if &s.freePages[0] == spare {
+		t.Fatal("free list adopted the live chain's spare capacity")
 	}
 }
 
