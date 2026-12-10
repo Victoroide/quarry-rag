@@ -88,7 +88,7 @@ func (c *Client) runMigrations(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("begin migrations: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0`); err != nil {
 		return fmt.Errorf("disable migration timeouts: %w", err)
 	}

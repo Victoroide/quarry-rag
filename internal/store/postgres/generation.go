@@ -282,6 +282,12 @@ func beginFencedWriterTx(ctx context.Context, begin writerTxBegin, check writerT
 	return tx, nil
 }
 
+// rollbackFencedWriterTx rolls back tx within five seconds, on a context that
+// keeps the caller's values but not its cancellation. It is the default bound
+// for transactions in this package; ingest job transactions use
+// rollbackIngestTx. A rollback that PostgreSQL does not confirm in time closes
+// the connection, and the server releases the transaction's locks when that
+// session ends.
 func rollbackFencedWriterTx(ctx context.Context, tx pgx.Tx) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

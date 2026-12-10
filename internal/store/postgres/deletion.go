@@ -174,7 +174,7 @@ func (c *Client) beginDeletion(ctx context.Context, id domain.DocumentID, ops do
 	if err != nil {
 		return "", false, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if lockErr := lockDocumentIntent(ctx, tx, id); lockErr != nil {
 		return "", false, lockErr
 	}
@@ -539,7 +539,7 @@ func (c *Client) finalizeDeletion(ctx context.Context, id domain.DocumentID, inc
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	var uncertain bool
 	err = tx.QueryRow(ctx, `DELETE FROM documents d WHERE d.id=$1 AND COALESCE(d.incarnation,d.id)=$2 AND d.status='deleting'
 		AND EXISTS (SELECT 1 FROM document_deletions r WHERE r.document_id=d.id AND r.incarnation=$2 AND r.step=$4
@@ -571,7 +571,7 @@ func (c *Client) WithDocumentFile(ctx context.Context, id domain.DocumentID, sig
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	key, found, err := readSignableSource(ctx, tx, string(id))
 	if err != nil || !found {
 		return false, err
@@ -615,7 +615,7 @@ func (c *Client) WithScopedDocumentFile(ctx context.Context, principal domain.Pr
 	if err != nil {
 		return domain.ScopedFileResult{}, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	var checkpointed bool
 	if activationErr := tx.QueryRow(ctx, `SELECT document_deletion_active()`).Scan(&checkpointed); activationErr != nil {
 		return domain.ScopedFileResult{}, fmt.Errorf("postgres: read deletion activation: %w", activationErr)
@@ -692,7 +692,7 @@ func (c *Client) BeginScopedDeletion(ctx context.Context, principal domain.Princ
 	if c.scopedHooks != nil && c.scopedHooks.wrapTx != nil {
 		tx = c.scopedHooks.wrapTx(tx)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if hookErr := c.scopedStage("lock"); hookErr != nil {
 		return "", false, hookErr
 	}
