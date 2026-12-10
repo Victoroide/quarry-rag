@@ -30,6 +30,7 @@ Notable changes are grouped by release.
 - The CI race report validates `-slowest` as a nonnegative integer in both modes, exiting with status 2 before reading input instead of panicking in default mode.
 - The opt-in `diverse` context policy no longer treats negator substrings inside common Korean, Chinese and Japanese words, or numbers in compact page references and copyright years, as meaning-bearing changes, so near-duplicate passages no longer displace a second required fact.
 - After a diagnostic storage failure, the CI reporter keeps failure output while later passing tests write output.
+- PostgreSQL startup configuration errors name the invalid setting without repeating the user, host, database or other connection string values.
 - The CI race report no longer mistakes test diagnostics for cached package results.
 - The CI race report retains unfinished test output when a compiler failure shares the package name.
 - Vector reindex reports the hosted drain reason and available counts on stderr when the activation report cannot be written.
