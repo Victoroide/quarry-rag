@@ -123,7 +123,7 @@ func assertNormalizedNumberSelection(t *testing.T, a, b string, wantSecond domai
 		{Chunk: domain.Chunk{ID: "variant", DocumentID: "doc-b", Text: textutil.NormalizeForIngest(numberPairPrefix + b)}, Score: .95},
 		{Chunk: domain.Chunk{ID: "other", DocumentID: "doc-c", Text: "Only rail deliveries require a signed receipt."}, Score: .70},
 	}
-	selected, _, err := trimChunksForSynthesis(t.Context(), chunks, 1000, .55, config.SynthesisContextPolicyDiverse)
+	selected, _, err := trimChunksForSynthesis(t.Context(), chunks, 1000, .55, config.SynthesisContextPolicyDiverse, nil)
 	require.NoError(t, err)
 	require.Len(t, selected, len(chunks))
 	assert.Equal(t, wantSecond, selected[1].Chunk.ID)
@@ -150,7 +150,7 @@ func TestNumberGrammarInContext(t *testing.T) {
 		// either side. Assert the class and membership of every run.
 		for _, prefix := range []string{"", "The archivist filed the records. "} {
 			for _, suffix := range []string{"", "; copies are held in storage."} {
-				s := extractMeaningSignals(sanitizeExcerpt(prefix + text + suffix))
+				s := extractMeaningSignals(sanitizeExcerpt(prefix+text+suffix), false)
 				got := make([]classified, 0, len(s.tokens))
 				for _, token := range s.tokens {
 					got = append(got, classified{strings.Join(token.runs, " "), token.class})
@@ -401,5 +401,51 @@ func TestNumberReferenceEndpointEdits(t *testing.T) {
 		{"Page 3/10:48kg was recovered from the cargo.", "Page 3/10:49kg was recovered from the cargo.", true},
 	} {
 		t.Run(tt.a, func(t *testing.T) { assertNumberReferenceDifference(t, tt.a, tt.b, tt.want) })
+	}
+}
+
+func TestNormalizeContextRunesLineKinds(t *testing.T) {
+	const paragraph = string(paragraphRune)
+	for _, tt := range []struct{ name, text, want string }{
+		{"plain spaces", "a  b\t c", "a b c"},
+		{"one line feed", "a\nb", "a\nb"},
+		{"spaces around one line feed", "a \n b", "a\nb"},
+		{"carriage return line feed is one terminator", "a\r\nb", "a\nb"},
+		{"two line feeds", "a\n\nb", "a" + paragraph + "b"},
+		{"blank line with spaces", "a \n \n b", "a" + paragraph + "b"},
+		{"two carriage return line feeds", "a\r\n\r\nb", "a" + paragraph + "b"},
+		{"line separator is a line", "a b", "a\nb"},
+		{"paragraph separator is a paragraph", "a b", "a" + paragraph + "b"},
+		{"next line is a line", "a\u0085b", "a\nb"},
+		{"vertical tab and form feed are two terminators", "a\v\fb", "a" + paragraph + "b"},
+		{"tab between line feeds", "a\n\t\nb", "a" + paragraph + "b"},
+		{"leading and trailing separators are trimmed", "\n\na\n\n", "a"},
+		{"separator beside a mark", "x\u200b\ny", "x\ny"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, string(normalizeContextRunes(tt.text, true)))
+		})
+	}
+}
+
+func TestMeaningSignalsTextUnchangedByLineView(t *testing.T) {
+	for _, text := range []string{
+		"Intro line\nPage 3 of 48\nNext line",
+		"Intro\n\nPage 3 / 10\n\nOutro with 12 crates",
+		"No terms here.\r\nNot approved and never done",
+		"第3页\n共10页\n© 2019 – 2024",
+		"",
+		"single line",
+	} {
+		spaced := strings.NewReplacer("\r\n", " ", "\n", " ", " ", " ", " ", " ").Replace(text)
+		for _, proven := range []bool{false, true} {
+			got := extractMeaningSignals(text, proven)
+			want := extractMeaningSignals(spaced, false)
+			require.Equal(t, strings.ToLower(strings.Join(strings.Fields(spaced), " ")), got.text, "%q proven=%v", text, proven)
+			require.Equal(t, want.text, got.text)
+			require.Equal(t, want.terms, got.terms)
+			require.Equal(t, want.han, got.han)
+			require.Len(t, got.runes, len(want.runes))
+		}
 	}
 }

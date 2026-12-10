@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -227,4 +228,252 @@ func TestHydrateSourceLineBoundariesCapsOneScopedBatch(t *testing.T) {
 	}
 	require.NoError(t, hydrateSourceLineBoundaries(t.Context(), qc, qc.RetrievedChunks))
 	require.Equal(t, 1, calls)
+}
+
+func TestBuildLineView(t *testing.T) {
+	line := func(offset int) domain.SourceLineBoundary {
+		return domain.SourceLineBoundary{Offset: offset, Kind: domain.SourceLineBreak}
+	}
+	paragraph := func(offset int) domain.SourceLineBoundary {
+		return domain.SourceLineBoundary{Offset: offset, Kind: domain.SourceParagraphBreak}
+	}
+	for _, tt := range []struct {
+		name       string
+		text       string
+		boundaries []domain.SourceLineBoundary
+		want       string
+		ok         bool
+	}{
+		{"line breaks become newlines", "Intro line Page 3 of 48 Next line", []domain.SourceLineBoundary{line(10), line(23)}, "Intro line\nPage 3 of 48\nNext line", true},
+		{"paragraph entries keep both newlines", "Intro\n\nPage 3 Next", []domain.SourceLineBoundary{paragraph(5), line(13)}, "Intro\n\nPage 3\nNext", true},
+		{"unknown sidecar", "Intro line Page 3", nil, "", false},
+		{"empty sidecar and no newline carries no evidence", "Intro line Page 3", []domain.SourceLineBoundary{}, "", false},
+		{"offset not on a space", "Intro line Page 3", []domain.SourceLineBoundary{line(3)}, "", false},
+		{"paragraph offset not on a pair", "Intro line Page 3", []domain.SourceLineBoundary{paragraph(5)}, "", false},
+		{"offset out of range", "Intro line Page 3", []domain.SourceLineBoundary{line(40)}, "", false},
+		{"offsets out of order", "a b c", []domain.SourceLineBoundary{line(3), line(1)}, "", false},
+		{"newline beside a line break", "ab \n\ncd", []domain.SourceLineBoundary{line(2)}, "", false},
+		{"newline after a stripped control", "Done. Page 3 of 48 \x00\nnext words", []domain.SourceLineBoundary{line(5), line(18)}, "", false},
+		{"line separator beside a break", "Done. Page 3 of 48 \u2028next words", []domain.SourceLineBoundary{line(5), line(18)}, "", false},
+		{"paragraph separator beside a break", "Done. Page 3 of 48 \u2029next words", []domain.SourceLineBoundary{line(5), line(18)}, "", false},
+		{"stripped control between two breaks", "a \x00 b", []domain.SourceLineBoundary{line(1), line(3)}, "", false},
+		{"controls vanish with their bytes", "Page\x003 \x00of\x0048 Next", []domain.SourceLineBoundary{line(6), line(13)}, "Page3\nof48\nNext", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := buildLineView(tt.text, tt.boundaries)
+			require.Equal(t, tt.ok, ok)
+			require.Equal(t, tt.want, got)
+			if ok {
+				require.True(t, lineViewMatches(sanitizeExcerpt(tt.text), got))
+			}
+		})
+	}
+}
+
+func TestBuildLineViewRejectsSanitizerDivergence(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		body, view string
+		want       bool
+	}{
+		{"space shown as newline", "a b c", "a\nb c", true},
+		{"identical", "a b", "a b", true},
+		{"newline shown as space", "a\n\nb", "a\n b", false},
+		{"other byte changed", "a b", "a\nc", false},
+		{"length differs", "a b", "a\nb ", false},
+		{"marker rewrite changes length", "a <excerpt-1", "a\n‹excerpt-1", false},
+		{"tab is not a line break", "a\tb", "a\nb", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, lineViewMatches(tt.body, tt.view))
+		})
+	}
+	// Excerpt markers and controls beside a break sanitize identically in both
+	// copies, so the view stays valid and the same length as the body.
+	text := "Page 3 <excerpt-1 of\x0048 ‹/excerpt-1 next"
+	marks := []domain.SourceLineBoundary{{Offset: 6, Kind: domain.SourceLineBreak}, {Offset: 17, Kind: domain.SourceLineBreak}}
+	view, ok := buildLineView(text, marks)
+	require.True(t, ok)
+	require.Len(t, view, len(sanitizeExcerpt(text)))
+	require.Equal(t, 2, strings.Count(view, "\n"))
+}
+
+type boundaryCalls struct {
+	calls   int
+	batches [][]domain.ChunkID
+}
+
+func recordingBoundaryReader(record *boundaryCalls, marks []domain.SourceLineBoundary) lineBoundaryReader {
+	return lineBoundaryReader{lookup: func(_ context.Context, hits []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+		record.calls++
+		ids := make([]domain.ChunkID, 0, len(hits))
+		for _, hit := range hits {
+			ids = append(ids, hit.Chunk.ID)
+		}
+		record.batches = append(record.batches, ids)
+		for i := range hits {
+			hits[i].Chunk.SourceLineBoundaries = slices.Clone(marks)
+		}
+		return hits, nil
+	}}
+}
+
+func boundaryCandidates(n int, text string) []domain.ScoredChunk {
+	hits := make([]domain.ScoredChunk, n)
+	for i := range hits {
+		id := "chunk-" + strconv.Itoa(i)
+		hits[i] = domain.ScoredChunk{
+			Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID("doc-" + strconv.Itoa(i)), Text: text + " " + strconv.Itoa(i), VectorIncarnation: "written"},
+			Score: .9 - float64(i)/1000,
+		}
+	}
+	return hits
+}
+
+func TestDiverseSelectionHydratesBeforeTrim(t *testing.T) {
+	marks := []domain.SourceLineBoundary{{Offset: 5, Kind: domain.SourceLineBreak}}
+	run := func(t *testing.T, policy string) (QueryContext, *boundaryCalls) {
+		t.Helper()
+		record := &boundaryCalls{}
+		qc := QueryContext{
+			AnswerMode:      domain.AnswerModeEvidence,
+			RetrievedChunks: boundaryCandidates(3, "Intro line"),
+		}
+		qc.EvidenceVisibility = recordingBoundaryReader(record, marks)
+		cfg := &config.Config{SynthesisContextPolicy: policy, SynthesisContextTokens: 400, PreserveSourceLineBoundaries: true}
+		require.NoError(t, NewSynthesisStage(nil, cfg).Run(t.Context(), &qc))
+		return qc, record
+	}
+
+	diverse, diverseCalls := run(t, config.SynthesisContextPolicyDiverse)
+	require.Equal(t, 1, diverseCalls.calls)
+	require.Equal(t, []domain.ChunkID{"chunk-0", "chunk-1", "chunk-2"}, diverseCalls.batches[0],
+		"the lookup covers every candidate that trimming receives, not only the selected ones")
+	for _, hit := range diverse.RetrievedChunks {
+		require.Equal(t, marks, hit.Chunk.SourceLineBoundaries)
+	}
+
+	// Selected chunks carry what a lookup after trimming would attach.
+	after := QueryContext{RetrievedChunks: boundaryCandidates(3, "Intro line")}
+	after.EvidenceVisibility = recordingBoundaryReader(&boundaryCalls{}, marks)
+	require.NoError(t, hydrateSourceLineBoundaries(t.Context(), &after, diverse.Excerpts))
+	for _, excerpt := range diverse.Excerpts {
+		for i, hit := range diverse.RetrievedChunks {
+			if hit.Chunk.ID == excerpt.Chunk.ID {
+				require.Equal(t, after.RetrievedChunks[i].Chunk.SourceLineBoundaries, hit.Chunk.SourceLineBoundaries)
+			}
+		}
+	}
+
+	// The ranked policy keeps the lookup after trimming, over selected chunks.
+	ranked, rankedCalls := run(t, config.SynthesisContextPolicyRanked)
+	require.Equal(t, 1, rankedCalls.calls)
+	selected := make([]domain.ChunkID, 0, len(ranked.Excerpts))
+	for _, excerpt := range ranked.Excerpts {
+		selected = append(selected, excerpt.Chunk.ID)
+	}
+	require.Equal(t, selected, rankedCalls.batches[0])
+}
+
+func TestDiverseSelectionBoundaryCap(t *testing.T) {
+	marks := []domain.SourceLineBoundary{{Offset: 5, Kind: domain.SourceLineBreak}}
+	record := &boundaryCalls{}
+	qc := QueryContext{
+		AnswerMode:      domain.AnswerModeEvidence,
+		RetrievedChunks: boundaryCandidates(maxSynthesisExcerpts+20, "Intro line"),
+	}
+	qc.EvidenceVisibility = recordingBoundaryReader(record, marks)
+	cfg := &config.Config{SynthesisContextPolicy: config.SynthesisContextPolicyDiverse, PreserveSourceLineBoundaries: true}
+	require.NoError(t, NewSynthesisStage(nil, cfg).Run(t.Context(), &qc))
+	require.Equal(t, 1, record.calls)
+	require.Len(t, record.batches[0], maxSynthesisExcerpts)
+	for i, hit := range qc.RetrievedChunks {
+		if i < maxSynthesisExcerpts {
+			require.Equal(t, marks, hit.Chunk.SourceLineBoundaries, "candidate %d", i)
+		} else {
+			require.Nil(t, hit.Chunk.SourceLineBoundaries, "candidate %d", i)
+		}
+	}
+	views := buildLineViews(qc.RetrievedChunks)
+	require.Len(t, views, len(qc.RetrievedChunks))
+	for i, view := range views {
+		require.Equal(t, i < maxSynthesisExcerpts, view != "", "candidate %d", i)
+	}
+}
+
+func TestSettingsGateSourceLineLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		policy   string
+		preserve bool
+		calls    int
+	}{
+		{"diverse with the flag", config.SynthesisContextPolicyDiverse, true, 1},
+		{"diverse without the flag", config.SynthesisContextPolicyDiverse, false, 0},
+		{"ranked with the flag", config.SynthesisContextPolicyRanked, true, 1},
+		{"ranked without the flag", config.SynthesisContextPolicyRanked, false, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			record := &boundaryCalls{}
+			qc := QueryContext{AnswerMode: domain.AnswerModeEvidence, RetrievedChunks: boundaryCandidates(2, "Intro line")}
+			qc.EvidenceVisibility = recordingBoundaryReader(record, []domain.SourceLineBoundary{{Offset: 5, Kind: domain.SourceLineBreak}})
+			cfg := &config.Config{SynthesisContextPolicy: tt.policy, PreserveSourceLineBoundaries: tt.preserve}
+			require.NoError(t, NewSynthesisStage(nil, cfg).Run(t.Context(), &qc))
+			require.Equal(t, tt.calls, record.calls)
+		})
+	}
+}
+
+func FuzzBuildLineView(f *testing.F) {
+	f.Add("Intro line Page 3 of 48 Next line", uint64(0b11), uint8(1), uint16(10), uint8(1))
+	f.Add("Intro\n\nPage 3 Next", uint64(0b1), uint8(2), uint16(5), uint8(2))
+	f.Add("Page\x003 \x00of\x0048 <excerpt-1 Next", uint64(0xff), uint8(1), uint16(3), uint8(1))
+	f.Add("", uint64(0), uint8(0), uint16(0), uint8(0))
+	f.Fuzz(func(t *testing.T, text string, mask uint64, kind uint8, offset uint16, rawKind uint8) {
+		if len(text) > 4<<10 {
+			t.Skip()
+		}
+		// Boundaries marking each selected space, plus one arbitrary entry that
+		// is usually invalid.
+		var marks []domain.SourceLineBoundary
+		spaces := 0
+		for i := 0; i < len(text); i++ {
+			if text[i] == ' ' {
+				if mask>>(spaces%64)&1 == 1 {
+					marks = append(marks, domain.SourceLineBoundary{Offset: i, Kind: domain.SourceLineBreak})
+				}
+				spaces++
+			}
+		}
+		for _, candidate := range [][]domain.SourceLineBoundary{
+			nil,
+			marks,
+			append(slices.Clone(marks), domain.SourceLineBoundary{Offset: int(offset), Kind: domain.SourceLineBoundaryKind(rawKind)}),
+			{{Offset: int(offset), Kind: domain.SourceLineBoundaryKind(kind)}},
+		} {
+			view, ok := buildLineView(text, candidate)
+			if !ok {
+				require.Empty(t, view)
+				continue
+			}
+			require.NotNil(t, candidate)
+			require.True(t, domain.ValidateSourceLineBoundaries(text, candidate))
+			body := sanitizeExcerpt(text)
+			require.True(t, lineViewMatches(body, view))
+			differing := 0
+			for i := range body {
+				if body[i] != view[i] {
+					differing++
+				}
+			}
+			lineBreaks := 0
+			for _, mark := range candidate {
+				if mark.Kind == domain.SourceLineBreak {
+					lineBreaks++
+				}
+			}
+			require.Equal(t, lineBreaks, differing)
+			require.Equal(t, view[:len(view)/2], lineViewPrefix(view, body[:len(view)/2]))
+		}
+	})
 }

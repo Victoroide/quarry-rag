@@ -40,14 +40,16 @@ type numberGrammar struct {
 	lexemes []numberLexeme
 }
 
+func isLineSeparator(r rune) bool { return r == '\n' || r == paragraphRune }
+
 // Each stored excerpt line has its own lexical context. Normalize word case
 // for alignment after recording the case of each word's initial rune.
-func (x *meaningSignals) extractNumbers() {
+func (x *meaningSignals) extractNumbers(_ bool) {
 	var buffer [64]numberLexeme
 	lexemes := buffer[:0]
 	start := 0
 	for i, r := range x.runes {
-		if r == '\n' {
+		if isLineSeparator(r) {
 			lexemes = x.extractLineNumbers(x.runes[start:i], start, lexemes[:0])
 			start = i + 1
 		}
@@ -55,6 +57,7 @@ func (x *meaningSignals) extractNumbers() {
 	x.extractLineNumbers(x.runes[start:], start, lexemes[:0])
 }
 
+// extractLineNumbers classifies the digit runs of one line.
 func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []numberLexeme) []numberLexeme {
 	if !slices.ContainsFunc(runes, unicode.IsDigit) {
 		for i, r := range runes {
@@ -62,6 +65,22 @@ func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []
 		}
 		return lexemes
 	}
+	lexemes = lexNumberLine(runes, lexemes)
+	g := numberGrammar{runes: runes, lexemes: lexemes}
+	for i := 0; i < len(lexemes); {
+		if lexemes[i].kind != numberDigits {
+			i++
+			continue
+		}
+		class, end := g.classify(i)
+		x.addNumberToken(g, offset, i, end, class)
+		i = end
+	}
+	return lexemes
+}
+
+// lexNumberLine lowercases a line in place and splits it into lexemes.
+func lexNumberLine(runes []rune, lexemes []numberLexeme) []numberLexeme {
 	for i := 0; i < len(runes); {
 		start := i
 		r := runes[i]
@@ -88,30 +107,28 @@ func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []
 		}
 		lexemes = append(lexemes, numberLexeme{start: start, end: i, kind: kind, upper: kind == numberWord && (unicode.IsUpper(r) || unicode.IsTitle(r))})
 	}
-	g := numberGrammar{runes: runes, lexemes: lexemes}
-	for i := 0; i < len(lexemes); {
-		if lexemes[i].kind != numberDigits {
-			i++
+	return lexemes
+}
+
+// addNumberToken records the digit runs of lexemes[from:end] as one token.
+func (x *meaningSignals) addNumberToken(g numberGrammar, offset, from, end int, class numberClass) {
+	token := numberToken{class: class}
+	for _, l := range g.lexemes[from:end] {
+		if l.kind != numberDigits {
 			continue
 		}
-		class, end := g.classify(i)
-		token := numberToken{start: offset + lexemes[i].start, class: class}
-		for _, l := range lexemes[i:end] {
-			if l.kind != numberDigits {
-				continue
-			}
-			run := string(runes[l.start:l.end])
-			token.runs = append(token.runs, run)
-			if x.numbers == nil {
-				x.numbers = make(map[string]struct{})
-			}
-			x.numbers[run] = struct{}{}
-			token.end = offset + l.end
+		if token.runs == nil {
+			token.start = offset + l.start
 		}
-		x.tokens = append(x.tokens, token)
-		i = end
+		run := string(g.runes[l.start:l.end])
+		token.runs = append(token.runs, run)
+		if x.numbers == nil {
+			x.numbers = make(map[string]struct{})
+		}
+		x.numbers[run] = struct{}{}
+		token.end = offset + l.end
 	}
-	return lexemes
+	x.tokens = append(x.tokens, token)
 }
 
 func (g numberGrammar) is(at int, kind numberLexemeKind) bool {

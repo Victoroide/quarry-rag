@@ -120,7 +120,7 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 		if !cut {
 			require.Equal(t, meaningBearingDifference(a, b, false), meaningBearingDifference(b, a, false))
 		}
-		cand, exc := extractMeaningSignals(a), extractMeaningSignals(b)
+		cand, exc := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
 		want := hasMeaningBearingSignalDiff(&cand, &exc, cut)
 		require.Equal(t, meaningBearingDifference(a, b, cut), want)
 		require.Equal(t, want, hasMeaningBearingSignalDiff(&cand, &exc, cut))
@@ -143,7 +143,7 @@ func BenchmarkDiverseSelectionNearDuplicates(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, _, err := trimChunksForSynthesis(b.Context(), in, 2400, .55, config.SynthesisContextPolicyDiverse); err != nil {
+		if _, _, err := trimChunksForSynthesis(b.Context(), in, 2400, .55, config.SynthesisContextPolicyDiverse, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

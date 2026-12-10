@@ -782,7 +782,7 @@ func TestDiverseContextSelectionEdgeCases(t *testing.T) {
 				Score: .9,
 			}
 		}
-		out, trunc, err := trimChunksForSynthesis(t.Context(), chunks, 256, .55, config.SynthesisContextPolicyDiverse)
+		out, trunc, err := trimChunksForSynthesis(t.Context(), chunks, 256, .55, config.SynthesisContextPolicyDiverse, nil)
 		require.NoError(t, err)
 		require.Len(t, out, maxSynthesisExcerpts)
 		require.Len(t, trunc, maxSynthesisExcerpts)
@@ -795,7 +795,7 @@ func TestDiverseContextSelectionEdgeCases(t *testing.T) {
 				Score: .9,
 			}
 		}
-		outTiny, _, err := trimChunksForSynthesis(t.Context(), tinyBudgetChunks, 2, .55, config.SynthesisContextPolicyDiverse)
+		outTiny, _, err := trimChunksForSynthesis(t.Context(), tinyBudgetChunks, 2, .55, config.SynthesisContextPolicyDiverse, nil)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(outTiny), 2)
 	})
@@ -860,9 +860,9 @@ func TestDiverseContextSelectionEdgeCases(t *testing.T) {
 					{Chunk: domain.Chunk{ID: "variant", DocumentID: loc.doc, Index: loc.idx, Text: tc.variant}, Score: .88},
 					{Chunk: domain.Chunk{ID: "unrelated", DocumentID: "doc-b", Index: 0, Text: unrelated}, Score: .60},
 				}
-				rankedOut, _, err := trimChunksForSynthesis(t.Context(), in, 256, .55, config.SynthesisContextPolicyRanked)
+				rankedOut, _, err := trimChunksForSynthesis(t.Context(), in, 256, .55, config.SynthesisContextPolicyRanked, nil)
 				require.NoError(t, err)
-				diverseOut, _, err := trimChunksForSynthesis(t.Context(), in, 256, .55, config.SynthesisContextPolicyDiverse)
+				diverseOut, _, err := trimChunksForSynthesis(t.Context(), in, 256, .55, config.SynthesisContextPolicyDiverse, nil)
 				require.NoError(t, err)
 				require.True(t, strings.Contains(rankedOut[1].Chunk.Text, tc.want), "%s (%s): ranked should keep variant", tc.name, loc.label)
 				require.GreaterOrEqual(t, len(diverseOut), 2, "%s (%s)", tc.name, loc.label)
@@ -880,7 +880,7 @@ func TestDiverseContextSelectionEdgeCases(t *testing.T) {
 			{Chunk: domain.Chunk{ID: "lead", DocumentID: "doc-a", Index: 0, Text: leadCutBase}, Score: .90},
 			{Chunk: domain.Chunk{ID: "variant", DocumentID: "doc-a", Index: 1, Text: cutVariant}, Score: .88},
 			{Chunk: domain.Chunk{ID: "unrelated", DocumentID: "doc-b", Index: 0, Text: unrelated}, Score: .60},
-		}, 256, .55, config.SynthesisContextPolicyDiverse)
+		}, 256, .55, config.SynthesisContextPolicyDiverse, nil)
 		require.NoError(t, err)
 		require.GreaterOrEqual(t, len(outCutVar), 2)
 		require.Equal(t, domain.ChunkID("variant"), outCutVar[1].Chunk.ID)
@@ -947,7 +947,7 @@ func TestDiverseContextSelectionEdgeCases(t *testing.T) {
 					r0, r1, r2 := 0.99, 0.95, 0.90
 					in[0].RerankScore, in[1].RerankScore, in[2].RerankScore = &r0, &r1, &r2
 				}
-				out, _, err := trimChunksForSynthesis(t.Context(), in, 256, .55, config.SynthesisContextPolicyDiverse)
+				out, _, err := trimChunksForSynthesis(t.Context(), in, 256, .55, config.SynthesisContextPolicyDiverse, nil)
 				require.NoError(t, err)
 				require.GreaterOrEqual(t, len(out), 2, "%s unrelated=%.2f", tc.name, unrelatedScore)
 				require.Equal(t, domain.ChunkID("a1"), out[1].Chunk.ID, "%s unrelated=%.2f", tc.name, unrelatedScore)
@@ -1113,7 +1113,7 @@ func TestDiverseContextSelectionEdgeCases(t *testing.T) {
 			{Chunk: domain.Chunk{ID: "nan-lead", DocumentID: "doc-a", Index: 0, Text: "Lead passage."}, Score: math.NaN()},
 			{Chunk: domain.Chunk{ID: "valid-2", DocumentID: "doc-b", Index: 0, Text: "Valid passage."}, Score: .8},
 			{Chunk: domain.Chunk{ID: "weak-3", DocumentID: "doc-c", Index: 0, Text: "Weak passage."}, Score: .2},
-		}, 256, .55, config.SynthesisContextPolicyDiverse)
+		}, 256, .55, config.SynthesisContextPolicyDiverse, nil)
 		require.NoError(t, err)
 		require.Len(t, out, 2)
 		require.Equal(t, []bool{false, false}, trunc)
