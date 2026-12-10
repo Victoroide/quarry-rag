@@ -41,7 +41,10 @@ const (
 //
 // With a schema, every connection (pooled or dedicated) starts with that
 // schema first in its search path, keeps the rest of the login's own path, and
-// is refused when the schema is not the first usable one.
+// is refused when the schema is not the first usable one. Each pooled
+// connection also rechecks the schema when it is handed out, at the cost of one
+// round trip, and is closed when the schema no longer resolves first. Options
+// that prepare connections must set PrepareConn, which runs after that check.
 func NewClientWithSchema(ctx context.Context, databaseURL, schema string, opts ...Option) (*Client, error) {
 	return newBoundClient(ctx, databaseURL, schema, poolConfig, opts)
 }
@@ -86,6 +89,7 @@ func bindMetadataSchemaConfig(ctx context.Context, poolConfig *pgxpool.Config, s
 	}
 	poolConfig.ConnConfig.RuntimeParams["search_path"] = metadataSearchPathValue(schema, probed)
 	poolConfig.ConnConfig.AfterConnect = requireCurrentSchema(schema, poolConfig.ConnConfig.AfterConnect)
+	poolConfig.PrepareConn = requirePooledSchema(schema, poolConfig.PrepareConn)
 	return nil
 }
 
@@ -143,6 +147,34 @@ func requireCurrentSchema(schema string, next pgconn.AfterConnectFunc) pgconn.Af
 			return &metadataSchemaError{detail: "DATABASE_SCHEMA is not the first usable schema; check that it exists and that the login has USAGE on it"}
 		}
 		return nil
+	}
+}
+
+// requirePooledSchema refuses a pooled connection whose first usable schema is
+// no longer the metadata schema, for example after a rename or a revoked USAGE.
+// The check uses the extended protocol with the unnamed statement, as the
+// connection check does, so it accepts every session that check accepts. The
+// check runs before next, so next never sees such a connection. A refused
+// connection is closed and the caller gets ErrMetadataSchema; a connection that
+// cannot be checked is closed and replaced, as after a failed liveness ping.
+func requirePooledSchema(schema string, next func(context.Context, *pgx.Conn) (bool, error)) func(context.Context, *pgx.Conn) (bool, error) {
+	return func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+		var name *string
+		if err := conn.QueryRow(ctx, currentSchemaQuery, pgx.QueryExecModeExec).Scan(&name); err != nil {
+			// The interrupted connection is closed by the pool, and the caller
+			// keeps the identity of its own cancellation.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return false, ctxErr
+			}
+			return false, nil
+		}
+		if name == nil || *name != schema {
+			return false, &metadataSchemaError{detail: "DATABASE_SCHEMA is no longer the first usable schema on a pooled connection; check that it exists and that the login has USAGE on it"}
+		}
+		if next == nil {
+			return true, nil
+		}
+		return next(ctx, conn)
 	}
 }
 

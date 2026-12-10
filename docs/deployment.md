@@ -294,8 +294,16 @@ resolve to different schemas.
   login's own path once over a short-lived connection before it opens its pool.
   Behind a pooler that ignores startup parameters, the server-side default path
   must already put the schema first, or connections are refused.
-- After renaming the schema, update `DATABASE_SCHEMA` (or, without it, the
-  search path) and restart. Admission refuses the old name until then.
+- With `DATABASE_SCHEMA` set, each pooled connection checks that the schema
+  still resolves first before it is handed out, which adds one round trip per
+  acquisition. A connection on which it no longer resolves first is closed and
+  the call is refused; a connection that cannot run the check is replaced, and
+  new connections are refused by the connection check. Without
+  `DATABASE_SCHEMA`, pooled connections are not rechecked. A connection already
+  in use, and a dedicated session already open, keep their path until they
+  finish. Stop the server and the maintenance commands before renaming the
+  schema or revoking `USAGE`, then update `DATABASE_SCHEMA` (or, without it,
+  the search path) and start them again.
 
 #### PostgreSQL writer journal durability
 
