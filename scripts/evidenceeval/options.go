@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 )
 
@@ -27,6 +28,9 @@ type options struct {
 	MaxSpend                                     float64
 	PollDeadline, PollInterval, RequestTimeout   time.Duration
 }
+
+// A default above the request maximum would make the default -k invalid.
+const _ = uint(domain.MaxQueryChunks - defaultK)
 
 func parseOptions(args []string, optIn string) (options, error) {
 	var o options
@@ -44,7 +48,7 @@ func parseOptions(args []string, optIn string) (options, error) {
 	f.StringVar(&o.Annotate, "annotate-report", "", "rescore a prior report offline")
 	f.StringVar(&o.Reviews, "reviews", "", "JSON file of human labels for the prior report")
 	f.IntVar(&o.MaxRequests, "max-requests", 0, "absolute HTTP operation cap across all selected targets")
-	f.IntVar(&o.K, "k", defaultK, "number of ranked results considered for recall")
+	f.IntVar(&o.K, "k", defaultK, fmt.Sprintf("number of ranked results considered for recall, 1 to %d in live mode", domain.MaxQueryChunks))
 	f.Uint64Var(&o.MaxTokens, "max-tokens", 0, "hard provider token ceiling (0 disables)")
 	f.Float64Var(&o.MaxSpend, "max-spend", 0, "hard provider spend ceiling in USD (0 disables)")
 	f.DurationVar(&o.PollDeadline, "poll-deadline", 30*time.Second, "maximum indexing and visibility wait per accepted document")
@@ -53,7 +57,7 @@ func parseOptions(args []string, optIn string) (options, error) {
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
-	if f.NArg() != 0 || o.K < 1 || o.K > 100 || o.MaxRequests < 0 ||
+	if f.NArg() != 0 || o.K < 1 || o.K > domain.MaxQueryChunks || o.MaxRequests < 0 ||
 		math.IsNaN(o.MaxSpend) || math.IsInf(o.MaxSpend, 0) || o.MaxSpend < 0 {
 		return o, errors.New("invalid arguments, rank or budget")
 	}
