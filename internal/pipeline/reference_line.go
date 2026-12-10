@@ -20,6 +20,7 @@ import (
 //	cjk     = ordinal [ [ "/" ] "共" DIGITS ( "页" | "頁" ) ]
 //	ordinal = ( "第" | "제" ) DIGITS suffix | DIGITS ( suffix | "ページ目" )
 //	copy    = cue [ cue2 ] YEAR4 [ rangeDash ( YEAR4 | YEAR2 ) ]
+//	cue     = "copyright" | "©"                                 cue2 = "©" | "(" "c" ")"
 //	framed  = dash DIGITS dash                                  the same dash twice
 //
 // Words are lowercase, and the only whitespace is one space.
@@ -98,7 +99,7 @@ func startsReference(runes []rune, lexemes []numberLexeme) bool {
 	case numberDigits:
 		return true
 	case numberPunctuation:
-		return strings.ContainsRune("©(-–—", text[0])
+		return strings.ContainsRune("©-–—", text[0])
 	}
 	for _, words := range [][]string{referencePageWords, referencePageAbbreviation, {"copyright", "第", "제"}} {
 		for _, w := range words {
@@ -204,7 +205,7 @@ func (p *referenceParser) segment(i int) (end int, class numberClass) {
 		return p.page(i), numberPage
 	case p.word(i, "第", "제") || p.digits(i) > 0:
 		return p.cjk(i), numberPage
-	case p.mark(i) == '©' || p.word(i, "copyright") || p.mark(i) == '(' && p.word(i+1, "c"):
+	case p.mark(i) == '©' || p.word(i, "copyright"):
 		return p.copyright(i), numberCopyright
 	case isReferenceDash(p.mark(i)):
 		return p.framed(i), numberPage
@@ -331,10 +332,11 @@ func (p *referenceParser) copyright(i int) int {
 }
 
 func (p *referenceParser) copyrightCue(i int) int {
-	if p.word(i, "copyright") {
+	switch {
+	case p.word(i, "copyright"), p.mark(i) == '©':
 		return i + 1
 	}
-	return p.symbolCue(i)
+	return -1
 }
 
 // symbolCue returns the end of a © sign or a (c) mark at i, or -1.
