@@ -20,6 +20,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -563,8 +564,8 @@ func TestQueryStreamWriteFailureStopsSynthesis(t *testing.T) {
 }
 
 func TestQueryStreamLogsCompletion(t *testing.T) {
-	logs := captureLeveledLogs(t)
-	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	var logs bytes.Buffer
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	rec := httptest.NewRecorder()
 	streamQueryHandler(streamQueryConfig(), false, nil)(rec, streamQueryRequest(t.Context(), `{"query":"archive","mode":"global"}`))
 	require.Equal(t, http.StatusOK, rec.Code)

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -232,9 +233,7 @@ func TestExportErrorsDoNotLogCredentialsOrResponseBody(t *testing.T) {
 			}))
 			defer server.Close()
 			var logs bytes.Buffer
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-			t.Cleanup(func() { slog.SetDefault(previous) })
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 			shutdown, err := Setup(t.Context(), config.TracingConfig{LangSmith: config.LangSmithConfig{Enabled: true, APIKey: "fixture-secret-key", Endpoint: server.URL}}, "test")
 			require.NoError(t, err)
 			_, span := otel.Tracer("test").Start(t.Context(), "request")

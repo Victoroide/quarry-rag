@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/logctx"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -33,9 +34,7 @@ func TestRecoveryReturnsJSON(t *testing.T) {
 func captureMiddlewareLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&output, nil))))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&output, nil))))
 	return &output
 }
 

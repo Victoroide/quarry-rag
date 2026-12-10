@@ -36,6 +36,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	s3store "github.com/Victoroide/quarry-rag/internal/store/s3"
 	"github.com/Victoroide/quarry-rag/internal/subjectauth"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/Victoroide/quarry-rag/internal/worker"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -517,9 +518,7 @@ func TestGrantsModeEndToEndIsolationCutoverAuditAndRedaction(t *testing.T) {
 	)
 
 	var logBuf bytes.Buffer
-	prevLog := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
-	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 
 	prevTracer := otel.GetTracerProvider()
 	spanRec := tracetest.NewSpanRecorder()
@@ -874,9 +873,7 @@ func TestGrantsRequestFailureTelemetryRedaction(t *testing.T) {
 	failure := &pgconn.PgError{Code: "22000", Message: strings.Join(canaries[:2], " "), Detail: strings.Join(canaries[2:], " ")}
 
 	var logs bytes.Buffer
-	prevLog := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
-	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 	prevTracer := otel.GetTracerProvider()
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))

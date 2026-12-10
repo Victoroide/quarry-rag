@@ -19,6 +19,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
 	"github.com/Victoroide/quarry-rag/internal/subjectauth"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
@@ -88,9 +89,7 @@ func TestRequireAuthzModeFailsClosedOnMismatchOrUnavailable(t *testing.T) {
 
 func TestLoggingWithRouteTemplatesAndTracingRedaction(t *testing.T) {
 	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&buf, nil))))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&buf, nil))))
 
 	const sampleDocUUID = "8f1d45e9-1111-4444-8888-abcdef123456"
 	var sawCapture, sawRedact bool

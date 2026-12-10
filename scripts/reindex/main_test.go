@@ -5,22 +5,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 )
 
 func TestExitCode(t *testing.T) {
 	var logs bytes.Buffer
-	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(previous)
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	})
+	testutil.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	for _, tc := range []struct {
 		name string

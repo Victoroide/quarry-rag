@@ -14,6 +14,7 @@ import (
 	"github.com/Victoroide/quarry-rag/client"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/testutil/grantse2e"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -192,9 +193,7 @@ func (b *lockedGrantsLog) String() string {
 func captureGrantsTelemetry(t *testing.T) (*lockedGrantsLog, *tracetest.SpanRecorder) {
 	t.Helper()
 	logs := &lockedGrantsLog{}
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 	oldTracer := otel.GetTracerProvider()
 	spans := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))

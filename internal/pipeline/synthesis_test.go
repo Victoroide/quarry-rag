@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"math"
 	"regexp"
@@ -21,6 +20,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/aws/smithy-go"
@@ -92,9 +92,7 @@ func TestRerankFallbackPreservesEvidenceAndOmitsScores(t *testing.T) {
 			in := []domain.ScoredChunk{sc("a", .9), sc("b", .8)}
 			qc := &QueryContext{OriginalQuery: "private question", RetrievedChunks: in, TopScore: .9}
 			var logs bytes.Buffer
-			old, flags := slog.Default(), log.Flags()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-			defer func() { slog.SetDefault(old); log.SetFlags(flags) }()
+			testutil.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
 			r := rerankerFunc(func(ctx context.Context, _ string, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
 				if mode == "api error" {
 					return nil, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "private question"}
@@ -286,9 +284,7 @@ func TestSynthesisTimeoutCancelsUpstream(t *testing.T) {
 }
 func TestQueryTextIsNotLogged(t *testing.T) {
 	var buf bytes.Buffer
-	old, flags := slog.Default(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer func() { slog.SetDefault(old); log.SetFlags(flags) }()
+	testutil.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	qc := &QueryContext{OriginalQuery: "private archive question 927"}
 	store := memory.NewFakeVectorStore()
 	require.NoError(t, store.Upsert(t.Context(), "", []domain.Chunk{{ID: "chunk", DocumentID: "document", Text: "Archive evidence", Embedding: []float32{1, 0}}}))
