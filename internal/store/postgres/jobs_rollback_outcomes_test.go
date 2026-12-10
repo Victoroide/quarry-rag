@@ -15,7 +15,14 @@ import (
 
 func requirePromptIngestRollback(ctx context.Context, t *testing.T, c *Client, observer *pgx.Conn, trace *ingestTxTrace) {
 	t.Helper()
-	rollback := requireIngestRollback(ctx, t, trace)
+	requirePromptRollbackWithin(ctx, t, c, observer, trace, ingestTxRollbackTimeout)
+}
+
+// requirePromptRollbackWithin asserts one rollback bounded by limit that the
+// server answered, so the pooled connection is reused.
+func requirePromptRollbackWithin(ctx context.Context, t *testing.T, c *Client, observer *pgx.Conn, trace *ingestTxTrace, limit time.Duration) {
+	t.Helper()
+	rollback := requireRollbackWithin(ctx, t, trace, limit)
 	require.NoError(t, trace.rollbackErr)
 	require.Equal(t, "ROLLBACK", trace.rollbackTag)
 	requireRecoveredIngestPool(ctx, t, c, observer, rollback.pid, false)
