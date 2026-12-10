@@ -26,6 +26,7 @@ Notable changes are grouped by release.
 
 ### Changed
 
+- Fuzz runs minimize each new interesting input for at most ten executions, so hosted runs spend their budget on new inputs; `FUZZMINIMIZETIME` overrides the bound.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse` and `PRESERVE_SOURCE_LINE_BOUNDARIES`, diverse selection treats spaced page ranges, word and spaced totals, framed footers, bare CJK page counts and spaced copyright ranges as incidental when stored line boundaries show the line holds only such references. With this pair of settings the source line lookup runs before selection instead of after it.
 
 ### Fixed
