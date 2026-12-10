@@ -478,6 +478,11 @@ func testHostedBindingDeadlock(t *testing.T, migrationMillis int, registrationTi
 		migrationVictim = true
 		registrationErr = receive(ctx, t, registrationDone, "registration")
 	case registrationErr = <-registrationDone:
+		// A migration victim releases its locks when it rolls back, which lets
+		// the registration succeed at about the time the migration returns, so
+		// the arrival order does not name the victim. The registration is the
+		// victim only when it failed.
+		migrationVictim = registrationErr == nil
 		migrationErr = receive(ctx, t, migrationDone, "migration")
 	case <-ctx.Done():
 		t.Fatal("the lock cycle was not resolved")
