@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -122,9 +123,8 @@ func (h *harness) profileFile(name string, profile domain.EmbeddingProfile) stri
 	return path
 }
 
-func (h *harness) run(opts options) (map[string]any, error) {
+func (h *harness) runTo(opts options, out io.Writer) error {
 	h.t.Helper()
-	var out bytes.Buffer
 	if opts.MaxDocuments == 0 {
 		base := defaultOptions()
 		base.Generation, base.Profile, base.TargetStore, base.TargetIndex = opts.Generation, opts.Profile, opts.TargetStore, opts.TargetIndex
@@ -135,7 +135,13 @@ func (h *harness) run(opts options) (map[string]any, error) {
 		base.After, base.PruneAfter, base.ConfirmTargetDrained = opts.After, opts.PruneAfter, opts.ConfirmTargetDrained
 		opts = base
 	}
-	err := execute(h.t.Context(), h.deps, opts, &out, 10*time.Millisecond)
+	return execute(h.t.Context(), h.deps, opts, out, 10*time.Millisecond)
+}
+
+func (h *harness) run(opts options) (map[string]any, error) {
+	h.t.Helper()
+	var out bytes.Buffer
+	err := h.runTo(opts, &out)
 	var report map[string]any
 	if out.Len() > 0 {
 		require.NoError(h.t, json.Unmarshal(out.Bytes(), &report), out.String())
