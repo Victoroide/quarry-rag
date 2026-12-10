@@ -15,7 +15,8 @@ import (
 
 // ErrMetadataSchema reports that a connection or transaction does not resolve
 // the configured metadata schema. The text never includes the schema name or
-// connection values.
+// connection values. It does not report connection failures, which match
+// ErrConnect.
 var ErrMetadataSchema = errors.New("postgres: metadata schema binding refused")
 
 type metadataSchemaError struct {
@@ -90,17 +91,11 @@ func bindMetadataSchemaConfig(ctx context.Context, poolConfig *pgxpool.Config, s
 }
 
 func probeSearchPath(ctx context.Context, connConfig *pgx.ConnConfig) (string, error) {
-	probeErr := func(detail string) error {
-		failure := &metadataSchemaError{detail: detail}
-		// The driver text can carry host, user and database values.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return errors.Join(failure, ctxErr)
-		}
-		return failure
-	}
+	// The probe is set mode's first connection. It reports failures as the
+	// unset-mode ping does, so the same failure reads the same in both modes.
 	conn, err := pgx.ConnectConfig(ctx, connConfig.Copy())
 	if err != nil {
-		return "", probeErr("cannot connect to read the search path")
+		return "", connectFailure(ctx, "ping", err)
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), metadataProbeTimeout)
@@ -109,7 +104,7 @@ func probeSearchPath(ctx context.Context, connConfig *pgx.ConnConfig) (string, e
 	}()
 	var probed string
 	if err = conn.QueryRow(ctx, `SELECT pg_catalog.current_setting('search_path')`).Scan(&probed); err != nil {
-		return "", probeErr("cannot read the search path")
+		return "", connectFailure(ctx, "ping", err)
 	}
 	return probed, nil
 }

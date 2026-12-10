@@ -84,6 +84,17 @@ func connectFailure(ctx context.Context, step string, err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, ErrMetadataSchema) {
+		refusal := ErrMetadataSchema
+		var schemaErr *metadataSchemaError
+		if errors.As(err, &schemaErr) {
+			refusal = schemaErr
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(refusal, ctxErr)
+		}
+		return refusal
+	}
 	walk := connectWalk{budget: maxConnectBranches}
 	walk.collect(err)
 

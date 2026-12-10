@@ -519,3 +519,23 @@ func TestConnectFailureStepLabel(t *testing.T) {
 	require.Equal(t, "postgres: connection failed", ErrConnect.Error())
 	require.False(t, strings.Contains(ErrConnect.Error(), "ping"))
 }
+
+func TestConnectFailurePreservesMetadataSchemaRefusal(t *testing.T) {
+	refusal := &metadataSchemaError{detail: "the schema is not usable"}
+	wrapped := fmt.Errorf("failed to connect to `user=%s database=%s`: %w", configTestUser, configTestDatabase, refusal)
+
+	got := connectFailure(t.Context(), "ping", wrapped)
+	require.ErrorIs(t, got, ErrMetadataSchema)
+	require.NotErrorIs(t, got, ErrConnect)
+	require.Equal(t, refusal.Error(), got.Error())
+	require.NotContains(t, got.Error(), configTestUser)
+	require.NotContains(t, got.Error(), configTestDatabase)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	gotCanceled := connectFailure(canceled, "ping", fmt.Errorf("connect %s: %w", configTestHost, ErrMetadataSchema))
+	require.ErrorIs(t, gotCanceled, ErrMetadataSchema)
+	require.ErrorIs(t, gotCanceled, context.Canceled)
+	require.NotErrorIs(t, gotCanceled, ErrConnect)
+	require.NotContains(t, gotCanceled.Error(), configTestHost)
+}
