@@ -415,6 +415,32 @@ func TestMaxChunksIsClamped(t *testing.T) {
 	}
 }
 
+func TestQueryRejectsMaxChunksOutOfRange(t *testing.T) {
+	for _, body := range []string{
+		`{"query":"archive","max_chunks":-1}`,
+		`{"query":"archive","max_chunks":101}`,
+	} {
+		t.Run("reject/"+body, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			validationQueryHandler(10)(rec, validationJSONRequest(t, "/query", body))
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			var apiErr APIError
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &apiErr))
+			require.Equal(t, APIError{Error: "validation", Message: "max_chunks must be between 0 and 100"}, apiErr)
+		})
+	}
+	for _, body := range []string{
+		`{"query":"archive","max_chunks":0}`,
+		`{"query":"archive","max_chunks":100}`,
+	} {
+		t.Run("accept/"+body, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			validationQueryHandler(10)(rec, validationJSONRequest(t, "/query", body))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+	}
+}
+
 func TestStrictJSONBodyLimitsAndSyntax(t *testing.T) {
 	for _, tc := range []struct {
 		body string

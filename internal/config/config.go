@@ -562,8 +562,8 @@ func (c *Config) validate() error {
 	if math.IsNaN(c.LocalRetrievalThreshold) || math.IsInf(c.LocalRetrievalThreshold, 0) || c.LocalRetrievalThreshold < 0 || c.LocalRetrievalThreshold > 1 {
 		return fmt.Errorf("config: LOCAL_RETRIEVAL_THRESHOLD must be between 0 and 1")
 	}
-	if c.MaxChunksPerQuery < 1 || c.MaxChunksPerQuery > 100 {
-		return fmt.Errorf("config: MAX_CHUNKS_PER_QUERY must be between 1 and 100")
+	if c.MaxChunksPerQuery < 1 || c.MaxChunksPerQuery > domain.MaxQueryChunks {
+		return fmt.Errorf("config: MAX_CHUNKS_PER_QUERY must be between 1 and %d", domain.MaxQueryChunks)
 	}
 	if c.MaxUploadBytes < 1 || c.MaxUploadBytes > 100<<20 {
 		return fmt.Errorf("config: MAX_UPLOAD_BYTES must be between 1 and 104857600")

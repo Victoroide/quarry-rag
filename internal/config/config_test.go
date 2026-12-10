@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
 )
 
 func TestLoadRejectsInvalidSynthesisBudget(t *testing.T) {
@@ -328,6 +330,7 @@ func TestValidateOperationalBounds(t *testing.T) {
 		{"overlap", func(c *Config) { c.ChunkOverlap = c.ChunkTokenSize }},
 		{"threshold", func(c *Config) { c.LocalRetrievalThreshold = 2 }},
 		{"chunks", func(c *Config) { c.MaxChunksPerQuery = -1 }},
+		{"chunks above request maximum", func(c *Config) { c.MaxChunksPerQuery = domain.MaxQueryChunks + 1 }},
 		{"upload", func(c *Config) { c.MaxUploadBytes = 0 }},
 		{"dimensions", func(c *Config) { c.EmbeddingDimensions = 3 }},
 		{"synthesis", func(c *Config) { c.SynthesisModel = "unknown" }},
@@ -339,6 +342,14 @@ func TestValidateOperationalBounds(t *testing.T) {
 				t.Fatal("invalid configuration accepted")
 			}
 		})
+	}
+}
+
+func TestValidateAcceptsRequestMaximumChunks(t *testing.T) {
+	c := baseValidConfig()
+	c.MaxChunksPerQuery = domain.MaxQueryChunks
+	if err := c.validate(); err != nil {
+		t.Fatalf("expected MaxChunksPerQuery=%d to validate, got %v", domain.MaxQueryChunks, err)
 	}
 }
 
