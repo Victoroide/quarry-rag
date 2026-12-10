@@ -25,8 +25,13 @@ type admittedFixture struct {
 // its ingestion job pending.
 func admitFixture(t *testing.T, c *Client, identity string) admittedFixture {
 	t.Helper()
+	return admitFixtureContext(t.Context(), t, c, identity)
+}
+
+func admitFixtureContext(ctx context.Context, t *testing.T, c *Client, identity string) admittedFixture {
+	t.Helper()
 	f := admittedFixture{id: fixtureShapedID(), receipt: uuid.NewString()}
-	accepted, err := c.AcceptDocument(t.Context(), fixtureRequest(f.id, f.receipt, identity))
+	accepted, err := c.AcceptDocument(ctx, fixtureRequest(f.id, f.receipt, identity))
 	require.NoError(t, err)
 	require.Equal(t, domain.AcceptAccepted, accepted.Outcome)
 	f.incarnation = accepted.Incarnation
@@ -46,7 +51,12 @@ func completeFixture(t *testing.T, c *Client, f admittedFixture, identity string
 
 func deleteFixture(t *testing.T, c *Client, f admittedFixture, identity string) string {
 	t.Helper()
-	state, err := c.DeleteEvaluationFixture(t.Context(), f.id, f.receipt, f.incarnation, identity, func(context.Context) error { return nil })
+	return deleteFixtureContext(t.Context(), t, c, f, identity)
+}
+
+func deleteFixtureContext(ctx context.Context, t *testing.T, c *Client, f admittedFixture, identity string) string {
+	t.Helper()
+	state, err := c.DeleteEvaluationFixture(ctx, f.id, f.receipt, f.incarnation, identity, func(context.Context) error { return nil })
 	require.NoError(t, err)
 	return state
 }

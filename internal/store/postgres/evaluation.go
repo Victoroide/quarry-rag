@@ -86,7 +86,7 @@ func (c *Client) DeleteEvaluationFixture(ctx context.Context, id domain.Document
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if gateErr := c.gateWriter(ctx, tx); gateErr != nil {
 		return "", gateErr
 	}
