@@ -328,7 +328,7 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 	if req.SupportsScopedVectors && c.vectorDimensions.Load() == 0 {
 		query := `SELECT document_deletion_active_shared()`
 		if owned {
-			query = `SELECT grant_catalog_corpus_authz_mode() = 'grants' OR document_deletion_active_shared()`
+			query = `SELECT ` + c.metadataName(`grant_catalog_corpus_authz_mode()`) + ` = 'grants' OR document_deletion_active_shared()`
 		}
 		if err = tx.QueryRow(ctx, query).Scan(&scoped); err != nil {
 			return result, fmt.Errorf("postgres: read deletion mode: %w", err)
