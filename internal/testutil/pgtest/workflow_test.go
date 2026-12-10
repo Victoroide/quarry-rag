@@ -81,9 +81,9 @@ func TestWorkflowServicesUseTheLocalImages(t *testing.T) {
 }
 
 // TestWorkflowServicesRunWithoutDurability keeps the race job's disposable
-// database services on the settings that skip crash durability. Tests that
-// need durable servers start their own through StartReplication or
-// StartIsolated.
+// database services on the settings that skip crash durability, and keeps
+// the job checking them before the suite runs. Tests that need durable
+// servers start their own through StartReplication or StartIsolated.
 func TestWorkflowServicesRunWithoutDurability(t *testing.T) {
 	job := loadRaceJob(t)
 	want := []string{"postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"}
@@ -92,6 +92,14 @@ func TestWorkflowServicesRunWithoutDurability(t *testing.T) {
 			t.Errorf("the %s service command is %q, want %q", name, got, want)
 		}
 	}
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, "current_setting('full_page_writes')") &&
+			strings.Contains(step.Run, `"$POSTGRES_CONTAINER" "$PGVECTOR_CONTAINER"`) &&
+			strings.Contains(step.Run, "grep -Fx 'off off off'") {
+			return
+		}
+	}
+	t.Error("the race job must check that both database services run without durability before the suite")
 }
 
 func TestWorkflowRunsReportToolWithRaceDetection(t *testing.T) {

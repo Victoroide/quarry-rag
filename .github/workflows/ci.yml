@@ -110,6 +110,11 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc 'SELECT version()'
           docker exec "$PGVECTOR_CONTAINER" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT name || ' ' || default_version FROM pg_available_extensions WHERE name = 'vector'" | grep -Fx 'vector 0.8.7'
           docker exec --user root "$PGVECTOR_CONTAINER" localedef --no-archive -i es_ES -f UTF-8 es_ES.utf8
+          for container in "$POSTGRES_CONTAINER" "$PGVECTOR_CONTAINER"; do
+            docker exec "$container" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc \
+              "SELECT concat_ws(' ', current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'))" |
+              grep -Fx 'off off off'
+          done
       - name: Test the report tool
         run: |
           go test -race -count=1 ./.github/scripts/testreport
