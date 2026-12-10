@@ -9,6 +9,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -98,6 +99,18 @@ func ingestRollbackDatabase(t *testing.T, tracer pgx.QueryTracer) (*Client, *pgx
 	t.Helper()
 	c := jobsDatabase(t, WithQueryTracer(tracer), configureIngestRollbackPool)
 	observer, ctx := ingestRollbackObserver(t, c)
+	return c, observer, ctx
+}
+
+func vectorRollbackDatabase(t *testing.T, tracer pgx.QueryTracer) (*Client, *pgx.Conn, context.Context) {
+	t.Helper()
+	c, err := NewClient(t.Context(), pgtest.StartVector(t), WithQueryTracer(tracer), configureIngestRollbackPool)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, c.Close(context.Background())) })
+	require.NoError(t, c.RunMigrations(t.Context()))
+	observer, ctx := ingestRollbackObserver(t, c)
+	_, err = NewVectorStore(ctx, c, 3)
+	require.NoError(t, err)
 	return c, observer, ctx
 }
 

@@ -509,7 +509,7 @@ func (c *Client) pinVectorGeneration(ctx context.Context, generation, store, tar
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	switch bindMode {
 	case legacyBindAlways:
 		if generation == LegacyGeneration {
