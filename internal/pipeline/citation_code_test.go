@@ -9,6 +9,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var dedentedFenceAnswers = []struct {
+	name, answer string
+	ranges       [][2]int
+	offset       int
+}{
+	{
+		name:   "answer 1 list fence dedent to sibling",
+		answer: "1. Install:\n    ```bash\n    npm i x\n2. Run:\n```\nrun\n```\nThen restart [1].",
+		ranges: [][2]int{{44, 55}},
+		offset: 69,
+	},
+	{
+		name:   "answer 2 list fence dedent after blank",
+		answer: "1. Install:\n    ```bash\n    npm i x\n\n```\nrun\n```\nThen restart [1].",
+		ranges: [][2]int{{37, 48}},
+		offset: 62,
+	},
+	{
+		name:   "answer 3 indented code block fence dedent",
+		answer: "Example:\n\n    ```\n    raw\n\n```\nx\n```\nThen [1].",
+		ranges: [][2]int{{27, 36}},
+		offset: 42,
+	},
+}
+
 func TestCitationCodeRanges(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
@@ -47,7 +72,7 @@ func TestCitationCodeRanges(t *testing.T) {
 		{"indented backtick in info string is not an opener", "    ```a`b\n   ```\nx\n   ```\n`c`", []string{"```\nx\n   ```", "`c`"}},
 		{"tab indent is not a fence", "\t```\nx[0]\n\t```", nil},
 		{"inline span inside unrecognized fence", "    ```bash\n    `x[0]`\n   ``` \n`y[0]` [1]", []string{"`y[0]`"}},
-		{"unclosed four-space fence", "    ```bash\n`x[0]`\nThen [1].", nil},
+		{"unclosed four-space fence", "    ```bash\n`x[0]`\nThen [1].", []string{"`x[0]`"}},
 		{"CRLF straddle fences", "1. Install:\r\n    ```bash\r\n    npm i x[0]\r\n   ```\r\n- Next:\r\n  ```bash\r\n  npm i y[0]\r\n    ```\r\nThen [1].", []string{"```bash\r\n  npm i y[0]\r\n    ```"}},
 		{"fence inside a block quote is not recognized", "> ```\n> x[0]\n> ```", nil},
 		{"backtick in the info string is not a fence", "```a`b\nx[0]", nil},
@@ -67,6 +92,213 @@ func TestCitationCodeRanges(t *testing.T) {
 		})
 	}
 	require.Equal(t, [][2]int{{2, 8}}, citationCodeRanges("a `b[0]` c"))
+}
+
+func TestCitationCodeRangesEndUnrecognizedFenceAtDedent(t *testing.T) {
+	for _, tc := range dedentedFenceAnswers {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.offset, strings.LastIndex(tc.answer, "[1]"))
+			ranges := citationCodeRanges(tc.answer)
+			require.Equal(t, tc.ranges, ranges)
+			require.False(t, inCitationCode(tc.offset, ranges))
+
+			crlf := strings.ReplaceAll(tc.answer, "\n", "\r\n")
+			crlfRanges := citationCodeRanges(crlf)
+			crlfOffset := strings.LastIndex(crlf, "[1]")
+			require.Len(t, crlfRanges, 1)
+			wantBlock := strings.ReplaceAll(tc.answer[tc.ranges[0][0]:tc.ranges[0][1]], "\n", "\r\n")
+			require.Equal(t, wantBlock, crlf[crlfRanges[0][0]:crlfRanges[0][1]])
+			require.False(t, inCitationCode(crlfOffset, crlfRanges))
+
+			tilde := strings.ReplaceAll(tc.answer, "```", "~~~")
+			tildeRanges := citationCodeRanges(tilde)
+			require.Equal(t, tc.ranges, tildeRanges)
+			require.False(t, inCitationCode(tc.offset, tildeRanges))
+		})
+	}
+}
+
+func TestCitationCodeRangesDedentControls(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		offset     int
+		wantInside bool
+		wantSpans  []string
+		// wantNoRanges asserts that no code range is reported at all.
+		wantNoRanges bool
+	}{
+		{
+			name:       "thematic break before two-space fence",
+			text:       "- - -\n  ```\nliteral\n```\nThen [1].",
+			offset:     29,
+			wantInside: false,
+		},
+		{
+			name:       "non-one ordered continuation before three-space fence",
+			text:       "Paragraph text\n2. continuation\n   ```\nliteral\n```\nThen [1].",
+			offset:     55,
+			wantInside: false,
+		},
+		{
+			name:       "block quote before ordered list",
+			text:       "> Quote\n2. Second\n   ```\n   literal [01]\n    ```\nThen [1].",
+			offset:     54,
+			wantInside: false,
+		},
+		{
+			name:       "quoted ordered heading before outside paragraph",
+			text:       "> 1. # Heading\nOutside paragraph\n2. continuation\n   ```\nliteral [01]\n```\nThen [1].",
+			offset:     78,
+			wantInside: false,
+		},
+		{
+			name:       "nested quoted heading before outside paragraph",
+			text:       "> > # Heading\nOutside paragraph\n2. continuation\n   ```\nliteral [01]\n```\nThen [1].",
+			offset:     77,
+			wantInside: false,
+		},
+		{
+			name:       "quoted empty bullet before outside paragraph",
+			text:       "> -\nOutside paragraph\n2. continuation\n   ```\nliteral [01]\n```\nThen [1].",
+			offset:     67,
+			wantInside: false,
+		},
+		{
+			name:       "unclosed nested quoted fence before outside paragraph",
+			text:       "> > ~~~\n> > code\nOutside paragraph\n2. continuation\n   ```\nliteral [01]\n```\nThen [1].",
+			offset:     80,
+			wantInside: false,
+		},
+		{
+			name:       "compact self-closing raw tag before fence",
+			text:       "<script/>\n1. Raw content\n   ```\nliteral [01]\n```\n\nThen [1].",
+			offset:     55,
+			wantInside: false,
+		},
+		{
+			name:       "lazy quote continuation before ordered list",
+			text:       "> Quote\nLazy continuation\n2) Item\n   ~~~\n   literal [01]\n    ~~~\nThen [1].",
+			offset:     70,
+			wantInside: false,
+		},
+		{
+			name:       "terminated comment before ordered list",
+			text:       "<!-- comment\n -->\n2. Item\n   ```\n   literal [01]\n    ```\nThen [1].",
+			offset:     62,
+			wantInside: false,
+		},
+		{
+			name:       "four-space opener closed at four spaces",
+			text:       "1. Step:\n    ```\n    code [01]\n    ```\nThen [1].",
+			wantInside: false,
+		},
+		{
+			name:       "four-space opener closed at two spaces",
+			text:       "1. Step:\n    ```\n    code [01]\n  ```\nThen [1].",
+			wantInside: false,
+		},
+		{
+			name:       "blank CRLF line keeps wait",
+			text:       "1. Step:\r\n    ```\r\n    a\r\n\r\n    b\r\n    ```\r\nThen [1].",
+			wantInside: false,
+		},
+		{
+			name:       "whitespace-only CRLF line keeps wait",
+			text:       "1. Step:\r\n    ```\r\n    a\r\n \t \r\n    b\r\n    ```\r\nThen [1].",
+			wantInside: false,
+		},
+		{
+			name:       "tab counts four columns and keeps wait",
+			text:       "1. Step:\n    ```\n\tcode\n    ```\nThen [1].",
+			wantInside: false,
+		},
+		{
+			name:       "space then tab advances to column four and keeps wait",
+			text:       "1. Step:\n    ```\n \tcode\n    ```\nThen [1].",
+			wantInside: false,
+		},
+		{
+			name:         "two-space inline span stays inside wait",
+			text:         "1. Step:\n    ```\n  `x[0]`\n    ```\nThen [1].",
+			wantInside:   false,
+			wantNoRanges: true,
+		},
+		{
+			name:       "one-space inline span ends wait",
+			text:       "1. Step:\n    ```\n `x[0]`\nThen [1].",
+			wantInside: false,
+			wantSpans:  []string{"`x[0]`"},
+		},
+		{
+			// Intended change from prior behavior: a flush-left delimiter ends
+			// the four-space wait without being consumed and opens a new fence,
+			// matching CommonMark.
+			name:       "flush-left delimiter after four-space opener opens new fence",
+			text:       "1. Step:\n    ```\n    code\n```\nThen [1].",
+			wantInside: true,
+		},
+		{
+			// Intended change from prior behavior: a one-space delimiter ends
+			// the four-space wait without being consumed and opens a new fence.
+			name:       "one-space delimiter after four-space opener opens new fence",
+			text:       "1. Step:\n    ```\n    code\n ```\nThen [1].",
+			wantInside: true,
+		},
+		{
+			name:       "flush-left tilde delimiter after four-space opener opens new fence",
+			text:       "1. Step:\n    ~~~\n    code\n~~~\nThen [1].",
+			wantInside: true,
+		},
+		{
+			name:       "two-space tilde closer after four-space opener is consumed",
+			text:       "1. Step:\n    ~~~\n    code\n  ~~~\nThen [1].",
+			wantInside: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offset := strings.LastIndex(tc.text, "[1]")
+			require.GreaterOrEqual(t, offset, 0)
+			if tc.offset > 0 {
+				require.Equal(t, tc.offset, offset)
+			}
+			ranges := citationCodeRanges(tc.text)
+			require.Equal(t, tc.wantInside, inCitationCode(offset, ranges))
+			if tc.wantSpans != nil {
+				var got []string
+				for _, r := range ranges {
+					got = append(got, tc.text[r[0]:r[1]])
+				}
+				require.Equal(t, tc.wantSpans, got)
+			}
+			if tc.wantNoRanges {
+				require.Empty(t, ranges)
+			}
+		})
+	}
+}
+
+func TestFinalizeCitationsPreserveCodeAfterDedentedFence(t *testing.T) {
+	for _, tc := range dedentedFenceAnswers {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.offset, strings.LastIndex(tc.answer, "[1]"))
+			for _, streaming := range []bool{false, true} {
+				for _, preserve := range []bool{false, true} {
+					got, citations := preservingFinalize(t, tc.answer, 1, streaming, preserve)
+					require.Equal(t, tc.answer, got)
+					require.Equal(t, []int{tc.offset}, citationOffsets(citations))
+				}
+			}
+		})
+	}
+	t.Run("marker inside recovered top-level fence stays literal", func(t *testing.T) {
+		answer := strings.Replace(dedentedFenceAnswers[0].answer, "\nrun\n", "\nrun [01]\n", 1)
+		offset := strings.LastIndex(answer, "[1]")
+		for _, streaming := range []bool{false, true} {
+			got, citations := preservingFinalize(t, answer, 1, streaming, true)
+			require.Equal(t, answer, got)
+			require.Equal(t, []int{offset}, citationOffsets(citations))
+		}
+	})
 }
 
 func TestInCitationCode(t *testing.T) {
