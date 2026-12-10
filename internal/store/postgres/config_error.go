@@ -14,6 +14,8 @@ var ErrInvalidConfig = errors.New("postgres: invalid connection configuration")
 const (
 	configErrorPrefix   = "postgres: configure pool: "
 	invalidConfigDetail = "invalid connection string"
+
+	invalidSettingNameDetail = "invalid setting name; a connection URI must use the postgres or postgresql scheme"
 )
 
 type configError struct {
@@ -91,4 +93,44 @@ func matchParseFailure(text, message string, static bool) bool {
 		return true
 	}
 	return rest == "" || strings.HasPrefix(rest, " (")
+}
+
+// checkSettingNames rejects a runtime parameter whose name is not shaped like
+// a PostgreSQL setting name. When pgx reads a URI as keyword/value settings,
+// the first name holds the URI up to the first equals sign, including any
+// credentials. The error names neither the setting nor any value.
+func checkSettingNames(params map[string]string) error {
+	for name := range params {
+		if !validSettingName(name) {
+			return &configError{detail: invalidSettingNameDetail}
+		}
+	}
+	return nil
+}
+
+// validSettingName reports whether name is one or more identifiers joined by
+// dots. An identifier starts with an ASCII letter, an underscore or a byte of
+// 0x80 or above, and continues with those, digits or a dollar sign. This
+// accepts every startup parameter name PostgreSQL accepts, and more.
+func validSettingName(name string) bool {
+	componentStart := true
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '.':
+			if componentStart {
+				return false
+			}
+			componentStart = true
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_', c >= 0x80:
+			componentStart = false
+		case (c >= '0' && c <= '9') || c == '$':
+			if componentStart {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return !componentStart
 }
