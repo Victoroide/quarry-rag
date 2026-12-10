@@ -255,7 +255,7 @@ func (tr *activationTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data p
 	}
 }
 
-func traceActivation(t *testing.T, d deps, tracer *activationTracer) deps {
+func traceActivation(t *testing.T, d deps, tracer pgx.QueryTracer) deps {
 	t.Helper()
 	traced, err := pgstore.NewClient(t.Context(), d.pg.Pool.Config().ConnString(), pgstore.WithQueryTracer(tracer))
 	require.NoError(t, err)
