@@ -1,0 +1,331 @@
+package pipeline
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
+)
+
+// referenceBlock is a code block found by goldmark's full default pipeline.
+type referenceBlock struct {
+	fenced bool
+	lines  [][2]int // content line byte ranges, without line terminators
+}
+
+// referenceMarkdown is the full default goldmark pipeline, with paragraph
+// transformers and inline parsers, and the HTML block start conditions of the
+// specification that the block parser under test uses.
+var referenceMarkdown = sync.OnceValue(func() goldmark.Markdown {
+	html := parser.NewHTMLBlockParser()
+	blocks := parser.DefaultBlockParsers()
+	for i, b := range blocks {
+		if b.Value == html {
+			blocks[i] = util.Prioritized(htmlBlockStarts{inner: html}, b.Priority)
+		}
+	}
+	return goldmark.New(goldmark.WithParser(parser.NewParser(
+		parser.WithBlockParsers(blocks...),
+		parser.WithInlineParsers(parser.DefaultInlineParsers()...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+	)))
+})
+
+// referenceCodeBlocks parses src with the full reference pipeline and returns
+// its code blocks in document order.
+func referenceCodeBlocks(src []byte) []referenceBlock {
+	doc := referenceMarkdown().Parser().Parse(text.NewReader(src))
+	var blocks []referenceBlock
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		var lines *text.Segments
+		switch block := node.(type) {
+		case *ast.FencedCodeBlock:
+			lines = block.Lines()
+		case *ast.CodeBlock:
+			lines = block.Lines()
+		default:
+			return ast.WalkContinue, nil
+		}
+		ref := referenceBlock{fenced: node.Kind() == ast.KindFencedCodeBlock}
+		for i := range lines.Len() {
+			segment := lines.At(i)
+			ref.lines = append(ref.lines, [2]int{segment.Start, lineContentEnd(src, segment.Stop)})
+		}
+		blocks = append(blocks, ref)
+		return ast.WalkSkipChildren, nil
+	})
+	return blocks
+}
+
+// renderedCodeBlockCount renders src with the full reference pipeline and counts
+// the code blocks in its HTML.
+func renderedCodeBlockCount(src []byte) int {
+	var out bytes.Buffer
+	if err := referenceMarkdown().Convert(src, &out); err != nil {
+		panic(err)
+	}
+	return strings.Count(out.String(), "<pre><code")
+}
+
+func codeRangeTexts(answer string, ranges [][2]int) []string {
+	var got []string
+	for _, r := range ranges {
+		got = append(got, answer[r[0]:r[1]])
+	}
+	return got
+}
+
+// requireWellFormedCodeRanges asserts the invariants of block ranges.
+func requireWellFormedCodeRanges(t testing.TB, answer string, ranges [][2]int) {
+	t.Helper()
+	valid := utf8.ValidString(answer)
+	previous := 0
+	for _, r := range ranges {
+		require.LessOrEqual(t, previous, r[0], "ranges are sorted and disjoint")
+		require.LessOrEqual(t, r[0], r[1])
+		require.LessOrEqual(t, r[1], len(answer))
+		if valid {
+			require.True(t, r[0] == len(answer) || utf8.RuneStart(answer[r[0]]), "start inside a UTF-8 sequence")
+			require.True(t, r[1] == len(answer) || utf8.RuneStart(answer[r[1]]), "end inside a UTF-8 sequence")
+		}
+		previous = r[1]
+	}
+}
+
+// requireRangesCoverReference asserts one range per reference block, a fenced
+// range starting on its delimiter, and every content line inside its range.
+func requireRangesCoverReference(t testing.TB, answer string, ranges [][2]int) {
+	t.Helper()
+	if strings.Contains(answer, "\r\n") {
+		// The reference parser misreads a carriage return before a line feed, so
+		// compare the block count on the answer with LF line endings and leave
+		// the equivalence of the offsets to TestMarkdownCodeBlocksCRLFEquivalence.
+		require.Len(t, ranges, len(referenceCodeBlocks([]byte(strings.ReplaceAll(answer, "\r\n", "\n")))), "code blocks in %q", answer)
+		return
+	}
+	reference := referenceCodeBlocks([]byte(answer))
+	require.Len(t, ranges, len(reference), "code blocks in %q", answer)
+	for i, block := range reference {
+		r := ranges[i]
+		if block.fenced {
+			require.Contains(t, "`~", answer[r[0]:r[0]+1], "fenced range starts on a delimiter in %q", answer)
+		}
+		for _, line := range block.lines {
+			if line[0] == line[1] {
+				continue
+			}
+			require.LessOrEqual(t, r[0], line[0], "range covers its content lines in %q", answer)
+			require.GreaterOrEqual(t, r[1], line[1], "range covers its content lines in %q", answer)
+		}
+	}
+}
+
+func TestCodeBlocksMatchCommonMarkExamples(t *testing.T) {
+	dir, err := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/yuin/goldmark").Output()
+	require.NoError(t, err, "locate the pinned parser module")
+	raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "_test", "spec.json"))
+	require.NoError(t, err, "the pinned parser module must ship the CommonMark examples")
+	var examples []struct {
+		Markdown string `json:"markdown"`
+		HTML     string `json:"html"`
+		Example  int    `json:"example"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &examples))
+	require.Len(t, examples, 652, "CommonMark 0.31.2 has 652 examples")
+	for _, example := range examples {
+		t.Run(fmt.Sprintf("example %d", example.Example), func(t *testing.T) {
+			ranges := markdownCodeBlocks(example.Markdown)
+			require.Len(t, ranges, strings.Count(example.HTML, "<pre><code"))
+			requireWellFormedCodeRanges(t, example.Markdown, ranges)
+			requireRangesCoverReference(t, example.Markdown, ranges)
+		})
+	}
+}
+
+func TestMarkdownCodeBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"empty", "", nil},
+		{"plain text", "Then [1].", nil},
+		{"top-level fence", "a\n```go\nx[0]\n```\nb", []string{"```go\nx[0]\n```"}},
+		{"tilde fence", "~~~\nx\n~~~\n", []string{"~~~\nx\n~~~"}},
+		{"closer longer than the opener", "```\nx\n`````  \ny", []string{"```\nx\n`````"}},
+		{"fence in a list item", "1. Run:\n   ```sh\n   ls [01]\n   ```\n2. Done [1].", []string{"```sh\n   ls [01]\n   ```"}},
+		{"fence ends with its list item", "- item\n\n  ```\n  code\n- next\nThen [1].", []string{"```\n  code"}},
+		{"unclosed fence ends at the answer", "```\ncode [1]", []string{"```\ncode [1]"}},
+		{"unclosed fence keeps a trailing blank line", "```\ncode\n\n", []string{"```\ncode\n"}},
+		{"lone opener", "```", []string{"```"}},
+		{"opener without content at a line feed", "```\n", []string{"```"}},
+		{"indented code", "Example:\n\n    raw [1,\n\n    2]\n\nThen [1].", []string{"raw [1,\n\n    2]"}},
+		{"indented code drops trailing blank lines", "    a\n\n\nText", []string{"a"}},
+		{"indented code cannot interrupt a paragraph", "text\n    not code [1]", nil},
+		{"tab indented code", "\tfoo\tbaz", []string{"foo\tbaz"}},
+		{"tab inside a block quote", ">\t\tfoo", []string{"foo"}},
+		{"block quote fence", "> ```\n> x [01]\n> ```\nThen [1].", []string{"```\n> x [01]\n> ```"}},
+		{"lazy line closes a quoted fence", "> ```\n> x\nlazy [1]", []string{"```\n> x"}},
+		{"quote in a list item", "- > ```\n  > x\n  > ```", []string{"```\n  > x\n  > ```"}},
+		{"CRLF fence", "```\r\nx[0]\r\n```\r\nDone [1].", []string{"```\r\nx[0]\r\n```"}},
+		{"CRLF indented code", "    a\r\n    b\r\n\r\nText", []string{"a\r\n    b"}},
+		{"CRLF unclosed fence", "```\r\nx\r\n", []string{"```\r\nx"}},
+		{"HTML block holds no code", "<div>\n```\nx\n```\n    y\n</div>\n\nText", nil},
+		{"HTML comment holds no code", "<!--\n    y\n-->\n", nil},
+		{"multibyte info string and content", "```档案\n记录 [0]\n```", []string{"```档案\n记录 [0]\n```"}},
+		{"backtick info string is not a fence", "```a`b\nx[0]", nil},
+		{"fenced block and indented block", "```\na\n```\n\n    b\n", []string{"```\na\n```", "b"}},
+		{"NUL and invalid UTF-8", "```\n\x00\xff\n```", []string{"```\n\x00\xff\n```"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ranges := markdownCodeBlocks(tc.text)
+			var got []string
+			for _, r := range ranges {
+				got = append(got, tc.text[r[0]:r[1]])
+			}
+			require.Equal(t, tc.want, got)
+			requireWellFormedCodeRanges(t, tc.text, ranges)
+			requireRangesCoverReference(t, tc.text, ranges)
+		})
+	}
+}
+
+func TestMarkdownCodeBlocksTabColumns(t *testing.T) {
+	// A tab at every column from 0 to 7 before an indented line and a fence.
+	for column := range 8 {
+		prefix := strings.Repeat("x", column)
+		for _, answer := range []string{
+			"- " + prefix + "\n  \t\tindented\n\nText [1].",
+			"> " + strings.Repeat(" ", column) + "\t```\n> x\n> ```\nText [1].",
+			strings.Repeat(" ", column) + "\t```\nx\n```\n",
+		} {
+			ranges := markdownCodeBlocks(answer)
+			requireWellFormedCodeRanges(t, answer, ranges)
+			requireRangesCoverReference(t, answer, ranges)
+		}
+	}
+}
+
+func TestMarkdownCodeBlocksConcurrent(t *testing.T) {
+	answers := []string{
+		"```\na\n```\nb",
+		"1. Run:\n   ```\n   x\n2. Next",
+		"    indented\n\n> ```\n> q\n",
+		"plain [1]",
+	}
+	want := make([][][2]int, len(answers))
+	for i, answer := range answers {
+		want[i] = markdownCodeBlocks(answer)
+	}
+	var wg sync.WaitGroup
+	for worker := range 32 {
+		wg.Go(func() {
+			for round := range 50 {
+				i := (worker + round) % len(answers)
+				if got := markdownCodeBlocks(answers[i]); fmt.Sprint(got) != fmt.Sprint(want[i]) {
+					t.Errorf("answer %d: got %v, want %v", i, got, want[i])
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+type panickingParser struct{ parser.Parser }
+
+func (panickingParser) Parse(text.Reader, ...parser.ParseOption) ast.Node { panic("parser failure") }
+
+func TestCodeBlocksFromTreatsParserFailureAsCode(t *testing.T) {
+	answer := "plain [1]"
+	require.Equal(t, [][2]int{{0, len(answer)}}, codeBlocksFrom(panickingParser{}, answer))
+}
+
+func TestContainerDepthBound(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       int
+	}{
+		{"empty", "", 0},
+		{"plain text", "a\nb", 0},
+		{"deep indentation without a marker", strings.Repeat(" ", 100) + "text", 0},
+		{"indented fence line without a marker", strings.Repeat(" ", 100) + "```", 0},
+		{"one quote", "> a", 1},
+		{"bare quote", ">", 1},
+		{"quote chain", ">>> a", 3},
+		{"spaced quote chain counts its spaces", "> > > a", 3 + 3/2},
+		{"bullet", "- a", 1},
+		{"bullet at the end of a line", "-\nb", 1},
+		{"bullet before a carriage return", "-\r\nb", 1},
+		{"star not followed by a space", "*a", 0},
+		{"ordered marker", "1. a", 1},
+		{"ordered parenthesis marker", "12) a", 1},
+		{"nine digit marker", "123456789. a", 1},
+		{"ten digit marker is not a marker", "1234567890. a", 0},
+		{"digits without a delimiter", "123", 0},
+		{"digits at the end of a line before a feed", "123\n", 0},
+		{"delimiter without a space", "1.a", 0},
+		{"quote then ordered marker", ">1. a", 2},
+		{"spaced mixed prefix", "> - 1. a", 3 + 3/2},
+		{"indentation counts half its columns", "      - a", 1 + 3},
+		{"tab advances to the next multiple of four", "\t- a", 1 + 2},
+		{"tab after a marker follows the real column", "-\t- a", 2 + (3+1)/2},
+		{"thematic break counts as markers", "* * *", 3 + 1},
+		{"maximum over lines", "> a\n>>> b\nc", 3},
+		{"marker after other text is not a prefix", "a > - 1.", 0},
+		{"compact quotes at the limit", strings.Repeat(">", maxCodeStructureDepth), maxCodeStructureDepth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, containerDepthBound(tc.text))
+		})
+	}
+}
+
+// requireCRLFEquivalence asserts that an answer with LF line endings and the
+// same answer with CRLF line endings have the same code, up to those endings.
+func requireCRLFEquivalence(t testing.TB, answer string) {
+	t.Helper()
+	if strings.Contains(answer, "\r") {
+		return
+	}
+	crlf := strings.ReplaceAll(answer, "\n", "\r\n")
+	lf, crlfRanges := markdownCodeBlocks(answer), markdownCodeBlocks(crlf)
+	require.Len(t, crlfRanges, len(lf), "CRLF answer %q", crlf)
+	for i, r := range lf {
+		want := strings.ReplaceAll(answer[r[0]:r[1]], "\n", "\r\n")
+		require.Equal(t, want, crlf[crlfRanges[i][0]:crlfRanges[i][1]], "CRLF answer %q", crlf)
+	}
+}
+
+func TestMarkdownCodeBlocksCRLFEquivalence(t *testing.T) {
+	for _, answer := range []string{
+		"12.\n    ~~~\n    literal [01]\n      ~~~\nThen [1].",
+		"-\n  ```\n  x\n```\nThen [1].",
+		"1. Run:\n   ```sh\n   ls\n   ```\n\n    indented\n\n> ```\n> q\n",
+		"```\nunclosed\n\n",
+		"    a\n\n    b\n\nText",
+		"> - ```\n>   x\n> ```",
+		"\t```\n\tx\n",
+	} {
+		requireCRLFEquivalence(t, answer)
+	}
+	// A lone carriage return stays an ordinary byte inside its line.
+	answer := "```\na\rb\n```\r\nThen"
+	ranges := markdownCodeBlocks(answer)
+	require.Equal(t, []string{"```\na\rb\n```"}, codeRangeTexts(answer, ranges))
+}
