@@ -807,6 +807,45 @@ the active legacy name.
 Use READ COMMITTED for the first binding. The database guard stays in place
 when rolling back the application binaries.
 
+Migration 048 replaces the trigger on `vector_state` and then adds triggers to
+`vector_generations`. A registry write that is open while it runs can wait for
+the `vector_state` table that the migration has locked, while the migration
+waits for the registry. PostgreSQL then aborts either participant with SQLSTATE
+`40P01`. A one-sided wait ends at the migration's 15-second lock timeout with
+`55P03`. The migration's SQL and its history row roll back together, so a
+failure leaves the previous schema and history. The
+[migration runner](configuration.md#schema-migrations) describes the error it
+returns. Recover in one maintenance window:
+
+1. Pause new reindex and attestation runs, serving and maintenance processes and
+   scheduled work that use the affected metadata schema.
+2. Finish or roll back the open transactions that hold locks on its tables.
+3. Check that no migration invocation other than the one you will run is active.
+4. From the upgraded release, run the [owner migration command](grant-catalog.md#database-roles)
+   as the schema owner, with the metadata schema first in the search path.
+5. Check that `schema_migrations` holds one row for version 48 and that the
+   guards are installed, then resume traffic. Running the command again changes
+   nothing and verifies the recorded checksums.
+
+```sql
+SELECT version, name FROM schema_migrations WHERE version = 48;
+SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+WHERE c.relnamespace = 'public'::regnamespace AND t.tgname LIKE 'hosted_manifest%'
+  AND NOT t.tgisinternal ORDER BY 1, 2;
+```
+
+Substitute your metadata schema for `public`. The query lists six guards from
+this migration: the `hosted_manifest_cutover_guard` trigger on `vector_state`,
+the four `hosted_manifest_legacy_registration_*` triggers on
+`vector_generations` and the `hosted_manifest_insert_recheck` trigger on
+`hosted_vector_manifests`. It also lists the `hosted_manifest_insert_guard`
+trigger from migration 047. If a registration was the aborted participant,
+check what it left in `vector_generations`, then retry the whole registration
+after the migration commits. After a cancellation or a connection failure during
+the commit, read `schema_migrations` in a new session before deciding which to
+retry. Never rerun part of the migration script, write its history row by hand
+or try to reverse it.
+
 Keep the original Pinecone index, host, namespace and credentials available
 until the drain is verified. Resume or settle writing attempts on that source.
 For an abandoned document, use the authorized, incarnation-qualified deletion

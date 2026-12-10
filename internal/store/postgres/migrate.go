@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -12,6 +13,12 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	sqlStateDeadlockDetected = "40P01"
+	sqlStateLockNotAvailable = "55P03"
 )
 
 //go:embed migrations/*.sql
@@ -143,7 +150,7 @@ func (c *Client) runMigrations(ctx context.Context) error {
 			return fmt.Errorf("prepare migration %03d: %w", migration.version, err)
 		}
 		if _, err := tx.Exec(ctx, migration.sql); err != nil {
-			return fmt.Errorf("apply migration %03d: %w", migration.version, err)
+			return applyMigrationError(migration.version, err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)`, migration.version, migration.name, migration.checksum); err != nil {
 			return fmt.Errorf("record migration %03d: %w", migration.version, err)
@@ -153,6 +160,18 @@ func (c *Client) runMigrations(ctx context.Context) error {
 		return fmt.Errorf("commit migrations: %w", err)
 	}
 	return nil
+}
+
+// applyMigrationError reports a failed migration statement. A deadlock or a
+// lock timeout means other metadata activity held a lock the DDL needed.
+// PostgreSQL rolled the whole migration back, so only the owner can retry it
+// once that activity has stopped. Every other failure keeps the original text.
+func applyMigrationError(version int, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == sqlStateDeadlockDetected || pgErr.Code == sqlStateLockNotAvailable) {
+		return fmt.Errorf("apply migration %03d: pause conflicting metadata activity, then rerun migrations as the metadata schema owner: %w", version, err)
+	}
+	return fmt.Errorf("apply migration %03d: %w", version, err)
 }
 
 // The published column probes also see readable tables in other schemas.
