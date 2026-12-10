@@ -33,6 +33,7 @@ Notable changes are grouped by release.
 - The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped.
 - PostgreSQL startup returns when its deadline expires or it is canceled while reading password, service or TLS files.
 - Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock and preserve the original error.
+- With `preserve_code`, code is located with CommonMark block structure, so fences in list items, after indented code and in marker-only list items no longer hide later citations or expose code to cleanup.
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
 - The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
@@ -100,6 +101,7 @@ Notable changes are grouped by release.
 
 ### Changed
 
+- With `preserve_code`, indented code blocks and code inside block quotes are preserved, and an answer longer than 64 KiB or nested more than 32 containers deep is returned unchanged without citations.
 - Updated Go module dependencies for the root module (AWS SDK v2 clients, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0, `mscfb` v1.0.10, and `golang.org/x` packages) and `tools/diagrams` (`golang.org/x/image` v0.48.0), along with pinned GitHub Actions workflow versions (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.4, `actions/dependency-review-action` v5.0.1, and `ossf/scorecard-action` v2.6.0).
 - Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
 - Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
