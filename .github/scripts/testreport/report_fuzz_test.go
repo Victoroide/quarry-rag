@@ -305,6 +305,8 @@ func FuzzMarkdownTableText(f *testing.F) {
 		strings.Repeat("é|", maxNameBytes/3),
 		"https://example.com/a_b?x=1&y=2", "ftp://h/~u!", "www.example.com/a_b", "wwww.", "www.www.", "(www.x.y)",
 		"mailto:a_b@example.com", "a www.x_y", "*www.x", "~www.x", "_www.x", "WWW.x", "ww.w.x", ":", "://",
+		"#", "# x", "-", "---", "+", "+ x", "0. zero", "1. x", "0) x", "1234567890. x",
+		" ", "    code", "  # x", "\t", "\tx", "[ ] task", "é",
 	} {
 		f.Add(seed)
 	}
@@ -312,25 +314,39 @@ func FuzzMarkdownTableText(f *testing.F) {
 		if len(text) > 2*maxNameBytes {
 			t.Skip("input exceeds twice the name ceiling")
 		}
+		want := strings.NewReplacer("\r\n", `\n`, "\n", `\n`, "\r", `\r`).Replace(text)
+		check := func(name, encoded string) {
+			t.Helper()
+			if strings.ContainsAny(encoded, "|\\\r\n`<>[]*_~!:") {
+				t.Fatalf("%s(%q) = %q keeps a structural or inline syntax character", name, text, encoded)
+			}
+			if strings.Contains(encoded, "www.") {
+				t.Fatalf("%s(%q) = %q keeps a www. prefix that starts an autolink", name, text, encoded)
+			}
+			if strings.Contains(entityReference.ReplaceAllString(encoded, ""), "&") {
+				t.Fatalf("%s(%q) = %q holds an ampersand that is not an entity reference", name, text, encoded)
+			}
+			if got := html.UnescapeString(encoded); got != want {
+				t.Fatalf("html.UnescapeString(%s(%q)) = %q, want %q", name, text, got, want)
+			}
+			if utf8.ValidString(text) && !utf8.ValidString(encoded) {
+				t.Fatalf("%s(%q) = %q is not valid UTF-8", name, text, encoded)
+			}
+		}
+
 		cell := markdownTableText(text)
-		if strings.ContainsAny(cell, "|\\\r\n`<>[]*_~!:") {
-			t.Fatalf("markdownTableText(%q) = %q keeps a structural or inline syntax character", text, cell)
-		}
-		if strings.Contains(cell, "www.") {
-			t.Fatalf("markdownTableText(%q) = %q keeps a www. prefix that starts an autolink", text, cell)
-		}
-		if strings.Contains(entityReference.ReplaceAllString(cell, ""), "&") {
-			t.Fatalf("markdownTableText(%q) = %q holds an ampersand that is not an entity reference", text, cell)
-		}
+		check("markdownTableText", cell)
 		if again := markdownTableText(text); again != cell {
 			t.Fatalf("markdownTableText(%q) is not deterministic: %q then %q", text, cell, again)
 		}
-		want := strings.NewReplacer("\r\n", `\n`, "\n", `\n`, "\r", `\r`).Replace(text)
-		if got := html.UnescapeString(cell); got != want {
-			t.Fatalf("html.UnescapeString(markdownTableText(%q)) = %q, want %q", text, got, want)
+
+		item := markdownListText(text)
+		check("markdownListText", item)
+		if item != "" && strings.IndexByte(listItemStarts, item[0]) >= 0 {
+			t.Fatalf("markdownListText(%q) = %q starts with a block-opening byte %q", text, item, item[0])
 		}
-		if utf8.ValidString(text) && !utf8.ValidString(cell) {
-			t.Fatalf("markdownTableText(%q) = %q is not valid UTF-8", text, cell)
+		if again := markdownListText(text); again != item {
+			t.Fatalf("markdownListText(%q) is not deterministic: %q then %q", text, item, again)
 		}
 	})
 }
