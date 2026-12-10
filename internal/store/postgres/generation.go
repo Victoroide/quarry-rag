@@ -419,7 +419,7 @@ func (c *Client) RegisterGeneration(ctx context.Context, g Generation) (Generati
 	if err != nil {
 		return Generation{}, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if g.Name == LegacyGeneration {
 		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, ingestAdmissionLock); err != nil {
 			return Generation{}, fmt.Errorf("postgres: wait for admissions before attestation: %w", err)
