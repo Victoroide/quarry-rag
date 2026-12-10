@@ -281,7 +281,6 @@ func TestFrozenActiveCleanupJournal(t *testing.T) {
 				`UPDATE vector_state SET active_cleanup_ids=NULL, active_cleanup_reservation=NULL, frozen=FALSE`,
 				`UPDATE vector_state SET active_generation='other'`,
 				`UPDATE vector_state SET frozen_at=clock_timestamp(), active_cleanup_ids=NULL, active_cleanup_reservation=NULL`,
-				`UPDATE vector_state SET legacy_host='other-host'`,
 				`UPDATE vector_state SET active_cleanup_ids=ARRAY['different-id']`,
 				`UPDATE vector_state SET active_cleanup_reservation=gen_random_uuid()`,
 				`UPDATE vector_state SET active_cleanup_ids=NULL`,
@@ -291,6 +290,9 @@ func TestFrozenActiveCleanupJournal(t *testing.T) {
 				_, err = operator.Pool.Exec(ctx, query)
 				require.ErrorContains(t, err, "pending active vector cleanup")
 			}
+			// The binding guard runs before the cleanup guard and also refuses this.
+			_, err = operator.Pool.Exec(ctx, `UPDATE vector_state SET legacy_host='other-host'`)
+			requireActiveBindingRefusal(t, err)
 			_, err = operator.Pool.Exec(ctx, `UPDATE vector_state SET active_cleanup_reservation=NULL`)
 			requireSQLState(t, err, "23514")
 			if generation != LegacyGeneration {
@@ -937,7 +939,7 @@ func TestHostedManifestCutoverUpgrade(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, c.Close(context.Background())) })
-	applyMigrationsExcept(t, c, 47, 48)
+	applyMigrationsExcept(t, c, 47, 48, 49)
 	require.NoError(t, c.PinVectorGeneration(ctx, LegacyGeneration, "pinecone", "source", "source-host", generationProfile()))
 	verifiedGeneration(t, c, "g2", "digest")
 	doc, rev := uuid.NewString(), uuid.NewString()
@@ -1295,7 +1297,7 @@ func TestGateToleratesASchemaThatPredatesVectorState(t *testing.T) {
 	c := migrationTestClient(t, startTestDatabase(t))
 	// Admission and claims need later migrations. Defer the vector state
 	// and the migrations that depend on it until the upgrade.
-	applyMigrationsExcept(t, c, 16, 33, 39, 41, 42, 45, 47, 48)
+	applyMigrationsExcept(t, c, 16, 33, 39, 41, 42, 45, 47, 48, 49)
 	require.NoError(t, c.WritersOpen(t.Context()), "no record can freeze writers before migration 016")
 	require.NoError(t, c.RunWriterOperation(t.Context(), domain.WriterOperationReconcile, "scoped", func(context.Context) error {
 		return nil
