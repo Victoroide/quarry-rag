@@ -28,6 +28,7 @@ Notable changes are grouped by release.
 - Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and names the activated generation when only the report write fails after activation.
 - The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped.
 - PostgreSQL startup returns when its deadline expires or it is canceled while reading password, service or TLS files.
+- Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock and preserve the original error.
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
 - The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
