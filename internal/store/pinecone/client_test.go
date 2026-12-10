@@ -1079,7 +1079,7 @@ func TestWriterDeleteTracksPineconeRetriesAndBatches(t *testing.T) {
 			return nil
 		}})
 		markErr := errors.New("mark failed")
-		ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterAttempt) error {
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterTarget, domain.ExternalWriterAttempt) error {
 			return markErr
 		})
 		require.ErrorIs(t, adapter.Delete(ctx, "", []string{"v1"}), markErr)
@@ -1087,8 +1087,7 @@ func TestWriterDeleteTracksPineconeRetriesAndBatches(t *testing.T) {
 	})
 
 	t.Run("retries batches and settlement classification", func(t *testing.T) {
-		var outcomes []bool
-		unsettled := false
+		var replies []domain.ExternalWriterOutcome
 		calls := 0
 		adapter := testClient(&fakeIndexConn{deleteIDs: func(_ context.Context, ids []string) error {
 			calls++
@@ -1100,42 +1099,69 @@ func TestWriterDeleteTracksPineconeRetriesAndBatches(t *testing.T) {
 			}
 			return nil
 		}})
-		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
-			settled, err := attempt(ctx)
-			outcomes = append(outcomes, settled)
-			unsettled = unsettled || !settled
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+			reply, err := attempt(ctx)
+			replies = append(replies, reply.Outcome)
+			require.False(t, reply.HasLSN, "the SDK exposes no request sequence number")
 			return err
 		})
 		err := adapter.Delete(ctx, "", make([]string, 1001))
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 		require.Equal(t, 3, calls)
-		require.Equal(t, []bool{false, false, true}, outcomes, "SDK acknowledgments lack an indexed watermark")
-		require.True(t, unsettled, "a later rejection or acknowledgment never clears earlier uncertainty")
+		require.Equal(t, []domain.ExternalWriterOutcome{
+			domain.ExternalWriterUnconfirmed, domain.ExternalWriterAcknowledged, domain.ExternalWriterRejected,
+		}, replies, "each retry and each fragment is its own attempt")
 	})
 
-	t.Run("acknowledged delete leaves reservation unsettled", func(t *testing.T) {
-		var outcomes []bool
+	t.Run("acknowledged delete carries no sequence number", func(t *testing.T) {
+		var replies []domain.ExternalWriterReply
 		adapter := testClient(&fakeIndexConn{deleteIDs: func(context.Context, []string) error { return nil }})
-		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
-			settled, err := attempt(ctx)
-			outcomes = append(outcomes, settled)
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+			reply, err := attempt(ctx)
+			replies = append(replies, reply)
 			return err
 		})
 		require.NoError(t, adapter.Delete(ctx, "", []string{"v1"}))
-		require.Equal(t, []bool{false}, outcomes)
+		require.Equal(t, []domain.ExternalWriterReply{{Outcome: domain.ExternalWriterAcknowledged}}, replies)
 	})
 
 	t.Run("definite rejection settles", func(t *testing.T) {
-		var outcomes []bool
+		var replies []domain.ExternalWriterOutcome
 		adapter := testClient(&fakeIndexConn{deleteIDs: func(context.Context, []string) error {
 			return status.Error(codes.InvalidArgument, "rejected before mutation")
 		}})
-		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
-			settled, err := attempt(ctx)
-			outcomes = append(outcomes, settled)
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+			reply, err := attempt(ctx)
+			replies = append(replies, reply.Outcome)
 			return err
 		})
 		require.Equal(t, codes.InvalidArgument, status.Code(adapter.Delete(ctx, "", []string{"v1"})))
-		require.Equal(t, []bool{true}, outcomes)
+		require.Equal(t, []domain.ExternalWriterOutcome{domain.ExternalWriterRejected}, replies)
 	})
+}
+
+// TestWriterAttemptsRecordFragments checks that every 1,000-ID fragment is its
+// own journaled attempt, in the namespace the delete targeted.
+func TestWriterAttemptsRecordFragments(t *testing.T) {
+	for _, namespace := range []string{"", "tenant-a"} {
+		conn := &fakeIndexConn{deleteIDs: func(context.Context, []string) error { return nil }}
+		adapter := testClient(conn)
+		adapter.dial = func(string) (indexConn, error) { return conn, nil }
+		var targets []domain.ExternalWriterTarget
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, target domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+			targets = append(targets, target)
+			_, err := attempt(ctx)
+			return err
+		})
+		require.NoError(t, adapter.Delete(ctx, namespace, make([]string, 2500)))
+		want := namespace
+		if want == "" {
+			want = "__default__"
+		}
+		require.Equal(t, []domain.ExternalWriterTarget{
+			{Provider: domain.ExternalWriterProviderPinecone, Namespace: want},
+			{Provider: domain.ExternalWriterProviderPinecone, Namespace: want},
+			{Provider: domain.ExternalWriterProviderPinecone, Namespace: want},
+		}, targets, "namespace %q", namespace)
+	}
 }

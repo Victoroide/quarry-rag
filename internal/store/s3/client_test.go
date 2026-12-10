@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -1019,7 +1020,7 @@ func TestWriterDeleteTracksEachS3Attempt(t *testing.T) {
 		}))
 		defer server.Close()
 		markErr := errors.New("mark failed")
-		ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterAttempt) error {
+		ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterTarget, domain.ExternalWriterAttempt) error {
 			return markErr
 		})
 		client := retryingClient(t, server.URL, 2, nil)
@@ -1028,14 +1029,14 @@ func TestWriterDeleteTracksEachS3Attempt(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name          string
-		statuses      []int
-		settled       []bool
-		wantUnsettled bool
+		name     string
+		statuses []int
+		outcomes []domain.ExternalWriterOutcome
 	}{
-		{"acknowledged marker", []int{http.StatusNoContent}, []bool{true}, false},
-		{"rejected", []int{http.StatusForbidden}, []bool{true}, false},
-		{"uncertain then acknowledged", []int{http.StatusServiceUnavailable, http.StatusNoContent}, []bool{false, true}, true},
+		{"acknowledged marker", []int{http.StatusNoContent}, []domain.ExternalWriterOutcome{domain.ExternalWriterAcknowledged}},
+		{"rejected", []int{http.StatusForbidden}, []domain.ExternalWriterOutcome{domain.ExternalWriterRejected}},
+		{"uncertain then acknowledged", []int{http.StatusServiceUnavailable, http.StatusNoContent},
+			[]domain.ExternalWriterOutcome{domain.ExternalWriterUnconfirmed, domain.ExternalWriterAcknowledged}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -1048,6 +1049,7 @@ func TestWriterDeleteTracksEachS3Attempt(t *testing.T) {
 				}
 				if tc.statuses[i] == http.StatusNoContent {
 					w.Header().Set("X-Amz-Delete-Marker", "true")
+					w.Header().Set("X-Amz-Request-Id", "ABCDEF0123456789")
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
@@ -1055,12 +1057,12 @@ func TestWriterDeleteTracksEachS3Attempt(t *testing.T) {
 			}))
 			defer server.Close()
 
-			var attempts []bool
-			unsettled := false
-			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
-				settled, err := attempt(ctx)
-				attempts = append(attempts, settled)
-				unsettled = unsettled || !settled
+			var replies []domain.ExternalWriterReply
+			var targets []domain.ExternalWriterTarget
+			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, target domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+				reply, err := attempt(ctx)
+				replies = append(replies, reply)
+				targets = append(targets, target)
 				return err
 			})
 			client := retryingClient(t, server.URL, 2, nil)
@@ -1070,9 +1072,101 @@ func TestWriterDeleteTracksEachS3Attempt(t *testing.T) {
 			} else {
 				require.Error(t, err)
 			}
-			require.Equal(t, tc.settled, attempts)
-			require.Equal(t, tc.wantUnsettled, unsettled)
-			require.EqualValues(t, len(attempts), calls.Load())
+			var outcomes []domain.ExternalWriterOutcome
+			for i, reply := range replies {
+				outcomes = append(outcomes, reply.Outcome)
+				require.Equal(t, domain.ExternalWriterTarget{Provider: domain.ExternalWriterProviderS3}, targets[i])
+				require.False(t, reply.HasLSN)
+				if reply.Outcome == domain.ExternalWriterAcknowledged {
+					require.Equal(t, "ABCDEF0123456789", reply.RequestID)
+				} else {
+					require.Empty(t, reply.RequestID, "a refusal or an unconfirmed reply records no identifier")
+				}
+			}
+			require.Equal(t, tc.outcomes, outcomes, "each SDK retry is its own attempt")
+			require.EqualValues(t, len(replies), calls.Load())
+		})
+	}
+}
+
+func TestS3WriterDeleteRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		want   string
+	}{
+		{"alphanumeric", http.Header{"X-Amz-Request-Id": {"4442587FB7D0A2F9"}}, "4442587FB7D0A2F9"},
+		{"missing", http.Header{}, ""},
+		{"empty", http.Header{"X-Amz-Request-Id": {""}}, ""},
+		{"punctuation", http.Header{"X-Amz-Request-Id": {"test-request"}}, ""},
+		{"too long", http.Header{"X-Amz-Request-Id": {strings.Repeat("A", 65)}}, ""},
+		{"longest", http.Header{"X-Amz-Request-Id": {strings.Repeat("A", 64)}}, strings.Repeat("A", 64)},
+		{"control character", http.Header{"X-Amz-Request-Id": {"ABC\x00DEF"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got domain.ExternalWriterReply
+			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+				var err error
+				got, err = attempt(ctx)
+				return err
+			})
+			transport := writerDeleteTransport{send: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Header: tc.header}, nil
+			}}
+			response, err := transport.RoundTrip(httptest.NewRequestWithContext(ctx, http.MethodDelete, "/fixture-key", nil))
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.Equal(t, domain.ExternalWriterAcknowledged, got.Outcome)
+			require.Equal(t, tc.want, got.RequestID)
+		})
+	}
+}
+
+func TestS3WriterDeleteClassification(t *testing.T) {
+	reset := errors.New("connection reset")
+	for _, tc := range []struct {
+		name string
+		send func(*http.Request) (*http.Response, error)
+		want domain.ExternalWriterOutcome
+	}{
+		{"refused with identifier", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody,
+				Header: http.Header{"X-Amz-Request-Id": {"ABCDEF"}}}, nil
+		}, domain.ExternalWriterRejected},
+		{"refused without identifier", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody, Header: http.Header{}}, nil
+		}, domain.ExternalWriterUnconfirmed},
+		{"server error", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody,
+				Header: http.Header{"X-Amz-Request-Id": {"ABCDEF"}}}, nil
+		}, domain.ExternalWriterUnconfirmed},
+		{"reset without a connection", func(req *http.Request) (*http.Response, error) {
+			httptrace.ContextClientTrace(req.Context()).GetConn("host")
+			return nil, reset
+		}, domain.ExternalWriterNotSent},
+		{"reset after a connection", func(req *http.Request) (*http.Response, error) {
+			trace := httptrace.ContextClientTrace(req.Context())
+			trace.GetConn("host")
+			trace.GotConn(httptrace.GotConnInfo{})
+			return nil, reset
+		}, domain.ExternalWriterUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got domain.ExternalWriterReply
+			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+				var err error
+				got, err = attempt(ctx)
+				return err
+			})
+			transport := writerDeleteTransport{send: tc.send}
+			response, err := transport.RoundTrip(httptest.NewRequestWithContext(ctx, http.MethodDelete, "/fixture-key", nil))
+			if response != nil {
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+			} else {
+				require.ErrorIs(t, err, reset)
+			}
+			require.Equal(t, tc.want, got.Outcome)
 		})
 	}
 }
@@ -1090,10 +1184,10 @@ func (b *writerResponseBody) Close() error {
 func TestWriterDeleteTransfersResponseBodyOwnership(t *testing.T) {
 	body := &writerResponseBody{Reader: strings.NewReader("provider reply")}
 	dispatches := 0
-	ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
+	ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
 		dispatches++
-		settled, err := attempt(ctx)
-		require.True(t, settled)
+		reply, err := attempt(ctx)
+		require.Equal(t, domain.ExternalWriterAcknowledged, reply.Outcome)
 		return err
 	})
 	req := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/fixture-key", nil)

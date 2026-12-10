@@ -141,7 +141,7 @@ func TestReconcileOrphanDeletesRequireConfirmedMark(t *testing.T) {
 		t.Run(refusal.Error(), func(t *testing.T) {
 			idx := &reconcileFakeIndex{refs: []vectorRef{{ID: "orphan"}}}
 			var marks int
-			ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterAttempt) error {
+			ctx := domain.WithExternalWriterDispatch(t.Context(), func(context.Context, domain.ExternalWriterTarget, domain.ExternalWriterAttempt) error {
 				marks++
 				return refusal
 			})
@@ -177,14 +177,15 @@ func TestReconcileOrphanDeleteFragments(t *testing.T) {
 					return lost
 				}
 			}
-			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, send domain.ExternalWriterAttempt) error {
+			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, target domain.ExternalWriterTarget, send domain.ExternalWriterAttempt) error {
 				dispatches++
-				settled, err := send(ctx)
-				require.False(t, settled)
+				reply, err := send(ctx)
+				require.NotEqual(t, domain.ExternalWriterRejected, reply.Outcome)
+				require.Equal(t, domain.ExternalWriterProviderPinecone, target.Provider)
 				return err
 			})
 			deleteNamespace := func(ctx context.Context, namespace string) error {
-				return pcstore.DispatchWriterMutation(ctx, func(ctx context.Context) error {
+				return pcstore.DispatchWriterMutation(ctx, namespace, func(ctx context.Context) error {
 					return idx.deleteNamespace(ctx, namespace)
 				})
 			}
@@ -469,7 +470,7 @@ func (g *maintenanceOperationGate) RunWriterOperation(ctx context.Context, kind 
 		return errors.New("unexpected maintenance operation")
 	}
 	g.actions = append(g.actions, action)
-	return work(domain.WithExternalWriterDispatch(ctx, func(ctx context.Context, attempt domain.ExternalWriterAttempt) error {
+	return work(domain.WithExternalWriterDispatch(ctx, func(ctx context.Context, _ domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
 		_, err := attempt(ctx)
 		return err
 	}))

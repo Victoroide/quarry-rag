@@ -354,9 +354,9 @@ func TestWriterEnrollmentAndMarkCommitLoss(t *testing.T) {
 				go func() {
 					result <- c.RunWriterOperation(ctx, domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {
 						callbacks.Add(1)
-						return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) {
+						return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) {
 							sends.Add(1)
-							return true, nil
+							return writerTestReply(true), nil
 						})
 					})
 				}()
@@ -427,7 +427,7 @@ func TestHostedPublicationLostReplyKeepsWriterReservation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- f.c.RunWriterOperation(ctx, domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {
-			if err := domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return true, nil }); err != nil {
+			if err := domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(true), nil }); err != nil {
 				return err
 			}
 			_, err := publisher.PublishHostedBackfill(ctx, doc)

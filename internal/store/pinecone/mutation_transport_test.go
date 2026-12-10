@@ -157,18 +157,18 @@ func TestStrictWriterTransportRefusesGRPCResend(t *testing.T) {
 	fixture.received.Store(0)
 
 	var dispatches int
-	ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, send domain.ExternalWriterAttempt) error {
+	ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, _ domain.ExternalWriterTarget, send domain.ExternalWriterAttempt) error {
 		dispatches++
-		settled, err := send(ctx)
-		require.False(t, settled)
+		reply, err := send(ctx)
+		require.NotEqual(t, domain.ExternalWriterRejected, reply.Outcome)
 		return err
 	})
 	send := func(ctx context.Context) error {
 		return client.defaultConn.DeleteVectorsByID(ctx, []string{"fixture-vector"})
 	}
-	require.Equal(t, codes.Unavailable, status.Code(DispatchWriterMutation(ctx, send)))
+	require.Equal(t, codes.Unavailable, status.Code(DispatchWriterMutation(ctx, "", send)))
 	require.EqualValues(t, 1, fixture.received.Load(), "gRPC cannot resend a strict physical attempt")
-	require.NoError(t, DispatchWriterMutation(ctx, func(ctx context.Context) error {
+	require.NoError(t, DispatchWriterMutation(ctx, "other-namespace", func(ctx context.Context) error {
 		fixture.failAfterReceipt.Store(false)
 		index, release, err := client.conn("other-namespace")
 		require.NoError(t, err)

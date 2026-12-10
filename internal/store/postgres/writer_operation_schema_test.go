@@ -50,6 +50,9 @@ func TestWriterOperationBindsTheEffectiveCorpus(t *testing.T) {
 		GRANT EXECUTE ON FUNCTION vector_writer_state() TO {schema_writer};
 		GRANT EXECUTE ON FUNCTION vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
 			vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+			vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+			vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+			vector_writer_operation_release(uuid,uuid,boolean),
 			vector_writer_operation_drain_status() TO {schema_writer};
 		UPDATE vector_state SET writer_operations_enabled=TRUE`))
 	writer := writerLogin(t, dsn, roles.name("schema_writer"), `"$user","Mixed Metadata",public`)
@@ -68,14 +71,24 @@ func TestWriterOperationBindsTheEffectiveCorpus(t *testing.T) {
 	require.NoError(t, run())
 	grantExec(t, writer, `CREATE FUNCTION vector_writer_operations_enabled() RETURNS boolean LANGUAGE sql AS 'SELECT false';
 		CREATE FUNCTION vector_writer_operation_mark(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT false';
+		CREATE FUNCTION vector_writer_operation_attempt(uuid,uuid,integer,text,text) RETURNS boolean LANGUAGE sql AS 'SELECT false';
+		CREATE FUNCTION vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text) RETURNS boolean LANGUAGE sql AS 'SELECT false';
+		CREATE FUNCTION vector_writer_operation_release(uuid,uuid,boolean) RETURNS boolean LANGUAGE sql AS 'SELECT false';
 		CREATE FUNCTION vector_writer_operation_finish(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT false';
 		CREATE FUNCTION vector_writer_operation_drain_status() RETURNS TABLE(pending_count bigint, operation_ids uuid[])
 		LANGUAGE sql AS 'SELECT 0::bigint, ARRAY[]::uuid[]'`)
 	require.NoError(t, run())
 	require.Equal(t, 2, callbacks)
 	require.NoError(t, writer.RunWriterOperation(t.Context(), domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {
-		return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return false, nil })
+		return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(false), nil })
 	}))
+	var released, attempts int
+	require.NoError(t, owner.Pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM vector_writer_operations WHERE released_at IS NOT NULL`).Scan(&released))
+	require.Equal(t, 1, released)
+	require.NoError(t, owner.Pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM vector_writer_operation_attempts WHERE outcome = 'unconfirmed' AND replied_at IS NOT NULL`).Scan(&attempts))
+	require.Equal(t, 1, attempts)
 	control := migrationTestClient(t, dsn, writerFixtureSearchPath(roles.name("schema_writer")+`,"Mixed Metadata",public`))
 	var pending *ErrWriterOperationsPending
 	require.ErrorAs(t, control.FreezeWriters(t.Context(), "next"), &pending)
@@ -145,6 +158,9 @@ func TestWriterOperationBindsFirstCorpusWithCreatePrivilege(t *testing.T) {
 	grantExec(t, ownerA, roles.sql(`GRANT EXECUTE ON FUNCTION
 		vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
 		vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+		vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+		vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+		vector_writer_operation_release(uuid,uuid,boolean),
 		vector_writer_operation_drain_status() TO {reindex};
 		UPDATE vector_state SET writer_operations_enabled=TRUE`))
 	callbacks = 0
@@ -189,7 +205,10 @@ func TestWriterOperationSelectsEitherMigratedCorpus(t *testing.T) {
 	for _, corpus := range []*Client{first, second} {
 		grantExec(t, corpus, roles.sql(`GRANT EXECUTE ON FUNCTION vector_writer_state(),
 			vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
-			vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid) TO {corpus_writer}`))
+			vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+			vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+			vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+			vector_writer_operation_release(uuid,uuid,boolean) TO {corpus_writer}`))
 	}
 	for _, test := range []struct {
 		selected, other *Client
@@ -207,15 +226,15 @@ func TestWriterOperationSelectsEitherMigratedCorpus(t *testing.T) {
 		require.NoError(t, test.selected.ThawWriters(ctx))
 		grantExec(t, test.selected, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
 		require.NoError(t, writer.RunWriterOperation(ctx, domain.WriterOperationReconcile, "settled", func(ctx context.Context) error {
-			return domain.DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+			return domain.DispatchExternalWriter(ctx, testWriterTarget, func(ctx context.Context) (domain.ExternalWriterReply, error) {
 				var marked bool
 				require.NoError(t, test.selected.Pool.QueryRow(ctx, `SELECT pending_provider FROM vector_writer_operations`).Scan(&marked))
 				require.True(t, marked)
-				return true, nil
+				return writerTestReply(true), nil
 			})
 		}))
 		require.NoError(t, writer.RunWriterOperation(ctx, domain.WriterOperationReconcile, "pending", func(ctx context.Context) error {
-			return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return false, nil })
+			return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(false), nil })
 		}))
 		var pending *ErrWriterOperationsPending
 		require.ErrorAs(t, test.selected.FreezeWriters(ctx, "next"), &pending)
@@ -254,7 +273,7 @@ func TestWriterOperationDirectCutoverIsolation(t *testing.T) {
 			require.NotEmpty(t, snapshot)
 			grantExec(t, owner, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
 			require.NoError(t, owner.RunWriterOperation(ctx, domain.WriterOperationDelete, "document", func(ctx context.Context) error {
-				return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return false, nil })
+				return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(false), nil })
 			}))
 			_, err = tx.Exec(ctx, activate)
 			if isolation == pgx.ReadCommitted {
@@ -350,13 +369,13 @@ func TestWriterOperationSerializesWithLegacyCorpusCutover(t *testing.T) {
 			writerDone := make(chan error, 1)
 			go func() {
 				writerDone <- owner.RunWriterOperation(ctx, domain.WriterOperationDelete, "document", func(ctx context.Context) error {
-					return domain.DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+					return domain.DispatchExternalWriter(ctx, testWriterTarget, func(ctx context.Context) (domain.ExternalWriterReply, error) {
 						close(attempt)
 						select {
 						case <-release:
-							return true, nil
+							return writerTestReply(true), nil
 						case <-ctx.Done():
-							return true, ctx.Err()
+							return writerTestReply(true), ctx.Err()
 						}
 					})
 				})
@@ -431,7 +450,7 @@ func TestWriterOperationMirrorRequiresAuthenticatedOwnerAndConsistency(t *testin
 		GRANT UPDATE (writer_operations_enabled) ON vector_state TO {legacy_writer}, {column_writer}, {marker_access};
 		UPDATE vector_state SET writer_operations_enabled=TRUE`))
 	require.NoError(t, owner.RunWriterOperation(ctx, domain.WriterOperationDelete, "document", func(ctx context.Context) error {
-		return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return false, nil })
+		return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(false), nil })
 	}))
 	for _, login := range []string{"legacy_writer", "column_writer", "inherited_writer"} {
 		t.Run(login, func(t *testing.T) {

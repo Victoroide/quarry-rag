@@ -951,7 +951,10 @@ func TestDirectCleanupRestrictedWriterOperationModes(t *testing.T) {
 			require.NoError(t, err)
 			if test.grant {
 				_, err = owner.Pool.Exec(ctx, `GRANT EXECUTE ON FUNCTION vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
-					vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid) TO `+role)
+					vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+					vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+					vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+					vector_writer_operation_release(uuid,uuid,boolean) TO `+role)
 				require.NoError(t, err)
 			}
 			err = cleaner.Delete(ctx, id)

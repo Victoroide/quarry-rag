@@ -149,7 +149,7 @@ func reconcile(ctx context.Context, idx vectorIndex, deleteNamespace func(contex
 		return result, nil
 	}
 	for start := 0; start < len(ids); start += 1000 {
-		if err := deleteReconcileVectorIDs(ctx, idx, ids[start:min(start+1000, len(ids))]); err != nil {
+		if err := deleteReconcileVectorIDs(ctx, idx, "", ids[start:min(start+1000, len(ids))]); err != nil {
 			return result, fmt.Errorf("delete orphaned vectors: %w", err)
 		}
 	}
@@ -161,8 +161,8 @@ func reconcile(ctx context.Context, idx vectorIndex, deleteNamespace func(contex
 	return result, nil
 }
 
-func deleteReconcileVectorIDs(ctx context.Context, idx vectorIndex, ids []string) error {
-	return pcstore.DispatchWriterMutation(ctx, func(ctx context.Context) error {
+func deleteReconcileVectorIDs(ctx context.Context, idx vectorIndex, namespace string, ids []string) error {
+	return pcstore.DispatchWriterMutation(ctx, namespace, func(ctx context.Context) error {
 		return idx.DeleteVectorsById(ctx, ids)
 	})
 }
