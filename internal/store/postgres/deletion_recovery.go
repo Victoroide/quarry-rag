@@ -242,6 +242,22 @@ func (c *Client) HeldDeletionReleaseMode(ctx context.Context, id domain.Document
 	return r.mode, deref(r.index), nil
 }
 
+type heldReleaseGuardKey struct{}
+
+type heldReleaseGuard struct {
+	client *Client
+	tx     pgx.Tx
+}
+
+// sessionHeldReleaseGuard returns the live session-barrier guard that this
+// client attached for a held release, or nil.
+func (c *Client) sessionHeldReleaseGuard(ctx context.Context) pgx.Tx {
+	if g, ok := ctx.Value(heldReleaseGuardKey{}).(heldReleaseGuard); ok && g.client == c && g.tx != nil {
+		return g.tx
+	}
+	return nil
+}
+
 type heldReleaseDatabase interface {
 	deletionExecer
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
@@ -261,6 +277,11 @@ func (c *Client) ReleaseHeldDeletion(ctx context.Context, id domain.DocumentID, 
 	id, incarnation, err := canonicalReleasePair(id, incarnation)
 	if err != nil {
 		return err
+	}
+	if guard := c.sessionHeldReleaseGuard(ctx); guard != nil {
+		bounded, cancel, _ := deletionDeadline(ctx)
+		defer cancel()
+		return c.releaseHeldWithSession(bounded, guard, false, id, incarnation, ops)
 	}
 	return (heldRelease{db: c.Pool, outcome: c.Pool}).release(ctx, id, incarnation, ops)
 }
@@ -287,12 +308,19 @@ func (c *Client) ReleaseLegacyHostedHold(ctx context.Context, id domain.Document
 }
 
 func (c *Client) releaseLegacyHostedHold(ctx context.Context, guard pgx.Tx, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
-	// Use an independent mutation connection while the legacy guard is live.
-	// With a reservation, a lost commit is read back through the pool.
+	sourceOnly := domain.DeleteOperations{VectorIndex: ops.VectorIndex, SourceBucket: ops.SourceBucket, Source: ops.Source}
+	return c.releaseHeldWithSession(ctx, guard, true, id, incarnation, sourceOnly)
+}
+
+// releaseHeldWithSession updates the receipt on an independent mutation
+// connection, so a writer freeze waiting for guard never competes with the
+// release for a pooled connection. Outcomes are read back through guard when
+// it is live; otherwise they are read through the pool.
+func (c *Client) releaseHeldWithSession(ctx context.Context, guard pgx.Tx, legacyOnly bool, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
 	config := c.Pool.Config().ConnConfig
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return fmt.Errorf("connect legacy hold release: %w", err)
+		return fmt.Errorf("connect held release: %w", err)
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -303,8 +331,7 @@ func (c *Client) releaseLegacyHostedHold(ctx context.Context, guard pgx.Tx, id d
 	if guard != nil {
 		outcome = guard
 	}
-	sourceOnly := domain.DeleteOperations{VectorIndex: ops.VectorIndex, SourceBucket: ops.SourceBucket, Source: ops.Source}
-	return (heldRelease{db: conn, outcome: outcome, legacyOnly: true, claimConnConfig: config}).release(ctx, id, incarnation, sourceOnly)
+	return (heldRelease{db: conn, outcome: outcome, legacyOnly: legacyOnly, claimConnConfig: config}).release(ctx, id, incarnation, ops)
 }
 
 func (h heldRelease) release(ctx context.Context, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
@@ -378,13 +405,9 @@ func (h heldRelease) claimHeldDeletion(ctx context.Context, id domain.DocumentID
 		return releaseReceipt{}, false, err
 	}
 	defer rollbackHeldReleaseTx(ctx, tx)
-	// An unfinished or held exact legacy receipt already blocks admission.
-	// Taking the admission lock here would invert the order used by freeze.
-	if !h.legacyOnly {
-		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, ingestAdmissionLock); err != nil {
-			return releaseReceipt{}, false, err
-		}
-	}
+	// Every eligible receipt already blocks admission of its UUID. Release never
+	// takes the admission lock, which a freeze holds while it waits for writer
+	// guards.
 	if absentErr := requireAbsentReleaseDocument(ctx, tx, id); absentErr != nil {
 		return releaseReceipt{}, false, absentErr
 	}
@@ -592,11 +615,6 @@ func (h heldRelease) finalizeRelease(ctx context.Context, id domain.DocumentID, 
 		return err
 	}
 	defer rollbackHeldReleaseTx(ctx, tx)
-	if !h.legacyOnly {
-		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, ingestAdmissionLock); err != nil {
-			return err
-		}
-	}
 	if absentErr := requireAbsentReleaseDocument(ctx, tx, id); absentErr != nil {
 		return absentErr
 	}

@@ -146,7 +146,12 @@ func checkWriterOperationsDrained(ctx context.Context, tx pgx.Tx, schema string)
 // RunWriterOperation admits work under the legacy session barrier or, when
 // enabled, commits a reservation that survives the loss of that session.
 func (c *Client) RunWriterOperation(ctx context.Context, kind domain.WriterOperationKind, target string, work func(context.Context) error) error {
-	return c.runWriterOperation(ctx, kind, target, c.gateWriterInSchema, func(ctx context.Context, _ pgx.Tx) error {
+	return c.runWriterOperation(ctx, kind, target, c.gateWriterInSchema, func(ctx context.Context, guard pgx.Tx) error {
+		if guard != nil && kind == domain.WriterOperationHeldRelease {
+			// A freeze waiting for this guard holds the admission lock and can
+			// occupy pooled connections, so the release must not need either.
+			ctx = context.WithValue(ctx, heldReleaseGuardKey{}, heldReleaseGuard{client: c, tx: guard})
+		}
 		return work(ctx)
 	})
 }
