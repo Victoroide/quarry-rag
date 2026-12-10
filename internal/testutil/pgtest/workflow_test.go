@@ -12,7 +12,8 @@ import (
 type raceJob struct {
 	TimeoutMinutes int `yaml:"timeout-minutes"`
 	Services       map[string]struct {
-		Image string `yaml:"image"`
+		Image   string `yaml:"image"`
+		Command string `yaml:"command"`
 	} `yaml:"services"`
 	Steps []struct {
 		Env map[string]string `yaml:"env"`
@@ -76,6 +77,20 @@ func TestWorkflowServicesUseTheLocalImages(t *testing.T) {
 	}
 	if got := services["pgvector"].Image; got != vectorImage {
 		t.Errorf("the pgvector service uses %q, want %q", got, vectorImage)
+	}
+}
+
+// TestWorkflowServicesRunWithoutDurability keeps the race job's disposable
+// database services on the settings that skip crash durability. Tests that
+// need durable servers start their own through StartReplication or
+// StartIsolated.
+func TestWorkflowServicesRunWithoutDurability(t *testing.T) {
+	job := loadRaceJob(t)
+	want := []string{"postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"}
+	for _, name := range []string{"postgres", "pgvector"} {
+		if got := strings.Fields(job.Services[name].Command); !slices.Equal(got, want) {
+			t.Errorf("the %s service command is %q, want %q", name, got, want)
+		}
 	}
 }
 
