@@ -1,8 +1,6 @@
 package main
 
 import (
-	"log"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +9,7 @@ import (
 	"testing"
 
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/stretchr/testify/require"
 )
@@ -60,12 +59,7 @@ func configureListenFailureTest(t *testing.T) {
 	t.Cleanup(provider.Close)
 	t.Setenv("OPENAI_BASE_URL", provider.URL)
 
-	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	t.Cleanup(func() {
-		slog.SetDefault(logger)
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	})
+	testutil.RestoreDefaultLogger(t)
 }
 
 func TestServerChecksMetadataCorpusAfterMigrations(t *testing.T) {

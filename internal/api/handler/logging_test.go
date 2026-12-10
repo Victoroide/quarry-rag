@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,15 +12,14 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/logctx"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
 func captureLeveledLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var logs bytes.Buffer
-	old, flags := slog.Default(), log.Flags()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&logs, nil))))
-	t.Cleanup(func() { slog.SetDefault(old); log.SetFlags(flags) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&logs, nil))))
 	return &logs
 }
 

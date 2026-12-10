@@ -14,6 +14,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/stretchr/testify/assert"
@@ -180,9 +181,7 @@ func TestQueryPreserveCodeStructureLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs strings.Builder
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-			defer slog.SetDefault(previous)
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 			handler := preserveCodeHandler(tc.answer, nil)
 			body := `{"query":"station","mode":"global","include_citations":true,"preserve_code":true}`
 

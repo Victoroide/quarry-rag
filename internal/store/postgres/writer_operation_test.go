@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -46,10 +47,8 @@ func TestWriterOperationJournalIdentifiesSender(t *testing.T) {
 		UPDATE vector_state SET writer_operations_enabled=TRUE`))
 	writer := writerLogin(t, dsn, roles.name("delete_writer"), "metadata,public")
 
-	previous := slog.Default()
 	var logBuf bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	for _, tc := range []struct {
 		name      string
