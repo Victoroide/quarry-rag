@@ -150,6 +150,35 @@ func TestDiscoverRejectsInvalidOrAmbiguousTargets(t *testing.T) {
 	}
 }
 
+// driverEnv returns the inherited environment without the fuzz driver's
+// inputs, followed by the given assignments.
+func driverEnv(cmd *exec.Cmd, assignments ...string) []string {
+	var env []string
+	for _, entry := range cmd.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "FUZZ_INVENTORY", "FUZZ_PACKAGE", "FUZZTIME", "FUZZMINIMIZETIME":
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, assignments...)
+}
+
+func TestDriverEnvDropsInheritedInputs(t *testing.T) {
+	for _, name := range []string{"FUZZ_INVENTORY", "FUZZ_PACKAGE", "FUZZTIME", "FUZZMINIMIZETIME"} {
+		t.Setenv(name, "inherited")
+	}
+	t.Setenv("QUARRY_DRIVER_ENV_KEEP", "kept")
+	env := driverEnv(exec.CommandContext(t.Context(), "sh"), "FUZZTIME=5s")
+	require.Contains(t, env, "QUARRY_DRIVER_ENV_KEEP=kept")
+	require.Equal(t, "FUZZTIME=5s", env[len(env)-1])
+	for _, entry := range env[:len(env)-1] {
+		name, _, _ := strings.Cut(entry, "=")
+		require.NotContains(t, []string{"FUZZ_INVENTORY", "FUZZ_PACKAGE", "FUZZTIME", "FUZZMINIMIZETIME"}, name)
+	}
+}
+
 func TestFuzzAttemptsEveryTargetAndReturnsEarlierFailures(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("the fuzz driver requires a POSIX shell")
@@ -159,7 +188,7 @@ func TestFuzzAttemptsEveryTargetAndReturnsEarlierFailures(t *testing.T) {
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), "sh", ".github/scripts/fuzz.sh")
 	cmd.Dir = "../.."
-	cmd.Env = append(cmd.Environ(), "PATH="+stubBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+	cmd.Env = driverEnv(cmd, "PATH="+stubBin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FUZZTIME=5s", "FUZZ_PACKAGE=", "FUZZ_TEST_FIXTURE="+fixture)
 	output, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
@@ -173,9 +202,9 @@ func TestFuzzAttemptsEveryTargetAndReturnsEarlierFailures(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
-		"test -run=^$ -fuzz=^FuzzFirst$ -fuzztime=5s fixture.test/alpha",
-		"test -run=^$ -fuzz=^FuzzSecond$ -fuzztime=5s fixture.test/alpha",
-		"test -run=^$ -fuzz=^FuzzSecond$ -fuzztime=5s fixture.test/beta",
+		"test -run=^$ -fuzz=^FuzzFirst$ -fuzztime=5s -fuzzminimizetime=10x fixture.test/alpha",
+		"test -run=^$ -fuzz=^FuzzSecond$ -fuzztime=5s -fuzzminimizetime=10x fixture.test/alpha",
+		"test -run=^$ -fuzz=^FuzzSecond$ -fuzztime=5s -fuzzminimizetime=10x fixture.test/beta",
 	}, calls)
 	require.FileExists(t, filepath.Join(fixture, "testdata", "fuzz", "FuzzFirst", "failing-input"))
 }
@@ -188,12 +217,41 @@ func TestFuzzRunsAssignedTargetsWithManualBudget(t *testing.T) {
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), "sh", ".github/scripts/fuzz.sh")
 	cmd.Dir = repositoryRoot
-	cmd.Env = append(cmd.Environ(), "PATH="+stubBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+	cmd.Env = driverEnv(cmd, "PATH="+stubBin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FUZZTIME=16m", "FUZZ_INVENTORY=fixture.test/alpha\tFuzzA\nfixture.test/alpha\tFuzzB\nfixture.test/alpha\tFuzzC\nfixture.test/alpha\tFuzzD")
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
-	require.Equal(t, "call: test -run=^$ -fuzz=^FuzzA$ -fuzztime=16m fixture.test/alpha\n"+
-		"call: test -run=^$ -fuzz=^FuzzB$ -fuzztime=16m fixture.test/alpha\n"+
-		"call: test -run=^$ -fuzz=^FuzzC$ -fuzztime=16m fixture.test/alpha\n"+
-		"call: test -run=^$ -fuzz=^FuzzD$ -fuzztime=16m fixture.test/alpha\n", string(output))
+	require.Equal(t, "call: test -run=^$ -fuzz=^FuzzA$ -fuzztime=16m -fuzzminimizetime=10x fixture.test/alpha\n"+
+		"call: test -run=^$ -fuzz=^FuzzB$ -fuzztime=16m -fuzzminimizetime=10x fixture.test/alpha\n"+
+		"call: test -run=^$ -fuzz=^FuzzC$ -fuzztime=16m -fuzzminimizetime=10x fixture.test/alpha\n"+
+		"call: test -run=^$ -fuzz=^FuzzD$ -fuzztime=16m -fuzzminimizetime=10x fixture.test/alpha\n", string(output))
+}
+
+func TestFuzzMinimizeTimeOverride(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("the fuzz driver requires a POSIX shell")
+	}
+	stubBin, err := filepath.Abs("testdata/bin")
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"duration", "60s", "60s"},
+		{"count", "1x", "1x"},
+		{"empty", "", "10x"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "sh", ".github/scripts/fuzz.sh")
+			cmd.Dir = repositoryRoot
+			cmd.Env = driverEnv(cmd, "PATH="+stubBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"FUZZTIME=7s", "FUZZMINIMIZETIME="+test.value,
+				"FUZZ_INVENTORY=fixture.test/alpha\tFuzzA\nfixture.test/beta\tFuzzB")
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			require.Equal(t, "call: test -run=^$ -fuzz=^FuzzA$ -fuzztime=7s -fuzzminimizetime="+test.want+" fixture.test/alpha\n"+
+				"call: test -run=^$ -fuzz=^FuzzB$ -fuzztime=7s -fuzzminimizetime="+test.want+" fixture.test/beta\n", string(output))
+		})
+	}
 }

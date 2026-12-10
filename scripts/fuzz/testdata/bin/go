@@ -8,7 +8,7 @@ case "$1" in
     printf '%s\t%s\n' fixture.test/alpha FuzzFirst fixture.test/alpha FuzzSecond fixture.test/beta FuzzSecond
     ;;
   test)
-    printf 'call: %s %s %s %s %s\n' "$@"
+    printf 'call: %s\n' "$*"
     if test "$3" = '-fuzz=^FuzzFirst$'; then
       mkdir -p "$FUZZ_TEST_FIXTURE/testdata/fuzz/FuzzFirst"
       printf '%s\n' reproducer > "$FUZZ_TEST_FIXTURE/testdata/fuzz/FuzzFirst/failing-input"
