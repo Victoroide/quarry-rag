@@ -226,7 +226,7 @@ Failing inputs are saved under the affected package's `testdata/fuzz/<Target>/` 
 | [Fuzz](../.github/workflows/fuzz.yml) | Daily and manual dispatch | Exercise every discovered target for five seconds per target, with two minutes per target on Mondays and by default on manual dispatch. Longer campaigns group targets by package and split jobs at the runner time limit. Manual dispatch accepts a per-target duration up to 5h56m. Failing inputs are retained for 14 days. |
 | [Database fixtures](../.github/workflows/fixtures.yml) | Weekly and manual dispatch | Run representative PostgreSQL and pgvector tests with disposable containers, shuffled, in separate invocations. |
 
-The race job runs `go test -race -count=1 -parallel=4 -timeout=10m -json ./...` with shared-service parallelism enabled against PostgreSQL and pgvector services pinned to the images that `pgtest` starts locally.
+The race job runs `go test -race -count=1 -parallel=4 -timeout=10m -json ./...` with shared-service parallelism enabled against PostgreSQL and pgvector services pinned to the images that `pgtest` starts locally. Their databases are discarded with the job, so both servers run with `fsync`, `synchronous_commit` and `full_page_writes` off, and the job checks those values before testing. Disposable `pgtest` containers already run with `fsync` off. Tests that depend on crash durability start their own servers with explicit settings through `pgtest.StartReplication` or `pgtest.StartIsolated`.
 
 The suite limits each test binary to 10 minutes. The workflow limits the whole job to 20 minutes, including service setup, compilation, tests, and reporting. Use the PostgreSQL package's elapsed time in the race summary to measure headroom against the per-binary limit.
 
