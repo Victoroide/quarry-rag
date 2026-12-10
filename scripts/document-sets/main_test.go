@@ -41,7 +41,7 @@ func TestDocumentSetsRefuseBadInputBeforeConnecting(t *testing.T) {
 		"too many entries":       {valid, strings.Repeat(docA+"\n", 4), "invalid connection string", "more than 3 entries"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := run(t.Context(), tc.args, tc.url, 3, strings.NewReader(tc.input), io.Discard)
+			err := run(t.Context(), tc.args, tc.url, "", 3, strings.NewReader(tc.input), io.Discard)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
@@ -63,24 +63,51 @@ func TestDocumentSetsCommandCreatesReplaysAndPurges(t *testing.T) {
 
 	args := []string{"-tenant", tenantID, "-owner", ownerID, "-import-key", "nightly", "-ttl", "30m"}
 	var first, second bytes.Buffer
-	require.NoError(t, run(t.Context(), args, databaseURL, 10, strings.NewReader(""), &first))
+	require.NoError(t, run(t.Context(), args, databaseURL, "", 10, strings.NewReader(""), &first))
 	var created postgres.DocumentSet
 	require.NoError(t, json.Unmarshal(first.Bytes(), &created))
 	require.NotEmpty(t, created.ID)
 	require.Zero(t, created.Members)
 	require.False(t, created.Replayed)
-	require.NoError(t, run(t.Context(), args, databaseURL, 10, strings.NewReader(""), &second))
+	require.NoError(t, run(t.Context(), args, databaseURL, "", 10, strings.NewReader(""), &second))
 	var replayed postgres.DocumentSet
 	require.NoError(t, json.Unmarshal(second.Bytes(), &replayed))
 	require.True(t, replayed.Replayed)
 	require.Equal(t, created.ID, replayed.ID)
 
-	err = run(t.Context(), args, databaseURL, 10, strings.NewReader(docA+"\n"), io.Discard)
+	err = run(t.Context(), args, databaseURL, "", 10, strings.NewReader(docA+"\n"), io.Discard)
 	require.ErrorContains(t, err, "import key conflict", "changed contents under a used key are a conflict")
-	err = run(t.Context(), []string{"-tenant", tenantID, "-owner", ownerID}, databaseURL, 10, strings.NewReader(docA+"\n"), io.Discard)
+	err = run(t.Context(), []string{"-tenant", tenantID, "-owner", ownerID}, databaseURL, "", 10, strings.NewReader(docA+"\n"), io.Discard)
 	require.ErrorContains(t, err, "unknown or unauthorized document set member")
 
 	var purged bytes.Buffer
-	require.NoError(t, run(t.Context(), []string{"-purge-expired"}, databaseURL, 10, strings.NewReader(""), &purged))
+	require.NoError(t, run(t.Context(), []string{"-purge-expired"}, databaseURL, "", 10, strings.NewReader(""), &purged))
+	require.JSONEq(t, `{"purged":0}`, purged.String())
+}
+
+func TestDocumentSetsRefuseAnUnmigratedMetadataSchema(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires a Docker daemon")
+	}
+	databaseURL := pgtest.Start(t)
+	c, err := postgres.NewClient(t.Context(), databaseURL)
+	require.NoError(t, err)
+	t.Cleanup(c.Pool.Close)
+	_, err = c.Pool.Exec(t.Context(), `CREATE SCHEMA "Sets Corpus"`)
+	require.NoError(t, err)
+
+	purge := []string{"-purge-expired"}
+	err = run(t.Context(), purge, databaseURL, "Sets Corpus", 10, strings.NewReader(""), io.Discard)
+	require.ErrorIs(t, err, postgres.ErrMetadataSchema)
+	require.NotContains(t, err.Error(), "Sets Corpus")
+	err = run(t.Context(), purge, databaseURL, "Absent Corpus", 10, strings.NewReader(""), io.Discard)
+	require.ErrorIs(t, err, postgres.ErrMetadataSchema)
+
+	owner, err := postgres.NewClientWithSchema(t.Context(), databaseURL, "Sets Corpus")
+	require.NoError(t, err)
+	t.Cleanup(owner.Pool.Close)
+	require.NoError(t, owner.RunMigrations(t.Context()))
+	var purged bytes.Buffer
+	require.NoError(t, run(t.Context(), purge, databaseURL, "Sets Corpus", 10, strings.NewReader(""), &purged))
 	require.JSONEq(t, `{"purged":0}`, purged.String())
 }

@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
 
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/stretchr/testify/require"
 )
@@ -64,4 +66,31 @@ func configureListenFailureTest(t *testing.T) {
 		log.SetOutput(writer)
 		log.SetFlags(flags)
 	})
+}
+
+func TestServerChecksMetadataCorpusAfterMigrations(t *testing.T) {
+	configureListenFailureTest(t)
+	admin, err := pgstore.NewClient(t.Context(), os.Getenv("DATABASE_URL"))
+	require.NoError(t, err)
+	t.Cleanup(admin.Pool.Close)
+	_, err = admin.Pool.Exec(t.Context(), `CREATE SCHEMA "Server Corpus"`)
+	require.NoError(t, err)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, listener.Close()) })
+	t.Setenv("SERVER_PORT", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+
+	t.Setenv("DATABASE_SCHEMA", "Absent Corpus")
+	require.EqualError(t, run(), "startup: postgres: operation failed", "a missing schema stops startup before any migration")
+	var anywhere bool
+	require.NoError(t, admin.Pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_class WHERE relname='schema_migrations')`).Scan(&anywhere))
+	require.False(t, anywhere)
+
+	t.Setenv("DATABASE_SCHEMA", "Server Corpus")
+	require.EqualError(t, run(), "server: listen: operation failed", "startup must pass migration and the corpus check, then reach the listener")
+	var named, resolved bool
+	require.NoError(t, admin.Pool.QueryRow(t.Context(), `SELECT to_regclass('"Server Corpus".schema_migrations') IS NOT NULL,
+		to_regclass('public.schema_migrations') IS NOT NULL`).Scan(&named, &resolved))
+	require.True(t, named, "migrations must land in the configured schema")
+	require.False(t, resolved, "the default schema must stay untouched")
 }

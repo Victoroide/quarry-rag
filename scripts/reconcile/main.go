@@ -231,7 +231,7 @@ func run() error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	pg, err := pgstore.NewClient(ctx, cfg.DatabaseURL)
+	pg, err := pgstore.NewCorpusClient(ctx, cfg.DatabaseURL, cfg.DatabaseSchema)
 	if err != nil {
 		return err
 	}
@@ -438,7 +438,7 @@ func runSourceUploads(opts options) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	pg, err := pgstore.NewClient(ctx, cfg.DatabaseURL)
+	pg, err := pgstore.NewCorpusClient(ctx, cfg.DatabaseURL, cfg.DatabaseSchema)
 	if err != nil {
 		return err
 	}

@@ -345,7 +345,7 @@ func New(ctx context.Context, cfg *config.Config, opts ...Option) (*Cleaner, err
 		cleaner.offline = api
 		return cleaner, nil
 	}
-	pg, err := pgstore.NewClient(ctx, cfg.DatabaseURL)
+	pg, err := pgstore.NewClientWithSchema(ctx, cfg.DatabaseURL, cfg.DatabaseSchema)
 	if err != nil {
 		return nil, fmt.Errorf("postgres connect: %w", err)
 	}
@@ -355,6 +355,9 @@ func New(ctx context.Context, cfg *config.Config, opts ...Option) (*Cleaner, err
 	cancel()
 	if migrationErr != nil {
 		return nil, errors.Join(fmt.Errorf("prepare cleanup schema: %w", migrationErr), pg.Close(ctx))
+	}
+	if corpusErr := pg.CheckMetadataCorpus(ctx); corpusErr != nil {
+		return nil, errors.Join(fmt.Errorf("prepare cleanup schema: %w", corpusErr), pg.Close(ctx))
 	}
 	pg.EnableHostedVectorManifests(cfg.HostedVectorManifest)
 	pg.SetLegacyDeletionConcurrency(cfg.LegacyDeletionConcurrency)
