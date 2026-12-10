@@ -30,6 +30,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
+- With `DATABASE_SCHEMA` set, a connection failure at startup, in grant-catalog or in document-sets reports its failure class and SQLSTATE instead of a metadata schema refusal, as it does without the setting.
 - `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
 - PostgreSQL connection failures at startup and in maintenance commands report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`.
