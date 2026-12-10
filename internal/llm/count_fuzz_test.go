@@ -1,6 +1,10 @@
 package llm
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func FuzzCountOpenAIChatTokens(f *testing.F) {
 	f.Add("gpt-4o-2024-08-06", "Answer using only excerpts.", "<question>Hello?</question>\n<excerpt-0123456789abcdef id=\"1\">\nTest\n</excerpt-0123456789abcdef>")
@@ -14,6 +18,10 @@ func FuzzCountOpenAIChatTokens(f *testing.F) {
 		}
 		if _, ok := LookupModelProfile("openai", model); !ok {
 			model = "gpt-4o-2024-08-06"
+		}
+		for _, encoding := range []string{"cl100k_base", "o200k_base"} {
+			assertChatPretokenizationInvariants(t, encoding, system)
+			assertChatPretokenizationInvariants(t, encoding, user)
 		}
 		req := Request{
 			Model:    model,
@@ -35,4 +43,48 @@ func FuzzCountOpenAIChatTokens(f *testing.F) {
 			t.Fatalf("non-deterministic count: (%d,%s) vs (%d,%s)", first, method, second, secondMethod)
 		}
 	})
+}
+
+func assertChatPretokenizationInvariants(t *testing.T, encoding, input string) {
+	t.Helper()
+	codec, err := cachedTiktoken(encoding)
+	if err != nil {
+		t.Fatalf("load %s: %v", encoding, err)
+	}
+	replaced := input
+	if !utf8.ValidString(replaced) {
+		replaced = string([]rune(replaced))
+	}
+	var joined strings.Builder
+	joined.Grow(len(replaced))
+	pieceTotal := 0
+	pieceIndex := 0
+	err = codec.pieces(t.Context(), input, func(piece string) {
+		if piece == "" {
+			t.Fatalf("%s: piece %d is empty for input %+q", encoding, pieceIndex, input)
+		}
+		if !utf8.ValidString(piece) {
+			t.Fatalf("%s: piece %d is invalid UTF-8 (%+q) for input %+q", encoding, pieceIndex, piece, input)
+		}
+		n := codec.countPiece(piece)
+		if n <= 0 {
+			t.Fatalf("%s: piece %d (%+q) has non-positive token count %d", encoding, pieceIndex, piece, n)
+		}
+		joined.WriteString(piece)
+		pieceTotal += n
+		pieceIndex++
+	})
+	if err != nil {
+		t.Fatalf("%s: pieces(%+q) failed: %v", encoding, input, err)
+	}
+	if joined.String() != replaced {
+		t.Fatalf("%s: joined pieces %+q != replaced input %+q", encoding, joined.String(), replaced)
+	}
+	gotCount, err := codec.count(t.Context(), input, make(map[string]int))
+	if err != nil {
+		t.Fatalf("%s: count(%+q) failed: %v", encoding, input, err)
+	}
+	if gotCount != pieceTotal {
+		t.Fatalf("%s: count(%+q) = %d, sum of countPiece = %d", encoding, input, gotCount, pieceTotal)
+	}
 }

@@ -130,36 +130,54 @@ func chatClass(contains func(rune) bool) string {
 	return out.String()
 }
 
-func (c *chatTokenizer) count(ctx context.Context, input string, memo map[string]int) (int, error) {
+// pieces calls visit with each pre-tokenization piece of input in order.
+// Invalid UTF-8 is replaced first, one U+FFFD per invalid byte.
+func (c *chatTokenizer) pieces(ctx context.Context, input string, visit func(piece string)) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	// Match encoding/json's replacement of each invalid input byte.
 	if !utf8.ValidString(input) {
 		input = string([]rune(input))
 	}
-	total, consumed := 0, 0
+	consumed := 0
 	match, err := c.split.FindStringMatch(input)
 	for match != nil && err == nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, ctxErr
+			return ctxErr
 		}
 		piece := match.String()
-		n, ok := memo[piece]
-		if !ok {
-			n = c.countPiece(piece)
-			if len(memo) < 1024 {
-				memo[piece] = n
-			}
+		if visit != nil {
+			visit(piece)
 		}
-		total += n
 		consumed += len(piece)
 		match, err = c.split.FindNextMatch(match)
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if consumed != len(input) {
-		return 0, fmt.Errorf("tiktoken: pre-tokenization did not cover the full input")
+		return fmt.Errorf("tiktoken: pre-tokenization did not cover the full input")
 	}
-	return total, ctx.Err()
+	return ctx.Err()
+}
+
+func (c *chatTokenizer) count(ctx context.Context, input string, memo map[string]int) (int, error) {
+	total := 0
+	err := c.pieces(ctx, input, func(piece string) {
+		n, ok := memo[piece]
+		if !ok {
+			n = c.countPiece(piece)
+			if memo != nil && len(memo) < 1024 {
+				memo[piece] = n
+			}
+		}
+		total += n
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 type bytePair struct {
