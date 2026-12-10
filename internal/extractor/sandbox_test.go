@@ -396,9 +396,7 @@ func TestDOCXRenamedMainSharesUploadXMLWorkBudget(t *testing.T) {
 
 func TestSandboxRedactsFailedChildDiagnostics(t *testing.T) {
 	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 	for _, redact := range []bool{true, false} {
 		logs.Reset()
 		sb, err := NewSandbox(SandboxConfig{Timeout: 5 * time.Second, RedactTelemetry: redact})

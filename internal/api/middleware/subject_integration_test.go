@@ -19,6 +19,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/subjectauth"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	jose "github.com/go-jose/go-jose/v4"
@@ -105,14 +106,13 @@ func TestSubjectCredentialsWithGrantCatalog(t *testing.T) {
 	firstJWT, sameTenantJWT, foreignJWT := mint("First", audience, expires), mint("first", audience, expires), mint("Other", audience, expires)
 	invalidJWT, expiredJWT := mint("First", "wrong-audience", expires), mint("First", audience, now)
 
-	previousLogger, previousTracer := slog.Default(), otel.GetTracerProvider()
+	previousTracer := otel.GetTracerProvider()
 	var logs bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	otel.SetTracerProvider(provider)
 	t.Cleanup(func() {
-		slog.SetDefault(previousLogger)
 		otel.SetTracerProvider(previousTracer)
 		require.NoError(t, provider.Shutdown(context.WithoutCancel(t.Context())))
 	})

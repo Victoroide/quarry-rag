@@ -13,6 +13,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -98,9 +99,7 @@ func TestPersistWaitsForLastEmbeddedChunk(t *testing.T) {
 func TestPersistVisibilityTimeoutCompletesWithWarning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-		defer slog.SetDefault(previous)
+		testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 		service := metrics.NewService(nil)
 		queries := 0
 		vs := &persistFilteredStore{query: func(context.Context, []float32, int, domain.VectorFilter) ([]domain.ScoredChunk, error) {

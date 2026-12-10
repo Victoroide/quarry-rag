@@ -10,6 +10,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -20,9 +21,7 @@ import (
 func TestWorkerRedactsDocumentIDsAndPropagatesFlag(t *testing.T) {
 	const secretDocID = "88888888-7777-4666-8555-444444444444"
 	var logBuf bytes.Buffer
-	prevLog := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
-	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 
 	prevTracer := otel.GetTracerProvider()
 	recorder := tracetest.NewSpanRecorder()

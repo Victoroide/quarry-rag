@@ -11,6 +11,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/stretchr/testify/require"
 )
@@ -22,9 +23,7 @@ func TestClientRedactsObjectKeysWhenEnabled(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	var logs bytes.Buffer
-	prevLog := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
-	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 
 	client := s3EndpointClient(t, server.URL, "")
 	ctx := tracing.WithRedactIdentifiers(t.Context(), true)
