@@ -133,3 +133,41 @@ printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
 		})
 	}
 }
+
+func TestFuzzWorkflowUploadsHiddenReproducers(t *testing.T) {
+	workflow, err := os.ReadFile(fuzzWorkflowPath)
+	require.NoError(t, err)
+	var config struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Uses string
+				With struct {
+					Path               string
+					IncludeHiddenFiles bool `yaml:"include-hidden-files"`
+				}
+			}
+		}
+	}
+	require.NoError(t, yaml.Load(workflow, &config))
+
+	var nightlyUploads, matrixUploads int
+	for jobName, job := range config.Jobs {
+		for _, step := range job.Steps {
+			if !strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+				continue
+			}
+			require.True(t, step.With.IncludeHiddenFiles, "job %s upload step must set include-hidden-files: true", jobName)
+			switch jobName {
+			case "nightly":
+				nightlyUploads++
+				lines := strings.Split(strings.TrimSuffix(step.With.Path, "\n"), "\n")
+				require.Equal(t, []string{"**/testdata/fuzz/**", "!.git/**"}, lines)
+			case "fuzz":
+				matrixUploads++
+				require.Equal(t, "${{ matrix.directory }}/testdata/fuzz/**", step.With.Path)
+			}
+		}
+	}
+	require.Equal(t, 1, nightlyUploads)
+	require.Equal(t, 1, matrixUploads)
+}

@@ -38,7 +38,10 @@ jobs:
         if: failure()
         with:
           name: fuzz-nightly
-          path: '**/testdata/fuzz/**'
+          path: |
+            **/testdata/fuzz/**
+            !.git/**
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
 
@@ -91,5 +94,6 @@ jobs:
         with:
           name: fuzz-package-${{ strategy.job-index }}
           path: '${{ matrix.directory }}/testdata/fuzz/**'
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
