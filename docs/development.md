@@ -729,6 +729,10 @@ RUN_SMOKE=1 go run ./scripts/evidenceeval --live --create --delete \
   --ledger-dir ./evaluation-ledgers --max-requests 120 --instrument
 ```
 
+`--k` sets how many ranked results each query requests and scores, from 1 to
+the request maximum of 100 `max_chunks`. A deployment returns at most its own
+`MAX_CHUNKS_PER_QUERY`. Offline replays use 3.
+
 Set `EVALUATION_COLLECTION_PREFIX` to the selected prefix on the staging
 deployment. The evaluator derives fixture IDs from a fresh namespace per target
 and scopes every query by collection and document allowlist. Keep the ledger
