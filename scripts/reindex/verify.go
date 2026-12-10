@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -628,6 +629,24 @@ func (v *verifier) judge(rep *verifyReport) {
 	rep.Passed = len(rep.Failures) == 0
 }
 
+func verifyReportWriteError(rep verifyReport, applied bool, err error) error {
+	if rep.Passed {
+		if rep.Recorded {
+			return fmt.Errorf("generation %q passed verification and the result was recorded, but its report could not be written: %w", rep.Generation, err)
+		}
+		return fmt.Errorf("generation %q passed verification, but its report could not be written: %w", rep.Generation, err)
+	}
+	outcome := errNotVerified
+	if len(rep.Failures) > 0 {
+		outcome = fmt.Errorf("%w: %s", errNotVerified, strings.Join(rep.Failures, "; "))
+	}
+	writeErr := err
+	if applied {
+		writeErr = fmt.Errorf("generation %q failed verification and any earlier approval was revoked, but its report could not be written: %w", rep.Generation, err)
+	}
+	return errors.Join(outcome, writeErr)
+}
+
 // verify checks a staged generation and, with -apply under the freeze, records a passing result.
 func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Writer) error {
 	var fence *pgstore.GenerationFence
@@ -710,7 +729,7 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 		rep.Recorded = true
 	}
 	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
-		return encodeErr
+		return verifyReportWriteError(rep, opts.Apply, encodeErr)
 	}
 	if !rep.Passed {
 		return errNotVerified
