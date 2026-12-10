@@ -921,7 +921,10 @@ serving, reindex or maintenance sessions hold either table, it fails with
 SQLSTATE `55P03` and applies nothing. When an upgrade applies several
 migrations in one transaction, an earlier migration that alters one of these
 tables first waits up to the runner's 15-second lock timeout, with the same
-outcome. Retry in an owner maintenance window after those sessions finish.
+outcome. The column preparation for migrations 003 and 004, which runs on
+databases whose history predates them, waits the same way for sessions that
+use `documents` and fails with the same error. Retry in an owner maintenance
+window after those sessions finish.
 Replicas, `make cleanup` and `scripts/grant-catalog -migrate` apply migrations
 when they start, and a replica whose startup migration fails with `55P03` exits, so
 under steady write load a rolling deploy can restart repeatedly until the old
