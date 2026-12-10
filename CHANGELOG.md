@@ -38,6 +38,7 @@ Notable changes are grouped by release.
 - After a diagnostic storage failure, the CI reporter keeps failure output while later passing tests write output.
 - PostgreSQL startup configuration errors name the invalid setting without repeating the user, host, database or other connection string values.
 - A migration that fails on a deadlock or lock timeout keeps its PostgreSQL error code and tells the schema owner to pause conflicting metadata activity and rerun it. The deployment guide describes the recovery for migration 048.
+- PostgreSQL migration `049_active_vector_binding_guard.sql` refuses direct edits that change an active vector route in place: rewriting or clearing the recorded physical legacy binding, shadowing it with a registry row, and updating, renaming or deleting the active registry row. Exact attestation, unchanged retries, first Pinecone binding and activation of a separate generation keep working, and the first PostgreSQL binding still requires a drained hosted journal. The migration fails with `55P03` instead of waiting when sessions hold the tables, so retry it in a maintenance window.
 - The CI race report no longer mistakes test diagnostics for cached package results.
 - The CI race report retains unfinished test output when a compiler failure shares the package name.
 - Vector reindex reports the hosted drain reason and available counts on stderr when the activation report cannot be written.
