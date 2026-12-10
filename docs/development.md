@@ -201,7 +201,7 @@ The versioned-bucket check writes and deletes objects under `documents/smoke/` i
 
 ### 4. Fuzz Tests
 
-The full race suite executes each fuzz target's seed corpus on pull requests and pushes to `main`. The targets cover Unicode entity matching, calibration profile parsing and Pinecone write receipt header parsing. To exercise generated inputs locally, use `make fuzz`. It discovers targets from active test files in the root module and applies the `FUZZTIME` budget to each target. The default is 30 seconds per target.
+The full race suite executes each fuzz target's seed corpus on pull requests and pushes to `main`. The targets cover Unicode entity matching, calibration profile parsing and Pinecone write receipt header parsing. To exercise generated inputs locally, use `make fuzz`. It discovers targets from active test files in the root module, including the CI reporter under `.github/scripts/testreport`, which Go's `./...` pattern omits, and applies the `FUZZTIME` budget to each target. The default is 30 seconds per target.
 
 The source-upload reconciliation target exercises the object keys accepted by reclamation.
 
