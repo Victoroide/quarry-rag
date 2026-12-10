@@ -30,7 +30,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
-- `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
+- `make test`, the vulnerability scan, the package builds in CI and CodeQL, and the Docker `test` and `lint` stages include the CI race reporter, so CodeQL also analyzes it, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests, package builds or the vulnerability scan.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
 - PostgreSQL connection failures at startup and in maintenance commands report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse`, a count after `U.S.`, a possessive `'s.`, the German `Seite` meaning side or a `(c)` list marker, and a page number followed by a spaced unit or percent sign, stay meaning-bearing. In running text, `Seite` and a `(c)` without `copyright` no longer mark page or copyright numbers.

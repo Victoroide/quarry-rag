@@ -241,7 +241,7 @@ jobs:
           go-version-file: go.mod
       - name: Build packages
         if: env.PACKAGES_ANALYZED != 'true'
-        run: go build ./...
+        run: go build ./... ./.github/scripts/testreport
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64

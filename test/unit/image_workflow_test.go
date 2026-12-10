@@ -103,7 +103,7 @@ func TestImageJobCompilesPackagesOnlyOutsideSourceAnalysis(t *testing.T) {
 	analysis := workflowSteps(t, workflowJob(t, codeql, "analyze"))
 	initialize := stepInputs(t, stepUsing(t, analysis, "github/codeql-action/init"))
 	require.Equal(t, "manual", initialize["build-mode"])
-	build := stepIndex(t, analysis, runs("go build ./..."))
+	build := stepIndex(t, analysis, runs("go build ./... ./.github/scripts/testreport"))
 	require.GreaterOrEqual(t, build, 0, "source analysis must compile every package")
 	require.Greater(t, build, stepIndex(t, analysis, uses("github/codeql-action/init")))
 	require.Less(t, build, stepIndex(t, analysis, uses("github/codeql-action/analyze")))
@@ -116,7 +116,7 @@ func TestImageJobCompilesPackagesOnlyOutsideSourceAnalysis(t *testing.T) {
 		env["PACKAGES_ANALYZED"])
 
 	steps := workflowSteps(t, image)
-	hostBuild := stepIndex(t, steps, runs("go build ./..."))
+	hostBuild := stepIndex(t, steps, runs("go build ./... ./.github/scripts/testreport"))
 	require.GreaterOrEqual(t, hostBuild, 0, "other events keep the host package build")
 	require.Equal(t, packagesAnalyzed, steps[hostBuild]["if"])
 	setup := stepIndex(t, steps, uses("actions/setup-go"))
