@@ -30,6 +30,9 @@ type Client struct {
 	hostedManifests  atomic.Bool
 	now              func() time.Time
 	scopedHooks      *scopedDeletionHooks
+	// metadataSchema is the bound metadata schema, or empty when metadata
+	// objects resolve through the search path.
+	metadataSchema string
 }
 
 func (c *Client) currentTime() time.Time {
@@ -55,7 +58,8 @@ func WithQueryTracer(tracer pgx.QueryTracer) Option {
 }
 
 // NewClient creates a PostgreSQL client from DATABASE_URL. Startup stops
-// waiting for configuration files when ctx ends.
+// waiting for configuration files when ctx ends. Metadata objects resolve
+// through the login's search path.
 func NewClient(ctx context.Context, databaseURL string, opts ...Option) (*Client, error) {
 	return newClient(ctx, databaseURL, poolConfig, opts)
 }
@@ -65,12 +69,16 @@ type preparedConfig struct {
 	err    error
 }
 
-// newClient keeps startup bounded by ctx while pgx reads password, service and
+func newClient(ctx context.Context, databaseURL string, parse func(string) (*pgxpool.Config, error), opts []Option) (*Client, error) {
+	return newBoundClient(ctx, databaseURL, "", parse, opts)
+}
+
+// newBoundClient keeps startup bounded by ctx while pgx reads password, service and
 // TLS files. Those reads take no context, so a read that never completes keeps
 // one goroutine blocked until it completes or the process exits. Whichever
 // way preparation ends after ctx does, its result is dropped before options,
 // validation or pool construction run.
-func newClient(ctx context.Context, databaseURL string, parse func(string) (*pgxpool.Config, error), opts []Option) (*Client, error) {
+func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(string) (*pgxpool.Config, error), opts []Option) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("postgres: configure pool: %w", err)
 	}
@@ -99,6 +107,13 @@ func newClient(ctx context.Context, databaseURL string, parse func(string) (*pgx
 	if config.HealthCheckPeriod <= 0 {
 		return nil, &configError{detail: "pool_health_check_period must be greater than zero"}
 	}
+	prefix := ""
+	if schema != "" {
+		if bindErr := bindMetadataSchemaConfig(ctx, config, schema); bindErr != nil {
+			return nil, bindErr
+		}
+		prefix = pgx.Identifier{schema}.Sanitize() + "."
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("postgres: configure pool: %w", err)
 	}
@@ -108,14 +123,20 @@ func newClient(ctx context.Context, databaseURL string, parse func(string) (*pgx
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
+		if errors.Is(err, ErrMetadataSchema) {
+			// The driver text for a refused connection carries host, user
+			// and database values.
+			return nil, errors.Join(&metadataSchemaError{detail: "the schema is not usable on a new connection; check that it exists and that the login has USAGE on it"}, ctx.Err())
+		}
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
 	slog.InfoContext(ctx, "postgres connected")
 	return &Client{
 		Pool:             pool,
-		GenerationLedger: GenerationLedger{db: pool},
+		GenerationLedger: GenerationLedger{db: pool, prefix: prefix},
 		writerSlots:      make(chan struct{}, config.MaxConns),
 		legacy:           legacySlots{limit: legacyBound(int(config.MaxConns), 0)},
+		metadataSchema:   schema,
 	}, nil
 }
 

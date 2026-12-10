@@ -20,11 +20,13 @@ const generationActivationRollbackTimeout = 3 * time.Second
 type GenerationFence struct {
 	conn *pgx.Conn
 	name string
+	// prefix qualifies vector_state with the bound metadata schema.
+	prefix string
 }
 
 // Ledger uses the session that owns the target lock for every checkpoint.
 func (f *GenerationFence) Ledger() GenerationLedger {
-	return GenerationLedger{db: f.conn}
+	return GenerationLedger{db: f.conn, prefix: f.prefix}
 }
 
 // FenceGeneration excludes other staging, verification and cutover operations.
@@ -46,7 +48,7 @@ func (c *Client) FenceGeneration(ctx context.Context, name string) (*GenerationF
 		closeFenceConnection(ctx, conn)
 		return nil, fmt.Errorf("postgres: another operation owns generation %q", name)
 	}
-	return &GenerationFence{conn: conn, name: name}, nil
+	return &GenerationFence{conn: conn, name: name, prefix: c.prefix}, nil
 }
 
 // Close releases the lock and the dedicated session.
@@ -112,7 +114,7 @@ type ActiveCleanupBatch struct {
 func (f *GenerationFence) ActiveCleanupBatch(ctx context.Context, epoch time.Time) (*ActiveCleanupBatch, error) {
 	var batch ActiveCleanupBatch
 	var reservation, sender uuid.NullUUID
-	if err := f.conn.QueryRow(ctx, `SELECT active_cleanup_ids, active_cleanup_reservation, active_cleanup_sender FROM vector_state WHERE `+activeCleanupEpoch,
+	if err := f.conn.QueryRow(ctx, `SELECT active_cleanup_ids, active_cleanup_reservation, active_cleanup_sender FROM `+f.prefix+`vector_state WHERE `+activeCleanupEpoch,
 		f.name, epoch).Scan(&batch.IDs, &reservation, &sender); err != nil {
 		return nil, fmt.Errorf("postgres: read active cleanup journal under the pinned freeze: %w", err)
 	}
@@ -145,7 +147,7 @@ func (f *GenerationFence) ReserveActiveCleanup(ctx context.Context, epoch time.T
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var reservation uuid.UUID
-	err = tx.QueryRow(ctx, `UPDATE vector_state SET active_cleanup_ids=$3, active_cleanup_reservation=gen_random_uuid(), active_cleanup_sender=$4
+	err = tx.QueryRow(ctx, `UPDATE `+f.prefix+`vector_state SET active_cleanup_ids=$3, active_cleanup_reservation=gen_random_uuid(), active_cleanup_sender=$4
  WHERE `+activeCleanupEpoch+` AND active_cleanup_reservation IS NULL RETURNING active_cleanup_reservation`,
 		f.name, epoch, ids, sender).Scan(&reservation)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -155,7 +157,7 @@ func (f *GenerationFence) ReserveActiveCleanup(ctx context.Context, epoch time.T
 		return uuid.Nil, fmt.Errorf("postgres: reserve active cleanup: %w", err)
 	}
 	// The UPDATE holds the singleton lock before this binding check.
-	if err := checkActiveVectorBinding(ctx, tx, f.name, "pinecone", target, host, profile.Hash()); err != nil {
+	if err := checkActiveVectorBinding(ctx, tx, f.prefix, f.name, "pinecone", target, host, profile.Hash()); err != nil {
 		return uuid.Nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -172,7 +174,7 @@ func (f *GenerationFence) ClearActiveCleanup(ctx context.Context, epoch time.Tim
 	if reservation == uuid.Nil || sender == uuid.Nil {
 		return errors.New("postgres: active cleanup requires nonzero reservation and sender UUIDs")
 	}
-	tag, err := f.conn.Exec(ctx, `UPDATE vector_state SET active_cleanup_ids=NULL, active_cleanup_reservation=NULL, active_cleanup_sender=NULL
+	tag, err := f.conn.Exec(ctx, `UPDATE `+f.prefix+`vector_state SET active_cleanup_ids=NULL, active_cleanup_reservation=NULL, active_cleanup_sender=NULL
  WHERE `+activeCleanupEpoch+` AND active_cleanup_reservation=$3 AND active_cleanup_ids=$4 AND active_cleanup_sender=$5`, f.name, epoch, reservation, ids, sender)
 	if err != nil {
 		return fmt.Errorf("postgres: clear active cleanup: %w", err)
@@ -218,7 +220,7 @@ func (f *GenerationFence) Write(ctx context.Context, write func() error) error {
  SET pending_write=TRUE, pending_write_id=gen_random_uuid(),
  state='staging', corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
  WHERE name=$1 AND NOT pending_write AND state IN ('staging','verified','retired')
- AND name <> (SELECT active_generation FROM vector_state)
+ AND name <> (SELECT active_generation FROM `+f.prefix+`vector_state)
  RETURNING pending_write_id`, f.name).Scan(&writeID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("generation %q is missing, active or has an unconfirmed target write", f.name)
@@ -241,7 +243,7 @@ func (f *GenerationFence) acknowledge(ctx context.Context, writeID uuid.UUID) er
 	}
 	tag, err := f.conn.Exec(ctx, `UPDATE vector_generations SET pending_write=FALSE, pending_write_id=NULL
  WHERE name=$1 AND pending_write AND pending_write_id=$2 AND state IN ('staging','verified','retired')
- AND name <> (SELECT active_generation FROM vector_state)`, f.name, writeID)
+ AND name <> (SELECT active_generation FROM `+f.prefix+`vector_state)`, f.name, writeID)
 	if err != nil {
 		return fmt.Errorf("postgres: acknowledge target write %s for generation %q: %w", writeID, f.name, err)
 	}

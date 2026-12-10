@@ -25,6 +25,8 @@ type stalledConfiguration struct {
 	// dsn receives the pipe path and the probe's connection string.
 	dsn func(fifo string, probe *startupProbe) string
 	env string
+	// schema binds the client to a named metadata schema when non-empty.
+	schema string
 	// canceled ends the context with cancel instead of a deadline.
 	canceled bool
 }
@@ -51,6 +53,9 @@ func stalledConfigurations() []stalledConfiguration {
 		}},
 		{name: "TLS client key", canceled: true, dsn: func(fifo string, p *startupProbe) string {
 			return p.dsn("sslmode=require " + password + " sslrootcert='' sslcert=client.crt sslkey='" + fifo + "'")
+		}},
+		{name: "bound schema passfile", schema: "meta", dsn: func(fifo string, p *startupProbe) string {
+			return p.dsn("sslmode=disable passfile='" + fifo + "'")
 		}},
 	}
 }
@@ -85,12 +90,21 @@ func TestNewClientStalledConfiguration(t *testing.T) {
 			defer cancel()
 
 			started := time.Now()
-			client, err := newClient(ctx, tc.dsn(fifo, probe), parse, []Option{probe.option()})
+			var (
+				client *Client
+				err    error
+			)
+			if tc.schema != "" {
+				client, err = newBoundClient(ctx, tc.dsn(fifo, probe), tc.schema, parse, []Option{probe.option()})
+			} else {
+				client, err = newClient(ctx, tc.dsn(fifo, probe), parse, []Option{probe.option()})
+			}
 			require.Less(t, time.Since(started), 2*time.Second)
 			require.Nil(t, client)
 			require.EqualError(t, err, text)
 			require.ErrorIs(t, err, want)
 			require.NotErrorIs(t, err, ErrInvalidConfig)
+			require.NotErrorIs(t, err, ErrMetadataSchema)
 			select {
 			case <-parsed:
 				t.Fatal("configuration finished before its file was released")

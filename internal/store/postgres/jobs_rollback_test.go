@@ -195,7 +195,7 @@ func TestIngestCompletionRollbackDeadlineAfterCorpusCutover(t *testing.T) {
 
 	watchdog, stopWatchdog := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stopWatchdog()
-	trace := &ingestTxTrace{statement: sharedCorpusAuthzModeQuery, watchdog: watchdog}
+	trace := &ingestTxTrace{statement: (&Client{}).sharedCorpusAuthzModeQuery(), watchdog: watchdog}
 	opCtx := context.WithValue(ctx, ingestTraceKey{}, trace)
 	chunks := []domain.Chunk{{ID: domain.ChunkID(uuid.NewString()), Text: "fenced chunk", TokenCount: 2}}
 	ok, err := service.CompleteJob(opCtx, *job, chunks, domain.IndexObservation{})

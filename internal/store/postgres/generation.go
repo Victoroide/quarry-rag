@@ -198,10 +198,13 @@ type ledgerDatabase interface {
 // GenerationLedger tracks write intent and completion in PostgreSQL.
 type GenerationLedger struct {
 	db ledgerDatabase
+	// prefix qualifies vector_state with the bound metadata schema. It is
+	// empty when the schema is resolved through the search path.
+	prefix string
 }
 
 func (c *Client) checkVectorWriterState(ctx context.Context, q queryRower) error {
-	return c.checkVectorWriterStateInSchema(ctx, q, "")
+	return c.checkVectorWriterStateInSchema(ctx, q, c.prefix)
 }
 
 func (c *Client) checkVectorWriterStateInSchema(ctx context.Context, q queryRower, schema string) error {
@@ -225,8 +228,8 @@ func (c *Client) checkVectorWriterStateInSchema(ctx context.Context, q queryRowe
 	}
 	var active, profileHash string
 	var frozen bool
-	if err := q.QueryRow(ctx, `SELECT active, frozen, profile_hash FROM `+schema+`vector_writer_state()`).Scan(&active, &frozen, &profileHash); err != nil {
-		return fmt.Errorf("postgres: read vector state: %w", err)
+	if err := c.readWriterGate(ctx, q, schema, `active, frozen, profile_hash`, &active, &frozen, &profileHash); err != nil {
+		return wrapGateRead(err)
 	}
 	if active != mine.generation || profileHash != "" && profileHash != mine.profileHash {
 		return fmt.Errorf("%w: replica serves %q with profile %q, active is %q with profile %q", domain.ErrGenerationMismatch, mine.generation, mine.profileHash, active, profileHash)
@@ -238,7 +241,7 @@ func (c *Client) checkVectorWriterStateInSchema(ctx context.Context, q queryRowe
 }
 
 func (c *Client) gateWriter(ctx context.Context, tx pgx.Tx) error {
-	return c.gateWriterInSchema(ctx, tx, "")
+	return c.gateWriterInSchema(ctx, tx, c.prefix)
 }
 
 func (c *Client) gateWriterInSchema(ctx context.Context, tx pgx.Tx, schema string) error {
@@ -253,7 +256,7 @@ func (c *Client) WritersOpen(ctx context.Context) error {
 	if err := c.checkVectorWriterState(ctx, c.Pool); err != nil {
 		return err
 	}
-	return c.checkAuthzMode(ctx, c.Pool, corpusAuthzModeQuery)
+	return c.checkAuthzMode(ctx, c.Pool, c.corpusAuthzModeQuery())
 }
 
 var _ domain.WriterGate = (*Client)(nil)
@@ -292,14 +295,14 @@ func (c *Client) AcquireHeldRecoveryWriter(ctx context.Context) (pgx.Tx, func(),
 }
 
 func (c *Client) gateHeldRecoveryWriter(ctx context.Context, tx pgx.Tx) error {
-	return c.gateHeldRecoveryWriterInSchema(ctx, tx, "")
+	return c.gateHeldRecoveryWriterInSchema(ctx, tx, c.prefix)
 }
 
 func (c *Client) gateHeldRecoveryWriterInSchema(ctx context.Context, tx pgx.Tx, schema string) error {
 	var active string
 	var frozen bool
-	if err := tx.QueryRow(ctx, `SELECT active, frozen FROM `+schema+`vector_writer_state()`).Scan(&active, &frozen); err != nil {
-		return fmt.Errorf("postgres: read vector state: %w", err)
+	if err := c.readWriterGate(ctx, tx, schema, `active, frozen`, &active, &frozen); err != nil {
+		return wrapGateRead(err)
 	}
 	configured := c.servingPin().generation
 	if !ValidGenerationName(active) || active != configured {
@@ -360,12 +363,12 @@ var _ domain.WriterLocker = (*Client)(nil)
 
 // VectorState reads the active generation and the freeze flag.
 func (c *Client) VectorState(ctx context.Context) (VectorState, error) {
-	return readVectorState(ctx, c.Pool)
+	return readVectorState(ctx, c.Pool, c.prefix)
 }
 
-func readVectorState(ctx context.Context, q queryRower) (VectorState, error) {
+func readVectorState(ctx context.Context, q queryRower, prefix string) (VectorState, error) {
 	var s VectorState
-	err := scanVectorState(q.QueryRow(ctx, `SELECT `+vectorStateColumns+` FROM vector_state`), &s)
+	err := scanVectorState(q.QueryRow(ctx, `SELECT `+vectorStateColumns+` FROM `+prefix+`vector_state`), &s)
 	if err != nil {
 		return s, fmt.Errorf("postgres: read vector state: %w", err)
 	}
@@ -425,7 +428,7 @@ func (c *Client) RegisterGeneration(ctx context.Context, g Generation) (Generati
 			return Generation{}, fmt.Errorf("postgres: wait for admissions before attestation: %w", err)
 		}
 	}
-	state, err := lockVectorState(ctx, tx)
+	state, err := lockVectorState(ctx, tx, c.prefix)
 	if err != nil {
 		return Generation{}, err
 	}
@@ -466,7 +469,7 @@ func (c *Client) RegisterGeneration(ctx context.Context, g Generation) (Generati
 		if running {
 			return Generation{}, errors.New("postgres: wait for in-flight jobs before attesting the active generation")
 		}
-		if _, err = tx.Exec(ctx, `UPDATE vector_state SET active_profile_hash=$1`, g.Profile.Hash()); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE `+c.prefix+`vector_state SET active_profile_hash=$1`, g.Profile.Hash()); err != nil {
 			return Generation{}, fmt.Errorf("postgres: publish attested profile: %w", err)
 		}
 	}
@@ -527,7 +530,7 @@ WHERE a.attrelid = to_regclass(format('%I.chunk_vectors', current_schema()))
 	case legacyBindExisting:
 	}
 	profileHash := configured.Hash()
-	if err := checkActiveVectorBinding(ctx, tx, generation, store, target, host, profileHash); err != nil {
+	if err := checkActiveVectorBinding(ctx, tx, c.prefix, generation, store, target, host, profileHash); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -537,9 +540,9 @@ WHERE a.attrelid = to_regclass(format('%I.chunk_vectors', current_schema()))
 	return nil
 }
 
-func checkActiveVectorBinding(ctx context.Context, q queryRower, generation, store, target, host, profileHash string) error {
+func checkActiveVectorBinding(ctx context.Context, q queryRower, prefix, generation, store, target, host, profileHash string) error {
 	var active, activeHash, recordedStore, recordedTarget, recordedHost string
-	err := q.QueryRow(ctx, `SELECT active, profile_hash, store, target, host FROM vector_writer_state()`).
+	err := q.QueryRow(ctx, `SELECT active, profile_hash, store, target, host FROM `+prefix+`vector_writer_state()`).
 		Scan(&active, &activeHash, &recordedStore, &recordedTarget, &recordedHost)
 	if err != nil {
 		return fmt.Errorf("postgres: read active vector target: %w", err)
@@ -577,10 +580,10 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 		return fmt.Errorf("postgres: wait for admissions: %w", err)
 	}
 	// Admissions are blocked now, so no fixture can appear before the freeze is published.
-	if fixtureErr := requireServiceableFixtures(ctx, tx, generation); fixtureErr != nil {
+	if fixtureErr := requireServiceableFixtures(ctx, tx, c.prefix, generation); fixtureErr != nil {
 		return fixtureErr
 	}
-	schema, schemaErr := writerOperationSchema(ctx, tx)
+	schema, schemaErr := c.writerOperationSchema(ctx, tx)
 	if schemaErr != nil {
 		return fmt.Errorf("postgres: resolve writer drain schema: %w", schemaErr)
 	}
@@ -603,7 +606,7 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 		return fmt.Errorf("postgres: freeze writers: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		state, stateErr := readVectorState(ctx, tx)
+		state, stateErr := readVectorState(ctx, tx, c.prefix)
 		if stateErr != nil {
 			return stateErr
 		}
@@ -624,7 +627,7 @@ func (c *Client) ThawWriters(ctx context.Context) error {
 	}
 	defer fence.Close(ctx)
 	if _, err = fence.conn.Exec(ctx, `WITH opened AS (
- UPDATE vector_state SET frozen=FALSE, frozen_at=NULL, freeze_generation=NULL
+ UPDATE `+c.prefix+`vector_state SET frozen=FALSE, frozen_at=NULL, freeze_generation=NULL
  WHERE frozen_at=$1 AND freeze_generation=$2 RETURNING active_generation
 ) UPDATE vector_generations SET state=CASE WHEN ever_active THEN 'retired' ELSE 'staging' END,
  corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
@@ -637,7 +640,7 @@ func (c *Client) ThawWriters(ctx context.Context) error {
 // WriterQuiesce reports whether the freeze has settled for at least window and
 // no leased job or deletion receipt remains open.
 func (c *Client) WriterQuiesce(ctx context.Context, window time.Duration) (Quiesce, error) {
-	return readWriterQuiesce(ctx, c.Pool, window)
+	return readWriterQuiesce(ctx, c.Pool, c.prefix, window)
 }
 
 const writerQuiesceColumns = `frozen, COALESCE(frozen_at + make_interval(secs=>$1) <= NOW(), FALSE),
@@ -650,7 +653,7 @@ func (c *Client) ReadActivationReadiness(ctx context.Context, name string, windo
 	var result ActivationReadiness
 	row := c.Pool.QueryRow(ctx, `SELECT active_generation, COALESCE(freeze_generation, ''), frozen_at,
  target.state, target.pending_write, COALESCE(target.corpus_digest, ''), `+writerQuiesceColumns+`
- FROM vector_state CROSS JOIN vector_generations AS target WHERE target.name=$3`, window.Seconds(), maxReportedOpenDeletions, name)
+ FROM `+c.prefix+`vector_state CROSS JOIN vector_generations AS target WHERE target.name=$3`, window.Seconds(), maxReportedOpenDeletions, name)
 	if err := scanWriterQuiesce(row, &result.Quiesce, &result.Active, &result.FreezeGeneration, &result.FrozenAt,
 		&result.TargetState, &result.PendingWrite, &result.CorpusDigest); err != nil {
 		return ActivationReadiness{}, fmt.Errorf("postgres: read activation readiness for generation %q: %w", name, err)
@@ -658,9 +661,9 @@ func (c *Client) ReadActivationReadiness(ctx context.Context, name string, windo
 	return result, nil
 }
 
-func readWriterQuiesce(ctx context.Context, q queryRower, window time.Duration) (Quiesce, error) {
+func readWriterQuiesce(ctx context.Context, q queryRower, prefix string, window time.Duration) (Quiesce, error) {
 	var status Quiesce
-	row := q.QueryRow(ctx, `SELECT `+writerQuiesceColumns+` FROM vector_state`, window.Seconds(), maxReportedOpenDeletions)
+	row := q.QueryRow(ctx, `SELECT `+writerQuiesceColumns+` FROM `+prefix+`vector_state`, window.Seconds(), maxReportedOpenDeletions)
 	if err := scanWriterQuiesce(row, &status); err != nil {
 		return status, fmt.Errorf("postgres: read writer state: %w", err)
 	}
@@ -704,7 +707,7 @@ func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, err
 		return time.Time{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	state, err := lockVectorState(ctx, tx)
+	state, err := lockVectorState(ctx, tx, f.prefix)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -734,7 +737,7 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	state, err := lockVectorState(ctx, tx)
+	state, err := lockVectorState(ctx, tx, f.prefix)
 	if err != nil {
 		return err
 	}
@@ -762,8 +765,8 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 // switch. An unknown legacy binding matches no store. Deleting a fixture by its
 // original receipt retires the reservation, so it no longer blocks the switch.
 // A generation that is unregistered or already active changes nothing.
-func requireServiceableFixtures(ctx context.Context, q queryRower, generation string) error {
-	state, err := readVectorState(ctx, q)
+func requireServiceableFixtures(ctx context.Context, q queryRower, prefix, generation string) error {
+	state, err := readVectorState(ctx, q, prefix)
 	if err != nil {
 		return err
 	}
@@ -786,9 +789,9 @@ func requireServiceableFixtures(ctx context.Context, q queryRower, generation st
 	return nil
 }
 
-func lockVectorState(ctx context.Context, tx pgx.Tx) (VectorState, error) {
+func lockVectorState(ctx context.Context, tx pgx.Tx, prefix string) (VectorState, error) {
 	var s VectorState
-	err := scanVectorState(tx.QueryRow(ctx, `SELECT `+vectorStateColumns+` FROM vector_state FOR UPDATE`), &s)
+	err := scanVectorState(tx.QueryRow(ctx, `SELECT `+vectorStateColumns+` FROM `+prefix+`vector_state FOR UPDATE`), &s)
 	if err != nil {
 		return s, fmt.Errorf("postgres: lock vector state: %w", err)
 	}
@@ -815,7 +818,7 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 		return err
 	}
 	defer f.rollbackActivation(ctx, tx)
-	state, err := lockVectorState(ctx, tx)
+	state, err := lockVectorState(ctx, tx, f.prefix)
 	if err != nil {
 		return err
 	}
@@ -832,10 +835,10 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if freezeErr := frozenFor(state, name); freezeErr != nil {
 		return freezeErr
 	}
-	if fixtureErr := requireServiceableFixtures(ctx, tx, name); fixtureErr != nil {
+	if fixtureErr := requireServiceableFixtures(ctx, tx, f.prefix, name); fixtureErr != nil {
 		return fixtureErr
 	}
-	quiesce, err := readWriterQuiesce(ctx, tx, window)
+	quiesce, err := readWriterQuiesce(ctx, tx, f.prefix, window)
 	if err != nil {
 		return err
 	}
@@ -854,7 +857,7 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if _, err = tx.Exec(ctx, `UPDATE vector_generations SET state='active', ever_active=TRUE, updated_at=NOW() WHERE name=$1`, name); err != nil {
 		return fmt.Errorf("postgres: activate generation %q: %w", name, err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE vector_state SET active_generation=$1, active_profile_hash=$2`, name, target.Profile.Hash()); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE `+f.prefix+`vector_state SET active_generation=$1, active_profile_hash=$2`, name, target.Profile.Hash()); err != nil {
 		return fmt.Errorf("postgres: record active generation: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -870,8 +873,8 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 
 // guardGenerationWrite locks the generation row and refuses live or missing targets.
 // A write invalidates any earlier verification.
-func guardGenerationWrite(ctx context.Context, tx pgx.Tx, generation string) error {
-	state, err := readVectorState(ctx, tx)
+func guardGenerationWrite(ctx context.Context, tx pgx.Tx, prefix, generation string) error {
+	state, err := readVectorState(ctx, tx, prefix)
 	if err != nil {
 		return err
 	}
@@ -921,7 +924,7 @@ func (l GenerationLedger) BeginGenerationDocument(ctx context.Context, generatio
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if guardErr := guardGenerationWrite(ctx, tx, generation); guardErr != nil {
+	if guardErr := guardGenerationWrite(ctx, tx, l.prefix, generation); guardErr != nil {
 		return nil, guardErr
 	}
 	var existing []string
@@ -951,7 +954,7 @@ func (l GenerationLedger) CompleteGenerationDocument(ctx context.Context, genera
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if guardErr := guardGenerationWrite(ctx, tx, generation); guardErr != nil {
+	if guardErr := guardGenerationWrite(ctx, tx, l.prefix, generation); guardErr != nil {
 		return guardErr
 	}
 	ids := slices.Clone(chunkIDs)
@@ -1024,7 +1027,7 @@ func (l GenerationLedger) ForgetGenerationDocument(ctx context.Context, generati
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if guardErr := guardGenerationWrite(ctx, tx, generation); guardErr != nil {
+	if guardErr := guardGenerationWrite(ctx, tx, l.prefix, generation); guardErr != nil {
 		return guardErr
 	}
 	if _, err = tx.Exec(ctx, `DELETE FROM vector_generation_documents WHERE generation=$1 AND document_id=$2`, generation, documentID); err != nil {

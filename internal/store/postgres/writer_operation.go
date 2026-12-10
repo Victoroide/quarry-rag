@@ -67,8 +67,9 @@ func (e *WriterOperationFinishError) Unwrap() error { return e.err }
 
 // writerOperationSchema binds admission and freeze to the schema of the
 // resolved vector_writer_state() gate and requires vector_state to resolve to
-// that same schema. Both missing indicates a pre-016 legacy schema.
-func writerOperationSchema(ctx context.Context, tx pgx.Tx) (string, error) {
+// that same schema. Both missing indicates a pre-016 legacy schema. With a
+// bound metadata schema, both must resolve to it and anything else is refused.
+func (c *Client) writerOperationSchema(ctx context.Context, tx pgx.Tx) (string, error) {
 	var gate, state *string
 	err := tx.QueryRow(ctx, `SELECT
 		(SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -77,6 +78,12 @@ func writerOperationSchema(ctx context.Context, tx pgx.Tx) (string, error) {
 			WHERE c.oid = to_regclass('vector_state'))`).Scan(&gate, &state)
 	if err != nil {
 		return "", err
+	}
+	if c.metadataSchema != "" {
+		if !c.resolvesMetadataSchema(gate, state) {
+			return "", &metadataSchemaError{detail: "the writer gate or vector state resolves outside the metadata schema"}
+		}
+		return c.prefix, nil
 	}
 	if gate == nil && state == nil {
 		return "", nil
@@ -147,7 +154,7 @@ func (c *Client) RunWriterOperation(ctx context.Context, kind domain.WriterOpera
 func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOperationKind, target string, check func(context.Context, pgx.Tx, string) error, work func(context.Context, pgx.Tx) error) error {
 	var schema string
 	guard, closeGuard, returnSlot, err := c.openWriterSession(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		resolved, err := writerOperationSchema(ctx, tx)
+		resolved, err := c.writerOperationSchema(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("postgres: resolve vector writer schema: %w", err)
 		}

@@ -39,15 +39,21 @@ func (c *Client) configuredAuthzMode() string {
 	return ""
 }
 
-const (
-	corpusAuthzModeQuery       = `SELECT grant_catalog_corpus_authz_mode()`
-	sharedCorpusAuthzModeQuery = `SELECT grant_catalog_corpus_authz_mode_shared()`
-)
+// corpusAuthzModeQuery reads the corpus mode from the bound metadata schema.
+func (c *Client) corpusAuthzModeQuery() string {
+	return `SELECT ` + c.metadataName(`grant_catalog_corpus_authz_mode()`)
+}
+
+// sharedCorpusAuthzModeQuery reads the corpus mode and holds its marker in
+// share mode until the transaction ends.
+func (c *Client) sharedCorpusAuthzModeQuery() string {
+	return `SELECT ` + c.metadataName(`grant_catalog_corpus_authz_mode_shared()`)
+}
 
 // CorpusAuthzMode returns the active authorization mode recorded on the corpus.
 // A missing or unrecognized marker fails closed.
 func (c *Client) CorpusAuthzMode(ctx context.Context) (string, error) {
-	return readCorpusAuthzMode(ctx, c.Pool, corpusAuthzModeQuery)
+	return readCorpusAuthzMode(ctx, c.Pool, c.corpusAuthzModeQuery())
 }
 
 func readCorpusAuthzMode(ctx context.Context, q queryRower, query string) (string, error) {
@@ -82,7 +88,7 @@ func (c *Client) checkAuthzMode(ctx context.Context, q queryRower, query string)
 
 // checkWriterAuthzMode holds the corpus marker in share mode until tx ends.
 func (c *Client) checkWriterAuthzMode(ctx context.Context, tx pgx.Tx) error {
-	return c.checkAuthzMode(ctx, tx, sharedCorpusAuthzModeQuery)
+	return c.checkAuthzMode(ctx, tx, c.sharedCorpusAuthzModeQuery())
 }
 
 // ActivateGrants transitions the corpus authorization mode marker to grants
