@@ -23,19 +23,22 @@ import (
 )
 
 const (
-	databaseChild      = "QUARRY_SIMULATE_TEST_DATABASE_PROCESS"
-	healthCheckSetting = "pool_health_check_period"
-	fixtureHost        = "127.0.0.1"
-	fixtureUser        = "fixture_user_marker"
-	fixturePassword    = "fixture-password"
-	fixtureDatabase    = "fixture_database"
-	openFailureResult  = "RESULT:   FAIL   could not open the PostgreSQL client"
-	readFailureResult  = "RESULT:   FAIL   could not read DATABASE_URL from .env"
-	nonpositiveDetail  = "postgres: configure pool: pool_health_check_period must be greater than zero"
-	malformedDetail    = "postgres: configure pool: invalid pool_health_check_period"
-	pingClosedDetail   = "postgres: ping: connection closed by the server"
-	childWatchdog      = 10 * time.Second
-	unreachablePort    = "1"
+	databaseChild       = "QUARRY_SIMULATE_TEST_DATABASE_PROCESS"
+	childGuideID        = "QUARRY_SIMULATE_TEST_GUIDE_ID"
+	childReportID       = "QUARRY_SIMULATE_TEST_REPORT_ID"
+	healthCheckSetting  = "pool_health_check_period"
+	fixtureHost         = "127.0.0.1"
+	fixtureUser         = "fixture_user_marker"
+	fixturePassword     = "fixture-password"
+	fixtureDatabase     = "fixture_database"
+	openFailureResult   = "RESULT:   FAIL   could not open the PostgreSQL client"
+	schemaFailureResult = "RESULT:   FAIL   could not bind DATABASE_SCHEMA"
+	readFailureResult   = "RESULT:   FAIL   could not read the database settings from .env"
+	nonpositiveDetail   = "postgres: configure pool: pool_health_check_period must be greater than zero"
+	malformedDetail     = "postgres: configure pool: invalid pool_health_check_period"
+	pingClosedDetail    = "postgres: ping: connection closed by the server"
+	childWatchdog       = 10 * time.Second
+	unreachablePort     = "1"
 )
 
 // TestVerifyDatabaseProcess is the subprocess entry point. It runs in a
@@ -46,6 +49,12 @@ func TestVerifyDatabaseProcess(t *testing.T) {
 	if os.Getenv(databaseChild) == "" {
 		t.Skip("subprocess entry point")
 	}
+	if id := os.Getenv(childGuideID); id != "" {
+		guideID = id
+	}
+	if id := os.Getenv(childReportID); id != "" {
+		reportID = id
+	}
 	verifyConfiguredDatabase(t.Context())
 	t.Fatal("verification returned")
 }
@@ -55,7 +64,7 @@ type databaseRun struct {
 	exitCode int
 }
 
-func runVerifyDatabaseEnv(t *testing.T, content string) databaseRun {
+func runVerifyDatabaseEnv(t *testing.T, content string, extraEnv ...string) databaseRun {
 	t.Helper()
 	executable, err := os.Executable()
 	require.NoError(t, err)
@@ -69,8 +78,14 @@ func runVerifyDatabaseEnv(t *testing.T, content string) databaseRun {
 	cmd.Stderr = &output
 	cmd.Dir = workDir
 	cmd.WaitDelay = time.Second
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "PG") })
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "PG") ||
+			strings.HasPrefix(entry, "DATABASE_SCHEMA=") ||
+			strings.HasPrefix(entry, childGuideID+"=") ||
+			strings.HasPrefix(entry, childReportID+"=")
+	})
 	cmd.Env = append(cmd.Env, databaseChild+"=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	err = cmd.Run()
 	require.NoError(t, watchdog.Err(), "verification exceeded its watchdog: %s", &output)
 	var exit *exec.ExitError
@@ -393,7 +408,7 @@ func TestVerifyDatabaseReadsCompletedDocuments(t *testing.T) {
 	address.RawQuery = query.Encode()
 
 	t.Run("unquoted", func(t *testing.T) {
-		verifyDatabase(t.Context(), address.String())
+		verifyDatabase(t.Context(), databaseSettings{url: address.String()})
 		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
 		require.Equal(t, originalPassed, passed)
 	})
