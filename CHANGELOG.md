@@ -30,6 +30,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
+- Writer sessions, guarded legacy deletions, held releases, deletion activation, fixture document removals and exact-scope index initialization close a PostgreSQL session that pgx has already marked lost before they return, so a writer freeze, deletion activation, claim retry or index build no longer waits up to 15 seconds behind the old session's locks.
 - `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
 - PostgreSQL connection failures at startup and in maintenance commands report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`.
