@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"strings"
 	"testing"
 
@@ -110,4 +112,68 @@ func TestDocumentSetsRefuseAnUnmigratedMetadataSchema(t *testing.T) {
 	var purged bytes.Buffer
 	require.NoError(t, run(t.Context(), purge, databaseURL, "Sets Corpus", 10, strings.NewReader(""), &purged))
 	require.JSONEq(t, `{"purged":0}`, purged.String())
+}
+
+func closedLoopbackPort(t *testing.T) string {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	return port
+}
+
+func isolatePostgresEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"PGPASSWORD", "PGPASSFILE", "PGSERVICE", "PGSERVICEFILE", "PGSSLMODE", "PGSSLROOTCERT",
+		"PGSSLCERT", "PGSSLKEY", "PGHOST", "PGPORT", "PGUSER", "PGDATABASE",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestDocumentSetsReportsConnectFailureClass(t *testing.T) {
+	const (
+		user     = "sets-user-canary"
+		password = "sets-password-canary"
+		database = "sets-database-canary"
+		schema   = "Secret Sets Schema"
+	)
+	port := closedLoopbackPort(t)
+	refusedDSN := "postgres://" + user + ":" + password + "@127.0.0.1:" + port + "/" + database + "?sslmode=disable&connect_timeout=2"
+	invalidDSN := "postgres://" + user + ":" + password + "@127.0.0.1:" + port + "/" + database + "?sslmode=invalid"
+
+	for _, tc := range []struct {
+		name, schema string
+	}{
+		{name: "unset", schema: ""},
+		{name: "set", schema: schema},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnv(t)
+			err := run(t.Context(), []string{"-purge-expired"}, refusedDSN, tc.schema, 10, strings.NewReader(""), io.Discard)
+			require.EqualError(t, err, "postgres: ping: connection refused")
+			require.ErrorIs(t, err, postgres.ErrConnect)
+			require.NotErrorIs(t, err, postgres.ErrMetadataSchema)
+			for _, rendered := range []string{err.Error(), fmt.Sprintf("%+v", err)} {
+				for _, canary := range []string{user, password, database, schema, "Secret", "127.0.0.1", port} {
+					require.NotContains(t, rendered, canary)
+				}
+			}
+
+			cfgErr := run(t.Context(), []string{"-purge-expired"}, invalidDSN, tc.schema, 10, strings.NewReader(""), io.Discard)
+			require.EqualError(t, cfgErr, "cannot connect to the metadata database")
+			require.NotErrorIs(t, cfgErr, postgres.ErrConnect)
+			require.NotErrorIs(t, cfgErr, postgres.ErrMetadataSchema)
+			require.NotErrorIs(t, cfgErr, postgres.ErrInvalidConfig)
+		})
+	}
+
+	isolatePostgresEnv(t)
+	invalidSchemaErr := run(t.Context(), []string{"-purge-expired"}, refusedDSN, "pg_reserved", 10, strings.NewReader(""), io.Discard)
+	require.EqualError(t, invalidSchemaErr, "cannot connect to the metadata database")
+	require.NotErrorIs(t, invalidSchemaErr, postgres.ErrConnect)
+	require.NotErrorIs(t, invalidSchemaErr, postgres.ErrMetadataSchema)
 }
