@@ -30,6 +30,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
+- `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
 - The hosted binding deadlock test names the deadlock victim from either side's outcome instead of which one returns first.
 - Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and names the activated generation when only the report write fails after activation.
 - The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped.
