@@ -215,7 +215,7 @@ The source-upload reconciliation target exercises the object keys accepted by re
 make fuzz FUZZTIME=2m
 ```
 
-Failing inputs are saved under the affected package's `testdata/fuzz/<Target>/` directory. Keep each reproducer with its fix so ordinary tests also check that regression.
+Failing inputs are saved under the affected package's `testdata/fuzz/<Target>/` directory. `make fuzz` minimizes each new interesting input, including a failing one, for at most ten executions (`FUZZMINIMIZETIME=10x`), so the budget goes to new inputs; set `FUZZMINIMIZETIME=60s` on the run that finds a failure to use Go's default minimization, because Go does not minimize an input that is already saved under `testdata/fuzz`. Keep each reproducer with its fix so ordinary tests also check that regression.
 
 ---
 
