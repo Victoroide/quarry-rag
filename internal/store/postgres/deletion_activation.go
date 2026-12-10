@@ -40,7 +40,7 @@ func (c *Client) ActivateDeletion(ctx context.Context) (domain.DeletionActivatio
 	if err != nil {
 		return result, activationError(err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if err = bindMetadataSchema(ctx, tx); err != nil {
 		return result, activationError(err)
 	}

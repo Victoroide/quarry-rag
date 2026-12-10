@@ -188,7 +188,7 @@ func (c *Client) initVectors(ctx context.Context, dimensions int, table string) 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0`); err != nil {
 		return err
 	}
@@ -389,7 +389,7 @@ func (s *VectorStore) Upsert(ctx context.Context, namespace string, chunks []dom
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if err = insertVectors(ctx, tx, s.table, chunks, s.dimensions); err != nil {
 		return fmt.Errorf("postgres: upsert vectors: %w", err)
 	}
@@ -461,7 +461,7 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	if err != nil {
 		return finishVectorSearch(ctx, report, nil, err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 
 	if useProbe {
 		report.ProbeAttempted = true

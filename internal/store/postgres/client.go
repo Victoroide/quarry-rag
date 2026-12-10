@@ -197,7 +197,7 @@ func (c *Client) InsertChunks(ctx context.Context, chunks []domain.Chunk) error 
 	if err != nil {
 		return fmt.Errorf("postgres: begin chunk batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 
 	for _, ch := range chunks {
 		err := upsertChunk(ctx, tx, ch)
@@ -321,7 +321,7 @@ func (c *Client) CheckLiveVectorRemoval(ctx context.Context, doc *domain.Documen
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	var allowed, failed bool
 	err = tx.QueryRow(ctx, `SELECT scoped_vectors OR NOT vector_mutation_pending,status='failed'
 		FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting' FOR UPDATE`, doc.ID, doc.Incarnation).Scan(&allowed, &failed)

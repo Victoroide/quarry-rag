@@ -171,7 +171,7 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 	if err != nil {
 		return target, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer l.rollbackReservation(ctx, tx)
 	var state string
 	var pending, liveClaim, uncertain bool
 	err = tx.QueryRow(ctx, `SELECT COALESCE(incarnation,id)::text,status,s3_key,scoped_vectors,vector_mutation_pending,
@@ -278,6 +278,17 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 		return target, domain.ErrDeletionBusy
 	}
 	return target, commitWriterSQL(ctx, tx)
+}
+
+// rollbackReservation rolls back an unfinished reservation within five
+// seconds. When PostgreSQL does not confirm the rollback, or a commit reply was
+// lost, pgx has already closed the guarded session, so it is discarded and later
+// receipt updates use the pool.
+func (l *legacyDeletion) rollbackReservation(ctx context.Context, tx pgx.Tx) {
+	rollbackFencedWriterTx(ctx, tx)
+	if l.conn != nil && l.conn.IsClosed() {
+		l.discardSession(ctx)
+	}
 }
 
 // recordedReservation is the part of an existing deletion receipt that a resumed
