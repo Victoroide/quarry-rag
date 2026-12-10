@@ -52,7 +52,7 @@ func TestActivationRollbackUsesIndependentContext(t *testing.T) {
 				return tc.err
 			}}
 			// An acknowledged rollback or ended transaction needs no transport.
-			(&GenerationFence{}).rollbackActivation(parent, tx)
+			(&GenerationFence{}).rollbackFenceTx(parent, tx)
 			require.NotNil(t, cleanup)
 			require.ErrorIs(t, cleanup.Err(), context.Canceled)
 		})
