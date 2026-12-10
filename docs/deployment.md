@@ -262,6 +262,41 @@ records, ingestion status, chunk text and token counts, and SHA-256 content
 fingerprints. [Startup migrations](configuration.md#schema-migrations) create
 the schema and enable `pgcrypto`.
 
+#### PostgreSQL metadata schema
+
+Metadata statements, the writer gate and the vector state resolve through the
+login's `search_path`. A login that can create objects in a schema ahead of the
+metadata schema could place a counterfeit gate, state table and document view
+there, so writer admission would follow that schema while a freeze ran against
+the real corpus.
+
+Set [`DATABASE_SCHEMA`](configuration.md#environment-variables) to the name of
+the metadata schema. Every connection, pooled or dedicated, then puts that
+schema first, keeps the rest of the login's own search path, and is refused when
+the schema is missing or the login lacks `USAGE` on it. The gate, vector state,
+writer journal, corpus mode, drain, freeze and thaw statements are qualified
+with the schema, and admission and freeze refuse when `vector_writer_state()` or
+`vector_state` resolves to another schema. Server startup and the maintenance
+commands also refuse a schema that holds no migrated corpus. Server startup,
+cleanup and `grant-catalog -migrate` migrate it, so create the schema beforehand
+and give the migrating login `USAGE` and `CREATE` on it. One database can hold
+several migrated corpora, each selected by its own `DATABASE_SCHEMA`.
+
+Without `DATABASE_SCHEMA`, keep the metadata schema first in the search path,
+ahead of every schema the runtime can write to. The service then binds to the
+schema of the resolved gate and refuses when the gate and the vector state
+resolve to different schemas.
+
+- Extension types and operators still resolve through the rest of the path.
+- Migrations take a database-wide advisory lock, so corpora that share a
+  database migrate one at a time.
+- The schema reaches the server as a startup parameter, and the client reads the
+  login's own path once over a short-lived connection before it opens its pool.
+  Behind a pooler that ignores startup parameters, the server-side default path
+  must already put the schema first, or connections are refused.
+- After renaming the schema, update `DATABASE_SCHEMA` (or, without it, the
+  search path) and restart. Admission refuses the old name until then.
+
 #### PostgreSQL writer journal durability
 
 Quarry commits deletion receipts, upload intents, worker claims, hosted
@@ -823,7 +858,8 @@ returns. Recover in one maintenance window:
 2. Finish or roll back the open transactions that hold locks on its tables.
 3. Check that no migration invocation other than the one you will run is active.
 4. From the upgraded release, run the [owner migration command](grant-catalog.md#database-roles)
-   as the schema owner, with the metadata schema first in the search path.
+   as the schema owner, following the
+   [metadata schema rule](#postgresql-metadata-schema).
 5. Check that `schema_migrations` holds one row for version 48 and that the
    guards are installed, then resume traffic. Running the command again changes
    nothing and verifies the recorded checksums.
@@ -919,7 +955,8 @@ converged requires separate verification.
 
 Run `make reindex` as the metadata schema owner, or provision a dedicated
 maintenance login (`quarry_reindex` in the examples) with `CONNECT` on the
-metadata database and the metadata schema first in `search_path`. Substitute
+metadata database, following the
+[metadata schema rule](#postgresql-metadata-schema). Substitute
 your metadata schema for `public` and your maintenance login name for
 `quarry_reindex`.
 
@@ -1237,8 +1274,8 @@ GRANT SELECT, INSERT, UPDATE ON public.source_uploads TO quarry_service;
 ```
 
 Provision a separate maintenance login for reclamation. Both the serving and
-maintenance logins need `CONNECT` on the metadata database and the metadata
-schema first in their PostgreSQL search path. For reconciliation, set
+maintenance logins need `CONNECT` on the metadata database and must follow the
+[metadata schema rule](#postgresql-metadata-schema). For reconciliation, set
 `DATABASE_URL` to the maintenance login. Grant these privileges for inventory.
 
 ```sql
@@ -1416,12 +1453,10 @@ stale provenance.
 Apply migration `045_vector_writer_operations.sql` and the
 [writer operation grants](grant-catalog.md#writer-operation-grants). The barrier
 covers document deletion, held deletion release, and applied hosted
-reconciliation. Deploy compatible binaries before enabling it. Put the intended
-metadata schema first in the database search path, ahead of schemas the
-runtime can write to. Admission and freeze bind the journal, mode getter,
-dispatch mark, finish, drain, and corpus-mode calls to the schema of the
-resolved `vector_writer_state()` function and refuse when `vector_writer_state()`
-and `vector_state` resolve to different schemas.
+reconciliation. Deploy compatible binaries before enabling it. Follow the
+[metadata schema rule](#postgresql-metadata-schema): admission and freeze bind
+the journal, mode getter, dispatch mark, finish, drain, and corpus-mode calls to
+the metadata schema.
 
 ### Enable the barrier
 
