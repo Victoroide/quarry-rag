@@ -3,11 +3,15 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -41,20 +45,26 @@ func TestNewClientWithSchemaRejectsInvalidSchemaWithoutValue(t *testing.T) {
 }
 
 func TestNewClientWithSchemaErrorsOmitValues(t *testing.T) {
+	isolatePostgresEnv(t)
 	const (
 		schema   = "Secret Schema"
 		user     = "secret-user"
 		password = "secret-password"
 		database = "secret-database"
-		host     = "127.0.0.1"
 	)
-	dsn := "postgres://" + user + ":" + password + "@" + host + ":1/" + database + "?sslmode=disable&connect_timeout=1"
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	port := closedPort(t)
+	dsn := "postgres://" + user + ":" + password + "@" + connectLoopback + ":" + port + "/" + database + "?sslmode=disable&connect_timeout=1"
+	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
 	defer cancel()
 	_, err := NewClientWithSchema(ctx, dsn, schema)
-	require.ErrorIs(t, err, ErrMetadataSchema)
-	for _, value := range []string{schema, user, password, database, host, "Secret"} {
-		require.NotContains(t, err.Error(), value)
+	require.EqualError(t, err, pingPrefix+"connection refused")
+	require.ErrorIs(t, err, ErrConnect)
+	require.NotErrorIs(t, err, ErrMetadataSchema)
+	require.NotErrorAs(t, err, new(*pgconn.ConnectError))
+	for _, rendered := range []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%v", err)} {
+		for _, value := range []string{schema, user, password, database, connectLoopback, port, "Secret"} {
+			require.NotContains(t, rendered, value)
+		}
 	}
 }
 
@@ -62,6 +72,7 @@ func TestMetadataSchemaErrorMatchesSentinelOnly(t *testing.T) {
 	err := &metadataSchemaError{detail: "detail"}
 	require.ErrorIs(t, err, ErrMetadataSchema)
 	require.NotErrorIs(t, err, ErrInvalidConfig)
+	require.NotErrorIs(t, err, ErrConnect)
 	require.Equal(t, ErrMetadataSchema.Error()+": detail", err.Error())
 	require.False(t, strings.Contains(ErrMetadataSchema.Error(), "detail"))
 }
@@ -124,4 +135,265 @@ func TestNewClientWithSchemaKeepsPoolOptionValidation(t *testing.T) {
 		config.HealthCheckPeriod = 0
 	})
 	require.ErrorIs(t, err, ErrInvalidConfig)
+}
+
+func TestSchemaModesReportSameConnectFailure(t *testing.T) {
+	const schema = "Secret Schema"
+
+	type failureSetup struct {
+		dsn      string
+		port     string
+		startCtx func(t *testing.T) (context.Context, context.CancelFunc)
+		want     string
+		wantCtx  error
+		wantCode string
+	}
+	defaultCtx := func(t *testing.T) (context.Context, context.CancelFunc) {
+		t.Helper()
+		return context.WithTimeout(t.Context(), connectDeadline)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) failureSetup
+	}{
+		{
+			name: "refused",
+			setup: func(t *testing.T) failureSetup {
+				port := closedPort(t)
+				return failureSetup{
+					dsn:      connectDSN(connectLoopback, port, "sslmode=disable"),
+					port:     port,
+					startCtx: defaultCtx,
+					want:     "connection refused",
+				}
+			},
+		},
+		{
+			name: "dns",
+			setup: func(*testing.T) failureSetup {
+				return failureSetup{
+					dsn:      connectDSN(configTestHost, "1", "sslmode=disable"),
+					startCtx: defaultCtx,
+					want:     "host name lookup failed",
+				}
+			},
+		},
+		{
+			name: "tls refused",
+			setup: func(t *testing.T) failureSetup {
+				fake := newConnectFake(t, func(conn net.Conn) { answerSSLRequest(conn, 'N') })
+				return failureSetup{
+					dsn:      connectDSN(connectLoopback, fake.port, "sslmode=require"),
+					port:     fake.port,
+					startCtx: defaultCtx,
+					want:     "TLS failure",
+				}
+			},
+		},
+		{
+			name: "server auth error",
+			setup: func(t *testing.T) failureSetup {
+				fake := newConnectFake(t, startupError(pgproto3.ErrorResponse{
+					Severity: "FATAL", Code: "28P01",
+					Message: `password authentication failed for user "` + configTestUser + `"`,
+				}))
+				return failureSetup{
+					dsn:      connectDSN(connectLoopback, fake.port, "sslmode=disable"),
+					port:     fake.port,
+					startCtx: defaultCtx,
+					want:     "server error SQLSTATE 28P01",
+					wantCode: "28P01",
+				}
+			},
+		},
+		{
+			name: "canceled",
+			setup: func(t *testing.T) failureSetup {
+				received := make(chan struct{}, 2)
+				fake := newConnectFake(t, func(conn net.Conn) {
+					if _, err := pgproto3.NewBackend(conn, conn).ReceiveStartupMessage(); err == nil {
+						received <- struct{}{}
+					}
+					_, _ = io.Copy(io.Discard, conn)
+				})
+				return failureSetup{
+					dsn:  connectDSN(connectLoopback, fake.port, "sslmode=disable"),
+					port: fake.port,
+					startCtx: func(t *testing.T) (context.Context, context.CancelFunc) {
+						t.Helper()
+						ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+						go func() {
+							select {
+							case <-received:
+								cancel()
+							case <-ctx.Done():
+							}
+						}()
+						return ctx, cancel
+					},
+					want:    "canceled",
+					wantCtx: context.Canceled,
+				}
+			},
+		},
+		{
+			name: "deadline",
+			setup: func(t *testing.T) failureSetup {
+				fake := newConnectFake(t, silentServer)
+				return failureSetup{
+					dsn:  connectDSN(connectLoopback, fake.port, "sslmode=disable"),
+					port: fake.port,
+					startCtx: func(t *testing.T) (context.Context, context.CancelFunc) {
+						t.Helper()
+						return context.WithTimeout(t.Context(), 300*time.Millisecond)
+					},
+					want:    "timed out",
+					wantCtx: context.DeadlineExceeded,
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnv(t)
+			s := tc.setup(t)
+
+			unsetCtx, unsetCancel := s.startCtx(t)
+			defer unsetCancel()
+			unsetClient, unsetErr := NewClient(unsetCtx, s.dsn)
+			require.Nil(t, unsetClient)
+			require.Error(t, unsetErr)
+
+			setCtx, setCancel := s.startCtx(t)
+			defer setCancel()
+			setClient, setErr := NewClientWithSchema(setCtx, s.dsn, schema)
+			require.Nil(t, setClient)
+			require.Error(t, setErr)
+
+			require.Equal(t, unsetErr.Error(), setErr.Error())
+			var ports []string
+			if s.port != "" {
+				ports = []string{s.port}
+			}
+			requireValueFreeFailure(t, setErr, s.want, append(ports, schema, "Secret")...)
+			require.Equal(t, errors.Is(unsetErr, ErrConnect), errors.Is(setErr, ErrConnect))
+			require.Equal(t, errors.Is(unsetErr, context.Canceled), errors.Is(setErr, context.Canceled))
+			require.Equal(t, errors.Is(unsetErr, context.DeadlineExceeded), errors.Is(setErr, context.DeadlineExceeded))
+			require.Equal(t, errors.Is(unsetErr, ErrMetadataSchema), errors.Is(setErr, ErrMetadataSchema))
+			require.NotErrorIs(t, unsetErr, ErrMetadataSchema)
+			require.NotErrorIs(t, setErr, ErrMetadataSchema)
+			if s.wantCtx != nil {
+				require.ErrorIs(t, setErr, s.wantCtx)
+			}
+			if s.wantCode != "" {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, setErr, &pgErr)
+				require.Equal(t, s.wantCode, pgErr.Code)
+				require.Empty(t, pgErr.Message)
+			}
+		})
+	}
+}
+
+// authThenHandle accepts a startup handshake, completes authentication, and
+// hands the authenticated backend to onReady.
+func authThenHandle(onReady func(conn net.Conn, backend *pgproto3.Backend)) func(net.Conn) {
+	return func(conn net.Conn) {
+		backend := pgproto3.NewBackend(conn, conn)
+		if _, err := backend.ReceiveStartupMessage(); err != nil {
+			return
+		}
+		backend.Send(&pgproto3.AuthenticationOk{})
+		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		if backend.Flush() != nil {
+			return
+		}
+		onReady(conn, backend)
+	}
+}
+
+func TestProbeSearchPathQueryFailure(t *testing.T) {
+	const schema = "Secret Schema"
+
+	t.Run("server error", func(t *testing.T) {
+		isolatePostgresEnv(t)
+		fake := newConnectFake(t, authThenHandle(func(_ net.Conn, backend *pgproto3.Backend) {
+			for {
+				msg, err := backend.Receive()
+				if err != nil {
+					return
+				}
+				switch msg.(type) {
+				case *pgproto3.Sync, *pgproto3.Query:
+					backend.Send(&pgproto3.ErrorResponse{
+						Severity: "FATAL",
+						Code:     "57P01",
+						Message:  "terminating connection due to administrator command for " + configTestUser,
+					})
+					backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+					_ = backend.Flush()
+					return
+				}
+			}
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+		defer cancel()
+		client, err := NewClientWithSchema(ctx, connectDSN(connectLoopback, fake.port, "sslmode=disable"), schema)
+		require.Nil(t, client)
+		requireValueFreeFailure(t, err, "server error SQLSTATE 57P01", fake.port, schema, "Secret")
+		require.NotErrorIs(t, err, ErrMetadataSchema)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, "57P01", pgErr.Code)
+		require.Empty(t, pgErr.Message)
+	})
+
+	t.Run("connection closed", func(t *testing.T) {
+		isolatePostgresEnv(t)
+		fake := newConnectFake(t, authThenHandle(func(_ net.Conn, backend *pgproto3.Backend) {
+			_, _ = backend.Receive()
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+		defer cancel()
+		client, err := NewClientWithSchema(ctx, connectDSN(connectLoopback, fake.port, "sslmode=disable"), schema)
+		require.Nil(t, client)
+		requireValueFreeFailure(t, err, "connection closed by the server", fake.port, schema, "Secret")
+		require.NotErrorIs(t, err, ErrMetadataSchema)
+	})
+
+	t.Run("deadline during query", func(t *testing.T) {
+		isolatePostgresEnv(t)
+		fake := newConnectFake(t, authThenHandle(func(conn net.Conn, _ *pgproto3.Backend) {
+			_, _ = io.Copy(io.Discard, conn)
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		client, err := NewClientWithSchema(ctx, connectDSN(connectLoopback, fake.port, "sslmode=disable"), schema)
+		require.Nil(t, client)
+		requireValueFreeFailure(t, err, "timed out", fake.port, schema, "Secret")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, ErrMetadataSchema)
+	})
+}
+
+func TestNewClientWithSchemaKeepsHookSchemaRefusal(t *testing.T) {
+	isolatePostgresEnv(t)
+	const schema = "Secret Schema"
+	fake := newConnectFake(t, authThenHandle(func(conn net.Conn, _ *pgproto3.Backend) {
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+	hook := func(config *pgxpool.Config) {
+		config.ConnConfig.AfterConnect = func(context.Context, *pgconn.PgConn) error {
+			return &metadataSchemaError{detail: "the schema is not usable"}
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+	defer cancel()
+	_, err := NewClientWithSchema(ctx, connectDSN(connectLoopback, fake.port, "sslmode=disable"), schema, hook)
+	require.ErrorIs(t, err, ErrMetadataSchema)
+	require.NotErrorIs(t, err, ErrConnect)
+	require.NotErrorAs(t, err, new(*pgconn.ConnectError))
+	for _, value := range []string{schema, "Secret", configTestUser, configTestPassword, configTestDatabase, connectLoopback, fake.port} {
+		require.NotContains(t, err.Error(), value)
+	}
 }
