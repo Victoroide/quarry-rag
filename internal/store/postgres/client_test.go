@@ -26,6 +26,8 @@ const (
 	healthCheckTestPassword = "fixture-password"
 	healthCheckTestDatabase = "fixture_database"
 	healthCheckChildCase    = "QUARRY_TEST_POOL_HEALTH_CHECK_CHILD"
+	canceledConfigError     = "postgres: configure pool: context canceled"
+	expiredConfigError      = "postgres: configure pool: context deadline exceeded"
 )
 
 func TestNewClientRejectsNonpositiveHealthCheckPeriod(t *testing.T) {
@@ -156,20 +158,20 @@ func checkCanceledHealthCheckStartup(t *testing.T) {
 	cancel()
 
 	var connects atomic.Int32
-	client, err := NewClient(ctx, keywordHealthCheckDSN("0s"), func(config *pgxpool.Config) {
+	count := func(config *pgxpool.Config) {
 		config.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
 			connects.Add(1)
 			return errors.New("unexpected connect attempt")
 		}
-	})
-	require.Nil(t, client)
-	require.Zero(t, connects.Load())
-	require.EqualError(t, err, healthCheckConfigError)
-
-	client, err = NewClient(ctx, keywordHealthCheckDSN("2m"))
-	require.Nil(t, client)
-	require.ErrorIs(t, err, context.Canceled)
-	require.ErrorContains(t, err, "postgres: ping:")
+	}
+	for _, period := range []string{"0s", "2m"} {
+		client, err := NewClient(ctx, keywordHealthCheckDSN(period), count)
+		require.Nil(t, client)
+		require.EqualError(t, err, canceledConfigError)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrInvalidConfig)
+		require.Zero(t, connects.Load())
+	}
 }
 
 func TestPoolHealthCheckSubprocess(t *testing.T) {
