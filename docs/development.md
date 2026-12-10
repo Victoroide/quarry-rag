@@ -37,7 +37,7 @@ make test
 make ci
 ```
 
-`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without requiring a nested Docker daemon. Every vet, lint, race-suite and vulnerability-scan command in the Makefile, the CI workflow and the Dockerfile names each root-module package that `./...` skips (directories beginning with `.` or `_`), such as `.github/scripts/testreport`, and a unit test fails when one is missing. The host suite checks that the build context includes the Go test files and repository files they name with literal paths. Add a `.dockerignore` exception when a test needs another file from `docs/`.
+`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without requiring a nested Docker daemon. Every vet, lint, race-suite and vulnerability-scan command in the Makefile, the CI workflow and the Dockerfile, and the package builds in the CI and CodeQL workflows, name each root-module package that `./...` skips (directories beginning with `.` or `_`), such as `.github/scripts/testreport`, and a unit test fails when one is missing. The host suite checks that the build context includes the Go test files and repository files they name with literal paths. Add a `.dockerignore` exception when a test needs another file from `docs/`.
 
 ### 1. Unit Tests
 
@@ -257,7 +257,7 @@ If storage fails, the reporter preserves readable output and up to 512 KiB of re
 
 The image job builds the `runtime` target for `linux/amd64` and `linux/arm64` without publishing it. It checks the effective filesystem of each image after applying its layers. The server must be the sole entry point, match the target architecture and be executable by UID/GID `10001:10001`. The check also requires CA certificates and timezone data, and compares every installed license and notice against the project's license and the files collected for that target from the pinned build environment.
 
-The job compiles every package with `go build ./...` only for events the CodeQL analysis does not build: pull requests that target another branch and any other trigger. Pushes to `main` and pull requests targeting `main` rely on the CodeQL build.
+The job compiles every root-module package, including those that `./...` skips, only for events the CodeQL analysis does not build: pull requests that target another branch and any other trigger. Pushes to `main` and pull requests targeting `main` rely on the CodeQL build, which compiles the same packages.
 
 Layers are restored from the `ci-runtime` scope of the GitHub Actions cache on every event and exported to it only by pushes to `main`. Release builds neither read nor write that scope. The `test` and `lint` Dockerfile targets are not part of CI.
 
