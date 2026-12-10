@@ -55,9 +55,11 @@ bounds that context's deadline at the credential expiry.
 ## Database roles
 
 Use the metadata schema owner to apply migrations before starting a restricted
-serving login. Put the corpus schema first in each login's PostgreSQL search
-path. The schema owner needs `USAGE` and `CREATE` there and ownership of its
-existing metadata tables. A database administrator can preinstall `pgcrypto`.
+serving login. Set `DATABASE_SCHEMA` to the corpus schema, or put it first in
+each login's PostgreSQL search path, as the
+[metadata schema rule](deployment.md#postgresql-metadata-schema) describes. The
+schema owner needs `USAGE` and `CREATE` there and ownership of its existing
+metadata tables. A database administrator can preinstall `pgcrypto`.
 Catalog upgrades then require only these schema and table privileges. Keep the
 owner credential off request-serving and operator hosts.
 
@@ -203,9 +205,9 @@ its indexes with the table owner login before switching replicas. The serving
 process validates the provisioned dimension and indexes without requiring
 ownership or schema creation privileges.
 
-After renaming a corpus schema, reconnect with the new schema first in the
-search path. Catalog entry points and document cleanup stay with the renamed
-corpus.
+After renaming a corpus schema, follow the
+[metadata schema rule](deployment.md#postgresql-metadata-schema). Catalog entry
+points and document cleanup stay with the renamed corpus.
 
 The serving login needs no catalog table privilege. Its only catalog access is
 reading `grant_catalog_active_principals` and `grant_catalog_readable_documents`
