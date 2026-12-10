@@ -653,7 +653,9 @@ func TestActiveBindingFirstPostgresStillRequiresEmptyJournal(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, updateCutoverGeneration, "g2")
 		requireCutoverRefusal(t, err)
-		require.ErrorContains(t, err, "generation activation requires READ COMMITTED")
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, activationIsolationMessage, pgErr.Message)
 		require.NoError(t, tx.Rollback(ctx))
 		_, err = f.reindex.Pool.Exec(ctx, updateCutoverGeneration, "g2")
 		require.NoError(t, err)
