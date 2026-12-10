@@ -226,6 +226,52 @@ func TestDeletionMigrationRetriesAfterLockTimeout(t *testing.T) {
 	requireInactiveDeletionSchema(t, c)
 }
 
+func TestLegacyPreparationRetriesAfterLockTimeout(t *testing.T) {
+	parallelDatabaseTest(t)
+	for _, tc := range []struct {
+		name    string
+		prefix  int
+		version int
+		column  string
+	}{
+		{name: "prepare 003", prefix: 2, version: 3, column: "content_preview"},
+		{name: "prepare 004", prefix: 3, version: 4, column: "doc_type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parallelDatabaseTest(t)
+			c := migrationTestClient(t, startTestDatabase(t))
+			applyMigrationPrefix(t, c, tc.prefix)
+			ctx := t.Context()
+			tx, err := c.Pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			_, err = tx.Exec(ctx, `LOCK TABLE documents IN ROW EXCLUSIVE MODE`)
+			require.NoError(t, err)
+
+			attemptCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			start := time.Now()
+			err = c.RunMigrations(attemptCtx)
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, sqlStateLockNotAvailable, pgErr.Code)
+			require.ErrorContains(t, err, fmt.Sprintf("prepare migration %03d: %s:", tc.version, contentionAdvice))
+			require.Less(t, time.Since(start), 20*time.Second)
+
+			var columns, history int
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'documents' AND column_name = $1),
+				(SELECT count(*) FROM schema_migrations)`, tc.column).Scan(&columns, &history))
+			require.Zero(t, columns)
+			require.Equal(t, tc.prefix, history)
+
+			require.NoError(t, tx.Commit(ctx))
+			require.NoError(t, c.RunMigrations(ctx))
+			requireRecordedMigrations(t, c)
+		})
+	}
+}
+
 func TestDeletionReceiptStorageIsIndependentOfDocument(t *testing.T) {
 	c := migrationTestClient(t, startTestDatabase(t))
 	ctx := t.Context()
