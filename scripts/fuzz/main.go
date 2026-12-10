@@ -27,6 +27,11 @@ type fuzzPackage struct {
 	Targets   []string
 }
 
+// modulePatterns lists the root-module packages to inspect. Go's "..."
+// wildcard skips directories whose names begin with "." or "_", so packages
+// under such directories are named explicitly.
+var modulePatterns = []string{"./...", "./.github/scripts/testreport"}
+
 func main() {
 	matrix := flag.Bool("matrix", false, "print JSON matrix entries for scheduled fuzzing")
 	fuzztime := flag.String("fuzztime", "2m", "per-target fuzz budget for matrix scheduling")
@@ -43,7 +48,7 @@ func run(ctx context.Context, matrix bool, fuzztime, packagePath string) error {
 	if err != nil {
 		return err
 	}
-	packages, err := discover(ctx, root, packagePath)
+	packages, err := discover(ctx, root, packagePath, modulePatterns)
 	if err != nil {
 		return err
 	}
@@ -69,14 +74,23 @@ func formatTargets(path string, targets []string) string {
 	return inventory.String()
 }
 
-func discover(ctx context.Context, root, packagePath string) ([]fuzzPackage, error) {
-	cmd := exec.CommandContext(ctx, "go", "list", "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles", "./...")
+func discover(ctx context.Context, root, packagePath string, patterns []string) ([]fuzzPackage, error) {
+	if len(patterns) == 0 {
+		return nil, errors.New("no package patterns provided")
+	}
+	for _, pattern := range patterns {
+		if pattern == "" || strings.HasPrefix(pattern, "-") {
+			return nil, fmt.Errorf("invalid package pattern %q", pattern)
+		}
+	}
+	args := append([]string{"list", "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles", "--"}, patterns...)
+	cmd := exec.CommandContext(ctx, "go", args...) // #nosec G204 -- empty and "-"-prefixed patterns are rejected, "--" ends flag parsing and production callers pass only the package constant.
 	cmd.Dir = root
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list ./...: %w\n%s", err, stderr.String())
+		return nil, fmt.Errorf("go list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
 	}
 
 	var packages []fuzzPackage

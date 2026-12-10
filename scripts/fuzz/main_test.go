@@ -48,26 +48,51 @@ func FuzzNonTestFile(*testing.F) {}
 import "testing"
 func FuzzExternal(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
 `,
-		"gamma/gamma.go": "package gamma\n",
+		"gamma/gamma.go":         "package gamma\n",
+		".hidden/delta/delta.go": "package delta\n",
+		".hidden/delta/delta_test.go": `package delta
+import "testing"
+func FuzzHidden(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
+`,
+		"_private/epsilon/epsilon_test.go": `package epsilon
+import "testing"
+func FuzzUnderscore(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
+`,
 	} {
 		path := filepath.Join(root, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	}
 
-	packages, err := discover(t.Context(), root, "")
+	defaultPatterns := []string{"./..."}
+	defaultPackages, err := discover(t.Context(), root, "", defaultPatterns)
 	require.NoError(t, err)
 	require.Equal(t, []fuzzPackage{
 		{Path: "fixture.test/alpha", Directory: "alpha", Targets: []string{"Fuzz", "FuzzExternal", "FuzzÉlan"}},
 		{Path: "fixture.test/beta", Directory: "beta", Targets: []string{"FuzzExternal"}},
-	}, packages)
-	selected, err := discover(t.Context(), root, packages[1].Path)
-	require.NoError(t, err)
-	require.Equal(t, packages[1:], selected)
-	_, err = discover(t.Context(), root, "fixture.test/gamma")
+	}, defaultPackages)
+	_, err = discover(t.Context(), root, "fixture.test/.hidden/delta", defaultPatterns)
+	require.ErrorContains(t, err, "no fuzz targets in fixture.test/.hidden/delta")
+	_, err = discover(t.Context(), root, "fixture.test/gamma", defaultPatterns)
 	require.ErrorContains(t, err, "no fuzz targets")
 
-	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-p", "2", "-json", "./...")
+	patterns := []string{"./...", "./.hidden/delta", "./_private/epsilon"}
+	packages, err := discover(t.Context(), root, "", patterns)
+	require.NoError(t, err)
+	require.Equal(t, []fuzzPackage{
+		{Path: "fixture.test/.hidden/delta", Directory: ".hidden/delta", Targets: []string{"FuzzHidden"}},
+		{Path: "fixture.test/_private/epsilon", Directory: "_private/epsilon", Targets: []string{"FuzzUnderscore"}},
+		{Path: "fixture.test/alpha", Directory: "alpha", Targets: []string{"Fuzz", "FuzzExternal", "FuzzÉlan"}},
+		{Path: "fixture.test/beta", Directory: "beta", Targets: []string{"FuzzExternal"}},
+	}, packages)
+	selected, err := discover(t.Context(), root, "fixture.test/beta", patterns)
+	require.NoError(t, err)
+	require.Equal(t, packages[3:], selected)
+	selectedHidden, err := discover(t.Context(), root, "fixture.test/.hidden/delta", patterns)
+	require.NoError(t, err)
+	require.Equal(t, packages[:1], selectedHidden)
+
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-p", "2", "-json", "./...", "./.hidden/delta", "./_private/epsilon")
 	cmd.Dir = root
 	output, err := cmd.Output()
 	require.NoError(t, err, "%s", output)
@@ -95,6 +120,16 @@ func FuzzExternal(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {})
 	}
 	require.Equal(t, wantSeeds, seeds)
 	require.True(t, ranCorpusFile, "the regression corpus file did not execute")
+}
+
+func TestDiscoverRejectsInvalidPatterns(t *testing.T) {
+	root := t.TempDir()
+	_, err := discover(t.Context(), root, "", nil)
+	require.ErrorContains(t, err, "no package patterns")
+	for _, pattern := range []string{"", "-e", "--"} {
+		_, err = discover(t.Context(), root, "", []string{pattern})
+		require.ErrorContains(t, err, "invalid package pattern")
+	}
 }
 
 func TestDiscoverRejectsInvalidOrAmbiguousTargets(t *testing.T) {
