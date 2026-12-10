@@ -50,6 +50,7 @@ go test -short -race -count=1 ./...
 The `internal/api/handler` tests use `awaitSignal` to wait for asynchronous events up to the test deadline. The stream disconnect fixture waits for the provider to acknowledge readiness before canceling the client. Queue and health probe concurrency checks and the Pinecone attempt-deadline visibility check use `testing/synctest`, so their timers do not depend on runner speed; the visibility check serves requests through an in-memory transport.
 
 Scope of unit tests:
+- **Chat token counting (`internal/llm/chat_pretokenization_test.go`)**: Compares both `cl100k_base` and `o200k_base` split boundaries and per-piece counts with a corpus recorded from tiktoken 0.14.0 (`internal/llm/testdata/chat_pretokenization.json`), regenerated with `internal/llm/testdata/chat_pretokenization.py` when the reference version changes.
 - **Chunker**: Validates word window boundaries, token estimates, HTML sanitization, and SHA-256 fingerprints. `bounds_test.go` checks the clamp result for each raw window and checks aggregate bytes and chunk count for each effective window and text family.
 - **Extractor (`test/unit/extractor_test.go`, `internal/extractor/*_test.go`, `internal/api/handler/ingest_detect_test.go`)**: Covers synthetic PDF, DOCX and plain text, content detection and extension mismatches, stable extraction error codes, decoded-text and XML limits, parser isolation, and cancellation.
 - **DOC (`internal/extractor/doc_test.go`)**: Covers Word 97–2003 piece tables, Windows-1252 and UTF-16 text, nested field codes, corrupt structures, encrypted and older files, and decoded-text limits.
@@ -207,7 +208,7 @@ The versioned-bucket check writes and deletes objects under `documents/smoke/` i
 
 ### 4. Fuzz Tests
 
-The full race suite executes each fuzz target's seed corpus on pull requests and pushes to `main`. The targets cover Unicode entity matching, calibration profile parsing and Pinecone write receipt header parsing. To exercise generated inputs locally, use `make fuzz`. It discovers targets from active test files in the root module, including the CI reporter under `.github/scripts/testreport`, which Go's `./...` pattern omits, and applies the `FUZZTIME` budget to each target. The default is 30 seconds per target.
+The full race suite executes each fuzz target's seed corpus on pull requests and pushes to `main`. The targets cover chat token counting, Unicode entity matching, calibration profile parsing and Pinecone write receipt header parsing. To exercise generated inputs locally, use `make fuzz`. It discovers targets from active test files in the root module, including the CI reporter under `.github/scripts/testreport`, which Go's `./...` pattern omits, and applies the `FUZZTIME` budget to each target. The default is 30 seconds per target.
 
 The source-upload reconciliation target exercises the object keys accepted by reclamation.
 
