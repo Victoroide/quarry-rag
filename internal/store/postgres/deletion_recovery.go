@@ -117,7 +117,7 @@ func (c *Client) QuarantineDeletion(ctx context.Context, id domain.DocumentID, t
 	if err != nil {
 		return domain.HeldDeletion{}, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, ingestAdmissionLock); err != nil {
 		return domain.HeldDeletion{}, err
 	}

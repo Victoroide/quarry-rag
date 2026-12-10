@@ -48,7 +48,7 @@ func (c *Client) ReconcileEvaluationFixture(ctx context.Context, id domain.Docum
 	if err != nil {
 		return s, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, ingestAdmissionLock); err != nil {
 		return s, err
 	}
