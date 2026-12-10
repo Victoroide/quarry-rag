@@ -2007,3 +2007,273 @@ func TestReportEndedReleasesPrintedDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+// listLines returns every source line in a Markdown bullet list section after
+// the heading separator. It does not skip non-bullet lines so an injected line
+// break surfaces as a bad line or wrong count.
+func listLines(t *testing.T, summary, title string) []string {
+	t.Helper()
+	body := section(t, summary, title)
+	_, rest, found := strings.Cut(body, "\n\n")
+	if !found {
+		t.Fatalf("%q section missing list body:\n%s", title, body)
+	}
+	trimmed, ok := strings.CutSuffix(rest, "\n")
+	if !ok {
+		t.Fatalf("%q section missing trailing newline:\n%s", title, body)
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+// listItem strips the "- " bullet marker from one list item line and reports
+// any raw inline Markdown syntax, line break, autolink prefix, bare ampersand
+// or block-opening first byte that survived encoding.
+//
+// Accepted limitations (shared with table cells where applicable): email
+// autolinks render as mailto: links with literal text, trailing spaces are
+// stripped by Markdown, and post-render host features such as mentions or issue
+// references are not altered.
+func listItem(t *testing.T, line string) string {
+	t.Helper()
+	item, ok := strings.CutPrefix(line, "- ")
+	if !ok {
+		t.Errorf("list line does not start with bullet:\n%q", line)
+		return ""
+	}
+	if strings.ContainsAny(item, "\r\n|\\`<>[]*_~!:") {
+		t.Errorf("list item keeps a structural or inline syntax character:\n%q", line)
+	}
+	if strings.Contains(item, "www.") {
+		t.Errorf("list item keeps a www. prefix:\n%q", line)
+	}
+	if strings.Contains(entityReference.ReplaceAllString(item, ""), "&") {
+		t.Errorf("list item holds a bare ampersand:\n%q", line)
+	}
+	if item != "" && strings.IndexByte(listItemStarts, item[0]) >= 0 {
+		t.Errorf("list item starts with a block-opening byte %q:\n%q", item[0], line)
+	}
+	return item
+}
+
+func TestSummaryEscapesMarkdownListText(t *testing.T) {
+	t.Run("skipped", func(t *testing.T) {
+		type skippedCase struct{ pkg, test string }
+		cases := []skippedCase{
+			{"example.test/p", "TestX/_a_|[b](c)"},
+			{"# heading", "TestA/*b*~c~`d`<e>![f](g)\\h&amp;"},
+			{"- nested", "TestB/www.example.com/a_b"},
+			{"---", "TestC/https://example.com/a_b?x=1&y=2"},
+			{"+ plus", "TestD/crlf\r\nnext"},
+			{"1. ordered", "TestE/lf\nnext"},
+			{"0) zero", "TestF/cr\rnext"},
+			{"    code", "TestG/ordinary"},
+			{"\ttab", "TestH/ordinary"},
+			{"[ ] task", "TestI/ordinary"},
+			{"www.example.com/pkg_x", "TestJ/ordinary"},
+			{"example.test/plain", "TestPlain/sub-1"},
+		}
+		var events []event
+		var want []string
+		for _, c := range cases {
+			events = append(events,
+				event{Action: "skip", Package: c.pkg, Test: c.test},
+				event{Action: "pass", Package: c.pkg},
+			)
+			want = append(want, c.pkg+" "+c.test)
+		}
+		code, stdout, stderr := reportInBothModes(t, stream(t, events...))
+		if code != 0 {
+			t.Fatalf("exit status = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		lines := listLines(t, stdout, "Skipped tests")
+		if len(lines) != len(want) {
+			t.Fatalf("skipped list has %d lines, want %d:\n%s", len(lines), len(want), stdout)
+		}
+		for i, line := range lines {
+			item := listItem(t, line)
+			if got := html.UnescapeString(item); got != literalCell(want[i]) {
+				t.Errorf("skipped item %d = %q, want %q", i, got, literalCell(want[i]))
+			}
+		}
+		requireOnce(t, stdout, "- example.test/plain TestPlain/sub-1\n")
+	})
+
+	t.Run("no-test-files", func(t *testing.T) {
+		// matchNoTestOutput ignores names containing tab, CR or LF.
+		pkgs := []string{
+			"# heading/_x_[a](b)",
+			"- nested/_x_[a](b)",
+			"---",
+			"+ plus",
+			"1. ordered",
+			"0) zero",
+			"    indented",
+			"[ ] task",
+			"www.example.com/pkg_x",
+			"https://example.com/a_b|c",
+			"example.test/plain",
+		}
+		var events []event
+		for _, pkg := range pkgs {
+			events = append(events,
+				event{Action: "output", Package: pkg, Output: "?   \t" + pkg + "\t[no test files]\n"},
+				event{Action: "skip", Package: pkg},
+			)
+		}
+		code, stdout, stderr := reportInBothModes(t, stream(t, events...))
+		if code != 0 {
+			t.Fatalf("exit status = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		lines := listLines(t, stdout, "Packages without test files")
+		if len(lines) != len(pkgs) {
+			t.Fatalf("no-test-files list has %d lines, want %d:\n%s", len(lines), len(pkgs), stdout)
+		}
+		for i, line := range lines {
+			item := listItem(t, line)
+			if got := html.UnescapeString(item); got != literalCell(pkgs[i]) {
+				t.Errorf("no-test-files item %d = %q, want %q", i, got, literalCell(pkgs[i]))
+			}
+		}
+		requireOnce(t, stdout, "- example.test/plain\n")
+	})
+
+	t.Run("problems", func(t *testing.T) {
+		failedPkgs := []string{
+			"example.test/p/_a_|[b](c)",
+			"# heading",
+			"#",
+			"- nested",
+			"---",
+			"+ plus",
+			"1. first",
+			"0. zero",
+			"    code",
+			"\tindented",
+			"[ ] task",
+			"www.example.com/pkg_a",
+			"https://example.com/a_b",
+			"crlf\r\nnext",
+			"lf\nnext",
+			"cr\rnext",
+		}
+		incompletePkgs := []string{
+			"# incomplete",
+			"- incomplete",
+			"1. incomplete",
+			"    incomplete",
+			"\tincomplete",
+			"www.example.com/inc_a",
+			"inc\r\nline",
+		}
+		buildFailPkgs := []string{
+			"#build",
+			"-build",
+			"1.build",
+			"www.example.com/build_a",
+			"build\r\nline",
+		}
+		const (
+			independentPkg = "example.test/ind_pkg"
+			independentID  = independentPkg + " [other_test.test]"
+			cachedPkg      = "1.cached_pkg"
+			missingArg     = "    missing_pkg_[a](b)"
+		)
+		var events []event
+		var want []string
+		for _, pkg := range failedPkgs {
+			events = append(events, event{Action: "fail", Package: pkg})
+			want = append(want, pkg+" failed")
+		}
+		for _, pkg := range incompletePkgs {
+			events = append(events, event{Action: "start", Package: pkg})
+			want = append(want, pkg+" has no result")
+		}
+		for _, pkg := range buildFailPkgs {
+			events = append(events,
+				event{Action: "build-fail", ImportPath: pkg},
+				event{Action: "fail", Package: pkg, FailedBuild: pkg},
+			)
+			want = append(want, pkg+" did not build")
+		}
+		events = append(events,
+			event{Action: "pass", Package: independentPkg},
+			event{Action: "build-fail", ImportPath: independentID},
+			event{Action: "output", Package: cachedPkg, Output: "ok  \t" + cachedPkg + "\t(cached)\n"},
+			event{Action: "pass", Package: cachedPkg},
+		)
+		want = append(want,
+			cachedPkg+" reused a cached result",
+			independentID+" did not build",
+			missingArg+" has no result",
+		)
+
+		code, stdout, stderr := reportInBothModes(t, stream(t, events...), missingArg)
+		if code != 1 {
+			t.Fatalf("exit status = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		lines := listLines(t, stdout, "Problems")
+		if len(lines) != len(want) {
+			t.Fatalf("problems list has %d lines, want %d:\n%s", len(lines), len(want), stdout)
+		}
+		for i, line := range lines {
+			item := listItem(t, line)
+			if got := html.UnescapeString(item); got != literalCell(want[i]) {
+				t.Errorf("problem item %d = %q, want %q", i, got, literalCell(want[i]))
+			}
+			requireOnce(t, stderr, "testreport: "+want[i]+"\n")
+		}
+	})
+}
+
+func TestMarkdownListText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", ""},
+		{"ordinary", "example.test/p TestPlain/sub-1 + #2", "example.test/p TestPlain/sub-1 + #2"},
+		{"leading multibyte rune", "é", "é"},
+		{"leading multibyte with inline syntax", "é_x", "é&#95;x"},
+		{"leading ampersand", "&", "&amp;"},
+		{"leading LF", "\n", "&#92;n"},
+		{"leading CRLF", "\r\nnext", "&#92;nnext"},
+		{"leading CR", "\rnext", "&#92;rnext"},
+		{"bare hash", "#", "&#35;"},
+		{"heading", "# x", "&#35; x"},
+		{"hash no space", "#x", "&#35;x"},
+		{"bare hyphen", "-", "&#45;"},
+		{"nested hyphen list", "- x", "&#45; x"},
+		{"thematic break", "---", "&#45;--"},
+		{"bare plus", "+", "&#43;"},
+		{"nested plus list", "+ x", "&#43; x"},
+		{"single leading space", " ", "&#32;"},
+		{"indented code block", "    code", "&#32;   code"},
+		{"spaced heading", "  # x", "&#32; # x"},
+		{"bare tab", "\t", "&#9;"},
+		{"tabbed item", "\tx", "&#9;x"},
+		{"ordered zero dot", "0. zero", "&#48;. zero"},
+		{"ordered one dot", "1. x", "&#49;. x"},
+		{"ordered one paren", "1) x", "&#49;) x"},
+		{"ordered nine dot", "9. nine", "&#57;. nine"},
+		{"ten digit prefix", "1234567890. x", "&#49;234567890. x"},
+		{"eleven digit prefix", "12345678901. x", "&#49;2345678901. x"},
+		{"task list", "[ ] task", "&#91; &#93; task"},
+		{"blockquote", "> quote", "&#62; quote"},
+		{"fenced backtick", "```go", "&#96;&#96;&#96;go"},
+		{"fenced tilde", "~~~", "&#126;&#126;&#126;"},
+		{"thematic asterisk", "***", "&#42;&#42;&#42;"},
+		{"thematic underscore", "___", "&#95;&#95;&#95;"},
+		{"html tag", "<b>", "&#60;b&#62;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := markdownListText(tc.in)
+			if got != tc.want {
+				t.Errorf("markdownListText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if decoded := html.UnescapeString(got); decoded != literalCell(tc.in) {
+				t.Errorf("html.UnescapeString(%q) = %q, want %q", got, decoded, literalCell(tc.in))
+			}
+		})
+	}
+}
