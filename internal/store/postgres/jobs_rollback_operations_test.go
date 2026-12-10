@@ -20,12 +20,13 @@ func runCanceledIngestRollback(ctx context.Context, t *testing.T, c *Client, obs
 	runCanceledRollbackWithin(ctx, t, c, observer, releaseTrace, ingestTxRollbackTimeout, statement, observeLocks, operation)
 }
 
-// runCanceledRollbackWithin is runCanceledIngestRollback for a rollback bounded
-// by limit. The operation must return within three seconds after that limit.
-func runCanceledRollbackWithin(ctx context.Context, t *testing.T, c *Client, observer *pgx.Conn, releaseTrace *ingestPoolReleaseTracer, limit time.Duration, statement string,
-	observeLocks func(context.Context), operation func(context.Context) error) {
+// runStalledRollback pauses the operation in front of statement, lets the
+// observer check the live transaction, then stalls rollback until its own
+// deadline. It asserts that the operation returned its cancellation within
+// three seconds after limit and returns the stalled rollback.
+func runStalledRollback(ctx context.Context, t *testing.T, observer *pgx.Conn, limit time.Duration, statement string,
+	observeLocks func(context.Context), operation func(context.Context) error) ingestQueryObservation {
 	t.Helper()
-	releaseTrace.closedPID.Store(0)
 	watchdog, stopWatchdog := context.WithCancel(context.WithoutCancel(ctx))
 	entryWatchdog, stopEntryWatchdog := context.WithTimeout(watchdog, 10*time.Second)
 	defer stopEntryWatchdog()
@@ -81,6 +82,16 @@ func runCanceledRollbackWithin(ctx context.Context, t *testing.T, c *Client, obs
 	require.Equal(t, trace.operation.pid, rollback.pid)
 	require.ErrorIs(t, trace.rollbackErr, context.DeadlineExceeded)
 	require.Zero(t, trace.commits)
+	return rollback
+}
+
+// runCanceledRollbackWithin is runCanceledIngestRollback for a rollback bounded
+// by limit. The operation must return within three seconds after that limit.
+func runCanceledRollbackWithin(ctx context.Context, t *testing.T, c *Client, observer *pgx.Conn, releaseTrace *ingestPoolReleaseTracer, limit time.Duration, statement string,
+	observeLocks func(context.Context), operation func(context.Context) error) {
+	t.Helper()
+	releaseTrace.closedPID.Store(0)
+	rollback := runStalledRollback(ctx, t, observer, limit, statement, observeLocks, operation)
 	require.Equal(t, rollback.pid, releaseTrace.closedPID.Load(), "rollback must release the closed connection before returning")
 	requireRecoveredIngestPool(ctx, t, c, observer, rollback.pid, true)
 }

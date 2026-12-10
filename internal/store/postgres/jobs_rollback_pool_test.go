@@ -39,25 +39,32 @@ func requireRecoveredIngestPool(ctx context.Context, t *testing.T, c *Client, ob
 	require.NotEqual(t, observer.PgConn().PID(), recoveredPID)
 	if replaced {
 		require.NotEqual(t, pid, recoveredPID)
-		// PostgreSQL can finish handling the disconnect after the pool has
-		// removed the connection. Wait before probing the released locks.
-		pollCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			var disconnected bool
-			require.NoError(t, observer.QueryRow(pollCtx, `SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid=$1)`, pid).Scan(&disconnected))
-			if disconnected {
-				break
-			}
-			select {
-			case <-ticker.C:
-			case <-pollCtx.Done():
-				t.Fatal("PostgreSQL did not release the discarded session before the watchdog")
-			}
-		}
+		requireBackendExit(ctx, t, observer, pid)
 	} else {
 		require.Equal(t, pid, recoveredPID)
+	}
+}
+
+// requireBackendExit waits up to three seconds for PostgreSQL to end the
+// session with pid, which releases every lock it held.
+func requireBackendExit(ctx context.Context, t *testing.T, observer *pgx.Conn, pid uint32) {
+	t.Helper()
+	// PostgreSQL can finish handling the disconnect after the pool has
+	// removed the connection. Wait before probing the released locks.
+	pollCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var disconnected bool
+		require.NoError(t, observer.QueryRow(pollCtx, `SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid=$1)`, pid).Scan(&disconnected))
+		if disconnected {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-pollCtx.Done():
+			t.Fatal("PostgreSQL did not release the discarded session before the watchdog")
+		}
 	}
 }

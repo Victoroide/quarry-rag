@@ -139,16 +139,37 @@ const (
 	ingestMaxAttempts   = 5
 )
 
+// acceptIngestRollbackJob accepts req and leases the job it queued. A database
+// shared by several cases can hold jobs that earlier cases accepted and never
+// claimed; the queue hands those out first, so the helper leases them until it
+// reaches the accepted document and fails if the queue empties without it.
 func acceptIngestRollbackJob(ctx context.Context, t *testing.T, c *Client, req domain.AcceptRequest) *domain.Job {
 	t.Helper()
 	accepted, err := c.AcceptDocument(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, domain.AcceptAccepted, accepted.Outcome)
-	job, err := c.ClaimJob(ctx, ingestRollbackOwner, time.Minute, ingestMaxAttempts)
+	for {
+		job, err := c.ClaimJob(ctx, ingestRollbackOwner, time.Minute, ingestMaxAttempts)
+		require.NoError(t, err)
+		require.NotNil(t, job, "queue drained before document %s was leased", accepted.DocumentID)
+		if job.Document.ID == accepted.DocumentID {
+			return job
+		}
+	}
+}
+
+func TestAcceptIngestRollbackJobLeasesTheAcceptedDocument(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	ctx := t.Context()
+	earlier, err := c.AcceptDocument(ctx, jobsRequest("queued by an earlier case"))
 	require.NoError(t, err)
-	require.NotNil(t, job)
-	require.Equal(t, accepted.DocumentID, job.Document.ID)
-	return job
+	require.Equal(t, domain.AcceptAccepted, earlier.Outcome)
+
+	job := acceptIngestRollbackJob(ctx, t, c, jobsRequest("accepted by this case"))
+	require.NotEqual(t, earlier.DocumentID, job.Document.ID)
+	require.Equal(t, ingestRollbackOwner, job.LeaseOwner)
+	requireNoIngestClaim(ctx, t, c)
 }
 
 func requireIngestRollback(parent context.Context, t *testing.T, trace *ingestTxTrace) ingestQueryObservation {
