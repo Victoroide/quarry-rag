@@ -301,5 +301,11 @@ func (d deps) activate(ctx context.Context, opts options, out io.Writer) error {
 		rep.Active = opts.Generation
 		rep.Reasons = []string{}
 	}
-	return json.NewEncoder(out).Encode(rep)
+	if err = json.NewEncoder(out).Encode(rep); err != nil {
+		if rep.Applied {
+			return fmt.Errorf("generation %q was activated, but its report could not be written: %w", opts.Generation, err)
+		}
+		return err
+	}
+	return nil
 }
