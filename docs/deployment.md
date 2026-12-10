@@ -847,6 +847,53 @@ the commit, read `schema_migrations` in a new session before deciding which to
 retry. Never rerun part of the migration script, write its history row by hand
 or try to reverse it.
 
+Apply migration 049 to make the active vector route immutable in place. Direct
+SQL with the reindex grants can otherwise change the effective store under the
+same generation name while the hosted journal still belongs to the original
+route. The guard compares identities and does not call the provider, so it
+holds during provider outages. Only the first binding to PostgreSQL also reads
+the hosted journal.
+
+| Direct edit | Result |
+|---|---|
+| Change or clear a recorded physical `legacy_store`, `legacy_target` or `legacy_host` | Refused |
+| Record a physical binding that differs from a registered `legacy` row | Refused |
+| Change the name, store, target or host of the active generation's registry row, or delete the row | Refused |
+| Insert the active name, or rename another row into it, when it is not `legacy`, or when it differs from the recorded physical binding or profile | Refused |
+| Record the exact physical identity, retry a registration or assign unchanged values | Allowed |
+| Bind or register `legacy` to Pinecone for the first time | Allowed |
+| Bind or register `legacy` to PostgreSQL for the first time | Requires READ COMMITTED and a zero hosted journal |
+
+A refusal returns SQLSTATE `55000`, constraint `active_vector_binding_guard` and
+the message `active vector binding cannot change in place`. Registry edits
+first lock the state row, as registration and activation do. A direct command
+that took its locks in the opposite order can receive PostgreSQL's retryable
+deadlock error, and a stale `REPEATABLE READ` or `SERIALIZABLE` transaction
+receives `40001` or the refusal, because it cannot rely on a registry row that
+another session changed after its snapshot. Roll back the losing transaction
+and retry it in a fresh one.
+
+To replace a route, stage a separate generation and use the freeze, catch-up,
+verification and activation path, even when every journal count is zero. Roll
+back the same way, by activating a verified generation. The migration does not
+repair a registry route that already disagrees with the physical binding and
+does not delete journal rows. Treat an existing mismatch as incident recovery
+against the original hosted target.
+
+The migration locks `vector_state` and `vector_generations` without waiting. If
+serving, reindex or maintenance sessions hold either table, it fails with
+SQLSTATE `55P03` and applies nothing. When an upgrade applies several
+migrations in one transaction, an earlier migration that alters one of these
+tables first waits up to the runner's 15-second lock timeout, with the same
+outcome. Retry in an owner maintenance window after those sessions finish.
+Replicas, `make cleanup` and `scripts/grant-catalog -migrate` apply migrations
+when they start, and a replica whose startup migration fails with `55P03` exits, so
+under steady write load a rolling deploy can restart repeatedly until the old
+replicas stop. Start the new release with writers stopped, or in the
+maintenance window. Keep it installed when rolling back the
+application binaries. The binder and attestation routines of older binaries
+use the same statements and keep working.
+
 Keep the original Pinecone index, host, namespace and credentials available
 until the drain is verified. Resume or settle writing attempts on that source.
 For an abandoned document, use the authorized, incarnation-qualified deletion
@@ -877,7 +924,8 @@ your metadata schema for `public` and your maintenance login name for
 `quarry_reindex`.
 
 Every `make reindex` mode (inventory, staging, freeze, verification, activation,
-thaw and source attestation) requires these grants:
+thaw and source attestation) requires these grants. They do not permit changing
+the route of the active generation, which migration 049 refuses:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO quarry_reindex;
