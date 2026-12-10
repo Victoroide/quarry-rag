@@ -23,6 +23,7 @@ import (
 
 const (
 	hostedBindingMigration = 48
+	activeBindingMigration = 49
 	contentionAdvice       = "pause conflicting metadata activity, then rerun migrations as the metadata schema owner"
 )
 
@@ -168,63 +169,112 @@ func (c *hostedBindingCorpus) state(ctx context.Context, t *testing.T) (history,
 							CASE WHEN a.grantee = p.proowner THEN 'owner' WHEN a.grantee = 0 THEN 'public' ELSE a.grantee::regrole::text END AS grantee,
 							a.privilege_type, a.is_grantable
 						FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a) r) acl
-				WHERE n.nspname = current_schema() AND p.proname LIKE 'guard\_hosted\_manifest\_%')
+				WHERE n.nspname = current_schema() AND (p.proname LIKE 'guard\_hosted\_manifest\_%'
+					OR p.proname IN ('require_hosted_manifest_drain', 'lock_vector_binding_state', 'guard_active_vector_binding')))
 		)::text`).Scan(&history, &shape))
 	return history, shape
 }
 
-// requireMigrated checks that migration 048 is recorded once with the embedded
-// checksum and that the installed objects match control, the shape of a
-// database that applied the migration without contention.
+// requireMigrated checks that migrations 048 and 049 are recorded once with the
+// embedded checksums and that the installed objects match control, the shape of
+// a database that applied them without contention. Migration 049 replaces the
+// registry triggers 048 installs, so the runner leaves only 049's set behind.
 func (c *hostedBindingCorpus) requireMigrated(ctx context.Context, t *testing.T, control string) {
 	t.Helper()
-	embedded := embeddedMigration(t, hostedBindingMigration)
-	var versions, matching int
-	require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE name=$2 AND checksum=$3)
-		FROM schema_migrations WHERE version=$1`, hostedBindingMigration, embedded.name, embedded.checksum).Scan(&versions, &matching))
-	require.Equal(t, 1, versions, "migration 048 history rows")
-	require.Equal(t, 1, matching, "migration 048 name and checksum")
+	for _, version := range []int{hostedBindingMigration, activeBindingMigration} {
+		embedded := embeddedMigration(t, version)
+		var versions, matching int
+		require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE name=$2 AND checksum=$3)
+			FROM schema_migrations WHERE version=$1`, version, embedded.name, embedded.checksum).Scan(&versions, &matching))
+		require.Equal(t, 1, versions, "migration %03d history rows", version)
+		require.Equal(t, 1, matching, "migration %03d name and checksum", version)
+	}
 	_, shape := c.state(ctx, t)
 	require.Equal(t, control, shape)
-	for _, name := range []string{
-		"hosted_manifest_legacy_registration_guard", "hosted_manifest_legacy_registration_update_guard",
-		"hosted_manifest_legacy_registration_fence", "hosted_manifest_legacy_registration_update_fence",
-		"hosted_manifest_insert_recheck",
+	for name, want := range map[string]int{
+		"hosted_manifest_cutover_guard": 1, "hosted_manifest_insert_recheck": 1,
+		"vector_generations_lock_binding_state": 1, "vector_generations_guard_hosted_binding": 1,
+		"vector_generations_fence_active_registration_insert": 1,
+		"vector_generations_fence_active_registration_update": 1,
+		// Replaced by migration 049.
+		"hosted_manifest_legacy_registration_guard": 0, "hosted_manifest_legacy_registration_update_guard": 0,
+		"hosted_manifest_legacy_registration_fence": 0, "hosted_manifest_legacy_registration_update_fence": 0,
 	} {
 		var installed int
 		require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
 			JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND t.tgname = $1`, name).Scan(&installed))
-		require.Equal(t, 1, installed, name)
+		require.Equal(t, want, installed, name)
 	}
 }
 
-// requirePending checks the schema is still at 047: nothing of 048 is recorded.
+// requirePending checks the schema is still at 047: nothing of 048 or 049 is
+// recorded, because the runner applies both in one transaction.
 func (c *hostedBindingCorpus) requirePending(ctx context.Context, t *testing.T, history, shape string) {
 	t.Helper()
 	gotHistory, gotShape := c.state(ctx, t)
 	require.Equal(t, history, gotHistory, "migration history changed")
 	require.Equal(t, shape, gotShape, "installed triggers or functions changed")
 	var recorded int
-	require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version=$1`, hostedBindingMigration).Scan(&recorded))
+	require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version IN ($1, $2)`, hostedBindingMigration, activeBindingMigration).Scan(&recorded))
 	require.Zero(t, recorded)
 }
 
-// requireGuarded proves the installed guards: work that is still outstanding
-// blocks the first PostgreSQL binding, and an empty journal permits it.
-func (c *hostedBindingCorpus) requireGuarded(ctx context.Context, t *testing.T) {
+// requireGuarded proves the installed guards. The caller names the store of the
+// registered legacy route, or "" when none is registered. Without one, work
+// that is still outstanding blocks the first PostgreSQL binding and an empty
+// journal permits it. A registered route is already effective, so migration 049
+// refuses any other physical binding before the drain rules apply, whatever the
+// journal holds, accepts only the registered identity, and still requires a
+// drained journal before another PostgreSQL generation becomes active.
+func (c *hostedBindingCorpus) requireGuarded(ctx context.Context, t *testing.T, registered string) {
 	t.Helper()
+	c.requireLegacyRegistration(ctx, t, registered)
 	doc := uuid.NewString()
 	grantExecContext(ctx, t, c.owner, insertCutoverManifest, uuid.NewString(), doc, doc, "", "writing")
 	_, err := c.owner.Pool.Exec(ctx, bindLegacyPostgres)
-	requireLegacyBindRefusal(t, err)
+	if registered == "" {
+		requireLegacyBindRefusal(t, err)
+	} else {
+		requireActiveBindingRefusal(t, err)
+	}
 	var bound *string
 	require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT legacy_store FROM vector_state`).Scan(&bound))
 	require.Nil(t, bound)
 	grantExecContext(ctx, t, c.owner, `DELETE FROM hosted_vector_manifests`)
-	grantExecContext(ctx, t, c.owner, bindLegacyPostgres)
+	want := "postgres"
+	if registered == "" {
+		grantExecContext(ctx, t, c.owner, bindLegacyPostgres)
+	} else {
+		// The empty journal does not make another route acceptable.
+		_, err = c.owner.Pool.Exec(ctx, bindLegacyPostgres)
+		requireActiveBindingRefusal(t, err)
+		require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT legacy_store FROM vector_state`).Scan(&bound))
+		require.Nil(t, bound)
+		want = registered
+		grantExecContext(ctx, t, c.owner, `SELECT vector_bind_legacy('pinecone', 'source', 'source-host')`)
+	}
 	require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT legacy_store FROM vector_state`).Scan(&bound))
 	require.NotNil(t, bound)
-	require.Equal(t, "postgres", *bound)
+	require.Equal(t, want, *bound)
+	if registered != "" {
+		c.requireDrainBeforeActivation(ctx, t)
+	}
+}
+
+// requireDrainBeforeActivation proves that the drain rule still guards the
+// activation of a separate PostgreSQL generation once the registered route is
+// attested, and that a failed activation changes nothing.
+func (c *hostedBindingCorpus) requireDrainBeforeActivation(ctx context.Context, t *testing.T) {
+	t.Helper()
+	grantExecContext(ctx, t, c.owner, insertRegistryRow, "g2", "postgres", "chunk_vectors_g2", "", "staging")
+	doc := uuid.NewString()
+	grantExecContext(ctx, t, c.owner, insertCutoverManifest, uuid.NewString(), doc, doc, "", "writing")
+	_, err := c.owner.Pool.Exec(ctx, updateCutoverGeneration, "g2")
+	requireCutoverRefusal(t, err)
+	require.ErrorContains(t, err, "drain outstanding hosted manifest work on the original source before activating PostgreSQL")
+	var active string
+	require.NoError(t, c.observer.Pool.QueryRow(ctx, `SELECT active_generation FROM vector_state`).Scan(&active))
+	require.Equal(t, "legacy", active)
 }
 
 // relationLock is one lock on a table of the corpus's own schema.
@@ -361,8 +411,8 @@ func embeddedMigration(t testing.TB, version int) migration {
 	return migration{}
 }
 
-// controlShape is the shape of a database that applied migration 048 without
-// any contention.
+// controlShape is the shape of a database that applied migrations 048 and 049
+// without any contention.
 func controlShape(t *testing.T) string {
 	t.Helper()
 	control := newHostedBindingCorpus(t, startTestDatabase(t), "public")
@@ -511,7 +561,7 @@ func testHostedBindingDeadlock(t *testing.T, migrationMillis int, registrationTi
 	}
 	corpus.requireSettled(ctx, t)
 	corpus.requireMigrated(ctx, t, control)
-	corpus.requireGuarded(ctx, t)
+	corpus.requireGuarded(ctx, t, "pinecone")
 }
 
 func TestHostedBindingMigrationLockTimeoutHintAndAtomicRetry(t *testing.T) {
@@ -550,7 +600,7 @@ func TestHostedBindingMigrationLockTimeoutHintAndAtomicRetry(t *testing.T) {
 	corpus.requireMigrated(ctx, t, control)
 	applied, appliedShape := corpus.state(ctx, t)
 	require.NotEqual(t, history, applied)
-	corpus.requireGuarded(ctx, t)
+	corpus.requireGuarded(ctx, t, "")
 
 	require.NoError(t, runner.RunMigrations(ctx))
 	again, againShape := corpus.state(ctx, t)

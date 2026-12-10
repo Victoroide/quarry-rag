@@ -327,10 +327,17 @@ func applyMigrationsWhere(t *testing.T, client *Client, include func(version int
 		if !include(m.version) {
 			continue
 		}
-		_, err = client.Pool.Exec(ctx, m.sql)
+		// Apply each migration the way the runner does, including the column
+		// preparation for the migrations whose published probes also see other
+		// schemas of the same database.
+		tx, err := client.Pool.Begin(ctx)
 		require.NoError(t, err)
-		_, err = client.Pool.Exec(ctx, `INSERT INTO schema_migrations(version,name,checksum) VALUES($1,$2,$3)`, m.version, m.name, m.checksum)
+		require.NoError(t, prepareLegacyMigration(ctx, tx, m.name))
+		_, err = tx.Exec(ctx, m.sql)
 		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO schema_migrations(version,name,checksum) VALUES($1,$2,$3)`, m.version, m.name, m.checksum)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(ctx))
 	}
 }
 

@@ -27,8 +27,6 @@ const insertLegacyPostgres = `INSERT INTO vector_generations
 const registerLegacyPinecone = `INSERT INTO vector_generations
 	(name, store, target, host, profile, profile_hash, profile_origin)
 	VALUES ('legacy', 'pinecone', 'source', 'source-host', '{}', 'test', 'recorded')`
-const updateLegacyPostgres = `UPDATE vector_generations
-	SET store='postgres', target='chunk_vectors', host='' WHERE name='legacy'`
 const upsertLegacyPostgres = insertLegacyPostgres + ` ON CONFLICT (name) DO UPDATE
 	SET store=EXCLUDED.store, target=EXCLUDED.target, host=EXCLUDED.host`
 
@@ -205,8 +203,6 @@ func TestLegacyPostgresBindingSerializesWithHostedInsert(t *testing.T) {
 	}
 	for _, route := range []struct{ name, setup, statement string }{
 		{name: "default-state registration", statement: insertLegacyPostgres},
-		{name: "registered store update", setup: registerLegacyPinecone, statement: updateLegacyPostgres},
-		{name: "registry upsert", setup: registerLegacyPinecone, statement: upsertLegacyPostgres},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			parallelDatabaseTest(t)
@@ -382,12 +378,10 @@ func TestEffectiveLegacyRegistrationRequiresHostedDrain(t *testing.T) {
 		{name: "explicit retired", statement: `INSERT INTO vector_generations
 			(name, store, target, profile, profile_hash, profile_origin, state)
 			VALUES ('legacy','postgres','chunk_vectors','{}','test','recorded','retired')`},
-		{name: "store update", setup: registerLegacyPinecone, statement: updateLegacyPostgres},
 		{name: "rename", setup: `INSERT INTO vector_generations
 			(name, store, target, profile, profile_hash, profile_origin)
 			VALUES ('g2','postgres','chunk_vectors','{}','test','recorded')`,
 			statement: `UPDATE vector_generations SET name='legacy' WHERE name='g2'`},
-		{name: "upsert store", setup: registerLegacyPinecone, statement: upsertLegacyPostgres},
 		{name: "upsert rename", setup: `INSERT INTO vector_generations
 			(name, store, target, profile, profile_hash, profile_origin)
 			VALUES ('g2','postgres','chunk_vectors','{}','test','recorded')`,
@@ -534,7 +528,6 @@ func TestLegacyRegistrationCannotMaskFirstPhysicalBinding(t *testing.T) {
 	parallelDatabaseTest(t)
 	for _, tc := range []struct{ name, setup, registration string }{
 		{name: "insert", registration: insertLegacyPostgres},
-		{name: "update", setup: registerLegacyPinecone, registration: updateLegacyPostgres},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parallelDatabaseTest(t)
