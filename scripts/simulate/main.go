@@ -15,9 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -210,26 +213,74 @@ func isASCIILetter(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-// loadDatabaseURL reads DATABASE_URL from .env in the working directory.
-// A missing or unreadable file skips the check, as before.
-func loadDatabaseURL() (string, error) {
+type databaseSettings struct {
+	url    string // DATABASE_URL
+	schema string // DATABASE_SCHEMA, empty when unset
+}
+
+// loadDatabaseSettings reads DATABASE_URL and DATABASE_SCHEMA from .env in
+// the working directory. A missing or unreadable file skips the check.
+func loadDatabaseSettings() (databaseSettings, error) {
 	// Read .env file manually (no external deps)
 	data, err := os.ReadFile(".env")
 	if err != nil {
 		fmt.Printf("WARNING: could not read .env: %v\n", err)
-		return "", nil
+		return databaseSettings{}, nil
 	}
-	value, found, err := envFileValue(data, "DATABASE_URL")
+	dbURL, found, err := envFileValue(data, "DATABASE_URL")
 	if err != nil {
-		return "", fmt.Errorf(".env: %w", err)
+		return databaseSettings{}, fmt.Errorf(".env: %w", err)
 	}
-	if !found || value == "" {
-		return "", nil
+	if !found || dbURL == "" {
+		return databaseSettings{}, nil
 	}
-	if !isASCIILetter(value[0]) {
-		return "", errors.New(".env: DATABASE_URL must start with a URL scheme or a connection keyword")
+	if !isASCIILetter(dbURL[0]) {
+		return databaseSettings{}, errors.New(".env: DATABASE_URL must start with a URL scheme or a connection keyword")
 	}
-	return value, nil
+	schema, _, err := envFileValue(data, "DATABASE_SCHEMA")
+	if err != nil {
+		return databaseSettings{}, fmt.Errorf(".env: %w", err)
+	}
+	if err := config.ValidateDatabaseSchema(schema); err != nil {
+		return databaseSettings{}, fmt.Errorf(".env: %w", err)
+	}
+	return databaseSettings{url: dbURL, schema: schema}, nil
+}
+
+func documentsTable(schema string) string {
+	if schema == "" {
+		return "documents"
+	}
+	return pgx.Identifier{schema, "documents"}.Sanitize()
+}
+
+func databaseOpenFailureReason(err error) string {
+	if errors.Is(err, pgstore.ErrMetadataSchema) {
+		return "could not bind DATABASE_SCHEMA"
+	}
+	return "could not open the PostgreSQL client"
+}
+
+func sanitizeDatabaseError(err error, schema string) error {
+	if err == nil || schema == "" {
+		return err
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return fmt.Errorf("query in DATABASE_SCHEMA failed (SQLSTATE %s)", pgErr.Code)
+	}
+	return err
+}
+
+func waitFor(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func isValidUUID(s string) bool { _, err := uuid.Parse(s); return err == nil }
@@ -361,33 +412,36 @@ func verifyPostgres() {
 	verifyConfiguredDatabase(context.Background())
 }
 
-// verifyConfiguredDatabase reads DATABASE_URL and verifies the ingested documents.
+// verifyConfiguredDatabase reads DATABASE_URL and DATABASE_SCHEMA from .env
+// and verifies the ingested documents.
 func verifyConfiguredDatabase(ctx context.Context) {
-	dbURL, err := loadDatabaseURL()
+	settings, err := loadDatabaseSettings()
 	if err != nil {
-		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, "could not read DATABASE_URL from .env")
+		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, "could not read the database settings from .env")
 		return
 	}
-	verifyDatabase(ctx, dbURL)
+	verifyDatabase(ctx, settings)
 }
 
 // verifyDatabase opens the service's PostgreSQL client, which validates
-// DATABASE_URL before it starts a pool, and checks the ingested documents.
-func verifyDatabase(ctx context.Context, dbURL string) {
-	if dbURL == "" {
+// DATABASE_URL and DATABASE_SCHEMA before it starts a pool, and checks the
+// ingested documents.
+func verifyDatabase(ctx context.Context, settings databaseSettings) {
+	if settings.url == "" {
 		fmt.Println("WARNING: DATABASE_URL not found, skipping Postgres verification")
 		return
 	}
 
 	openCtx, cancel := context.WithTimeout(ctx, databaseOpenTimeout)
-	client, err := pgstore.NewClient(openCtx, dbURL)
+	client, err := pgstore.NewCorpusClient(openCtx, settings.url, settings.schema)
 	cancel()
 	if err != nil {
-		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, "could not open the PostgreSQL client")
+		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, databaseOpenFailureReason(err))
 		return
 	}
 	defer func() { _ = client.Close(ctx) }()
 	pool := client.Pool
+	query := "SELECT status, doc_type FROM " + documentsTable(settings.schema) + " WHERE id = $1"
 
 	// Check both documents
 	for _, docInfo := range []struct {
@@ -398,30 +452,30 @@ func verifyDatabase(ctx context.Context, dbURL string) {
 		{reportID, "report"},
 	} {
 		var status, docType string
-		err := pool.QueryRow(ctx,
-			`SELECT status, doc_type FROM documents WHERE id = $1`, docInfo.id,
-		).Scan(&status, &docType)
+		err := pool.QueryRow(ctx, query, docInfo.id).Scan(&status, &docType)
 		if err != nil {
-			fmt.Printf("  DB check for %s: ERROR %v\n", docInfo.id, err)
-			// If not yet complete, wait more
-			fmt.Println("  Waiting 10 more seconds...")
-			time.Sleep(10 * time.Second)
-			err = pool.QueryRow(ctx,
-				`SELECT status, doc_type FROM documents WHERE id = $1`, docInfo.id,
-			).Scan(&status, &docType)
+			safeErr := sanitizeDatabaseError(err, settings.schema)
+			fmt.Printf("  DB check for %s: ERROR %v\n", docInfo.id, safeErr)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// If not yet complete, wait more
+				fmt.Println("  Waiting 10 more seconds...")
+				if waitFor(ctx, 10*time.Second) {
+					err = pool.QueryRow(ctx, query, docInfo.id).Scan(&status, &docType)
+					safeErr = sanitizeDatabaseError(err, settings.schema)
+				}
+			}
 			if err != nil {
-				fmt.Printf("  DB check retry for %s: ERROR %v\n", docInfo.id, err)
-				printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, "document not found in DB")
+				fmt.Printf("  DB check retry for %s: ERROR %v\n", docInfo.id, safeErr)
+				printScenario(0, "Postgres verify", "", "", nil, 0, []byte(safeErr.Error()), false, "document not found in DB")
 				return
 			}
 		}
 		fmt.Printf("  DB: id=%s status=%s doc_type=%s (expected=%s)\n", docInfo.id, status, docType, docInfo.expType)
 		if status != "completed" {
 			fmt.Printf("  WARNING: status is %q, not 'completed'. Waiting 10 more seconds...\n", status)
-			time.Sleep(10 * time.Second)
-			_ = pool.QueryRow(ctx,
-				`SELECT status, doc_type FROM documents WHERE id = $1`, docInfo.id,
-			).Scan(&status, &docType)
+			if waitFor(ctx, 10*time.Second) {
+				_ = pool.QueryRow(ctx, query, docInfo.id).Scan(&status, &docType)
+			}
 			fmt.Printf("  DB retry: id=%s status=%s doc_type=%s\n", docInfo.id, status, docType)
 			if status != "completed" {
 				printScenario(0, "Postgres verify", "", "", nil, 0, []byte(fmt.Sprintf("status=%s", status)), false, "document not completed after waiting")
