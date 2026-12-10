@@ -1802,3 +1802,208 @@ func TestSummaryKeepsOrdinaryCellsReadable(t *testing.T) {
 		"| Go modules | not reported |",
 		"| Race build objects | not reported |")
 }
+
+func TestReleasedFailureIsNotReprinted(t *testing.T) {
+	const pkg = module + "/repeatfail"
+	events := []event{
+		{Action: "start", Package: pkg},
+		{Action: "run", Package: pkg, Test: "TestFailOnce"},
+		{Action: "output", Package: pkg, Test: "TestFailOnce", Output: "first-only-fail\n"},
+		{Action: "fail", Package: pkg, Test: "TestFailOnce", Elapsed: 0.3},
+		{Action: "run", Package: pkg, Test: "TestFailMore"},
+		{Action: "output", Package: pkg, Test: "TestFailMore", Output: "fail-more-1\n"},
+		{Action: "fail", Package: pkg, Test: "TestFailMore", Elapsed: 0.4},
+		{Action: "run", Package: pkg, Test: "TestPendingOnce"},
+		{Action: "output", Package: pkg, Test: "TestPendingOnce", Output: "first-only-pending\n"},
+		{Action: "run", Package: pkg, Test: "TestPendingMore"},
+		{Action: "output", Package: pkg, Test: "TestPendingMore", Output: "pending-more-1\n"},
+		{Action: "output", Package: pkg, Output: "pkg-output-1\n"},
+		{Action: "fail", Package: pkg, Elapsed: 0.5},
+		// Duplicate package fail with no new output must not reprint any test or package output.
+		{Action: "fail", Package: pkg, Elapsed: 0.6},
+		// New output after release must be printed once under one new heading.
+		{Action: "output", Package: pkg, Test: "TestFailMore", Output: "fail-more-2\n"},
+		{Action: "output", Package: pkg, Test: "TestPendingMore", Output: "pending-more-2\n"},
+		{Action: "output", Package: pkg, Output: "pkg-output-2\n"},
+		{Action: "fail", Package: pkg, Elapsed: 0.7},
+		// A further duplicate fail after the second release stays silent for those tests too.
+		{Action: "fail", Package: pkg, Elapsed: 0.8},
+	}
+	input := stream(t, events...)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "legacy"},
+		{name: "spill", args: []string{"-diagnostic-spill"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, stderr := report(t, input, tc.args...)
+			if code != 1 {
+				t.Fatalf("exit status = %d, want 1\nstderr:\n%s", code, stderr)
+			}
+			requireOnce(t, stderr,
+				"--- FAIL: TestFailOnce\nfirst-only-fail\n",
+				"--- FAIL: TestFailMore\nfail-more-1\n",
+				"--- FAIL: TestFailMore\nfail-more-2\n",
+				"--- INCOMPLETE: TestPendingOnce\nfirst-only-pending\n",
+				"--- INCOMPLETE: TestPendingMore\npending-more-1\n",
+				"--- INCOMPLETE: TestPendingMore\npending-more-2\n",
+				"pkg-output-1\n",
+				"pkg-output-2\n",
+			)
+			if got := strings.Count(stderr, "--- FAIL: TestFailOnce\n"); got != 1 {
+				t.Errorf("TestFailOnce headings = %d, want 1\nstderr:\n%s", got, stderr)
+			}
+			if got := strings.Count(stderr, "--- FAIL: TestFailMore\n"); got != 2 {
+				t.Errorf("TestFailMore headings = %d, want 2\nstderr:\n%s", got, stderr)
+			}
+			if got := strings.Count(stderr, "--- INCOMPLETE: TestPendingOnce\n"); got != 1 {
+				t.Errorf("TestPendingOnce headings = %d, want 1\nstderr:\n%s", got, stderr)
+			}
+			if got := strings.Count(stderr, "--- INCOMPLETE: TestPendingMore\n"); got != 2 {
+				t.Errorf("TestPendingMore headings = %d, want 2\nstderr:\n%s", got, stderr)
+			}
+			requireAbsent(t, stderr, "OMITTED", "diagnostic storage")
+		})
+	}
+
+	// Released unfinished tests must not be counted toward the incomplete-test cap or omission marker.
+	t.Run("released_unfinished_not_counted_as_omitted", func(t *testing.T) {
+		capEvents := []event{{Action: "start", Package: pkg}}
+		for i := range maxIncompleteTests + 2 {
+			capEvents = append(capEvents, event{Action: "run", Package: pkg, Test: fmt.Sprintf("TestEarly%03d", i)})
+		}
+		capEvents = append(capEvents,
+			event{Action: "fail", Package: pkg},
+			event{Action: "run", Package: pkg, Test: "TestFreshAfterRelease"},
+			event{Action: "output", Package: pkg, Test: "TestFreshAfterRelease", Output: "fresh-only\n"},
+			event{Action: "fail", Package: pkg},
+		)
+		code, _, stderr := reportInBothModes(t, stream(t, capEvents...))
+		if code != 1 {
+			t.Fatalf("exit status = %d, want 1", code)
+		}
+		// Only the first fail had >maxIncompleteTests unfinished tests; the second fail has only 1.
+		if got := strings.Count(stderr, "--- INCOMPLETE OUTPUT OMITTED:"); got != 1 {
+			t.Fatalf("omission markers = %d, want 1\nstderr:\n%s", got, stderr)
+		}
+		requireOnce(t, stderr, "--- INCOMPLETE: TestFreshAfterRelease\nfresh-only\n")
+	})
+}
+
+func TestReportEndedReleasesPrintedDiagnostics(t *testing.T) {
+	for _, spill := range []bool{false, true} {
+		mode := "legacy"
+		if spill {
+			mode = "spill"
+		}
+		for _, withBuild := range []bool{false, true} {
+			kind := "package_fail"
+			if withBuild {
+				kind = "failed_build"
+			}
+			t.Run(mode+"/"+kind, func(t *testing.T) {
+				r := newRun()
+				if spill {
+					dir := t.TempDir()
+					r.store = newDiagnosticStore(func() (spoolFile, func() error, error) {
+						f, err := os.CreateTemp(dir, "spool-*")
+						if err != nil {
+							return nil, nil, err
+						}
+						return f, func() error { return os.Remove(f.Name()) }, nil
+					})
+					defer r.store.close()
+				}
+				const (
+					pkg = module + "/direct"
+					dep = module + "/dep"
+				)
+				const buildDiag = "dep.go:1:1: build error\n"
+				for _, ev := range []event{
+					{Action: "build-output", ImportPath: dep, Output: buildDiag},
+					{Action: "build-fail", ImportPath: dep},
+					{Action: "start", Package: pkg},
+					{Action: "run", Package: pkg, Test: "TestPass"},
+					{Action: "output", Package: pkg, Test: "TestPass", Output: "pass output\n"},
+					{Action: "pass", Package: pkg, Test: "TestPass", Elapsed: 0.1},
+					{Action: "run", Package: pkg, Test: "TestSkip"},
+					{Action: "output", Package: pkg, Test: "TestSkip", Output: "skip output\n"},
+					{Action: "skip", Package: pkg, Test: "TestSkip", Elapsed: 0.05},
+					{Action: "run", Package: pkg, Test: "TestFail"},
+					{Action: "output", Package: pkg, Test: "TestFail", Output: "fail output\n"},
+					{Action: "fail", Package: pkg, Test: "TestFail", Elapsed: 0.2},
+					{Action: "run", Package: pkg, Test: "TestUnfinished"},
+					{Action: "output", Package: pkg, Test: "TestUnfinished", Output: "unfinished output\n"},
+					{Action: "run", Package: pkg, Test: "BenchmarkPartial"},
+					// Partial measurement line without newline initializes t.measurement in spill mode.
+					{Action: "output", Package: pkg, Test: "BenchmarkPartial", Output: "BenchmarkPartial-8\t100"},
+					{Action: "output", Package: pkg, Output: "package output\n"},
+				} {
+					r.add(ev)
+				}
+				terminal := event{Action: "fail", Package: pkg, Elapsed: 0.5}
+				if withBuild {
+					terminal.FailedBuild = dep
+				}
+				p := r.add(terminal)
+				if p == nil {
+					t.Fatal("terminal package event returned nil")
+				}
+				bench := p.currentTest["BenchmarkPartial"]
+				if spill && bench.measurement == nil {
+					t.Fatal("expected spill benchmark parser state before reportEnded")
+				}
+				beforeOrderLen := len(p.testOrder)
+				buildBytes := r.builds[dep].output.bytes()
+				if buildBytes != uint64(len(buildDiag)) {
+					t.Fatalf("build bytes before reportEnded = %d, want %d", buildBytes, len(buildDiag))
+				}
+
+				var out bytes.Buffer
+				r.reportEnded(&diagnosticWriter{Writer: &out}, p)
+
+				if len(p.testOrder) != beforeOrderLen {
+					t.Fatalf("len(testOrder) = %d, want %d", len(p.testOrder), beforeOrderLen)
+				}
+				if p.output.bytes() != 0 {
+					t.Fatalf("package output bytes = %d, want 0", p.output.bytes())
+				}
+				if r.builds[dep].output.bytes() != buildBytes {
+					t.Fatalf("referenced build bytes = %d, want %d", r.builds[dep].output.bytes(), buildBytes)
+				}
+				for _, name := range []string{"TestFail", "TestUnfinished", "BenchmarkPartial"} {
+					tr := p.currentTest[name]
+					if tr.output.bytes() != 0 || !tr.reported || tr.measurement != nil {
+						t.Errorf("%s after reportEnded: bytes=%d reported=%t measurement=%v",
+							name, tr.output.bytes(), tr.reported, tr.measurement)
+					}
+				}
+				for _, name := range []string{"TestPass", "TestSkip"} {
+					tr := p.currentTest[name]
+					if tr.reported || tr.output.bytes() != 0 {
+						t.Errorf("%s should stay untouched: reported=%t bytes=%d", name, tr.reported, tr.output.bytes())
+					}
+				}
+				if withBuild {
+					requireOnce(t, out.String(), buildDiag)
+					requireAbsent(t, out.String(), "fail output", "unfinished output", "package output")
+				} else {
+					requireOnce(t, out.String(), "--- FAIL: TestFail\nfail output\n",
+						"--- INCOMPLETE: TestUnfinished\nunfinished output\n",
+						"--- INCOMPLETE: BenchmarkPartial\nBenchmarkPartial-8\t100\n",
+						"package output\n")
+				}
+
+				// Verify the released unfinished benchmark's parser restarts cleanly on fresh output.
+				r.add(event{Action: "output", Package: pkg, Test: "BenchmarkPartial", Output: "BenchmarkPartial-8\t1\t2 ns/op\n"})
+				if bench.outcome != "bench" || bench.output.bytes() != 0 || bench.measurement != nil {
+					t.Errorf("benchmark after restarted measurement: outcome=%q bytes=%d measurement=%v",
+						bench.outcome, bench.output.bytes(), bench.measurement)
+				}
+			})
+		}
+	}
+}
