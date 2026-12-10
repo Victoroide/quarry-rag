@@ -783,8 +783,7 @@ serving and cleanup logins as part of the [serving role setup](grant-catalog.md#
    `-max-documents` and confirm that the freeze and active generation still
    match. Rerun with `-apply` to switch. The database checks again under lock.
    A confirmed switch reports `ready: true` and `applied: true` and leaves the
-   freeze in force. If the report cannot be written after the switch, stderr
-   names the activated generation.
+   freeze in force.
 
    If activation reports `ready: false`, resolve the reported reasons before
    retrying. Freeze for the requested generation if it lacks a matching freeze.
