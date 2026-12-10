@@ -82,6 +82,12 @@ When opting in locally, choose an explicit `-parallel` that fits the smaller ser
 QUARRY_TEST_SHARED_DB_PARALLEL=1 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
 ```
 
+`QUARRY_TEST_POSTGRES_STORE_SHARD=<index>/<count>` runs one of `count` disjoint shards of the PostgreSQL store tests, chosen by a hash of each top-level test name, as the CI race jobs do. A run that already selects tests with `-run`, `-skip`, `-list`, `-bench` or `-fuzz` keeps its own selection, so tests that start the test binary again with `-run` reach their target. A value outside `1/1` to `999/999`, or an index above the count, fails the package with status 2 before any test runs. To reproduce the second CI shard with both services set:
+
+```sh
+QUARRY_TEST_SHARED_DB_PARALLEL=1 QUARRY_TEST_POSTGRES_STORE_SHARD=2/3 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
+```
+
 The offline query test ingests through HTTP, polls document status until completion, and verifies cited evidence and document restrictions through the router.
 
 #### Grants-mode router and MCP integration
