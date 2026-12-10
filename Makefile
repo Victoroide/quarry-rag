@@ -15,7 +15,7 @@ lint:
 
 # Database-backed tests start containers unless the test services are configured; see docs/development.md.
 test:
-	go test -race -count=1 ./...
+	go test -race -count=1 ./... ./.github/scripts/testreport
 
 fuzz:
 	FUZZTIME="$(FUZZTIME)" sh .github/scripts/fuzz.sh

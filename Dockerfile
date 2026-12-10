@@ -7,14 +7,14 @@ RUN go mod download
 # ── test stage ──────────────────────────────────────────
 FROM base AS test
 COPY . .
-RUN go vet ./...
-RUN CGO_ENABLED=1 go test -short ./... -count=1 -race
+RUN go vet ./... ./.github/scripts/testreport
+RUN CGO_ENABLED=1 go test -short ./... ./.github/scripts/testreport -count=1 -race
 
 # ── lint stage ──────────────────────────────────────────
 FROM base AS lint
 RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 COPY . .
-RUN golangci-lint run --config=.golangci.yml
+RUN golangci-lint run --config=.golangci.yml ./... ./.github/scripts/testreport
 
 # ── builder stage ───────────────────────────────────────
 # Compiles on the build host for the requested target, so a foreign architecture
