@@ -85,7 +85,9 @@ the code differ.
 
 Document environment variables only in docs/configuration.md, in alphabetical
 order. Add one CHANGELOG.md bullet under Unreleased for each caller-visible
-change. Use relative links; the only URLs allowed are the README badge lines
+change, in the existing subsection for its type. When a change corrects
+behavior that has not been released, update that entry instead of adding one.
+Use relative links; the only URLs allowed are the README badge lines
 and the private reporting link in SECURITY.md. Changes that add behavior
 include tests that fail without the change.
 

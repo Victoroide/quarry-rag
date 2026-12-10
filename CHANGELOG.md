@@ -6,44 +6,47 @@ Notable changes are grouped by release.
 
 ### Documentation
 
-- Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check.
+- Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check that pins both index descriptions to the public controller.
 
 ### Added
 
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path.
-
-- The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget.
-
+- The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget. It reuses the storage of completed successful diagnostics and, once its diagnostics are written, of a failed package's test and package output, so cumulative output can exceed the spool limit when live output fits, and after a storage failure it keeps failure output while later passing tests write output.
 - Read-only PostgreSQL durability preflight for writer sessions and a designated synchronous physical standby.
-
-- Opt-in source line and paragraph boundaries for internal layout-aware retrieval.
+- Opt-in source line and paragraph boundaries (`PRESERVE_SOURCE_LINE_BOUNDARIES`) for internal layout-aware retrieval. With `SYNTHESIS_CONTEXT_POLICY=diverse`, diverse selection treats spaced page ranges, word and spaced totals, framed footers, bare CJK page counts and spaced copyright ranges as incidental when stored line boundaries show the line holds only such references, and the source line lookup runs before selection instead of after it.
 - Added an opt-in durable maintenance writer barrier that prevents vector freeze while deletion or hosted reconciliation operations are unsettled.
-
 - Added an opt-in pgvector document-set recall evaluation for precomputed embeddings, with HNSW and IVFFlat comparisons and an exact-scope threshold rule.
-
 - Vector reindex supports tagged documents in both directions between Pinecone and PostgreSQL, including retrieval and checkpointed deletion after PostgreSQL cutover.
 - Opt-in subject-bound document sets (`DOCUMENT_SETS_ENABLED`, `DOCUMENT_SET_MAX_MEMBERS`, `DOCUMENT_SET_MAX_BATCHES`, migration `031_document_sets.sql`, `scripts/document-sets`). Under `AUTHZ_MODE=grants`, `POST /query`, the Go client and the stdio query tool accept an optional `document_set_id` that narrows a query to an immutable, expiring selection of up to 100,000 documents owned by the authenticated subject. A reference grants no access, an unusable one returns one uniform `404`, and pgvector joins the set before ranking while Pinecone partitions the authorized incarnations within a total search budget. Existing serving roles need the new view and function grants; see the serving-role upgrade procedure.
 
 ### Changed
 
-- With `SYNTHESIS_CONTEXT_POLICY=diverse` and `PRESERVE_SOURCE_LINE_BOUNDARIES`, diverse selection treats spaced page ranges, word and spaced totals, framed footers, bare CJK page counts and spaced copyright ranges as incidental when stored line boundaries show the line holds only such references. With this pair of settings the source line lookup runs before selection instead of after it.
+- With `preserve_code`, indented code blocks and code inside block quotes are preserved, and an answer longer than 64 KiB or nested more than 32 containers deep is returned unchanged without citations.
+- Updated Go module dependencies for the root module (AWS SDK v2 clients, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0, `mscfb` v1.0.10, and `golang.org/x` packages) and `tools/diagrams` (`golang.org/x/image` v0.48.0), along with pinned GitHub Actions workflow versions (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.4, `actions/dependency-review-action` v5.0.1, and `ossf/scorecard-action` v2.6.0).
+- Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
+- Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
+- PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields.
+- Documented column-restricted `SELECT`, `INSERT`, and `UPDATE` privileges for the new pgvector layout provenance columns and fresh-generation backfill guidance.
+- Grants cutover preview and activation require checkpointed deletion to be
+  activated first. Existing grants corpora retain their mode when upgraded.
+- Grants-mode deletion of a live or deleting document requires its original
+  incarnation and an active checkpointed-deletion marker. Inaccessible or
+  absent documents retain private `404` responses unless an active owner
+  retries with a matching finalized receipt.
+- Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
 
 ### Fixed
 
 - `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
 - PostgreSQL connection failures at startup and in maintenance commands report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`.
-- With `SYNTHESIS_CONTEXT_POLICY=diverse`, a count after `U.S.`, a possessive `'s.`, the German `Seite` meaning side or a `(c)` list marker, and a page number followed by a spaced unit or percent sign, stay meaning-bearing. In running text, `Seite` and a `(c)` without `copyright` no longer mark page or copyright numbers.
-- The hosted binding deadlock test names the deadlock victim from either side's outcome instead of which one returns first.
+- The opt-in `diverse` context policy no longer treats negator substrings inside common Korean, Chinese and Japanese words, or numbers in compact page references and copyright years, as meaning-bearing changes, so near-duplicate passages no longer displace a second required fact. A count after `U.S.`, a possessive `'s.`, the German `Seite` meaning side or a `(c)` list marker, and a page number followed by a spaced unit or percent sign, stay meaning-bearing, and in running text `Seite` and a `(c)` without `copyright` do not mark page or copyright numbers.
 - Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and, when a report cannot be written, keeps the command's own error and names what staging, verification, a freeze, a thaw, an attestation or an activation already changed.
-- The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped.
-- Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and names the activated generation when only the report write fails after activation.
 - The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped; a quoted `DATABASE_URL` in `.env` is unquoted, and an unmatched quote or other unsupported `.env` syntax fails the run instead of connecting with PostgreSQL defaults.
 - PostgreSQL startup returns when its deadline expires or it is canceled while reading password, service or TLS files.
-- Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock and preserve the original error.
+- Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock, and evaluation fixture deletion and vector generation pinning do so after locking the vector state; each preserves the original error.
 - With `preserve_code`, code is located with CommonMark block structure, so fences in list items, after indented code and in marker-only list items no longer hide later citations or expose code to cleanup.
 - Held deletion release no longer takes the admission lock and, while the durable writer barrier is disabled, updates its receipt on a dedicated session, so a writer freeze started during the release waits for it instead of stalling until timeout.
-- Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock, and evaluation fixture deletion and vector generation pinning do so after locking the vector state; each preserves the original error.
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
 - The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
@@ -52,23 +55,17 @@ Notable changes are grouped by release.
 - With `preserve_code`, citations after a top-level code block are no longer hidden by an earlier fence-like line indented four or more spaces.
 - The CI race report validates `-slowest` as a nonnegative integer in both modes, exiting with status 2 before reading input instead of panicking in default mode.
 - The CI race report keeps each test, package and build name and each cache state in one table cell or list item: pipes, backslashes and other Markdown syntax are written as character references, web addresses in names are no longer turned into links, and line breaks show as a visible `\n` or `\r`; a list item no longer starts a heading, a nested list, a code block or a thematic break.
-- The opt-in `diverse` context policy no longer treats negator substrings inside common Korean, Chinese and Japanese words, or numbers in compact page references and copyright years, as meaning-bearing changes, so near-duplicate passages no longer displace a second required fact.
-- After a diagnostic storage failure, the CI reporter keeps failure output while later passing tests write output.
 - PostgreSQL startup configuration errors name the invalid setting without repeating the user, host, database or other connection string values.
 - A migration that fails on a deadlock or lock timeout, including the column preparation for migrations 003 and 004, keeps its PostgreSQL error code and tells the schema owner to pause conflicting metadata activity and rerun it. The deployment guide describes the recovery for migration 048.
 - PostgreSQL migration `049_active_vector_binding_guard.sql` refuses direct edits that change an active vector route in place: rewriting or clearing the recorded physical legacy binding, shadowing it with a registry row, and updating, renaming or deleting the active registry row. Exact attestation, unchanged retries, first Pinecone binding and activation of a separate generation keep working, and the first PostgreSQL binding still requires a drained hosted journal. The migration fails with `55P03` instead of waiting when sessions hold the tables, so retry it in a maintenance window.
 - The CI race report no longer mistakes test diagnostics for cached package results.
 - The CI race report retains unfinished test output when a compiler failure shares the package name.
-- Vector reindex reports the hosted drain reason and available counts on stderr when the activation report cannot be written.
-- The CI race report reuses temporary storage from completed successful diagnostics and from a failed package's test and package output once its diagnostics are written, so cumulative output can exceed the spool limit when live output fits.
-- Vector reindex activation preserves the hosted-manifest refusal when writing its JSON report fails.
 - The CI race report shows package failures even when diagnostics mention `[no test files]`.
 - Vector reindex activation reports readiness blockers before scanning the corpus.
 - Vector reindex activation bounds PostgreSQL rollback and preserves the original failure.
 - The CI race report prints each shared compiler diagnostic once, preserves standalone build failures, and flags expected packages with missing results.
 - Vector reindex activation reports unsettled freezes and live ingestion jobs before applying and reflects blockers found under the database lock.
 - PostgreSQL client startup returns a configuration error before opening the pool when the effective health check interval is zero or negative.
-- The selective Pinecone staging check pins both index descriptions to the public controller.
 - Ingest lease completion, release, retry, and failure bound PostgreSQL rollback to three seconds and preserve the original error.
 - PostgreSQL rollback for ingest admission, lease claims, and OCR text persistence now has a three-second deadline and preserves the original error.
 - Mixed and layout PDF OCR lease-window, provider-start, and checkpoint writes bound PostgreSQL rollback and preserve the original error.
@@ -87,15 +84,9 @@ Notable changes are grouped by release.
 - With `SOURCE_UPLOAD_JOURNAL=true`, owned multipart uploads journal each incarnation-scoped original before writing it, so reconciliation can reclaim originals that acceptance never adopted.
 - Vector reindex inventory includes documents marked `deleting` or blocked by a deletion receipt in `documents.deleting_or_held`.
 - Grant catalog source versions stay stable across unrelated schema and bookkeeping changes. Migration 043 requires fresh snapshots for unapplied batches and a one-time refresh of pending imported assignments.
-
-### Fixed
-
 - Pinecone queries in grants and service mode can retrieve scoped documents with an active hosted vector revision without reindexing.
 - Scoped Pinecone queries exclude hosted manifest vectors stamped with an unauthorized document incarnation before ranking.
 - Pinecone fetch and search omit malformed PDF layout fields without dropping the chunk or its valid layout fields.
-
-### Fixed
-
 - PostgreSQL vector generation opening rejects missing, invalid, or unenforced layout provenance checks before accepting a target.
 - Unscoped ingestion with hosted vector manifests can recover from an uncertain legacy vector upsert.
 - Grants-mode document listings and status avoid retries for unrelated policy changes. A stream ends before releasing another batch when the caller's policy changes.
@@ -103,37 +94,15 @@ Notable changes are grouped by release.
 - Grants activation now waits for in-flight service-mode acceptance, claims and
   job publication. Migration 036 and its serving-role grant are required before
   deploying updated replicas.
+- Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
+- Grants-mode server fatal errors identify the failing stage while keeping underlying diagnostics private.
+- Reindex staging recovery requires the pending write UUID, preventing stale confirmations from clearing a later mutation.
 
 ### Security
 
 - Restrict the PostgreSQL serving audit writer to runtime actions and valid outcomes, reserving cutover and grant import events for operator transactions.
 - Scoped deletion now checks PostgreSQL transaction status, server identity, and the exact receipt after an uncertain intent `COMMIT`. A confirmed commit resumes detached cleanup. A confirmed rollback or precommit failure preserves the existing cancellation and expiry responses. Unconfirmed commits and postcommit cleanup failures return a retryable `500` and record `commit_unconfirmed` and `delete_failed`, respectively.
 - PDF layout jobs, including retries with saved checkpoints, wait for a worker with layout analysis support. Apply migration `040_layout_pdf_claim_capability.sql` before admitting layout work.
-
-### Changed
-
-- With `preserve_code`, indented code blocks and code inside block quotes are preserved, and an answer longer than 64 KiB or nested more than 32 containers deep is returned unchanged without citations.
-- Updated Go module dependencies for the root module (AWS SDK v2 clients, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0, `mscfb` v1.0.10, and `golang.org/x` packages) and `tools/diagrams` (`golang.org/x/image` v0.48.0), along with pinned GitHub Actions workflow versions (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.4, `actions/dependency-review-action` v5.0.1, and `ossf/scorecard-action` v2.6.0).
-- Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
-- Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
-- PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields.
-- Documented column-restricted `SELECT`, `INSERT`, and `UPDATE` privileges for the new pgvector layout provenance columns and fresh-generation backfill guidance.
-
-### Fixed
-
-- Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
-- Grants-mode server fatal errors identify the failing stage while keeping underlying diagnostics private.
-- Reindex staging recovery requires the pending write UUID, preventing stale confirmations from clearing a later mutation.
-
-### Changed
-
-- Grants cutover preview and activation require checkpointed deletion to be
-  activated first. Existing grants corpora retain their mode when upgraded.
-- Grants-mode deletion of a live or deleting document requires its original
-  incarnation and an active checkpointed-deletion marker. Inaccessible or
-  absent documents retain private `404` responses unless an active owner
-  retries with a matching finalized receipt.
-- Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
 
 ## [0.2.0] - 2026-11-26
 
