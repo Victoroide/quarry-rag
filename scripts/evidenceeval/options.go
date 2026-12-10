@@ -48,7 +48,7 @@ func parseOptions(args []string, optIn string) (options, error) {
 	f.StringVar(&o.Annotate, "annotate-report", "", "rescore a prior report offline")
 	f.StringVar(&o.Reviews, "reviews", "", "JSON file of human labels for the prior report")
 	f.IntVar(&o.MaxRequests, "max-requests", 0, "absolute HTTP operation cap across all selected targets")
-	f.IntVar(&o.K, "k", defaultK, "number of ranked results considered for recall")
+	f.IntVar(&o.K, "k", defaultK, fmt.Sprintf("number of ranked results considered for recall, 1 to %d in live mode", domain.MaxQueryChunks))
 	f.Uint64Var(&o.MaxTokens, "max-tokens", 0, "hard provider token ceiling (0 disables)")
 	f.Float64Var(&o.MaxSpend, "max-spend", 0, "hard provider spend ceiling in USD (0 disables)")
 	f.DurationVar(&o.PollDeadline, "poll-deadline", 30*time.Second, "maximum indexing and visibility wait per accepted document")
