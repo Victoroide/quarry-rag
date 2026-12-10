@@ -41,7 +41,7 @@ func TestVerifyDatabaseProcess(t *testing.T) {
 	if os.Getenv(databaseChild) == "" {
 		t.Skip("subprocess entry point")
 	}
-	verifyDatabase(t.Context(), loadDatabaseURL())
+	verifyConfiguredDatabase(t.Context())
 	t.Fatal("verification returned")
 }
 
@@ -50,12 +50,12 @@ type databaseRun struct {
 	exitCode int
 }
 
-func runVerifyDatabase(t *testing.T, dsn string) databaseRun {
+func runVerifyDatabaseEnv(t *testing.T, content string) databaseRun {
 	t.Helper()
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	workDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(workDir, ".env"), []byte("DATABASE_URL="+dsn+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, ".env"), []byte(content), 0o600))
 	watchdog, cancel := context.WithTimeout(t.Context(), childWatchdog)
 	defer cancel()
 	var output bytes.Buffer
@@ -71,6 +71,11 @@ func runVerifyDatabase(t *testing.T, dsn string) databaseRun {
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit, "%s", &output)
 	return databaseRun{output: output.String(), exitCode: exit.ExitCode()}
+}
+
+func runVerifyDatabase(t *testing.T, dsn string) databaseRun {
+	t.Helper()
+	return runVerifyDatabaseEnv(t, "DATABASE_URL="+dsn+"\n")
 }
 
 func requireCleanFailure(t *testing.T, run databaseRun) {
@@ -211,7 +216,7 @@ func TestVerifyDatabaseSkipsWithoutDatabaseURL(t *testing.T) {
 			if content != nil {
 				require.NoError(t, os.WriteFile(".env", []byte(*content), 0o600))
 			}
-			verifyDatabase(t.Context(), loadDatabaseURL())
+			verifyConfiguredDatabase(t.Context())
 			require.Equal(t, originalTotal, total)
 			require.Equal(t, originalPassed, passed)
 			require.Len(t, results, len(originalResults))
