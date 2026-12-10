@@ -30,7 +30,7 @@ func (g GrantReader) DeriveReadScope(ctx context.Context, principal domain.Princ
 	if err != nil {
 		return domain.ReadScope{}, fmt.Errorf("postgres: derive read scope: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	revision, active, err := readRevision(ctx, tx, principal)
 	if err != nil {
 		return domain.ReadScope{}, err

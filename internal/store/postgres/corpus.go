@@ -87,7 +87,7 @@ func (c *Client) DocumentRevisions(ctx context.Context, after string, limit int)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	rows, err := tx.Query(ctx, `WITH eligible AS MATERIALIZED (SELECT d.* FROM documents d WHERE `+eligibleDocument+
 		` AND ($1::text = '' OR d.id > NULLIF($1::text, '')::uuid) ORDER BY d.id LIMIT $2) `+revisionSQL+` ORDER BY d.id`, after, limit)
 	if err != nil {
@@ -129,7 +129,7 @@ func (c *Client) LoadDocumentSnapshotBounded(ctx context.Context, id string, max
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	var snapshot DocumentSnapshot
 	err = scanRevision(tx.QueryRow(ctx, `WITH eligible AS (SELECT d.* FROM documents d WHERE `+eligibleDocument+
 		` AND d.id = $1::uuid) `+revisionSQL, id), &snapshot.DocumentRevision)

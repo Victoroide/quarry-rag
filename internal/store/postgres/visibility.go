@@ -250,7 +250,7 @@ func (v Visibility) VerifyEvaluationEvidence(ctx context.Context, receipt string
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	var owned int
 	err = tx.QueryRow(ctx, `
 SELECT count(*)
