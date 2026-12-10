@@ -52,6 +52,7 @@ func (c *Client) FenceGeneration(ctx context.Context, name string) (*GenerationF
 // Close releases the lock and the dedicated session.
 func (f *GenerationFence) Close(ctx context.Context) {
 	if f.conn.IsClosed() {
+		discardTransport(f.conn)
 		return
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -66,21 +67,35 @@ func (f *GenerationFence) rollbackActivation(ctx context.Context, tx pgx.Tx) {
 	if err := tx.Rollback(cleanupCtx); err == nil || errors.Is(err, pgx.ErrTxClosed) {
 		return
 	}
+	discardTransport(f.conn)
+}
 
-	// pgx marks the connection closed on rollback failure, but its
-	// asynchronous cleanup may still hold the socket open.
-	transport := f.conn.PgConn().Conn()
+func closeFenceConnection(ctx context.Context, conn *pgx.Conn) {
+	if conn.IsClosed() {
+		discardTransport(conn)
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = conn.Close(cleanupCtx)
+}
+
+// discardTransport closes the socket of a connection that pgx has already
+// marked closed. pgx otherwise finishes such a connection asynchronously,
+// and PostgreSQL keeps the session and its advisory locks until the socket
+// closes.
+func discardTransport(conn *pgx.Conn) {
+	select {
+	case <-conn.PgConn().CleanupDone():
+		return
+	default:
+	}
+	transport := conn.PgConn().Conn()
 	if secure, ok := transport.(*tls.Conn); ok {
 		// Closing the TLS connection can write a close notification.
 		transport = secure.NetConn()
 	}
 	_ = transport.Close()
-}
-
-func closeFenceConnection(ctx context.Context, conn *pgx.Conn) {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	_ = conn.Close(cleanupCtx)
 }
 
 const activeCleanupEpoch = `singleton AND active_generation=$1 AND frozen

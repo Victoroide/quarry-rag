@@ -2,11 +2,15 @@ package postgres
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,4 +57,51 @@ func TestActivationRollbackUsesIndependentContext(t *testing.T) {
 			require.ErrorIs(t, cleanup.Err(), context.Canceled)
 		})
 	}
+}
+
+type countingCloseConn struct {
+	net.Conn
+	closes atomic.Int32
+}
+
+func (c *countingCloseConn) Close() error {
+	c.closes.Add(1)
+	return c.Conn.Close()
+}
+
+func TestDiscardTransportAfterCleanup(t *testing.T) {
+	dsn := startTestDatabase(t)
+	client, err := NewClient(t.Context(), dsn, func(cfg *pgxpool.Config) {
+		dial := cfg.ConnConfig.DialFunc
+		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, dialErr := dial(ctx, network, address)
+			if dialErr != nil {
+				return nil, dialErr
+			}
+			return &countingCloseConn{Conn: conn}, nil
+		}
+	})
+	require.NoError(t, err)
+	t.Cleanup(client.Pool.Close)
+
+	ctx := t.Context()
+	fence, err := client.FenceGeneration(ctx, "g2")
+	require.NoError(t, err)
+	t.Cleanup(func() { fence.Close(context.WithoutCancel(ctx)) })
+
+	transport := fence.conn.PgConn().Conn()
+	if secure, ok := transport.(*tls.Conn); ok {
+		transport = secure.NetConn()
+	}
+	counted, ok := transport.(*countingCloseConn)
+	require.True(t, ok)
+	require.Zero(t, counted.closes.Load())
+
+	require.NoError(t, fence.conn.Close(ctx))
+	<-fence.conn.PgConn().CleanupDone()
+	before := counted.closes.Load()
+	require.Greater(t, before, int32(0))
+
+	discardTransport(fence.conn)
+	require.Equal(t, before, counted.closes.Load())
 }
