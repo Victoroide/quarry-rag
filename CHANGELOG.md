@@ -25,6 +25,7 @@ Notable changes are grouped by release.
 
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
+- The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
 - `quarry-mcp` no longer exits when a client calls a tool with `"arguments": null`; the call is handled like an empty argument object, so `quarry_list_documents` uses its default page size and tools with required arguments return a validation error.
 - With `preserve_code`, citations after a top-level code block are no longer hidden by an earlier fence-like line indented four or more spaces.
 - The CI race report validates `-slowest` as a nonnegative integer in both modes, exiting with status 2 before reading input instead of panicking in default mode.
