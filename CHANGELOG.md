@@ -25,6 +25,7 @@ Notable changes are grouped by release.
 
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
+- `quarry-mcp` no longer exits when a client calls a tool with `"arguments": null`; the call is handled like an empty argument object, so `quarry_list_documents` uses its default page size and tools with required arguments return a validation error.
 - The CI race report no longer mistakes test diagnostics for cached package results.
 - The CI race report retains unfinished test output when a compiler failure shares the package name.
 - Vector reindex reports the hosted drain reason and available counts on stderr when the activation report cannot be written.
