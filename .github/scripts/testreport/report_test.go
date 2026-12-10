@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -765,6 +769,399 @@ func TestSlowestTestsAreLongestFirstAndLimited(t *testing.T) {
 		t.Errorf("top-level table should hold only TestB then TestD:\n%s", top)
 	}
 	requireContains(t, "summary", stdout, "| TestA/leaf |")
+}
+
+type failOnRead struct {
+	t *testing.T
+}
+
+func (r failOnRead) Read([]byte) (int, error) {
+	r.t.Helper()
+	r.t.Error("input reader was touched")
+	return 0, errors.New("unexpected input read")
+}
+
+type failOnWrite struct {
+	t *testing.T
+}
+
+func (w failOnWrite) Write(p []byte) (int, error) {
+	w.t.Helper()
+	w.t.Errorf("stdout writer was touched with %q", p)
+	return 0, errors.New("unexpected stdout write")
+}
+
+func tableRows(t *testing.T, summary, title string) []string {
+	t.Helper()
+	body := section(t, summary, title)
+	_, rest, found := strings.Cut(body, "|---|---|---:|\n")
+	if !found {
+		t.Fatalf("%q section missing table divider:\n%s", title, body)
+	}
+	var rows []string
+	for line := range strings.SplitSeq(rest, "\n") {
+		if strings.HasPrefix(line, "| ") {
+			rows = append(rows, line)
+		}
+	}
+	return rows
+}
+
+func TestNegativeSlowestFailsBeforeReportIO(t *testing.T) {
+	const negativeDiagnostic = "testreport: slowest must be nonnegative\n"
+	minInt := strconv.Itoa(math.MinInt)
+	maxUint := uint64(^uint(0) >> 1)
+	posOverflow := strconv.FormatUint(maxUint+1, 10)
+	negOverflow := "-" + strconv.FormatUint(maxUint+2, 10)
+
+	runNoIO := func(t *testing.T, args []string) (int, string) {
+		t.Helper()
+		var stderr bytes.Buffer
+		factory := func() (spoolFile, func() error, error) {
+			t.Error("spool factory was invoked")
+			return nil, nil, errors.New("unexpected spool creation")
+		}
+		code := executeWithSpool(args, failOnRead{t: t}, failOnWrite{t: t}, &stderr, factory)
+		return code, stderr.String()
+	}
+
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		exactStderr string
+		wantStderr  []string
+		absentErr   []string
+	}{
+		{name: "negative one separate", args: []string{"-slowest", "-1"}, exactStderr: negativeDiagnostic},
+		{name: "negative one equals", args: []string{"-slowest=-1"}, exactStderr: negativeDiagnostic},
+		{name: "min int separate", args: []string{"-slowest", minInt}, exactStderr: negativeDiagnostic},
+		{name: "min int equals", args: []string{"-slowest=" + minInt}, exactStderr: negativeDiagnostic},
+		{name: "negative with positional package", args: []string{"-slowest", "-1", module + "/ok"}, exactStderr: negativeDiagnostic},
+		{name: "negative before spill flag", args: []string{"-slowest", "-1", "-diagnostic-spill"}, exactStderr: negativeDiagnostic},
+		{name: "repeated flag ends negative", args: []string{"-slowest", "3", "-slowest", "-1"}, exactStderr: negativeDiagnostic},
+		{
+			name:       "garbage separate",
+			args:       []string{"-slowest", "abc"},
+			wantStderr: []string{`invalid value "abc" for flag -slowest: parse error`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "garbage equals",
+			args:       []string{"-slowest=abc"},
+			wantStderr: []string{`invalid value "abc" for flag -slowest: parse error`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "empty value",
+			args:       []string{"-slowest="},
+			wantStderr: []string{`invalid value "" for flag -slowest: parse error`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "positive overflow separate",
+			args:       []string{"-slowest", posOverflow},
+			wantStderr: []string{`invalid value "` + posOverflow + `" for flag -slowest: value out of range`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "positive overflow equals",
+			args:       []string{"-slowest=" + posOverflow},
+			wantStderr: []string{`invalid value "` + posOverflow + `" for flag -slowest: value out of range`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "negative overflow separate",
+			args:       []string{"-slowest", negOverflow},
+			wantStderr: []string{`invalid value "` + negOverflow + `" for flag -slowest: value out of range`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "negative overflow equals",
+			args:       []string{"-slowest=" + negOverflow},
+			wantStderr: []string{`invalid value "` + negOverflow + `" for flag -slowest: value out of range`, "Usage of testreport:"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+		{
+			name:       "help",
+			args:       []string{"-help"},
+			wantStderr: []string{"Usage of testreport:", "number of slowest tests to list per table (0 omits both tables)"},
+			absentErr:  []string{negativeDiagnostic},
+		},
+	} {
+		for _, mode := range []struct {
+			name   string
+			prefix []string
+		}{
+			{name: "default"},
+			{name: "spill", prefix: []string{"-diagnostic-spill"}},
+		} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				args := append(slices.Clone(mode.prefix), tc.args...)
+				code, stderr := runNoIO(t, args)
+				if code != 2 {
+					t.Errorf("exit = %d, want 2; stderr = %q", code, stderr)
+				}
+				if tc.exactStderr != "" {
+					if stderr != tc.exactStderr {
+						t.Errorf("stderr = %q, want %q", stderr, tc.exactStderr)
+					}
+					return
+				}
+				requireContains(t, "stderr", stderr, tc.wantStderr...)
+				requireAbsent(t, stderr, tc.absentErr...)
+			})
+		}
+	}
+
+	t.Run("repeated flag ends nonnegative with positional expected packages", func(t *testing.T) {
+		pkg := module + "/ok"
+		missing := module + "/missing"
+		input := stream(t,
+			event{Action: "pass", Package: pkg, Test: "TestFast", Elapsed: 1},
+			event{Action: "pass", Package: pkg, Test: "TestSlow", Elapsed: 5},
+			event{Action: "pass", Package: pkg, Test: "TestSlow/a", Elapsed: 2},
+			event{Action: "pass", Package: pkg, Test: "TestSlow/b", Elapsed: 4},
+			event{Action: "pass", Package: pkg, Elapsed: 6},
+		)
+		code, stdout, stderr := reportInBothModes(t, input, "-slowest", "-1", "-slowest", "1", pkg)
+		if code != 0 || stderr != "ok   \t"+pkg+"\t6.00s\n" {
+			t.Fatalf("exit = %d, stderr = %q", code, stderr)
+		}
+		if got, want := tableRows(t, stdout, "Slowest top-level tests"), []string{"| TestSlow | " + pkg + " | 5.00 |"}; !slices.Equal(got, want) {
+			t.Errorf("top-level rows = %v, want %v", got, want)
+		}
+		if got, want := tableRows(t, stdout, "Slowest subtests"), []string{"| TestSlow/b | " + pkg + " | 4.00 |"}; !slices.Equal(got, want) {
+			t.Errorf("subtest rows = %v, want %v", got, want)
+		}
+
+		missCode, missOut, missErr := reportInBothModes(t, input, "-slowest", "-1", "-slowest", "1", pkg, missing)
+		if missCode != 1 {
+			t.Fatalf("exit = %d, want 1", missCode)
+		}
+		requireOnce(t, missOut, "- "+missing+" has no result\n")
+		requireOnce(t, missErr, "testreport: "+missing+" has no result\n")
+	})
+}
+
+func TestSlowestLimitBoundaries(t *testing.T) {
+	maxInt := strconv.Itoa(math.MaxInt)
+
+	t.Run("zero omits both tables while keeping summary, problems, and diagnostics", func(t *testing.T) {
+		pkg := module + "/ok"
+		missing := module + "/missing"
+		input := stream(t,
+			event{Action: "output", Package: pkg, Output: "pgtest: setup 500ms\n"},
+			event{Action: "output", Package: pkg, Output: "pgtest: cleanup 100ms\n"},
+			event{Action: "pass", Package: pkg, Test: "TestPassTop", Elapsed: 3},
+			event{Action: "output", Package: pkg, Test: "TestFailTop", Output: "top failure detail\n"},
+			event{Action: "fail", Package: pkg, Test: "TestFailTop", Elapsed: 5},
+			event{Action: "pass", Package: pkg, Test: "TestPassTop/subPass", Elapsed: 2},
+			event{Action: "output", Package: pkg, Test: "TestFailTop/subFail", Output: "sub failure detail\n"},
+			event{Action: "fail", Package: pkg, Test: "TestFailTop/subFail", Elapsed: 4},
+			event{Action: "skip", Package: pkg, Test: "TestSkipped", Elapsed: 1},
+			event{Action: "fail", Package: pkg, Elapsed: 6},
+		)
+		for _, args := range [][]string{
+			{"-slowest", "0", pkg, missing},
+			{"-slowest=0", pkg, missing},
+		} {
+			code, stdout, stderr := reportInBothModes(t, input, args...)
+			if code != 1 {
+				t.Fatalf("args %v: exit = %d, want 1", args, code)
+			}
+			requireAbsent(t, stdout, "### Slowest top-level tests", "### Slowest subtests")
+			requireContains(t, "summary", stdout,
+				"## Race tests",
+				"| 0 | 1 | 0 | 0 | 0 |",
+				"### Packages",
+				"| "+pkg+" | fail | 6.00 |",
+				"### Skipped tests",
+				"- "+pkg+" TestSkipped",
+				"### Database fixtures",
+				"| Setup | 1 | 0.50 | 0.50 |",
+				"| Cleanup | 1 | 0.10 | 0.10 |",
+				"### Caches",
+				"### Problems",
+				"- "+pkg+" failed",
+				"- "+missing+" has no result",
+			)
+			requireOnce(t, stderr,
+				"FAIL \t"+pkg+"\t6.00s\n",
+				"--- FAIL: TestFailTop\ntop failure detail\n",
+				"--- FAIL: TestFailTop/subFail\nsub failure detail\n",
+				"testreport: "+pkg+" failed\n",
+				"testreport: "+missing+" has no result\n",
+			)
+		}
+	})
+
+	t.Run("zero omits both tables on healthy nonempty input", func(t *testing.T) {
+		pkg := module + "/ok"
+		input := stream(t,
+			event{Action: "pass", Package: pkg, Test: "TestTop", Elapsed: 3},
+			event{Action: "pass", Package: pkg, Test: "TestTop/sub", Elapsed: 2},
+			event{Action: "pass", Package: pkg, Elapsed: 5},
+		)
+		code, stdout, stderr := reportInBothModes(t, input, "-slowest", "0", pkg)
+		if code != 0 || stderr != "ok   \t"+pkg+"\t5.00s\n" {
+			t.Fatalf("exit = %d, stderr = %q", code, stderr)
+		}
+		requireAbsent(t, stdout, "### Slowest top-level tests", "### Slowest subtests", "### Problems")
+		requireContains(t, "summary", stdout, "## Race tests", "| 1 | 0 | 0 | 0 | 0 |", "| "+pkg+" | pass | 5.00 |")
+	})
+
+	t.Run("empty input with default, zero, and max int", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+		}{
+			{name: "default"},
+			{name: "zero", args: []string{"-slowest", "0"}},
+			{name: "max int", args: []string{"-slowest", maxInt}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				code, stdout, stderr := reportInBothModes(t, "", tc.args...)
+				if code != 0 || stderr != "" {
+					t.Fatalf("exit = %d, stderr = %q", code, stderr)
+				}
+				requireContains(t, "summary", stdout, "## Race tests", "| 0 | 0 | 0 | 0 | 0 |")
+				requireAbsent(t, stdout, "### Slowest top-level tests", "### Slowest subtests")
+			})
+		}
+	})
+
+	t.Run("one, independent caps, and limits above result count", func(t *testing.T) {
+		pkg := module + "/ok"
+		input := stream(t,
+			event{Action: "pass", Package: pkg, Test: "TestTopA", Elapsed: 2},
+			event{Action: "pass", Package: pkg, Test: "TestTopB", Elapsed: 8},
+			event{Action: "pass", Package: pkg, Test: "TestTopC", Elapsed: 5},
+			event{Action: "pass", Package: pkg, Test: "TestTopA/sub1", Elapsed: 1},
+			event{Action: "pass", Package: pkg, Test: "TestTopA/sub2", Elapsed: 9},
+			event{Action: "pass", Package: pkg, Test: "TestTopB/sub3", Elapsed: 4},
+			event{Action: "pass", Package: pkg, Test: "TestTopC/sub4", Elapsed: 6},
+			event{Action: "skip", Package: pkg, Test: "TestSkipped", Elapsed: 99},
+			event{Action: "skip", Package: pkg, Test: "TestTopA/skipped", Elapsed: 99},
+			event{Action: "pass", Package: pkg, Elapsed: 10},
+		)
+		row := func(name, secs string) string { return "| " + name + " | " + pkg + " | " + secs + " |" }
+		allTop := []string{
+			row("TestTopB", "8.00"),
+			row("TestTopC", "5.00"),
+			row("TestTopA", "2.00"),
+		}
+		allSub := []string{
+			row("TestTopA/sub2", "9.00"),
+			row("TestTopC/sub4", "6.00"),
+			row("TestTopB/sub3", "4.00"),
+			row("TestTopA/sub1", "1.00"),
+		}
+		for _, tc := range []struct {
+			name    string
+			args    []string
+			wantTop []string
+			wantSub []string
+		}{
+			{name: "limit 1", args: []string{"-slowest", "1"}, wantTop: allTop[:1], wantSub: allSub[:1]},
+			{name: "limit 2", args: []string{"-slowest", "2"}, wantTop: allTop[:2], wantSub: allSub[:2]},
+			{name: "limit 3 caps subtests independently", args: []string{"-slowest", "3"}, wantTop: allTop, wantSub: allSub[:3]},
+			{name: "limit above results", args: []string{"-slowest", "10"}, wantTop: allTop, wantSub: allSub},
+			{name: "max int", args: []string{"-slowest", maxInt}, wantTop: allTop, wantSub: allSub},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				code, stdout, stderr := reportInBothModes(t, input, tc.args...)
+				if code != 0 || stderr != "ok   \t"+pkg+"\t10.00s\n" {
+					t.Fatalf("exit = %d, stderr = %q", code, stderr)
+				}
+				if got := tableRows(t, stdout, "Slowest top-level tests"); !slices.Equal(got, tc.wantTop) {
+					t.Errorf("top-level rows = %v, want %v", got, tc.wantTop)
+				}
+				if got := tableRows(t, stdout, "Slowest subtests"); !slices.Equal(got, tc.wantSub) {
+					t.Errorf("subtest rows = %v, want %v", got, tc.wantSub)
+				}
+			})
+		}
+	})
+
+	t.Run("default limit caps each table independently at ten", func(t *testing.T) {
+		pkg := module + "/ok"
+		var events []event
+		for i := 1; i <= 12; i++ {
+			events = append(events,
+				event{Action: "pass", Package: pkg, Test: fmt.Sprintf("TestTop%02d", i), Elapsed: float64(i)},
+				event{Action: "pass", Package: pkg, Test: fmt.Sprintf("TestTop01/sub%02d", i), Elapsed: float64(i)},
+			)
+		}
+		events = append(events, event{Action: "pass", Package: pkg, Elapsed: 20})
+		code, stdout, stderr := reportInBothModes(t, stream(t, events...))
+		if code != 0 || stderr != "ok   \t"+pkg+"\t20.00s\n" {
+			t.Fatalf("exit = %d, stderr = %q", code, stderr)
+		}
+		top := tableRows(t, stdout, "Slowest top-level tests")
+		sub := tableRows(t, stdout, "Slowest subtests")
+		if len(top) != 10 || len(sub) != 10 {
+			t.Fatalf("row counts = (%d, %d), want (10, 10)", len(top), len(sub))
+		}
+		if top[0] != "| TestTop12 | "+pkg+" | 12.00 |" || top[9] != "| TestTop03 | "+pkg+" | 3.00 |" {
+			t.Errorf("unexpected top-level bounds: first=%q last=%q", top[0], top[9])
+		}
+		if sub[0] != "| TestTop01/sub12 | "+pkg+" | 12.00 |" || sub[9] != "| TestTop01/sub03 | "+pkg+" | 3.00 |" {
+			t.Errorf("unexpected subtest bounds: first=%q last=%q", sub[0], sub[9])
+		}
+	})
+
+	t.Run("ties preserve deterministic event order", func(t *testing.T) {
+		pkgA, pkgB := module+"/a", module+"/b"
+		input := stream(t,
+			event{Action: "pass", Package: pkgA, Test: "TestFast", Elapsed: 1},
+			event{Action: "pass", Package: pkgA, Test: "TestTie1", Elapsed: 5},
+			event{Action: "pass", Package: pkgA, Test: "TestTie2", Elapsed: 5},
+			event{Action: "pass", Package: pkgB, Test: "TestTie3", Elapsed: 5},
+			event{Action: "pass", Package: pkgB, Test: "TestSlow", Elapsed: 9},
+			event{Action: "pass", Package: pkgA, Test: "TestFast/subFast", Elapsed: 1},
+			event{Action: "pass", Package: pkgA, Test: "TestTie1/subTie1", Elapsed: 4},
+			event{Action: "pass", Package: pkgA, Test: "TestTie2/subTie2", Elapsed: 4},
+			event{Action: "pass", Package: pkgB, Test: "TestTie3/subTie3", Elapsed: 4},
+			event{Action: "pass", Package: pkgB, Test: "TestSlow/subSlow", Elapsed: 8},
+			event{Action: "pass", Package: pkgA, Elapsed: 6},
+			event{Action: "pass", Package: pkgB, Elapsed: 9},
+		)
+		fullTop := []string{
+			"| TestSlow | " + pkgB + " | 9.00 |",
+			"| TestTie1 | " + pkgA + " | 5.00 |",
+			"| TestTie2 | " + pkgA + " | 5.00 |",
+			"| TestTie3 | " + pkgB + " | 5.00 |",
+			"| TestFast | " + pkgA + " | 1.00 |",
+		}
+		fullSub := []string{
+			"| TestSlow/subSlow | " + pkgB + " | 8.00 |",
+			"| TestTie1/subTie1 | " + pkgA + " | 4.00 |",
+			"| TestTie2/subTie2 | " + pkgA + " | 4.00 |",
+			"| TestTie3/subTie3 | " + pkgB + " | 4.00 |",
+			"| TestFast/subFast | " + pkgA + " | 1.00 |",
+		}
+		for _, tc := range []struct {
+			limit   string
+			wantTop []string
+			wantSub []string
+		}{
+			{limit: "3", wantTop: fullTop[:3], wantSub: fullSub[:3]},
+			{limit: "5", wantTop: fullTop, wantSub: fullSub},
+		} {
+			t.Run("limit_"+tc.limit, func(t *testing.T) {
+				code, stdout, stderr := reportInBothModes(t, input, "-slowest", tc.limit)
+				if code != 0 {
+					t.Fatalf("exit = %d, stderr = %q", code, stderr)
+				}
+				if got := tableRows(t, stdout, "Slowest top-level tests"); !slices.Equal(got, tc.wantTop) {
+					t.Errorf("top-level rows = %v, want %v", got, tc.wantTop)
+				}
+				if got := tableRows(t, stdout, "Slowest subtests"); !slices.Equal(got, tc.wantSub) {
+					t.Errorf("subtest rows = %v, want %v", got, tc.wantSub)
+				}
+			})
+		}
+	})
 }
 
 func TestInputThatIsNotAnEventStreamFails(t *testing.T) {

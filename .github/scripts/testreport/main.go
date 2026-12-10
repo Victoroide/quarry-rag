@@ -34,13 +34,13 @@ func parseOptions(args []string, stderr io.Writer) (options, bool) {
 	flags.SetOutput(stderr)
 	o := options{}
 	flags.BoolVar(&o.spill, "diagnostic-spill", false, "bound JSONL input and spool test diagnostics to temporary storage")
-	flags.IntVar(&o.slowest, "slowest", 10, "number of slowest tests to list")
+	flags.IntVar(&o.slowest, "slowest", 10, "number of slowest tests to list per table (0 omits both tables)")
 	flags.StringVar(&o.moduleCache, "module-cache", "", "state of the module cache, shown in the summary")
 	flags.StringVar(&o.buildCache, "build-cache", "", "state of the build cache, shown in the summary")
 	if err := flags.Parse(args); err != nil {
 		return options{}, false
 	}
-	if o.spill && o.slowest < 0 {
+	if o.slowest < 0 {
 		printf(stderr, "testreport: slowest must be nonnegative\n")
 		return options{}, false
 	}
