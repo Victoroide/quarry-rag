@@ -35,6 +35,7 @@ func FuzzCitationCodeRanges(f *testing.F) {
 		"   ```bash\n   x[0]\n      ```\n[1]",
 		"```\n    ```\n[1]\n```",
 		"<script/>\n\n```\nx\n```", "<meta x>\n```\nx\n```", "</ div>\n```\nx\n```", "> <!doctype x>\n    y",
+		"\n" + strings.Repeat("\t", 16) + "*", "\r" + strings.Repeat("\t", 16) + "*", "Intro\r```\nx = a[7]\n```\nThen [1].",
 	} {
 		f.Add(seed)
 	}
@@ -47,6 +48,7 @@ func FuzzCitationCodeRanges(f *testing.F) {
 		if text == "" {
 			require.Empty(t, ranges)
 		}
+		limited := codeStructureLimited(text)
 		valid := utf8.ValidString(text)
 		previous := 0
 		for _, r := range ranges {
@@ -58,13 +60,17 @@ func FuzzCitationCodeRanges(f *testing.F) {
 				require.True(t, utf8.RuneStart(text[r[0]]), "range starts inside a UTF-8 sequence")
 				require.True(t, r[1] == len(text) || utf8.RuneStart(text[r[1]]), "range ends inside a UTF-8 sequence")
 			}
-			// A range starts on content or a delimiter, never on a line terminator.
-			// A lone carriage return is an ordinary byte.
-			require.NotEqual(t, byte('\n'), text[r[0]], "a range starts on a line feed")
-			require.False(t, text[r[0]] == '\r' && r[0]+1 < len(text) && text[r[0]+1] == '\n', "a range starts on a CRLF")
+			if !limited {
+				// A parsed range starts on content or a delimiter, never on a line terminator.
+				require.NotEqual(t, byte('\n'), text[r[0]], "a range starts on a line feed")
+				require.NotEqual(t, byte('\r'), text[r[0]], "a range starts on a carriage return")
+			}
 		}
-		if codeStructureLimited(text) {
+		if limited {
 			require.Equal(t, [][2]int{{0, len(text)}}, ranges)
+		}
+		if !strings.Contains(text, "\r") {
+			require.Equal(t, ranges, citationCodeRanges(strings.ReplaceAll(text, "\n", "\r")), "CR form of %q", text)
 		}
 		// The membership scan is quadratic, so only short inputs get it.
 		for pos := range min(len(text), 2048) {
