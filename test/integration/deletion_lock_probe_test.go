@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -112,6 +113,7 @@ func TestDeletionLockConnectErrorRedactsCredentials(t *testing.T) {
 		want  string
 	}{
 		{name: "parse", cause: parseErr, want: "invalid connection configuration"},
+		{name: "sanitized config", cause: fmt.Errorf("open: %w", pgstore.ErrInvalidConfig), want: "invalid connection configuration"},
 		{name: "authentication", cause: pgErr, want: "SQLSTATE 28P01"},
 		{name: "deadline", cause: context.DeadlineExceeded, want: "context deadline exceeded"},
 		{name: "canceled", cause: context.Canceled, want: "context canceled"},
