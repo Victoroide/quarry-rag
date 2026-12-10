@@ -26,6 +26,7 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 	makefile := string(makefileBytes)
 
 	workflow := readWorkflowFile(t, "ci.yml")
+	codeql := readWorkflowFile(t, "codeql.yml")
 	stages := dockerStages(t)
 
 	type gateCheck struct {
@@ -46,10 +47,10 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 		}
 	}
 
-	workflowRunScripts := func(jobName string) func(t *testing.T) []string {
+	workflowRunScripts := func(source map[string]any, jobName string) func(t *testing.T) []string {
 		return func(t *testing.T) []string {
 			t.Helper()
-			steps := workflowSteps(t, workflowJob(t, workflow, jobName))
+			steps := workflowSteps(t, workflowJob(t, source, jobName))
 			var scripts []string
 			for _, step := range steps {
 				if run, ok := step["run"].(string); ok && strings.TrimSpace(run) != "" {
@@ -111,15 +112,29 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 			name:        "ci race",
 			source:      "job test",
 			commandDesc: "`go test -race`",
-			scripts:     workflowRunScripts("test"),
+			scripts:     workflowRunScripts(workflow, "test"),
 			match:       isGoTestRaceCountOneCommand,
 		},
 		{
 			name:        "ci vulnerabilities",
 			source:      "job govulncheck",
 			commandDesc: "`govulncheck`",
-			scripts:     workflowRunScripts("govulncheck"),
+			scripts:     workflowRunScripts(workflow, "govulncheck"),
 			match:       isGovulncheckCommand,
+		},
+		{
+			name:        "ci build",
+			source:      "job build",
+			commandDesc: "`go build`",
+			scripts:     workflowRunScripts(workflow, "build"),
+			match:       isGoBuildCommand,
+		},
+		{
+			name:        "codeql build",
+			source:      "CodeQL job analyze",
+			commandDesc: "`go build`",
+			scripts:     workflowRunScripts(codeql, "analyze"),
+			match:       isGoBuildCommand,
 		},
 		{
 			name:        "docker test vet",
@@ -458,6 +473,23 @@ func isGoVetCommand(words []string) bool {
 	return len(words) >= 2 && words[0] == "go" && words[1] == "vet"
 }
 
+// isGoBuildCommand matches a package build. A build with -o writes a binary,
+// so it is not a package gate and its output path is not a package pattern.
+func isGoBuildCommand(words []string) bool {
+	if len(words) < 2 || words[0] != "go" || words[1] != "build" {
+		return false
+	}
+	for _, arg := range words[2:] {
+		if arg == "--" {
+			break
+		}
+		if arg == "-o" || arg == "--o" || strings.HasPrefix(arg, "-o=") || strings.HasPrefix(arg, "--o=") {
+			return false
+		}
+	}
+	return true
+}
+
 func isGolangciLintRunCommand(words []string) bool {
 	return len(words) >= 2 && words[0] == "golangci-lint" && words[1] == "run"
 }
@@ -695,6 +727,42 @@ func TestGateCommandPatterns(t *testing.T) {
 			match:       isGoTestRaceCountOneCommand,
 			want:        []string{"./..."},
 			wantMatched: 1,
+		},
+		{
+			name: "go build names the hidden package",
+			scripts: []string{
+				"go build ./... ./.github/scripts/testreport",
+			},
+			match:       isGoBuildCommand,
+			want:        []string{"./...", "./.github/scripts/testreport"},
+			wantMatched: 1,
+		},
+		{
+			name: "go build with -o is not a package gate",
+			scripts: []string{
+				"go build -o ./bin/server ./cmd/server\ngo build -o=./x ./...\ngo build --o ./y ./...\n",
+			},
+			match:       isGoBuildCommand,
+			want:        nil,
+			wantMatched: 0,
+		},
+		{
+			name: "go build without patterns names nothing",
+			scripts: []string{
+				"go build",
+			},
+			match:       isGoBuildCommand,
+			want:        nil,
+			wantMatched: 1,
+		},
+		{
+			name: "docker buildx build is not go build",
+			scripts: []string{
+				"docker buildx build --target verify-runtime .",
+			},
+			match:       isGoBuildCommand,
+			want:        nil,
+			wantMatched: 0,
 		},
 		{
 			name: "disabled race flag excludes command",
