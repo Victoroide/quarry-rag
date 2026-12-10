@@ -54,17 +54,53 @@ func WithQueryTracer(tracer pgx.QueryTracer) Option {
 	return func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }
 }
 
-// NewClient creates a PostgreSQL client from DATABASE_URL.
+// NewClient creates a PostgreSQL client from DATABASE_URL. Startup stops
+// waiting for configuration files when ctx ends.
 func NewClient(ctx context.Context, databaseURL string, opts ...Option) (*Client, error) {
-	config, err := poolConfig(databaseURL)
-	if err != nil {
-		return nil, configurationError(err)
+	return newClient(ctx, databaseURL, poolConfig, opts)
+}
+
+type preparedConfig struct {
+	config *pgxpool.Config
+	err    error
+}
+
+// newClient keeps startup bounded by ctx while pgx reads password, service and
+// TLS files. Those reads take no context, so a read that never completes keeps
+// one goroutine blocked until it completes or the process exits. Whichever
+// way preparation ends after ctx does, its result is dropped before options,
+// validation or pool construction run.
+func newClient(ctx context.Context, databaseURL string, parse func(string) (*pgxpool.Config, error), opts []Option) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: configure pool: %w", err)
 	}
+	// The buffer lets the goroutine send exactly once and exit even after the
+	// caller has stopped waiting.
+	prepared := make(chan preparedConfig, 1)
+	go func() {
+		config, err := parse(databaseURL)
+		prepared <- preparedConfig{config: config, err: err}
+	}()
+	var result preparedConfig
+	select {
+	case <-ctx.Done():
+	case result = <-prepared:
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: configure pool: %w", err)
+	}
+	if result.err != nil {
+		return nil, configurationError(result.err)
+	}
+	config := result.config
 	for _, opt := range opts {
 		opt(config)
 	}
 	if config.HealthCheckPeriod <= 0 {
 		return nil, &configError{detail: "pool_health_check_period must be greater than zero"}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: configure pool: %w", err)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
