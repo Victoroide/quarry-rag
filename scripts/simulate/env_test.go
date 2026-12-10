@@ -1,10 +1,19 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -363,4 +372,186 @@ func FuzzEnvFileValue(f *testing.F) {
 			require.Equal(t, input, val)
 		}
 	})
+}
+
+func TestDocumentsTable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		schema string
+		want   string
+	}{
+		{name: "empty", schema: "", want: "documents"},
+		{name: "plain", schema: "plain", want: `"plain"."documents"`},
+		{name: "space_and_capitals", schema: "Corpus A", want: `"Corpus A"."documents"`},
+		{name: "embedded_quote", schema: `Quote"d`, want: `"Quote""d"."documents"`},
+		{name: "uppercase", schema: "UPPER", want: `"UPPER"."documents"`},
+		{name: "multibyte", schema: "métadonnées", want: `"métadonnées"."documents"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, documentsTable(tc.schema))
+		})
+	}
+}
+
+func TestSanitizeDatabaseError(t *testing.T) {
+	pgErr := &pgconn.PgError{Code: "42P01", Message: `relation "Corpus A".documents does not exist`}
+	require.NoError(t, sanitizeDatabaseError(nil, "Corpus A"))
+	require.Equal(t, pgErr, sanitizeDatabaseError(pgErr, ""))
+	require.Equal(t, pgx.ErrNoRows, sanitizeDatabaseError(pgx.ErrNoRows, "Corpus A"))
+
+	sanitized := sanitizeDatabaseError(pgErr, "Corpus A")
+	require.EqualError(t, sanitized, "query in DATABASE_SCHEMA failed (SQLSTATE 42P01)")
+	require.NotContains(t, sanitized.Error(), "Corpus A")
+}
+
+func TestDatabaseOpenFailureReason(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "metadata_schema_sentinel",
+			err:  pgstore.ErrMetadataSchema,
+			want: "could not bind DATABASE_SCHEMA",
+		},
+		{
+			name: "wrapped_metadata_schema",
+			err:  fmt.Errorf("postgres: check the metadata corpus: %w", pgstore.ErrMetadataSchema),
+			want: "could not bind DATABASE_SCHEMA",
+		},
+		{
+			name: "deadline_joined_metadata_schema",
+			err:  errors.Join(pgstore.ErrMetadataSchema, context.DeadlineExceeded),
+			want: "could not bind DATABASE_SCHEMA",
+		},
+		{
+			name: "connect_failure",
+			err:  errors.New(pingClosedDetail),
+			want: "could not open the PostgreSQL client",
+		},
+		{
+			name: "connect_class",
+			err:  fmt.Errorf("postgres: ping: %w", pgstore.ErrConnect),
+			want: "could not open the PostgreSQL client",
+		},
+		{
+			name: "deadline_exceeded",
+			err:  context.DeadlineExceeded,
+			want: "could not open the PostgreSQL client",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, databaseOpenFailureReason(tc.err))
+		})
+	}
+}
+
+func TestLoadDatabaseSettings(t *testing.T) {
+	uri := fixtureURIDSN(unreachablePort, "")
+	address := net.JoinHostPort(fixtureHost, unreachablePort)
+	for _, tc := range []struct {
+		name      string
+		content   string
+		envSchema string
+		want      databaseSettings
+		wantErr   string
+		forbid    []string
+	}{
+		{
+			name:    "double_quoted_schema",
+			content: "DATABASE_URL=\"" + uri + "\"\nDATABASE_SCHEMA=\"Corpus A\"\n",
+			want:    databaseSettings{url: uri, schema: "Corpus A"},
+		},
+		{
+			name:    "single_quoted_schema",
+			content: "DATABASE_URL='" + uri + "'\nDATABASE_SCHEMA='Corpus A'\n",
+			want:    databaseSettings{url: uri, schema: "Corpus A"},
+		},
+		{
+			name:    "export_schema",
+			content: "DATABASE_URL=" + uri + "\nexport DATABASE_SCHEMA=\"Corpus A\"\n",
+			want:    databaseSettings{url: uri, schema: "Corpus A"},
+		},
+		{
+			name:    "empty_schema",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\n",
+			want:    databaseSettings{url: uri},
+		},
+		{
+			name:    "empty_quoted_schema",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"\"\n",
+			want:    databaseSettings{url: uri},
+		},
+		{
+			name:      "ignores_process_env_schema",
+			content:   "DATABASE_URL=" + uri + "\n",
+			envSchema: "Corpus A",
+			want:      databaseSettings{url: uri},
+		},
+		{
+			name:    "schema_without_url_skips",
+			content: "DATABASE_SCHEMA=\"Corpus A\"\n",
+			want:    databaseSettings{},
+		},
+		{
+			name:    "invalid_schema_with_empty_url_skips",
+			content: "DATABASE_URL=\nDATABASE_SCHEMA=pg_bad\n",
+			want:    databaseSettings{},
+		},
+		{
+			name:    "duplicate_schema",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret One\"\nDATABASE_SCHEMA=\"Secret Two\"\n",
+			wantErr: ".env: line 3: DATABASE_SCHEMA is defined again (first on line 2)",
+			forbid:  []string{"Secret One", "Secret Two"},
+		},
+		{
+			name:    "invalid_schema_omits_value",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=pg_secret\n",
+			wantErr: ".env: config: DATABASE_SCHEMA must not start with pg_",
+			forbid:  []string{"pg_secret", "secret"},
+		},
+		{
+			name:    "unmatched_quote_schema",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret One\n",
+			wantErr: ".env: line 2: DATABASE_SCHEMA has an unmatched quote",
+			forbid:  []string{"Secret One"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("DATABASE_SCHEMA", tc.envSchema)
+			require.NoError(t, os.WriteFile(".env", []byte(tc.content), 0o600))
+			got, err := loadDatabaseSettings()
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Equal(t, databaseSettings{}, got)
+				for _, secret := range append([]string{
+					fixtureUser,
+					fixturePassword,
+					fixtureHost,
+					address,
+					fixtureDatabase,
+					uri,
+				}, tc.forbid...) {
+					require.NotContains(t, err.Error(), secret)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDSNWithSearchPath(t *testing.T) {
+	for _, base := range []string{
+		"postgres://fixture:fixture-password@127.0.0.1:5432/fixture_database",
+		"postgres://fixture:fixture-password@127.0.0.1:5432/fixture_database?sslmode=disable",
+	} {
+		dsn := dsnWithSearchPath(t, base, "public")
+		cfg, err := pgxpool.ParseConfig(dsn)
+		require.NoError(t, err)
+		require.Equal(t, "-c search_path=public", cfg.ConnConfig.RuntimeParams["options"])
+	}
 }
