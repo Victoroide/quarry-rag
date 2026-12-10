@@ -898,8 +898,10 @@ the hosted journal.
 | Record the exact physical identity, retry a registration or assign unchanged values | Allowed |
 | Bind or register `legacy` to Pinecone for the first time | Allowed |
 | Bind or register `legacy` to PostgreSQL for the first time | Requires READ COMMITTED and a zero hosted journal |
+| Change the active generation outside READ COMMITTED | Refused |
+| Change the active generation to a name other than `legacy` that has no registry row | Refused |
 
-A refusal returns SQLSTATE `55000`, constraint `active_vector_binding_guard` and
+A binding-guard refusal returns SQLSTATE `55000`, constraint `active_vector_binding_guard` and
 the message `active vector binding cannot change in place`. Registry edits
 first lock the state row, as registration and activation do. A direct command
 that took its locks in the opposite order can receive PostgreSQL's retryable
@@ -931,6 +933,26 @@ replicas stop. Start the new release with writers stopped, or in the
 maintenance window. Keep it installed when rolling back the
 application binaries. The binder and attestation routines of older binaries
 use the same statements and keep working.
+
+Apply migration 051 to guard a change of the active generation in two ways.
+It refuses the change outside READ COMMITTED, because a `REPEATABLE READ` or
+`SERIALIZABLE` transaction can read a registry row that another session moved,
+deleted, inserted or renamed after its snapshot. It also refuses a change to a
+name other than `legacy` that has no registry row, because the writer state
+resolves such a name through the recorded legacy binding and would reach
+PostgreSQL without the drain check. A switch that relied on either could make
+PostgreSQL the effective store while hosted manifest work remains. Both
+refusals return SQLSTATE `55000` and constraint
+`hosted_manifest_cutover_guard`, with the messages
+`generation activation requires READ COMMITTED` and
+`generation activation requires a registered generation`. Switching to
+`legacy` without a registry row keeps resolving through the legacy binding.
+Activation and generation rollback through `make reindex` use READ COMMITTED
+and a registered target, so they are unaffected. The migration takes a short
+lock on `vector_state` and fails with `55P03` while a session holds a write or
+maintenance lock on that table, such as an open transaction that changed it or
+a running `ANALYZE`, `VACUUM` or index build; retry it after that session
+finishes.
 
 Keep the original Pinecone index, host, namespace and credentials available
 until the drain is verified. Resume or settle writing attempts on that source.
