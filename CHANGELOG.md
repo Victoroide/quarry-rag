@@ -32,6 +32,7 @@ Notable changes are grouped by release.
 
 - `make test`, the vulnerability scan and the Docker `test` and `lint` stages include the CI race reporter, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests or the vulnerability scan.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
+- `quarry-mcp` rejects a fractional value for `quarry_query` `max_chunks` or `quarry_list_documents` `limit`, including one that rounds to an integer in float64 such as `100.00000000000000001` or `1e-400`, with an argument validation error that names the argument instead of a Go decoding message.
 - PostgreSQL connection failures at startup and in maintenance commands report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse`, a count after `U.S.`, a possessive `'s.`, the German `Seite` meaning side or a `(c)` list marker, and a page number followed by a spaced unit or percent sign, stay meaning-bearing. In running text, `Seite` and a `(c)` without `copyright` no longer mark page or copyright numbers.
 - The hosted binding deadlock test names the deadlock victim from either side's outcome instead of which one returns first.
