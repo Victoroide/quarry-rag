@@ -100,10 +100,66 @@ func fixtureDeletionAfterSweepCase() admissionRollbackCase {
 	}
 }
 
+func legacyPinAfterBindingCase() admissionRollbackCase {
+	return admissionRollbackCase{
+		name:          "legacy pin after binding",
+		statement:     `SELECT active, profile_hash, store, target, host FROM vector_writer_state()`,
+		prefix:        "postgres: read active vector target",
+		stateLockHeld: true,
+		call: func(ctx context.Context, c *Client) error {
+			return c.PinVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile())
+		},
+		state: func(ctx context.Context, t *testing.T, observer *pgx.Conn) string {
+			return scalarState(ctx, t, observer, `SELECT to_jsonb(s)::text FROM vector_state s`)
+		},
+		retry: func(ctx context.Context, t *testing.T, c *Client) {
+			require.Nil(t, c.vectorPin.Load())
+			var legacyStore *string
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT legacy_store FROM vector_state`).Scan(&legacyStore))
+			require.Nil(t, legacyStore)
+			require.NoError(t, c.PinVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile()))
+			require.NotNil(t, c.vectorPin.Load())
+			require.NoError(t, c.PinVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile()))
+			state, err := c.VectorState(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "postgres", state.LegacyStore)
+		},
+	}
+}
+
+// existingPinCase cancels pinVectorGeneration before its first locking statement.
+// A non-legacy generation in legacyBindAlways takes the same lock shape, skipping
+// vector_bind_legacy and entering checkActiveVectorBinding with no prior row lock.
+func existingPinCase() admissionRollbackCase {
+	return admissionRollbackCase{
+		name:          "existing pin",
+		statement:     `SELECT active, profile_hash, store, target, host FROM vector_writer_state()`,
+		prefix:        "postgres: read active vector target",
+		stateLockHeld: false,
+		prepare: func(ctx context.Context, t *testing.T, c *Client) {
+			require.NoError(t, c.PinVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile()))
+			c.vectorPin.Store(nil)
+		},
+		call: func(ctx context.Context, c *Client) error {
+			return c.PinExistingVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile())
+		},
+		state: func(ctx context.Context, t *testing.T, observer *pgx.Conn) string {
+			return scalarState(ctx, t, observer, `SELECT to_jsonb(s)::text FROM vector_state s`)
+		},
+		retry: func(ctx context.Context, t *testing.T, c *Client) {
+			require.Nil(t, c.vectorPin.Load())
+			require.NoError(t, c.PinExistingVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile()))
+			require.NotNil(t, c.vectorPin.Load())
+		},
+	}
+}
+
 func vectorStateRollbackCases(t *testing.T) []admissionRollbackCase {
 	return []admissionRollbackCase{
 		fixtureDeletionAfterGateCase(t),
 		fixtureDeletionAfterSweepCase(),
+		legacyPinAfterBindingCase(),
+		existingPinCase(),
 	}
 }
 
@@ -114,6 +170,33 @@ func TestVectorStateRollbackDeadline(t *testing.T) {
 			runVectorStateRollbackCase(t, ingestRollbackDatabase, tc)
 		})
 	}
+}
+
+func TestVectorStateRollbackDeadlineCleanupPin(t *testing.T) {
+	parallelDatabaseTest(t)
+	runVectorStateRollbackCase(t, vectorRollbackDatabase, admissionRollbackCase{
+		name:          "cleanup pin",
+		statement:     `SELECT active, profile_hash, store, target, host FROM vector_writer_state()`,
+		prefix:        "postgres: read active vector target",
+		stateLockHeld: true,
+		call: func(ctx context.Context, c *Client) error {
+			return c.PinCleanupVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile())
+		},
+		state: func(ctx context.Context, t *testing.T, observer *pgx.Conn) string {
+			return scalarState(ctx, t, observer, `SELECT to_jsonb(s)::text FROM vector_state s`)
+		},
+		retry: func(ctx context.Context, t *testing.T, c *Client) {
+			require.Nil(t, c.vectorPin.Load())
+			var legacyTarget *string
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT legacy_target FROM vector_state`).Scan(&legacyTarget))
+			require.Nil(t, legacyTarget)
+			require.NoError(t, c.PinCleanupVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile()))
+			require.NotNil(t, c.vectorPin.Load())
+			state, err := c.VectorState(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "chunk_vectors", state.LegacyTarget)
+		},
+	})
 }
 
 func waitForVectorStateLockWaiter(ctx context.Context, t *testing.T, observer *pgx.Conn, waiterPID uint32, freezeDone <-chan struct{}, freezeErrCh <-chan error) {
@@ -162,6 +245,7 @@ func TestVectorStateRollbackReleasesFreeze(t *testing.T) {
 		make func(*testing.T) admissionRollbackCase
 	}{
 		{name: "fixture deletion", make: fixtureDeletionAfterGateCase},
+		{name: "legacy pin", make: func(*testing.T) admissionRollbackCase { return legacyPinAfterBindingCase() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			op := tc.make(t)
@@ -219,6 +303,7 @@ func TestVectorStateRollbackReleasesFreeze(t *testing.T) {
 				}
 			}
 			require.NoError(t, <-freezeErrCh)
+			require.Nil(t, c.vectorPin.Load())
 			state, err := other.VectorState(ctx)
 			require.NoError(t, err)
 			require.True(t, state.Frozen)
@@ -276,6 +361,26 @@ func TestVectorStateRollbackOnRefusal(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "pin drift",
+			setup: func(ctx context.Context, t *testing.T, c *Client) func(context.Context, *testing.T) {
+				require.NoError(t, c.PinVectorGeneration(ctx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile()))
+				c.vectorPin.Store(nil)
+				return func(opCtx context.Context, t *testing.T) {
+					require.ErrorIs(t, c.PinExistingVectorGeneration(opCtx, LegacyGeneration, "pinecone", "corpus", "corpus-host", generationProfile()), ErrGenerationDrift)
+					require.Nil(t, c.vectorPin.Load())
+				}
+			},
+		},
+		{
+			name: "pin of an inactive generation",
+			setup: func(_ context.Context, _ *testing.T, c *Client) func(context.Context, *testing.T) {
+				return func(opCtx context.Context, t *testing.T) {
+					require.ErrorIs(t, c.PinVectorGeneration(opCtx, "g2", "pinecone", "corpus", "corpus-host", generationProfile()), domain.ErrGenerationMismatch)
+					require.Nil(t, c.vectorPin.Load())
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, observer, ctx := ingestRollbackDatabase(t, ingestTxTracer{})
@@ -308,6 +413,24 @@ func TestVectorStateRollbackSkipsFailedBegin(t *testing.T) {
 				return err
 			},
 		},
+		{
+			name: "pin",
+			call: func(opCtx context.Context, _ *testing.T, c *Client) error {
+				return c.PinVectorGeneration(opCtx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile())
+			},
+		},
+		{
+			name: "existing pin",
+			call: func(opCtx context.Context, _ *testing.T, c *Client) error {
+				return c.PinExistingVectorGeneration(opCtx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile())
+			},
+		},
+		{
+			name: "cleanup pin",
+			call: func(opCtx context.Context, _ *testing.T, c *Client) error {
+				return c.PinCleanupVectorGeneration(opCtx, LegacyGeneration, "postgres", "chunk_vectors", "", generationProfile())
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			trace := &ingestTxTrace{}
@@ -318,6 +441,7 @@ func TestVectorStateRollbackSkipsFailedBegin(t *testing.T) {
 			require.Zero(t, trace.commits)
 			require.Zero(t, c.Pool.Stat().AcquiredConns())
 			requireVectorStateRowLock(ctx, t, observer, false)
+			require.Nil(t, c.vectorPin.Load())
 		})
 	}
 }

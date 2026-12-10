@@ -37,6 +37,7 @@ Notable changes are grouped by release.
 - Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock and preserve the original error.
 - With `preserve_code`, code is located with CommonMark block structure, so fences in list items, after indented code and in marker-only list items no longer hide later citations or expose code to cleanup.
 - Held deletion release no longer takes the admission lock and, while the durable writer barrier is disabled, updates its receipt on a dedicated session, so a writer freeze started during the release waits for it instead of stalling until timeout.
+- Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock, and evaluation fixture deletion and vector generation pinning do so after locking the vector state; each preserves the original error.
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
 - The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
