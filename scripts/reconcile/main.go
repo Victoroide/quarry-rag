@@ -417,7 +417,7 @@ func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.Inde
 		return lookupDocuments(lookupCtx, pg, ids)
 	}
 	deleteNamespace := func(deleteCtx context.Context, name string) error {
-		return pcstore.DispatchWriterMutation(deleteCtx, func(ctx context.Context) error {
+		return pcstore.DispatchWriterMutation(deleteCtx, name, func(ctx context.Context) error {
 			return conn.WithNamespace(name).DeleteAllVectorsInNamespace(ctx)
 		})
 	}
@@ -468,7 +468,7 @@ func updateReconcileMetadata(ctx context.Context, idx collectionIndex, request *
 		return idx.UpdateVectorsByMetadata(ctx, request)
 	}
 	var response *pinecone.UpdateVectorsByMetadataResponse
-	err := pcstore.DispatchWriterMutation(ctx, func(ctx context.Context) error {
+	err := pcstore.DispatchWriterMutation(ctx, defaultVectorNamespace, func(ctx context.Context) error {
 		var err error
 		response, err = idx.UpdateVectorsByMetadata(ctx, request)
 		return err
@@ -493,7 +493,7 @@ func (c *indexChecker) DeleteVectorIDs(ctx context.Context, namespace string, id
 	if len(ids) == 0 {
 		return nil
 	}
-	err := deleteReconcileVectorIDs(ctx, c.nsConn(namespace), ids)
+	err := deleteReconcileVectorIDs(ctx, c.nsConn(namespace), namespace, ids)
 	if status.Code(err) == codes.NotFound {
 		return nil
 	}

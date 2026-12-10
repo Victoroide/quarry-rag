@@ -27,7 +27,7 @@ func sqlMutationUnconfirmed(err error) bool {
 func observeWriterSQL(ctx context.Context, err error) error {
 	if state, ok := ctx.Value(writerSQLSettlementKey{}).(*externalWriterState); ok && sqlMutationUnconfirmed(err) {
 		state.mu.Lock()
-		state.unknown = true
+		state.sqlUnknown = true
 		state.mu.Unlock()
 	}
 	return err

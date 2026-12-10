@@ -392,15 +392,18 @@ func TestMetadataSchemaBothBarrierModes(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			ctx := t.Context()
 			f := newMetadataFixture(t, "Mixed Metadata")
-			f.installCounterfeit(t, counterfeitState, counterfeitGate, counterfeitJournal)
+			f.installCounterfeit(t, counterfeitState, counterfeitGate, counterfeitJournal, counterfeitAttempts)
 			if mode.enabled {
 				grantExec(t, f.owner, enableBarrier)
 			}
 			writer := f.login(t, "Mixed Metadata")
 			var inside int
-			require.NoError(t, writer.RunWriterOperation(ctx, domain.WriterOperationReconcile, "scoped", func(context.Context) error {
+			target := domain.ExternalWriterTarget{Provider: domain.ExternalWriterProviderPinecone, Namespace: "ns-bound"}
+			require.NoError(t, writer.RunWriterOperation(ctx, domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {
 				inside = journalRows(ctx, t, f.owner, "vector_writer_operations")
-				return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return true, nil })
+				return domain.DispatchExternalWriter(ctx, target, func(context.Context) (domain.ExternalWriterReply, error) {
+					return domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged}, nil
+				})
 			}))
 			want := 0
 			if mode.enabled {
@@ -408,6 +411,19 @@ func TestMetadataSchemaBothBarrierModes(t *testing.T) {
 			}
 			require.Equal(t, want, inside)
 			require.Zero(t, journalRows(ctx, t, f.admin, f.roles.sql(`{writer}.vector_writer_operations`)))
+			require.Zero(t, journalRows(ctx, t, f.admin, f.roles.sql(`{writer}.vector_writer_operation_attempts`)))
+			if mode.enabled {
+				var released, attempts int
+				require.NoError(t, f.owner.Pool.QueryRow(ctx,
+					`SELECT count(*) FROM vector_writer_operations WHERE released_at IS NOT NULL`).Scan(&released))
+				require.Equal(t, 1, released)
+				require.NoError(t, f.owner.Pool.QueryRow(ctx,
+					`SELECT count(*) FROM vector_writer_operation_attempts
+					 WHERE provider = 'pinecone' AND namespace = 'ns-bound'
+					   AND outcome = 'acknowledged' AND replied_at IS NOT NULL`).Scan(&attempts))
+				require.Equal(t, 1, attempts)
+				grantExec(t, f.owner, `DELETE FROM vector_writer_operations`)
+			}
 			require.NoError(t, writer.FreezeWriters(ctx, "next"))
 			requireFrozen(ctx, t, f.owner, true)
 			require.NoError(t, writer.ThawWriters(ctx))

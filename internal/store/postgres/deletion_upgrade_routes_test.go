@@ -104,6 +104,11 @@ func TestUpgradedServingRoleServesIngestAndGuardedDelete(t *testing.T) {
 	deleteSecond(http.StatusServiceUnavailable)
 	_, err = owner.Pool.Exec(ctx, `GRANT EXECUTE ON FUNCTION vector_writer_operation_mark(uuid,uuid) TO `+login)
 	require.NoError(t, err)
+	deleteSecond(http.StatusServiceUnavailable)
+	_, err = owner.Pool.Exec(ctx, `GRANT EXECUTE ON FUNCTION vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+		vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+		vector_writer_operation_release(uuid,uuid,boolean) TO `+login)
+	require.NoError(t, err)
 	deleteSecond(http.StatusOK)
 	var pending int
 	require.NoError(t, owner.Pool.QueryRow(ctx, `SELECT count(*) FROM vector_writer_operations`).Scan(&pending))

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +43,10 @@ func sanitizeWriterProcessHost(host string) string {
 }
 
 const writerOperationCompletionTimeout = 5 * time.Second
+
+// ErrWriterOperationAttemptLimit reports that a single writer operation has
+// exhausted the PostgreSQL INTEGER sequence range for attempt records.
+var ErrWriterOperationAttemptLimit = fmt.Errorf("postgres: writer operation reached the attempt limit of %d; split the run", math.MaxInt32)
 
 // ErrWriterOperationsPending identifies the bounded set of reservations
 // preventing a freeze. The count includes reservations beyond the sample.
@@ -117,7 +124,36 @@ func writerOperationSupported(ctx context.Context, tx pgx.Tx, schema string) (bo
 	return getter, nil
 }
 
-func requireWriterOperationPrivileges(ctx context.Context, tx pgx.Tx, schema string) error {
+// writerAttemptRoutines are the journal functions that record provider
+// evidence, in the order a missing grant is reported.
+var writerAttemptRoutines = []struct{ name, signature string }{
+	{"vector_writer_operation_attempt", "(uuid,uuid,integer,text,text)"},
+	{"vector_writer_operation_attempt_reply", "(uuid,uuid,integer,text,numeric,text)"},
+	{"vector_writer_operation_release", "(uuid,uuid,boolean)"},
+}
+
+// writerAttemptsSupported reports whether the schema records provider
+// attempts. A schema that has only some of the pieces is refused, because a
+// partial migration cannot prove what a sender did.
+func writerAttemptsSupported(ctx context.Context, tx pgx.Tx, schema string) (bool, error) {
+	var table, column, attempt, reply, release bool
+	err := tx.QueryRow(ctx, `SELECT to_regclass($1||'vector_writer_operation_attempts') IS NOT NULL,
+		EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass($1||'vector_writer_operations')
+			AND attname='released_at' AND NOT attisdropped),
+		to_regprocedure($1||'vector_writer_operation_attempt(uuid,uuid,integer,text,text)') IS NOT NULL,
+		to_regprocedure($1||'vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text)') IS NOT NULL,
+		to_regprocedure($1||'vector_writer_operation_release(uuid,uuid,boolean)') IS NOT NULL`, schema).
+		Scan(&table, &column, &attempt, &reply, &release)
+	if err != nil {
+		return false, err
+	}
+	if table != column || table != attempt || table != reply || table != release {
+		return false, errors.New("postgres: incomplete writer attempt schema")
+	}
+	return table, nil
+}
+
+func requireWriterOperationPrivileges(ctx context.Context, tx pgx.Tx, schema string, attempts bool) error {
 	var allowed bool
 	if err := tx.QueryRow(ctx, `SELECT has_function_privilege($1||'vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz)', 'EXECUTE')
 		AND has_function_privilege($1||'vector_writer_operation_mark(uuid,uuid)', 'EXECUTE')
@@ -127,6 +163,20 @@ func requireWriterOperationPrivileges(ctx context.Context, tx pgx.Tx, schema str
 	}
 	if !allowed {
 		return errors.New("postgres: writer operation privileges are required")
+	}
+	if !attempts {
+		return nil
+	}
+	// The barrier must never silently fall back to unrecorded attempts, so a
+	// login that predates the attempt grants is refused by name.
+	for _, routine := range writerAttemptRoutines {
+		if err := tx.QueryRow(ctx, `SELECT has_function_privilege($1, 'EXECUTE')`,
+			schema+routine.name+routine.signature).Scan(&allowed); err != nil {
+			return err
+		}
+		if !allowed {
+			return fmt.Errorf("postgres: writer attempt privileges are required: EXECUTE on %s", routine.name)
+		}
 	}
 	return nil
 }
@@ -185,7 +235,11 @@ func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOpera
 	if !enabled {
 		return work(ctx, guard)
 	}
-	if privilegeErr := requireWriterOperationPrivileges(ctx, guard, schema); privilegeErr != nil {
+	attempts, err := writerAttemptsSupported(ctx, guard, schema)
+	if err != nil {
+		return fmt.Errorf("postgres: check writer attempt support: %w", err)
+	}
+	if privilegeErr := requireWriterOperationPrivileges(ctx, guard, schema, attempts); privilegeErr != nil {
 		return privilegeErr
 	}
 	op, sender := uuid.New(), writerOperationSender()
@@ -209,21 +263,63 @@ func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOpera
 	}
 	closeGuard()
 
-	state := externalWriterState{mark: func(ctx context.Context) error {
-		return c.confirmWriterOperationChange(ctx, `SELECT `+schema+`vector_writer_operation_mark($1,$2)`, op, sender)
-	}}
+	state := externalWriterState{}
+	if attempts {
+		state.register = func(ctx context.Context, seq int, target domain.ExternalWriterTarget) error {
+			var namespace *string
+			if target.Provider == domain.ExternalWriterProviderPinecone {
+				namespace = &target.Namespace
+			}
+			return c.confirmWriterOperationChange(ctx, `SELECT `+schema+`vector_writer_operation_attempt($1,$2,$3,$4,$5)`,
+				op, sender, seq, target.Provider, namespace)
+		}
+		state.reply = func(ctx context.Context, seq int, provider string, reply domain.ExternalWriterReply) error {
+			outcome := "unconfirmed"
+			switch reply.Outcome {
+			case domain.ExternalWriterNotSent, domain.ExternalWriterRejected:
+				outcome = "rejected"
+			case domain.ExternalWriterAcknowledged:
+				outcome = "acknowledged"
+			}
+			var lsn, requestID *string
+			if outcome == "acknowledged" && provider == domain.ExternalWriterProviderPinecone && reply.HasLSN {
+				value := strconv.FormatUint(reply.RequestLSN, 10)
+				lsn = &value
+			}
+			if provider == domain.ExternalWriterProviderS3 && domain.ValidWriterRequestID(reply.RequestID) {
+				requestID = &reply.RequestID
+			}
+			return c.confirmWriterOperationChange(ctx,
+				`SELECT `+schema+`vector_writer_operation_attempt_reply($1,$2,$3,$4,$5::text::numeric,$6)`,
+				op, sender, seq, outcome, lsn, requestID)
+		}
+	} else {
+		state.mark = func(ctx context.Context) error {
+			return c.confirmWriterOperationChange(ctx, `SELECT `+schema+`vector_writer_operation_mark($1,$2)`, op, sender)
+		}
+	}
 	defer state.close()
 	workErr := ctx.Err()
 	if workErr == nil {
 		workCtx := context.WithValue(ctx, writerSQLSettlementKey{}, &state)
 		workErr = work(domain.WithExternalWriterDispatch(workCtx, state.dispatch), nil)
 	}
-	if !state.close() {
+	settled := state.close()
+	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
+	defer cancel()
+	if !settled {
+		if attempts {
+			// Declare that no further attempt follows, so settlement may judge the
+			// recorded evidence. A failed release leaves the unreleased row for
+			// the manual procedure and does not change the work's result.
+			if releaseErr := c.confirmWriterOperationChange(completionCtx,
+				`SELECT `+schema+`vector_writer_operation_release($1,$2,$3)`, op, sender, state.sqlUnconfirmed()); releaseErr != nil {
+				slog.WarnContext(completionCtx, "writer operation release unconfirmed", "operation_id", op, "error", releaseErr)
+			}
+		}
 		return workErr
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
-	defer cancel()
-	if err = c.confirmWriterOperationChange(finishCtx, `SELECT `+schema+`vector_writer_operation_finish($1,$2)`, op, sender); err != nil {
+	if err = c.confirmWriterOperationChange(completionCtx, `SELECT `+schema+`vector_writer_operation_finish($1,$2)`, op, sender); err != nil {
 		finishErr := &WriterOperationFinishError{OperationID: op, err: err}
 		if workErr != nil {
 			return errors.Join(workErr, finishErr)
@@ -235,7 +331,7 @@ func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOpera
 
 var _ domain.WriterOperationRunner = (*Client)(nil)
 
-func (c *Client) confirmWriterOperationChange(ctx context.Context, query string, op, sender uuid.UUID) error {
+func (c *Client) confirmWriterOperationChange(ctx context.Context, query string, args ...any) error {
 	begin := c.Pool.BeginTx
 	if conn := c.removalSession(ctx); conn != nil {
 		// A fixture-shaped ordinary deletion can hold the only pooled session
@@ -248,7 +344,7 @@ func (c *Client) confirmWriterOperationChange(ctx context.Context, query string,
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 	var changed bool
-	if scanErr := tx.QueryRow(ctx, query, op, sender).Scan(&changed); scanErr != nil {
+	if scanErr := tx.QueryRow(ctx, query, args...).Scan(&changed); scanErr != nil {
 		return scanErr
 	}
 	if !changed {
@@ -257,57 +353,123 @@ func (c *Client) confirmWriterOperationChange(ctx context.Context, query string,
 	return tx.Commit(ctx)
 }
 
+// externalWriterState tracks the provider attempts of one enrolled operation.
+// With register and reply it journals every attempt; with only mark it keeps
+// the earlier behavior of a single dispatch mark.
 type externalWriterState struct {
-	mu      sync.Mutex
-	mark    func(context.Context) error
-	markErr error
-	active  int
-	unknown bool
-	closed  bool
+	mu sync.Mutex
+	// journalMu serializes journal writes, so that a fixture-shaped removal
+	// session, which is a single connection, never carries two at once.
+	// It is taken after mu, and never the other way around.
+	journalMu sync.Mutex
+	mark      func(context.Context) error
+	register  func(ctx context.Context, seq int, target domain.ExternalWriterTarget) error
+	reply     func(ctx context.Context, seq int, provider string, reply domain.ExternalWriterReply) error
+	markErr   error
+	seq       int
+	active    int
+	// unsettled is set when an attempt may still take effect or its evidence
+	// is not recorded. acknowledged is set for a Pinecone mutation that
+	// cannot be confirmed in process.
+	unsettled    bool
+	acknowledged bool
+	sqlUnknown   bool
+	closed       bool
 }
 
-func (s *externalWriterState) start(ctx context.Context) error {
+func (s *externalWriterState) start(ctx context.Context, target domain.ExternalWriterTarget) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return errors.New("postgres: writer operation ended before dispatch")
+		return 0, errors.New("postgres: writer operation ended before dispatch")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
-	if s.mark != nil {
-		s.markErr = s.mark(ctx)
-		s.mark = nil
+	if s.markErr == nil {
+		switch {
+		case s.register != nil:
+			if s.seq >= math.MaxInt32 {
+				s.markErr = ErrWriterOperationAttemptLimit
+			} else {
+				s.seq++
+				s.journalMu.Lock()
+				s.markErr = s.register(ctx, s.seq, target)
+				s.journalMu.Unlock()
+			}
+		case s.mark != nil:
+			s.markErr = s.mark(ctx)
+			s.mark = nil
+		}
 	}
 	if s.markErr != nil {
-		return fmt.Errorf("postgres: confirm writer operation dispatch: %w", s.markErr)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+		if errors.Is(s.markErr, ErrWriterOperationAttemptLimit) {
+			return 0, s.markErr
+		}
+		return 0, fmt.Errorf("postgres: confirm writer operation dispatch: %w", s.markErr)
 	}
 	s.active++
-	return nil
+	return s.seq, nil
 }
 
-func (s *externalWriterState) dispatch(ctx context.Context, send domain.ExternalWriterAttempt) error {
-	if err := s.start(ctx); err != nil {
+func (s *externalWriterState) dispatch(ctx context.Context, target domain.ExternalWriterTarget, send domain.ExternalWriterAttempt) error {
+	seq, err := s.start(ctx, target)
+	if err != nil {
 		return err
 	}
-	settled := false
-	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.active--
-		s.unknown = s.unknown || !settled
-	}()
-	var err error
-	settled, err = send(ctx)
+	// A panic or an invalid reply leaves the attempt unconfirmed.
+	reply := domain.ExternalWriterReply{Outcome: domain.ExternalWriterUnconfirmed}
+	defer func() { s.finish(ctx, seq, target, reply) }()
+	if err = ctx.Err(); err != nil {
+		// The attempt is recorded and was never sent: its reply says so.
+		reply = domain.ExternalWriterReply{Outcome: domain.ExternalWriterNotSent}
+		return err
+	}
+	reply, err = send(ctx)
 	return err
 }
 
+// finish records the reply of an attempt and classifies it for the closing
+// decision. The reply write never depends on the caller's cancellation, and a
+// reply that cannot be recorded leaves the attempt pending.
+func (s *externalWriterState) finish(ctx context.Context, seq int, target domain.ExternalWriterTarget, reply domain.ExternalWriterReply) {
+	if reply.Outcome < domain.ExternalWriterNotSent || reply.Outcome > domain.ExternalWriterUnconfirmed {
+		reply = domain.ExternalWriterReply{Outcome: domain.ExternalWriterUnconfirmed}
+	}
+	var replyErr error
+	if s.reply != nil {
+		replyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
+		s.journalMu.Lock()
+		replyErr = s.reply(replyCtx, seq, target.Provider, reply)
+		s.journalMu.Unlock()
+		cancel()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.active--
+	switch {
+	case replyErr != nil:
+		s.unsettled = true
+	case reply.Outcome == domain.ExternalWriterNotSent || reply.Outcome == domain.ExternalWriterRejected:
+	case reply.Outcome == domain.ExternalWriterAcknowledged && target.Provider == domain.ExternalWriterProviderS3:
+	case reply.Outcome == domain.ExternalWriterAcknowledged:
+		s.acknowledged = true
+	default:
+		s.unsettled = true
+	}
+}
+
+// close ends dispatching and reports whether every attempt and SQL reply is
+// settled in process, so the reservation can be finished.
 func (s *externalWriterState) close() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
-	return !s.unknown && s.active == 0 && s.markErr == nil
+	return !s.unsettled && !s.acknowledged && !s.sqlUnknown && s.active == 0 && s.markErr == nil
+}
+
+func (s *externalWriterState) sqlUnconfirmed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sqlUnknown
 }
