@@ -20,6 +20,9 @@ func LoadSourceUploadMaintenance() (*Config, error) {
 	if fakeMode || strings.TrimSpace(cfg.DatabaseURL) == "" || strings.TrimSpace(cfg.S3Bucket) == "" || strings.TrimSpace(cfg.AWSRegion) == "" {
 		return nil, errors.New("source upload reclamation requires DATABASE_URL, S3_BUCKET and AWS_REGION outside offline mode")
 	}
+	if err := ValidateDatabaseSchema(cfg.DatabaseSchema); err != nil {
+		return nil, err
+	}
 	if err := cfg.validateAWS(); err != nil {
 		return nil, err
 	}
@@ -31,6 +34,7 @@ func LoadSourceUploadMaintenance() (*Config, error) {
 
 func (c *Config) loadStorageEnv() error {
 	c.DatabaseURL = os.Getenv("DATABASE_URL")
+	c.DatabaseSchema = os.Getenv("DATABASE_SCHEMA")
 	c.S3Bucket = os.Getenv("S3_BUCKET")
 	c.S3ExpectedBucketOwner = os.Getenv("S3_EXPECTED_BUCKET_OWNER")
 	c.AWSRegion = os.Getenv("AWS_REGION")
