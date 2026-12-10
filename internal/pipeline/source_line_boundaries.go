@@ -4,7 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
@@ -138,4 +140,89 @@ func hasSourceLineBoundaryIdentity(qc *QueryContext, hit domain.ScoredChunk) boo
 
 func boundaryCredentialExpired(qc *QueryContext) bool {
 	return qc.Authorization != nil && qc.Authorization.Expired()
+}
+
+// buildLineViews returns the line view of each chunk, parallel to in, or nil
+// when no chunk has one. An empty entry means the chunk has no view.
+func buildLineViews(in []domain.ScoredChunk) []string {
+	var views []string
+	for i, sc := range in {
+		view, ok := buildLineView(sc.Chunk.Text, sc.Chunk.SourceLineBoundaries)
+		if !ok {
+			continue
+		}
+		if views == nil {
+			views = make([]string, len(in))
+		}
+		views[i] = view
+	}
+	return views
+}
+
+// buildLineView sanitizes text with each source line break shown as a
+// newline, so a paragraph break keeps its two newlines and a line break has
+// one. It accepts only a valid stored sidecar, and only when sanitizing the
+// marked copy agrees with sanitizing the text everywhere except those bytes.
+// The view then has the byte length of the sanitized body, so a cut prefix of
+// the body is covered by the same prefix of the view.
+func buildLineView(text string, boundaries []domain.SourceLineBoundary) (string, bool) {
+	if boundaries == nil || !domain.ValidateSourceLineBoundaries(text, boundaries) {
+		return "", false
+	}
+	marked := []byte(text)
+	for _, mark := range boundaries {
+		if mark.Kind != domain.SourceLineBreak {
+			continue
+		}
+		marked[mark.Offset] = '\n'
+	}
+	body, view := sanitizeExcerpt(text), sanitizeExcerpt(string(marked))
+	if !lineViewMatches(body, view) || !strings.Contains(view, "\n") || breaksBesideLineBreak(body, view) {
+		return "", false
+	}
+	return view, true
+}
+
+// breaksBesideLineBreak reports whether a line break of view has another line
+// terminator next to it. Sanitizing can drop the bytes between them, so only
+// the view shows the terminators that would turn a line end into a paragraph
+// end.
+func breaksBesideLineBreak(body, view string) bool {
+	for i := 0; i < len(view); i++ {
+		if view[i] != '\n' || body[i] != ' ' {
+			continue
+		}
+		before, _ := utf8.DecodeLastRuneInString(view[:i])
+		after, _ := utf8.DecodeRuneInString(view[i+1:])
+		if isViewTerminator(before) || isViewTerminator(after) {
+			return true
+		}
+	}
+	return false
+}
+
+func isViewTerminator(r rune) bool { return r == '\n' || r == '\u2028' || r == '\u2029' }
+
+// lineViewMatches reports whether view is body with some spaces shown as
+// newlines and nothing else changed.
+func lineViewMatches(body, view string) bool {
+	if len(body) != len(view) {
+		return false
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] != view[i] && (body[i] != ' ' || view[i] != '\n') {
+			return false
+		}
+	}
+	return true
+}
+
+// lineViewPrefix returns the part of a line view that covers body, an exact
+// byte prefix of the sanitized text the view was built from, or "" when there
+// is none.
+func lineViewPrefix(lines, body string) string {
+	if len(body) > len(lines) {
+		return ""
+	}
+	return lines[:len(body)]
 }

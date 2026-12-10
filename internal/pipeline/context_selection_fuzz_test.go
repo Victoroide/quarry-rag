@@ -38,11 +38,11 @@ func FuzzTrimChunksForSynthesis(f *testing.F) {
 			{Chunk: domain.Chunk{ID: "c3", DocumentID: "doc-b", Index: 0, Text: c}, Score: s3},
 			{Chunk: domain.Chunk{ID: "c4", DocumentID: "doc-c", Index: 2, Text: d}, Score: s1},
 		}
-		out1, trunc1, err1 := trimChunksForSynthesis(t.Context(), in, budget, floor, policy)
+		out1, trunc1, err1 := trimChunksForSynthesis(t.Context(), in, budget, floor, policy, nil)
 		if err1 != nil {
 			t.Fatalf("unexpected error: %v", err1)
 		}
-		out2, trunc2, err2 := trimChunksForSynthesis(t.Context(), in, budget, floor, policy)
+		out2, trunc2, err2 := trimChunksForSynthesis(t.Context(), in, budget, floor, policy, nil)
 		if err2 != nil {
 			t.Fatalf("unexpected second error: %v", err2)
 		}

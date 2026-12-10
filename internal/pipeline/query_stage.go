@@ -1008,17 +1008,26 @@ const (
 // Empty or control-only bodies are dropped before selecting the leading usable
 // passage. That leading passage is always retained under the first-candidate
 // exception to the relative score floor, including after reranking, while later
-// candidates must satisfy the vector floor and output chunk/byte caps.
-func trimChunksForSynthesis(ctx context.Context, in []domain.ScoredChunk, budget int, relativeFloor float64, policy string) (out []domain.ScoredChunk, truncated []bool, err error) {
+// candidates must satisfy the vector floor and output chunk/byte caps. The
+// optional lines are line views parallel to in, from buildLineViews; only the
+// diverse policy reads them.
+func trimChunksForSynthesis(ctx context.Context, in []domain.ScoredChunk, budget int, relativeFloor float64, policy string, lines []string) (out []domain.ScoredChunk, truncated []bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	usable := make([]domain.ScoredChunk, 0, len(in))
-	for _, sc := range in {
+	var usableLines []string
+	if lines != nil {
+		usableLines = make([]string, 0, len(in))
+	}
+	for i, sc := range in {
 		sc.Chunk.Text = sanitizeExcerpt(sc.Chunk.Text)
 		sc.Chunk.SourceLineBoundaries = nil
 		if strings.TrimSpace(sc.Chunk.Text) != "" {
 			usable = append(usable, sc)
+			if lines != nil {
+				usableLines = append(usableLines, lines[i])
+			}
 		}
 	}
 	if len(usable) == 0 {
@@ -1042,7 +1051,7 @@ func trimChunksForSynthesis(ctx context.Context, in []domain.ScoredChunk, budget
 	maxBytes := (budget*4 + maxExcerpts*3) * utf8.UTFMax
 
 	if policy == config.SynthesisContextPolicyDiverse {
-		return selectDiverseChunks(ctx, usable, budget, top, floor, maxExcerpts, maxBytes)
+		return selectDiverseChunks(ctx, usable, usableLines, budget, top, floor, maxExcerpts, maxBytes)
 	}
 	return selectRankedChunks(ctx, usable, budget, floor, maxExcerpts, maxBytes)
 }
@@ -1092,6 +1101,7 @@ func selectRankedChunks(ctx context.Context, usable []domain.ScoredChunk, budget
 
 type diverseCandidate struct {
 	chunk            domain.ScoredChunk
+	lines            string
 	rank             int
 	tokens           int
 	shingles         []uint64
@@ -1113,6 +1123,7 @@ type selectedExcerpt struct {
 	docID       domain.DocumentID
 	index       int
 	text        string
+	lines       string
 	shingles    map[uint64]struct{}
 	signals     meaningSignals
 	signalsDone bool
@@ -1209,7 +1220,7 @@ var meaningBearingDenseTerms = []string{
 	"ห้าม", "เท่านั้น", "ยกเว้น", "จนกว่า", "อย่างน้อย", "อย่างมาก",
 }
 
-func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, budget int, top, floor float64, maxExcerpts, maxBytes int) (out []domain.ScoredChunk, truncated []bool, err error) {
+func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, lines []string, budget int, top, floor float64, maxExcerpts, maxBytes int) (out []domain.ScoredChunk, truncated []bool, err error) {
 	candidates := make([]diverseCandidate, 0, len(usable))
 	hasRerank := false
 	for rank, sc := range usable {
@@ -1224,11 +1235,15 @@ func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, budge
 		if sc.RerankScore != nil {
 			hasRerank = true
 		}
-		candidates = append(candidates, diverseCandidate{
+		candidate := diverseCandidate{
 			chunk:  sc,
 			rank:   rank,
 			tokens: llm.EstimateTokens(sc.Chunk.Text),
-		})
+		}
+		if lines != nil {
+			candidate.lines = lines[rank]
+		}
+		candidates = append(candidates, candidate)
 	}
 	if len(candidates) == 0 {
 		return nil, nil, nil
@@ -1264,7 +1279,7 @@ func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, budge
 		truncated = append(truncated, effTrunc)
 		remaining -= effTokens
 		usedBytes += len(effBody)
-		recordSelectedShingles(chosen.Chunk.DocumentID, chosen.Chunk.Index, effBody, extractContextShingles(effBody), coveredAll, coveredByDoc, &selectedExcerpts)
+		recordSelectedShingles(chosen.Chunk.DocumentID, chosen.Chunk.Index, effBody, lineViewPrefix(c.lines, effBody), extractContextShingles(effBody), coveredAll, coveredByDoc, &selectedExcerpts)
 		break
 	}
 	if len(out) == 0 {
@@ -1352,7 +1367,7 @@ func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, budge
 		truncated = append(truncated, bestTrunc)
 		remaining -= bestTokens
 		usedBytes += len(bestBody)
-		recordSelectedShingles(chosen.chunk.Chunk.DocumentID, chosen.chunk.Chunk.Index, bestBody, bestShingles, coveredAll, coveredByDoc, &selectedExcerpts)
+		recordSelectedShingles(chosen.chunk.Chunk.DocumentID, chosen.chunk.Chunk.Index, bestBody, lineViewPrefix(chosen.lines, bestBody), bestShingles, coveredAll, coveredByDoc, &selectedExcerpts)
 	}
 	return out, truncated, nil
 }
@@ -1360,7 +1375,7 @@ func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, budge
 func recordSelectedShingles(
 	docID domain.DocumentID,
 	index int,
-	text string,
+	text, lines string,
 	shingles []uint64,
 	coveredAll map[uint64]struct{},
 	coveredByDoc map[domain.DocumentID]map[uint64]struct{},
@@ -1381,6 +1396,7 @@ func recordSelectedShingles(
 		docID:    docID,
 		index:    index,
 		text:     text,
+		lines:    lines,
 		shingles: excerptSet,
 	})
 }
@@ -1474,13 +1490,13 @@ func bestOverlappingExcerpt(shingles []uint64, selected []selectedExcerpt) int {
 func candidateMeaningSignals(c *diverseCandidate, effBody string, effTrunc bool) *meaningSignals {
 	if effTrunc {
 		if !c.lastCutSigDone {
-			c.lastCutSignals = extractMeaningSignals(effBody)
+			c.lastCutSignals = extractViewSignals(effBody, c.lines)
 			c.lastCutSigDone = true
 		}
 		return &c.lastCutSignals
 	}
 	if !c.signalsDone {
-		c.signals = extractMeaningSignals(effBody)
+		c.signals = extractViewSignals(effBody, c.lines)
 		c.signalsDone = true
 	}
 	return &c.signals
@@ -1488,15 +1504,24 @@ func candidateMeaningSignals(c *diverseCandidate, effBody string, effTrunc bool)
 
 func excerptMeaningSignals(s *selectedExcerpt) *meaningSignals {
 	if !s.signalsDone {
-		s.signals = extractMeaningSignals(s.text)
+		s.signals = extractViewSignals(s.text, s.lines)
 		s.signalsDone = true
 	}
 	return &s.signals
 }
 
 func meaningBearingDifference(candidate, excerpt string, candidateCut bool) bool {
-	cand, exc := extractMeaningSignals(candidate), extractMeaningSignals(excerpt)
+	cand, exc := extractMeaningSignals(candidate, false), extractMeaningSignals(excerpt, false)
 	return hasMeaningBearingSignalDiff(&cand, &exc, candidateCut)
+}
+
+// extractViewSignals reads the line view of body when there is one and the
+// body otherwise.
+func extractViewSignals(body, lines string) meaningSignals {
+	if view := lineViewPrefix(lines, body); view != "" {
+		return extractMeaningSignals(view, true)
+	}
+	return extractMeaningSignals(body, false)
 }
 
 func hasMeaningBearingSignalDiff(cand, exc *meaningSignals, candidateCut bool) bool {
@@ -1637,12 +1662,14 @@ func indexAnchorWindows(text string, offsets []int, anchorWidth int) map[string]
 	return windows
 }
 
-func extractMeaningSignals(text string) meaningSignals {
+// extractMeaningSignals reads comparison signals. With proven, text is a line
+// view whose separators come from stored source line boundaries.
+func extractMeaningSignals(text string, proven bool) meaningSignals {
 	runes := normalizeContextRunes(text, true)
 	signals := meaningSignals{runes: runes}
-	signals.extractNumbers()
+	signals.extractNumbers(proven)
 	for i, r := range runes {
-		if r == '\n' {
+		if isLineSeparator(r) {
 			runes[i] = ' '
 		}
 	}
@@ -1803,6 +1830,14 @@ func cutExcerptToBudget(text string, remTokens, remBytes int, allowHardCut bool)
 	return body, true
 }
 
+// paragraphRune marks a paragraph break in line-preserving runes. It is
+// whitespace, so it can never come from the text except through the mapping.
+const paragraphRune = '\u2029'
+
+// normalizeContextRunes folds text for comparison. With preserveLines, each
+// whitespace run that contains a line terminator becomes one '\n', or one
+// paragraph rune when the run holds two terminators or a paragraph separator.
+// CRLF counts as one terminator.
 func normalizeContextRunes(text string, preserveLines bool) []rune {
 	normalized := width.Fold.String(norm.NFC.String(text))
 	if !preserveLines {
@@ -1810,6 +1845,8 @@ func normalizeContextRunes(text string, preserveLines bool) []rune {
 	}
 	runes := make([]rune, 0, len(normalized))
 	prevSpace := true
+	terminators := 0
+	var previous rune
 	for _, r := range normalized {
 		if unicode.Is(unicode.Cf, r) {
 			continue
@@ -1818,13 +1855,21 @@ func normalizeContextRunes(text string, preserveLines bool) []rune {
 			if !prevSpace {
 				runes = append(runes, ' ')
 				prevSpace = true
+				terminators = 0
 			}
 			if preserveLines && len(runes) > 0 {
 				switch r {
 				case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
+					if r != '\n' || previous != '\r' {
+						terminators++
+					}
 					runes[len(runes)-1] = '\n'
+					if terminators > 1 || r == paragraphRune {
+						runes[len(runes)-1] = paragraphRune
+					}
 				}
 			}
+			previous = r
 			continue
 		}
 		if preserveLines && (r == '\u2019' || r == '\u02bc') {
@@ -1832,6 +1877,7 @@ func normalizeContextRunes(text string, preserveLines bool) []rune {
 		}
 		runes = append(runes, r)
 		prevSpace = false
+		previous = r
 	}
 	if len(runes) > 0 && prevSpace {
 		runes = runes[:len(runes)-1]
@@ -1991,7 +2037,17 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 		guardrailID = s.cfg.BedrockGuardrailID
 		serviceTokens = s.cfg.ServiceTokens
 	}
-	chunks, truncated, trimErr := trimChunksForSynthesis(synthesisCtx, qc.RetrievedChunks, budget, floor, policy)
+	// Diverse selection reads stored line boundaries as evidence, so the one
+	// lookup runs before selection and the other policies keep it after.
+	preserveLines := s.cfg != nil && s.cfg.PreserveSourceLineBoundaries
+	var lines []string
+	if preserveLines && policy == config.SynthesisContextPolicyDiverse {
+		if err := hydrateSourceLineBoundaries(synthesisCtx, qc, qc.RetrievedChunks); err != nil {
+			return fmt.Errorf("synthesis_stage: %w", err)
+		}
+		lines = buildLineViews(qc.RetrievedChunks)
+	}
+	chunks, truncated, trimErr := trimChunksForSynthesis(synthesisCtx, qc.RetrievedChunks, budget, floor, policy, lines)
 	if trimErr != nil {
 		return fmt.Errorf("synthesis_stage: %w", trimErr)
 	}
@@ -1999,7 +2055,7 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 		qc.RetrievedChunks = nil
 		return s.finishWithoutEvidence(synthesisCtx, qc)
 	}
-	if s.cfg != nil && s.cfg.PreserveSourceLineBoundaries {
+	if preserveLines && policy != config.SynthesisContextPolicyDiverse {
 		if err := hydrateSourceLineBoundaries(synthesisCtx, qc, chunks); err != nil {
 			return fmt.Errorf("synthesis_stage: %w", err)
 		}
