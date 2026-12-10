@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -149,20 +150,86 @@ func printSummary() {
 	fmt.Printf("════════════════════════════════════════\n")
 }
 
-func loadDatabaseURL() string {
+// envFileValue returns the value of key in .env data. A line may start with
+// "export" and spaces or tabs. One pair of matching single or double quotes
+// is removed; nothing is expanded. Errors name the line, never the value.
+func envFileValue(data []byte, key string) (value string, found bool, err error) {
+	firstLine := 0
+	for index, rawLine := range strings.Split(string(data), "\n") {
+		lineNum := index + 1
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "export"); ok && (strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t")) {
+			line = strings.TrimLeft(rest, " \t")
+		}
+		left, right, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if left != key {
+			if strings.TrimSpace(left) == key {
+				return "", false, fmt.Errorf("line %d: remove the spaces around %s=", lineNum, key)
+			}
+			continue
+		}
+		if found {
+			return "", false, fmt.Errorf("line %d: %s is defined again (first on line %d)", lineNum, key, firstLine)
+		}
+		if strings.HasPrefix(right, " ") || strings.HasPrefix(right, "\t") {
+			return "", false, fmt.Errorf("line %d: %s has a space after =", lineNum, key)
+		}
+		quoted := false
+		singleQuoted := false
+		if strings.HasPrefix(right, `"`) || strings.HasPrefix(right, "'") {
+			quote := right[0]
+			if len(right) < 2 || right[len(right)-1] != quote {
+				return "", false, fmt.Errorf("line %d: %s has an unmatched quote", lineNum, key)
+			}
+			right = right[1 : len(right)-1]
+			quoted = true
+			singleQuoted = quote == '\''
+		}
+		if !singleQuoted {
+			if strings.ContainsAny(right, `$\`) {
+				return "", false, fmt.Errorf(`line %d: %s contains $ or \, which env files expand; use single quotes`, lineNum, key)
+			}
+			if !quoted && (strings.Contains(right, " #") || strings.Contains(right, "\t#")) {
+				return "", false, fmt.Errorf("line %d: %s has an inline comment", lineNum, key)
+			}
+		}
+		value = right
+		found = true
+		firstLine = lineNum
+	}
+	return value, found, nil
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// loadDatabaseURL reads DATABASE_URL from .env in the working directory.
+// A missing or unreadable file skips the check, as before.
+func loadDatabaseURL() (string, error) {
 	// Read .env file manually (no external deps)
 	data, err := os.ReadFile(".env")
 	if err != nil {
 		fmt.Printf("WARNING: could not read .env: %v\n", err)
-		return ""
+		return "", nil
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "DATABASE_URL=") {
-			return strings.TrimPrefix(line, "DATABASE_URL=")
-		}
+	value, found, err := envFileValue(data, "DATABASE_URL")
+	if err != nil {
+		return "", fmt.Errorf(".env: %w", err)
 	}
-	return ""
+	if !found || value == "" {
+		return "", nil
+	}
+	if !isASCIILetter(value[0]) {
+		return "", errors.New(".env: DATABASE_URL must start with a URL scheme or a connection keyword")
+	}
+	return value, nil
 }
 
 func isValidUUID(s string) bool { _, err := uuid.Parse(s); return err == nil }
@@ -291,7 +358,17 @@ func scenario3() {
 func verifyPostgres() {
 	fmt.Println("\n... Waiting 5 seconds for worker to process ...")
 	time.Sleep(5 * time.Second)
-	verifyDatabase(context.Background(), loadDatabaseURL())
+	verifyConfiguredDatabase(context.Background())
+}
+
+// verifyConfiguredDatabase reads DATABASE_URL and verifies the ingested documents.
+func verifyConfiguredDatabase(ctx context.Context) {
+	dbURL, err := loadDatabaseURL()
+	if err != nil {
+		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, "could not read DATABASE_URL from .env")
+		return
+	}
+	verifyDatabase(ctx, dbURL)
 }
 
 // verifyDatabase opens the service's PostgreSQL client, which validates
