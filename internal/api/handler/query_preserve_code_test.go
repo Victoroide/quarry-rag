@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,7 +104,16 @@ func TestQueryPreserveCodeResponses(t *testing.T) {
 		{"ordered paragraph continuation before three-space fence", "Paragraph text\n2. continuation\n   ```\nliteral\n```\nThen [1].", "", []int{55}, []int{55}, []int{55}},
 		{"quote before ordered list", "> Quote\n2. Second\n   ```\n   literal [01]\n    ```\nThen [1].", "> Quote\n2. Second\n   ```\n   literal [1]\n    ```\nThen [1].", []int{54}, []int{36, 53}, []int{36, 54}},
 		{"quoted ordered heading before outside paragraph", "> 1. # Heading\nOutside paragraph\n2. continuation\n   ```\nliteral [01]\n```\nThen [1].", "> 1. # Heading\nOutside paragraph\n2. continuation\n   ```\nliteral [1]\n```\nThen [1].", []int{78}, []int{64, 77}, []int{64, 78}},
-		{"compact self-closing raw tag before fence", "<script/>\n1. Raw content\n   ```\nliteral [01]\n```\n\nThen [1].", "<script/>\n1. Raw content\n   ```\nliteral [1]\n```\n\nThen [1].", []int{55}, []int{40, 54}, []int{40, 55}},
+		{"compact self-closing raw tag before fence", "<script/>\n1. Raw content\n   ```\nliteral\n```\n\nThen [1].", "", []int{}, []int{50}, []int{50}},
+		{"unterminated script block before fence", "<script>\n1. Raw content\n   ```\nliteral\n```\n\nThen [1].", "", []int{49}, []int{49}, []int{49}},
+		{"issue-456-answer-1", "  ```\n  a\n     ```\n  b\n  ```\nThen [1].", "", []int{34}, []int{34}, []int{34}},
+		{"issue-456-answer-2", "1. Install:\n   ```bash\n   npm i x\n2. Run:\n```\nrun\n```\nThen restart [1].", "", []int{67}, []int{67}, []int{67}},
+		{"issue-456-answer-3", "Example:\n\n    ```\n    raw\n\n  ```\nx\n  ```\nThen [1].", "", []int{46}, []int{46}, []int{46}},
+		{"issue-456-comment-1", "Example:\n\n    ```\n    raw\n  ```js\nx\n```\nThen [1].", "", []int{45}, []int{45}, []int{45}},
+		{"issue-456-comment-2", "- item\n\n      ```\n- next\n   ```\n```\nThen [1].", "", []int{}, []int{41}, []int{41}},
+		{"issue-456-comment-3", "1. Step:\n    ```\n    a\n2. Next:\n    ```\n  ```\nThen [1].", "", []int{}, []int{51}, []int{51}},
+		{"issue-338 marker-only list item", "12.\n    ~~~\n    literal [01]\n      ~~~\nThen [1].", "12.\n    ~~~\n    literal [1]\n      ~~~\nThen [1].", []int{44}, []int{24, 43}, []int{24, 44}},
+		{"quoted fence and indented code", "> ```\n> x [01]\n> ```\n\n    raw [01]\n\nThen [1].", "> ```\n> x [1]\n> ```\n\n    raw [1]\n\nThen [1].", []int{41}, []int{10, 29, 39}, []int{10, 30, 41}},
 		{"literal marker and utf8", "1. Setup\n    ```\n    raw\n" + literalCode + "\nThen [1].", "1. Setup\n    ```\n    raw\n" + legacyCode + "\nThen [1].", []int{46}, []int{32, 45}, []int{32, 46}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,6 +167,61 @@ func TestQueryPreserveCodeResponses(t *testing.T) {
 					assert.Equal(t, wantSSE, responseCitationOffsets(citations), "SSE citation offsets")
 				})
 			}
+		})
+	}
+}
+
+func TestQueryPreserveCodeStructureLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+	}{
+		{"nesting", strings.Repeat(">", 33) + " secret [1] [01] `x[0]`\n"},
+		{"size", strings.Repeat("secret [1] [01]\n", (64<<10)/len("secret [1] [01]\n")+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			defer slog.SetDefault(previous)
+			handler := preserveCodeHandler(tc.answer, nil)
+			body := `{"query":"station","mode":"global","include_citations":true,"preserve_code":true}`
+
+			r := streamQueryRequest(t.Context(), body)
+			r.Header.Del("Accept")
+			rec := httptest.NewRecorder()
+			handler(rec, r)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var resp struct {
+				Answer    string             `json:"answer"`
+				Citations []CitationResponse `json:"citations"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			require.Equal(t, tc.answer, resp.Answer, "the answer is returned unchanged")
+			require.NotNil(t, resp.Citations)
+			require.Empty(t, resp.Citations)
+			require.Equal(t, 1, strings.Count(logs.String(), "\n"), "one warning per query")
+			require.Contains(t, logs.String(), "treating it as code")
+			require.NotContains(t, logs.String(), "secret")
+
+			logs.Reset()
+			rec = httptest.NewRecorder()
+			handler(rec, streamQueryRequest(t.Context(), body))
+			require.Equal(t, http.StatusOK, rec.Code)
+			events := recordedEvents(t, rec.Body.String())
+			var streamed strings.Builder
+			for _, e := range events[1 : len(events)-1] {
+				var delta string
+				require.NoError(t, json.Unmarshal(e.data["text"], &delta))
+				streamed.WriteString(delta)
+			}
+			require.Equal(t, tc.answer, streamed.String())
+			done := events[len(events)-1]
+			require.Equal(t, "done", done.name)
+			var citations []CitationResponse
+			require.NoError(t, json.Unmarshal(done.data["citations"], &citations))
+			require.Empty(t, citations)
+			require.Equal(t, 1, strings.Count(logs.String(), "\n"), "one warning per query")
+			require.NotContains(t, logs.String(), "secret")
 		})
 	}
 }

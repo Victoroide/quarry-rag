@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"unicode"
@@ -392,6 +393,10 @@ func (s *SynthesisStage) finalizeCitations(ctx context.Context, qc *QueryContext
 		qc.FinalAnswer, literal = cleanCitationMarkersInto(answer, len(qc.Excerpts), cleanup, qc.PreserveCode)
 	} else if qc.PreserveCode {
 		literal = citationCodeRanges(answer)
+	}
+	if qc.PreserveCode && codeStructureLimited(answer) {
+		slog.WarnContext(ctx, "preserve_code answer exceeds Markdown structure limits; treating it as code",
+			"answer_bytes", len(answer), "depth_bound", containerDepthBound(answer))
 	}
 	qc.Citations = verifyCitationMarkers(qc.FinalAnswer, qc.Excerpts, literal)
 	if s.citationVerifier == nil {

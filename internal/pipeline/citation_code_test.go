@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -9,27 +10,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var dedentedFenceAnswers = []struct {
-	name, answer string
-	ranges       [][2]int
-	offset       int
-}{
+// dedentedFenceAnswers holds the answers whose list or indented-code fences end
+// at a dedent before a top-level fence.
+var dedentedFenceAnswers = []codeAnswer{
 	{
 		name:   "answer 1 list fence dedent to sibling",
 		answer: "1. Install:\n    ```bash\n    npm i x\n2. Run:\n```\nrun\n```\nThen restart [1].",
-		ranges: [][2]int{{44, 55}},
+		code:   []string{"```bash\n    npm i x", "```\nrun\n```"},
 		offset: 69,
 	},
 	{
 		name:   "answer 2 list fence dedent after blank",
 		answer: "1. Install:\n    ```bash\n    npm i x\n\n```\nrun\n```\nThen restart [1].",
-		ranges: [][2]int{{37, 48}},
+		code:   []string{"```bash\n    npm i x\n", "```\nrun\n```"},
 		offset: 62,
 	},
 	{
 		name:   "answer 3 indented code block fence dedent",
 		answer: "Example:\n\n    ```\n    raw\n\n```\nx\n```\nThen [1].",
-		ranges: [][2]int{{27, 36}},
+		code:   []string{"```\n    raw", "```\nx\n```"},
 		offset: 42,
 	},
 }
@@ -62,19 +61,19 @@ func TestCitationCodeRanges(t *testing.T) {
 		{"unclosed fence runs to the end", "text\n```\ncode [1]", []string{"```\ncode [1]"}},
 		{"lone fence", "```", []string{"```"}},
 		{"three-space indent is a fence", "   ```\nx\n   ```\n[1]", []string{"```\nx\n   ```"}},
-		{"four-space indent is not a fence", "    ```\nx\n    ```", nil},
-		{"four-space opener closed at three spaces", "1. Install:\n    ```bash\n    npm i x[0]\n   ``` \nThen restart [1].", nil},
-		{"two-space opener closed at four spaces", "- Install:\n  ```bash\n  npm i x[0]\n    ``` \nThen restart [1].", []string{"```bash\n  npm i x[0]\n    ```"}},
-		{"three-space opener closed at six spaces", "1. Install:\n   ```bash\n   npm i x[0]\n      ```\nThen restart [1].", []string{"```bash\n   npm i x[0]\n      ```"}},
+		{"four-space indent is an indented code block", "    ```\nx\n    ```", []string{"```"}},
+		{"list item fence closed at three spaces", "1. Install:\n    ```bash\n    npm i x[0]\n   ``` \nThen restart [1].", []string{"```bash\n    npm i x[0]\n   ```"}},
+		{"list item fence closed at four spaces", "- Install:\n  ```bash\n  npm i x[0]\n    ``` \nThen restart [1].", []string{"```bash\n  npm i x[0]\n    ```"}},
+		{"list item fence closed at six spaces", "1. Install:\n   ```bash\n   npm i x[0]\n      ```\nThen restart [1].", []string{"```bash\n   npm i x[0]\n      ```"}},
 		{"top-level fence ignores four-space literal fence", "```markdown\n    ```\n```\nThen [1].", []string{"```markdown\n    ```\n```"}},
 		{"one-space fence ignores four-space literal fence", " ```markdown\n    ```\n ```\nThen [1].", []string{"```markdown\n    ```\n ```"}},
-		{"tilde straddle and length mismatch", "    ~~~~\n    a[0]\n   ~~~\n   ~~~~\n`b` [1]\n  ~~~\n  x[0]\n     ~~\n     ~~~~\nDone [2].", []string{"`b`", "~~~\n  x[0]\n     ~~\n     ~~~~"}},
-		{"indented backtick in info string is not an opener", "    ```a`b\n   ```\nx\n   ```\n`c`", []string{"```\nx\n   ```", "`c`"}},
-		{"tab indent is not a fence", "\t```\nx[0]\n\t```", nil},
-		{"inline span inside unrecognized fence", "    ```bash\n    `x[0]`\n   ``` \n`y[0]` [1]", []string{"`y[0]`"}},
-		{"unclosed four-space fence", "    ```bash\n`x[0]`\nThen [1].", []string{"`x[0]`"}},
-		{"CRLF straddle fences", "1. Install:\r\n    ```bash\r\n    npm i x[0]\r\n   ```\r\n- Next:\r\n  ```bash\r\n  npm i y[0]\r\n    ```\r\nThen [1].", []string{"```bash\r\n  npm i y[0]\r\n    ```"}},
-		{"fence inside a block quote is not recognized", "> ```\n> x[0]\n> ```", nil},
+		{"tilde fences and indented code with a length mismatch", "    ~~~~\n    a[0]\n   ~~~\n   ~~~~\n`b` [1]\n  ~~~\n  x[0]\n     ~~\n     ~~~~\nDone [2].", []string{"~~~~\n    a[0]", "~~~\n   ~~~~", "`b`", "~~~\n  x[0]\n     ~~\n     ~~~~\nDone [2]."}},
+		{"indented code before a fence", "    ```a`b\n   ```\nx\n   ```\n`c`", []string{"```a`b", "```\nx\n   ```", "`c`"}},
+		{"tab indent is an indented code block", "\t```\nx[0]\n\t```", []string{"```"}},
+		{"fence after indented code", "    ```bash\n    `x[0]`\n   ``` \n`y[0]` [1]", []string{"```bash\n    `x[0]`", "``` \n`y[0]` [1]"}},
+		{"indented code then an inline span", "    ```bash\n`x[0]`\nThen [1].", []string{"```bash", "`x[0]`"}},
+		{"CRLF list item fences", "1. Install:\r\n    ```bash\r\n    npm i x[0]\r\n   ```\r\n- Next:\r\n  ```bash\r\n  npm i y[0]\r\n    ```\r\nThen [1].", []string{"```bash\r\n    npm i x[0]\r\n   ```", "```bash\r\n  npm i y[0]\r\n    ```"}},
+		{"fence inside a block quote", "> ```\n> x[0]\n> ```", []string{"```\n> x[0]\n> ```"}},
 		{"backtick in the info string is not a fence", "```a`b\nx[0]", nil},
 		{"single-line triple backtick span", "```x`y``` [1]", []string{"```x`y```"}},
 		{"tilde info string may hold a backtick", "~~~a`b\nx\n~~~", []string{"~~~a`b\nx\n~~~"}},
@@ -94,38 +93,12 @@ func TestCitationCodeRanges(t *testing.T) {
 	require.Equal(t, [][2]int{{2, 8}}, citationCodeRanges("a `b[0]` c"))
 }
 
-func TestCitationCodeRangesEndUnrecognizedFenceAtDedent(t *testing.T) {
-	for _, tc := range dedentedFenceAnswers {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.offset, strings.LastIndex(tc.answer, "[1]"))
-			ranges := citationCodeRanges(tc.answer)
-			require.Equal(t, tc.ranges, ranges)
-			require.False(t, inCitationCode(tc.offset, ranges))
-
-			crlf := strings.ReplaceAll(tc.answer, "\n", "\r\n")
-			crlfRanges := citationCodeRanges(crlf)
-			crlfOffset := strings.LastIndex(crlf, "[1]")
-			require.Len(t, crlfRanges, 1)
-			wantBlock := strings.ReplaceAll(tc.answer[tc.ranges[0][0]:tc.ranges[0][1]], "\n", "\r\n")
-			require.Equal(t, wantBlock, crlf[crlfRanges[0][0]:crlfRanges[0][1]])
-			require.False(t, inCitationCode(crlfOffset, crlfRanges))
-
-			tilde := strings.ReplaceAll(tc.answer, "```", "~~~")
-			tildeRanges := citationCodeRanges(tilde)
-			require.Equal(t, tc.ranges, tildeRanges)
-			require.False(t, inCitationCode(tc.offset, tildeRanges))
-		})
-	}
-}
-
 func TestCitationCodeRangesDedentControls(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
 		offset     int
 		wantInside bool
 		wantSpans  []string
-		// wantNoRanges asserts that no code range is reported at all.
-		wantNoRanges bool
 	}{
 		{
 			name:       "thematic break before two-space fence",
@@ -173,6 +146,12 @@ func TestCitationCodeRangesDedentControls(t *testing.T) {
 			name:       "compact self-closing raw tag before fence",
 			text:       "<script/>\n1. Raw content\n   ```\nliteral [01]\n```\n\nThen [1].",
 			offset:     55,
+			wantInside: true,
+		},
+		{
+			name:       "unterminated script tag before fence",
+			text:       "<script>\n1. Raw content\n   ```\nliteral [01]\n```\n\nThen [1].",
+			offset:     54,
 			wantInside: false,
 		},
 		{
@@ -193,9 +172,10 @@ func TestCitationCodeRangesDedentControls(t *testing.T) {
 			wantInside: false,
 		},
 		{
-			name:       "four-space opener closed at two spaces",
+			// The item ends at the two-space line, so that line opens a top-level fence.
+			name:       "list fence ends at a two-space delimiter that opens a fence",
 			text:       "1. Step:\n    ```\n    code [01]\n  ```\nThen [1].",
-			wantInside: false,
+			wantInside: true,
 		},
 		{
 			name:       "blank CRLF line keeps wait",
@@ -218,16 +198,16 @@ func TestCitationCodeRangesDedentControls(t *testing.T) {
 			wantInside: false,
 		},
 		{
-			name:         "two-space inline span stays inside wait",
-			text:         "1. Step:\n    ```\n  `x[0]`\n    ```\nThen [1].",
-			wantInside:   false,
-			wantNoRanges: true,
+			name:       "two-space inline span ends the list fence",
+			text:       "1. Step:\n    ```\n  `x[0]`\n    ```\nThen [1].",
+			wantInside: false,
+			wantSpans:  []string{"```", "`x[0]`"},
 		},
 		{
-			name:       "one-space inline span ends wait",
+			name:       "one-space inline span ends the list fence",
 			text:       "1. Step:\n    ```\n `x[0]`\nThen [1].",
 			wantInside: false,
-			wantSpans:  []string{"`x[0]`"},
+			wantSpans:  []string{"```", "`x[0]`"},
 		},
 		{
 			// Intended change from prior behavior: a flush-left delimiter ends
@@ -250,9 +230,9 @@ func TestCitationCodeRangesDedentControls(t *testing.T) {
 			wantInside: true,
 		},
 		{
-			name:       "two-space tilde closer after four-space opener is consumed",
+			name:       "two-space tilde delimiter after a list fence opens a fence",
 			text:       "1. Step:\n    ~~~\n    code\n  ~~~\nThen [1].",
-			wantInside: false,
+			wantInside: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,9 +249,6 @@ func TestCitationCodeRangesDedentControls(t *testing.T) {
 					got = append(got, tc.text[r[0]:r[1]])
 				}
 				require.Equal(t, tc.wantSpans, got)
-			}
-			if tc.wantNoRanges {
-				require.Empty(t, ranges)
 			}
 		})
 	}
@@ -310,16 +287,23 @@ func TestInCitationCode(t *testing.T) {
 }
 
 func BenchmarkCitationCodeRanges(b *testing.B) {
-	var line strings.Builder
-	for n := 1; line.Len() < 64<<10; n++ {
-		line.WriteString(strings.Repeat("`", n))
-		line.WriteString(" a ")
+	run := func(b *testing.B, text string) {
+		b.SetBytes(int64(len(text)))
+		b.ReportAllocs()
+		for b.Loop() {
+			citationCodeRanges(text)
+		}
 	}
-	text := line.String()
-	b.SetBytes(int64(len(text)))
-	for b.Loop() {
-		citationCodeRanges(text)
+	for _, size := range []int{16 << 10, 64 << 10} {
+		for name, text := range adversarialShapes(size) {
+			b.Run(fmt.Sprintf("%s/%dKiB", name, size>>10), func(b *testing.B) { run(b, text) })
+		}
 	}
+	// Above the size bound the answer is not scanned at all.
+	b.Run("fallback nested quotes/1MiB", func(b *testing.B) { run(b, strings.Repeat(">", 1<<20)) })
+	b.Run("fallback deep nesting/64KiB", func(b *testing.B) {
+		run(b, strings.Repeat(strings.Repeat(">", 33)+" quoted text\n", (64<<10)/len(strings.Repeat(">", 33)+" quoted text\n")))
+	})
 }
 
 // preservingFinalize runs the production finalization for a response mode.
@@ -363,11 +347,15 @@ func TestVerifyCitationsPreservingCode(t *testing.T) {
 		{"fence closed by a longer run", "~~~\na[0]\n~~~~\n[1]", "", "~~~\na\n~~~~\n[1]", []int{14}, []int{11}},
 		{"unclosed fence hides the marker", "```\ncode\n``` [1]", "", "", nil, []int{13}},
 		{"no code at all", "Archive [99] open [1, 1, 99] now.", "Archive open [1] now.", "Archive open [1] now.", []int{13}, []int{13}},
-		{"nested fence straddle four-to-three", "1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen restart [1].", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", []int{56}, []int{56}},
-		{"nested fence straddle four-to-three without numbers in code", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", "", "", []int{56}, []int{56}},
-		{"nested fence straddle cleans outside markers", "1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen [99] restart [1].", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", []int{56}, []int{56}},
-		{"nested fence straddle two-to-four", "- Install:\n  ```bash\n  npm i x[0]\n    ```\nThen restart [1].", "", "- Install:\n  ```bash\n  npm i x\n    ```\nThen restart [1].", []int{55}, []int{52}},
-		{"nested fence straddle two-to-four without numbers in code", "- Install:\n  ```bash\n  npm i x\n    ```\nThen restart [1].", "", "", []int{52}, []int{52}},
+		{"list fence closed at three spaces", "1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen restart [1].", "", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", []int{59}, []int{56}},
+		{"list fence closed at three spaces without numbers in code", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", "", "", []int{56}, []int{56}},
+		{"list fence cleans outside markers", "1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen [99] restart [1].", "1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen restart [1].", "1. Install:\n    ```bash\n    npm i x\n   ```\nThen restart [1].", []int{59}, []int{56}},
+		{"list fence closed at four spaces", "- Install:\n  ```bash\n  npm i x[0]\n    ```\nThen restart [1].", "", "- Install:\n  ```bash\n  npm i x\n    ```\nThen restart [1].", []int{55}, []int{52}},
+		{"list fence closed at four spaces without numbers in code", "- Install:\n  ```bash\n  npm i x\n    ```\nThen restart [1].", "", "", []int{52}, []int{52}},
+		{"self-closing raw tag is not an HTML block", "<script/>\n\n```python\nx = a[7]\n```\nThen [1].", "", "<script/>\n\n```python\nx = a\n```\nThen [1].", []int{39}, []int{36}},
+		{"meta line below a paragraph", "Setup:\n<meta charset=\"utf-8\">\n```html\n<p>[7]</p>\n```\nThen [1].", "", "Setup:\n<meta charset=\"utf-8\">\n```html\n<p></p>\n```\nThen [1].", []int{58}, []int{55}},
+		{"space after the slash of a closing tag", "</ div>\n```\nx = a[7]\n```\nThen [1].", "", "</ div>\n```\nx = a\n```\nThen [1].", []int{30}, []int{27}},
+		{"indented code after a lowercase declaration", "<!doctype html>\n    x = a[7]\n\nThen [1].", "", "<!doctype html>\n    x = a\n\nThen [1].", []int{35}, []int{32}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			orDefault := func(answer string) string {
