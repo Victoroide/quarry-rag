@@ -18,6 +18,7 @@ Notable changes are grouped by release.
 
 - Opt-in source line and paragraph boundaries for internal layout-aware retrieval.
 - Added an opt-in durable maintenance writer barrier that prevents vector freeze while deletion or hosted reconciliation operations are unsettled.
+- PostgreSQL migration `050_vector_writer_attempts.sql` makes the durable writer barrier record every provider request of an operation before it is sent, with the provider, the Pinecone namespace, a sequence number and the reply outcome (rejected, acknowledged or unconfirmed), plus the S3 request identifier. An operation that ends unsettled releases its journal row and keeps it until it is resolved. Grant `vector_writer_operation_attempt`, `vector_writer_operation_attempt_reply` and `vector_writer_operation_release` to the writer logins before enabling the barrier with this release; admission refuses and names a missing grant. Each provider request adds two short commits while the barrier is enabled, and nothing changes while it is disabled.
 
 - Added an opt-in pgvector document-set recall evaluation for precomputed embeddings, with HNSW and IVFFlat comparisons and an exact-scope threshold rule.
 
