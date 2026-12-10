@@ -28,6 +28,7 @@ Notable changes are grouped by release.
 - `quarry-mcp` no longer exits when a client calls a tool with `"arguments": null`; the call is handled like an empty argument object, so `quarry_list_documents` uses its default page size and tools with required arguments return a validation error.
 - With `preserve_code`, citations after a top-level code block are no longer hidden by an earlier fence-like line indented four or more spaces.
 - The CI race report validates `-slowest` as a nonnegative integer in both modes, exiting with status 2 before reading input instead of panicking in default mode.
+- The opt-in `diverse` context policy no longer treats negator substrings inside common Korean, Chinese and Japanese words, or numbers in compact page references and copyright years, as meaning-bearing changes, so near-duplicate passages no longer displace a second required fact.
 - The CI race report no longer mistakes test diagnostics for cached package results.
 - The CI race report retains unfinished test output when a compiler failure shares the package name.
 - Vector reindex reports the hosted drain reason and available counts on stderr when the activation report cannot be written.
