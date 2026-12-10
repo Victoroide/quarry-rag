@@ -351,45 +351,64 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 	}
 	configureFatalStartupTest(t)
 	const canary = "postgres-uri-canary"
-	dsn := url.URL{Scheme: "postgres", Host: canary + ".invalid", RawQuery: "sslmode=invalid"}
-	t.Setenv("DATABASE_URL", dsn.String())
+	// The refused loopback connection reaches the open (ping) stage, where the
+	// driver reports the configured user (connect_timeout bounds a silently dropped
+	// connection); the invalid TLS mode fails earlier, while
+	// the connection string is parsed, and must never echo the host.
+	unreachable := url.URL{Scheme: "postgres", User: url.User(canary), Host: "127.0.0.1:1", Path: "/startup", RawQuery: "sslmode=disable&connect_timeout=2"}
+	unparsable := url.URL{Scheme: "postgres", Host: canary + ".invalid", RawQuery: "sslmode=invalid"}
 
 	for _, mode := range []string{"grants", "service"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("AUTHZ_MODE", mode)
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			cmd := testBinaryCommand(ctx, t, "TestRunBoundsPostgresOpenFailure")
-			cmd.Env = append(os.Environ(), child+"=1")
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			var exit *exec.ExitError
-			require.ErrorAs(t, cmd.Run(), &exit)
-			require.Equal(t, 1, exit.ExitCode(), stderr.String())
+		for _, tc := range []struct {
+			name, dsn string
+			// service is the exact message in service mode, or a prefix when open is set.
+			service string
+			open    bool
+		}{
+			{"open failure", unreachable.String(), "server error: startup: postgres: postgres: ping: ", true},
+			{"invalid configuration", unparsable.String(), "server error: startup: postgres: postgres: configure pool: invalid TLS settings", false},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Setenv("AUTHZ_MODE", mode)
+				t.Setenv("DATABASE_URL", tc.dsn)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				cmd := testBinaryCommand(ctx, t, "TestRunBoundsPostgresOpenFailure")
+				cmd.Env = append(os.Environ(), child+"=1")
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				var exit *exec.ExitError
+				require.ErrorAs(t, cmd.Run(), &exit)
+				require.Equal(t, 1, exit.ExitCode(), stderr.String())
 
-			const prefix = "server error: "
-			require.Equal(t, 1, strings.Count(stderr.String(), prefix), stderr.String())
-			var message string
-			for line := range strings.SplitSeq(stderr.String(), "\n") {
-				var record struct {
-					Message string `json:"msg"`
-				}
-				if json.Unmarshal([]byte(line), &record) == nil {
-					if strings.HasPrefix(record.Message, prefix) {
-						message = record.Message
+				const prefix = "server error: "
+				require.Equal(t, 1, strings.Count(stderr.String(), prefix), stderr.String())
+				var message string
+				for line := range strings.SplitSeq(stderr.String(), "\n") {
+					var record struct {
+						Message string `json:"msg"`
 					}
-				} else if _, detail, ok := strings.Cut(line, prefix); ok {
-					message = prefix + detail
+					if json.Unmarshal([]byte(line), &record) == nil {
+						if strings.HasPrefix(record.Message, prefix) {
+							message = record.Message
+						}
+					} else if _, detail, ok := strings.Cut(line, prefix); ok {
+						message = prefix + detail
+					}
 				}
-			}
-			if mode == "grants" {
-				require.Equal(t, "server error: startup: postgres: operation failed", message)
-				require.NotContains(t, stderr.String(), canary)
-			} else {
-				require.True(t, strings.HasPrefix(message, "server error: startup: postgres: "), message)
-				require.Contains(t, message, canary)
-			}
-		})
+				switch {
+				case mode == "grants":
+					require.Equal(t, "server error: startup: postgres: operation failed", message)
+					require.NotContains(t, stderr.String(), canary)
+				case tc.open:
+					require.True(t, strings.HasPrefix(message, tc.service), message)
+					require.Contains(t, message, canary)
+				default:
+					require.Equal(t, tc.service, message)
+					require.NotContains(t, stderr.String(), canary)
+				}
+			})
+		}
 	}
 }
 

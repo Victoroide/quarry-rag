@@ -210,6 +210,8 @@ func (e deletionLockConnectError) Error() string {
 		return context.DeadlineExceeded.Error()
 	case errors.Is(e.cause, context.Canceled):
 		return context.Canceled.Error()
+	case errors.Is(e.cause, pgstore.ErrInvalidConfig):
+		return "invalid connection configuration"
 	case errors.As(e.cause, &configErr):
 		return "invalid connection configuration"
 	case errors.As(e.cause, &pgErr):
