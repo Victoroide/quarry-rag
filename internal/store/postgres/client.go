@@ -58,13 +58,13 @@ func WithQueryTracer(tracer pgx.QueryTracer) Option {
 func NewClient(ctx context.Context, databaseURL string, opts ...Option) (*Client, error) {
 	config, err := poolConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("postgres: configure pool: %w", err)
+		return nil, configurationError(err)
 	}
 	for _, opt := range opts {
 		opt(config)
 	}
 	if config.HealthCheckPeriod <= 0 {
-		return nil, errors.New("postgres: configure pool: pool_health_check_period must be greater than zero")
+		return nil, &configError{detail: "pool_health_check_period must be greater than zero"}
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
