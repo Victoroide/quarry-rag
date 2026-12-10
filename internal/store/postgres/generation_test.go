@@ -1298,7 +1298,7 @@ func TestGateToleratesASchemaThatPredatesVectorState(t *testing.T) {
 	c := migrationTestClient(t, startTestDatabase(t))
 	// Admission and claims need later migrations. Defer the vector state
 	// and the migrations that depend on it until the upgrade.
-	applyMigrationsExcept(t, c, 16, 33, 39, 41, 42, 45, 47, 48, 49, activationSwitchMigration)
+	applyMigrationsExcept(t, c, 16, 33, 39, 41, 42, 45, 47, 48, 49, 50, activationSwitchMigration)
 	require.NoError(t, c.WritersOpen(t.Context()), "no record can freeze writers before migration 016")
 	require.NoError(t, c.RunWriterOperation(t.Context(), domain.WriterOperationReconcile, "scoped", func(context.Context) error {
 		return nil
