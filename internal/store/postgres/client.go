@@ -128,7 +128,7 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 			// and database values.
 			return nil, errors.Join(&metadataSchemaError{detail: "the schema is not usable on a new connection; check that it exists and that the login has USAGE on it"}, ctx.Err())
 		}
-		return nil, fmt.Errorf("postgres: ping: %w", err)
+		return nil, connectFailure(ctx, "ping", err)
 	}
 	slog.InfoContext(ctx, "postgres connected")
 	return &Client{
