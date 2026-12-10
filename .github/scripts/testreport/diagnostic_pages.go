@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 )
 
 const spoolPageSize = 512
@@ -64,6 +65,8 @@ func resizePages(pages []uint32, length int) []uint32 {
 	return grown
 }
 
+// releasePages copies pages onto the free list in reverse, so later pops
+// return them in their original order. The caller keeps ownership of pages.
 func (s *diagnosticStore) releasePages(pages []uint32) {
 	start := len(s.freePages)
 	s.freePages = resizePages(s.freePages, start+len(pages))
@@ -74,11 +77,28 @@ func (s *diagnosticStore) releasePages(pages []uint32) {
 	}
 }
 
+// releaseChain returns every page of a discarded chain to the free list in the
+// same order as releasePages. When the free list has no room and the chain's
+// backing array has room for both lists, that array becomes the free list, so
+// the caller must not use pages afterwards.
+func (s *diagnosticStore) releaseChain(pages []uint32) {
+	free, n := len(s.freePages), len(pages)
+	if n == 0 || free+n <= cap(s.freePages) || free+n > cap(pages) {
+		s.releasePages(pages)
+		return
+	}
+	merged := pages[:free+n]
+	copy(merged[free:], pages) // copy handles the overlap when free < n
+	slices.Reverse(merged[free:])
+	copy(merged, s.freePages)
+	s.freePages = merged
+}
+
 func (s *diagnosticStore) discard(ref *diagnosticRef) {
 	if s.fallback != nil && ref.id != 0 {
 		s.fallback.release(ref.id)
 	}
-	s.releasePages(ref.pages)
+	s.releaseChain(ref.pages)
 	*ref = diagnosticRef{}
 }
 
