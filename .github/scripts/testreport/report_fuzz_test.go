@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strings"
@@ -288,6 +289,48 @@ func FuzzNoTestResultLine(f *testing.F) {
 		if p.noTestResultLine != want {
 			t.Errorf("package %q with output %q in fragments of %d bytes matched = %t, want %t",
 				name, output, width, p.noTestResultLine, want)
+		}
+	})
+}
+
+var entityReference = regexp.MustCompile(`&(amp|#\d+);`)
+
+func FuzzMarkdownTableText(f *testing.F) {
+	for _, seed := range []string{
+		"", "|", "||", "a|b", "|a", "a|", "ordinary", "TestA/b", "é世界", "&", "&amp;", "&#124;", "&#92;n",
+		"\\", "\\|", "\\\\|", "\\\\\\|", "\\\\\\\\|", "|\\", "|\\\\", "a\\", "\\n", "\n", "\r", "\r\n", "\n\r",
+		"a\nb", "a\rb", "a\r\nb", "a\r\r\nb", "\r\n\r\n", "`|`", "``a|b``", "[a|b](c)", "![a|b](c)", "<a|b>",
+		"*a*|_b_|~c~", "\xff|\xfe", "pipe|\xffx", "\t|\x00| |\u0085",
+		strings.Repeat("|", maxNameBytes), strings.Repeat("\\|", maxNameBytes/2), strings.Repeat("\r\n", maxNameBytes/2),
+		strings.Repeat("é|", maxNameBytes/3),
+		"https://example.com/a_b?x=1&y=2", "ftp://h/~u!", "www.example.com/a_b", "wwww.", "www.www.", "(www.x.y)",
+		"mailto:a_b@example.com", "a www.x_y", "*www.x", "~www.x", "_www.x", "WWW.x", "ww.w.x", ":", "://",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		if len(text) > 2*maxNameBytes {
+			t.Skip("input exceeds twice the name ceiling")
+		}
+		cell := markdownTableText(text)
+		if strings.ContainsAny(cell, "|\\\r\n`<>[]*_~!:") {
+			t.Fatalf("markdownTableText(%q) = %q keeps a structural or inline syntax character", text, cell)
+		}
+		if strings.Contains(cell, "www.") {
+			t.Fatalf("markdownTableText(%q) = %q keeps a www. prefix that starts an autolink", text, cell)
+		}
+		if strings.Contains(entityReference.ReplaceAllString(cell, ""), "&") {
+			t.Fatalf("markdownTableText(%q) = %q holds an ampersand that is not an entity reference", text, cell)
+		}
+		if again := markdownTableText(text); again != cell {
+			t.Fatalf("markdownTableText(%q) is not deterministic: %q then %q", text, cell, again)
+		}
+		want := strings.NewReplacer("\r\n", `\n`, "\n", `\n`, "\r", `\r`).Replace(text)
+		if got := html.UnescapeString(cell); got != want {
+			t.Fatalf("html.UnescapeString(markdownTableText(%q)) = %q, want %q", text, got, want)
+		}
+		if utf8.ValidString(text) && !utf8.ValidString(cell) {
+			t.Fatalf("markdownTableText(%q) = %q is not valid UTF-8", text, cell)
 		}
 	})
 }
