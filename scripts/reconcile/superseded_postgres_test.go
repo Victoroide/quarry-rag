@@ -182,6 +182,9 @@ func terminateCleanupFence(t *testing.T, pg *pgstore.Client) {
 func TestSupersededReconcileAfterManifestRetry(t *testing.T) {
 	ctx := t.Context()
 	dsn, pg, cfg, host := supersededTestDatabase(t)
+	_, err := pg.RegisterGeneration(ctx, pgstore.Generation{Name: "replacement", Store: "pinecone", Target: "replacement-index",
+		Host: "replacement-host", Profile: cfg.EmbeddingSettings(), Origin: pgstore.OriginRecorded})
+	require.NoError(t, err)
 
 	partialID, reuseID, legacyID := fmt.Sprintf("%032x", 1), fmt.Sprintf("%032x", 2), fmt.Sprintf("%032x", 3)
 	doc, reused, legacy := uuid.NewString(), uuid.NewString(), uuid.NewString()

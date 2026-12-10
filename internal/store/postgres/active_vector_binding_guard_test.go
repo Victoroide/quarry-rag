@@ -526,6 +526,7 @@ func TestActiveBindingLegacyPhysicalAndAttestationRetries(t *testing.T) {
 		defer cancel()
 		grantExecContext(ctx, t, f.owner, `SELECT vector_bind_legacy('pinecone', 'source', 'source-host')`)
 		grantExecContext(ctx, t, f.owner, insertRegistryRow, LegacyGeneration, "pinecone", "source", "source-host", "active")
+		grantExecContext(ctx, t, f.owner, insertRegistryRow, "other", "pinecone", "other-index", "other-host", "staging")
 		grantExecContext(ctx, t, f.owner, `UPDATE vector_state SET frozen = TRUE, frozen_at = clock_timestamp(),
 			freeze_generation = active_generation, active_cleanup_ids = ARRAY['vector'],
 			active_cleanup_reservation = gen_random_uuid(), active_cleanup_sender = gen_random_uuid()`)
@@ -652,7 +653,7 @@ func TestActiveBindingFirstPostgresStillRequiresEmptyJournal(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, updateCutoverGeneration, "g2")
 		requireCutoverRefusal(t, err)
-		require.ErrorContains(t, err, "PostgreSQL generation activation requires READ COMMITTED")
+		require.ErrorContains(t, err, "generation activation requires READ COMMITTED")
 		require.NoError(t, tx.Rollback(ctx))
 		_, err = f.reindex.Pool.Exec(ctx, updateCutoverGeneration, "g2")
 		require.NoError(t, err)

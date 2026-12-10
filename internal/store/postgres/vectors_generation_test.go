@@ -130,6 +130,8 @@ func TestJobCompletionWritesToTheSelectedGeneration(t *testing.T) {
 	require.NoError(t, err)
 	selected.RouteCompletion()
 	c.SetVectorGeneration("g2")
+	_, err = c.RegisterGeneration(t.Context(), stagingGeneration("g2"))
+	require.NoError(t, err)
 	_, err = c.Pool.Exec(t.Context(), `UPDATE vector_state SET active_generation='g2'`)
 	require.NoError(t, err)
 	require.Equal(t, "chunk_vectors_g2", c.vectorTargetTable())
