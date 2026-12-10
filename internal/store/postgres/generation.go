@@ -797,7 +797,15 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if _, err = tx.Exec(ctx, `UPDATE vector_state SET active_generation=$1, active_profile_hash=$2`, name, target.Profile.Hash()); err != nil {
 		return fmt.Errorf("postgres: record active generation: %w", err)
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		if f.conn.IsClosed() {
+			// The COMMIT outcome is unknown. End the session now so PostgreSQL
+			// releases the fence; the caller checks the active generation.
+			discardTransport(f.conn)
+		}
+		return err
+	}
+	return nil
 }
 
 // guardGenerationWrite locks the generation row and refuses live or missing targets.
