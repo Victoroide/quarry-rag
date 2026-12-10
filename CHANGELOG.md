@@ -79,6 +79,7 @@ Notable changes are grouped by release.
 
 ### Changed
 
+- Updated Go module dependencies for the root module (AWS SDK v2 clients, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0, `mscfb` v1.0.10, and `golang.org/x` packages) and `tools/diagrams` (`golang.org/x/image` v0.48.0), along with pinned GitHub Actions workflow versions (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.4, `actions/dependency-review-action` v5.0.1, and `ossf/scorecard-action` v2.6.0).
 - Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
 - Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
 - PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields.
