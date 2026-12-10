@@ -10,7 +10,7 @@ Notable changes are grouped by release.
 
 ### Added
 
-- Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path.
+- Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it.
 
 - The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget.
 

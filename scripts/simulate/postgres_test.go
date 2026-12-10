@@ -19,23 +19,27 @@ import (
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
 const (
-	databaseChild      = "QUARRY_SIMULATE_TEST_DATABASE_PROCESS"
-	healthCheckSetting = "pool_health_check_period"
-	fixtureHost        = "127.0.0.1"
-	fixtureUser        = "fixture_user_marker"
-	fixturePassword    = "fixture-password"
-	fixtureDatabase    = "fixture_database"
-	openFailureResult  = "RESULT:   FAIL   could not open the PostgreSQL client"
-	readFailureResult  = "RESULT:   FAIL   could not read DATABASE_URL from .env"
-	nonpositiveDetail  = "postgres: configure pool: pool_health_check_period must be greater than zero"
-	malformedDetail    = "postgres: configure pool: invalid pool_health_check_period"
-	pingClosedDetail   = "postgres: ping: connection closed by the server"
-	childWatchdog      = 10 * time.Second
-	unreachablePort    = "1"
+	databaseChild       = "QUARRY_SIMULATE_TEST_DATABASE_PROCESS"
+	childGuideID        = "QUARRY_SIMULATE_TEST_GUIDE_ID"
+	childReportID       = "QUARRY_SIMULATE_TEST_REPORT_ID"
+	healthCheckSetting  = "pool_health_check_period"
+	fixtureHost         = "127.0.0.1"
+	fixtureUser         = "fixture_user_marker"
+	fixturePassword     = "fixture-password"
+	fixtureDatabase     = "fixture_database"
+	openFailureResult   = "RESULT:   FAIL   could not open the PostgreSQL client"
+	schemaFailureResult = "RESULT:   FAIL   could not bind DATABASE_SCHEMA"
+	readFailureResult   = "RESULT:   FAIL   could not read the database settings from .env"
+	nonpositiveDetail   = "postgres: configure pool: pool_health_check_period must be greater than zero"
+	malformedDetail     = "postgres: configure pool: invalid pool_health_check_period"
+	pingClosedDetail    = "postgres: ping: connection closed by the server"
+	childWatchdog       = 10 * time.Second
+	unreachablePort     = "1"
 )
 
 // TestVerifyDatabaseProcess is the subprocess entry point. It runs in a
@@ -46,6 +50,12 @@ func TestVerifyDatabaseProcess(t *testing.T) {
 	if os.Getenv(databaseChild) == "" {
 		t.Skip("subprocess entry point")
 	}
+	if id := os.Getenv(childGuideID); id != "" {
+		guideID = id
+	}
+	if id := os.Getenv(childReportID); id != "" {
+		reportID = id
+	}
 	verifyConfiguredDatabase(t.Context())
 	t.Fatal("verification returned")
 }
@@ -55,7 +65,7 @@ type databaseRun struct {
 	exitCode int
 }
 
-func runVerifyDatabaseEnv(t *testing.T, content string) databaseRun {
+func runVerifyDatabaseEnv(t *testing.T, content string, extraEnv ...string) databaseRun {
 	t.Helper()
 	executable, err := os.Executable()
 	require.NoError(t, err)
@@ -69,8 +79,14 @@ func runVerifyDatabaseEnv(t *testing.T, content string) databaseRun {
 	cmd.Stderr = &output
 	cmd.Dir = workDir
 	cmd.WaitDelay = time.Second
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "PG") })
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "PG") ||
+			strings.HasPrefix(entry, "DATABASE_SCHEMA=") ||
+			strings.HasPrefix(entry, childGuideID+"=") ||
+			strings.HasPrefix(entry, childReportID+"=")
+	})
 	cmd.Env = append(cmd.Env, databaseChild+"=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	err = cmd.Run()
 	require.NoError(t, watchdog.Err(), "verification exceeded its watchdog: %s", &output)
 	var exit *exec.ExitError
@@ -344,12 +360,14 @@ func TestVerifyDatabaseSkipsWithoutDatabaseURL(t *testing.T) {
 	originalPassed, originalTotal, originalResults := passed, total, results
 	t.Cleanup(func() { passed, total, results = originalPassed, originalTotal, originalResults })
 	for name, content := range map[string]*string{
-		"no_env_file":         nil,
-		"without_variable":    ptr("OTHER_SETTING=value\n"),
-		"empty_variable":      ptr("DATABASE_URL=\n"),
-		"empty_double_quoted": ptr("DATABASE_URL=\"\"\n"),
-		"empty_single_quoted": ptr("DATABASE_URL=''\n"),
-		"commented_variable":  ptr("# DATABASE_URL=" + fixtureKeywordDSN(unreachablePort, "0s") + "\n"),
+		"no_env_file":           nil,
+		"without_variable":      ptr("OTHER_SETTING=value\n"),
+		"empty_variable":        ptr("DATABASE_URL=\n"),
+		"empty_double_quoted":   ptr("DATABASE_URL=\"\"\n"),
+		"empty_single_quoted":   ptr("DATABASE_URL=''\n"),
+		"commented_variable":    ptr("# DATABASE_URL=" + fixtureKeywordDSN(unreachablePort, "0s") + "\n"),
+		"schema_without_url":    ptr("DATABASE_SCHEMA=\"Corpus A\"\n"),
+		"schema_with_empty_url": ptr("DATABASE_URL=\nDATABASE_SCHEMA=\"Corpus A\"\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -393,7 +411,7 @@ func TestVerifyDatabaseReadsCompletedDocuments(t *testing.T) {
 	address.RawQuery = query.Encode()
 
 	t.Run("unquoted", func(t *testing.T) {
-		verifyDatabase(t.Context(), address.String())
+		verifyDatabase(t.Context(), databaseSettings{url: address.String()})
 		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
 		require.Equal(t, originalPassed, passed)
 	})
@@ -410,5 +428,277 @@ func TestVerifyDatabaseReadsCompletedDocuments(t *testing.T) {
 		verifyConfiguredDatabase(t.Context())
 		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
 		require.Equal(t, originalPassed, passed)
+	})
+}
+
+func TestVerifyDatabaseRejectsInvalidSchema(t *testing.T) {
+	uri := fixtureURIDSN(unreachablePort, "")
+	address := net.JoinHostPort(fixtureHost, unreachablePort)
+	tooLong := "secret-" + strings.Repeat("a", 57)
+	require.Len(t, tooLong, 64)
+	for _, tc := range []struct {
+		name       string
+		content    string
+		wantDetail string
+		forbid     []string
+	}{
+		{
+			name:       "pg_x",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=pg_x\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must not start with pg_",
+			forbid:     []string{"pg_x"},
+		},
+		{
+			name:       "user_placeholder",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA='$user'\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must not be $user",
+		},
+		{
+			name:       "unquoted_user_placeholder",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=$user\n",
+			wantDetail: `.env: line 2: DATABASE_SCHEMA contains $ or \, which env files expand; use single quotes`,
+			forbid:     []string{"$user"},
+		},
+		{
+			name:       "information_schema",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=information_schema\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must not be information_schema",
+		},
+		{
+			name:       "64_bytes",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"" + tooLong + "\"\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must be at most 63 bytes",
+			forbid:     []string{tooLong, "secret-"},
+		},
+		{
+			name:       "trailing_space_inside_quotes",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"secret-corpus \"\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must not start or end with whitespace",
+			forbid:     []string{"secret-corpus"},
+		},
+		{
+			name:       "leading_space_inside_quotes",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\" secret-corpus\"\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must not start or end with whitespace",
+			forbid:     []string{"secret-corpus"},
+		},
+		{
+			name:       "control_character",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"secret\x01corpus\"\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must not contain control characters",
+			forbid:     []string{"secret", "corpus"},
+		},
+		{
+			name:       "invalid_utf8",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"secret\xffcorpus\"\n",
+			wantDetail: ".env: config: DATABASE_SCHEMA must be valid UTF-8",
+			forbid:     []string{"secret", "corpus"},
+		},
+		{
+			name:       "duplicate_schema",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret One\"\nDATABASE_SCHEMA=\"Secret Two\"\n",
+			wantDetail: ".env: line 3: DATABASE_SCHEMA is defined again (first on line 2)",
+			forbid:     []string{"Secret One", "Secret Two"},
+		},
+		{
+			name:       "unmatched_quote",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret One\n",
+			wantDetail: ".env: line 2: DATABASE_SCHEMA has an unmatched quote",
+			forbid:     []string{"Secret One"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runVerifyDatabaseEnv(t, tc.content)
+			requireCleanFailureWith(t, run, readFailureResult)
+			require.Contains(t, run.output, tc.wantDetail)
+			for _, forbidden := range append([]string{
+				"postgres: ping:",
+				"cannot connect",
+				".s.PGSQL",
+				fixtureUser,
+				fixturePassword,
+				fixtureHost,
+				address,
+				fixtureDatabase,
+				uri,
+			}, tc.forbid...) {
+				require.NotContains(t, run.output, forbidden)
+			}
+		})
+	}
+}
+
+func TestVerifyDatabaseSchemaConnectFailureOmitsSchemaAndDSN(t *testing.T) {
+	port, accepted := closingListener(t)
+	uri := fixtureURIDSN(port, "")
+	address := net.JoinHostPort(fixtureHost, port)
+	const secretSchema = "Secret Corpus"
+	unbound := runVerifyDatabaseEnv(t, "DATABASE_URL=\""+uri+"\"\n")
+	before := accepted.Load()
+	run := runVerifyDatabaseEnv(t, "DATABASE_URL=\""+uri+"\"\nDATABASE_SCHEMA=\""+secretSchema+"\"\n")
+	requireCleanFailure(t, run)
+	require.Greater(t, accepted.Load(), before, "client must dial the listener")
+	require.Contains(t, run.output, pingClosedDetail)
+	require.Equal(t, unbound.output, run.output, "a connection failure must read the same with and without DATABASE_SCHEMA")
+	for _, forbidden := range []string{pgstore.ErrMetadataSchema.Error(), schemaFailureResult, secretSchema, fixtureUser, fixturePassword, fixtureHost, fixtureDatabase, address, uri} {
+		require.NotContains(t, run.output, forbidden)
+	}
+}
+
+func dsnWithSearchPath(t *testing.T, base, path string) string {
+	t.Helper()
+	parsed, err := url.Parse(base)
+	require.NoError(t, err)
+	param := "options=" + strings.ReplaceAll(url.QueryEscape("-c search_path="+path), "+", "%20")
+	if parsed.RawQuery == "" {
+		parsed.RawQuery = param
+	} else {
+		parsed.RawQuery += "&" + param
+	}
+	return parsed.String()
+}
+
+func seedDocuments(t *testing.T, client *pgstore.Client, docs map[string]string) {
+	t.Helper()
+	for id, docType := range docs {
+		require.NoError(t, client.InsertDocument(t.Context(), domain.Document{
+			ID:       domain.DocumentID(id),
+			Metadata: map[string]any{"doc_type": docType},
+		}))
+		require.NoError(t, client.UpdateDocumentStatus(t.Context(), domain.DocumentID(id), "completed"))
+	}
+}
+
+type boundCorpus struct {
+	admin       *pgstore.Client
+	dsn         string
+	boundSchema string
+	emptySchema string
+	guideID     string
+	reportID    string
+}
+
+func boundCorpusFixture(t *testing.T) boundCorpus {
+	t.Helper()
+	base := pgtest.Start(t)
+	admin, err := pgstore.NewClient(t.Context(), base)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, admin.Close(context.Background())) })
+
+	const (
+		boundSchema = "Corpus A"
+		emptySchema = "Empty Corpus"
+	)
+	_, err = admin.Pool.Exec(t.Context(),
+		"CREATE SCHEMA "+pgx.Identifier{boundSchema}.Sanitize()+"; CREATE SCHEMA "+pgx.Identifier{emptySchema}.Sanitize())
+	require.NoError(t, err)
+
+	decoy, err := pgstore.NewClientWithSchema(t.Context(), base, "public")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, decoy.Close(context.Background())) })
+	require.NoError(t, decoy.RunMigrations(t.Context()))
+
+	bound, err := pgstore.NewClientWithSchema(t.Context(), base, boundSchema)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, bound.Close(context.Background())) })
+	require.NoError(t, bound.RunMigrations(t.Context()))
+
+	guide, report := uuid.NewString(), uuid.NewString()
+	seedDocuments(t, bound, map[string]string{guide: "reference", report: "report"})
+	seedDocuments(t, decoy, map[string]string{guide: "report", report: "reference"})
+
+	return boundCorpus{
+		admin:       admin,
+		dsn:         dsnWithSearchPath(t, base, "public"),
+		boundSchema: boundSchema,
+		emptySchema: emptySchema,
+		guideID:     guide,
+		reportID:    report,
+	}
+}
+
+func TestVerifyDatabaseReadsBoundSchema(t *testing.T) {
+	originalPassed, originalTotal, originalResults := passed, total, results
+	originalGuide, originalReport := guideID, reportID
+	t.Cleanup(func() {
+		passed, total, results = originalPassed, originalTotal, originalResults
+		guideID, reportID = originalGuide, originalReport
+	})
+
+	f := boundCorpusFixture(t)
+	guideID, reportID = f.guideID, f.reportID
+	docEnv := []string{childGuideID + "=" + f.guideID, childReportID + "=" + f.reportID}
+
+	t.Run("bound", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		content := "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"" + f.boundSchema + "\"\n"
+		require.NoError(t, os.WriteFile(".env", []byte(content), 0o600))
+		verifyConfiguredDatabase(t.Context())
+		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
+		require.Equal(t, originalPassed, passed)
+	})
+
+	t.Run("unbound", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			content  string
+			extraEnv []string
+		}{
+			{
+				name:     "unset_ignores_process_env",
+				content:  "DATABASE_URL=\"" + f.dsn + "\"\n",
+				extraEnv: []string{"DATABASE_SCHEMA=" + f.boundSchema},
+			},
+			{
+				name:     "empty_value",
+				content:  "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\n",
+				extraEnv: []string{"DATABASE_SCHEMA=" + f.boundSchema},
+			},
+			{
+				name:    "empty_quoted",
+				content: "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"\"\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := append(slices.Clone(docEnv), tc.extraEnv...)
+				run := runVerifyDatabaseEnv(t, tc.content, env...)
+				requireCleanFailureWith(t, run, "RESULT:   FAIL   wrong doc_type")
+				require.NotContains(t, run.output, f.boundSchema)
+				require.NotContains(t, run.output, f.dsn)
+			})
+		}
+	})
+
+	t.Run("not-migrated", func(t *testing.T) {
+		content := "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"" + f.emptySchema + "\"\n"
+		run := runVerifyDatabaseEnv(t, content, docEnv...)
+		requireCleanFailureWith(t, run, schemaFailureResult)
+		require.Contains(t, run.output, pgstore.ErrMetadataSchema.Error())
+		require.Contains(t, run.output, "DATABASE_SCHEMA has no migration history; apply the migrations to it first")
+		require.NotContains(t, run.output, f.emptySchema)
+		require.NotContains(t, run.output, f.dsn)
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		const missingSchema = "Missing Corpus"
+		content := "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"" + missingSchema + "\"\n"
+		run := runVerifyDatabaseEnv(t, content, docEnv...)
+		requireCleanFailureWith(t, run, schemaFailureResult)
+		require.Contains(t, run.output, pgstore.ErrMetadataSchema.Error())
+		require.Contains(t, run.output, "the schema is not usable on a new connection")
+		require.NotContains(t, run.output, missingSchema)
+		require.NotContains(t, run.output, f.dsn)
+	})
+
+	t.Run("dropped-documents", func(t *testing.T) {
+		_, err := f.admin.Pool.Exec(t.Context(), "DROP TABLE "+pgx.Identifier{f.boundSchema, "documents"}.Sanitize()+" CASCADE")
+		require.NoError(t, err)
+		content := "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"" + f.boundSchema + "\"\n"
+		run := runVerifyDatabaseEnv(t, content, docEnv...)
+		requireCleanFailureWith(t, run, "RESULT:   FAIL   document not found in DB")
+		require.Contains(t, run.output, "SQLSTATE 42P01")
+		require.NotContains(t, run.output, "wrong doc_type")
+		require.NotContains(t, run.output, f.boundSchema)
+		require.NotContains(t, run.output, f.dsn)
 	})
 }
