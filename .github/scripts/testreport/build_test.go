@@ -39,7 +39,7 @@ func TestIncompletePackageSurvivesReferencedBuildFailure(t *testing.T) {
 			requireOnce(t, stderr, "INCOMPLETE\tp\n--- INCOMPLETE: TestP\npartial test output\n",
 				"FAIL \tq\t0.00s\n"+first, "BUILD FAIL\t"+variant+"\n"+last,
 				first, last, "testreport: p has no result\n", "testreport: q did not build\n")
-			requireAbsent(t, stdout, variant, "| p | did not build |", "- p did not build\n")
+			requireAbsent(t, stdout, variant, tableCell(variant), "| p | did not build |", "- p did not build\n")
 			requireAbsent(t, stderr, "FAIL \tp\t", "testreport: p did not build\n", "testreport: "+variant)
 		})
 	}
@@ -88,7 +88,7 @@ func TestIncompletePackageAndStandaloneCompilerFailureShareName(t *testing.T) {
 					t.Errorf("count of shared compiler text = %d, want %d", count, len(tc.withLog))
 				}
 				for _, id := range tc.ids {
-					requireOnce(t, stdout, "| "+tableCell(id)+" | did not build | 0.00 |", "- "+id+" did not build\n")
+					requireOnce(t, stdout, "| "+tableCell(id)+" | did not build | 0.00 |", "- "+tableCell(id)+" did not build\n")
 					header := "BUILD FAIL\t" + id + "\n"
 					requireOnce(t, stderr, header, "testreport: "+id+" did not build\n")
 					if slices.Contains(tc.withLog, id) {
@@ -127,7 +127,7 @@ func TestIncompletePackageWithOnlyFrameKeepsNoResult(t *testing.T) {
 			}
 			requireOnce(t, stderr, diagnostics, "testreport: p has no result\n", "testreport: "+variant+" did not build\n")
 			requireOnce(t, stdout, "| 0 | 0 | 1 | 0 | 1 |", "| p | no result | 0.00 |",
-				"| "+tableCell(variant)+" | did not build | 0.00 |", "- p has no result\n", "- "+variant+" did not build\n")
+				"| "+tableCell(variant)+" | did not build | 0.00 |", "- p has no result\n", "- "+tableCell(variant)+" did not build\n")
 			requireAbsent(t, stdout, "| p | no test files |", "| p | did not build |")
 			t.Run("malformed tail", func(t *testing.T) {
 				for _, args := range [][]string{nil, {"-diagnostic-spill"}} {
@@ -514,12 +514,13 @@ func TestMultipleStandaloneBuildFailuresDoNotRepeatReferencedBuild(t *testing.T)
 	requireOnce(t, stderr, "BUILD FAIL\tp\n", "BUILD FAIL\t"+standalone+"\n", "FAIL \tq\t")
 	requireOnce(t, stdout, "| 1 | 0 | 3 | 0 | 0 |", "| p | pass |",
 		"| p | did not build |", "| "+tableCell(standalone)+" | did not build |", "| q | did not build |")
-	requireAbsent(t, stdout, referenced)
+	requireAbsent(t, stdout, referenced, tableCell(referenced))
 	requireAbsent(t, stderr, referenced)
 }
 
-// tableCell is a build identifier as it appears in a table row: the square
-// brackets of a test binary suffix are written as character references.
+// tableCell is a build identifier as it appears in a summary table row or list
+// item: the square brackets of a test binary suffix are written as character
+// references.
 func tableCell(id string) string {
 	return strings.NewReplacer("[", "&#91;", "]", "&#93;").Replace(id)
 }

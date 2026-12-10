@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -416,14 +417,15 @@ func printf(w io.Writer, format string, args ...any) {
 }
 
 // tableText encodes text that came from a test stream or a flag for use inside
-// one cell of a GitHub Flavored Markdown table. Every character that would end
-// the cell or start inline syntax becomes a numeric character reference, which
-// renders as the literal character, so a backslash before a pipe cannot change
-// how the pipe is read. The colon and the www. prefix are encoded because the
-// extended autolink extension builds web addresses from the raw cell source,
-// where it would show the references of the link text as written. A line break
-// is shown as a visible \n or \r because a raw one would end the row.
-// Everything else, including non-ASCII text, is kept as written.
+// one cell of a GitHub Flavored Markdown table or one bullet list item. Every
+// character that would end the cell or start inline syntax becomes a numeric
+// character reference, which renders as the literal character, so a backslash
+// before a pipe cannot change how the pipe is read. The colon and the www.
+// prefix are encoded because the extended autolink extension builds web
+// addresses from the raw source, where it would show the references of the
+// link text as written. A line break is shown as a visible \n or \r because a
+// raw one would end the row or list item. Everything else, including non-ASCII
+// text, is kept as written.
 var tableText = strings.NewReplacer(
 	"&", "&amp;",
 	"|", "&#124;",
@@ -447,6 +449,20 @@ var tableText = strings.NewReplacer(
 // markdownTableText returns text encoded for one table cell.
 func markdownTableText(text string) string {
 	return tableText.Replace(text)
+}
+
+// listItemStarts holds the bytes that open a block when they begin a list
+// item: an ATX heading, a nested bullet or ordered list, a thematic break,
+// or an indented code block. tableText already encodes the other openers.
+const listItemStarts = "#+- \t0123456789"
+
+// markdownListText returns text encoded for the content of one list item.
+func markdownListText(text string) string {
+	text = tableText.Replace(text)
+	if text != "" && strings.IndexByte(listItemStarts, text[0]) >= 0 {
+		return "&#" + strconv.Itoa(int(text[0])) + ";" + text[1:]
+	}
+	return text
 }
 
 func seconds(v float64) string {
@@ -509,7 +525,7 @@ func (r *run) summary(w io.Writer, o options, problems []string) {
 	if len(noTests) > 0 {
 		printf(w, "\n### Packages without test files (%d)\n\n", len(noTests))
 		for _, name := range noTests {
-			printf(w, "- %s\n", name)
+			printf(w, "- %s\n", markdownListText(name))
 		}
 	}
 
@@ -525,7 +541,7 @@ func (r *run) summary(w io.Writer, o options, problems []string) {
 	if len(problems) > 0 {
 		printf(w, "\n### Problems\n\n")
 		for _, problem := range problems {
-			printf(w, "- %s\n", problem)
+			printf(w, "- %s\n", markdownListText(problem))
 		}
 	}
 }
@@ -569,7 +585,7 @@ func (r *run) writeSkippedTests(w io.Writer) {
 					printf(w, "%s", heading)
 					heading = ""
 				}
-				printf(w, "- %s %s\n", p.name, t.name)
+				printf(w, "- %s\n", markdownListText(p.name+" "+t.name))
 			}
 		}
 	}
