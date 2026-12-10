@@ -12,18 +12,13 @@ Notable changes are grouped by release.
 
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it.
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; pooled connections recheck the schema when acquired.
-
 - Chat token counting is checked against split boundaries and token counts recorded from tiktoken 0.14.0 for `cl100k_base` and `o200k_base`.
 - The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget.
-
 - Read-only PostgreSQL durability preflight for writer sessions and a designated synchronous physical standby.
-
 - Opt-in source line and paragraph boundaries for internal layout-aware retrieval.
 - Added an opt-in durable maintenance writer barrier that prevents vector freeze while deletion or hosted reconciliation operations are unsettled.
 - PostgreSQL migration `050_vector_writer_attempts.sql` makes the durable writer barrier record every provider request of an operation before it is sent, with the provider, the Pinecone namespace, a sequence number and the reply outcome (rejected, acknowledged or unconfirmed), plus the S3 request identifier. An operation that ends unsettled releases its journal row and keeps it until it is resolved. Grant `vector_writer_operation_attempt`, `vector_writer_operation_attempt_reply` and `vector_writer_operation_release` to the writer logins before enabling the barrier with this release; admission refuses and names a missing grant. Each provider request adds two short commits while the barrier is enabled, and nothing changes while it is disabled.
-
 - Added an opt-in pgvector document-set recall evaluation for precomputed embeddings, with HNSW and IVFFlat comparisons and an exact-scope threshold rule.
-
 - Vector reindex supports tagged documents in both directions between Pinecone and PostgreSQL, including retrieval and checkpointed deletion after PostgreSQL cutover.
 - Opt-in subject-bound document sets (`DOCUMENT_SETS_ENABLED`, `DOCUMENT_SET_MAX_MEMBERS`, `DOCUMENT_SET_MAX_BATCHES`, migration `031_document_sets.sql`, `scripts/document-sets`). Under `AUTHZ_MODE=grants`, `POST /query`, the Go client and the stdio query tool accept an optional `document_set_id` that narrows a query to an immutable, expiring selection of up to 100,000 documents owned by the authenticated subject. A reference grants no access, an unusable one returns one uniform `404`, and pgvector joins the set before ranking while Pinecone partitions the authorized incarnations within a total search budget. Existing serving roles need the new view and function grants; see the serving-role upgrade procedure.
 
@@ -31,6 +26,19 @@ Notable changes are grouped by release.
 
 - Fuzz runs minimize each new interesting input for at most ten executions, so hosted runs spend their budget on new inputs; `FUZZMINIMIZETIME` overrides the bound.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse` and `PRESERVE_SOURCE_LINE_BOUNDARIES`, diverse selection treats spaced page ranges, word and spaced totals, framed footers, bare CJK page counts and spaced copyright ranges as incidental when stored line boundaries show the line holds only such references. With this pair of settings the source line lookup runs before selection instead of after it.
+- With `preserve_code`, indented code blocks and code inside block quotes are preserved, and an answer longer than 64 KiB or nested more than 32 containers deep is returned unchanged without citations.
+- Updated Go module dependencies for the root module (AWS SDK v2 clients, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0, `mscfb` v1.0.10, and `golang.org/x` packages) and `tools/diagrams` (`golang.org/x/image` v0.48.0), along with pinned GitHub Actions workflow versions (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.4, `actions/dependency-review-action` v5.0.1, and `ossf/scorecard-action` v2.6.0).
+- Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
+- Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
+- PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields.
+- Documented column-restricted `SELECT`, `INSERT`, and `UPDATE` privileges for the new pgvector layout provenance columns and fresh-generation backfill guidance.
+- Grants cutover preview and activation require checkpointed deletion to be
+  activated first. Existing grants corpora retain their mode when upgraded.
+- Grants-mode deletion of a live or deleting document requires its original
+  incarnation and an active checkpointed-deletion marker. Inaccessible or
+  absent documents retain private `404` responses unless an active owner
+  retries with a matching finalized receipt.
+- Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
 
 ### Fixed
 
@@ -99,15 +107,9 @@ Notable changes are grouped by release.
 - Vector reindex inventory includes documents marked `deleting` or blocked by a deletion receipt in `documents.deleting_or_held`.
 - Grant catalog source versions stay stable across unrelated schema and bookkeeping changes. Migration 043 requires fresh snapshots for unapplied batches and a one-time refresh of pending imported assignments.
 - Vector reindex errors after an applied freeze, thaw or verification name what the command already changed when a later state read, scan or recording fails, not only when the report write fails.
-
-### Fixed
-
 - Pinecone queries in grants and service mode can retrieve scoped documents with an active hosted vector revision without reindexing.
 - Scoped Pinecone queries exclude hosted manifest vectors stamped with an unauthorized document incarnation before ranking.
 - Pinecone fetch and search omit malformed PDF layout fields without dropping the chunk or its valid layout fields.
-
-### Fixed
-
 - PostgreSQL vector generation opening rejects missing, invalid, or unenforced layout provenance checks before accepting a target.
 - Unscoped ingestion with hosted vector manifests can recover from an uncertain legacy vector upsert.
 - Grants-mode document listings and status avoid retries for unrelated policy changes. A stream ends before releasing another batch when the caller's policy changes.
@@ -115,6 +117,9 @@ Notable changes are grouped by release.
 - Grants activation now waits for in-flight service-mode acceptance, claims and
   job publication. Migration 036 and its serving-role grant are required before
   deploying updated replicas.
+- Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
+- Grants-mode server fatal errors identify the failing stage while keeping underlying diagnostics private.
+- Reindex staging recovery requires the pending write UUID, preventing stale confirmations from clearing a later mutation.
 
 ### Security
 
@@ -123,31 +128,6 @@ Notable changes are grouped by release.
 - Restrict the PostgreSQL serving audit writer to runtime actions and valid outcomes, reserving cutover and grant import events for operator transactions.
 - Scoped deletion now checks PostgreSQL transaction status, server identity, and the exact receipt after an uncertain intent `COMMIT`. A confirmed commit resumes detached cleanup. A confirmed rollback or precommit failure preserves the existing cancellation and expiry responses. Unconfirmed commits and postcommit cleanup failures return a retryable `500` and record `commit_unconfirmed` and `delete_failed`, respectively.
 - PDF layout jobs, including retries with saved checkpoints, wait for a worker with layout analysis support. Apply migration `040_layout_pdf_claim_capability.sql` before admitting layout work.
-
-### Changed
-
-- With `preserve_code`, indented code blocks and code inside block quotes are preserved, and an answer longer than 64 KiB or nested more than 32 containers deep is returned unchanged without citations.
-- Updated Go module dependencies for the root module (AWS SDK v2 clients, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0, `mscfb` v1.0.10, and `golang.org/x` packages) and `tools/diagrams` (`golang.org/x/image` v0.48.0), along with pinned GitHub Actions workflow versions (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.4, `actions/dependency-review-action` v5.0.1, and `ossf/scorecard-action` v2.6.0).
-- Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
-- Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
-- PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields.
-- Documented column-restricted `SELECT`, `INSERT`, and `UPDATE` privileges for the new pgvector layout provenance columns and fresh-generation backfill guidance.
-
-### Fixed
-
-- Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
-- Grants-mode server fatal errors identify the failing stage while keeping underlying diagnostics private.
-- Reindex staging recovery requires the pending write UUID, preventing stale confirmations from clearing a later mutation.
-
-### Changed
-
-- Grants cutover preview and activation require checkpointed deletion to be
-  activated first. Existing grants corpora retain their mode when upgraded.
-- Grants-mode deletion of a live or deleting document requires its original
-  incarnation and an active checkpointed-deletion marker. Inaccessible or
-  absent documents retain private `404` responses unless an active owner
-  retries with a matching finalized receipt.
-- Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
 
 ## [0.2.0] - 2026-11-26
 
