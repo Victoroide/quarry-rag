@@ -88,7 +88,7 @@ func TestIncompletePackageAndStandaloneCompilerFailureShareName(t *testing.T) {
 					t.Errorf("count of shared compiler text = %d, want %d", count, len(tc.withLog))
 				}
 				for _, id := range tc.ids {
-					requireOnce(t, stdout, "| "+id+" | did not build | 0.00 |", "- "+id+" did not build\n")
+					requireOnce(t, stdout, "| "+tableCell(id)+" | did not build | 0.00 |", "- "+id+" did not build\n")
 					header := "BUILD FAIL\t" + id + "\n"
 					requireOnce(t, stderr, header, "testreport: "+id+" did not build\n")
 					if slices.Contains(tc.withLog, id) {
@@ -127,7 +127,7 @@ func TestIncompletePackageWithOnlyFrameKeepsNoResult(t *testing.T) {
 			}
 			requireOnce(t, stderr, diagnostics, "testreport: p has no result\n", "testreport: "+variant+" did not build\n")
 			requireOnce(t, stdout, "| 0 | 0 | 1 | 0 | 1 |", "| p | no result | 0.00 |",
-				"| "+variant+" | did not build | 0.00 |", "- p has no result\n", "- "+variant+" did not build\n")
+				"| "+tableCell(variant)+" | did not build | 0.00 |", "- p has no result\n", "- "+variant+" did not build\n")
 			requireAbsent(t, stdout, "| p | no test files |", "| p | did not build |")
 			t.Run("malformed tail", func(t *testing.T) {
 				for _, args := range [][]string{nil, {"-diagnostic-spill"}} {
@@ -345,7 +345,7 @@ func TestBuildDiagnosticFallback(t *testing.T) {
 			wantCode: 1, wantStderr: pkgHeader + "BUILD FAIL\t" + variant + "\nvariant output\n" +
 				buildHeader + "ordinary output\ntestreport: " + pkg + " did not build\n" +
 				"testreport: " + variant + " did not build\n",
-			wantRows: []string{"| " + pkg + " | did not build | 0.00 |", "| " + variant + " | did not build | 0.00 |"},
+			wantRows: []string{"| " + pkg + " | did not build | 0.00 |", "| " + tableCell(variant) + " | did not build | 0.00 |"},
 		},
 		{
 			name: "terminal test outcome wins over a later synthetic entry",
@@ -354,7 +354,7 @@ func TestBuildDiagnosticFallback(t *testing.T) {
 			wantCode: 1, wantStderr: pkgHeader + "ordinary test failure\nBUILD FAIL\t" + variant +
 				"\nvariant compiler failure\ntestreport: " + pkg + " failed\n" +
 				"testreport: " + variant + " did not build\n",
-			wantRows: []string{"| " + pkg + " | fail | 0.00 |", "| " + variant + " | did not build | 0.00 |"},
+			wantRows: []string{"| " + pkg + " | fail | 0.00 |", "| " + tableCell(variant) + " | did not build | 0.00 |"},
 		},
 		{
 			name: "final package outcome supersedes earlier build reference",
@@ -489,7 +489,7 @@ func TestStandaloneBuildFailureSurvivesTerminalCollision(t *testing.T) {
 						requireOnce(t, stderr, "ok   \tp\t0.00s\n", "BUILD FAIL\t"+id+"\n"+detail,
 							"testreport: "+id+" did not build\n")
 						requireOnce(t, stdout, "| 1 | 0 | 1 | 0 | 0 |", "| p | "+outcome+" | 0.00 |",
-							"| "+id+" | did not build | 0.00 |")
+							"| "+tableCell(id)+" | did not build | 0.00 |")
 					}
 				}
 			})
@@ -513,7 +513,13 @@ func TestMultipleStandaloneBuildFailuresDoNotRepeatReferencedBuild(t *testing.T)
 	}
 	requireOnce(t, stderr, "BUILD FAIL\tp\n", "BUILD FAIL\t"+standalone+"\n", "FAIL \tq\t")
 	requireOnce(t, stdout, "| 1 | 0 | 3 | 0 | 0 |", "| p | pass |",
-		"| p | did not build |", "| "+standalone+" | did not build |", "| q | did not build |")
+		"| p | did not build |", "| "+tableCell(standalone)+" | did not build |", "| q | did not build |")
 	requireAbsent(t, stdout, referenced)
 	requireAbsent(t, stderr, referenced)
+}
+
+// tableCell is a build identifier as it appears in a table row: the square
+// brackets of a test binary suffix are written as character references.
+func tableCell(id string) string {
+	return strings.NewReplacer("[", "&#91;", "]", "&#93;").Replace(id)
 }

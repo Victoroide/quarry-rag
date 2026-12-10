@@ -403,6 +403,40 @@ func printf(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
 
+// tableText encodes text that came from a test stream or a flag for use inside
+// one cell of a GitHub Flavored Markdown table. Every character that would end
+// the cell or start inline syntax becomes a numeric character reference, which
+// renders as the literal character, so a backslash before a pipe cannot change
+// how the pipe is read. The colon and the www. prefix are encoded because the
+// extended autolink extension builds web addresses from the raw cell source,
+// where it would show the references of the link text as written. A line break
+// is shown as a visible \n or \r because a raw one would end the row.
+// Everything else, including non-ASCII text, is kept as written.
+var tableText = strings.NewReplacer(
+	"&", "&amp;",
+	"|", "&#124;",
+	"\\", "&#92;",
+	"`", "&#96;",
+	"<", "&#60;",
+	">", "&#62;",
+	"[", "&#91;",
+	"]", "&#93;",
+	"*", "&#42;",
+	"_", "&#95;",
+	"~", "&#126;",
+	"!", "&#33;",
+	":", "&#58;",
+	"www.", "&#119;ww.",
+	"\r\n", "&#92;n",
+	"\n", "&#92;n",
+	"\r", "&#92;r",
+)
+
+// markdownTableText returns text encoded for one table cell.
+func markdownTableText(text string) string {
+	return tableText.Replace(text)
+}
+
 func seconds(v float64) string {
 	return fmt.Sprintf("%.2f", v)
 }
@@ -447,11 +481,11 @@ func (r *run) summary(w io.Writer, o options, problems []string) {
 		case result == "":
 			result = "no result"
 		}
-		printf(w, "| %s | %s | %s |\n", name, result, seconds(p.elapsed))
+		printf(w, "| %s | %s | %s |\n", markdownTableText(name), result, seconds(p.elapsed))
 	}
 	for _, id := range r.buildOrder {
 		if r.independentBuilds[id] {
-			printf(w, "| %s | did not build | %s |\n", id, seconds(0))
+			printf(w, "| %s | did not build | %s |\n", markdownTableText(id), seconds(0))
 		}
 	}
 
@@ -475,7 +509,7 @@ func (r *run) summary(w io.Writer, o options, problems []string) {
 		printf(w, "| %s | %d | %s | %s |\n", row.name, row.stat.count, seconds(row.stat.total.Seconds()), seconds(row.stat.max.Seconds()))
 	}
 
-	printf(w, "\n### Caches\n\n| Cache | State |\n|---|---|\n| Go modules | %s |\n| Race build objects | %s |\n", cmp.Or(o.moduleCache, "not reported"), cmp.Or(o.buildCache, "not reported"))
+	printf(w, "\n### Caches\n\n| Cache | State |\n|---|---|\n| Go modules | %s |\n| Race build objects | %s |\n", markdownTableText(cmp.Or(o.moduleCache, "not reported")), markdownTableText(cmp.Or(o.buildCache, "not reported")))
 	if len(problems) > 0 {
 		printf(w, "\n### Problems\n\n")
 		for _, problem := range problems {
@@ -535,6 +569,6 @@ func writeTests(w io.Writer, title string, tests []timedTest) {
 	}
 	printf(w, "\n### %s\n\n| Test | Package | Seconds |\n|---|---|---:|\n", title)
 	for _, t := range tests {
-		printf(w, "| %s | %s | %s |\n", t.name, t.pkg, seconds(t.elapsed))
+		printf(w, "| %s | %s | %s |\n", markdownTableText(t.name), markdownTableText(t.pkg), seconds(t.elapsed))
 	}
 }
