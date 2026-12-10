@@ -258,7 +258,8 @@ func TestMetadataSchemaRefusesResolutionMismatch(t *testing.T) {
 			require.ErrorIs(t, writer.gateHeldRecoveryWriter(ctx, tx), ErrMetadataSchema)
 			require.NoError(t, tx.Rollback(ctx))
 
-			// The pooled session's own path now leads with the counterfeit schema.
+			// The pooled session's own path now leads with the counterfeit schema,
+			// so the check at acquisition refuses before the gate is read.
 			setPath := func(statement string) {
 				conn, acquireErr := writer.Pool.Acquire(ctx)
 				require.NoError(t, acquireErr)
@@ -318,8 +319,19 @@ func TestMetadataSchemaUnsetKeepsResolvedGateRule(t *testing.T) {
 	require.Equal(t, int32(1), unsetConnects, "without the setting, only the pool connects")
 	require.Equal(t, int32(2), boundConnects, "with the setting, the login path is probed once")
 	// The resolution check shares the gate statement, so an admission sends the
-	// same number of statements with or without the setting.
-	require.Len(t, bound, len(unset), strings.Join(bound, "\n"))
+	// same number of statements with or without the setting, apart from the
+	// schema check that precedes each acquisition.
+	checks := 0
+	remaining := make([]string, 0, len(bound))
+	for _, statement := range bound {
+		if statement == currentSchemaQuery {
+			checks++
+			continue
+		}
+		remaining = append(remaining, statement)
+	}
+	require.Positive(t, checks, "a bound pool checks the schema when it hands out a connection")
+	require.Len(t, remaining, len(unset), strings.Join(bound, "\n"))
 	resolving := func(statements []string) (count int) {
 		for _, statement := range statements {
 			if strings.Contains(statement, "pg_catalog.to_regprocedure('vector_writer_state()')") {
