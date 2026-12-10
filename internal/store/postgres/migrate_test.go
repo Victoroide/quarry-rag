@@ -718,7 +718,7 @@ SELECT pg_relation_filenode('documents')::bigint, untagged_since IS NULL, conten
 
 func TestWriterOperationMigrationAppliesAfterLaterVersions(t *testing.T) {
 	c := migrationTestClient(t, startTestDatabase(t))
-	applyMigrationsExcept(t, c, 45)
+	applyMigrationsExcept(t, c, 45, 50)
 	ctx := t.Context()
 	var recorded int
 	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version IN ('046','047','048')`).Scan(&recorded))

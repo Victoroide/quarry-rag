@@ -6,6 +6,7 @@ import (
 	"net/http/httptrace"
 	"sync"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
@@ -23,6 +24,7 @@ type attemptEvidence struct {
 	responded, failed           bool
 	status                      int
 	s3RequestID                 bool
+	requestID                   string
 }
 
 func (p *putAttempts) Do(req *http.Request) (*http.Response, error) {
@@ -43,7 +45,8 @@ func (p *putAttempts) Do(req *http.Request) (*http.Response, error) {
 		a.failed = err != nil
 		if resp != nil {
 			a.responded, a.status = true, resp.StatusCode
-			a.s3RequestID = resp.Header.Get("X-Amz-Request-Id") != ""
+			a.requestID = resp.Header.Get("X-Amz-Request-Id")
+			a.s3RequestID = a.requestID != ""
 		}
 	})
 	return resp, err
@@ -66,6 +69,32 @@ func (a *attemptEvidence) accounted() bool {
 		return true // No connection carried the request.
 	default:
 		return false
+	}
+}
+
+// reply classifies the only attempt a single transport call makes. Anything
+// other than an acknowledgement, a refusal or a request that never left is
+// unconfirmed, including a response that carries an unrecognized status.
+func (p *putAttempts) reply() domain.ExternalWriterReply {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.attempts) != 1 {
+		return domain.ExternalWriterReply{Outcome: domain.ExternalWriterUnconfirmed}
+	}
+	a := p.attempts[0]
+	switch {
+	case !a.accounted():
+		return domain.ExternalWriterReply{Outcome: domain.ExternalWriterUnconfirmed}
+	case !a.responded:
+		return domain.ExternalWriterReply{Outcome: domain.ExternalWriterNotSent}
+	case a.status >= 200 && a.status < 300:
+		reply := domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged}
+		if domain.ValidWriterRequestID(a.requestID) {
+			reply.RequestID = a.requestID
+		}
+		return reply
+	default:
+		return domain.ExternalWriterReply{Outcome: domain.ExternalWriterRejected}
 	}
 }
 

@@ -22,6 +22,9 @@ const metadataWriterGrants = `
 		hosted_manifest_cutover_counts(), vector_writer_state(), document_deletion_reserved(uuid),
 		vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
 		vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+		vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+		vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+		vector_writer_operation_release(uuid,uuid,boolean),
 		vector_writer_operation_drain_status() TO {writer}`
 
 // Counterfeit metadata objects placed in the writer login's own schema, which
@@ -38,7 +41,11 @@ const (
 	counterfeitGate = `CREATE FUNCTION {writer}.vector_writer_state() RETURNS TABLE(active text, frozen boolean,
 			profile_hash text, store text, target text, host text)
 		LANGUAGE sql AS $$ SELECT 'legacy'::text, FALSE, ''::text, ''::text, ''::text, ''::text $$`
-	counterfeitJournal   = `CREATE TABLE {writer}.vector_writer_operations (operation_id uuid)`
+	counterfeitJournal  = `CREATE TABLE {writer}.vector_writer_operations (operation_id uuid)`
+	counterfeitAttempts = `CREATE TABLE {writer}.vector_writer_operation_attempts (operation_id uuid);
+		CREATE FUNCTION {writer}.vector_writer_operation_attempt(uuid,uuid,integer,text,text) RETURNS boolean LANGUAGE sql AS $$ SELECT TRUE $$;
+		CREATE FUNCTION {writer}.vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text) RETURNS boolean LANGUAGE sql AS $$ SELECT TRUE $$;
+		CREATE FUNCTION {writer}.vector_writer_operation_release(uuid,uuid,boolean) RETURNS boolean LANGUAGE sql AS $$ SELECT TRUE $$`
 	counterfeitDocuments = `CREATE VIEW {writer}.documents AS SELECT '` + counterfeitDocumentID + `'::text AS id,
 			'counterfeit content'::text AS content, '{}'::jsonb AS metadata, 0 AS chunk_count,
 			NULL::text AS s3_key, NULL::text AS incarnation, 'completed'::text AS status;

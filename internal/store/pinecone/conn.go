@@ -92,19 +92,33 @@ func WithSingleWriterTransport() grpc.DialOption {
 	})
 }
 
-// DispatchWriterMutation tracks one SDK mutation attempt. The SDK does not
-// expose a request sequence number, so an accepted mutation remains pending.
-func DispatchWriterMutation(ctx context.Context, op func(context.Context) error) error {
+// defaultNamespace is the name Pinecone gives the empty namespace.
+const defaultNamespace = "__default__"
+
+// DispatchWriterMutation tracks one SDK mutation attempt in a namespace. The
+// SDK does not expose a request sequence number, so an accepted mutation is
+// acknowledged without one and stays unsettled for the sender.
+func DispatchWriterMutation(ctx context.Context, namespace string, op func(context.Context) error) error {
 	if !domain.HasExternalWriterDispatch(ctx) {
 		return op(ctx)
 	}
-	return domain.DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+	if namespace == "" {
+		namespace = defaultNamespace
+	}
+	target := domain.ExternalWriterTarget{Provider: domain.ExternalWriterProviderPinecone, Namespace: namespace}
+	return domain.DispatchExternalWriter(ctx, target, func(ctx context.Context) (domain.ExternalWriterReply, error) {
 		transport := new(writerTransportAttempt)
 		ctx = context.WithValue(ctx, writerTransportKey{}, transport)
 		ctx = context.WithValue(ctx, mutationDeliveryKey{}, new(atomic.Bool))
 		err := op(ctx)
-		rejected := err != nil && !domain.VectorMutationUncertain(definiteRejection(err))
-		return rejected, err
+		switch {
+		case err == nil:
+			return domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged}, nil
+		case !domain.VectorMutationUncertain(definiteRejection(err)):
+			return domain.ExternalWriterReply{Outcome: domain.ExternalWriterRejected}, err
+		default:
+			return domain.ExternalWriterReply{Outcome: domain.ExternalWriterUnconfirmed}, err
+		}
 	})
 }
 

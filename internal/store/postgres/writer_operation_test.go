@@ -41,7 +41,10 @@ func TestWriterOperationJournalIdentifiesSender(t *testing.T) {
 	grantExec(t, owner, roles.sql(`GRANT USAGE ON SCHEMA metadata TO {delete_writer};
 		GRANT EXECUTE ON FUNCTION vector_writer_state(),
 			vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
-			vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid)
+			vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+			vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+			vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+			vector_writer_operation_release(uuid,uuid,boolean)
 			TO {delete_writer};
 		UPDATE vector_state SET writer_operations_enabled=TRUE`))
 	writer := writerLogin(t, dsn, roles.name("delete_writer"), "metadata,public")
@@ -112,7 +115,7 @@ func TestWriterOperationJournalIdentifiesSender(t *testing.T) {
 				require.Equal(t, wantStore, vectorStore)
 				require.Equal(t, wantTarget, vectorTarget)
 				require.Equal(t, wantHost, vectorHost)
-				return domain.DispatchExternalWriter(cbCtx, func(context.Context) (bool, error) { return true, nil })
+				return domain.DispatchExternalWriter(cbCtx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(true), nil })
 			})
 			require.NoError(t, err)
 			require.Equal(t, 1, called)
@@ -149,9 +152,9 @@ func TestExternalWriterSettlementIsMonotone(t *testing.T) {
 				cancel()
 			}
 			for _, settled := range test.outcomes {
-				err := domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) {
+				err := domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) {
 					sends++
-					return settled, nil
+					return writerTestReply(settled), nil
 				})
 				switch {
 				case test.cancel:
@@ -173,9 +176,9 @@ func TestExternalWriterSettlementIsMonotone(t *testing.T) {
 				require.Equal(t, len(test.outcomes), sends)
 			}
 			require.Equal(t, test.settled, state.close())
-			require.Error(t, state.dispatch(t.Context(), func(context.Context) (bool, error) {
+			require.Error(t, state.dispatch(t.Context(), testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) {
 				t.Fatal("closed reservation dispatched")
-				return true, nil
+				return writerTestReply(true), nil
 			}))
 		})
 	}
@@ -204,11 +207,11 @@ func TestWriterOperationsFreezeAfterGuardBackendLoss(t *testing.T) {
 		require.NoError(t, stateErr)
 		require.False(t, state.Frozen)
 		for range 2 {
-			require.NoError(t, domain.DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+			require.NoError(t, domain.DispatchExternalWriter(ctx, testWriterTarget, func(ctx context.Context) (domain.ExternalWriterReply, error) {
 				var marked bool
 				require.NoError(t, c.Pool.QueryRow(ctx, `SELECT pending_provider FROM vector_writer_operations`).Scan(&marked))
 				require.True(t, marked, "the mark is committed before dispatch")
-				return true, nil
+				return writerTestReply(true), nil
 			}))
 		}
 		return nil
@@ -281,7 +284,10 @@ func TestWriterOperationRightsAndExactResolution(t *testing.T) {
 	require.Zero(t, count)
 	grantExec(t, c, roles.sql(`GRANT EXECUTE ON FUNCTION vector_writer_operations_enabled(),
 		vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
-		vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid) TO {maintenance}, {other}`))
+		vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+		vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+		vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+		vector_writer_operation_release(uuid,uuid,boolean) TO {maintenance}, {other}`))
 	writer := writerLogin(t, dsn, roles.name("maintenance"))
 	other := writerLogin(t, dsn, roles.name("other"))
 	restricted := writerLogin(t, dsn, roles.name("public_only"))
@@ -359,10 +365,10 @@ func TestWriterOperationCancellationDuringSendKeepsReservation(t *testing.T) {
 	done := make(chan error, 1)
 	state := externalWriterState{mark: func(context.Context) error { return nil }}
 	go func() {
-		done <- state.dispatch(ctx, func(ctx context.Context) (bool, error) {
+		done <- state.dispatch(ctx, testWriterTarget, func(ctx context.Context) (domain.ExternalWriterReply, error) {
 			close(entered)
 			<-release
-			return false, ctx.Err()
+			return writerTestReply(false), ctx.Err()
 		})
 	}()
 	<-entered
@@ -379,7 +385,7 @@ func TestWriterOperationFinishFailurePreservesWorkErrorAndReservation(t *testing
 	grantExec(t, c, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
 	workErr := errors.New("receipt checkpoint failed")
 	err := c.RunWriterOperation(ctx, domain.WriterOperationDelete, uuid.NewString(), func(ctx context.Context) error {
-		require.NoError(t, domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) { return true, nil }))
+		require.NoError(t, domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(true), nil }))
 		grantExecContext(ctx, t, c, `DROP FUNCTION vector_writer_operation_finish(uuid,uuid)`)
 		return workErr
 	})
@@ -400,9 +406,9 @@ func TestWriterOperationMissingReservationPreventsDispatch(t *testing.T) {
 	err := c.RunWriterOperation(ctx, domain.WriterOperationDelete, uuid.NewString(), func(ctx context.Context) error {
 		// Model a replacement database missing the acknowledged enrollment.
 		grantExecContext(ctx, t, c, `DELETE FROM vector_writer_operations`)
-		return domain.DispatchExternalWriter(ctx, func(context.Context) (bool, error) {
+		return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) {
 			t.Fatal("missing reservation allowed provider dispatch")
-			return false, nil
+			return writerTestReply(false), nil
 		})
 	})
 	require.ErrorContains(t, err, "reservation missing")
@@ -421,12 +427,12 @@ func TestWriterOperationDispatchWithFixtureRemovalAndOneConnection(t *testing.T)
 			manifests, err := c.ListDocumentVectorManifests(ctx, id, "")
 			require.NoError(t, err)
 			require.Empty(t, manifests)
-			return domain.DispatchExternalWriter(ctx, func(ctx context.Context) (bool, error) {
+			return domain.DispatchExternalWriter(ctx, testWriterTarget, func(ctx context.Context) (domain.ExternalWriterReply, error) {
 				var marked bool
 				require.NoError(t, observer.QueryRow(ctx, `SELECT pending_provider FROM vector_writer_operations`).Scan(&marked))
 				require.True(t, marked)
 				sends++
-				return true, nil
+				return writerTestReply(true), nil
 			})
 		})
 	}))
@@ -462,7 +468,7 @@ func TestWriterSQLSettlementIsMonotoneThroughDetachedCleanup(t *testing.T) {
 			require.ErrorIs(t, err, test.err)
 			require.Equal(t, test.settled, retryWriterSQL(detached, err))
 			require.NoError(t, observeWriterSQL(detached, nil))
-			require.NoError(t, state.dispatch(detached, func(context.Context) (bool, error) { return true, nil }))
+			require.NoError(t, state.dispatch(detached, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) { return writerTestReply(true), nil }))
 			require.Equal(t, test.settled, state.close())
 		})
 	}

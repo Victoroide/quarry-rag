@@ -230,17 +230,17 @@ type writerDeleteTransport struct {
 
 // RoundTrip observes each signed SDK retry and each redirected request.
 func (transport writerDeleteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return domain.DispatchExternalWriterResult(req.Context(), func(ctx context.Context) (*http.Response, bool, error) {
+	target := domain.ExternalWriterTarget{Provider: domain.ExternalWriterProviderS3}
+	return domain.DispatchExternalWriterResult(req.Context(), target, func(ctx context.Context) (*http.Response, domain.ExternalWriterReply, error) {
 		return transport.sendObserved(req.WithContext(ctx))
 	})
 }
 
 // sendObserved transfers response body ownership to the caller.
-func (transport writerDeleteTransport) sendObserved(req *http.Request) (*http.Response, bool, error) {
+func (transport writerDeleteTransport) sendObserved(req *http.Request) (*http.Response, domain.ExternalWriterReply, error) {
 	attempts := putAttempts{inner: writerDeleteHTTPFunc(transport.send)}
 	response, err := attempts.Do(req)
-	settled := attempts.settled(response != nil && err == nil)
-	return response, settled, err
+	return response, attempts.reply(), err
 }
 
 type writerDeleteHTTPFunc func(*http.Request) (*http.Response, error)

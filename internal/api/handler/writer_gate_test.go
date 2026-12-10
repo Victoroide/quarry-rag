@@ -293,7 +293,7 @@ func (s *operationScopedStore) RunWriterOperation(ctx context.Context, kind doma
 	if s.gate != nil {
 		return s.gate
 	}
-	ctx = domain.WithExternalWriterDispatch(ctx, func(ctx context.Context, call domain.ExternalWriterAttempt) error {
+	ctx = domain.WithExternalWriterDispatch(ctx, func(ctx context.Context, _ domain.ExternalWriterTarget, call domain.ExternalWriterAttempt) error {
 		_, err := call(ctx)
 		return err
 	})

@@ -60,7 +60,7 @@ func (p *Client) upsertForVisibility(ctx context.Context, namespace string, vect
 	plane := p.visibility
 	if namespace == "" {
 		// Match the Go SDK so both modes write to the same namespace.
-		namespace = "__default__"
+		namespace = defaultNamespace
 	}
 	batch := visibilityUpsert{Namespace: namespace, Vectors: make([]json.RawMessage, 0, p.batchSize)}
 	envelope, err := json.Marshal(batch)

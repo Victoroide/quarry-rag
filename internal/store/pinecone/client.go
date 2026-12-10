@@ -135,7 +135,7 @@ func indexedOwnershipFields(ctx context.Context, idx *pinecone.Index, conn names
 	default:
 		return ownershipFilters{}, nil
 	}
-	ns, err := conn.DescribeNamespace(ctx, "__default__")
+	ns, err := conn.DescribeNamespace(ctx, defaultNamespace)
 	switch status.Code(err) {
 	case codes.OK:
 		if ns == nil {
@@ -379,7 +379,7 @@ func (p *Client) Delete(ctx context.Context, namespace string, ids []string) err
 	for start := 0; start < len(ids); start += 1000 {
 		batch := ids[start:min(start+1000, len(ids))]
 		if err := p.mutate(ctx, true, func(attemptCtx context.Context) error {
-			return ignoreNotFound(DispatchWriterMutation(attemptCtx, func(ctx context.Context) error {
+			return ignoreNotFound(DispatchWriterMutation(attemptCtx, namespace, func(ctx context.Context) error {
 				return conn.DeleteVectorsByID(ctx, batch)
 			}))
 		}); err != nil {
@@ -397,7 +397,7 @@ func (p *Client) DeleteAllVectorsInNamespace(ctx context.Context, namespace stri
 	}
 	defer release()
 	if err := p.mutate(ctx, true, func(attemptCtx context.Context) error {
-		return ignoreNotFound(DispatchWriterMutation(attemptCtx, func(ctx context.Context) error {
+		return ignoreNotFound(DispatchWriterMutation(attemptCtx, namespace, func(ctx context.Context) error {
 			return conn.DeleteAllVectorsInNamespace(ctx)
 		}))
 	}); err != nil {
@@ -490,7 +490,7 @@ func (p *Client) deleteDocumentVectors(ctx context.Context, target vectorTarget)
 	acknowledged := false
 	if exact {
 		filterErr := p.mutate(ctx, true, func(ctx context.Context) error {
-			return ignoreNotFound(DispatchWriterMutation(ctx, func(ctx context.Context) error {
+			return ignoreNotFound(DispatchWriterMutation(ctx, "", func(ctx context.Context) error {
 				return p.defaultConn.DeleteVectorsByFilter(ctx, filter)
 			}))
 		})
@@ -748,7 +748,7 @@ func (p *Client) DeleteByManifestRevision(ctx context.Context, docID, revisionID
 		return fmt.Errorf("pinecone: build revision filter: %w", err)
 	}
 	err = p.mutate(ctx, true, func(attemptCtx context.Context) error {
-		return ignoreNotFound(DispatchWriterMutation(attemptCtx, func(ctx context.Context) error {
+		return ignoreNotFound(DispatchWriterMutation(attemptCtx, "", func(ctx context.Context) error {
 			return p.defaultConn.DeleteVectorsByFilter(ctx, filter)
 		}))
 	})

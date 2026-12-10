@@ -1474,13 +1474,14 @@ stale provenance.
 
 ## Durable Maintenance Writer Barrier
 
-Apply migration `045_vector_writer_operations.sql` and the
+Apply migrations `045_vector_writer_operations.sql` and
+`050_vector_writer_attempts.sql` and the
 [writer operation grants](grant-catalog.md#writer-operation-grants). The barrier
 covers document deletion, held deletion release, and applied hosted
 reconciliation. Deploy compatible binaries before enabling it. Follow the
 [metadata schema rule](#postgresql-metadata-schema): admission and freeze bind
-the journal, mode getter, dispatch mark, finish, drain, and corpus-mode calls to
-the metadata schema.
+the journal, mode getter, dispatch mark, attempt, attempt reply, release,
+finish, drain, and corpus-mode calls to the metadata schema.
 
 ### Enable the barrier
 
@@ -1496,13 +1497,44 @@ your corpus and run the following transaction.
 BEGIN ISOLATION LEVEL READ COMMITTED;
 SELECT singleton FROM public.vector_state WHERE singleton FOR UPDATE;
 SELECT operation_id, sender_id, writer_role, generation, kind, target_reference,
-       pending_provider, process_host, process_id, process_started_at,
-       vector_store, vector_target, vector_host
+       pending_provider, released_at, sql_unconfirmed, process_host, process_id,
+       process_started_at, vector_store, vector_target, vector_host
 FROM public.vector_writer_operations ORDER BY started_at, operation_id;
 -- Proceed after confirming there are no outstanding operations.
 UPDATE public.vector_state SET writer_operations_enabled=TRUE WHERE singleton;
 COMMIT;
 ```
+
+### Attempt evidence
+
+Before each physical provider request, the sender commits an attempt row with
+the provider, the Pinecone namespace (the empty namespace is recorded as
+`__default__`) and a sequence number that increases within the operation. Each
+transport retry and each fragment of a batch is its own attempt. After the
+reply, the sender records one outcome in a second commit:
+
+| Outcome | Meaning |
+|---|---|
+| `rejected` | The provider refused the request, or no connection carried it. |
+| `acknowledged` | The provider accepted the request. An S3 acknowledgement records the `x-amz-request-id` header when it has 1 to 64 ASCII letters and digits. The Pinecone gRPC client exposes no request sequence number, so `request_lsn` stays empty. |
+| `unconfirmed` | The reply was lost or ambiguous, so the request may have been applied. |
+
+An attempt whose reply cannot be recorded stays `pending`. With the barrier
+enabled, each provider request therefore adds two short commits, and nothing is
+recorded while it is disabled.
+
+An operation whose attempts are all rejected, or acknowledged by S3, and whose
+SQL replies are confirmed deletes its row and attempts, as before. Any other
+operation releases its row: it sets `released_at`, which declares that the
+sender sends no further request for it, and sets `sql_unconfirmed` if an SQL
+reply was lost. A released row keeps blocking freeze and grants activation
+until it is resolved with the procedure below. If the release write fails, the
+row stays unreleased and is resolved the same way.
+
+Binaries from before migration 050 keep using the dispatch mark. Their
+completion deletes the row and its attempts, and a row they leave behind has
+`pending_provider` set and no attempts. During a rollback, resolve such rows
+by checking the whole pinned target.
 
 ### Resolve an abandoned operation
 
@@ -1513,7 +1545,15 @@ only after completing every step below as the metadata owner:
 1. Inspect the journal row with the query above to read the sender, writer
    role, process host, process ID, process start time, and pinned vector store,
    target, and host. They hold what `vector_writer_state()` returned at
-   admission, so a corpus that was not yet bound records empty values.
+   admission, so a corpus that was not yet bound records empty values. Read its
+   attempts with the following query.
+
+   ```sql
+   SELECT attempt_seq, provider, namespace, outcome, request_lsn, request_id,
+          started_at, replied_at
+   FROM public.vector_writer_operation_attempts
+   WHERE operation_id=$1 ORDER BY attempt_seq;
+   ```
 2. Using the deployment's process or pod records, confirm that the process
    started at `process_started_at` on `process_host` with `process_id` has
    stopped and cannot resume. `process_started_at` is recorded at process
@@ -1524,7 +1564,11 @@ only after completing every step below as the metadata owner:
    stored objects of the `target_reference` document must be absent. For
    `reconcile`, a no-send reconcile dry run against the pinned target must
    report no remaining difference for the recorded action. If the effect is not
-   yet visible, keep the row and check again later.
+   yet visible, keep the row and check again later. When the row has attempts,
+   check only the Pinecone namespaces they record and the S3 keys of the
+   document. A row with `pending_provider` set and no attempts predates attempt
+   evidence, so check the whole pinned target. A row without attempts and with
+   `pending_provider` unset sent no provider request.
 4. Independently confirm the outcome or termination of any database mutation
    whose reply was lost.
 5. Once confirmed, execute the following as a parameterized transaction with

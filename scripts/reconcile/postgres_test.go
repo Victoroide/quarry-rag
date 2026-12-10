@@ -749,7 +749,10 @@ func TestHostedMaintenanceRestrictedWriterOperationModes(t *testing.T) {
 	require.ErrorContains(t, runMaintenance(ctx, writer, opts, work), "writer operation privileges are required")
 	require.Len(t, index.requests, 1, "a failed enrollment never reaches metadata updates")
 	_, err = owner.Pool.Exec(ctx, `GRANT EXECUTE ON FUNCTION vector_writer_operation_begin(uuid,uuid,text,text,text,text,integer,timestamptz),
-		vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid) TO `+role)
+		vector_writer_operation_mark(uuid,uuid), vector_writer_operation_finish(uuid,uuid),
+		vector_writer_operation_attempt(uuid,uuid,integer,text,text),
+		vector_writer_operation_attempt_reply(uuid,uuid,integer,text,numeric,text),
+		vector_writer_operation_release(uuid,uuid,boolean) TO `+role)
 	require.NoError(t, err)
 	require.NoError(t, runMaintenance(ctx, writer, opts, work))
 	require.Len(t, index.requests, 2)
@@ -778,7 +781,7 @@ func TestHostedOrphanReconcileRetainsUnsettledOperations(t *testing.T) {
 			err := runMaintenance(ctx, owner, opts, func(ctx context.Context) error {
 				if name == "earlier lost reply followed by acknowledgment" {
 					index.deleteErr = lost
-					require.ErrorIs(t, deleteReconcileVectorIDs(ctx, index, []string{"earlier-orphan"}), lost)
+					require.ErrorIs(t, deleteReconcileVectorIDs(ctx, index, "", []string{"earlier-orphan"}), lost)
 					index.deleteErr = nil
 				}
 				_, reconcileErr := reconcile(ctx, index, index.deleteNamespace, noDocuments, opts, &bytes.Buffer{})
