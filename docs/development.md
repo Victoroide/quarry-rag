@@ -866,7 +866,7 @@ the additional upload gets its own ID and deletes that document.
 INGEST_CONTENT_DEDUP=off go run ./scripts/simulate/main.go
 ```
 
-When the `.env` file in the working directory defines `DATABASE_URL`, the simulation also checks the stored status and `doc_type` of the ingested documents through the service's PostgreSQL client. The simulation reads `.env` lines like `KEY=value` with an optional `export` prefix, removes one pair of matching single or double quotes, and stops with an error for unmatched quotes, repeated keys, spaces around `=`, inline comments, or `$` and `\` outside single quotes. An invalid connection setting, such as a zero or negative `pool_health_check_period`, or an unreachable database fails the run. Without `DATABASE_URL` the check is skipped.
+When the `.env` file in the working directory defines `DATABASE_URL`, the simulation also checks the stored status and `doc_type` of the ingested documents through the service's PostgreSQL client. When `.env` also defines `DATABASE_SCHEMA`, the check binds to that schema as the maintenance commands do and reads its `documents` table; a schema that is invalid or does not hold a migrated corpus fails the run, and process environment `DATABASE_SCHEMA` is ignored. The simulation reads `.env` lines like `KEY=value` with an optional `export` prefix, removes one pair of matching single or double quotes, and stops with an error for unmatched quotes, repeated keys, spaces around `=`, inline comments, or `$` and `\` outside single quotes. An invalid connection setting, such as a zero or negative `pool_health_check_period`, or an unreachable database fails the run. Without `DATABASE_URL` the check is skipped.
 
 ### Retrieval Validation (`scripts/validate`)
 
