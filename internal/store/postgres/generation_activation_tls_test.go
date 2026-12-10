@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -100,4 +101,54 @@ func TestGenerationActivationRollbackDiscardsTLSTransport(t *testing.T) {
 	fence.Close(ctx)
 	require.Equal(t, []string{"begin", "rollback"}, trace.controls())
 	awaitActivationBackendExit(t, owner, pid, started.Add(6*time.Second))
+}
+
+func TestGenerationActivationLostCommitDiscardsTLSTransport(t *testing.T) {
+	dsn, secure := activationTLSDatabase(t)
+	owner := activationDatabase(t, dsn)
+	socket, trace := activationFaultFixture(t, "commit", activationLoseRead)
+	client := activationFaultClient(t, dsn, trace, secure)
+	ctx := t.Context()
+	fence := openActivationFence(context.WithValue(ctx, activationSocketKey{}, socket), t, client, activationTarget)
+	transport, ok := fence.conn.PgConn().Conn().(*tls.Conn)
+	require.True(t, ok)
+	require.Same(t, socket, transport.NetConn())
+	require.NotEmpty(t, transport.ConnectionState().VerifiedChains)
+	pid := fence.conn.PgConn().PID()
+
+	result := startFaultedActivation(ctx, t, fence, socket)
+	started := awaitActivationSocket(t, socket)
+
+	observerCtx, cancel := context.WithDeadline(ctx, started.Add(4*time.Second))
+	defer cancel()
+	require.Eventually(t, func() bool {
+		state, err := owner.VectorState(observerCtx)
+		return err == nil && state.Active == activationTarget && state.Frozen
+	}, time.Until(started.Add(4*time.Second)), 20*time.Millisecond)
+	close(socket.releaseRead)
+
+	err := activationResult(t, result, started.Add(5*time.Second))
+	require.ErrorIs(t, err, pgconn.ErrConnClosed)
+	require.Same(t, trace.query(t, "commit").err, err)
+	require.False(t, pgconn.SafeToRetry(err))
+	assertActivationSocketClosed(t, socket, fence)
+	require.Zero(t, socket.laterWrites.Load(), "TLS disposal wrote to the underlying transport")
+
+	awaitActivationBackendExit(t, owner, pid, started.Add(6*time.Second))
+	require.Zero(t, activationAdvisoryLocks(ctx, t, owner, pid))
+	nextFence, err := owner.FenceGeneration(ctx, activationTarget)
+	require.NoError(t, err)
+	nextFence.Close(ctx)
+
+	fence.Close(ctx)
+	fence.Close(ctx)
+	require.Zero(t, socket.laterWrites.Load(), "closing a discarded TLS fence wrote to the underlying transport")
+	require.Equal(t, []string{"begin", "commit"}, trace.controls())
+	socket.stopWatchdog()
+
+	retryTrace := &activationTrace{}
+	retry := activationFaultClient(t, dsn, retryTrace, secure)
+	require.ErrorContains(t, retry.ActivateGeneration(ctx, activationTarget, activationDigest, 0), "already active")
+	require.NotEqual(t, pid, retryTrace.query(t, "rollback").pid)
+	require.Equal(t, []string{"begin", "rollback", "unlock"}, retryTrace.controls())
 }
