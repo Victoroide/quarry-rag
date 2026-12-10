@@ -129,22 +129,38 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 
 func BenchmarkDiverseSelectionNearDuplicates(b *testing.B) {
 	const section = "The regional receiving team records each shipment on arrival and reviews the intake entry with the depot supervisor. The signed manifest lists %d containers for handling. "
-	in := make([]domain.ScoredChunk, 100)
-	for i := range in {
-		var body strings.Builder
-		for j := range 12 {
-			fmt.Fprintf(&body, section, 100+i*12+j)
+	for _, withLines := range []bool{false, true} {
+		in := make([]domain.ScoredChunk, 100)
+		for i := range in {
+			var body strings.Builder
+			for j := range 12 {
+				fmt.Fprintf(&body, section, 100+i*12+j)
+			}
+			id := fmt.Sprintf("doc-%d", i)
+			in[i] = domain.ScoredChunk{
+				Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID(id), Text: body.String()},
+				Score: .9,
+			}
+			if withLines {
+				// Each section sits on its own source line.
+				in[i].Chunk.Text, in[i].Chunk.SourceLineBoundaries = chunkWithLines(strings.ReplaceAll(strings.TrimSpace(body.String()), "handling. ", "handling.\n"))
+			}
 		}
-		id := fmt.Sprintf("doc-%d", i)
-		in[i] = domain.ScoredChunk{
-			Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID(id), Text: body.String()},
-			Score: .9,
+		name := "without lines"
+		if withLines {
+			name = "with lines"
 		}
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, _, err := trimChunksForSynthesis(b.Context(), in, 2400, .55, config.SynthesisContextPolicyDiverse, nil); err != nil {
-			b.Fatal(err)
-		}
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var lines []string
+				if withLines {
+					lines = buildLineViews(in)
+				}
+				if _, _, err := trimChunksForSynthesis(b.Context(), in, 2400, .55, config.SynthesisContextPolicyDiverse, lines); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

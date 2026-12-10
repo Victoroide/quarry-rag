@@ -1,5 +1,5 @@
 {
-  "version": "meaning-bearing-pairs-v1",
+  "version": "meaning-bearing-pairs-v2",
   "pairs": [
     {
       "id": "legacy-negation-forward",
@@ -2398,6 +2398,1302 @@
       "category": "numbers",
       "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. © 2024 — 2049 Pallets, only six were wet.",
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. © 2024 — 2048 Pallets, only six were wet. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-isolated-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-range-spaced-isolated-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-range-spaced-isolated-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-range-spaced-isolated-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-range-spaced-inline-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 24 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 25 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-inline-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 25 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 24 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-inline-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 24 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 25 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-inline-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 25 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Pages 20 – 24 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-edge-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Pages 20 – 24\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "excerpt": "Pages 20 – 25\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-edge-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPages 20 – 25",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPages 20 – 24",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-edge-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Pages 20 – 24\nInspectors reviewed the intake logs and confirmed that the s",
+      "excerpt": "Pages 20 – 25\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-edge-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPages 20 – 25",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPages 20 – 24",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-quantity-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-quantity-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-quantity-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-quantity-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-before-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 24\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 25\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-before-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 25\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 24\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-before-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 24\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 25\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-before-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 25\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPages 20 – 24\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-after-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-after-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-after-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-range-spaced-open-after-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 25\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPages 20 – 24\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-isolated-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-word-isolated-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-word-isolated-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-word-isolated-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-word-inline-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 48, continued Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 49, continued Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-inline-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 49, continued Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 48, continued Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-inline-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 48, continued Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 49, continued Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-inline-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 49, continued Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 of 48, continued Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-edge-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Page 3 of 48, continued\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "excerpt": "Page 3 of 49, continued\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-edge-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 of 49, continued",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 of 48, continued",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-edge-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Page 3 of 48, continued\nInspectors reviewed the intake logs and confirmed that the s",
+      "excerpt": "Page 3 of 49, continued\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-edge-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 of 49, continued",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 of 48, continued",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-quantity-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-quantity-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-quantity-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-quantity-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-before-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 48, continued\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 49, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-before-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 49, continued\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 48, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-before-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 48, continued\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 49, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-before-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 49, continued\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 of 48, continued\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-after-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-after-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-after-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-word-open-after-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 49, continued\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 of 48, continued\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-isolated-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-isolated-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-isolated-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-isolated-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-inline-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 10 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 11 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-inline-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 11 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 10 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-inline-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 10 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 11 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-inline-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 11 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 3 / 10 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-edge-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Page 3 / 10\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "excerpt": "Page 3 / 11\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-edge-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 / 11",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 / 10",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-edge-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Page 3 / 10\nInspectors reviewed the intake logs and confirmed that the s",
+      "excerpt": "Page 3 / 11\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-edge-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 / 11",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nPage 3 / 10",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-quantity-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-quantity-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-quantity-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-quantity-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-before-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 10\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 11\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-before-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 11\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 10\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-before-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 10\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 11\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-before-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 11\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nPage 3 / 10\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-after-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-after-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-after-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-total-spaced-slash-open-after-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 11\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nPage 3 / 10\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-isolated-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-framed-isolated-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-framed-isolated-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-framed-isolated-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-framed-inline-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 3 — Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 4 — Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-inline-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 4 — Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 3 — Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-inline-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 3 — Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 4 — Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-inline-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 4 — Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. — 3 — Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-edge-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "— 3 —\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "excerpt": "— 4 —\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-edge-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n— 4 —",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n— 3 —",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-edge-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "— 3 —\nInspectors reviewed the intake logs and confirmed that the s",
+      "excerpt": "— 4 —\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-edge-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n— 4 —",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n— 3 —",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-quantity-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 — and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 — and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-quantity-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 — and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 — and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-quantity-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 — and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 — and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-quantity-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 — and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 — and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-before-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 3 —\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 4 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-before-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 4 —\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 3 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-before-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 3 —\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 4 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-before-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 4 —\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n— 3 —\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-after-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-after-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-after-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-framed-open-after-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 4 —\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n— 3 —\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-isolated-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-count-cjk-isolated-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-count-cjk-isolated-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-count-cjk-isolated-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-page-count-cjk-inline-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 3页 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 4页 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-inline-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 4页 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 3页 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-inline-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 3页 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 4页 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-inline-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 4页 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. 3页 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-edge-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "3页\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "excerpt": "4页\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-edge-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n4页",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n3页",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-edge-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "3页\nInspectors reviewed the intake logs and confirmed that the s",
+      "excerpt": "4页\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-edge-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n4页",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\n3页",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-quantity-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-quantity-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-quantity-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-quantity-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-before-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n3页\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n4页\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-before-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n4页\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n3页\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-before-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n3页\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n4页\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-before-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n4页\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\n3页\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-after-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-after-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-after-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-page-count-cjk-open-after-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n4页\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n3页\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-isolated-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-isolated-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-isolated-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-isolated-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-inline-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2024 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2025 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-inline-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2025 Keep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2024 Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-inline-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2024 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2025 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-inline-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2025 Keep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Copyright 2019 – 2024 Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-edge-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Copyright 2019 – 2024\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "excerpt": "Copyright 2019 – 2025\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-edge-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nCopyright 2019 – 2025",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nCopyright 2019 – 2024",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-edge-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Copyright 2019 – 2024\nInspectors reviewed the intake logs and confirmed that the s",
+      "excerpt": "Copyright 2019 – 2025\nInspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-edge-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nCopyright 2019 – 2025",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Keep this copy with the files in the records office.\nCopyright 2019 – 2024",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-quantity-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-quantity-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025 and 12 pallets\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-quantity-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-quantity-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025 and 12 pallets\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024 and 12 pallets\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-before-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2024\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2025\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-before-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2025\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2024\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-before-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2024\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2025\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-before-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2025\nKeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements and\nCopyright 2019 – 2024\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-after-uncut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-after-uncut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nkeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nkeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-after-cut-forward",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nkeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "reference-line-copyright-range-spaced-open-after-cut-reverse",
+      "category": "reference-line",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2025\nkeep this copy with the f",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nkeep this copy with the files in the records office.",
       "candidate_cut": true,
       "meaning_bearing": true
     }
