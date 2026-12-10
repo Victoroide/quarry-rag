@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/google/uuid"
@@ -393,9 +394,7 @@ func TestPGVectorSearchErrorTelemetryRedaction(t *testing.T) {
 	v.table = missingTable
 
 	var logs bytes.Buffer
-	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	recorder := tracetest.NewSpanRecorder()
 	prevTracer := otel.GetTracerProvider()
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))

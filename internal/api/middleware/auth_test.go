@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 )
 
 func TestEitherRotationTokenIsAccepted(t *testing.T) {
@@ -87,9 +89,7 @@ func TestServiceTokenDigestsAreCapturedAtSetup(t *testing.T) {
 
 func TestServiceAuthStateLogsOnlyTokenCount(t *testing.T) {
 	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 	for _, tokens := range [][]string{nil, {"private-first", "private-second"}} {
 		logs.Reset()
 		LogServiceAuthState(tokens)

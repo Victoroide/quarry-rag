@@ -14,6 +14,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
 	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,9 +64,7 @@ func (requestLogPanicStore) ListDocuments(context.Context) ([]domain.DocumentRef
 func TestRouterCorrelatesPanicLogs(t *testing.T) {
 	router := NewRouter(&RouterDeps{Config: &config.Config{ServiceTokens: []string{"secret"}}, ChunkStore: requestLogPanicStore{}})
 	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(&output, nil))))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&output, nil))))
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/documents", http.NoBody)
 	req.Header.Set("X-Service-Token", "secret")
 	req.Header.Set("X-Request-ID", "listing-123")

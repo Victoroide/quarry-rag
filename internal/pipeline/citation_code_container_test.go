@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -395,8 +396,7 @@ func TestPreserveCodeOffSkipsStructureLimit(t *testing.T) {
 	} {
 		wantAnswer, want := VerifyCitations(answer, citationEvidence("first station open"))
 		var logs strings.Builder
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 		for _, streaming := range []bool{false, true} {
 			got, citations := preservingFinalize(t, answer, 1, streaming, false)
 			if !streaming {
@@ -406,7 +406,6 @@ func TestPreserveCodeOffSkipsStructureLimit(t *testing.T) {
 				require.NotContains(t, got, "[9]")
 			}
 		}
-		slog.SetDefault(previous)
 		require.Empty(t, logs.String())
 	}
 }
@@ -414,9 +413,7 @@ func TestPreserveCodeOffSkipsStructureLimit(t *testing.T) {
 func TestFinalizeCitationsLogsStructureLimit(t *testing.T) {
 	answer := strings.Repeat(">", maxCodeStructureDepth+1) + " secret text [1]"
 	var logs strings.Builder
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
 	for _, streaming := range []bool{false, true} {
 		logs.Reset()
 		got, citations := preservingFinalize(t, answer, 1, streaming, true)

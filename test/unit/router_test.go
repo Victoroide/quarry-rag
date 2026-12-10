@@ -3,12 +3,12 @@ package unit
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"log/slog"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,9 +32,7 @@ func TestRouteSynthesisPolicies(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			old, flags := slog.Default(), log.Flags()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-			t.Cleanup(func() { slog.SetDefault(old); log.SetFlags(flags) })
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 			cfg := &config.Config{BedrockPrimaryModel: "primary", BedrockFallbackModel: "fallback", SynthesisModel: tt.policy}
 			modelID, reason := llm.Route(cfg, llm.RoutingRequest{TaskType: llm.TaskSynthesis, ContextTokens: tt.tokens, MultiNeed: tt.multiNeed})
 			require.Equal(t, tt.modelID, modelID)
