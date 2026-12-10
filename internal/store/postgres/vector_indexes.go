@@ -49,7 +49,7 @@ func (c *Client) ensureExactScopeIndexes(ctx context.Context, tableName string) 
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if _, unlockErr := conn.Exec(cleanupCtx, `SELECT pg_advisory_unlock($1)`, vectorIndexLockID); unlockErr != nil {
-			_ = conn.Conn().Close(cleanupCtx)
+			endDedicatedSession(cleanupCtx, conn.Conn())
 		}
 	}()
 	if _, err = conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, vectorIndexLockID); err != nil {

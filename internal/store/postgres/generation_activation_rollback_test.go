@@ -49,6 +49,9 @@ type activationSocket struct {
 	stopWatchdog context.CancelFunc
 	closed       chan struct{}
 	closeOnce    sync.Once
+	skipDials    atomic.Int32
+	attached     atomic.Bool
+	wrapConn     func(net.Conn) net.Conn
 }
 
 func (s *activationSocket) Close() error {
@@ -126,13 +129,26 @@ type activationQuery struct {
 }
 
 type activationTrace struct {
+	mu            sync.Mutex
 	queries       []activationQuery
 	cancelOnLock  context.CancelFunc
 	faultSQL      string
+	faultPrefix   bool
 	mode          activationFaultMode
 	faultConn     atomic.Pointer[pgx.Conn]
 	parkCancel    atomic.Bool
 	releaseCancel <-chan struct{}
+	onQueryStart  func(ctx context.Context, conn *pgx.Conn, sql string)
+}
+
+func (tr *activationTrace) matchesFault(sql string) bool {
+	if tr.faultSQL == "" {
+		return false
+	}
+	if tr.faultPrefix {
+		return strings.HasPrefix(sql, tr.faultSQL)
+	}
+	return sql == tr.faultSQL
 }
 
 func (tr *activationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -141,7 +157,10 @@ func (tr *activationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		sql: data.SQL, pid: conn.PgConn().PID(), started: time.Now(), deadline: deadline,
 		value: ctx.Value(activationValueKey{}), entryErr: ctx.Err(),
 	}
-	if tr.faultSQL != "" && data.SQL == tr.faultSQL {
+	if tr.onQueryStart != nil {
+		tr.onQueryStart(ctx, conn, data.SQL)
+	}
+	if tr.matchesFault(data.SQL) {
 		transport := conn.PgConn().Conn()
 		if secure, ok := transport.(*tls.Conn); ok {
 			transport = secure.NetConn()
@@ -165,14 +184,19 @@ func (tr *activationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 	query, _ := ctx.Value(activationQueryKey{}).(activationQuery)
 	query.tag = data.CommandTag.String()
 	query.err = data.Err
+	tr.mu.Lock()
 	tr.queries = append(tr.queries, query)
-	if tr.cancelOnLock != nil && data.Err == nil &&
+	cancelOnLock := tr.cancelOnLock
+	tr.mu.Unlock()
+	if cancelOnLock != nil && data.Err == nil &&
 		strings.Contains(query.sql, "FROM vector_generations") && strings.HasSuffix(query.sql, "FOR UPDATE") {
-		tr.cancelOnLock()
+		cancelOnLock()
 	}
 }
 
 func (tr *activationTrace) controls() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
 	var result []string
 	for _, query := range tr.queries {
 		switch {
@@ -189,6 +213,8 @@ func (tr *activationTrace) controls() []string {
 
 func (tr *activationTrace) query(t *testing.T, sql string) activationQuery {
 	t.Helper()
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
 	for _, query := range tr.queries {
 		if query.sql == sql {
 			return query
@@ -210,9 +236,18 @@ func activationFaultClient(t *testing.T, dsn string, trace *activationTrace, sec
 		dial := cfg.ConnConfig.DialFunc
 		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			if socket, ok := ctx.Value(activationSocketKey{}).(*activationSocket); ok {
+				if socket.skipDials.Add(-1) >= 0 {
+					return dial(ctx, network, address)
+				}
+				if !socket.attached.CompareAndSwap(false, true) {
+					return dial(ctx, network, address)
+				}
 				conn, err := dial(ctx, network, address)
 				if err != nil {
 					return nil, err
+				}
+				if socket.wrapConn != nil {
+					conn = socket.wrapConn(conn)
 				}
 				socket.Conn = conn
 				return socket, nil

@@ -1410,15 +1410,24 @@ func snapshotHeldClaim(ctx context.Context, t *testing.T, owner *Client, id doma
 
 func dedicatedHeldClaim(t *testing.T, c *Client, legacyOnly bool) (heldRelease, *pgx.Conn, func()) {
 	t.Helper()
+	return dedicatedHeldClaimWithSocket(t, c, legacyOnly, nil)
+}
+
+func dedicatedHeldClaimWithSocket(t *testing.T, c *Client, legacyOnly bool, socket *activationSocket) (heldRelease, *pgx.Conn, func()) {
+	t.Helper()
 	guard, closeGuard, err := c.AcquireHeldRecoveryWriter(t.Context())
 	require.NoError(t, err)
 	closeGuard = sync.OnceFunc(closeGuard)
 	t.Cleanup(closeGuard)
 	config := c.Pool.Config().ConnConfig
-	conn, err := pgx.ConnectConfig(t.Context(), config)
+	connCtx := t.Context()
+	if socket != nil {
+		connCtx = context.WithValue(connCtx, activationSocketKey{}, socket)
+	}
+	conn, err := pgx.ConnectConfig(connCtx, config)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
-	return heldRelease{db: conn, outcome: guard, legacyOnly: legacyOnly, claimConnConfig: config}, conn, closeGuard
+	return heldRelease{db: conn, session: conn, outcome: guard, legacyOnly: legacyOnly, claimConnConfig: config}, conn, closeGuard
 }
 
 func heldSourceOps(t *testing.T, keys *[]string) domain.DeleteOperations {
