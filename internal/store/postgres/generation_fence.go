@@ -13,10 +13,13 @@ import (
 )
 
 const reindexLockNamespace = 0x71726569
-const generationActivationRollbackTimeout = 3 * time.Second
+const generationFenceRollbackTimeout = 3 * time.Second
 
 // GenerationFence owns the exclusive operation lock for the physical target
 // registered to a generation. A physical target can have only one generation.
+// A method, or a ledger method on its session, that finds the session lost
+// closes the socket before it returns, so PostgreSQL releases the lock without
+// waiting for Close or for pgx's asynchronous cleanup.
 type GenerationFence struct {
 	conn *pgx.Conn
 	name string
@@ -26,7 +29,7 @@ type GenerationFence struct {
 
 // Ledger uses the session that owns the target lock for every checkpoint.
 func (f *GenerationFence) Ledger() GenerationLedger {
-	return GenerationLedger{db: f.conn, prefix: f.prefix}
+	return GenerationLedger{db: f.conn, prefix: f.prefix, session: f.conn}
 }
 
 // FenceGeneration excludes other staging, verification and cutover operations.
@@ -63,8 +66,10 @@ func (f *GenerationFence) Close(ctx context.Context) {
 	closeFenceConnection(ctx, f.conn)
 }
 
-func (f *GenerationFence) rollbackActivation(ctx context.Context, tx pgx.Tx) {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), generationActivationRollbackTimeout)
+// rollbackFenceTx rolls back a transaction on the fence session within its own
+// deadline and ends the session when the rollback cannot be confirmed.
+func (f *GenerationFence) rollbackFenceTx(ctx context.Context, tx pgx.Tx) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), generationFenceRollbackTimeout)
 	defer cancel()
 	if err := tx.Rollback(cleanupCtx); err == nil || errors.Is(err, pgx.ErrTxClosed) {
 		return
@@ -112,6 +117,7 @@ type ActiveCleanupBatch struct {
 
 // ActiveCleanupBatch reads the unresolved batch for the held freeze, if any.
 func (f *GenerationFence) ActiveCleanupBatch(ctx context.Context, epoch time.Time) (*ActiveCleanupBatch, error) {
+	defer endLostSession(f.conn)
 	var batch ActiveCleanupBatch
 	var reservation, sender uuid.NullUUID
 	if err := f.conn.QueryRow(ctx, `SELECT active_cleanup_ids, active_cleanup_reservation, active_cleanup_sender FROM `+f.prefix+`vector_state WHERE `+activeCleanupEpoch,
@@ -132,6 +138,7 @@ func (f *GenerationFence) ActiveCleanupBatch(ctx context.Context, epoch time.Tim
 
 // ReserveActiveCleanup commits an exact batch before the caller contacts Pinecone.
 func (f *GenerationFence) ReserveActiveCleanup(ctx context.Context, epoch time.Time, target, host string, profile domain.EmbeddingProfile, ids []string, sender uuid.UUID) (uuid.UUID, error) {
+	defer endLostSession(f.conn)
 	if err := ctx.Err(); err != nil {
 		return uuid.Nil, err
 	}
@@ -145,7 +152,7 @@ func (f *GenerationFence) ReserveActiveCleanup(ctx context.Context, epoch time.T
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("postgres: start active cleanup reservation: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer f.rollbackFenceTx(ctx, tx)
 	var reservation uuid.UUID
 	err = tx.QueryRow(ctx, `UPDATE `+f.prefix+`vector_state SET active_cleanup_ids=$3, active_cleanup_reservation=gen_random_uuid(), active_cleanup_sender=$4
  WHERE `+activeCleanupEpoch+` AND active_cleanup_reservation IS NULL RETURNING active_cleanup_reservation`,
@@ -168,6 +175,7 @@ func (f *GenerationFence) ReserveActiveCleanup(ctx context.Context, epoch time.T
 
 // ClearActiveCleanup clears only the acknowledged or externally settled batch.
 func (f *GenerationFence) ClearActiveCleanup(ctx context.Context, epoch time.Time, reservation uuid.UUID, ids []string, sender uuid.UUID) error {
+	defer endLostSession(f.conn)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -188,6 +196,7 @@ func (f *GenerationFence) ClearActiveCleanup(ctx context.Context, epoch time.Tim
 // RequireAcknowledged blocks staging until an operator confirms settlement of
 // the write currently recorded for this generation.
 func (f *GenerationFence) RequireAcknowledged(ctx context.Context, confirmation uuid.UUID) error {
+	defer endLostSession(f.conn)
 	row, err := readGeneration(ctx, f.conn, f.name, "")
 	if err != nil {
 		return err
@@ -212,6 +221,7 @@ func (f *GenerationFence) RequireAcknowledged(ctx context.Context, confirmation 
 // when the target acknowledges that write. If either response is lost, the
 // durable journal determines whether the next invocation can proceed.
 func (f *GenerationFence) Write(ctx context.Context, write func() error) error {
+	defer endLostSession(f.conn)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

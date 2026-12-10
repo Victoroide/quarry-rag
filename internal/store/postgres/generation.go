@@ -201,6 +201,9 @@ type GenerationLedger struct {
 	// prefix qualifies vector_state with the bound metadata schema. It is
 	// empty when the schema is resolved through the search path.
 	prefix string
+	// session is the fence session that owns the generation lock, or nil when
+	// the ledger runs on the pool.
+	session *pgx.Conn
 }
 
 func (c *Client) checkVectorWriterState(ctx context.Context, q queryRower) error {
@@ -702,11 +705,12 @@ func (c *Client) RecordVerification(ctx context.Context, generation, corpusDiges
 
 // BeginVerification revokes any approval before checking the target again.
 func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, error) {
+	defer endLostSession(f.conn)
 	tx, err := f.conn.Begin(ctx)
 	if err != nil {
 		return time.Time{}, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer f.rollbackFenceTx(ctx, tx)
 	state, err := lockVectorState(ctx, tx, f.prefix)
 	if err != nil {
 		return time.Time{}, err
@@ -729,6 +733,7 @@ func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, err
 
 // RecordVerification approves this target only under the same writer freeze.
 func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.Time, corpusDigest string, report json.RawMessage) error {
+	defer endLostSession(f.conn)
 	if corpusDigest == "" {
 		return errors.New("postgres: a verification needs a corpus digest")
 	}
@@ -736,7 +741,7 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer f.rollbackFenceTx(ctx, tx)
 	state, err := lockVectorState(ctx, tx, f.prefix)
 	if err != nil {
 		return err
@@ -812,12 +817,13 @@ func (c *Client) ActivateGeneration(ctx context.Context, name, corpusDigest stri
 
 // Activate makes the fenced target active.
 func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, window time.Duration) error {
+	defer endLostSession(f.conn)
 	name := f.name
 	tx, err := f.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer f.rollbackActivation(ctx, tx)
+	defer f.rollbackFenceTx(ctx, tx)
 	state, err := lockVectorState(ctx, tx, f.prefix)
 	if err != nil {
 		return err
@@ -861,11 +867,8 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 		return fmt.Errorf("postgres: record active generation: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		if f.conn.IsClosed() {
-			// The COMMIT outcome is unknown. End the session now so PostgreSQL
-			// releases the fence; the caller checks the active generation.
-			discardTransport(f.conn)
-		}
+		// The COMMIT outcome may be unknown. A lost session is ended by the
+		// deferred discard; the caller checks the active generation.
 		return err
 	}
 	return nil
@@ -894,6 +897,7 @@ func guardGenerationWrite(ctx context.Context, tx pgx.Tx, prefix, generation str
 
 // GenerationCheckpoints returns the ledger entries for the supplied documents.
 func (l GenerationLedger) GenerationCheckpoints(ctx context.Context, generation string, documentIDs []string) (map[string]Checkpoint, error) {
+	defer endLostSession(l.session)
 	out := make(map[string]Checkpoint, len(documentIDs))
 	if len(documentIDs) == 0 {
 		return out, nil
@@ -919,11 +923,12 @@ func (l GenerationLedger) GenerationCheckpoints(ctx context.Context, generation 
 // until completion, so an interrupted write never strands a key the ledger
 // cannot find.
 func (l GenerationLedger) BeginGenerationDocument(ctx context.Context, generation, documentID string, chunkIDs []string) ([]string, error) {
+	defer endLostSession(l.session)
 	tx, err := l.db.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if guardErr := guardGenerationWrite(ctx, tx, l.prefix, generation); guardErr != nil {
 		return nil, guardErr
 	}
@@ -946,6 +951,7 @@ func (l GenerationLedger) BeginGenerationDocument(ctx context.Context, generatio
 
 // CompleteGenerationDocument marks a document's target keys current for a source revision.
 func (l GenerationLedger) CompleteGenerationDocument(ctx context.Context, generation, documentID, revision, incarnation string, chunkIDs []string, copied, embedded int) error {
+	defer endLostSession(l.session)
 	if revision == "" || incarnation == "" {
 		return errors.New("postgres: a checkpoint needs a source revision and incarnation")
 	}
@@ -953,7 +959,7 @@ func (l GenerationLedger) CompleteGenerationDocument(ctx context.Context, genera
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if guardErr := guardGenerationWrite(ctx, tx, l.prefix, generation); guardErr != nil {
 		return guardErr
 	}
@@ -983,6 +989,7 @@ func (c *Client) CountGenerationDocuments(ctx context.Context, generation string
 // OrphanedGenerationDocuments lists ledger entries whose document is no longer
 // an eligible completed document in the source, so their target keys must be removed.
 func (l GenerationLedger) OrphanedGenerationDocuments(ctx context.Context, generation string, limit int) ([]Checkpoint, error) {
+	defer endLostSession(l.session)
 	rows, err := l.db.Query(ctx, `SELECT l.document_id::text, l.source_revision, COALESCE(l.incarnation::text, ''), l.chunk_ids, l.complete, l.copied, l.embedded
  `+orphanedLedger+` ORDER BY l.document_id LIMIT $2`, generation, limit)
 	if err != nil {
@@ -1005,6 +1012,7 @@ const orphanedLedger = `FROM vector_generation_documents l
 
 // HasOrphanedGenerationDocuments checks for remaining cleanup without loading keys.
 func (l GenerationLedger) HasOrphanedGenerationDocuments(ctx context.Context, generation string) (bool, error) {
+	defer endLostSession(l.session)
 	var found bool
 	err := l.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 `+orphanedLedger+`)`, generation).Scan(&found)
 	return found, err
@@ -1013,6 +1021,7 @@ func (l GenerationLedger) HasOrphanedGenerationDocuments(ctx context.Context, ge
 // CountOrphanedGenerationDocuments counts every ledger entry whose document is
 // no longer an eligible source, without loading its keys.
 func (l GenerationLedger) CountOrphanedGenerationDocuments(ctx context.Context, generation string) (int, error) {
+	defer endLostSession(l.session)
 	var n int
 	if err := l.db.QueryRow(ctx, `SELECT count(*) `+orphanedLedger, generation).Scan(&n); err != nil {
 		return 0, fmt.Errorf("postgres: count orphaned generation documents: %w", err)
@@ -1022,11 +1031,12 @@ func (l GenerationLedger) CountOrphanedGenerationDocuments(ctx context.Context, 
 
 // ForgetGenerationDocument removes a ledger entry after its target keys are gone.
 func (l GenerationLedger) ForgetGenerationDocument(ctx context.Context, generation, documentID string) error {
+	defer endLostSession(l.session)
 	tx, err := l.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	if guardErr := guardGenerationWrite(ctx, tx, l.prefix, generation); guardErr != nil {
 		return guardErr
 	}
