@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -134,8 +135,8 @@ func validateQueryRequest(req *QueryRequest) *APIError {
 	default:
 		return &APIError{Error: "validation", Message: "mode must be auto, local or global"}
 	}
-	if req.MaxChunks < 0 || req.MaxChunks > 100 {
-		return &APIError{Error: "validation", Message: "max_chunks must be between 0 and 100"}
+	if req.MaxChunks < 0 || req.MaxChunks > domain.MaxQueryChunks {
+		return &APIError{Error: "validation", Message: fmt.Sprintf("max_chunks must be between 0 and %d", domain.MaxQueryChunks)}
 	}
 	var apiErr *APIError
 	req.FilterDocType, apiErr = validateDocType(req.FilterDocType)

@@ -11,3 +11,7 @@ const (
 	// FinishReasonEvidenceOnly identifies completion with selected evidence.
 	FinishReasonEvidenceOnly = "evidence_only"
 )
+
+// MaxQueryChunks is the largest max_chunks a query may request and the
+// largest MAX_CHUNKS_PER_QUERY setting.
+const MaxQueryChunks = 100
