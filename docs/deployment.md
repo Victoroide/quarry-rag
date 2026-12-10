@@ -796,8 +796,10 @@ serving and cleanup logins as part of the [serving role setup](grant-catalog.md#
    activation could not be confirmed, check the active generation before retrying.
 
    After an activation refusal, rollback has its own three-second deadline.
-   If rollback or the commit response is lost, the command closes its dedicated
-   connection before returning, and PostgreSQL releases the advisory lock as
+   If any database response is lost while the command holds the generation
+   lock, including the activation's begin, rollback or commit response and any
+   staging or verification checkpoint, the command closes its dedicated
+   connection before reporting, and PostgreSQL releases the advisory lock as
    the old session ends.
 6. Deploy every replica sharing the queue with `VECTOR_GENERATION` set to the new
    generation, the matching embedding deployment and extraction settings, and
