@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"math"
@@ -1625,4 +1627,178 @@ func TestDiagnosticFallbackKeepsFailureThroughPassingOutput(t *testing.T) {
 		"testreport: diagnostic storage: create failed\n",
 	)
 	requireAbsent(t, stderr.String(), "OMITTED", errTestSpool.Error())
+}
+
+// literalCell is how a cell's source must read once decoded: the text itself,
+// except that a line break is shown as a visible \n or \r so the row stays on
+// one source line.
+func literalCell(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", `\n`)
+	text = strings.ReplaceAll(text, "\n", `\n`)
+	return strings.ReplaceAll(text, "\r", `\r`)
+}
+
+// tableCells splits one table row into its decoded cells and reports a row
+// that does not have exactly the structural pipes of a table with the given
+// number of columns, or that holds a raw line break, backslash, colon or www.
+// prefix, from which an autolink would be built.
+func tableCells(t *testing.T, row string, columns int) []string {
+	t.Helper()
+	if got := strings.Count(row, "|"); got != columns+1 {
+		t.Errorf("row has %d pipes, want %d:\n%q", got, columns+1, row)
+		return nil
+	}
+	if strings.ContainsAny(row, "\r\n\\:") || strings.Contains(row, "www.") {
+		t.Errorf("row has a raw line break, backslash, colon or www. prefix:\n%q", row)
+	}
+	cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(row, "| "), " |"), " | ")
+	if len(cells) != columns {
+		t.Errorf("row has %d cells, want %d:\n%q", len(cells), columns, row)
+		return nil
+	}
+	return cells
+}
+
+func TestSummaryEscapesMarkdownTableText(t *testing.T) {
+	names := []string{
+		"left|right", "|lead", "trail|", "|", "||",
+		`a\|b`, `a\\|b`, `a\\\|b`, `a\\\\|b`, `x\`, `\`,
+		"&#124;", "&amp;|&", "&#92;|", "`code|x`", "[link](u|v)", "![img](u|v)",
+		"<b>|<i>", "*em*|_u_|~~s~~", "*|*", "_|_", "~|~", "héllo|世界",
+		"crlf\r\nx|y", "lf\nx", "cr\rx", "mixed\n\r\r\nend", "ordinary",
+		strings.Repeat("|", 64),
+		"https://example.com/a_b", "https://example.com/?x=1&y=2", "http://h.example/~user/x*y!", "ftp://h/a_b|c",
+		"a www.x_y (www.x_y) *www.x_y", "mailto:a_b@example.com", ":", "://", "wwww.x_y", "www.www.x_y",
+	}
+	// Leading positions only: an autolink starts a www. address at the start
+	// of a cell, so these are package names and build identifiers themselves.
+	leading := []string{
+		"www.example.com/my_mod/pkg", "wwww.example.com/my_mod", "www.www.example.com/my_mod",
+		"(www.example.com/my_mod)", "https://example.com/a_b/pkg", "mailto:a_b@example.com/pkg",
+	}
+	const noTests = "example.test/none|here"
+	type namedTest struct{ pkg, top, child string }
+	var cases []namedTest
+	for i, name := range names {
+		// An import path holds no spaces, and a space would end the package
+		// name of an independent build identifier.
+		pkg := fmt.Sprintf("example.test/c%02d/%s", i, strings.ReplaceAll(name, " ", "_"))
+		topName, childName := "Test"+name, "Test"+name+"/"+name
+		if strings.Contains(name, "/") {
+			// A name with a slash is a subtest, so it cannot stand alone.
+			topName = fmt.Sprintf("TestParent%02d", i)
+			childName = topName + "/" + name
+		}
+		cases = append(cases, namedTest{pkg, topName, childName})
+	}
+	for i, pkg := range leading {
+		topName := fmt.Sprintf("TestLeading%02d", i)
+		cases = append(cases, namedTest{pkg, topName, topName + "/sub"})
+	}
+	var events []event
+	var top, children []string
+	elapsed, owner := map[string]float64{}, map[string]string{}
+	for i, c := range cases {
+		pkg, topName, childName := c.pkg, c.top, c.child
+		fast := 1 + float64(i)/8 + 0.005
+		elapsed[topName], elapsed[childName], elapsed[pkg] = fast+100, fast, fast+200
+		owner[topName], owner[childName] = pkg, pkg
+		events = append(events,
+			event{Action: "pass", Package: pkg, Test: topName, Elapsed: fast + 100},
+			event{Action: "pass", Package: pkg, Test: childName, Elapsed: fast},
+			event{Action: "build-fail", ImportPath: pkg + " [other.test]"},
+			event{Action: "pass", Package: pkg, Elapsed: fast + 200},
+		)
+		top, children = append(top, topName), append(children, childName)
+	}
+	events = append(events,
+		event{Action: "output", Package: noTests, Output: "?   \t" + noTests + "\t[no test files]\n"},
+		event{Action: "skip", Package: noTests},
+	)
+	code, stdout, stderr := reportInBothModes(t, stream(t, events...), "-slowest", "1000",
+		"-module-cache", "a|b https://example.com/a_b www.x_y", "-build-cache", `x\|`)
+	if code != 1 {
+		t.Fatalf("exit status = %d, want 1 for the independent builds\nstderr:\n%s", code, stderr)
+	}
+	requireContains(t, "summary", stdout,
+		fmt.Sprintf("| %d | 0 | %d | 1 | 0 |", len(cases), len(cases)),
+		"### Packages without test files (1)\n\n- "+noTests+"\n")
+	requireContains(t, "progress", stderr, "BUILD FAIL\t"+cases[0].pkg+" [other.test]\n")
+
+	rows := tableRows(t, stdout, "Packages")
+	if len(rows) != 2*len(cases)+1 {
+		t.Fatalf("package table has %d rows, want %d:\n%s", len(rows), 2*len(cases)+1, stdout)
+	}
+	got := map[string]string{}
+	for _, row := range rows {
+		if cells := tableCells(t, row, 3); cells != nil {
+			got[html.UnescapeString(cells[0])+"\x00"+cells[1]] = cells[2]
+		}
+	}
+	want := map[string]string{literalCell(noTests) + "\x00no test files": "0.00"}
+	for _, c := range cases {
+		pkg := c.pkg
+		want[literalCell(pkg)+"\x00pass"] = seconds(elapsed[pkg])
+		want[literalCell(pkg+" [other.test]")+"\x00did not build"] = "0.00"
+	}
+	if len(got) != len(want) {
+		t.Errorf("package table decodes to %d distinct rows, want %d", len(got), len(want))
+	}
+	for key, wantSeconds := range want {
+		if got[key] != wantSeconds {
+			t.Errorf("package row %q seconds = %q, want %q", key, got[key], wantSeconds)
+		}
+	}
+
+	for title, list := range map[string][]string{"Slowest top-level tests": top, "Slowest subtests": children} {
+		ranked := slices.Clone(list)
+		slices.SortStableFunc(ranked, func(a, b string) int { return cmp.Compare(elapsed[b], elapsed[a]) })
+		table := tableRows(t, stdout, title)
+		if len(table) != len(ranked) {
+			t.Fatalf("%s has %d rows, want %d:\n%s", title, len(table), len(ranked), stdout)
+		}
+		for i, row := range table {
+			cells := tableCells(t, row, 3)
+			if cells == nil {
+				continue
+			}
+			if got := html.UnescapeString(cells[0]); got != literalCell(ranked[i]) {
+				t.Errorf("%s row %d test = %q, want %q", title, i, got, literalCell(ranked[i]))
+			}
+			if got := html.UnescapeString(cells[1]); got != literalCell(owner[ranked[i]]) {
+				t.Errorf("%s row %d package = %q, want %q", title, i, got, literalCell(owner[ranked[i]]))
+			}
+			if cells[2] != seconds(elapsed[ranked[i]]) {
+				t.Errorf("%s row %d seconds = %q, want %q", title, i, cells[2], seconds(elapsed[ranked[i]]))
+			}
+		}
+	}
+
+	_, cacheRows, found := strings.Cut(section(t, stdout, "Caches"), "|---|---|\n")
+	if !found {
+		t.Fatalf("cache table has no divider:\n%s", stdout)
+	}
+	var caches []string
+	for line := range strings.SplitSeq(strings.TrimSpace(cacheRows), "\n") {
+		if cells := tableCells(t, line, 2); cells != nil {
+			caches = append(caches, cells[0]+"="+html.UnescapeString(cells[1]))
+		}
+	}
+	if want := []string{`Go modules=a|b https://example.com/a_b www.x_y`, `Race build objects=x\|`}; !slices.Equal(caches, want) {
+		t.Errorf("cache rows = %q, want %q", caches, want)
+	}
+}
+
+func TestSummaryKeepsOrdinaryCellsReadable(t *testing.T) {
+	_, stdout, _ := reportInBothModes(t, stream(t,
+		event{Action: "pass", Package: module + "/ok", Test: "TestPlain", Elapsed: 0.5},
+		event{Action: "pass", Package: module + "/ok", Test: "TestPlain/sub case-1.x(y)", Elapsed: 0.25},
+		event{Action: "pass", Package: module + "/ok", Elapsed: 1},
+	))
+	requireContains(t, "summary", stdout,
+		"| "+module+"/ok | pass | 1.00 |",
+		"| TestPlain | "+module+"/ok | 0.50 |",
+		"| TestPlain/sub case-1.x(y) | "+module+"/ok | 0.25 |",
+		"| Go modules | not reported |",
+		"| Race build objects | not reported |")
 }
