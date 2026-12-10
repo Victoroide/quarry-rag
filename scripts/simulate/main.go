@@ -15,11 +15,15 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const baseURL = "http://localhost:8081"
+const (
+	baseURL = "http://localhost:8081"
+	// databaseOpenTimeout matches service startup and bounds the connection check.
+	databaseOpenTimeout = 30 * time.Second
+)
 
 // --- response types ---
 
@@ -287,20 +291,26 @@ func scenario3() {
 func verifyPostgres() {
 	fmt.Println("\n... Waiting 5 seconds for worker to process ...")
 	time.Sleep(5 * time.Second)
+	verifyDatabase(context.Background(), loadDatabaseURL())
+}
 
-	dbURL := loadDatabaseURL()
+// verifyDatabase opens the service's PostgreSQL client, which validates
+// DATABASE_URL before it starts a pool, and checks the ingested documents.
+func verifyDatabase(ctx context.Context, dbURL string) {
 	if dbURL == "" {
 		fmt.Println("WARNING: DATABASE_URL not found, skipping Postgres verification")
 		return
 	}
 
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
+	openCtx, cancel := context.WithTimeout(ctx, databaseOpenTimeout)
+	client, err := pgstore.NewClient(openCtx, dbURL)
+	cancel()
 	if err != nil {
-		fmt.Printf("WARNING: could not connect to Postgres: %v\n", err)
+		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, "could not open the PostgreSQL client")
 		return
 	}
-	defer pool.Close()
+	defer func() { _ = client.Close(ctx) }()
+	pool := client.Pool
 
 	// Check both documents
 	for _, docInfo := range []struct {
