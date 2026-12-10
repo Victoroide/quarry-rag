@@ -69,12 +69,16 @@ printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
 
 	root, err := filepath.Abs(repositoryRoot)
 	require.NoError(t, err)
-	packages, err := discover(t.Context(), root, "")
+	packages, err := discover(t.Context(), root, "", modulePatterns)
 	require.NoError(t, err)
 	want := make(map[string][]string)
+	wantDirs := make(map[string]string)
 	for _, pkg := range packages {
 		want[pkg.Path] = pkg.Targets
+		wantDirs[pkg.Path] = pkg.Directory
 	}
+	require.Contains(t, want, reporterPackage)
+	require.Equal(t, reporterDirectory, wantDirs[reporterPackage])
 
 	for _, test := range []struct {
 		budget    string
@@ -98,13 +102,20 @@ printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
 			require.True(t, ok, "missing packages output")
 			var entries []struct {
 				Package   string
+				Directory string
 				Inventory string
 				Timeout   int
 			}
 			require.NoError(t, json.Unmarshal([]byte(payload), &entries))
 
 			got := make(map[string][]string)
+			var sawReporter bool
 			for _, entry := range entries {
+				require.Equal(t, wantDirs[entry.Package], entry.Directory, "%s", entry.Package)
+				if entry.Package == reporterPackage {
+					require.Equal(t, reporterDirectory, entry.Directory)
+					sawReporter = true
+				}
 				require.NotEmpty(t, entry.Inventory)
 				rows := strings.Split(strings.TrimSuffix(entry.Inventory, "\n"), "\n")
 				require.Equal(t, len(rows)*test.allowance, entry.Timeout, "%s", entry.Package)
@@ -117,6 +128,7 @@ printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
 					got[pkg] = append(got[pkg], target)
 				}
 			}
+			require.True(t, sawReporter, "matrix omitted %s", reporterPackage)
 			require.Equal(t, want, got)
 		})
 	}
