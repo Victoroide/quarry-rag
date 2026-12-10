@@ -24,6 +24,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
+- Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and names the activated generation when only the report write fails after activation.
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
 - The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
