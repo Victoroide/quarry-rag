@@ -37,15 +37,15 @@ func VerifyStreamCitations(answer string, excerpts []domain.ScoredChunk) []Citat
 	return verifyCitationMarkers(answer, excerpts, nil)
 }
 
-// verifyCitationMarkers checks every in-range marker except those that start
-// inside a literal byte range; skipped markers stay in the sentence text.
+// verifyCitationMarkers checks every in-range marker except those that touch a
+// literal byte range; skipped markers stay in the sentence text.
 func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, literal [][2]int) []Citation {
 	citations := make([]Citation, 0)
 	excerptTokens := make(map[int]map[string]struct{})
 	var sentence strings.Builder
 	previous, byteOffset, runeOffset := 0, 0, 0
 	for _, match := range citationMarker.FindAllStringIndex(cleaned, -1) {
-		if inCitationCode(match[0], literal) {
+		if overlapsCitationCode(match[0], match[1], literal) {
 			continue
 		}
 		text := cleaned[previous:match[0]]
@@ -115,8 +115,8 @@ func cleanCitationMarkersForAssessment(answer string, count int) (string, *citat
 // cleanCitationMarkersInto removes or canonicalizes bracketed numbers. With
 // preserveCode, Markdown code is copied byte for byte, bracketed numbers inside
 // it are left alone, and the returned ranges locate that code in the cleaned
-// answer. A bracket that spans code is never a marker, because every code range
-// contains a backtick or tilde, so the ranges are never edited afterwards.
+// answer. A bracket that encloses code is never a marker, because indented code
+// can hold only digits and commas, so the ranges are never edited afterwards.
 func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup, preserveCode bool) (cleaned string, literal [][2]int) {
 	var code [][2]int
 	if preserveCode {
@@ -128,12 +128,15 @@ func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup
 		blocked bool
 	}
 	var stack []opening
+	// Openings below this depth enclose code copied since they were opened.
+	enclosing := 0
 	out := make([]byte, 0, len(answer))
 	for i := 0; i < len(answer); i++ {
 		if len(code) > 0 && i == code[0][0] {
 			start := len(out)
 			out = append(out, answer[code[0][0]:code[0][1]]...)
 			literal = append(literal, [2]int{start, len(out)})
+			enclosing = len(stack)
 			i = code[0][1] - 1
 			code = code[1:]
 			continue
@@ -148,7 +151,9 @@ func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup
 				continue
 			}
 			open := stack[len(stack)-1]
+			open.blocked = open.blocked || len(stack) <= enclosing
 			stack = stack[:len(stack)-1]
+			enclosing = min(enclosing, len(stack))
 			candidate := out[open.start:]
 			var match []int
 			if !open.blocked {
