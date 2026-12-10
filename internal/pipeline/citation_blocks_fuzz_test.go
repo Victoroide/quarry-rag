@@ -12,6 +12,7 @@ func FuzzContainerDepthBound(f *testing.F) {
 	for _, seed := range []string{
 		"> > > a", "- - - a", "1. - > 2) a", "- a\n  - b\n    - c\n      d", "> - a\n>   - b\n>     - c",
 		"-\t-\t-\ta", "* * *", "1.\n   2.\n      3. a", "  > - 1) x\r\n", "- ```\n  - >\n    ```", "10. a\n    11. b", "\t\t- a", ">\t>\t- a",
+		"> a\r>>> b", "-\r  -\r    - a",
 	} {
 		f.Add(seed)
 	}
@@ -20,7 +21,7 @@ func FuzzContainerDepthBound(f *testing.F) {
 			t.Skip()
 		}
 		bound := containerDepthBound(answer)
-		doc := blockParser().Parse(text.NewReader([]byte(answer)))
+		doc := blockParser().Parse(text.NewReader([]byte(lineFeedForm(answer))))
 		deepest, depth := 0, 0
 		_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 			switch node.Kind() {
@@ -55,8 +56,8 @@ func FuzzCodeBlocksMatchRenderedHTML(f *testing.F) {
 		}
 		ranges := markdownCodeBlocks(answer)
 		requireWellFormedCodeRanges(t, answer, ranges)
-		require.Len(t, ranges, renderedCodeBlockCount([]byte(answer)), "rendered code blocks in %q", answer)
+		require.Len(t, ranges, renderedCodeBlockCount([]byte(lineFeedForm(answer))), "rendered code blocks in %q", answer)
 		requireRangesCoverReference(t, answer, ranges)
-		requireCRLFEquivalence(t, answer)
+		requireLineEndingEquivalence(t, answer)
 	})
 }

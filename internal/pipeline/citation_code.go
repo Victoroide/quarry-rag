@@ -13,10 +13,10 @@ const asciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 // including list items and block quotes, as CommonMark 0.31.2 defines them,
 // and single-line inline code spans on the other lines. An unclosed fence ends
 // with its container, which at top level is the end of the text. HTML blocks
-// and HTML code elements are not code. Lines end at a line feed, so a carriage
-// return before it belongs to the line. Text longer than maxCodeStructureBytes,
-// or nested more than maxCodeStructureDepth containers deep, is not parsed and
-// is code as a whole, so nothing in it is ever edited.
+// and HTML code elements are not code. Lines end at a line feed, a carriage
+// return and line feed, or a carriage return alone. Text longer than
+// maxCodeStructureBytes, or nested more than maxCodeStructureDepth containers
+// deep, is not parsed and is code as a whole, so nothing in it is ever edited.
 func citationCodeRanges(text string) [][2]int {
 	if text == "" {
 		return nil
@@ -28,10 +28,7 @@ func citationCodeRanges(text string) [][2]int {
 	var spans [][2]int
 	next := 0
 	for lineStart := 0; lineStart < len(text); {
-		lineEnd := len(text)
-		if i := strings.IndexByte(text[lineStart:], '\n'); i >= 0 {
-			lineEnd = lineStart + i
-		}
+		lineEnd, following := lineBreak(text, lineStart)
 		for next < len(blocks) && blocks[next][1] <= lineStart {
 			next++
 		}
@@ -39,7 +36,7 @@ func citationCodeRanges(text string) [][2]int {
 		if next == len(blocks) || blocks[next][0] >= lineEnd {
 			spans = appendInlineCode(spans, text[lineStart:lineEnd], lineStart)
 		}
-		lineStart = lineEnd + 1
+		lineStart = following
 	}
 	return mergeCodeRanges(blocks, spans)
 }

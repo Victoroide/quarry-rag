@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
@@ -268,7 +269,7 @@ func TestCitationCodeRangesLineEndingsAndBytes(t *testing.T) {
 		{"invalid UTF-8 before a span", "\xff `a[01]` [1]", []string{"`a[01]`"}},
 		{"multibyte list fence", "1. 档案:\n   ```\n   记录 [01]\n   ```\n2. 完成 [1].", []string{"```\n   记录 [01]\n   ```"}},
 		{"multibyte info string", "```档案\nx\n```", []string{"```档案\nx\n```"}},
-		{"lone carriage return stays in its line", "```\na\rb\n```\nThen [1].", []string{"```\na\rb\n```"}},
+		{"lone carriage return inside a fence", "```\na\rb\n```\nThen [1].", []string{"```\na\rb\n```"}},
 		{"CRLF indented code", "Example:\r\n\r\n    raw [01]\r\n\r\nThen [1].", []string{"raw [01]"}},
 		{"mixed endings", "- a\r\n  ```\n  x\r\n  ```\nThen [1].", []string{"```\n  x\r\n  ```"}},
 	} {
@@ -277,7 +278,7 @@ func TestCitationCodeRangesLineEndingsAndBytes(t *testing.T) {
 			require.Equal(t, tc.code, codeRangeTexts(tc.text, ranges))
 			requireWellFormedCodeRanges(t, tc.text, ranges)
 			require.False(t, inCitationCode(strings.LastIndex(tc.text, "[1]"), ranges))
-			requireCRLFEquivalence(t, tc.text)
+			requireLineEndingEquivalence(t, tc.text)
 		})
 	}
 	// A tab at every column before a fence and before indented code.
@@ -290,7 +291,7 @@ func TestCitationCodeRangesLineEndingsAndBytes(t *testing.T) {
 			ranges := citationCodeRanges(text)
 			requireWellFormedCodeRanges(t, text, ranges)
 			requireRangesCoverReference(t, text, ranges)
-			requireCRLFEquivalence(t, text)
+			requireLineEndingEquivalence(t, text)
 		}
 	}
 }
@@ -358,6 +359,17 @@ func TestCitationCodeRangesStructureLimits(t *testing.T) {
 				require.Equal(t, [][2]int{{0, len(answer)}}, citationCodeRanges(answer))
 			} else {
 				require.Equal(t, []string{"```\n" + quotes + "x [01]"}, codeRangeTexts(answer, citationCodeRanges(answer)))
+			}
+
+			cr := strings.ReplaceAll(answer, "\n", "\r")
+			for _, candidate := range []string{cr, "a\r" + cr} {
+				require.Equal(t, depth, containerDepthBound(candidate))
+				require.Equal(t, wantLimited, codeStructureLimited(candidate), depth)
+				if wantLimited {
+					require.Equal(t, [][2]int{{0, len(candidate)}}, citationCodeRanges(candidate))
+				} else {
+					require.Equal(t, []string{"```\r" + quotes + "x [01]"}, codeRangeTexts(candidate, citationCodeRanges(candidate)))
+				}
 			}
 		}
 	})
@@ -449,19 +461,21 @@ func adversarialShapes(size int) map[string]string {
 		}
 	}
 	return map[string]string{
-		"nested quotes":       repeat(strings.Repeat(">", 31) + " quoted text\n"),
-		"nested lists":        repeat(strings.Repeat("- ", 16) + "item\n"),
-		"mixed quotes+lists":  repeat(strings.Repeat("> - ", 8) + "item\n"),
-		"list staircase":      staircase.String()[:size],
-		"link references":     repeat("[label]: /url \"title\"\n"),
-		"many fences":         repeat("```\nx\n```\n"),
-		"unclosed fences":     repeat("- ```\n  x\n"),
-		"tab indent":          repeat("\t\t\t\tx\n"),
-		"backtick runs":       runs.String()[:size],
-		"blank lines":         repeat("\n"),
-		"indented code lines": repeat("    code [01]\n"),
-		"html blocks":         repeat("<div>\n```\n</div>\n\n"),
-		"empty items":         repeat("-\n\n"),
+		"nested quotes":         repeat(strings.Repeat(">", 31) + " quoted text\n"),
+		"nested lists":          repeat(strings.Repeat("- ", 16) + "item\n"),
+		"mixed quotes+lists":    repeat(strings.Repeat("> - ", 8) + "item\n"),
+		"list staircase":        staircase.String()[:size],
+		"link references":       repeat("[label]: /url \"title\"\n"),
+		"many fences":           repeat("```\nx\n```\n"),
+		"unclosed fences":       repeat("- ```\n  x\n"),
+		"tab indent":            repeat("\t\t\t\tx\n"),
+		"backtick runs":         runs.String()[:size],
+		"blank lines":           repeat("\n"),
+		"indented code lines":   repeat("    code [01]\n"),
+		"html blocks":           repeat("<div>\n```\n</div>\n\n"),
+		"empty items":           repeat("-\n\n"),
+		"lone carriage returns": repeat("\r"),
+		"carriage return lines": repeat("a\r"),
 	}
 }
 
@@ -478,6 +492,55 @@ func TestCitationCodeRangesLinearWithinLimits(t *testing.T) {
 			low, high := allocs(smallShapes[name]), allocs(text)
 			// Four times the input may cost about four times the allocations.
 			require.LessOrEqual(t, high, 5*low+50, "allocations grew faster than the input: %.0f -> %.0f", low, high)
+		})
+	}
+}
+
+func TestCitationCodeRangesLoneCarriageReturnLinearCost(t *testing.T) {
+	const (
+		size = maxCodeStructureBytes
+		runs = 5
+	)
+	repeat := func(unit string) string { return strings.Repeat(unit, size/len(unit)+1)[:size] }
+	minDuration := func(fn func()) time.Duration {
+		fn()
+		var best time.Duration
+		for i := range runs {
+			start := time.Now()
+			fn()
+			if d := time.Since(start); i == 0 || d < best {
+				best = d
+			}
+		}
+		return best
+	}
+	shapes := []struct {
+		name string
+		lf   string
+		cr   string
+	}{
+		{"blank lines", repeat("\n"), repeat("\r")},
+		{"word lines", repeat("a\n"), repeat("a\r")},
+		{"inline spans", repeat("`a`\n"), repeat("`a`\r")},
+		{"word lines before final lf", repeat("a\n"), repeat("a\r")[:size-1] + "\n"},
+	}
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			require.False(t, codeStructureLimited(shape.lf))
+			require.False(t, codeStructureLimited(shape.cr))
+			for _, target := range []struct {
+				name string
+				run  func(string)
+			}{
+				{"containerDepthBound", func(s string) { _ = containerDepthBound(s) }},
+				{"citationCodeRanges", func(s string) { _ = citationCodeRanges(s) }},
+			} {
+				t.Run(target.name, func(t *testing.T) {
+					lf := minDuration(func() { target.run(shape.lf) })
+					cr := minDuration(func() { target.run(shape.cr) })
+					require.LessOrEqual(t, cr, 4*lf, "lone CR (%v) exceeded 4x LF (%v)", cr, lf)
+				})
+			}
 		})
 	}
 }

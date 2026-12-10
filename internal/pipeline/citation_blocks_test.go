@@ -108,15 +108,22 @@ func requireWellFormedCodeRanges(t testing.TB, answer string, ranges [][2]int) {
 	}
 }
 
+var lineFeedReplacer = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+// lineFeedForm replaces every CRLF pair and lone carriage return with a line feed.
+func lineFeedForm(answer string) string {
+	return lineFeedReplacer.Replace(answer)
+}
+
 // requireRangesCoverReference asserts one range per reference block, a fenced
 // range starting on its delimiter, and every content line inside its range.
 func requireRangesCoverReference(t testing.TB, answer string, ranges [][2]int) {
 	t.Helper()
-	if strings.Contains(answer, "\r\n") {
-		// The reference parser misreads a carriage return before a line feed, so
-		// compare the block count on the answer with LF line endings and leave
-		// the equivalence of the offsets to TestMarkdownCodeBlocksCRLFEquivalence.
-		require.Len(t, ranges, len(referenceCodeBlocks([]byte(strings.ReplaceAll(answer, "\r\n", "\n")))), "code blocks in %q", answer)
+	if strings.Contains(answer, "\r") {
+		// The reference parser ends lines only at a line feed, so compare the
+		// block count on the answer with LF line endings and leave the
+		// equivalence of the offsets to TestMarkdownCodeBlocksLineEndingEquivalence.
+		require.Len(t, ranges, len(referenceCodeBlocks([]byte(lineFeedForm(answer)))), "code blocks in %q", answer)
 		return
 	}
 	reference := referenceCodeBlocks([]byte(answer))
@@ -272,6 +279,7 @@ func TestContainerDepthBound(t *testing.T) {
 		{"bullet", "- a", 1},
 		{"bullet at the end of a line", "-\nb", 1},
 		{"bullet before a carriage return", "-\r\nb", 1},
+		{"bullet before a lone carriage return", "-\rb", 1},
 		{"star not followed by a space", "*a", 0},
 		{"ordered marker", "1. a", 1},
 		{"ordered parenthesis marker", "12) a", 1},
@@ -287,8 +295,11 @@ func TestContainerDepthBound(t *testing.T) {
 		{"tab after a marker follows the real column", "-\t- a", 2 + (3+1)/2},
 		{"thematic break counts as markers", "* * *", 3 + 1},
 		{"maximum over lines", "> a\n>>> b\nc", 3},
+		{"maximum over lines ending at carriage returns", "> a\r>>> b\rc", 3},
+		{"maximum over mixed line endings", "> a\r\n>> b\r>>> c\nd", 3},
 		{"marker after other text is not a prefix", "a > - 1.", 0},
 		{"compact quotes at the limit", strings.Repeat(">", maxCodeStructureDepth), maxCodeStructureDepth},
+		{"quotes past the limit after a lone carriage return", "a\r" + strings.Repeat(">", maxCodeStructureDepth+1), maxCodeStructureDepth + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, containerDepthBound(tc.text))
@@ -296,9 +307,36 @@ func TestContainerDepthBound(t *testing.T) {
 	}
 }
 
-// requireCRLFEquivalence asserts that an answer with LF line endings and the
-// same answer with CRLF line endings have the same code, up to those endings.
-func requireCRLFEquivalence(t testing.TB, answer string) {
+func TestMarkdownCodeBlocksLoneCarriageReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"before a fence", "Intro\r```\nx = a[7]\n```\nThen [1].", []string{"```\nx = a[7]\n```"}},
+		{"inside a fence", "```\na\rb\n```\r\nThen", []string{"```\na\rb\n```"}},
+		{"fence lines", "```\rx[0]\r```\rThen [1].", []string{"```\rx[0]\r```"}},
+		{"before indented code", "Intro\r\r    a[7]\rThen [1].", []string{"a[7]"}},
+		{"in a list item", "- a\r  ```\r  x[0]\r  ```\rThen [1].", []string{"```\r  x[0]\r  ```"}},
+		{"in a block quote", "> ```\r> x[0]\r> ```\rThen [1].", []string{"```\r> x[0]\r> ```"}},
+		{"marker-only list item", "12.\r    ~~~\r    literal [01]\r      ~~~\rThen [1].", []string{"~~~\r    literal [01]\r      ~~~"}},
+		{"mixed with CRLF and LF", "Intro\r\n```\rx[0]\n```\r\nThen [1].", []string{"```\rx[0]\n```"}},
+		{"before a CRLF", "x\r\r\n```\r\r\nq[2]\r\r\n```", []string{"```\r\r\nq[2]\r\r\n```"}},
+		{"blank line ends a list item paragraph", "- a\r\r  b[3]", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ranges := markdownCodeBlocks(tc.text)
+			require.Equal(t, tc.want, codeRangeTexts(tc.text, ranges))
+			requireWellFormedCodeRanges(t, tc.text, ranges)
+			require.Len(t, ranges, renderedCodeBlockCount([]byte(lineFeedForm(tc.text))))
+			requireRangesCoverReference(t, tc.text, ranges)
+		})
+	}
+}
+
+// requireLineEndingEquivalence asserts that an answer with LF line endings,
+// the same answer with CRLF line endings, and the same answer with lone CR
+// line endings have the same code, up to those endings.
+func requireLineEndingEquivalence(t testing.TB, answer string) {
 	t.Helper()
 	if strings.Contains(answer, "\r") {
 		return
@@ -310,9 +348,12 @@ func requireCRLFEquivalence(t testing.TB, answer string) {
 		want := strings.ReplaceAll(answer[r[0]:r[1]], "\n", "\r\n")
 		require.Equal(t, want, crlf[crlfRanges[i][0]:crlfRanges[i][1]], "CRLF answer %q", crlf)
 	}
+	cr := strings.ReplaceAll(answer, "\n", "\r")
+	require.Equal(t, lf, markdownCodeBlocks(cr), "CR answer %q", cr)
+	require.Equal(t, citationCodeRanges(answer), citationCodeRanges(cr), "CR code ranges %q", cr)
 }
 
-func TestMarkdownCodeBlocksCRLFEquivalence(t *testing.T) {
+func TestMarkdownCodeBlocksLineEndingEquivalence(t *testing.T) {
 	for _, answer := range []string{
 		"12.\n    ~~~\n    literal [01]\n      ~~~\nThen [1].",
 		"-\n  ```\n  x\n```\nThen [1].",
@@ -322,10 +363,6 @@ func TestMarkdownCodeBlocksCRLFEquivalence(t *testing.T) {
 		"> - ```\n>   x\n> ```",
 		"\t```\n\tx\n",
 	} {
-		requireCRLFEquivalence(t, answer)
+		requireLineEndingEquivalence(t, answer)
 	}
-	// A lone carriage return stays an ordinary byte inside its line.
-	answer := "```\na\rb\n```\r\nThen"
-	ranges := markdownCodeBlocks(answer)
-	require.Equal(t, []string{"```\na\rb\n```"}, codeRangeTexts(answer, ranges))
 }
