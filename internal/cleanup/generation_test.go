@@ -123,3 +123,28 @@ func TestDirectRecoverySkipsTargetPinning(t *testing.T) {
 		require.NoError(t, cleaner.Close(ctx))
 	}
 }
+
+func TestCleanerMigratesIntoTheConfiguredMetadataSchema(t *testing.T) {
+	ctx := t.Context()
+	dsn := pgtest.Start(t)
+	admin, err := pg.NewClient(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, admin.Close(context.Background())) })
+	_, err = admin.Pool.Exec(ctx, `CREATE SCHEMA "Cleanup Corpus"`)
+	require.NoError(t, err)
+
+	cfg := &config.Config{VectorStore: "pinecone", PineconeIndexName: "idx-direct", DatabaseURL: dsn, DatabaseSchema: "Cleanup Corpus"}
+	cleaner, err := New(ctx, cfg, WithDirectRecovery(false))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cleaner.Close(context.Background())) })
+	var named, resolved bool
+	require.NoError(t, admin.Pool.QueryRow(ctx, `SELECT to_regclass('"Cleanup Corpus".schema_migrations') IS NOT NULL,
+		to_regclass('public.schema_migrations') IS NOT NULL`).Scan(&named, &resolved))
+	require.True(t, named, "migrations must land in the configured schema")
+	require.False(t, resolved, "the default schema must stay untouched")
+
+	cfg.DatabaseSchema = "Absent Corpus"
+	_, err = New(ctx, cfg, WithDirectRecovery(false))
+	require.ErrorIs(t, err, pg.ErrMetadataSchema)
+	require.NotContains(t, err.Error(), "Absent Corpus")
+}

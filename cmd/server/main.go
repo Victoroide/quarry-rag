@@ -94,7 +94,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	logger := slog.Default()
 	startupCtx, startupCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer startupCancel()
-	pgClient, err := pgstore.NewClient(startupCtx, cfg.DatabaseURL, pgstore.WithQueryTracer(tracing.NewQueryTracer()))
+	pgClient, err := pgstore.NewClientWithSchema(startupCtx, cfg.DatabaseURL, cfg.DatabaseSchema, pgstore.WithQueryTracer(tracing.NewQueryTracer()))
 	if err != nil {
 		return fatalPostgres, fmt.Errorf("startup: postgres: %w", err)
 	}
@@ -105,7 +105,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	}()
 	pgClient.EnableHostedVectorManifests(cfg.HostedVectorManifest)
 	pgClient.SetLegacyDeletionConcurrency(cfg.LegacyDeletionConcurrency)
-	if migrationErr := pgClient.RunMigrations(startupCtx); migrationErr != nil {
+	if migrationErr := migrateCorpus(startupCtx, pgClient); migrationErr != nil {
 		return fatalMigrations, fmt.Errorf("startup: migrations: %w", migrationErr)
 	}
 	pgClient.SetAuthzMode(cfg.AuthzMode)
@@ -364,6 +364,16 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	}
 	logger.Info("starting server", "address", srv.Addr)
 	return fatalServe, serve(signalCtx, srv, listener, probes, cfg.ShutdownDrainDelay, additional...)
+}
+
+// migrateCorpus applies the migrations and then verifies that the bound
+// metadata schema holds the migrated corpus, so a single startup stage covers
+// both.
+func migrateCorpus(ctx context.Context, client *pgstore.Client) error {
+	if err := client.RunMigrations(ctx); err != nil {
+		return err
+	}
+	return client.CheckMetadataCorpus(ctx)
 }
 
 func buildVersion() string {

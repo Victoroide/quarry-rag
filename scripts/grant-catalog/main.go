@@ -12,12 +12,16 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/store/postgres"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:], os.Getenv("DATABASE_URL"), os.Stdin, os.Stdout)
+	schema, err := config.DatabaseSchemaFromEnv()
+	if err == nil {
+		err = run(ctx, os.Args[1:], os.Getenv("DATABASE_URL"), schema, os.Stdin, os.Stdout)
+	}
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -25,7 +29,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, databaseURL string, input io.Reader, output io.Writer) error {
+func run(ctx context.Context, args []string, databaseURL, databaseSchema string, input io.Reader, output io.Writer) error {
 	flags := flag.NewFlagSet("grant-catalog", flag.ContinueOnError)
 	migrate := flags.Bool("migrate", false, "apply the metadata schema as its owner")
 	dryRun := flags.Bool("dry-run", false, "validate the JSON batch or cutover preconditions without writing")
@@ -64,8 +68,11 @@ func run(ctx context.Context, args []string, databaseURL string, input io.Reader
 	}
 	databaseCtx, cancel := context.WithTimeout(ctx, postgres.GrantImportTimeout)
 	defer cancel()
-	client, err := postgres.NewClient(databaseCtx, databaseURL)
+	client, err := postgres.NewClientWithSchema(databaseCtx, databaseURL, databaseSchema)
 	if err != nil {
+		if errors.Is(err, postgres.ErrMetadataSchema) {
+			return err
+		}
 		return errors.New("cannot connect to the metadata database")
 	}
 	defer client.Pool.Close()
@@ -73,11 +80,17 @@ func run(ctx context.Context, args []string, databaseURL string, input io.Reader
 		if migrationErr := client.RunMigrations(ctx); migrationErr != nil {
 			return migrationErr
 		}
+		if corpusErr := client.CheckMetadataCorpus(ctx); corpusErr != nil {
+			return corpusErr
+		}
 		if dimensionSet {
 			_, vectorErr := postgres.NewVectorStore(ctx, client, *dimensions)
 			return vectorErr
 		}
 		return nil
+	}
+	if corpusErr := client.CheckMetadataCorpus(databaseCtx); corpusErr != nil {
+		return corpusErr
 	}
 	if *activateGrants {
 		result, activateErr := client.ActivateGrants(databaseCtx, *dryRun)

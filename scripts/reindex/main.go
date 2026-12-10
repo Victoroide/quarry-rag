@@ -51,7 +51,7 @@ func run() error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
-	pg, err := pgstore.NewClient(ctx, cfg.DatabaseURL)
+	pg, err := connectMetadata(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -64,6 +64,12 @@ func run() error {
 		return migrationErr
 	}
 	return execute(ctx, newDeps(cfg, pg), opts, os.Stdout, 2*time.Second)
+}
+
+// connectMetadata opens the metadata database. When DATABASE_SCHEMA is set,
+// the schema must already hold a migrated corpus, because the tool never migrates.
+func connectMetadata(ctx context.Context, cfg *config.Config) (*pgstore.Client, error) {
+	return pgstore.NewCorpusClient(ctx, cfg.DatabaseURL, cfg.DatabaseSchema)
 }
 
 // requireMigration fails when the schema predates vector generations; the tool never migrates.

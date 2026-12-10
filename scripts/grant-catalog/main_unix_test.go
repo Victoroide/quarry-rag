@@ -102,7 +102,7 @@ func TestGrantCatalogInputProcess(t *testing.T) {
 	defer stop()
 	_, err := fmt.Fprintln(os.Stdout, "reading input")
 	require.NoError(t, err)
-	err = run(ctx, nil, os.Getenv("DATABASE_URL"), os.Stdin, os.Stdout)
+	err = run(ctx, nil, os.Getenv("DATABASE_URL"), "", os.Stdin, os.Stdout)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = fmt.Fprintln(os.Stderr, err)
 	require.NoError(t, err)

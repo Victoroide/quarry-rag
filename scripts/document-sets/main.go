@@ -34,10 +34,14 @@ func execute(ctx context.Context, args []string, input io.Reader, output io.Writ
 	if err != nil {
 		return err
 	}
-	return run(ctx, args, os.Getenv("DATABASE_URL"), maxMembers, input, output)
+	schema, err := config.DatabaseSchemaFromEnv()
+	if err != nil {
+		return err
+	}
+	return run(ctx, args, os.Getenv("DATABASE_URL"), schema, maxMembers, input, output)
 }
 
-func run(ctx context.Context, args []string, databaseURL string, maxMembers int, input io.Reader, output io.Writer) error {
+func run(ctx context.Context, args []string, databaseURL, databaseSchema string, maxMembers int, input io.Reader, output io.Writer) error {
 	flags := flag.NewFlagSet("document-sets", flag.ContinueOnError)
 	tenant := flags.String("tenant", "", "tenant UUID of the owning principal")
 	owner := flags.String("owner", "", "UUID of the principal that owns and may use the set")
@@ -79,8 +83,11 @@ func run(ctx context.Context, args []string, databaseURL string, maxMembers int,
 	}
 	databaseCtx, cancel := context.WithTimeout(ctx, postgres.DocumentSetImportTimeout)
 	defer cancel()
-	client, err := postgres.NewClient(databaseCtx, databaseURL)
+	client, err := postgres.NewCorpusClient(databaseCtx, databaseURL, databaseSchema)
 	if err != nil {
+		if errors.Is(err, postgres.ErrMetadataSchema) {
+			return err
+		}
 		return errors.New("cannot connect to the metadata database")
 	}
 	defer client.Pool.Close()
