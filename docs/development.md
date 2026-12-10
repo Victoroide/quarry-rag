@@ -860,6 +860,8 @@ the additional upload gets its own ID and deletes that document.
 INGEST_CONTENT_DEDUP=off go run ./scripts/simulate/main.go
 ```
 
+When the `.env` file in the working directory defines `DATABASE_URL`, the simulation also checks the stored status and `doc_type` of the ingested documents through the service's PostgreSQL client. An invalid connection setting, such as a zero or negative `pool_health_check_period`, or an unreachable database fails the run. Without `DATABASE_URL` the check is skipped.
+
 ### Retrieval Validation (`scripts/validate`)
 
 Dispatches predefined queries to a running instance to verify that routing logic correctly assigns LOCAL or GLOBAL retrieval modes and returns non-empty result sets:
