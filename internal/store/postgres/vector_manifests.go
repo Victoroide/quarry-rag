@@ -51,7 +51,7 @@ func (c *Client) PersistVectorManifest(ctx context.Context, j domain.Job, m doma
 	if err != nil {
 		return fmt.Errorf("postgres: persist vector manifest: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackIngestTx(ctx, tx)
 
 	var locked int
 	err = tx.QueryRow(ctx, `SELECT 1 FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status='processing' FOR UPDATE`,

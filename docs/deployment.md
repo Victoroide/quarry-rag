@@ -1586,7 +1586,7 @@ make cleanup IDS="--activate-deletion"
 
 The command is an exclusive action: it accepts no document, no other flag and no value. It reads the service environment, so it runs against the database of the deployment it activates. It must run as the schema owner. The restricted serving login has no privilege on the marker table and fails with a permission error, so keep it that way.
 
-It takes the activation lock exclusively. That lock is shared by every ID-only cleanup, so activation waits for each healthy cleanup to return from its last external call, and cleanups that start meanwhile run after it as activated requests. The command is bounded by two minutes. If a cleanup outlasts that, the command exits with an error and the marker stays unset, so pause deletion before activating. Under the lock the command sets the marker once from the database clock and prints it:
+It takes the activation lock exclusively. That lock is shared by every ID-only cleanup, so activation waits for each healthy cleanup to return from its last external call, and cleanups that start meanwhile run after it as activated requests. The command is bounded by two minutes. If a cleanup outlasts that, the command exits with an error and the marker stays unset, so pause deletion before activating. If the command fails after taking the lock, its rollback has five seconds, and a connection whose rollback PostgreSQL does not confirm is closed, which releases the lock when the session ends. Under the lock the command sets the marker once from the database clock and prints it:
 
 ```json
 {"activated_at":"2026-11-26T18:30:00.123456Z","already_active":false}

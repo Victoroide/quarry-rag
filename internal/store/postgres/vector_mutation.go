@@ -60,7 +60,7 @@ func (c *Client) claimJobVectorMutation(ctx context.Context, job domain.Job, cla
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackIngestTx(ctx, tx)
 	if lockErr := lockLiveJob(ctx, tx, job); lockErr != nil {
 		return lockErr
 	}
