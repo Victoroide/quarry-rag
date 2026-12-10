@@ -350,18 +350,22 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 		return
 	}
 	configureFatalStartupTest(t)
-	const canary = "postgres-uri-canary"
-	// The refused loopback connection reaches the open (ping) stage, where the
-	// driver reports the configured user (connect_timeout bounds a silently dropped
-	// connection); the invalid TLS mode fails earlier, while
-	// the connection string is parsed, and must never echo the host.
-	unreachable := url.URL{Scheme: "postgres", User: url.User(canary), Host: "127.0.0.1:1", Path: "/startup", RawQuery: "sslmode=disable&connect_timeout=2"}
+	const (
+		canary         = "postgres-uri-canary"
+		userCanary     = "postgres-user-canary"
+		databaseCanary = "postgres-database-canary"
+	)
+	// The refused loopback connection reaches the open (ping) stage, which names
+	// only the failure class (connect_timeout bounds a silently dropped
+	// connection); the invalid TLS mode fails earlier, while the connection
+	// string is parsed, and must never echo the host.
+	unreachable := url.URL{Scheme: "postgres", User: url.User(userCanary), Host: "127.0.0.1:1", Path: "/" + databaseCanary, RawQuery: "sslmode=disable&connect_timeout=2"}
 	unparsable := url.URL{Scheme: "postgres", Host: canary + ".invalid", RawQuery: "sslmode=invalid"}
 
 	for _, mode := range []string{"grants", "service"} {
 		for _, tc := range []struct {
 			name, dsn string
-			// service is the exact message in service mode, or a prefix when open is set.
+			// service is the exact message in service mode, or the text before the failure class when open is set.
 			service string
 			open    bool
 		}{
@@ -401,11 +405,15 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 					require.Equal(t, "server error: startup: postgres: operation failed", message)
 					require.NotContains(t, stderr.String(), canary)
 				case tc.open:
-					require.True(t, strings.HasPrefix(message, tc.service), message)
-					require.Contains(t, message, canary)
+					class, ok := strings.CutPrefix(message, tc.service)
+					require.True(t, ok, message)
+					require.Contains(t, []string{"connection refused", "timed out"}, class)
 				default:
 					require.Equal(t, tc.service, message)
 					require.NotContains(t, stderr.String(), canary)
+				}
+				for _, value := range []string{userCanary, databaseCanary, "127.0.0.1:1"} {
+					require.NotContains(t, stderr.String(), value)
 				}
 			})
 		}

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,12 +26,14 @@ const (
 	databaseChild      = "QUARRY_SIMULATE_TEST_DATABASE_PROCESS"
 	healthCheckSetting = "pool_health_check_period"
 	fixtureHost        = "127.0.0.1"
+	fixtureUser        = "fixture_user_marker"
 	fixturePassword    = "fixture-password"
 	fixtureDatabase    = "fixture_database"
 	openFailureResult  = "RESULT:   FAIL   could not open the PostgreSQL client"
 	readFailureResult  = "RESULT:   FAIL   could not read DATABASE_URL from .env"
 	nonpositiveDetail  = "postgres: configure pool: pool_health_check_period must be greater than zero"
 	malformedDetail    = "postgres: configure pool: invalid pool_health_check_period"
+	pingClosedDetail   = "postgres: ping: connection closed by the server"
 	childWatchdog      = 10 * time.Second
 	unreachablePort    = "1"
 )
@@ -94,7 +98,7 @@ func requireCleanFailure(t *testing.T, run databaseRun) {
 }
 
 func fixtureKeywordDSN(port, period string) string {
-	dsn := "host=" + fixtureHost + " port=" + port + " user=fixture password=" + fixturePassword +
+	dsn := "host=" + fixtureHost + " port=" + port + " user=" + fixtureUser + " password=" + fixturePassword +
 		" dbname=" + fixtureDatabase + " sslmode=disable"
 	if period != "" {
 		dsn += " " + healthCheckSetting + "=" + period
@@ -109,7 +113,7 @@ func fixtureURIDSN(port, period string) string {
 	}
 	dsn := url.URL{
 		Scheme:   "postgres",
-		User:     url.UserPassword("fixture", fixturePassword),
+		User:     url.UserPassword(fixtureUser, fixturePassword),
 		Host:     net.JoinHostPort(fixtureHost, port),
 		Path:     "/" + fixtureDatabase,
 		RawQuery: query.Encode(),
@@ -169,29 +173,42 @@ func TestVerifyDatabaseRejectsMalformedHealthCheckPeriod(t *testing.T) {
 	})
 }
 
-// closingListener accepts loopback connections and closes each one at once, so
-// a client that passes configuration fails at its first database round trip.
-func closingListener(t *testing.T) string {
+// closingListener accepts loopback connections, records each dial, reads the
+// initial startup bytes and closes the connection cleanly so a client that
+// passes configuration fails at its first database round trip.
+func closingListener(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(fixtureHost, "0"))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
+	var accepted atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
+		buf := make([]byte, 1024)
 		for {
 			conn, acceptErr := listener.Accept()
 			if acceptErr != nil {
 				return
 			}
+			accepted.Add(1)
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			_, _ = conn.Read(buf)
 			_ = conn.Close()
 		}
 	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		wg.Wait()
+	})
 	_, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
-	return port
+	return port, &accepted
 }
 
 func TestVerifyDatabaseAcceptsPositiveHealthCheckPeriod(t *testing.T) {
-	port := closingListener(t)
+	port, accepted := closingListener(t)
+	address := net.JoinHostPort(fixtureHost, port)
 	for _, syntax := range fixtureSyntaxes {
 		for _, period := range []string{"", "100ms", "2m"} {
 			name := period
@@ -199,17 +216,22 @@ func TestVerifyDatabaseAcceptsPositiveHealthCheckPeriod(t *testing.T) {
 				name = "omitted"
 			}
 			t.Run(syntax.name+"/"+name, func(t *testing.T) {
+				before := accepted.Load()
 				run := runVerifyDatabase(t, syntax.dsn(port, period))
 				requireCleanFailure(t, run)
-				require.Contains(t, run.output, "postgres: ping:")
+				require.Greater(t, accepted.Load(), before, "client must dial %s", address)
+				require.Contains(t, run.output, pingClosedDetail)
 				require.NotContains(t, run.output, "configure pool")
+				for _, forbidden := range []string{fixtureUser, fixtureDatabase, fixtureHost, address} {
+					require.NotContains(t, run.output, forbidden)
+				}
 			})
 		}
 	}
 }
 
 func TestVerifyDatabaseUnquotesEnvFileValues(t *testing.T) {
-	port := closingListener(t)
+	port, accepted := closingListener(t)
 	uri := fixtureURIDSN(port, "")
 	address := net.JoinHostPort(fixtureHost, port)
 	for _, tc := range []struct {
@@ -223,12 +245,16 @@ func TestVerifyDatabaseUnquotesEnvFileValues(t *testing.T) {
 		{"crlf", "OTHER=1\r\nDATABASE_URL=\"" + uri + "\"\r\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			before := accepted.Load()
 			run := runVerifyDatabaseEnv(t, tc.content)
 			requireCleanFailure(t, run)
-			require.Contains(t, run.output, "postgres: ping:")
-			require.Contains(t, run.output, address)
+			require.Greater(t, accepted.Load(), before, "client must dial the unquoted address %s", address)
+			require.Contains(t, run.output, pingClosedDetail)
 			require.NotContains(t, run.output, ".s.PGSQL")
 			require.NotContains(t, run.output, "configure pool")
+			for _, forbidden := range []string{fixtureUser, fixtureDatabase, fixtureHost, address} {
+				require.NotContains(t, run.output, forbidden)
+			}
 		})
 	}
 	t.Run("quoted-nonpositive", func(t *testing.T) {

@@ -3,14 +3,18 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -245,5 +249,50 @@ func TestNewClientLiveContextWaitsForConfiguration(t *testing.T) {
 	<-parsed
 	require.Nil(t, got.client)
 	require.ErrorContains(t, got.err, "postgres: ping:")
+	require.NotContains(t, got.err.Error(), healthCheckTestPassword)
 	require.EqualValues(t, 1, probe.options.Load())
+}
+
+func TestConnectFailureAgainstServer(t *testing.T) {
+	isolatePostgresEnv(t)
+	base, err := url.Parse(startTestDatabase(t))
+	require.NoError(t, err)
+	password, ok := base.User.Password()
+	require.True(t, ok, "the test database connection string carries a password")
+	user, database := base.User.Username(), strings.TrimPrefix(base.Path, "/")
+
+	for _, tc := range []struct {
+		name   string
+		change func(*url.URL)
+		want   string
+	}{
+		{"wrong password", func(u *url.URL) { u.User = url.UserPassword(user, password+"-wrong") }, "server error SQLSTATE 28P01"},
+		{"missing database", func(u *url.URL) { u.Path = "/" + database + "_missing" }, "server error SQLSTATE 3D000"},
+		{"not standby", func(u *url.URL) {
+			query := u.Query()
+			query.Set("target_session_attrs", "standby")
+			u.RawQuery = query.Encode()
+		}, "server rejected by target_session_attrs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connection := *base
+			tc.change(&connection)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			client, err := NewClient(ctx, connection.String())
+			require.Nil(t, client)
+			require.Equal(t, pingPrefix+tc.want, err.Error())
+			require.ErrorIs(t, err, ErrConnect)
+			require.NotErrorAs(t, err, new(*pgconn.ConnectError))
+			for _, value := range []string{user, password, database, base.Hostname(), base.Port()} {
+				require.NotContains(t, err.Error(), value)
+				require.NotContains(t, fmt.Sprintf("%+v", err), value)
+			}
+			if strings.HasPrefix(tc.want, "server error") {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				require.Empty(t, pgErr.Message)
+			}
+		})
+	}
 }
