@@ -101,6 +101,9 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 		return nil, configurationError(result.err)
 	}
 	config := result.config
+	if err := checkSettingNames(config.ConnConfig.RuntimeParams); err != nil {
+		return nil, err
+	}
 	for _, opt := range opts {
 		opt(config)
 	}

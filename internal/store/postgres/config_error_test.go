@@ -23,7 +23,20 @@ const (
 	configTestDatabase = "fixture_database_marker"
 	configTestHost     = "fixture-host-marker.invalid"
 	configTestValue    = "fixture_value_marker"
+
+	invalidSettingNameError   = configErrorPrefix + "invalid setting name; a connection URI must use the postgres or postgresql scheme"
+	badSettingServiceName     = "bad_setting_service"
+	invalidKeywordValueDetail = "invalid keyword/value connection string"
 )
+
+// schemeURI is a connection URI with the given scheme and the fixture values.
+func schemeURI(scheme, rawQuery string) string {
+	base := scheme + "://" + configTestUser + ":" + configTestPassword + "@" + configTestHost + ":1/" + configTestDatabase
+	if rawQuery == "" {
+		return base
+	}
+	return base + "?" + rawQuery
+}
 
 var postgresEnvVars = []string{
 	"PGHOST",
@@ -197,6 +210,24 @@ func configErrorCases(tmpDir, existingServiceFile string) []configErrorCase {
 	addBoth("protocol_range", "min_protocol_version=3.2 max_protocol_version=3.0", "min_protocol_version=3.2&max_protocol_version=3.0", "invalid protocol version range")
 
 	cases = append(cases,
+		configErrorCase{name: "scheme/uppercase", dsn: schemeURI("Postgres", "sslmode=disable"), want: invalidSettingNameError},
+		configErrorCase{name: "scheme/all_caps", dsn: schemeURI("POSTGRESQL", "sslmode=disable"), want: invalidSettingNameError},
+		configErrorCase{name: "scheme/misspelled", dsn: schemeURI("postgress", "sslmode=disable"), want: invalidSettingNameError},
+		configErrorCase{name: "scheme/short", dsn: schemeURI("pg", "sslmode=disable"), want: invalidSettingNameError},
+		configErrorCase{name: "scheme/leading_space", dsn: " " + schemeURI("postgres", "sslmode=disable"), want: invalidSettingNameError},
+		configErrorCase{name: "scheme/misspelled_no_query", dsn: schemeURI("postgress", ""), want: configErrorPrefix + invalidKeywordValueDetail},
+		configErrorCase{name: "keyword/invalid_setting_name", dsn: keywordConfigDSN("1abc=2"), want: invalidSettingNameError},
+		configErrorCase{name: "uri/invalid_setting_name", dsn: uriConfigDSN("Foo%20Bar=1"), want: invalidSettingNameError},
+		configErrorCase{
+			name: "keyword/service_invalid_setting_name",
+			dsn:  keywordConfigDSN("service=" + badSettingServiceName + " servicefile='" + existingService + "'"),
+			want: invalidSettingNameError,
+		},
+		configErrorCase{
+			name: "uri/service_invalid_setting_name",
+			dsn:  uriConfigDSN("service=" + badSettingServiceName + "&servicefile=" + escapedExistingService),
+			want: invalidSettingNameError,
+		},
 		configErrorCase{
 			name: "keyword/tls_mode",
 			dsn:  keywordConfigDSNWithoutSSL("sslmode=" + configTestValue),
@@ -287,7 +318,7 @@ func TestNewClientConfigErrorsOmitConnectionValues(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	serviceFile := filepath.Join(tmpDir, "pg_service.conf")
-	require.NoError(t, os.WriteFile(serviceFile, []byte("[other_service]\nhost=other.invalid\n"), 0o600))
+	require.NoError(t, os.WriteFile(serviceFile, []byte("[other_service]\nhost=other.invalid\n["+badSettingServiceName+"]\nbad key=1\n"), 0o600))
 
 	baseMarkers := []string{
 		configTestUser,
@@ -381,4 +412,93 @@ func TestConfigurationErrorClassifiesPinnedMessages(t *testing.T) {
 		require.ErrorAs(t, orig, &parseErr)
 		require.Equal(t, connStr, parseErr.ConnString)
 	})
+}
+
+func TestNewCorpusClientRejectsInvalidSettingNames(t *testing.T) {
+	isolatePostgresEnv(t)
+	var options, connects atomic.Int32
+	client, err := NewCorpusClient(t.Context(), schemeURI("Postgres", "sslmode=disable"), "corpus_schema", func(config *pgxpool.Config) {
+		options.Add(1)
+		config.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+			connects.Add(1)
+			return errors.New("unexpected connect attempt")
+		}
+	})
+	require.Nil(t, client)
+	require.EqualError(t, err, invalidSettingNameError)
+	require.ErrorIs(t, err, ErrInvalidConfig)
+	require.Zero(t, options.Load(), "options ran before the settings were checked")
+	require.Zero(t, connects.Load(), "the search path probe or the pool connected")
+}
+
+func TestNewClientAcceptsValidSettingNames(t *testing.T) {
+	isolatePostgresEnv(t)
+	t.Setenv("PGAPPNAME", "quarry_env_marker")
+	t.Setenv("PGOPTIONS", "-c work_mem=8MB")
+	explicit := map[string]string{
+		"application_name": "a",
+		"TimeZone":         "UTC",
+		"options":          "-c work_mem=4MB",
+		"my.custom":        "1",
+		"quarry.probe$x":   "2",
+		"_pq_.x":           "3",
+		"\u00e9t\u00e9":    "4",
+	}
+	for _, tc := range []struct {
+		name string
+		dsn  string
+		want map[string]string
+	}{
+		{"keyword", keywordConfigDSN("application_name=a TimeZone=UTC options='-c work_mem=4MB' my.custom=1 quarry.probe$x=2 _pq_.x=3 \u00e9t\u00e9=4"), explicit},
+		{"uri", uriConfigDSN("application_name=a&TimeZone=UTC&options=-c%20work_mem%3D4MB&my.custom=1&quarry.probe%24x=2&_pq_.x=3&%C3%A9t%C3%A9=4"), explicit},
+		{"environment", uriConfigDSN(""), map[string]string{"application_name": "quarry_env_marker", "options": "-c work_mem=8MB"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempted atomic.Pointer[pgx.ConnConfig]
+			client, err := NewClient(t.Context(), tc.dsn, func(config *pgxpool.Config) {
+				config.BeforeConnect = func(_ context.Context, cfg *pgx.ConnConfig) error {
+					attempted.Store(cfg)
+					return errors.New("stop before dialing")
+				}
+			})
+			require.Nil(t, client)
+			require.ErrorIs(t, err, ErrConnect)
+			require.NotErrorIs(t, err, ErrInvalidConfig)
+			cfg := attempted.Load()
+			require.NotNil(t, cfg, "the settings did not reach the connect step")
+			require.Subset(t, cfg.RuntimeParams, tc.want)
+		})
+	}
+}
+
+func TestValidSettingName(t *testing.T) {
+	for _, name := range []string{"a", "_", "TimeZone", "application_name", "x.y.z", "a$1", "\u00e9", "\xff", "_pq_.x", "x.y$", "myext.limit$2", "A1"} {
+		require.True(t, validSettingName(name), "%q", name)
+	}
+	for _, name := range []string{
+		"", ".", "a.", ".a", "a..b", "1a", "$a", "a.1b", "a.$b", "a-b", "a b", "a:b", "a/b", "a@b", "a?b", "a=b", "a\x00b", "a\tb",
+		"Postgres://" + configTestUser + ":" + configTestPassword + "@" + configTestHost + ":1/" + configTestDatabase + "?sslmode",
+	} {
+		require.False(t, validSettingName(name), "%q", name)
+	}
+}
+
+func TestCheckSettingNames(t *testing.T) {
+	require.NoError(t, checkSettingNames(nil))
+	require.NoError(t, checkSettingNames(map[string]string{}))
+	require.NoError(t, checkSettingNames(map[string]string{"application_name": "x", "TimeZone": "UTC", "my.custom": ""}))
+}
+
+func TestCheckSettingNamesOmitsName(t *testing.T) {
+	const bad = "bad name " + configTestValue
+	params := map[string]string{"application_name": "x", "TimeZone": "UTC", bad: configTestPassword, "search_path": "public"}
+	// Map iteration order is random; the outcome must not depend on it.
+	for range 50 {
+		err := checkSettingNames(params)
+		require.EqualError(t, err, invalidSettingNameError)
+		require.ErrorIs(t, err, ErrInvalidConfig)
+		require.NotContains(t, err.Error(), bad)
+		require.NotContains(t, err.Error(), configTestValue)
+		require.NotContains(t, err.Error(), configTestPassword)
+	}
 }
