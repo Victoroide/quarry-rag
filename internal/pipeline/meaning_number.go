@@ -40,33 +40,161 @@ type numberGrammar struct {
 	lexemes []numberLexeme
 }
 
-func isLineSeparator(r rune) bool { return r == '\n' || r == paragraphRune }
+// maxReferenceLineRunes bounds the lines that may be reference lines.
+const maxReferenceLineRunes = 160
 
-// Each stored excerpt line has its own lexical context. Normalize word case
-// for alignment after recording the case of each word's initial rune.
-func (x *meaningSignals) extractNumbers(_ bool) {
-	var buffer [64]numberLexeme
-	lexemes := buffer[:0]
-	start := 0
-	for i, r := range x.runes {
-		if isLineSeparator(r) {
-			lexemes = x.extractLineNumbers(x.runes[start:i], start, lexemes[:0])
-			start = i + 1
-		}
-	}
-	x.extractLineNumbers(x.runes[start:], start, lexemes[:0])
+// splitQuantityLookahead bounds the runes after a line break that decide
+// whether the break separates a number from its quantity: a unit word, a
+// symbol, or a separator with its digits.
+const splitQuantityLookahead = 12
+
+// lineSpan locates one line of line-preserving runes. before and after are the
+// separators that bound it, or zero at a text edge. first and last are the
+// line's edge runes before case folding.
+type lineSpan struct {
+	start, end    int
+	before, after rune
+	first, last   rune
 }
 
-// extractLineNumbers classifies the digit runs of one line.
-func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []numberLexeme) []numberLexeme {
+func isLineSeparator(r rune) bool { return r == '\n' || r == paragraphRune }
+
+func lineSpans(runes []rune, spans []lineSpan) []lineSpan {
+	start := 0
+	var before rune
+	for i := 0; i <= len(runes); i++ {
+		var after rune
+		if i < len(runes) {
+			if !isLineSeparator(runes[i]) {
+				continue
+			}
+			after = runes[i]
+		}
+		span := lineSpan{start: start, end: i, before: before, after: after}
+		if start < i {
+			span.first, span.last = runes[start], runes[i-1]
+		}
+		spans = append(spans, span)
+		start, before = i+1, after
+	}
+	return spans
+}
+
+// closesSentence reports whether a line ending in r completes its statement.
+func closesSentence(r rune) bool {
+	return strings.ContainsRune(".!?:;。！？：；)]}»\"'”’」』】）", r)
+}
+
+// continuesLine reports whether a line starting with r reads as a wrapped
+// continuation of the previous line.
+func continuesLine(r rune) bool {
+	return unicode.IsLower(r) || unicode.IsDigit(r) || strings.ContainsRune(",，、;；:：)）]】.。", r)
+}
+
+// Each stored excerpt line has its own lexical context. Normalize word case
+// for alignment after recording the case of each word's initial rune. Proven
+// lines come from stored source line boundaries: a line bounded by two
+// separators on closed edges may be a reference line, and a text or cut edge
+// is never proven.
+func (x *meaningSignals) extractNumbers(proven bool) {
+	var buffer [64]numberLexeme
+	lexemes := buffer[:0]
+	if !proven {
+		start := 0
+		for i, r := range x.runes {
+			if isLineSeparator(r) {
+				lexemes, _ = x.extractLineNumbers(x.runes[start:i], start, lexemes[:0], false)
+				start = i + 1
+			}
+		}
+		x.extractLineNumbers(x.runes[start:], start, lexemes[:0], false)
+		return
+	}
+	var joinBuffer [8]int
+	joins := joinBuffer[:0]
+	for i, r := range x.runes {
+		if r == '\n' && splitsQuantity(x.runes, i) {
+			x.runes[i] = ' '
+			joins = append(joins, i)
+		}
+	}
+	var spanBuffer [16]lineSpan
+	spans := lineSpans(x.runes, spanBuffer[:0])
+	previousReference := false
+	for i, span := range spans {
+		for len(joins) > 0 && joins[0] < span.start {
+			joins = joins[1:]
+		}
+		// A span joined across a split quantity is two source lines read as
+		// one, never a single reference line.
+		joined := len(joins) > 0 && joins[0] < span.end
+		candidate := false
+		if !joined && i > 0 && i < len(spans)-1 && span.end-span.start <= maxReferenceLineRunes {
+			before := span.before == paragraphRune || closesSentence(spans[i-1].last) || previousReference
+			after := span.after == paragraphRune || !continuesLine(spans[i+1].first)
+			candidate = before && after
+		}
+		lexemes, previousReference = x.extractLineNumbers(x.runes[span.start:span.end], span.start, lexemes[:0], candidate)
+	}
+}
+
+// splitsQuantity reports whether the line break at i separates a number from
+// a unit, sign, currency symbol, fraction or range that the joined text
+// attaches to it. Such a break does not end a line, so the number keeps the
+// reading it has in the body, and the joined line is never a reference line.
+// The joined copy keeps the caller's runes intact.
+func splitsQuantity(runes []rune, i int) bool {
+	if i == 0 || i+1 >= len(runes) || !unicode.IsDigit(runes[i-1]) {
+		return false
+	}
+	start := i - 1
+	for start > 0 && unicode.IsDigit(runes[start-1]) {
+		start--
+	}
+	end := i + 1
+	for end < len(runes) && end-i <= splitQuantityLookahead && !isLineSeparator(runes[end]) {
+		end++
+	}
+	var buffer [32]rune
+	joined := append(append(append(buffer[:0], runes[start:i]...), ' '), runes[i+1:end]...)
+	var lexemeBuffer [8]numberLexeme
+	g := numberGrammar{runes: joined, lexemes: lexNumberLine(joined, lexemeBuffer[:0])}
+	if g.quantity(0, 1) {
+		return true
+	}
+	next := g.mark(1)
+	return (next == '/' || isNumberRangeDash(next) || unicode.Is(unicode.Sm, next)) && g.is(2, numberDigits)
+}
+
+// extractLineNumbers classifies the digit runs of one line. A candidate line
+// is a reference line when it is made only of page and copyright references.
+func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []numberLexeme, candidate bool) ([]numberLexeme, bool) {
 	if !slices.ContainsFunc(runes, unicode.IsDigit) {
 		for i, r := range runes {
 			runes[i] = unicode.ToLower(r)
 		}
-		return lexemes
+		return lexemes, false
 	}
 	lexemes = lexNumberLine(runes, lexemes)
 	g := numberGrammar{runes: runes, lexemes: lexemes}
+	if candidate {
+		var buffer [8]referenceSegment
+		if segments, ok := parseReferenceLine(runes, lexemes, buffer[:0]); ok {
+			first := 0
+			for _, segment := range segments {
+				for first < len(lexemes) && lexemes[first].start < segment.start {
+					first++
+				}
+				end := first
+				for end < len(lexemes) && lexemes[end].end <= segment.end {
+					end++
+				}
+				x.addNumberToken(g, offset, first, end, segment.class)
+				first = end
+			}
+			return lexemes, true
+		}
+	}
 	for i := 0; i < len(lexemes); {
 		if lexemes[i].kind != numberDigits {
 			i++
@@ -76,7 +204,7 @@ func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []
 		x.addNumberToken(g, offset, i, end, class)
 		i = end
 	}
-	return lexemes
+	return lexemes, false
 }
 
 // lexNumberLine lowercases a line in place and splits it into lexemes.
