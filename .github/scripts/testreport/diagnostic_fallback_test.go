@@ -563,6 +563,96 @@ func TestDiagnosticFallbackAllocatedOnlyAfterFailure(t *testing.T) {
 	}
 }
 
+func TestDiagnosticFallbackKeepsLiveOutputAfterPrintedFailure(t *testing.T) {
+	const (
+		pkgA = module + "/failfirst"
+		pkgB = module + "/longlive"
+		pkgC = module + "/waitlast"
+	)
+	makeLines := func(prefix string, count int) ([]string, string) {
+		lines := make([]string, count)
+		var full strings.Builder
+		full.Grow(count * 1024)
+		for i := range count {
+			tag := fmt.Sprintf("%s-%03d:", prefix, i)
+			switch i {
+			case 0:
+				tag = prefix + "-first:"
+			case count - 1:
+				tag = prefix + "-last:"
+			}
+			line := tag + strings.Repeat("x", 1024-len(tag)-1) + "\n"
+			lines[i] = line
+			full.WriteString(line)
+		}
+		return lines, full.String()
+	}
+
+	linesB, fullB := makeLines("pkgB", 160)
+	linesA, fullA := makeLines("pkgA", 300)
+	linesC, fullC := makeLines("pkgC", 200)
+
+	events := make([]event, 0, len(linesB)+len(linesA)+len(linesC)+12)
+	events = append(events,
+		event{Action: "start", Package: pkgB},
+		event{Action: "run", Package: pkgB, Test: "TestLong"},
+	)
+	for _, line := range linesB {
+		events = append(events, event{Action: "output", Package: pkgB, Test: "TestLong", Output: line})
+	}
+	events = append(events,
+		event{Action: "start", Package: pkgA},
+		event{Action: "run", Package: pkgA, Test: "TestFail"},
+	)
+	for _, line := range linesA {
+		events = append(events, event{Action: "output", Package: pkgA, Test: "TestFail", Output: line})
+	}
+	events = append(events,
+		event{Action: "fail", Package: pkgA, Test: "TestFail", Elapsed: 0.5},
+		event{Action: "fail", Package: pkgA, Elapsed: 0.5},
+		event{Action: "start", Package: pkgC},
+		event{Action: "run", Package: pkgC, Test: "TestWait"},
+	)
+	for _, line := range linesC {
+		events = append(events, event{Action: "output", Package: pkgC, Test: "TestWait", Output: line})
+	}
+	events = append(events,
+		event{Action: "fail", Package: pkgB, Test: "TestLong", Elapsed: 1.5},
+		event{Action: "fail", Package: pkgB, Elapsed: 1.5},
+		event{Action: "fail", Package: pkgC, Test: "TestWait", Elapsed: 2.0},
+		event{Action: "fail", Package: pkgC, Elapsed: 2.0},
+	)
+
+	var stdout, stderr bytes.Buffer
+	factory := func() (spoolFile, func() error, error) {
+		return nil, nil, errTestSpool
+	}
+	code := executeWithSpool([]string{"-diagnostic-spill"}, strings.NewReader(stream(t, events...)), &stdout, &stderr, factory)
+	if code != 1 {
+		t.Fatalf("exit status = %d, want 1\nstderr:\n%s", code, stderr.String())
+	}
+	got := stderr.String()
+	for name, section := range map[string]string{
+		"pkgA": "FAIL \t" + pkgA + "\t0.50s\n--- FAIL: TestFail\n" + fullA,
+		"pkgB": "FAIL \t" + pkgB + "\t1.50s\n--- FAIL: TestLong\n" + fullB,
+		"pkgC": "FAIL \t" + pkgC + "\t2.00s\n--- FAIL: TestWait\n" + fullC,
+	} {
+		if count := strings.Count(got, section); count != 1 {
+			t.Errorf("%s full output count = %d, want 1", name, count)
+		}
+	}
+	requireOnce(t, got,
+		"pkgB-first:", "pkgB-last:",
+		"pkgA-first:", "pkgA-last:",
+		"pkgC-first:", "pkgC-last:",
+		"testreport: "+pkgA+" failed\n",
+		"testreport: "+pkgB+" failed\n",
+		"testreport: "+pkgC+" failed\n",
+		"testreport: diagnostic storage: create failed\n",
+	)
+	requireAbsent(t, got, "OMITTED", errTestSpool.Error())
+}
+
 func FuzzFallbackChunks(f *testing.F) {
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		const (

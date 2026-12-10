@@ -971,3 +971,165 @@ func TestDiagnosticSpillChunkBoundariesOnReadFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnosticSpillReleasesPrintedFailures(t *testing.T) {
+	const limit = 16 * spoolPageSize
+	type failedPkg struct {
+		pkg     string
+		test    string
+		elapsed float64
+		first   string
+		last    string
+		pkgLine string
+	}
+	cases := []failedPkg{
+		{pkg: "example.test/fail1", test: "TestFailOne", elapsed: 1.25, first: "fail1-first\n", last: "fail1-last\n", pkgLine: "fail1-pkg\n"},
+		{pkg: "example.test/fail2", test: "TestFailTwo", elapsed: 0.75, first: "fail2-first\n", last: "fail2-last\n", pkgLine: "fail2-pkg\n"},
+		{pkg: "example.test/fail3", test: "TestFailThree", elapsed: 0.50, first: "fail3-first\n", last: "fail3-last\n", pkgLine: "fail3-pkg\n"},
+	}
+	// Each package writes about 4.5 KiB (4,119 B of test output and 411 B of package
+	// output, about 10 pages with record headers), fitting in 16 pages (8 KiB)
+	// with spare pages for live output, while the three packages together exceed
+	// the limit by well over 50%.
+	filler := strings.Repeat("d", 511) + "\n"
+	var events []event
+	for _, tc := range cases {
+		events = append(events,
+			event{Action: "start", Package: tc.pkg},
+			event{Action: "run", Package: tc.pkg, Test: tc.test},
+			event{Action: "output", Package: tc.pkg, Test: tc.test, Output: tc.first},
+		)
+		for range 8 {
+			events = append(events, event{Action: "output", Package: tc.pkg, Test: tc.test, Output: filler})
+		}
+		events = append(events,
+			event{Action: "output", Package: tc.pkg, Test: tc.test, Output: tc.last},
+			event{Action: "fail", Package: tc.pkg, Test: tc.test, Elapsed: tc.elapsed},
+			event{Action: "output", Package: tc.pkg, Output: tc.pkgLine + strings.Repeat("p", 400) + "\n"},
+			event{Action: "fail", Package: tc.pkg, Elapsed: tc.elapsed},
+		)
+	}
+
+	var creates int
+	var probe *spoolProbe
+	dir := t.TempDir()
+	factory := func() (spoolFile, func() error, error) {
+		creates++
+		f, err := os.CreateTemp(dir, "spool-*")
+		if err != nil {
+			return nil, nil, err
+		}
+		probe = &spoolProbe{spoolFile: f}
+		return probe, func() error { return os.Remove(f.Name()) }, nil
+	}
+
+	var summary, stderr bytes.Buffer
+	code := runReport(options{spill: true, slowest: 10}, strings.NewReader(stream(t, events...)), &summary, &stderr, factory, limit)
+	if code != 1 {
+		t.Fatalf("exit status = %d, want 1\nstderr:\n%s", code, stderr.String())
+	}
+	if creates != 1 || probe.closes != 1 || probe.highWater > limit {
+		t.Fatalf("creates = %d, closes = %d, highWater = %d (limit %d)\nstderr:\n%s",
+			creates, probe.closes, probe.highWater, limit, stderr.String())
+	}
+	requireAbsent(t, stderr.String(), "diagnostic storage", "OMITTED")
+	for _, tc := range cases {
+		requireOnce(t, stderr.String(),
+			"--- FAIL: "+tc.test+"\n",
+			tc.first,
+			tc.last,
+			tc.pkgLine,
+			"testreport: "+tc.pkg+" failed\n",
+		)
+	}
+	top := section(t, summary.String(), "Slowest top-level tests")
+	requireContains(t, "slowest top-level tests", top,
+		"| TestFailOne | example.test/fail1 | 1.25 |",
+		"| TestFailTwo | example.test/fail2 | 0.75 |",
+		"| TestFailThree | example.test/fail3 | 0.50 |",
+	)
+}
+
+func TestDiagnosticSpillReleasesFailedBuildPackageOutput(t *testing.T) {
+	const limit = 16 * spoolPageSize
+	for _, buildFirst := range []bool{true, false} {
+		name := "build_failed_before_package_fail"
+		if !buildFirst {
+			name = "build_failed_after_package_fail"
+		}
+		t.Run(name, func(t *testing.T) {
+			const (
+				dep  = "example.test/dep"
+				pkgA = "example.test/broken"
+				pkgB = "example.test/later"
+			)
+			const buildDiag = "dep.go:4:2: undefined: missingSymbol\n"
+			filler := strings.Repeat("b", 511) + "\n"
+			events := []event{
+				{Action: "build-output", ImportPath: dep, Output: buildDiag},
+			}
+			if buildFirst {
+				events = append(events, event{Action: "build-fail", ImportPath: dep})
+			}
+			events = append(events,
+				event{Action: "start", Package: pkgA},
+				event{Action: "output", Package: pkgA, Test: "TestDropped", Output: "dropped-test-sentinel\n" + filler},
+				event{Action: "fail", Package: pkgA, Test: "TestDropped"},
+				event{Action: "output", Package: pkgA, Output: "dropped-pkg-sentinel\n"},
+			)
+			for range 8 {
+				events = append(events, event{Action: "output", Package: pkgA, Output: filler})
+			}
+			events = append(events,
+				event{Action: "fail", Package: pkgA, FailedBuild: dep},
+				event{Action: "start", Package: pkgB},
+				event{Action: "run", Package: pkgB, Test: "TestLater"},
+				event{Action: "output", Package: pkgB, Test: "TestLater", Output: "later-first\n"},
+			)
+			for range 8 {
+				events = append(events, event{Action: "output", Package: pkgB, Test: "TestLater", Output: filler})
+			}
+			events = append(events,
+				event{Action: "output", Package: pkgB, Test: "TestLater", Output: "later-last\n"},
+				event{Action: "fail", Package: pkgB, Test: "TestLater"},
+				event{Action: "fail", Package: pkgB},
+			)
+			if !buildFirst {
+				events = append(events, event{Action: "build-fail", ImportPath: dep})
+			}
+
+			var probe *spoolProbe
+			dir := t.TempDir()
+			factory := func() (spoolFile, func() error, error) {
+				f, err := os.CreateTemp(dir, "spool-*")
+				if err != nil {
+					return nil, nil, err
+				}
+				probe = &spoolProbe{spoolFile: f}
+				return probe, func() error { return os.Remove(f.Name()) }, nil
+			}
+			var summary, stderr bytes.Buffer
+			code := runReport(options{spill: true, slowest: 10}, strings.NewReader(stream(t, events...)), &summary, &stderr, factory, limit)
+			if code != 1 {
+				t.Fatalf("exit status = %d, want 1\nstderr:\n%s", code, stderr.String())
+			}
+			if probe.highWater > limit {
+				t.Fatalf("highWater = %d, exceeds limit %d\nstderr:\n%s", probe.highWater, limit, stderr.String())
+			}
+			requireOnce(t, stderr.String(),
+				buildDiag,
+				"--- FAIL: TestLater\n",
+				"later-first\n",
+				"later-last\n",
+				"testreport: "+pkgA+" did not build\n",
+				"testreport: "+pkgB+" failed\n",
+			)
+			requireAbsent(t, stderr.String(),
+				"diagnostic storage",
+				"OMITTED",
+				"dropped-test-sentinel",
+				"dropped-pkg-sentinel",
+			)
+		})
+	}
+}
