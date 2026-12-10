@@ -146,6 +146,37 @@ func TestReportWriteErrorFormatting(t *testing.T) {
 			"writers were thawed, but the report could not be written: "+failure.Error())
 		require.Same(t, failure, thawReportWriteError(false, failure))
 	})
+
+	t.Run("applied step errors", func(t *testing.T) {
+		cause := errors.New("connection reset")
+
+		unsettled := frozenStateError("g2", false, cause)
+		require.EqualError(t, unsettled, `writers were frozen for generation "g2", but their state could not be read: connection reset`)
+		require.ErrorIs(t, unsettled, cause)
+
+		settled := frozenStateError("g2", true, cause)
+		require.EqualError(t, settled, `writers were frozen for generation "g2" and have settled, but their state could not be read: connection reset`)
+		require.ErrorIs(t, settled, cause)
+
+		thawed := thawedStateError(cause)
+		require.EqualError(t, thawed, "writers were thawed, but their state could not be read: connection reset")
+		require.ErrorIs(t, thawed, cause)
+
+		unfinished := verificationStoppedError("g2", false, cause)
+		require.EqualError(t, unfinished, `generation "g2": any earlier approval was revoked, but verification did not finish: connection reset`)
+		require.ErrorIs(t, unfinished, cause)
+		require.NotErrorIs(t, unfinished, errNotVerified)
+
+		unrecorded := verificationStoppedError("g2", true, cause)
+		require.EqualError(t, unrecorded, `generation "g2" passed verification and any earlier approval was revoked, but the result could not be recorded: connection reset`)
+		require.ErrorIs(t, unrecorded, cause)
+		require.NotErrorIs(t, unrecorded, errNotVerified)
+
+		failed := verificationFailedError("g2", true)
+		require.EqualError(t, failed, `generation "g2" failed verification and any earlier approval was revoked: the target did not pass verification`)
+		require.ErrorIs(t, failed, errNotVerified)
+		require.Same(t, errNotVerified, verificationFailedError("g2", false))
+	})
 }
 
 func TestStageReportWriteErrorNamesProgress(t *testing.T) {

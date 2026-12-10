@@ -647,6 +647,22 @@ func verifyReportWriteError(rep verifyReport, applied bool, err error) error {
 	return errors.Join(outcome, writeErr)
 }
 
+// verificationStoppedError names the revocation that -verify -apply already committed when a later step fails.
+func verificationStoppedError(generation string, passed bool, err error) error {
+	if passed {
+		return fmt.Errorf("generation %q passed verification and any earlier approval was revoked, but the result could not be recorded: %w", generation, err)
+	}
+	return fmt.Errorf("generation %q: any earlier approval was revoked, but verification did not finish: %w", generation, err)
+}
+
+// verificationFailedError names the revocation that accompanies a verification that ran but did not pass.
+func verificationFailedError(generation string, applied bool) error {
+	if applied {
+		return fmt.Errorf("generation %q failed verification and any earlier approval was revoked: %w", generation, errNotVerified)
+	}
+	return errNotVerified
+}
+
 // verify checks a staged generation and, with -apply under the freeze, records a passing result.
 func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Writer) error {
 	var fence *pgstore.GenerationFence
@@ -663,35 +679,54 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 			return err
 		}
 	}
-	row, err := d.pg.Generation(ctx, p.generation)
+	rep, err := d.verifyTarget(ctx, opts, p, fence, frozenAt)
 	if err != nil {
+		if opts.Apply {
+			return verificationStoppedError(p.generation, rep.Passed, err)
+		}
 		return err
 	}
+	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
+		return verifyReportWriteError(rep, opts.Apply, encodeErr)
+	}
+	if !rep.Passed {
+		return verificationFailedError(p.generation, opts.Apply)
+	}
+	return nil
+}
+
+// verifyTarget scans the target and, with a fence, records a passing result. A returned error with rep.Passed set
+// means the target passed but its result was not recorded.
+func (d deps) verifyTarget(ctx context.Context, opts options, p targetPlan, fence *pgstore.GenerationFence, frozenAt time.Time) (verifyReport, error) {
+	row, err := d.pg.Generation(ctx, p.generation)
+	if err != nil {
+		return verifyReport{}, err
+	}
 	if row == nil {
-		return fmt.Errorf("generation %q is not registered", p.generation)
+		return verifyReport{}, fmt.Errorf("generation %q is not registered", p.generation)
 	}
 	if row.PendingWrite {
-		return fmt.Errorf("generation %q has an unconfirmed target write %s", row.Name, row.PendingWriteID.UUID)
+		return verifyReport{}, fmt.Errorf("generation %q has an unconfirmed target write %s", row.Name, row.PendingWriteID.UUID)
 	}
 	state, err := d.pg.VectorState(ctx)
 	if err != nil {
-		return err
+		return verifyReport{}, err
 	}
 	if state.Active == p.generation || row.State == pgstore.StateActive {
-		return fmt.Errorf("generation %q is active; verify a staged generation", p.generation)
+		return verifyReport{}, fmt.Errorf("generation %q is active; verify a staged generation", p.generation)
 	}
 	if opts.Profile != "" {
 		given, readErr := d.loadTargetProfile(opts)
 		if readErr != nil {
-			return readErr
+			return verifyReport{}, readErr
 		}
 		if given.Hash() != row.Profile.Hash() {
-			return fmt.Errorf("%w: the profile file differs from the recorded profile", pgstore.ErrGenerationDrift)
+			return verifyReport{}, fmt.Errorf("%w: the profile file differs from the recorded profile", pgstore.ErrGenerationDrift)
 		}
 	}
 	sourceProfile, _, sourceHost, err := d.sourceProfile(ctx, p.live)
 	if err != nil {
-		return err
+		return verifyReport{}, err
 	}
 	sourceQueryOnly := sourceProfile == nil
 	if sourceQueryOnly {
@@ -699,40 +734,34 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 		// historical vectors remain unattested and cannot be used for copying.
 		settings := d.cfg.EmbeddingSettings()
 		if configErr := settings.Validate(); configErr != nil {
-			return fmt.Errorf("configure the live serving query encoder for verification: %w", configErr)
+			return verifyReport{}, fmt.Errorf("configure the live serving query encoder for verification: %w", configErr)
 		}
 		sourceProfile = &settings
 	}
 	target, closeTarget, _, err := d.openBound(ctx, targetSpec{Store: row.Store, Target: row.Target, Generation: row.Name, Dimensions: row.Profile.Dimensions}, row.Host)
 	if err != nil {
-		return fmt.Errorf("open the target: %w", err)
+		return verifyReport{}, fmt.Errorf("open the target: %w", err)
 	}
 	defer closeTarget()
 	source, closeSource, _, err := d.openBound(ctx, targetSpec{Store: p.live.store, Target: p.live.target, Generation: p.live.generation, Dimensions: sourceProfile.Dimensions}, sourceHost)
 	if err != nil {
-		return fmt.Errorf("open the current target as the baseline: %w", err)
+		return verifyReport{}, fmt.Errorf("open the current target as the baseline: %w", err)
 	}
 	defer closeSource()
 	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: *sourceProfile, sourceQueryOnly: sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
 	rep, err := v.run(ctx)
 	if err != nil {
-		return err
+		return verifyReport{}, err
 	}
-	if rep.Passed && opts.Apply {
+	if rep.Passed && fence != nil {
 		encoded, marshalErr := json.Marshal(rep)
 		if marshalErr != nil {
-			return marshalErr
+			return rep, marshalErr
 		}
 		if recordErr := fence.RecordVerification(ctx, frozenAt, rep.CorpusDigest, encoded); recordErr != nil {
-			return recordErr
+			return rep, recordErr
 		}
 		rep.Recorded = true
 	}
-	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
-		return verifyReportWriteError(rep, opts.Apply, encodeErr)
-	}
-	if !rep.Passed {
-		return errNotVerified
-	}
-	return nil
+	return rep, nil
 }
