@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"time"
@@ -73,31 +72,9 @@ func (f *GenerationFence) rollbackActivation(ctx context.Context, tx pgx.Tx) {
 }
 
 func closeFenceConnection(ctx context.Context, conn *pgx.Conn) {
-	if conn.IsClosed() {
-		discardTransport(conn)
-		return
-	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = conn.Close(cleanupCtx)
-}
-
-// discardTransport closes the socket of a connection that pgx has already
-// marked closed. pgx otherwise finishes such a connection asynchronously,
-// and PostgreSQL keeps the session and its advisory locks until the socket
-// closes.
-func discardTransport(conn *pgx.Conn) {
-	select {
-	case <-conn.PgConn().CleanupDone():
-		return
-	default:
-	}
-	transport := conn.PgConn().Conn()
-	if secure, ok := transport.(*tls.Conn); ok {
-		// Closing the TLS connection can write a close notification.
-		transport = secure.NetConn()
-	}
-	_ = transport.Close()
+	endDedicatedSession(cleanupCtx, conn)
 }
 
 const activeCleanupEpoch = `singleton AND active_generation=$1 AND frozen

@@ -349,7 +349,8 @@ func (c *Client) openWriterSession(ctx context.Context, check writerTxCheck) (se
 		if tx != nil {
 			_ = tx.Rollback(cleanupCtx)
 		}
-		_ = conn.Close(cleanupCtx)
+		// Checked after the rollback, which can itself lose the connection.
+		endDedicatedSession(cleanupCtx, conn)
 	})
 	if err != nil {
 		closeSession()

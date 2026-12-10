@@ -265,6 +265,7 @@ type heldReleaseDatabase interface {
 
 type heldRelease struct {
 	db              heldReleaseDatabase
+	session         *pgx.Conn // the dedicated mutation connection, or nil for the pool
 	outcome         queryRower
 	legacyOnly      bool
 	claimConnConfig *pgx.ConnConfig
@@ -325,13 +326,13 @@ func (c *Client) releaseHeldWithSession(ctx context.Context, guard pgx.Tx, legac
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = conn.Close(closeCtx)
+		endDedicatedSession(closeCtx, conn)
 	}()
 	var outcome queryRower = c.Pool
 	if guard != nil {
 		outcome = guard
 	}
-	return (heldRelease{db: conn, outcome: outcome, legacyOnly: legacyOnly, claimConnConfig: config}).release(ctx, id, incarnation, ops)
+	return (heldRelease{db: conn, session: conn, outcome: outcome, legacyOnly: legacyOnly, claimConnConfig: config}).release(ctx, id, incarnation, ops)
 }
 
 func (h heldRelease) release(ctx context.Context, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
@@ -369,6 +370,10 @@ func (h heldRelease) releaseClaim(ctx context.Context, id domain.DocumentID, inc
 		return
 	}
 
+	// A lost mutation session can still hold the receipt row lock until its
+	// socket closes; end it so the retry does not wait behind it.
+	endLostSession(h.session)
+
 	// A canceled transaction can close the mutation session. Retry only the
 	// claim update outside the pool while the writer barrier is still held.
 	retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deletionClaimReleaseTimeout)
@@ -380,7 +385,7 @@ func (h heldRelease) releaseClaim(ctx context.Context, id domain.DocumentID, inc
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deletionClaimReleaseTimeout)
 		defer cancel()
-		_ = conn.Close(closeCtx)
+		endDedicatedSession(closeCtx, conn)
 	}()
 	_ = clearHeldDeletionClaim(retryCtx, conn, id, incarnation, claim)
 }

@@ -23,9 +23,11 @@ var errActivationMarkerMissing = errors.New("postgres: the deletion activation m
 // cleanup to return its last external call, and it makes later cleanups wait for
 // the outcome. Under the lock it sets the marker from the database clock at
 // most once. A repeated call, from this or another process, reports the recorded
-// value and changes nothing. A cleanup whose database session was lost holds no
-// lock, and its durable reservation keeps its identity protected after
-// activation. Ordinary startup, request handling and test cleanup never call it.
+// value and changes nothing. A cleanup that loses its database session closes
+// that session before it continues, so it stops holding the lock once the
+// server sees the connection end, and its durable reservation keeps its identity
+// protected after activation. Ordinary startup, request handling and test
+// cleanup never call it.
 func (c *Client) ActivateDeletion(ctx context.Context) (domain.DeletionActivation, error) {
 	var result domain.DeletionActivation
 	conn, err := c.Pool.Acquire(ctx)
@@ -82,14 +84,15 @@ func activationError(err error) error {
 }
 
 // releaseSessionLocks returns the activation connection to the pool. A
-// connection that cannot prove it released its session lock is closed, which
-// releases the lock in the server. The caller's context may already be spent,
-// so the release has its own budget.
+// connection that cannot prove it released its session lock is ended, so the
+// server releases the lock once it sees the connection close; a connection pgx
+// has already marked closed has its socket closed at once. The caller's context
+// may already be spent, so the release has its own budget.
 func releaseSessionLocks(parent context.Context, conn *pgxpool.Conn) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 3*time.Second)
 	defer cancel()
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`); err != nil {
-		_ = conn.Hijack().Close(ctx)
+		endDedicatedSession(ctx, conn.Hijack())
 		return
 	}
 	conn.Release()
