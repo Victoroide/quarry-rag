@@ -104,6 +104,7 @@ func (s *activationSocket) Read(p []byte) (int, error) {
 		s.blocked <- s.started
 		select {
 		case <-s.releaseRead:
+			s.failed.Store(true)
 			return 0, io.ErrUnexpectedEOF
 		case <-s.watchdog:
 			return 0, net.ErrClosed
@@ -129,6 +130,7 @@ type activationTrace struct {
 	cancelOnLock  context.CancelFunc
 	faultSQL      string
 	mode          activationFaultMode
+	faultConn     atomic.Pointer[pgx.Conn]
 	parkCancel    atomic.Bool
 	releaseCancel <-chan struct{}
 }
@@ -150,6 +152,7 @@ func (tr *activationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 			case <-socket.deadline:
 			default:
 			}
+			tr.faultConn.Store(conn)
 			tr.parkCancel.Store(true)
 			socket.started = query.started
 			socket.mode.Store(int32(tr.mode))
@@ -195,9 +198,10 @@ func (tr *activationTrace) query(t *testing.T, sql string) activationQuery {
 	return activationQuery{}
 }
 
-func activationFaultClient(t *testing.T, dsn string, trace *activationTrace, secure *tls.Config) *Client {
+func activationFaultClient(t *testing.T, dsn string, trace *activationTrace, secure *tls.Config, opts ...Option) *Client {
 	t.Helper()
-	client, err := NewClient(t.Context(), dsn, func(cfg *pgxpool.Config) {
+	clientOpts := make([]Option, 0, len(opts)+1)
+	clientOpts = append(clientOpts, func(cfg *pgxpool.Config) {
 		cfg.ConnConfig.Tracer = trace
 		if secure != nil {
 			cfg.ConnConfig.TLSConfig = secure
@@ -226,6 +230,8 @@ func activationFaultClient(t *testing.T, dsn string, trace *activationTrace, sec
 			return dial(ctx, network, address)
 		}
 	})
+	clientOpts = append(clientOpts, opts...)
+	client, err := NewClient(t.Context(), dsn, clientOpts...)
 	require.NoError(t, err)
 	t.Cleanup(client.Pool.Close)
 	return client
@@ -534,12 +540,20 @@ func TestGenerationActivationRollbackDoesNotChangeOutcome(t *testing.T) {
 		require.ErrorIs(t, err, pgconn.ErrConnClosed)
 		require.Same(t, trace.query(t, "commit").err, err)
 		require.False(t, pgconn.SafeToRetry(err))
+		assertActivationSocketClosed(t, socket, fence)
+
+		// While pgx's cancel dial is still parked, Activate has already closed
+		// the socket so PostgreSQL ends the session and releases the fence.
+		awaitActivationBackendExit(t, owner, pid, started.Add(6*time.Second))
+		require.Zero(t, activationAdvisoryLocks(ctx, t, owner, pid))
+		nextFence, err := owner.FenceGeneration(ctx, activationTarget)
+		require.NoError(t, err)
+		nextFence.Close(ctx)
 
 		fence.Close(ctx)
 		fence.Close(ctx)
 		require.Equal(t, []string{"begin", "commit"}, trace.controls())
 		socket.stopWatchdog()
-		awaitActivationBackendExit(t, owner, pid, started.Add(8*time.Second))
 
 		retryTrace := &activationTrace{}
 		retry := activationFaultClient(t, dsn, retryTrace, nil)
@@ -595,4 +609,140 @@ func TestGenerationActivationRollbackPermissions(t *testing.T) {
 	state, err := owner.VectorState(ctx)
 	require.NoError(t, err)
 	require.Equal(t, activationTarget, state.Active)
+}
+
+func TestFenceGenerationDiscardsLostLockResponse(t *testing.T) {
+	dsn := startTestDatabase(t)
+	owner := migrationTestClient(t, dsn)
+	ctx := t.Context()
+
+	const lockSQL = `SELECT pg_try_advisory_lock($1, hashtext($2))`
+	socket, trace := activationFaultFixture(t, lockSQL, activationLoseRead)
+	client := activationFaultClient(t, dsn, trace, nil, func(cfg *pgxpool.Config) {
+		// Send the try-lock query in one round-trip so the fault drops the
+		// lock response after PostgreSQL grants it, not a prior Prepare.
+		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	})
+
+	fenceCtx, cancelFence := context.WithCancel(ctx)
+	defer cancelFence()
+	var (
+		acquiredFence *GenerationFence
+		fenceErr      error
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		acquiredFence, fenceErr = client.FenceGeneration(
+			context.WithValue(fenceCtx, activationSocketKey{}, socket),
+			activationTarget,
+		)
+	}()
+	t.Cleanup(func() {
+		cancelFence()
+		socket.stopWatchdog()
+		<-done
+		if acquiredFence != nil {
+			acquiredFence.Close(context.WithoutCancel(ctx))
+		}
+		if faulted := trace.faultConn.Load(); faulted != nil && faulted.IsClosed() {
+			<-faulted.PgConn().CleanupDone()
+		}
+	})
+
+	started := awaitActivationSocket(t, socket)
+	conn := trace.faultConn.Load()
+	require.NotNil(t, conn)
+	pid := conn.PgConn().PID()
+
+	observerCtx, cancelObserver := context.WithDeadline(ctx, started.Add(4*time.Second))
+	defer cancelObserver()
+	require.Eventually(t, func() bool {
+		var count int
+		err := owner.Pool.QueryRow(observerCtx, `SELECT count(*) FROM pg_locks
+ WHERE pid=$1 AND locktype='advisory' AND classid=$2 AND granted`, pid, uint32(reindexLockNamespace)).Scan(&count)
+		return err == nil && count == 1
+	}, time.Until(started.Add(4*time.Second)), 20*time.Millisecond)
+	close(socket.releaseRead)
+
+	timer := time.NewTimer(time.Until(started.Add(5 * time.Second)))
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		t.Fatal("FenceGeneration did not return before the deadline")
+	}
+	require.Nil(t, acquiredFence)
+	require.ErrorContains(t, fenceErr, `postgres: lock generation "g2": `)
+	require.ErrorIs(t, fenceErr, pgconn.ErrConnClosed)
+	require.True(t, conn.IsClosed())
+	select {
+	case <-socket.closed:
+	default:
+		t.Fatal("FenceGeneration returned before closing the transport")
+	}
+
+	awaitActivationBackendExit(t, owner, pid, started.Add(6*time.Second))
+	require.Zero(t, activationAdvisoryLocks(ctx, t, owner, pid))
+	nextFence, err := owner.FenceGeneration(ctx, activationTarget)
+	require.NoError(t, err)
+	nextFence.Close(ctx)
+
+	discarded := &GenerationFence{conn: conn, name: activationTarget}
+	discarded.Close(ctx)
+	discarded.Close(ctx)
+	require.Empty(t, trace.controls())
+	socket.stopWatchdog()
+}
+
+func TestGenerationFenceCloseDiscardsClosedSession(t *testing.T) {
+	dsn := startTestDatabase(t)
+	owner := migrationTestClient(t, dsn)
+	ctx := t.Context()
+
+	socket, trace := activationFaultFixture(t, "SELECT 1", activationLoseRead)
+	client := activationFaultClient(t, dsn, trace, nil)
+	fence := openActivationFence(context.WithValue(ctx, activationSocketKey{}, socket), t, client, activationTarget)
+	pid := fence.conn.PgConn().PID()
+	require.Equal(t, 1, activationAdvisoryLocks(ctx, t, owner, pid))
+
+	result := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, execErr := fence.conn.Exec(ctx, "SELECT 1")
+		result <- execErr
+	}()
+	t.Cleanup(func() {
+		socket.stopWatchdog()
+		_ = socket.Close()
+		<-done
+		if fence.conn.IsClosed() {
+			<-fence.conn.PgConn().CleanupDone()
+		}
+	})
+
+	started := awaitActivationSocket(t, socket)
+	close(socket.releaseRead)
+	err := activationResult(t, result, started.Add(5*time.Second))
+	require.ErrorIs(t, err, pgconn.ErrConnClosed)
+	require.True(t, fence.conn.IsClosed())
+	select {
+	case <-socket.closed:
+		t.Fatal("transport closed before fence.Close")
+	default:
+	}
+	require.Equal(t, 1, activationAdvisoryLocks(ctx, t, owner, pid))
+
+	fence.Close(ctx)
+	assertActivationSocketClosed(t, socket, fence)
+	fence.Close(ctx)
+	require.Empty(t, trace.controls())
+
+	awaitActivationBackendExit(t, owner, pid, started.Add(6*time.Second))
+	require.Zero(t, activationAdvisoryLocks(ctx, t, owner, pid))
+	nextFence, err := owner.FenceGeneration(ctx, activationTarget)
+	require.NoError(t, err)
+	nextFence.Close(ctx)
+	socket.stopWatchdog()
 }
