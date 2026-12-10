@@ -115,6 +115,7 @@ func TestQueryPreserveCodeResponses(t *testing.T) {
 		{"issue-338 marker-only list item", "12.\n    ~~~\n    literal [01]\n      ~~~\nThen [1].", "12.\n    ~~~\n    literal [1]\n      ~~~\nThen [1].", []int{44}, []int{24, 43}, []int{24, 44}},
 		{"quoted fence and indented code", "> ```\n> x [01]\n> ```\n\n    raw [01]\n\nThen [1].", "> ```\n> x [1]\n> ```\n\n    raw [1]\n\nThen [1].", []int{41}, []int{10, 29, 39}, []int{10, 30, 41}},
 		{"literal marker and utf8", "1. Setup\n    ```\n    raw\n" + literalCode + "\nThen [1].", "1. Setup\n    ```\n    raw\n" + legacyCode + "\nThen [1].", []int{46}, []int{32, 45}, []int{32, 46}},
+		{"lone carriage return before a fence", "Intro\r```\nx = a[7]\n```\nThen [1].", "Intro\r```\nx = a\n```\nThen [1].", []int{28}, []int{25}, []int{28}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, flag := range []struct {
