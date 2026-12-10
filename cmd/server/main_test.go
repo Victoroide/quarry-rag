@@ -354,6 +354,7 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 		canary         = "postgres-uri-canary"
 		userCanary     = "postgres-user-canary"
 		databaseCanary = "postgres-database-canary"
+		schemaCanary   = "postgres-schema-canary"
 	)
 	// The refused loopback connection reaches the open (ping) stage, which names
 	// only the failure class (connect_timeout bounds a silently dropped
@@ -364,17 +365,19 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 
 	for _, mode := range []string{"grants", "service"} {
 		for _, tc := range []struct {
-			name, dsn string
+			name, dsn, schema string
 			// service is the exact message in service mode, or the text before the failure class when open is set.
 			service string
 			open    bool
 		}{
-			{"open failure", unreachable.String(), "server error: startup: postgres: postgres: ping: ", true},
-			{"invalid configuration", unparsable.String(), "server error: startup: postgres: postgres: configure pool: invalid TLS settings", false},
+			{"open failure", unreachable.String(), "", "server error: startup: postgres: postgres: ping: ", true},
+			{"schema set/refused", unreachable.String(), schemaCanary, "server error: startup: postgres: postgres: ping: ", true},
+			{"invalid configuration", unparsable.String(), "", "server error: startup: postgres: postgres: configure pool: invalid TLS settings", false},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Setenv("AUTHZ_MODE", mode)
 				t.Setenv("DATABASE_URL", tc.dsn)
+				t.Setenv("DATABASE_SCHEMA", tc.schema)
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				cmd := testBinaryCommand(ctx, t, "TestRunBoundsPostgresOpenFailure")
@@ -412,7 +415,7 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 					require.Equal(t, tc.service, message)
 					require.NotContains(t, stderr.String(), canary)
 				}
-				for _, value := range []string{userCanary, databaseCanary, "127.0.0.1:1"} {
+				for _, value := range []string{userCanary, databaseCanary, schemaCanary, "127.0.0.1:1"} {
 					require.NotContains(t, stderr.String(), value)
 				}
 			})

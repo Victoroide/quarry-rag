@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -157,6 +159,7 @@ func TestMetadataSchemaRefusesMissingOrUnusableSchema(t *testing.T) {
 				config.ConnConfig.Password = fixtureWriterPassword
 			})
 			require.ErrorIs(t, err, ErrMetadataSchema)
+			require.NotErrorIs(t, err, ErrConnect)
 			require.NotContains(t, err.Error(), "Secret")
 			for _, secret := range secrets {
 				require.NotContains(t, err.Error(), secret)
@@ -174,9 +177,12 @@ func TestMetadataSchemaRefusesAfterUsageRevoked(t *testing.T) {
 
 	err := writer.WritersOpen(ctx)
 	require.ErrorIs(t, err, ErrMetadataSchema, "an existing connection must refuse admission")
+	require.NotErrorIs(t, err, ErrConnect)
 	require.NotContains(t, err.Error(), "Mixed")
 	writer.Pool.Reset()
-	require.ErrorIs(t, writer.Ping(ctx), ErrMetadataSchema, "a new connection must refuse the schema")
+	pingErr := writer.Ping(ctx)
+	require.ErrorIs(t, pingErr, ErrMetadataSchema, "a new connection must refuse the schema")
+	require.NotErrorIs(t, pingErr, ErrConnect)
 
 	f.exec(t, `GRANT USAGE ON SCHEMA "Mixed Metadata" TO {writer}`)
 	require.NoError(t, writer.Ping(ctx))
@@ -207,9 +213,12 @@ func TestMetadataSchemaCheckRequiresMigratedCorpus(t *testing.T) {
 	client, err := NewClientWithSchema(ctx, dsn, "Empty Corpus")
 	require.NoError(t, err)
 	t.Cleanup(client.Pool.Close)
-	require.ErrorIs(t, client.CheckMetadataCorpus(ctx), ErrMetadataSchema)
+	corpusErr := client.CheckMetadataCorpus(ctx)
+	require.ErrorIs(t, corpusErr, ErrMetadataSchema)
+	require.NotErrorIs(t, corpusErr, ErrConnect)
 	_, err = NewCorpusClient(ctx, dsn, "Empty Corpus")
 	require.ErrorIs(t, err, ErrMetadataSchema)
+	require.NotErrorIs(t, err, ErrConnect)
 	require.NotContains(t, err.Error(), "Empty Corpus")
 
 	require.NoError(t, client.RunMigrations(ctx))
@@ -539,4 +548,50 @@ func TestMetadataSchemaConcurrentCorpusMigrations(t *testing.T) {
 	wg.Wait()
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
+}
+
+func TestNewClientWithSchemaAuthenticationFailure(t *testing.T) {
+	isolatePostgresEnv(t)
+	const schema = "Secret Schema"
+	base, err := url.Parse(startTestDatabase(t))
+	require.NoError(t, err)
+	password, ok := base.User.Password()
+	require.True(t, ok, "the test database connection string carries a password")
+	user, database := base.User.Username(), strings.TrimPrefix(base.Path, "/")
+
+	admin, err := NewClient(t.Context(), base.String())
+	require.NoError(t, err)
+	t.Cleanup(admin.Pool.Close)
+	_, err = admin.Pool.Exec(t.Context(), `CREATE SCHEMA `+pgx.Identifier{schema}.Sanitize())
+	require.NoError(t, err)
+	owner, err := NewClientWithSchema(t.Context(), base.String(), schema)
+	require.NoError(t, err)
+	t.Cleanup(owner.Pool.Close)
+	require.NoError(t, owner.RunMigrations(t.Context()))
+
+	wrong := *base
+	wrong.User = url.UserPassword(user, password+"-wrong")
+
+	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+	defer cancel()
+	unsetClient, unsetErr := NewClient(ctx, wrong.String())
+	require.Nil(t, unsetClient)
+	setClient, setErr := NewClientWithSchema(ctx, wrong.String(), schema)
+	require.Nil(t, setClient)
+
+	require.EqualError(t, setErr, pingPrefix+"server error SQLSTATE 28P01")
+	require.Equal(t, unsetErr.Error(), setErr.Error())
+	require.ErrorIs(t, setErr, ErrConnect)
+	require.NotErrorIs(t, setErr, ErrMetadataSchema)
+	require.NotErrorAs(t, setErr, new(*pgconn.ConnectError))
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, setErr, &pgErr)
+	require.Equal(t, "28P01", pgErr.Code)
+	require.Empty(t, pgErr.Message)
+	require.Empty(t, pgErr.Detail)
+	require.Empty(t, pgErr.Hint)
+	for _, value := range []string{user, password, database, schema, "Secret", base.Hostname(), base.Port()} {
+		require.NotContains(t, setErr.Error(), value)
+		require.NotContains(t, fmt.Sprintf("%+v", setErr), value)
+	}
 }
