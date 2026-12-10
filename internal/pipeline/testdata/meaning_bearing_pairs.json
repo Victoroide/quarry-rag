@@ -659,11 +659,11 @@
     },
     {
       "id": "de-page",
-      "category": "numbers",
+      "category": "reference-conservative",
       "candidate": "The records office posts the meeting minutes before the next scheduled session.\nSeite 3 von 12",
       "excerpt": "The records office posts the meeting minutes before the next scheduled session.\nSeite 4 von 12",
       "candidate_cut": false,
-      "meaning_bearing": false
+      "meaning_bearing": true
     },
     {
       "id": "zh-page",
@@ -2235,27 +2235,27 @@
     },
     {
       "id": "citation-volume-letter",
-      "category": "numbers",
+      "category": "reference-conservative",
       "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. See Page 48 L of the handbook.",
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. See Page 49 L of the handbook.",
       "candidate_cut": false,
-      "meaning_bearing": false
+      "meaning_bearing": true
     },
     {
       "id": "citation-volume-letter-cut",
-      "category": "numbers",
+      "category": "reference-conservative",
       "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. See Page 48 L of the handbook.",
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. See Page 49 L of the handbook. Keep this copy with the files in the records office.",
       "candidate_cut": true,
-      "meaning_bearing": false
+      "meaning_bearing": true
     },
     {
       "id": "citation-volume-letter-cut-reversed",
-      "category": "numbers",
+      "category": "reference-conservative",
       "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. See Page 49 L of the handbook.",
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. See Page 48 L of the handbook. Keep this copy with the files in the records office.",
       "candidate_cut": true,
-      "meaning_bearing": false
+      "meaning_bearing": true
     },
     {
       "id": "copyright-attribution-particles",
@@ -3696,6 +3696,201 @@
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright 2019 – 2024\nkeep this copy with the files in the records office.",
       "candidate_cut": true,
       "meaning_bearing": true
+    },
+    {
+      "id": "homonym-dotted-country",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S. 49 states reported damaged pallets.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-dotted-country-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S. 49 states reported damaged pallets. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-dotted-country-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S. 49 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S. 48 states reported damaged pallets. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-possessive-abbreviation",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Inventory moved to the supplier's. 48 crates arrived damaged.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Inventory moved to the supplier's. 49 crates arrived damaged.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-possessive-abbreviation-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Inventory moved to the supplier's. 48 crates arrived damaged.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Inventory moved to the supplier's. 49 crates arrived damaged. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-possessive-abbreviation-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Inventory moved to the supplier's. 49 crates arrived damaged.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Inventory moved to the supplier's. 48 crates arrived damaged. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-side",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 48 Kisten stapeln.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 49 Kisten stapeln.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-side-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 48 Kisten stapeln.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 49 Kisten stapeln. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-side-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 49 Kisten stapeln.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 48 Kisten stapeln. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-side-grouped",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 3.000 Kisten stapeln.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 4.000 Kisten stapeln.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-side-grouped-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 3.000 Kisten stapeln.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 4.000 Kisten stapeln. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-side-grouped-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 4.000 Kisten stapeln.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Auf jeder Seite 3.000 Kisten stapeln. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-enumeration-mark",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Totals: (a) 1200 units; (b) 1500 units; (c) 2048 units were shipped.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Totals: (a) 1200 units; (b) 1500 units; (c) 2049 units were shipped.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-enumeration-mark-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Totals: (a) 1200 units; (b) 1500 units; (c) 2048 units were shipped.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Totals: (a) 1200 units; (b) 1500 units; (c) 2049 units were shipped. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-enumeration-mark-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Totals: (a) 1200 units; (b) 1500 units; (c) 2049 units were shipped.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Totals: (a) 1200 units; (b) 1500 units; (c) 2048 units were shipped. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-spaced-unit",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Seite 48 kg Ladung wurde geprüft.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Seite 49 kg Ladung wurde geprüft.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-spaced-unit-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Seite 48 kg Ladung wurde geprüft.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Seite 49 kg Ladung wurde geprüft. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-german-spaced-unit-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Seite 49 kg Ladung wurde geprüft.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Seite 48 kg Ladung wurde geprüft. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-page-spaced-percent",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 48 % of pallets were inspected.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 49 % of pallets were inspected.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-page-spaced-percent-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 48 % of pallets were inspected.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 49 % of pallets were inspected. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-page-spaced-percent-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 49 % of pallets were inspected.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. Page 48 % of pallets were inspected. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "homonym-enumeration-mark-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n(a) 1200\n(b) 1500\n(c) 2048\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n(a) 1200\n(b) 1500\n(c) 2049\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "de-page-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nSeite 3 von 12\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nSeite 4 von 12\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "copyright-word-c-mark-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright (c) 2024\nKeep this copy with the files in the records office.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nCopyright (c) 2025\nKeep this copy with the files in the records office.",
+      "candidate_cut": false,
+      "meaning_bearing": false
     }
   ]
 }
