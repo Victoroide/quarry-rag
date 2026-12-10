@@ -85,7 +85,7 @@ func run(ctx context.Context, args []string, databaseURL, databaseSchema string,
 	defer cancel()
 	client, err := postgres.NewCorpusClient(databaseCtx, databaseURL, databaseSchema)
 	if err != nil {
-		if errors.Is(err, postgres.ErrMetadataSchema) {
+		if errors.Is(err, postgres.ErrMetadataSchema) || errors.Is(err, postgres.ErrConnect) {
 			return err
 		}
 		return errors.New("cannot connect to the metadata database")
