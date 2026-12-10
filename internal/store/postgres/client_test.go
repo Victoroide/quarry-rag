@@ -48,6 +48,7 @@ func checkNonpositiveHealthCheckPeriods(t *testing.T) {
 		require.Nil(t, client)
 		require.Zero(t, connects.Load())
 		require.EqualError(t, err, healthCheckConfigError)
+		require.ErrorIs(t, err, ErrInvalidConfig)
 		for _, field := range []string{healthCheckTestPassword, healthCheckTestHost, healthCheckTestDatabase} {
 			require.NotContains(t, err.Error(), field)
 		}
@@ -95,10 +96,13 @@ func TestPoolHealthCheckPeriodParsesSupportedValues(t *testing.T) {
 				t.Run(setting, func(t *testing.T) {
 					client, err := NewClient(t.Context(), format.dsn(setting), setHealthCheckPeriod(time.Minute))
 					require.Nil(t, client)
-					require.ErrorContains(t, err, "postgres: configure pool:")
-					require.ErrorContains(t, err, "cannot parse "+healthCheckParameter)
+					require.EqualError(t, err, "postgres: configure pool: invalid pool_health_check_period")
+					require.ErrorIs(t, err, ErrInvalidConfig)
 					var parseErr *pgconn.ParseConfigError
-					require.ErrorAs(t, err, &parseErr)
+					require.NotErrorAs(t, err, &parseErr)
+					for _, field := range []string{healthCheckTestPassword, healthCheckTestHost, healthCheckTestDatabase} {
+						require.NotContains(t, err.Error(), field)
+					}
 				})
 			}
 		})
