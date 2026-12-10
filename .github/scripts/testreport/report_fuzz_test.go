@@ -244,10 +244,10 @@ func FuzzIncompletePackageBuildCollision(f *testing.F) {
 			return
 		}
 		requireOnce(t, stdout, "| 0 | 0 | 1 | 0 | 1 |", "| p | no result | 0.00 |", "- p has no result\n",
-			"| "+tableCell(buildRow)+" | did not build | 0.00 |", "- "+buildRow+" did not build\n")
+			"| "+tableCell(buildRow)+" | did not build | 0.00 |", "- "+tableCell(buildRow)+" did not build\n")
 		requireOnce(t, stderr, "testreport: p has no result\n", "testreport: "+buildRow+" did not build\n")
 		if referenced {
-			requireAbsent(t, stdout, "| "+tableCell(id)+" | did not build |", "- "+id+" did not build\n")
+			requireAbsent(t, stdout, "| "+tableCell(id)+" | did not build |", "- "+tableCell(id)+" did not build\n")
 		}
 	})
 }

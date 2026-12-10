@@ -1722,7 +1722,7 @@ func TestSummaryEscapesMarkdownTableText(t *testing.T) {
 	}
 	requireContains(t, "summary", stdout,
 		fmt.Sprintf("| %d | 0 | %d | 1 | 0 |", len(cases), len(cases)),
-		"### Packages without test files (1)\n\n- "+noTests+"\n")
+		"### Packages without test files (1)\n\n- example.test/none&#124;here\n")
 	requireContains(t, "progress", stderr, "BUILD FAIL\t"+cases[0].pkg+" [other.test]\n")
 
 	rows := tableRows(t, stdout, "Packages")
