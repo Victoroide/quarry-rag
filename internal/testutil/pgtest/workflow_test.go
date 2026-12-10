@@ -169,16 +169,3 @@ func TestDurabilityCheckMustPrecedeSuite(t *testing.T) {
 		t.Error("a workflow without the check was accepted")
 	}
 }
-
-func TestWorkflowRunsReportToolWithRaceDetection(t *testing.T) {
-	// The Go package pattern ./... excludes directories starting with a dot.
-	for _, step := range loadRaceJob(t).Steps {
-		fields := strings.Fields(step.Run)
-		if len(fields) >= 2 && fields[0] == "go" && fields[1] == "test" &&
-			slices.Contains(fields, "./.github/scripts/testreport") &&
-			slices.Contains(fields, "-race") && slices.Contains(fields, "-count=1") {
-			return
-		}
-	}
-	t.Error("the race job must explicitly test ./.github/scripts/testreport with -race and -count=1")
-}

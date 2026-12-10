@@ -1,4 +1,5 @@
-// Package testutil supplies synthetic document fixtures.
+// Package testutil supplies synthetic document fixtures and helpers that
+// enumerate the root module for tests.
 package testutil
 
 import (

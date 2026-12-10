@@ -1,0 +1,779 @@
+package unit
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Victoroide/quarry-rag/internal/testutil"
+)
+
+const reporterGatePattern = "./.github/scripts/testreport"
+
+func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
+	hidden := hiddenRootPackages(t)
+	required := append([]string{"./..."}, hidden...)
+
+	makefileBytes, err := os.ReadFile("../../Makefile")
+	require.NoError(t, err)
+	makefile := string(makefileBytes)
+
+	workflow := readWorkflowFile(t, "ci.yml")
+	stages := dockerStages(t)
+
+	type gateCheck struct {
+		name        string
+		source      string
+		commandDesc string
+		scripts     func(t *testing.T) []string
+		match       func([]string) bool
+		defaultAll  bool
+	}
+
+	makeTargetScripts := func(target string) func(t *testing.T) []string {
+		return func(t *testing.T) []string {
+			t.Helper()
+			recipe, ok := makefileRecipe(makefile, target)
+			require.True(t, ok, "Makefile target %q not found", target)
+			return []string{recipe}
+		}
+	}
+
+	workflowRunScripts := func(jobName string) func(t *testing.T) []string {
+		return func(t *testing.T) []string {
+			t.Helper()
+			steps := workflowSteps(t, workflowJob(t, workflow, jobName))
+			var scripts []string
+			for _, step := range steps {
+				if run, ok := step["run"].(string); ok && strings.TrimSpace(run) != "" {
+					scripts = append(scripts, run)
+				}
+			}
+			return scripts
+		}
+	}
+
+	dockerStageScripts := func(stageName string) func(t *testing.T) []string {
+		return func(t *testing.T) []string {
+			t.Helper()
+			stage, ok := stages[stageName]
+			require.True(t, ok, "Dockerfile stage %q not found", stageName)
+			return dockerfileRunScripts(stage)
+		}
+	}
+
+	gates := []gateCheck{
+		{
+			name:        "make vet",
+			source:      "Makefile target vet",
+			commandDesc: "`go vet`",
+			scripts:     makeTargetScripts("vet"),
+			match:       isGoVetCommand,
+		},
+		{
+			name:        "make lint",
+			source:      "Makefile target lint",
+			commandDesc: "`golangci-lint run`",
+			scripts:     makeTargetScripts("lint"),
+			match:       isGolangciLintRunCommand,
+			defaultAll:  true,
+		},
+		{
+			name:        "make test",
+			source:      "Makefile target test",
+			commandDesc: "`go test -race`",
+			scripts:     makeTargetScripts("test"),
+			match:       isGoTestRaceCommand,
+		},
+		{
+			name:        "ci lint",
+			source:      "job lint golangci-lint-action args",
+			commandDesc: "`golangci-lint-action` args",
+			scripts: func(t *testing.T) []string {
+				t.Helper()
+				steps := workflowSteps(t, workflowJob(t, workflow, "lint"))
+				inputs := stepInputs(t, stepUsing(t, steps, "golangci/golangci-lint-action"))
+				args, _ := inputs["args"].(string)
+				args = strings.ReplaceAll(strings.ReplaceAll(args, "\r\n", " "), "\n", " ")
+				return []string{"golangci-lint run " + args}
+			},
+			match:      isGolangciLintRunCommand,
+			defaultAll: true,
+		},
+		{
+			name:        "ci race",
+			source:      "job test",
+			commandDesc: "`go test -race`",
+			scripts:     workflowRunScripts("test"),
+			match:       isGoTestRaceCountOneCommand,
+		},
+		{
+			name:        "ci vulnerabilities",
+			source:      "job govulncheck",
+			commandDesc: "`govulncheck`",
+			scripts:     workflowRunScripts("govulncheck"),
+			match:       isGovulncheckCommand,
+		},
+		{
+			name:        "docker test vet",
+			source:      "Dockerfile stage test",
+			commandDesc: "`go vet`",
+			scripts:     dockerStageScripts("test"),
+			match:       isGoVetCommand,
+		},
+		{
+			name:        "docker test suite",
+			source:      "Dockerfile stage test",
+			commandDesc: "`go test -race`",
+			scripts:     dockerStageScripts("test"),
+			match:       isGoTestRaceCommand,
+		},
+		{
+			name:        "docker lint",
+			source:      "Dockerfile stage lint",
+			commandDesc: "`golangci-lint run`",
+			scripts:     dockerStageScripts("lint"),
+			match:       isGolangciLintRunCommand,
+			defaultAll:  true,
+		},
+	}
+
+	for _, gate := range gates {
+		t.Run(gate.name, func(t *testing.T) {
+			patterns, matched := extractGatePatterns(gate.scripts(t), gate.match, gate.defaultAll)
+			require.Positive(t, matched, "no %s command in %s", gate.commandDesc, gate.source)
+			var missing []string
+			for _, want := range required {
+				if !slices.Contains(patterns, want) {
+					missing = append(missing, want)
+				}
+			}
+			require.Empty(t, missing, "%s is missing package patterns %v (found %v)", gate.source, missing, patterns)
+		})
+	}
+}
+
+// hiddenRootPackages returns sorted ./-prefixed root-module packages skipped by
+// Go's ./... pattern (directories whose path includes a leading "." or "_").
+// Both build.Default.MatchFile and go list evaluate build constraints for the
+// host platform, so a directory whose Go files are all excluded by build tags
+// on the current host is omitted from both sets.
+func hiddenRootPackages(t *testing.T) []string {
+	t.Helper()
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOWORK", "off")
+
+	root, err := filepath.Abs("../..")
+	require.NoError(t, err)
+	root, err = filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, err)
+	require.False(t, testutil.HasGoModIgnoreDirective(goMod),
+		"go.mod contains an ignore directive; update this walk to model ignored directories")
+
+	walked, err := walkRootModulePackages(root)
+	require.NoError(t, err)
+
+	listed := listRootModulePackages(t, root)
+
+	hidden, err := diffHiddenPackages(walked, listed)
+	require.NoError(t, err)
+	require.Contains(t, hidden, reporterGatePattern,
+		"module walk must see hidden package %s", reporterGatePattern)
+	return hidden
+}
+
+func walkRootModulePackages(root string) (map[string]struct{}, error) {
+	files, err := testutil.ModuleGoFiles(root, func(string) bool { return true })
+	if err != nil {
+		return nil, err
+	}
+	walked := make(map[string]struct{}, len(files))
+	for dir := range files {
+		rel, relErr := relativePackagePattern(root, dir)
+		if relErr != nil {
+			return nil, relErr
+		}
+		walked[rel] = struct{}{}
+	}
+	return walked, nil
+}
+
+func listRootModulePackages(t *testing.T, root string) map[string]struct{} {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-e", "-f", "{{.Dir}}", "./...")
+	cmd.Dir = root
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	require.NoError(t, cmd.Run(), "go list failed: %s", stderr.String())
+
+	listed := make(map[string]struct{})
+	for line := range strings.SplitSeq(strings.TrimSpace(stdout.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(line)
+		require.NoError(t, err)
+		pattern, err := relativePackagePattern(root, resolved)
+		require.NoError(t, err)
+		listed[pattern] = struct{}{}
+	}
+	return listed
+}
+
+func relativePackagePattern(root, dir string) (string, error) {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return "", err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("directory %q is outside root %q", dir, root)
+	}
+	slash := filepath.ToSlash(rel)
+	if slash == "." {
+		return ".", nil
+	}
+	return "./" + slash, nil
+}
+
+func diffHiddenPackages(walked, listed map[string]struct{}) ([]string, error) {
+	var missedByWalk []string
+	for pkg := range listed {
+		if _, ok := walked[pkg]; !ok {
+			missedByWalk = append(missedByWalk, pkg)
+		}
+	}
+	if len(missedByWalk) > 0 {
+		slices.Sort(missedByWalk)
+		return nil, fmt.Errorf("go list ./... found packages missing from module walk: %v", missedByWalk)
+	}
+
+	var hidden []string
+	for pkg := range walked {
+		if _, ok := listed[pkg]; !ok {
+			hidden = append(hidden, pkg)
+		}
+	}
+	slices.Sort(hidden)
+	return hidden, nil
+}
+
+// gatePatterns tokenizes a shell script into commands and their words. It joins
+// backslash-newline continuations outside single quotes, honors single and
+// double quotes, skips shell comments, splits commands on newline, ";", "|",
+// "&&" and "||", and drops leading NAME=value environment assignments.
+func gatePatterns(script string) [][]string {
+	s := strings.ReplaceAll(script, "\r\n", "\n")
+	var commands [][]string
+	var cmd []string
+	var word strings.Builder
+	inWord := false
+	inSingle := false
+	inDouble := false
+
+	flushWord := func() {
+		if inWord {
+			cmd = append(cmd, word.String())
+			word.Reset()
+			inWord = false
+		}
+	}
+	flushCmd := func() {
+		flushWord()
+		for len(cmd) > 0 && isEnvAssignment(cmd[0]) {
+			cmd = cmd[1:]
+		}
+		if len(cmd) > 0 {
+			commands = append(commands, cmd)
+			cmd = nil
+		}
+	}
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				word.WriteByte(c)
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(s) {
+				next := s[i+1]
+				if next == '\n' {
+					i++
+					continue
+				}
+				if next == '"' || next == '\\' || next == '$' || next == '`' {
+					word.WriteByte(next)
+					i++
+					continue
+				}
+			}
+			if c == '"' {
+				inDouble = false
+			} else {
+				word.WriteByte(c)
+			}
+			continue
+		}
+
+		switch c {
+		case '\\':
+			if i+1 < len(s) {
+				next := s[i+1]
+				if next == '\n' {
+					i++
+					continue
+				}
+				word.WriteByte(next)
+				inWord = true
+				i++
+			} else {
+				word.WriteByte(c)
+				inWord = true
+			}
+		case '\'':
+			inSingle = true
+			inWord = true
+		case '"':
+			inDouble = true
+			inWord = true
+		case ' ', '\t':
+			flushWord()
+		case '#':
+			if !inWord {
+				for i+1 < len(s) && s[i+1] != '\n' {
+					i++
+				}
+			} else {
+				word.WriteByte(c)
+			}
+		case '\n', ';':
+			flushCmd()
+		case '|':
+			flushCmd()
+			if i+1 < len(s) && (s[i+1] == '|' || s[i+1] == '&') {
+				i++
+			}
+		case '&':
+			if i+1 < len(s) && s[i+1] == '&' {
+				flushCmd()
+				i++
+			} else {
+				word.WriteByte(c)
+				inWord = true
+			}
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	flushCmd()
+	return commands
+}
+
+func isEnvAssignment(word string) bool {
+	name, _, ok := strings.Cut(word, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if i == 0 {
+			if !isShellIdentStart(c) {
+				return false
+			}
+			continue
+		}
+		if !isShellIdentPart(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isShellIdentPart(c byte) bool {
+	return isShellIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func packagePatterns(words []string) []string {
+	var patterns []string
+	for _, w := range words {
+		if w == "--" {
+			break
+		}
+		if w == "./..." {
+			patterns = append(patterns, w)
+			continue
+		}
+		if strings.HasPrefix(w, "./") {
+			trimmed := strings.TrimRight(w, "/")
+			if trimmed == "." {
+				patterns = append(patterns, "./")
+			} else {
+				patterns = append(patterns, trimmed)
+			}
+		}
+	}
+	return patterns
+}
+
+func extractGatePatterns(scripts []string, match func([]string) bool, defaultAll bool) (patterns []string, matched int) {
+	for _, script := range scripts {
+		for _, words := range gatePatterns(script) {
+			if !match(words) {
+				continue
+			}
+			matched++
+			pats := packagePatterns(words)
+			if len(pats) == 0 && defaultAll {
+				pats = []string{"./..."}
+			}
+			patterns = append(patterns, pats...)
+		}
+	}
+	slices.Sort(patterns)
+	return slices.Compact(patterns), matched
+}
+
+func isGoVetCommand(words []string) bool {
+	return len(words) >= 2 && words[0] == "go" && words[1] == "vet"
+}
+
+func isGolangciLintRunCommand(words []string) bool {
+	return len(words) >= 2 && words[0] == "golangci-lint" && words[1] == "run"
+}
+
+func isGoTestRaceCommand(words []string) bool {
+	return len(words) >= 2 && words[0] == "go" && words[1] == "test" && hasGoBoolFlag(words[2:], "race")
+}
+
+func isGoTestRaceCountOneCommand(words []string) bool {
+	return isGoTestRaceCommand(words) && hasGoValueFlag(words[2:], "count", "1")
+}
+
+func isGovulncheckCommand(words []string) bool {
+	return len(words) >= 1 && words[0] == "govulncheck"
+}
+
+func hasGoBoolFlag(args []string, name string) bool {
+	enabled := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		switch arg {
+		case "-" + name, "--" + name, "-" + name + "=true", "--" + name + "=true":
+			enabled = true
+		case "-" + name + "=false", "--" + name + "=false":
+			enabled = false
+		}
+	}
+	return enabled
+}
+
+func hasGoValueFlag(args []string, name, want string) bool {
+	var got string
+	found := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if val, ok := strings.CutPrefix(arg, "-"+name+"="); ok {
+			got, found = val, true
+			continue
+		}
+		if val, ok := strings.CutPrefix(arg, "--"+name+"="); ok {
+			got, found = val, true
+			continue
+		}
+		if (arg == "-"+name || arg == "--"+name) && i+1 < len(args) {
+			i++
+			got, found = args[i], true
+		}
+	}
+	return found && got == want
+}
+
+func makefileRecipe(makefile, target string) (string, bool) {
+	text := strings.ReplaceAll(makefile, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	prefix := target + ":"
+	for i, line := range lines {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		if len(line) > len(prefix) && line[len(prefix)] == '=' {
+			continue
+		}
+		var recipe []string
+		for j := i + 1; j < len(lines); j++ {
+			if !strings.HasPrefix(lines[j], "\t") {
+				break
+			}
+			step := strings.TrimPrefix(lines[j], "\t")
+			step = strings.TrimLeft(step, "@-+")
+			recipe = append(recipe, step)
+		}
+		return strings.Join(recipe, "\n"), true
+	}
+	return "", false
+}
+
+func dockerfileRunScripts(stage string) []string {
+	text := strings.ReplaceAll(stage, "\r\n", "\n")
+	rawLines := strings.Split(text, "\n")
+
+	var instructions []string
+	var cur strings.Builder
+	continuing := false
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+		if continuing && strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if !continuing {
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+		}
+		withoutTrail := strings.TrimRight(line, " \t")
+		if strings.HasSuffix(withoutTrail, "\\") {
+			cur.WriteString(strings.TrimSuffix(withoutTrail, "\\"))
+			cur.WriteByte(' ')
+			continuing = true
+			continue
+		}
+		cur.WriteString(line)
+		instructions = append(instructions, cur.String())
+		cur.Reset()
+		continuing = false
+	}
+	if cur.Len() > 0 {
+		instructions = append(instructions, cur.String())
+	}
+
+	var scripts []string
+	for _, instr := range instructions {
+		trimmed := strings.TrimSpace(instr)
+		fields := strings.Fields(trimmed)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "RUN") {
+			continue
+		}
+		rest := strings.TrimSpace(trimmed[len(fields[0]):])
+		for strings.HasPrefix(rest, "--") {
+			idx := strings.IndexAny(rest, " \t")
+			if idx < 0 {
+				rest = ""
+				break
+			}
+			rest = strings.TrimSpace(rest[idx+1:])
+		}
+		if rest != "" {
+			scripts = append(scripts, rest)
+		}
+	}
+	return scripts
+}
+
+func TestGateCommandPatterns(t *testing.T) {
+	t.Run("tokenizer handles continuations quotes pipes env prefixes chains and comments", func(t *testing.T) {
+		script := strings.Join([]string{
+			"# go test -race -count=1 ./.github/scripts/testreport",
+			"FOO=1 BAR=2",
+			"CGO_ENABLED=1 GOFLAGS='' go test -race -count=1 -run '^$' \\",
+			"  ./... ./.github/scripts/testreport 2>&1 | \"$RUNNER_TEMP/testreport\" -flag \"a b\" && echo ./.github/scripts/testreport",
+			"go vet ./... # ./.github/scripts/testreport",
+			"govulncheck ./... || govulncheck ./.github/scripts/testreport; golangci-lint run --config=.golangci.yml",
+		}, "\n")
+
+		got := gatePatterns(script)
+		want := [][]string{
+			{"go", "test", "-race", "-count=1", "-run", "^$", "./...", "./.github/scripts/testreport", "2>&1"},
+			{"$RUNNER_TEMP/testreport", "-flag", "a b"},
+			{"echo", "./.github/scripts/testreport"},
+			{"go", "vet", "./..."},
+			{"govulncheck", "./..."},
+			{"govulncheck", "./.github/scripts/testreport"},
+			{"golangci-lint", "run", "--config=.golangci.yml"},
+		}
+		require.Equal(t, want, got)
+	})
+
+	tests := []struct {
+		name        string
+		scripts     []string
+		match       func([]string) bool
+		defaultAll  bool
+		want        []string
+		wantMatched int
+	}{
+		{
+			name: "comment and echo are ignored",
+			scripts: []string{
+				"# go vet ./... ./.github/scripts/testreport\n" +
+					"echo ./.github/scripts/testreport\n" +
+					"go vet ./...\n",
+			},
+			match:       isGoVetCommand,
+			want:        []string{"./..."},
+			wantMatched: 1,
+		},
+		{
+			name: "benchmark without race is excluded from ci race",
+			scripts: []string{
+				"go test -run '^$' -bench '^BenchmarkDiagnosticSpillPeakRSS$' -benchtime=1x ./.github/scripts/testreport\n" +
+					"go test -race -count=1 -parallel=4 -json ./... | \"$RUNNER_TEMP/testreport\"\n",
+			},
+			match:       isGoTestRaceCountOneCommand,
+			want:        []string{"./..."},
+			wantMatched: 1,
+		},
+		{
+			name: "ci race unions separate steps with race and count=1",
+			scripts: []string{
+				"go test -race -count=1 ./.github/scripts/testreport\n" +
+					"go test -run '^$' -bench '^BenchmarkDiagnosticSpillPeakRSS$' -benchtime=1x ./.github/scripts/testreport\n",
+				"go test -race -count=1 -parallel=4 -timeout=10m -json ./... |\n  \"$RUNNER_TEMP/testreport\" -diagnostic-spill\n",
+			},
+			match:       isGoTestRaceCountOneCommand,
+			want:        []string{"./...", "./.github/scripts/testreport"},
+			wantMatched: 2,
+		},
+		{
+			name: "lint with no explicit patterns counts as ./... only",
+			scripts: []string{
+				"golangci-lint run --config=.golangci.yml",
+			},
+			match:       isGolangciLintRunCommand,
+			defaultAll:  true,
+			want:        []string{"./..."},
+			wantMatched: 1,
+		},
+		{
+			name: "removed or renamed gate command matches zero commands",
+			scripts: []string{
+				"go build ./...",
+			},
+			match:       isGoTestRaceCountOneCommand,
+			want:        nil,
+			wantMatched: 0,
+		},
+		{
+			name: "continuation and env prefix on docker test suite",
+			scripts: []string{
+				"CGO_ENABLED=1 go test \\\n  -short ./... \\\n  ./.github/scripts/testreport -count=1 -race",
+			},
+			match:       isGoTestRaceCommand,
+			want:        []string{"./...", "./.github/scripts/testreport"},
+			wantMatched: 1,
+		},
+		{
+			name: "arguments after -- are not package patterns",
+			scripts: []string{
+				"go test -race -count=1 ./... -- ./.github/scripts/testreport",
+			},
+			match:       isGoTestRaceCountOneCommand,
+			want:        []string{"./..."},
+			wantMatched: 1,
+		},
+		{
+			name: "disabled race flag excludes command",
+			scripts: []string{
+				"go test -race -race=false -count=1 ./... ./.github/scripts/testreport",
+			},
+			match:       isGoTestRaceCountOneCommand,
+			want:        nil,
+			wantMatched: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, matched := extractGatePatterns(tt.scripts, tt.match, tt.defaultAll)
+			require.Equal(t, tt.wantMatched, matched)
+			require.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("makefile recipe parsing", func(t *testing.T) {
+		mk := strings.Join([]string{
+			"test:=ignored",
+			"vet:",
+			"\t@go vet ./... ./.github/scripts/testreport",
+			"",
+			"test:",
+			"\tgo test -race -count=1 \\",
+			"\t  ./... ./.github/scripts/testreport",
+			"lint:",
+			"\tgolangci-lint run ./...",
+		}, "\n")
+		vet, ok := makefileRecipe(mk, "vet")
+		require.True(t, ok)
+		require.Equal(t, "go vet ./... ./.github/scripts/testreport", vet)
+
+		testRecipe, ok := makefileRecipe(mk, "test")
+		require.True(t, ok)
+		got, matched := extractGatePatterns([]string{testRecipe}, isGoTestRaceCommand, false)
+		require.Equal(t, 1, matched)
+		require.Equal(t, []string{"./...", "./.github/scripts/testreport"}, got)
+	})
+
+	t.Run("dockerfile RUN extraction", func(t *testing.T) {
+		stage := strings.Join([]string{
+			"FROM base AS test",
+			"COPY . .",
+			"# RUN go vet ./... ./.github/scripts/testreport",
+			"RUN --mount=type=cache,target=/root/.cache/go-build \\",
+			"    # comment inside continuation",
+			"    go vet ./... ./.github/scripts/testreport",
+			"RUN CGO_ENABLED=1 go test -short ./... -count=1 -race",
+		}, "\n")
+		scripts := dockerfileRunScripts(stage)
+		require.Len(t, scripts, 2)
+		vetPatterns, matched := extractGatePatterns(scripts, isGoVetCommand, false)
+		require.Equal(t, 1, matched)
+		require.Equal(t, []string{"./...", "./.github/scripts/testreport"}, vetPatterns)
+	})
+}
+
+func TestDiffHiddenPackages(t *testing.T) {
+	walked := map[string]struct{}{
+		"./internal/api":               {},
+		"./.github/scripts/testreport": {},
+		"./_tools/probe":               {},
+	}
+	listed := map[string]struct{}{
+		"./internal/api": {},
+	}
+	hidden, err := diffHiddenPackages(walked, listed)
+	require.NoError(t, err)
+	require.Equal(t, []string{"./.github/scripts/testreport", "./_tools/probe"}, hidden)
+
+	listedWithMissed := map[string]struct{}{
+		"./internal/api":   {},
+		"./internal/other": {},
+	}
+	_, err = diffHiddenPackages(walked, listedWithMissed)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "./internal/other")
+}
