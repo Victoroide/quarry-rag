@@ -404,6 +404,7 @@ func TestAttestationUnlocksCopyingAndMustMatchTheConfiguration(t *testing.T) {
 func TestAttestationIsRefusedOnceAGenerationIsActive(t *testing.T) {
 	f := newFixture(t)
 	h := newHarness(t, f, "postgres")
+	registerGeneration(t, f.pg, "g2", "pinecone", "quarry-g2", sourceModel)
 	_, err := f.pg.Pool.Exec(t.Context(), `UPDATE vector_state SET active_generation='g2'`)
 	require.NoError(t, err)
 	_, err = h.run(options{Attest: true, Apply: true, Profile: h.profileFile("source.json", testProfile(sourceModel))})

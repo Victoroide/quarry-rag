@@ -22,9 +22,10 @@ import (
 // registry write can wait on the state row while the migration waits on it.
 
 const (
-	hostedBindingMigration = 48
-	activeBindingMigration = 49
-	contentionAdvice       = "pause conflicting metadata activity, then rerun migrations as the metadata schema owner"
+	hostedBindingMigration    = 48
+	activeBindingMigration    = 49
+	activationSwitchMigration = 51
+	contentionAdvice          = "pause conflicting metadata activity, then rerun migrations as the metadata schema owner"
 )
 
 // hostedBindingCorpus is one metadata schema migrated through 047.
