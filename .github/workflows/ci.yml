@@ -218,7 +218,7 @@ jobs:
       - name: Install vulnerability checker
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - name: Scan packages
-        run: govulncheck ./...
+        run: govulncheck ./... ./.github/scripts/testreport
 
   diagrams:
     name: Check vector diagrams
