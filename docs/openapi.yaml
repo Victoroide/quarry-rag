@@ -864,6 +864,8 @@ components:
           type: string
         max_chunks:
           type: integer
+          minimum: 0
+          maximum: 100
         include_citations:
           type: boolean
         preserve_code:

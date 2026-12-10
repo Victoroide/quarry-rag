@@ -516,6 +516,17 @@ func TestOpenAPIEvaluationFixtureRecoveryContract(t *testing.T) {
 	}
 }
 
+func TestOpenAPIQueryMaxChunksBounds(t *testing.T) {
+	schemas := openAPISchemas(t, readOpenAPI(t))
+	queryReq := openAPIObject(t, schemas["QueryRequest"])
+	properties := openAPIObject(t, queryReq["properties"])
+	maxChunks := openAPIObject(t, properties["max_chunks"])
+	require.Contains(t, maxChunks, "minimum")
+	require.Contains(t, maxChunks, "maximum")
+	assert.EqualValues(t, 0, maxChunks["minimum"])
+	assert.EqualValues(t, domain.MaxQueryChunks, maxChunks["maximum"])
+}
+
 func checkOpenAPIContent(t *testing.T, object map[string]any, name string) {
 	t.Helper()
 	content := openAPIObject(t, object["content"])
