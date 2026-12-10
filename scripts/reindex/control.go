@@ -38,6 +38,24 @@ func hostedActivationReportWriteError(refusal error, reasons []string, encodeErr
 	return errors.Join(fmt.Errorf("%w: %s", refusal, strings.Join(reasons, "; ")), encodeErr)
 }
 
+func freezeReportWriteError(generation string, applied bool, err error) error {
+	if applied {
+		return fmt.Errorf("writers were frozen for generation %q and have settled, but the report could not be written: %w", generation, err)
+	}
+	return err
+}
+
+func freezeTimeoutReportWriteError(generation string, timeoutErr, encodeErr error) error {
+	return errors.Join(timeoutErr, fmt.Errorf("writers were frozen for generation %q, but the report could not be written: %w", generation, encodeErr))
+}
+
+func thawReportWriteError(applied bool, err error) error {
+	if applied {
+		return fmt.Errorf("writers were thawed, but the report could not be written: %w", err)
+	}
+	return err
+}
+
 func (d deps) reportHostedManifestCutover(ctx context.Context, rep *controlReport) (bool, error) {
 	counts, err := d.pg.HostedManifestCutoverCounts(ctx)
 	if err != nil {
@@ -87,13 +105,16 @@ func (d deps) freeze(ctx context.Context, opts options, out io.Writer, poll time
 			select {
 			case <-ctx.Done():
 				_ = d.state(context.WithoutCancel(ctx), &rep)
-				_ = json.NewEncoder(out).Encode(rep)
 				var last pgstore.Quiesce
 				if rep.Quiesce != nil {
 					last = *rep.Quiesce
 				}
-				return fmt.Errorf("writers did not quiesce within the timeout: %d jobs running, %d deletions open%s; the freeze stays in force",
+				timeoutErr := fmt.Errorf("writers did not quiesce within the timeout: %d jobs running, %d deletions open%s; the freeze stays in force",
 					last.RunningJobs, last.OpenDeletions, pgstore.FormatOpenDeletions(last.OpenDeletions, last.OpenDeletionIDs))
+				if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
+					return freezeTimeoutReportWriteError(opts.Generation, timeoutErr, encodeErr)
+				}
+				return timeoutErr
 			case <-timer.C:
 				timer.Reset(poll)
 			}
@@ -102,7 +123,10 @@ func (d deps) freeze(ctx context.Context, opts options, out io.Writer, poll time
 	if err := d.state(ctx, &rep); err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(rep)
+	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
+		return freezeReportWriteError(opts.Generation, rep.Applied, encodeErr)
+	}
+	return nil
 }
 
 func (d deps) thaw(ctx context.Context, opts options, out io.Writer) error {
@@ -116,7 +140,10 @@ func (d deps) thaw(ctx context.Context, opts options, out io.Writer) error {
 	if err := d.state(ctx, &rep); err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(rep)
+	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
+		return thawReportWriteError(rep.Applied, encodeErr)
+	}
+	return nil
 }
 
 // corpusDigest identifies the exact set and revisions of the eligible documents.

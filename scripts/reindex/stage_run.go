@@ -12,6 +12,44 @@ import (
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 )
 
+func stageOutcome(rep stageReport, runErr error) error {
+	if runErr != nil {
+		return runErr
+	}
+	if len(rep.Inconsistent) > 0 {
+		return fmt.Errorf("%d documents declare a chunk count that differs from their stored chunks", len(rep.Inconsistent))
+	}
+	if len(rep.Unsupported) > 0 {
+		return fmt.Errorf("%d documents require a hosted vector target or have no determinable published vector attempt", len(rep.Unsupported))
+	}
+	return nil
+}
+
+func stageReportWriteError(rep stageReport, err error) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "generation %q staged %d documents and %d chunks and pruned %d documents", rep.Generation, rep.Staged, rep.Chunks, rep.Pruned)
+	if rep.Complete {
+		b.WriteString(", and staging is complete")
+	}
+	if rep.Stopped != "" {
+		fmt.Fprintf(&b, "; stopped: %s", rep.Stopped)
+	}
+	if rep.NextAfter != "" {
+		fmt.Fprintf(&b, "; continue with -after %s", rep.NextAfter)
+	}
+	if rep.NextPruneAfter != "" {
+		fmt.Fprintf(&b, "; continue the rollback key scan with -prune-after %s", rep.NextPruneAfter)
+	}
+	return fmt.Errorf("%s, but its report could not be written: %w", b.String(), err)
+}
+
+func attestReportWriteError(applied bool, err error) error {
+	if applied {
+		return fmt.Errorf("the legacy target was attested, but its report could not be written: %w", err)
+	}
+	return err
+}
+
 // stage copies or recomputes vectors into the named staging target.
 func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile domain.EmbeddingProfile, out io.Writer) error {
 	fence, err := d.pg.FenceGeneration(ctx, p.generation)
@@ -105,19 +143,11 @@ func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile dom
 		s.target = target
 	}
 	rep, runErr := s.run(ctx)
+	outcome := stageOutcome(rep, runErr)
 	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
-		return encodeErr
+		return errors.Join(outcome, stageReportWriteError(rep, encodeErr))
 	}
-	if runErr != nil {
-		return runErr
-	}
-	if len(rep.Inconsistent) > 0 {
-		return fmt.Errorf("%d documents declare a chunk count that differs from their stored chunks", len(rep.Inconsistent))
-	}
-	if len(rep.Unsupported) > 0 {
-		return fmt.Errorf("%d documents require a hosted vector target or have no determinable published vector attempt", len(rep.Unsupported))
-	}
-	return nil
+	return outcome
 }
 
 type attestReport struct {
@@ -165,5 +195,8 @@ func (d deps) attest(ctx context.Context, opts options, out io.Writer) error {
 		}
 		rep.Applied = true
 	}
-	return json.NewEncoder(out).Encode(rep)
+	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
+		return attestReportWriteError(rep.Applied, encodeErr)
+	}
+	return nil
 }
