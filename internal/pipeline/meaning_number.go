@@ -391,7 +391,7 @@ func (g numberGrammar) pageExpressionEnd(at int) int {
 func (g numberGrammar) pageEnd(at int) int {
 	head := g.pageExpressionEnd(at)
 	switch {
-	case g.pagePrefix(at) >= 0 && g.referenceBoundary(head):
+	case g.pagePrefix(at) >= 0 && g.referenceBoundary(head) && !g.quantity(at, head):
 		return head
 	case g.pageOrdinal(at, head):
 		return head
@@ -437,19 +437,35 @@ func (g numberGrammar) pagePrefix(at int) int {
 		label--
 		switch g.text(label) {
 		case "p", "pp", "pg", "pág", "pag", "s":
-			if g.wordBoundary(label) {
+			if g.abbreviationBoundary(label) {
 				return label
 			}
 		}
 	case g.is(label, numberWord):
 		switch g.text(label) {
-		case "page", "pages", "página", "páginas", "pagina", "pagine", "seite", "seiten":
+		case "page", "pages", "página", "páginas", "pagina", "pagine":
 			if g.wordBoundary(label) {
 				return label
 			}
 		}
 	}
 	return -1
+}
+
+// abbreviationBoundary reports whether an abbreviated label starts a word: it
+// begins the line, follows attached opening punctuation, or follows a space
+// that does not end a dotted single letter.
+func (g numberGrammar) abbreviationBoundary(label int) bool {
+	before := label - 1
+	if before < 0 {
+		return true
+	}
+	if g.attached(before, label) {
+		r := g.mark(before)
+		return r != 0 && unicode.In(r, unicode.Ps, unicode.Pi)
+	}
+	return g.mark(before) != '.' || !g.attached(before-1, before) || !g.is(before-1, numberWord) ||
+		g.lexemes[before-1].end-g.lexemes[before-1].start != 1
 }
 
 func (g numberGrammar) wordBoundary(word int) bool {
@@ -476,7 +492,9 @@ func (g numberGrammar) copyrightPrefix(at int) bool {
 	for g.mark(label) == ':' || g.mark(label) == '#' {
 		label--
 	}
-	return g.mark(label) == '©' || g.text(label) == "copyright" && g.wordBoundary(label) ||
-		g.mark(label) == ')' && g.text(label-1) == "c" && g.mark(label-2) == '(' &&
-			g.attached(label-2, label-1) && g.attached(label-1, label)
+	if g.mark(label) == ')' && g.text(label-1) == "c" && g.mark(label-2) == '(' &&
+		g.attached(label-2, label-1) && g.attached(label-1, label) {
+		label -= 3
+	}
+	return g.mark(label) == '©' || g.text(label) == "copyright" && g.wordBoundary(label)
 }

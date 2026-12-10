@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,7 +109,6 @@ func TestReferenceLineGrammarAccepts(t *testing.T) {
 		{"© 2024", numberCopyright},
 		{"©2024", numberCopyright},
 		{"Copyright 2024", numberCopyright},
-		{"(c) 2024", numberCopyright},
 		{"Copyright © 2024", numberCopyright},
 		{"Copyright (c) 2024", numberCopyright},
 		{"© 2019 – 2024", numberCopyright},
@@ -194,6 +194,10 @@ func TestReferenceLineGrammarRejects(t *testing.T) {
 		"— 3 4 —",
 		"— 3.4 —",
 		"(c)",
+		"(c) 2024",
+		"(C) 2019 – 2024",
+		"(c) 2019-24",
+		"(a) 1200",
 		"Chapter 3",
 		"Section 3 of 48",
 		// Copyright years.
@@ -762,4 +766,27 @@ func TestReferenceLineTokenStartsAtFirstRun(t *testing.T) {
 	runes := normalizeContextRunes("Done.\nPage 3 of 48\nNext section", true)
 	assert.Equal(t, slices.Index(runes, '3'), s.tokens[0].start, "the anchor starts at the first run")
 	assert.Equal(t, slices.Index(runes, '8')+1, s.tokens[0].end)
+}
+
+func TestReferenceLineEnumeration(t *testing.T) {
+	const tail = " Keep this copy with the files in the records office."
+	for _, tt := range []struct {
+		name, view string
+		a, b       int
+		meaningful bool
+	}{
+		{"enumerated count on proven line", "Answers:\n(a) 1200\n(b) 1500\n(c) %d\nNext section", 2048, 2049, true},
+		{"bare c mark proven line", "Done.\n(c) %d\nNext section", 2048, 2049, true},
+		{"copyright word c mark proven line", "Done.\nCopyright (c) %d\nNext section", 2048, 2049, false},
+		{"german page proven line", "Done.\nSeite 3 von %d\nNext section", 48, 49, false},
+		{"german abbreviation proven line", "Done.\nS. %d\nNext section", 48, 49, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := fmt.Sprintf(tt.view, tt.a), fmt.Sprintf(tt.view, tt.b)
+			assert.Equal(t, tt.meaningful, meaningBearingViewDifference(a, b, false), "uncut")
+			assert.Equal(t, tt.meaningful, meaningBearingViewDifference(b, a, false), "uncut reversed")
+			assert.Equal(t, tt.meaningful, meaningBearingViewDifference(a, b+tail, true), "cut")
+			assert.Equal(t, tt.meaningful, meaningBearingViewDifference(b, a+tail, true), "cut reversed")
+		})
+	}
 }

@@ -82,7 +82,6 @@ func TestNumberReferenceClosedForms(t *testing.T) {
 		{"compact hyphen abbreviated copyright", "Copyright 2019-%d Example Company", 24, 25, false},
 		{"compact copyright university", "Copyright 2019–%d The University of California. All rights reserved.", 2024, 2025, false},
 		{"compact copyright lowercase brand", "© 2019–%d adidas. All rights reserved.", 2024, 2025, false},
-		{"page before uppercase volume letter", "See Page %d L of the handbook.", 48, 49, false},
 		{"compact slash total before attached em dash count", "Page 3/%d—48 pallet positions have been marked.", 10, 11, false},
 		{"compact copyright range before attached em dash count", "Copyright 2019–%d—48 pallet positions have been marked.", 2024, 2025, false},
 		{"chinese compact page ordinal", "使用手册和仓库安全操作规程详见第%d页。", 3, 4, false},
@@ -107,9 +106,50 @@ func TestNumberReferenceClosedForms(t *testing.T) {
 		{"framed footer conservative", "Inventory is reconciled monthly. — %d — Keep pallets dry.", 3, 4, true},
 		{"bare chinese page count conservative", "报告共%d页，请按顺序归档。", 30, 31, true},
 		{"chinese article number conservative", "第%d条规定了交接程序。", 3, 4, true},
+		{"page before spaced unit letter conservative", "See Page %d L of the handbook.", 48, 49, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertNumberReferenceDifference(t, fmt.Sprintf(tt.format, tt.a), fmt.Sprintf(tt.format, tt.b), tt.meaningful)
+		})
+	}
+}
+
+func TestNumberReferenceHomonyms(t *testing.T) {
+	for _, tt := range []struct {
+		name, format, a, b string
+		meaningful         bool
+	}{
+		{"dotted country abbreviation", "The U.S. %s states reported damaged pallets.", "48", "49", true},
+		{"spaced dotted initials", "The U. S. %s states reported damaged pallets.", "48", "49", true},
+		{"possessive before count", "Inventory moved to the supplier's. %s crates arrived damaged.", "48", "49", true},
+		{"curly possessive before count", "Inventory moved to the supplier’s. %s crates arrived damaged.", "48", "49", true},
+		{"german side count", "Auf jeder Seite %s Kisten stapeln.", "48", "49", true},
+		{"german side grouped count", "Auf jeder Seite %s Kisten stapeln.", "3.000", "4.000", true},
+		{"german page word conservative", "Siehe Seite %s im Handbuch.", "48", "49", true},
+		{"enumeration marker same line", "Totals: (a) 1200 units; (b) 1500 units; (c) %s units were shipped.", "2048", "2049", true},
+		{"enumeration marker next line", "(b) 1500 units;\n(c) %s units were shipped.", "2048", "2049", true},
+		{"bare c mark conservative", "(c) %s Example Company", "2024", "2025", true},
+		{"spaced unit after german label", "Seite %s kg Ladung wurde geprüft.", "48", "49", true},
+		{"spaced percent after page", "Page %s % of pallets were inspected.", "48", "49", true},
+		{"spaced unit after page", "Page %s kg of cargo remained dry.", "48", "49", true},
+		{"abbreviation after dotted initial", "See U.S. p. %s for the rule.", "48", "49", true},
+		{"german abbreviation", "Siehe S. %s im Handbuch.", "48", "49", false},
+		{"german abbreviation after abbreviation", "Vgl. S. %s im Handbuch.", "48", "49", false},
+		{"abbreviation in parentheses", "Die Regel steht im Handbuch (S. %s).", "48", "49", false},
+		{"abbreviation in guillemets", "Die Regel steht im Handbuch «S. %s».", "48", "49", false},
+		{"abbreviation in brackets", "The rule is in the handbook [p. %s].", "48", "49", false},
+		{"abbreviation after possessive word", "Smith's p. %s lists the rule.", "48", "49", false},
+		{"abbreviation after comma", "Smith's notes, p. %s, list the rule.", "48", "49", false},
+		{"copyright word before c mark", "Copyright (c) %s Example Company", "2024", "2025", false},
+		{"copyright word before upper c mark range", "Copyright (C) 2019–%s Example Company", "2024", "2025", false},
+		{"copyright sign", "© %s Example Company", "2024", "2025", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assertNumberReferenceDifference(t,
+				strings.ReplaceAll(tt.format, "%s", tt.a),
+				strings.ReplaceAll(tt.format, "%s", tt.b),
+				tt.meaningful,
+			)
 		})
 	}
 }
@@ -187,18 +227,19 @@ func TestNumberGrammarInContext(t *testing.T) {
 		{"ＰＡＧＥ：＃３．１", []classified{{"3 1", numberPage}}},
 		{"p.3.1", []classified{{"3 1", numberPage}}},
 		{"page 2026.03.15", []classified{{"2026 03 15", numberPage}}},
-		{"Seite ３.１ von １０", []classified{{"3 1", numberPage}, {"10", numberValue}}},
+		{"Seite ３.１ von １０", []classified{{"3 1", numberValue}, {"10", numberValue}}},
+		{"S. ３.１ von １０", []classified{{"3 1", numberPage}, {"10", numberValue}}},
 		{"Pág. 3 de 10", []classified{{"3", numberPage}, {"10", numberValue}}},
 		{"第 3.1 / 10 頁", []classified{{"3 1 10", numberValue}}},
 		{"Page 3 of 48 in this volume contains the table.", []classified{{"3", numberPage}, {"48", numberValue}}},
 		{"Page 3 of 48 describes the checks.", []classified{{"3", numberPage}, {"48", numberValue}}},
 		{"See Page 3 of 48 and the diagram above.", []classified{{"3", numberPage}, {"48", numberValue}}},
-		{"See Page 3.1 L of the handbook.", []classified{{"3 1", numberPage}}},
-		{"See Page 3 L in this volume.", []classified{{"3", numberPage}}},
+		{"See Page 3.1 L of the handbook.", []classified{{"3 1", numberQuantity}}},
+		{"See Page 3 L in this volume.", []classified{{"3", numberQuantity}}},
 		{"See Page 3L of the handbook.", []classified{{"3", numberQuantity}}},
-		{"See Page 3 l of the handbook.", []classified{{"3", numberPage}}},
-		{"See Page 3 L of the handbook's solvent.", []classified{{"3", numberPage}}},
-		{"See Page 3 L of water.", []classified{{"3", numberPage}}},
+		{"See Page 3 l of the handbook.", []classified{{"3", numberQuantity}}},
+		{"See Page 3 L of the handbook's solvent.", []classified{{"3", numberQuantity}}},
+		{"See Page 3 L of water.", []classified{{"3", numberQuantity}}},
 		{"3.1ページを参照", []classified{{"3 1", numberQuantity}}},
 		{"— 3.1 —", []classified{{"3 1", numberValue}}},
 		{"Page 3 of 10 of 48 crates arrived.", []classified{{"3", numberPage}, {"10", numberValue}, {"48", numberValue}}},
@@ -211,10 +252,28 @@ func TestNumberGrammarInContext(t *testing.T) {
 		{"Page 3/10:$48 was refunded.", []classified{{"3 10", numberPage}, {"48", numberQuantity}}},
 		{"Page 3/10:48kg was recovered.", []classified{{"3 10", numberPage}, {"48", numberQuantity}}},
 		{"Copyright2024", []classified{{"2024", numberCopyright}}},
-		{"(C) ２０２４", []classified{{"2024", numberCopyright}}},
+		{"(C) ２０２４", []classified{{"2024", numberValue}}},
+		{"Copyright (C) ２０２４", []classified{{"2024", numberCopyright}}},
 		{"© 2019 – 24 example company", []classified{{"2019", numberCopyright}, {"24", numberValue}}},
 		{"© 2024—2048 Pallet positions are reserved.", []classified{{"2024", numberCopyright}, {"2048", numberValue}}},
 		{"© 2024—48°C", []classified{{"2024", numberCopyright}, {"48", numberQuantity}}},
+		{"The U.S. 48 states", []classified{{"48", numberValue}}},
+		{"The U. S. 48 states", []classified{{"48", numberValue}}},
+		{"the supplier's. 48 crates", []classified{{"48", numberValue}}},
+		{"the supplier’s. 48 crates", []classified{{"48", numberValue}}},
+		{"U.S. p. 48", []classified{{"48", numberValue}}},
+		{"Auf jeder Seite 48 Kisten", []classified{{"48", numberValue}}},
+		{"Seite 48 kg Ladung", []classified{{"48", numberQuantity}}},
+		{"Page 48 % of pallets", []classified{{"48", numberQuantity}}},
+		{"Page 48 kg of cargo", []classified{{"48", numberQuantity}}},
+		{"Page 3/10 kg of cargo", []classified{{"3 10", numberQuantity}}},
+		{"(c) 2048 units", []classified{{"2048", numberValue}}},
+		{"Siehe S. 48 im Handbuch.", []classified{{"48", numberPage}}},
+		{"Vgl. S. 48", []classified{{"48", numberPage}}},
+		{"(S. 48)", []classified{{"48", numberPage}}},
+		{"«S. 48»", []classified{{"48", numberPage}}},
+		{"[p. 48]", []classified{{"48", numberPage}}},
+		{"Smith's p. 48", []classified{{"48", numberPage}}},
 	} {
 		t.Run(tt.text, func(t *testing.T) { check(t, tt.text, tt.want...) })
 	}
@@ -234,7 +293,8 @@ func TestNumberGrammarInContext(t *testing.T) {
 				{"Page ", " of the manual", true, false, false},
 				{"Pages ", " in the handbook", true, false, false},
 				{"Página ", " de la guía", true, false, false},
-				{"Seite ", " im Handbuch", true, false, false},
+				{"Seite ", " im Handbuch", false, false, false},
+				{"S. ", " im Handbuch", true, false, false},
 				{"Pagine ", " nel capitolo", true, false, false},
 				{"Page ", " dans le manuel", true, false, false},
 				{"第 ", " 页", false, true, false},
@@ -270,11 +330,17 @@ func TestNumberGrammarInContext(t *testing.T) {
 				} {
 					switch {
 					case compact && rangeDash:
-						check(t, "(C) 2019"+separator+end+name, classified{"2019 " + end, numberCopyright})
+						check(t, "Copyright (C) 2019"+separator+end+name, classified{"2019 " + end, numberCopyright})
 					case leftAttachedRangeDash:
-						check(t, "(C) 2019"+separator+end+name, classified{"2019", numberValue}, classified{end, numberValue})
+						check(t, "Copyright (C) 2019"+separator+end+name, classified{"2019", numberValue}, classified{end, numberValue})
 					default:
-						check(t, "(C) 2019"+separator+end+name, classified{"2019", numberCopyright}, classified{end, numberValue})
+						check(t, "Copyright (C) 2019"+separator+end+name, classified{"2019", numberCopyright}, classified{end, numberValue})
+					}
+					// Without the word copyright, (C) is not a cue.
+					if compact {
+						check(t, "(C) 2019"+separator+end+name, classified{"2019 " + end, numberValue})
+					} else {
+						check(t, "(C) 2019"+separator+end+name, classified{"2019", numberValue}, classified{end, numberValue})
 					}
 				}
 			}
@@ -301,12 +367,15 @@ func TestNumberGrammarInContext(t *testing.T) {
 				{"See pages 20", "24 for safety procedures.", "20 24", "20", "24", numberValue},
 				{"See pages 20.1", "24.2 inclusive for the complete procedure.", "20 1 24 2", "20 1", "24 2", numberValue},
 				{"Consult p. 20", "24 about safe handling.", "20 24", "20", "24", numberValue},
-				{"Siehe Seite 20", "24 im zweiten Band.", "20 24", "20", "24", numberValue},
+				{"Siehe S. 20", "24 im zweiten Band.", "20 24", "20", "24", numberValue},
 				{"Véase pág. 20.1", "24.2 para instrucciones.", "20 1 24 2", "20 1", "24 2", numberValue},
 				{"See pages 20", "24 L of the handbook.", "20 24", "20", "24", numberQuantity},
 				{"Pages 20", "24/50. The records were filed.", "20 24 50", "20", "24 50", numberValue},
 			} {
 				switch {
+				// A spaced unit after a compact page range makes the range a quantity.
+				case compact && rangeDash && shape.tailClass == numberQuantity:
+					check(t, shape.head+separator+shape.tail, classified{shape.digits, numberQuantity})
 				case compact && rangeDash:
 					check(t, shape.head+separator+shape.tail, classified{shape.digits, numberPage})
 				case leftAttachedRangeDash:
@@ -316,7 +385,7 @@ func TestNumberGrammarInContext(t *testing.T) {
 				}
 			}
 		}
-		for _, label := range []string{"Page", "Pages", "Páginas", "Seiten"} {
+		for _, label := range []string{"Page", "Pages", "Páginas", "S."} {
 			page := classified{"3", numberPage}
 			prefix := label + " 3 " + dash + " "
 			check(t, prefix+"48 pallets arrived.", page, classified{"48", numberValue})
@@ -347,7 +416,7 @@ func TestNumberGrammarInContext(t *testing.T) {
 	}{
 		{"Page ", "of", "", numberPage, true},
 		{"Pág. ", "de", "", numberPage, true},
-		{"Seite ", "von", "", numberPage, true},
+		{"S. ", "von", "", numberPage, true},
 		{"Pagine ", "di", "", numberPage, true},
 		{"Page ", "sur", "", numberPage, true},
 		{"第", "de", "頁", numberPage, false},
@@ -391,7 +460,7 @@ func TestNumberReferenceEndpointEdits(t *testing.T) {
 		{"See pages 20.1 — 24.2 inclusive for the procedure.", "See pages 20.3 — 24.2 inclusive for the procedure.", false},
 		{"See pages 20.1 — 24.2 inclusive for the procedure.", "See pages 20.1 — 24.3 inclusive for the procedure.", true},
 		{"See Page 48L of the handbook.", "See Page 49L of the handbook.", true},
-		{"See Page 48 L of the handbook’s solvent.", "See Page 49 L of the handbook’s solvent.", false},
+		{"See Page 48 L of the handbook’s solvent.", "See Page 49 L of the handbook’s solvent.", true},
 		{"Page 3 — 48 / 50 pallet positions were filled.", "Page 3 — 48 / 51 pallet positions were filled.", true},
 		{"Page 3 of 48 / 50 pallet positions remained empty.", "Page 3 of 48 / 51 pallet positions remained empty.", true},
 		{"© ２０１９ — ２４ Example Company", "© ２０２０ — ２４ Example Company", false},
