@@ -34,7 +34,7 @@ func (r *run) writeIncompleteDetails(w *diagnosticWriter, tests []*testResult) {
 	var totalTests int
 	var totalBytes, fullSize uint64
 	for _, test := range tests {
-		if test.outcome != "" {
+		if test.outcome != "" || (test.reported && test.output.bytes() == 0) {
 			continue
 		}
 		totalTests++

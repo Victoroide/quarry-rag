@@ -31,6 +31,7 @@ type testResult struct {
 	output         diagnosticOutput
 	measurement    *benchmarkMeasurement
 	hasPrefixedRun bool
+	reported       bool
 }
 
 type packageResult struct {
@@ -379,7 +380,7 @@ func (r *run) problems(expected []string) []string {
 // writeFailureDetails streams diagnostics in the order of the report sections.
 func (r *run) writeFailureDetails(w *diagnosticWriter, p *packageResult) {
 	for _, t := range p.testOrder {
-		if t.outcome != "fail" {
+		if t.outcome != "fail" || (t.reported && t.output.bytes() == 0) {
 			continue
 		}
 		printf(w, "--- FAIL: %s\n", t.name)
@@ -387,6 +388,17 @@ func (r *run) writeFailureDetails(w *diagnosticWriter, p *packageResult) {
 	}
 	r.writeIncompleteDetails(w, p.testOrder)
 	r.writeOutput(w, &p.output, &diagnosticCursor{})
+}
+
+func (r *run) releaseReported(p *packageResult) {
+	for _, t := range p.testOrder {
+		if t.outcome == "fail" || t.outcome == "" {
+			r.discardOutput(&t.output)
+			t.measurement = nil
+			t.reported = true
+		}
+	}
+	r.discardOutput(&p.output)
 }
 
 type options struct {
