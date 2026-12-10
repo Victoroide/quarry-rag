@@ -45,6 +45,19 @@ func freezeReportWriteError(generation string, applied bool, err error) error {
 	return err
 }
 
+// frozenStateError names the freeze that -freeze -apply already committed when a later read fails.
+func frozenStateError(generation string, settled bool, err error) error {
+	if settled {
+		return fmt.Errorf("writers were frozen for generation %q and have settled, but their state could not be read: %w", generation, err)
+	}
+	return fmt.Errorf("writers were frozen for generation %q, but their state could not be read: %w", generation, err)
+}
+
+// thawedStateError names the thaw that -thaw -apply already committed when the state read fails.
+func thawedStateError(err error) error {
+	return fmt.Errorf("writers were thawed, but their state could not be read: %w", err)
+}
+
 func freezeTimeoutReportWriteError(generation string, timeoutErr, encodeErr error) error {
 	return errors.Join(timeoutErr, fmt.Errorf("writers were frozen for generation %q, but the report could not be written: %w", generation, encodeErr))
 }
@@ -94,7 +107,7 @@ func (d deps) freeze(ctx context.Context, opts options, out io.Writer, poll time
 		for {
 			quiesce, err := d.pg.WriterQuiesce(ctx, opts.Quiesce)
 			if err != nil && ctx.Err() == nil {
-				return err
+				return frozenStateError(opts.Generation, false, err)
 			}
 			if err == nil {
 				rep.Quiesce = &quiesce
@@ -121,6 +134,9 @@ func (d deps) freeze(ctx context.Context, opts options, out io.Writer, poll time
 		}
 	}
 	if err := d.state(ctx, &rep); err != nil {
+		if rep.Applied {
+			return frozenStateError(opts.Generation, true, err)
+		}
 		return err
 	}
 	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
@@ -138,6 +154,9 @@ func (d deps) thaw(ctx context.Context, opts options, out io.Writer) error {
 		rep.Applied = true
 	}
 	if err := d.state(ctx, &rep); err != nil {
+		if rep.Applied {
+			return thawedStateError(err)
+		}
 		return err
 	}
 	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
