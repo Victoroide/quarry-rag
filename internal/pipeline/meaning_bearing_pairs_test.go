@@ -16,7 +16,7 @@ import (
 func TestMeaningBearingPairs(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "meaning_bearing_pairs.json"))
 	require.NoError(t, err)
-	require.Equal(t, "2c7f18633bd19957fbc66a2aa45c4f7640d32fac130a6eff731fe20202611a92", fmt.Sprintf("%x", sha256.Sum256(data)))
+	require.Equal(t, "b186c94acaa767fe5f5c5556a5fef664ad9f22b12d5b15d0a732c87aecacc393", fmt.Sprintf("%x", sha256.Sum256(data)))
 	var fixture struct {
 		Version string `json:"version"`
 		Pairs   []struct {
