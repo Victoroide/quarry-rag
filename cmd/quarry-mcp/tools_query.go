@@ -53,7 +53,7 @@ type queryChunk struct {
 	Truncated  bool     `json:"truncated,omitempty"`
 }
 
-func registerQueryTool(s *mcp.Server, api *client.Client, token string) error {
+func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers integerArgumentNames) error {
 	schema, err := jsonschema.For[queryInput](nil)
 	if err != nil {
 		return err
@@ -61,6 +61,7 @@ func registerQueryTool(s *mcp.Server, api *client.Client, token string) error {
 	schema.Properties["answer_mode"].Enum = []any{string(client.AnswerModeGenerated), string(client.AnswerModeEvidence)}
 	schema.Properties["max_chunks"].Minimum = new(float64(0))
 	schema.Properties["max_chunks"].Maximum = new(float64(domain.MaxQueryChunks))
+	integers.record("quarry_query", schema)
 	mcp.AddTool(s, &mcp.Tool{Name: "quarry_query", Description: "Answer a question or retrieve evidence from indexed documents", Annotations: readAnnotations(), InputSchema: schema}, func(ctx context.Context, _ *mcp.CallToolRequest, input queryInput) (*mcp.CallToolResult, queryOutput, error) {
 		response, err := api.Query(ctx, client.QueryRequest(input))
 		if err != nil {

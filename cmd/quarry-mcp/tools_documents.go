@@ -37,7 +37,7 @@ type listOutput struct {
 	NextAfter *string                  `json:"next_after"`
 }
 
-func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config) error {
+func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config, integers integerArgumentNames) error {
 	schema, err := jsonschema.For[listInput](nil)
 	if err != nil {
 		return err
@@ -45,6 +45,7 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config) error 
 	schema.Properties["limit"].Minimum = new(float64(1))
 	schema.Properties["limit"].Maximum = new(float64(1000))
 	schema.Properties["limit"].Default = []byte("100")
+	integers.record("quarry_list_documents", schema)
 	addAPITool(s, &mcp.Tool{Name: "quarry_list_documents", Description: "List a page of document summaries and ingestion statuses", Annotations: readAnnotations(), InputSchema: schema}, cfg.token, func(ctx context.Context, input listInput) (listOutput, error) {
 		page, err := api.ListDocuments(ctx, client.ListOptions{
 			Limit: input.Limit, After: input.After, Collection: input.Collection, IncludePDFCoverage: input.IncludePDFCoverage, IncludeIndexVisibility: input.IncludeIndexVisibility,
