@@ -475,7 +475,9 @@ func testHostedBindingDeadlock(t *testing.T, migrationMillis int, registrationTi
 	var migrationVictim bool
 	select {
 	case migrationErr = <-migrationDone:
-		migrationVictim = true
+		// A registration victim also releases its locks, so the migration can
+		// return first; it is the victim only when it failed.
+		migrationVictim = migrationErr != nil
 		registrationErr = receive(ctx, t, registrationDone, "registration")
 	case registrationErr = <-registrationDone:
 		// A migration victim releases its locks when it rolls back, which lets
