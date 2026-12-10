@@ -72,19 +72,7 @@ func runReport(o options, in io.Reader, stdout, stderr io.Writer, factory spoolF
 		r.names.names = make(map[string]string)
 		decode = r.decodeSpill
 	}
-	err := decode(in, func(p *packageResult) {
-		if !progress(diagnostics, p) {
-			return
-		}
-		if p.failedBuild == "" {
-			r.writeFailureDetails(diagnostics, p)
-			return
-		}
-		b := r.builds[p.failedBuild]
-		if b.failed {
-			r.writeOutput(diagnostics, &b.output, &b.cursor)
-		}
-	})
+	err := decode(in, func(p *packageResult) { r.reportEnded(diagnostics, p) })
 	r.resolveBuildFailures()
 	r.writeFallbacks(diagnostics)
 	if err != nil {
@@ -152,6 +140,20 @@ func progress(w *diagnosticWriter, p *packageResult) bool {
 		printf(w, "FAIL \t%s\t%ss\n", p.name, seconds(p.elapsed))
 		return true
 	}
+}
+
+// reportEnded prints the diagnostics of a package that just ended and then
+// releases the output that only those diagnostics read.
+func (r *run) reportEnded(w *diagnosticWriter, p *packageResult) {
+	if !progress(w, p) {
+		return
+	}
+	if p.failedBuild == "" {
+		r.writeFailureDetails(w, p)
+	} else if b := r.builds[p.failedBuild]; b != nil && b.failed {
+		r.writeOutput(w, &b.output, &b.cursor)
+	}
+	r.releaseReported(p)
 }
 
 func (r *run) writeFallbacks(w *diagnosticWriter) {
