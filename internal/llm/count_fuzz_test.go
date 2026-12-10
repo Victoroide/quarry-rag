@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -11,6 +12,20 @@ func FuzzCountOpenAIChatTokens(f *testing.F) {
 	f.Add("gpt-4-0613", "", "")
 	f.Add("gpt-4o-2024-08-06", "日本語システム", "Café\t\n<|endoftext|> 日本語テスト 🚀")
 	f.Add("gpt-4-0613", "Cite [1].", string([]byte{0xff, 0xfe, 'a', 'b'}))
+	for i, tc := range loadChatReference(f).Cases {
+		model := "gpt-4o-2024-08-06"
+		if i%2 == 1 {
+			model = "gpt-4-0613"
+		}
+		f.Add(model, "", tc.Text)
+		if tc.RawHex != "" {
+			raw, err := hex.DecodeString(tc.RawHex)
+			if err != nil {
+				f.Fatalf("decode raw_hex for %q: %v", tc.Name, err)
+			}
+			f.Add(model, "", string(raw))
+		}
+	}
 
 	f.Fuzz(func(t *testing.T, model, system, user string) {
 		if len(system)+len(user) > 16<<10 {
