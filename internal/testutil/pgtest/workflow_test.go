@@ -1,6 +1,8 @@
 package pgtest
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -27,24 +29,35 @@ func TestWorkflowPinsRaceSuiteBudget(t *testing.T) {
 		t.Errorf("race job timeout = %d minutes, want 20", job.TimeoutMinutes)
 	}
 	for _, step := range job.Steps {
-		for line := range strings.Lines(step.Run) {
-			command, _, _ := strings.Cut(line, "|")
-			fields := strings.Fields(command)
-			if len(fields) < 2 || fields[0] != "go" || fields[1] != "test" || !slices.Contains(fields, "./...") {
-				continue
-			}
-			for _, arg := range []string{"-race", "-count=1", "-parallel=4", "-timeout=10m", "-json"} {
-				if !slices.Contains(fields, arg) {
-					t.Errorf("race suite command is missing %s: %s", arg, command)
-				}
-			}
-			if got := step.Env["QUARRY_TEST_SHARED_DB_PARALLEL"]; got != "1" {
-				t.Errorf("race suite parallel opt-in = %q, want 1", got)
-			}
-			return
+		command, ok := raceSuiteCommand(step.Run)
+		if !ok {
+			continue
 		}
+		fields := strings.Fields(command)
+		for _, arg := range []string{"-race", "-count=1", "-parallel=4", "-timeout=10m", "-json"} {
+			if !slices.Contains(fields, arg) {
+				t.Errorf("race suite command is missing %s: %s", arg, command)
+			}
+		}
+		if got := step.Env["QUARRY_TEST_SHARED_DB_PARALLEL"]; got != "1" {
+			t.Errorf("race suite parallel opt-in = %q, want 1", got)
+		}
+		return
 	}
 	t.Error("race job does not run the race suite")
+}
+
+// raceSuiteCommand returns the line of a step script that runs the whole
+// module through go test, ignoring whatever it is piped into.
+func raceSuiteCommand(script string) (string, bool) {
+	for line := range strings.Lines(script) {
+		command, _, _ := strings.Cut(line, "|")
+		fields := strings.Fields(command)
+		if len(fields) >= 2 && fields[0] == "go" && fields[1] == "test" && slices.Contains(fields, "./...") {
+			return command, true
+		}
+	}
+	return "", false
 }
 
 func loadRaceJob(t *testing.T) raceJob {
@@ -92,14 +105,69 @@ func TestWorkflowServicesRunWithoutDurability(t *testing.T) {
 			t.Errorf("the %s service command is %q, want %q", name, got, want)
 		}
 	}
-	for _, step := range job.Steps {
-		if strings.Contains(step.Run, "current_setting('full_page_writes')") &&
+	if err := checkDurabilityBeforeSuite(job); err != nil {
+		t.Error(err)
+	}
+}
+
+// checkDurabilityBeforeSuite requires a step that verifies both database
+// services run without durability, placed before the step that runs the suite.
+func checkDurabilityBeforeSuite(job raceJob) error {
+	checkIndex, suiteIndex := -1, -1
+	for i, step := range job.Steps {
+		if checkIndex < 0 &&
+			strings.Contains(step.Run, "current_setting('full_page_writes')") &&
 			strings.Contains(step.Run, `"$POSTGRES_CONTAINER" "$PGVECTOR_CONTAINER"`) &&
 			strings.Contains(step.Run, "grep -Fx 'off off off'") {
-			return
+			checkIndex = i
+		}
+		if _, ok := raceSuiteCommand(step.Run); ok && suiteIndex < 0 {
+			suiteIndex = i
 		}
 	}
-	t.Error("the race job must check that both database services run without durability before the suite")
+	switch {
+	case checkIndex < 0:
+		return errors.New("the race job must check that both database services run without durability before the suite")
+	case suiteIndex < 0:
+		return errors.New("race job does not run the race suite")
+	case checkIndex >= suiteIndex:
+		return fmt.Errorf("the durability check is step %d and must come before the race suite at step %d", checkIndex, suiteIndex)
+	}
+	return nil
+}
+
+// TestDurabilityCheckMustPrecedeSuite proves the ordering requirement by
+// moving the check behind the suite in a copy of the job, and by removing it.
+func TestDurabilityCheckMustPrecedeSuite(t *testing.T) {
+	job := loadRaceJob(t)
+	if err := checkDurabilityBeforeSuite(job); err != nil {
+		t.Fatalf("the workflow itself must satisfy the ordering: %v", err)
+	}
+	var checkIndex, suiteIndex int
+	for i, step := range job.Steps {
+		if _, ok := raceSuiteCommand(step.Run); ok {
+			suiteIndex = i
+		}
+		if strings.Contains(step.Run, "grep -Fx 'off off off'") {
+			checkIndex = i
+		}
+	}
+	if checkIndex >= suiteIndex {
+		t.Fatalf("setup: check at %d, suite at %d", checkIndex, suiteIndex)
+	}
+
+	moved := raceJob{Steps: slices.Clone(job.Steps)}
+	check := moved.Steps[checkIndex]
+	moved.Steps = slices.Delete(moved.Steps, checkIndex, checkIndex+1)
+	moved.Steps = slices.Insert(moved.Steps, suiteIndex, check) // after the suite, which shifted down by one
+	if err := checkDurabilityBeforeSuite(moved); err == nil {
+		t.Error("a check placed after the suite was accepted")
+	}
+
+	removed := raceJob{Steps: slices.Delete(slices.Clone(job.Steps), checkIndex, checkIndex+1)}
+	if err := checkDurabilityBeforeSuite(removed); err == nil {
+		t.Error("a workflow without the check was accepted")
+	}
 }
 
 func TestWorkflowRunsReportToolWithRaceDetection(t *testing.T) {
