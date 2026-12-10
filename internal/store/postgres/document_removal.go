@@ -64,7 +64,7 @@ func (c *Client) WithOrdinaryRemoval(ctx context.Context, id domain.DocumentID, 
 func discardRemovalConnection(ctx context.Context, conn *pgxpool.Conn) {
 	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = conn.Hijack().Close(closeCtx)
+	endDedicatedSession(closeCtx, conn.Hijack())
 }
 
 func (c *Client) removalSession(ctx context.Context) *pgxpool.Conn {

@@ -21,8 +21,10 @@ var _ domain.LegacyDeletionGuard = (*Client)(nil)
 // WithLegacyDeletion keeps the activation lock shared while remove runs, so an
 // activation commits only after the cleanup, including its last external call,
 // has returned. It returns ErrDeletionActivated without calling remove once the
-// database selected checkpointed deletion. A lost session releases the lock, so
-// the reservation that remove commits is what protects the identity afterwards.
+// database selected checkpointed deletion. A cleanup that loses its session ends
+// it before continuing on the pool, so the server releases the lock when it sees
+// the connection close, and the reservation that remove commits protects the
+// identity afterwards.
 //
 // The lock lives on a session of its own, outside the pool, so that a cleanup
 // waiting on a provider never holds a pooled connection that queries, admissions
@@ -88,8 +90,10 @@ func (l *legacyDeletion) close(parent context.Context) {
 	defer cancel()
 	conn := l.conn
 	l.conn = nil
-	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`)
-	_ = conn.Close(ctx)
+	if !conn.IsClosed() {
+		_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`)
+	}
+	endDedicatedSession(ctx, conn)
 }
 
 // sessionLost reports whether err means the guarded session ended, as opposed
@@ -102,9 +106,11 @@ func sessionLost(err error) bool {
 	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
-// discardSession closes the guarded connection, which ends its locks, before the
-// pool connection that completes the receipt takes over. The close has its own
-// budget, because the caller's context may already be spent.
+// discardSession ends the guarded session before the pool connection that
+// completes the receipt takes over. A session pgx has already marked closed has
+// its socket closed at once, so the server releases its locks as soon as it
+// sees the connection end. The close has its own budget, because the caller's
+// context may already be spent.
 func (l *legacyDeletion) discardSession(parent context.Context) {
 	if l.conn == nil {
 		return
@@ -113,7 +119,7 @@ func (l *legacyDeletion) discardSession(parent context.Context) {
 	defer cancel()
 	conn := l.conn
 	l.conn = nil
-	_ = conn.Close(ctx)
+	endDedicatedSession(ctx, conn)
 }
 
 // exec runs a receipt update that must succeed even after the guarded session
