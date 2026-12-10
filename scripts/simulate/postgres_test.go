@@ -27,6 +27,7 @@ const (
 	fixturePassword    = "fixture-password"
 	fixtureDatabase    = "fixture_database"
 	openFailureResult  = "RESULT:   FAIL   could not open the PostgreSQL client"
+	readFailureResult  = "RESULT:   FAIL   could not read DATABASE_URL from .env"
 	nonpositiveDetail  = "postgres: configure pool: pool_health_check_period must be greater than zero"
 	malformedDetail    = "postgres: configure pool: invalid pool_health_check_period"
 	childWatchdog      = 10 * time.Second
@@ -78,13 +79,18 @@ func runVerifyDatabase(t *testing.T, dsn string) databaseRun {
 	return runVerifyDatabaseEnv(t, "DATABASE_URL="+dsn+"\n")
 }
 
-func requireCleanFailure(t *testing.T, run databaseRun) {
+func requireCleanFailureWith(t *testing.T, run databaseRun, expectedResult string) {
 	t.Helper()
 	require.Equal(t, 1, run.exitCode, "%s", run.output)
-	require.Contains(t, run.output, openFailureResult)
+	require.Contains(t, run.output, expectedResult)
 	for _, forbidden := range []string{"panic:", "goroutine ", "WARNING: DATA RACE", fixturePassword} {
 		require.NotContains(t, run.output, forbidden)
 	}
+}
+
+func requireCleanFailure(t *testing.T, run databaseRun) {
+	t.Helper()
+	requireCleanFailureWith(t, run, openFailureResult)
 }
 
 func fixtureKeywordDSN(port, period string) string {
@@ -202,14 +208,122 @@ func TestVerifyDatabaseAcceptsPositiveHealthCheckPeriod(t *testing.T) {
 	}
 }
 
+func TestVerifyDatabaseUnquotesEnvFileValues(t *testing.T) {
+	port := closingListener(t)
+	uri := fixtureURIDSN(port, "")
+	address := net.JoinHostPort(fixtureHost, port)
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"double-quoted", "DATABASE_URL=\"" + uri + "\"\n"},
+		{"single-quoted", "DATABASE_URL='" + uri + "'\n"},
+		{"export-space", "export DATABASE_URL=\"" + uri + "\"\n"},
+		{"export-tab", "export\tDATABASE_URL='" + uri + "'\n"},
+		{"crlf", "OTHER=1\r\nDATABASE_URL=\"" + uri + "\"\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runVerifyDatabaseEnv(t, tc.content)
+			requireCleanFailure(t, run)
+			require.Contains(t, run.output, "postgres: ping:")
+			require.Contains(t, run.output, address)
+			require.NotContains(t, run.output, ".s.PGSQL")
+			require.NotContains(t, run.output, "configure pool")
+		})
+	}
+	t.Run("quoted-nonpositive", func(t *testing.T) {
+		run := runVerifyDatabaseEnv(t, "DATABASE_URL=\""+fixtureURIDSN(unreachablePort, "0s")+"\"\n")
+		requireCleanFailure(t, run)
+		require.Contains(t, run.output, nonpositiveDetail)
+		require.NotContains(t, run.output, "postgres: ping:")
+		require.NotContains(t, run.output, ".s.PGSQL")
+	})
+	t.Run("trailing-quote", func(t *testing.T) {
+		run := runVerifyDatabaseEnv(t, "DATABASE_URL="+fixtureURIDSN(unreachablePort, "")+"\"\n")
+		requireCleanFailure(t, run)
+		require.NotContains(t, run.output, "postgres: ping:")
+		require.NotContains(t, run.output, ".s.PGSQL")
+	})
+}
+
+func TestVerifyDatabaseRejectsAmbiguousEnvFileValues(t *testing.T) {
+	uri := fixtureURIDSN(unreachablePort, "")
+	for _, tc := range []struct {
+		name       string
+		content    string
+		wantDetail string
+	}{
+		{
+			name:       "unmatched-double-quote",
+			content:    "DATABASE_URL=\"" + uri + "\n",
+			wantDetail: ".env: line 1: DATABASE_URL has an unmatched quote",
+		},
+		{
+			name:       "unmatched-single-quote",
+			content:    "DATABASE_URL='" + uri + "\n",
+			wantDetail: ".env: line 1: DATABASE_URL has an unmatched quote",
+		},
+		{
+			name:       "mismatched-quotes",
+			content:    "DATABASE_URL=\"" + uri + "'\n",
+			wantDetail: ".env: line 1: DATABASE_URL has an unmatched quote",
+		},
+		{
+			name:       "duplicate-key",
+			content:    "DATABASE_URL=\"" + uri + "\"\nDATABASE_URL='" + uri + "'\n",
+			wantDetail: ".env: line 2: DATABASE_URL is defined again (first on line 1)",
+		},
+		{
+			name:       "space-before-equals",
+			content:    "DATABASE_URL =\"" + uri + "\"\n",
+			wantDetail: ".env: line 1: remove the spaces around DATABASE_URL=",
+		},
+		{
+			name:       "space-after-equals",
+			content:    "DATABASE_URL= \"" + uri + "\"\n",
+			wantDetail: ".env: line 1: DATABASE_URL has a space after =",
+		},
+		{
+			name:       "inline-comment",
+			content:    "DATABASE_URL=" + uri + " # comment\n",
+			wantDetail: ".env: line 1: DATABASE_URL has an inline comment",
+		},
+		{
+			name:       "unquoted-dollar",
+			content:    "DATABASE_URL=" + uri + "$ENV\n",
+			wantDetail: `.env: line 1: DATABASE_URL contains $ or \, which env files expand; use single quotes`,
+		},
+		{
+			name:       "double-quoted-backslash",
+			content:    "DATABASE_URL=\"" + uri + "\\\"\n",
+			wantDetail: `.env: line 1: DATABASE_URL contains $ or \, which env files expand; use single quotes`,
+		},
+		{
+			name:       "nested-quotes",
+			content:    "DATABASE_URL=\"'" + uri + "'\"\n",
+			wantDetail: ".env: DATABASE_URL must start with a URL scheme or a connection keyword",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runVerifyDatabaseEnv(t, tc.content)
+			requireCleanFailureWith(t, run, readFailureResult)
+			require.Contains(t, run.output, tc.wantDetail)
+			require.NotContains(t, run.output, "postgres: ping:")
+			require.NotContains(t, run.output, ".s.PGSQL")
+		})
+	}
+}
+
 func TestVerifyDatabaseSkipsWithoutDatabaseURL(t *testing.T) {
 	originalPassed, originalTotal, originalResults := passed, total, results
 	t.Cleanup(func() { passed, total, results = originalPassed, originalTotal, originalResults })
 	for name, content := range map[string]*string{
-		"no_env_file":        nil,
-		"without_variable":   ptr("OTHER_SETTING=value\n"),
-		"empty_variable":     ptr("DATABASE_URL=\n"),
-		"commented_variable": ptr("# DATABASE_URL=" + fixtureKeywordDSN(unreachablePort, "0s") + "\n"),
+		"no_env_file":         nil,
+		"without_variable":    ptr("OTHER_SETTING=value\n"),
+		"empty_variable":      ptr("DATABASE_URL=\n"),
+		"empty_double_quoted": ptr("DATABASE_URL=\"\"\n"),
+		"empty_single_quoted": ptr("DATABASE_URL=''\n"),
+		"commented_variable":  ptr("# DATABASE_URL=" + fixtureKeywordDSN(unreachablePort, "0s") + "\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -252,8 +366,23 @@ func TestVerifyDatabaseReadsCompletedDocuments(t *testing.T) {
 	query.Set(healthCheckSetting, "2m")
 	address.RawQuery = query.Encode()
 
-	verifyDatabase(t.Context(), address.String())
-
-	require.Equal(t, originalTotal, total, "verification reported a failed scenario")
-	require.Equal(t, originalPassed, passed)
+	t.Run("unquoted", func(t *testing.T) {
+		verifyDatabase(t.Context(), address.String())
+		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
+		require.Equal(t, originalPassed, passed)
+	})
+	t.Run("double_quoted_env", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		require.NoError(t, os.WriteFile(".env", []byte("DATABASE_URL=\""+address.String()+"\"\n"), 0o600))
+		verifyConfiguredDatabase(t.Context())
+		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
+		require.Equal(t, originalPassed, passed)
+	})
+	t.Run("single_quoted_env", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		require.NoError(t, os.WriteFile(".env", []byte("DATABASE_URL='"+address.String()+"'\n"), 0o600))
+		verifyConfiguredDatabase(t.Context())
+		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
+		require.Equal(t, originalPassed, passed)
+	})
 }
