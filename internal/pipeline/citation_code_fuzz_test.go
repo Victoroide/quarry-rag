@@ -20,19 +20,21 @@ var dedentedFenceFuzzSeeds = []string{
 }
 
 func FuzzCitationCodeRanges(f *testing.F) {
-	for _, tc := range dedentedFenceAnswers {
+	for _, tc := range append(append([]codeAnswer(nil), containerAnswers...), dedentedFenceAnswers...) {
 		f.Add(tc.answer)
 	}
 	for _, seed := range dedentedFenceFuzzSeeds {
 		f.Add(seed)
 	}
 	for _, seed := range []string{
+		"[1,\n\n    2\n\n, 3]", "> - ```\n>   a\n> next [1]", "<div>\n```\n</div>\n\n`a`", "\t\tx\n", "- a\n\n      raw\n- b\n   ```\n```\n[1]",
 		"a `b[0]` c", "``a`b``", "`foo\\`bar`", "\\`x`", "```go\nx\n\ny\n```\n[1]", "~~~\na\n~~~~", "```\r\nx\r\n```\r\n",
 		"```\ncode\n``` [1]", "   ```\nx", "    ```\nx\n    ```", "```x`y```", "> ```\n> a\n> ```", "档案 `x[0]` 记录", "\xff`\xfe`", "~~~`",
 		"1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen restart [1].",
 		"- Install:\n  ```bash\n  npm i x[0]\n    ```\nThen restart [1].",
 		"   ```bash\n   x[0]\n      ```\n[1]",
 		"```\n    ```\n[1]\n```",
+		"<script/>\n\n```\nx\n```", "<meta x>\n```\nx\n```", "</ div>\n```\nx\n```", "> <!doctype x>\n    y",
 	} {
 		f.Add(seed)
 	}
@@ -42,6 +44,9 @@ func FuzzCitationCodeRanges(f *testing.F) {
 		}
 		ranges := citationCodeRanges(text)
 		require.Equal(t, ranges, citationCodeRanges(text))
+		if text == "" {
+			require.Empty(t, ranges)
+		}
 		valid := utf8.ValidString(text)
 		previous := 0
 		for _, r := range ranges {
@@ -49,23 +54,17 @@ func FuzzCitationCodeRanges(f *testing.F) {
 			require.Less(t, r[0], r[1])
 			require.LessOrEqual(t, r[1], len(text))
 			previous = r[1]
-			code := text[r[0]:r[1]]
-			require.Contains(t, "`~", code[:1])
 			if valid {
-				require.True(t, r[1] == len(text) || utf8.RuneStart(text[r[1]]))
+				require.True(t, utf8.RuneStart(text[r[0]]), "range starts inside a UTF-8 sequence")
+				require.True(t, r[1] == len(text) || utf8.RuneStart(text[r[1]]), "range ends inside a UTF-8 sequence")
 			}
-			if strings.Contains(code, "\n") {
-				continue
-			}
-			// A single-line range is an inline span or a fence on its own line.
-			leading := len(code) - len(strings.TrimLeft(code, code[:1]))
-			trailing := len(code) - len(strings.TrimRight(code, "`"))
-			if trailing > 0 && code[0] == '`' {
-				require.Equal(t, leading, trailing)
-				continue
-			}
-			require.Equal(t, len(text), r[1], "an unterminated single-line range is an unclosed fence")
-			require.GreaterOrEqual(t, leading, 3)
+			// A range starts on content or a delimiter, never on a line terminator.
+			// A lone carriage return is an ordinary byte.
+			require.NotEqual(t, byte('\n'), text[r[0]], "a range starts on a line feed")
+			require.False(t, text[r[0]] == '\r' && r[0]+1 < len(text) && text[r[0]+1] == '\n', "a range starts on a CRLF")
+		}
+		if codeStructureLimited(text) {
+			require.Equal(t, [][2]int{{0, len(text)}}, ranges)
 		}
 		// The membership scan is quadratic, so only short inputs get it.
 		for pos := range min(len(text), 2048) {
@@ -79,7 +78,7 @@ func FuzzCitationCodeRanges(f *testing.F) {
 }
 
 func FuzzVerifyCitationsPreservingCode(f *testing.F) {
-	for _, tc := range dedentedFenceAnswers {
+	for _, tc := range append(append([]codeAnswer(nil), containerAnswers...), dedentedFenceAnswers...) {
 		f.Add(tc.answer, uint8(1))
 	}
 	for _, seed := range dedentedFenceFuzzSeeds {
@@ -91,19 +90,22 @@ func FuzzVerifyCitationsPreservingCode(f *testing.F) {
 		"Archive [see `x` 1] [1]", "`a`[0]`b`", "~~~\na[0]\n~~~~\n[1]", "```\ncode\n``` [1]", "[1[99]]", "plain [1, 2][999]", "\xff`[1]`",
 		"1. Install:\n    ```bash\n    npm i x[0]\n   ```\nThen restart [1].",
 		"- Install:\n  ```bash\n  npm i x[0]\n    ```\nThen restart [1].",
+		"[1,\n\n    2\n\n, 3]", "[1,\n\n    2]\n", "[[1,\n\n    2\n\n, 3] 1]", "> ```\n> [1]\n> ```\n[1]", "\t[1, 2]\n\n[1]",
 	} {
-		f.Add(seed, uint8(1))
+		f.Add(seed, uint8(3))
 	}
 	f.Fuzz(func(t *testing.T, answer string, count uint8) {
 		if len(answer) > fuzzMaxAnswerBytes {
 			t.Skip()
 		}
 		excerpts := int(count) % 9
-		hasDelimiter := strings.ContainsAny(answer, "`~")
+		// Without a delimiter, an indentation that can start code or a structure
+		// beyond the limits, both modes agree.
+		hasCode := strings.ContainsAny(answer, "`~\t") || strings.Contains(answer, "    ") || codeStructureLimited(answer)
 		for _, streaming := range []bool{false, true} {
 			legacyAnswer, legacy := preservingFinalize(t, answer, excerpts, streaming, false)
 			gotAnswer, got := preservingFinalize(t, answer, excerpts, streaming, true)
-			if !hasDelimiter {
+			if !hasCode {
 				require.Equal(t, legacyAnswer, gotAnswer)
 				require.Equal(t, legacy, got)
 			}
@@ -126,7 +128,8 @@ func FuzzVerifyCitationsPreservingCode(f *testing.F) {
 				previous = c.Offset
 				require.Less(t, c.Offset, len(runes))
 				require.Equal(t, '[', runes[c.Offset])
-				require.False(t, inCitationCode(c.markerByte, literal))
+				markerEnd := c.markerByte + citationMarker.FindStringIndex(gotAnswer[c.markerByte:])[1]
+				require.False(t, overlapsCitationCode(c.markerByte, markerEnd, literal))
 				require.GreaterOrEqual(t, c.Excerpt, 1)
 				require.LessOrEqual(t, c.Excerpt, excerpts)
 			}
@@ -134,7 +137,7 @@ func FuzzVerifyCitationsPreservingCode(f *testing.F) {
 				continue
 			}
 			for _, match := range citationMarker.FindAllStringIndex(gotAnswer, -1) {
-				if inCitationCode(match[0], literal) {
+				if overlapsCitationCode(match[0], match[1], literal) {
 					continue
 				}
 				for _, number := range citationNumbers(gotAnswer[match[0]:match[1]]) {
