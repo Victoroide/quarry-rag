@@ -37,7 +37,7 @@ jobs:
           languages: go
           build-mode: manual
       - name: Build packages
-        run: go build ./...
+        run: go build ./... ./.github/scripts/testreport
       - name: Analyze
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
