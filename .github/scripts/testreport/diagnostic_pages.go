@@ -75,6 +75,9 @@ func (s *diagnosticStore) releasePages(pages []uint32) {
 }
 
 func (s *diagnosticStore) discard(ref *diagnosticRef) {
+	if s.fallback != nil && ref.id != 0 {
+		s.fallback.release(ref.id)
+	}
 	s.releasePages(ref.pages)
 	*ref = diagnosticRef{}
 }

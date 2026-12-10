@@ -451,7 +451,7 @@ func TestDiagnosticSpillQuotaAndFallbackEviction(t *testing.T) {
 	s.append(&first, "newest sentinel\n")
 	var out bytes.Buffer
 	s.replay(&diagnosticWriter{Writer: &out}, &first, &diagnosticCursor{})
-	if out.Len() > fallbackSlots*fallbackSlotBytes+len(head)+100 || !utf8.Valid(out.Bytes()) {
+	if out.Len() > fallbackChunks*fallbackChunkBytes+len(head)+100 || !utf8.Valid(out.Bytes()) {
 		t.Fatalf("fallback produced %d bytes, valid UTF-8 = %t", out.Len(), utf8.Valid(out.Bytes()))
 	}
 	requireContains(t, "fallback", out.String(), head, "newest sentinel\n")

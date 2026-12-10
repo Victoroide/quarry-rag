@@ -68,22 +68,28 @@ func (s *diagnosticStore) replay(w *diagnosticWriter, ref *diagnosticRef, cursor
 	if w.failed() {
 		return
 	}
-	for slotIndex := s.firstSlot(); slotIndex < s.slots; slotIndex++ {
-		slot := s.slot(slotIndex)
-		if slot.id != ref.id || saturatingAdd(slot.position, uint64(len(slot.payload))) <= cursor.bytes {
-			continue
-		}
-		if cursor.bytes < slot.position {
-			writeGap(w, slot.position-cursor.bytes)
-			cursor.bytes = slot.position
-		}
-		start := cursor.bytes - slot.position
-		n, err := w.Write(slot.payload[start:])
-		if n > 0 {
-			cursor.bytes = saturatingAdd(cursor.bytes, uint64(n))
-		}
-		if err != nil {
-			return
+	if s.fallback != nil && ref.id != 0 {
+		for index := s.fallback.chains[ref.id].first; index != 0; {
+			chunk := s.fallback.chunk(index)
+			index = chunk.chainNext
+			if saturatingAdd(chunk.position, uint64(chunk.length)) <= cursor.bytes {
+				continue
+			}
+			if cursor.bytes < chunk.position {
+				writeGap(w, chunk.position-cursor.bytes)
+				if w.failed() {
+					return
+				}
+				cursor.bytes = chunk.position
+			}
+			start := cursor.bytes - chunk.position
+			n, err := w.Write(chunk.data[start:chunk.length])
+			if n > 0 {
+				cursor.bytes = saturatingAdd(cursor.bytes, uint64(n))
+			}
+			if err != nil {
+				return
+			}
 		}
 	}
 	if cursor.bytes < ref.bytes {
