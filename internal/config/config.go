@@ -78,6 +78,9 @@ type Config struct {
 	PineconeIndexName string
 
 	DatabaseURL string
+	// DatabaseSchema (DATABASE_SCHEMA) names the PostgreSQL schema that holds
+	// the metadata corpus. Empty keeps resolving it through the search path.
+	DatabaseSchema string
 
 	VectorStore           string
 	PGVectorExactScopeMax int
@@ -506,6 +509,9 @@ func (c *Config) validate() error {
 	type requirement struct {
 		name  string
 		value string
+	}
+	if err := ValidateDatabaseSchema(c.DatabaseSchema); err != nil {
+		return err
 	}
 	// DATABASE_URL is always required. FakeMode runs without AWS or Pinecone.
 	required := []requirement{
