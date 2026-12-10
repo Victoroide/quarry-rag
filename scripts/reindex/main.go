@@ -16,14 +16,23 @@ import (
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 )
 
-func main() {
-	if err := run(); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-		slog.Error("reindex", "error", err)
-		os.Exit(1)
+func main() { os.Exit(runCommand(run)) }
+
+// runCommand returns the process exit status for body. A closed standard
+// stream must surface as a write error so the command can log its diagnostic
+// instead of ending on SIGPIPE.
+func runCommand(body func() error) int {
+	signal.Ignore(syscall.SIGPIPE)
+	return exitCode(body())
+}
+
+// exitCode maps a command error to a process status and logs it.
+func exitCode(err error) int {
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	slog.Error("reindex", "error", err)
+	return 1
 }
 
 func run() error {
