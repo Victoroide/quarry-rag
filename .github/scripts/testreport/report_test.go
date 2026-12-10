@@ -1596,3 +1596,33 @@ func TestHostedDiagnosticSpillInvocation(t *testing.T) {
 	requireContains(t, "cache states", section(t, stdout, "Caches"),
 		"| Go modules | exact hit |", "| Race build objects | restored from an earlier key |")
 }
+
+func TestDiagnosticFallbackKeepsFailureThroughPassingOutput(t *testing.T) {
+	const pkg = module + "/degraded"
+	events := []event{
+		{Action: "output", Package: pkg, Test: "TestFail", Output: "failed evidence\n"},
+		{Action: "fail", Package: pkg, Test: "TestFail"},
+	}
+	for range 256 {
+		events = append(events,
+			event{Action: "run", Package: pkg, Test: "TestPass"},
+			event{Action: "output", Package: pkg, Test: "TestPass", Output: "a\n"},
+			event{Action: "pass", Package: pkg, Test: "TestPass"},
+		)
+	}
+	events = append(events, event{Action: "fail", Package: pkg})
+
+	var stdout, stderr bytes.Buffer
+	factory := func() (spoolFile, func() error, error) {
+		return nil, nil, errTestSpool
+	}
+	code := executeWithSpool([]string{"-diagnostic-spill"}, strings.NewReader(stream(t, events...)), &stdout, &stderr, factory)
+	if code != 1 {
+		t.Fatalf("exit status = %d, want 1\nstderr:\n%s", code, stderr.String())
+	}
+	requireOnce(t, stderr.String(),
+		"failed evidence\n",
+		"testreport: diagnostic storage: create failed\n",
+	)
+	requireAbsent(t, stderr.String(), "OMITTED", errTestSpool.Error())
+}
