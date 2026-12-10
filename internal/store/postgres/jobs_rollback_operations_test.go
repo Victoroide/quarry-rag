@@ -17,6 +17,14 @@ import (
 func runCanceledIngestRollback(ctx context.Context, t *testing.T, c *Client, observer *pgx.Conn, releaseTrace *ingestPoolReleaseTracer, statement string,
 	observeLocks func(context.Context), operation func(context.Context) error) {
 	t.Helper()
+	runCanceledRollbackWithin(ctx, t, c, observer, releaseTrace, ingestTxRollbackTimeout, statement, observeLocks, operation)
+}
+
+// runCanceledRollbackWithin is runCanceledIngestRollback for a rollback bounded
+// by limit. The operation must return within three seconds after that limit.
+func runCanceledRollbackWithin(ctx context.Context, t *testing.T, c *Client, observer *pgx.Conn, releaseTrace *ingestPoolReleaseTracer, limit time.Duration, statement string,
+	observeLocks func(context.Context), operation func(context.Context) error) {
+	t.Helper()
 	releaseTrace.closedPID.Store(0)
 	watchdog, stopWatchdog := context.WithCancel(context.WithoutCancel(ctx))
 	entryWatchdog, stopEntryWatchdog := context.WithTimeout(watchdog, 10*time.Second)
@@ -60,16 +68,16 @@ func runCanceledIngestRollback(ctx context.Context, t *testing.T, c *Client, obs
 	case <-entryWatchdog.Done():
 		t.Fatal("operation did not start rollback before the watchdog")
 	}
-	finishWatchdog, stopFinishWatchdog := context.WithDeadline(watchdog, rollbackStart.Add(6*time.Second))
+	finishWatchdog, stopFinishWatchdog := context.WithDeadline(watchdog, rollbackStart.Add(limit+3*time.Second))
 	defer stopFinishWatchdog()
 	select {
 	case <-done:
 	case <-finishWatchdog.Done():
-		t.Fatal("operation did not return within six seconds of starting rollback")
+		t.Fatalf("operation did not return within %s of starting rollback", limit+3*time.Second)
 	}
 	require.NoError(t, finishWatchdog.Err())
 	require.ErrorIs(t, operationErr, context.Canceled)
-	rollback := requireIngestRollback(opCtx, t, trace)
+	rollback := requireRollbackWithin(opCtx, t, trace, limit)
 	require.Equal(t, trace.operation.pid, rollback.pid)
 	require.ErrorIs(t, trace.rollbackErr, context.DeadlineExceeded)
 	require.Zero(t, trace.commits)

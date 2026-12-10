@@ -140,6 +140,13 @@ func acceptIngestRollbackJob(ctx context.Context, t *testing.T, c *Client, req d
 
 func requireIngestRollback(parent context.Context, t *testing.T, trace *ingestTxTrace) ingestQueryObservation {
 	t.Helper()
+	return requireRollbackWithin(parent, t, trace, ingestTxRollbackTimeout)
+}
+
+// requireRollbackWithin asserts one wire rollback whose own context keeps the
+// caller's values and ends no later than limit after it starts.
+func requireRollbackWithin(parent context.Context, t *testing.T, trace *ingestTxTrace, limit time.Duration) ingestQueryObservation {
+	t.Helper()
 	require.Len(t, trace.rollbacks, 1)
 	rollback := trace.rollbacks[0]
 	require.NoError(t, rollback.entryErr)
@@ -149,7 +156,7 @@ func requireIngestRollback(parent context.Context, t *testing.T, trace *ingestTx
 	deadline, bounded := rollback.ctx.Deadline()
 	require.True(t, bounded)
 	require.Positive(t, deadline.Sub(rollback.startedAt))
-	require.LessOrEqual(t, deadline.Sub(rollback.startedAt), 3*time.Second)
+	require.LessOrEqual(t, deadline.Sub(rollback.startedAt), limit)
 	parentDeadline, ok := parent.Deadline()
 	require.True(t, ok)
 	require.NotEqual(t, parentDeadline, deadline)
