@@ -156,7 +156,7 @@ func (c *Client) ListScopedDocumentsPage(ctx context.Context, principal domain.P
 	if err != nil {
 		return domain.ScopedDocumentPage{}, fmt.Errorf("postgres: begin scoped listing: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	state, err := readScopedPolicyState(ctx, tx, principal)
 	if err != nil {
 		return domain.ScopedDocumentPage{}, err
@@ -197,7 +197,7 @@ func (c *Client) GetScopedDocumentSummary(ctx context.Context, principal domain.
 	if err != nil {
 		return domain.ScopedDocumentSummary{}, fmt.Errorf("postgres: begin scoped status: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollbackFencedWriterTx(ctx, tx)
 	state, err := readScopedPolicyState(ctx, tx, principal)
 	if err != nil {
 		return domain.ScopedDocumentSummary{}, err
