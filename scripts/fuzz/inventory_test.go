@@ -1,9 +1,6 @@
 package main
 
 import (
-	"errors"
-	"go/build"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 )
 
 const (
@@ -26,44 +25,9 @@ func TestDiscoveryCoversEveryRootModuleFuzzPackage(t *testing.T) {
 
 	goMod, err := os.ReadFile(filepath.Join(repositoryRoot, "go.mod"))
 	require.NoError(t, err)
-	require.False(t, hasGoModIgnoreDirective(goMod), "go.mod contains an ignore directive; update this walk to model ignored directories")
+	require.False(t, testutil.HasGoModIgnoreDirective(goMod), "go.mod contains an ignore directive; update this walk to model ignored directories")
 
-	testFiles := make(map[string][]string)
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			if path != root {
-				switch d.Name() {
-				case ".git", "testdata", "vendor":
-					return filepath.SkipDir
-				}
-				_, statErr := os.Stat(filepath.Join(path, "go.mod"))
-				if statErr == nil {
-					return filepath.SkipDir
-				}
-				if !errors.Is(statErr, os.ErrNotExist) {
-					return statErr
-				}
-			}
-			return nil
-		}
-		name := d.Name()
-		if !strings.HasSuffix(name, "_test.go") {
-			return nil
-		}
-		dir := filepath.Dir(path)
-		match, matchErr := build.Default.MatchFile(dir, name)
-		if matchErr != nil {
-			return matchErr
-		}
-		if !match {
-			return nil
-		}
-		testFiles[dir] = append(testFiles[dir], name)
-		return nil
-	})
+	testFiles, err := testutil.ModuleGoFiles(root, func(name string) bool { return strings.HasSuffix(name, "_test.go") })
 	require.NoError(t, err)
 
 	walked := make(map[string][]string)
@@ -118,25 +82,4 @@ func TestReporterSelectorListsTargets(t *testing.T) {
 		gotTargets = append(gotTargets, target)
 	}
 	require.Equal(t, discovered[0].Targets, gotTargets)
-}
-
-func TestHasGoModIgnoreDirective(t *testing.T) {
-	require.False(t, hasGoModIgnoreDirective([]byte("module example.com\n\ngo 1.27.4\n// ignore ./skip\n")))
-	require.True(t, hasGoModIgnoreDirective([]byte("module example.com\n\nignore ./skip\n")))
-	require.True(t, hasGoModIgnoreDirective([]byte("module example.com\n\nignore (\n\t./skip\n)\n")))
-	require.True(t, hasGoModIgnoreDirective([]byte("module example.com\n\nignore(\n\t./skip\n)\n")))
-}
-
-func hasGoModIgnoreDirective(goMod []byte) bool {
-	for line := range strings.SplitSeq(string(goMod), "\n") {
-		code, _, _ := strings.Cut(line, "//")
-		trimmed := strings.TrimSpace(code)
-		if trimmed == "ignore" ||
-			strings.HasPrefix(trimmed, "ignore ") ||
-			strings.HasPrefix(trimmed, "ignore\t") ||
-			strings.HasPrefix(trimmed, "ignore(") {
-			return true
-		}
-	}
-	return false
 }
