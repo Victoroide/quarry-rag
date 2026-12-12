@@ -27,6 +27,22 @@ const (
 	baseURL = "http://localhost:8081"
 	// databaseOpenTimeout matches service startup and bounds the connection check.
 	databaseOpenTimeout = 30 * time.Second
+	// databaseRetryWait is how long the database check waits before it reads a
+	// document again.
+	databaseRetryWait = 10 * time.Second
+)
+
+const (
+	// reasonDocumentMissing identifies a missing row on a retry or refresh.
+	reasonDocumentMissing = "document not found in DB"
+	// reasonDocumentQuery identifies a read or scan error.
+	reasonDocumentQuery = "document query failed"
+	// reasonVerifyCanceled identifies a context that ended during verification.
+	reasonVerifyCanceled = "verification canceled"
+	// reasonNotCompleted identifies a successful refresh with an incomplete status.
+	reasonNotCompleted = "document not completed after waiting"
+	// reasonWrongDocType identifies a completed row with an unexpected type.
+	reasonWrongDocType = "wrong doc_type"
 )
 
 // --- response types ---
@@ -261,25 +277,40 @@ func databaseOpenFailureReason(err error) string {
 	return "could not open the PostgreSQL client"
 }
 
-func sanitizeDatabaseError(err error, schema string) error {
-	if err == nil || schema == "" {
-		return err
-	}
+// sanitizeDatabaseError returns a read error without connection values. A
+// missing row and a scan error keep their text. A server error keeps its
+// SQLSTATE and, without DATABASE_SCHEMA, its message. Any other driver error,
+// including a failed new connection, is reduced to its failure classes.
+func sanitizeDatabaseError(ctx context.Context, err error, schema string) error {
+	var connectErr *pgconn.ConnectError
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	var scanErr pgx.ScanArgError
+	switch {
+	case err == nil, errors.Is(err, pgx.ErrNoRows):
+		return err
+	case errors.As(err, &connectErr):
+		return pgstore.ConnectionFailure(ctx, "read", err)
+	case errors.As(err, &pgErr):
+		if schema == "" {
+			return err
+		}
 		return fmt.Errorf("query in DATABASE_SCHEMA failed (SQLSTATE %s)", pgErr.Code)
+	case errors.As(err, &scanErr):
+		return err
+	default:
+		return pgstore.ConnectionFailure(ctx, "read", err)
 	}
-	return err
 }
 
-func waitFor(ctx context.Context, d time.Duration) bool {
+// waitFor waits for d and returns nil, or returns the cause when ctx ends first.
+func waitFor(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return false
+		return context.Cause(ctx)
 	case <-timer.C:
-		return true
+		return nil
 	}
 }
 
@@ -423,6 +454,101 @@ func verifyConfiguredDatabase(ctx context.Context) {
 	verifyDatabase(ctx, settings)
 }
 
+// rowQuerier is the query method of *pgxpool.Pool that the document check uses.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// documentRow is one complete read of a document's status and doc_type.
+type documentRow struct{ status, docType string }
+
+// checkFailure is a failed document check: reason is the scenario failure
+// reason and detail is the value-free text shown as the response body.
+type checkFailure struct{ reason, detail string }
+
+// documentCheck reads ingested documents and checks their status and doc_type.
+type documentCheck struct {
+	db     rowQuerier
+	query  string
+	schema string
+	out    io.Writer
+	wait   func(context.Context) error
+}
+
+// read returns one row. It scans into fresh variables and returns a zero row
+// with any error, so a failed or partial scan never leaks values.
+func (c documentCheck) read(ctx context.Context, id string) (documentRow, error) {
+	var status, docType string
+	if err := c.db.QueryRow(ctx, c.query, id).Scan(&status, &docType); err != nil {
+		return documentRow{}, err
+	}
+	return documentRow{status: status, docType: docType}, nil
+}
+
+// readFailure classifies a failed read: an ended context first, then a
+// missing row, then any other error.
+func (c documentCheck) readFailure(ctx context.Context, err error) *checkFailure {
+	if ctx.Err() != nil {
+		return &checkFailure{reason: reasonVerifyCanceled, detail: context.Cause(ctx).Error()}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &checkFailure{reason: reasonDocumentMissing, detail: err.Error()}
+	}
+	return &checkFailure{reason: reasonDocumentQuery, detail: sanitizeDatabaseError(ctx, err, c.schema).Error()}
+}
+
+// pause waits before a second read and reports an ended context.
+func (c documentCheck) pause(ctx context.Context) *checkFailure {
+	if err := c.wait(ctx); err != nil {
+		return &checkFailure{reason: reasonVerifyCanceled, detail: err.Error()}
+	}
+	return nil
+}
+
+func (c documentCheck) verify(ctx context.Context, id, expType string) *checkFailure {
+	row, err := c.read(ctx, id)
+	if err != nil {
+		failure := c.readFailure(ctx, err)
+		_, _ = fmt.Fprintf(c.out, "  DB check for %s: ERROR %s\n", id, failure.detail)
+		if failure.reason != reasonDocumentMissing {
+			return failure
+		}
+		_, _ = fmt.Fprintf(c.out, "  Waiting %d more seconds...\n", int(databaseRetryWait/time.Second))
+		if stop := c.pause(ctx); stop != nil {
+			return stop
+		}
+		row, err = c.read(ctx, id)
+		if err != nil {
+			failure = c.readFailure(ctx, err)
+			_, _ = fmt.Fprintf(c.out, "  DB check retry for %s: ERROR %s\n", id, failure.detail)
+			return failure
+		}
+	}
+	_, _ = fmt.Fprintf(c.out, "  DB: id=%s status=%s doc_type=%s (expected=%s)\n", id, row.status, row.docType, expType)
+	if row.status != "completed" {
+		_, _ = fmt.Fprintf(c.out, "  WARNING: status is %q, not 'completed'. Waiting %d more seconds...\n",
+			row.status, int(databaseRetryWait/time.Second))
+		if stop := c.pause(ctx); stop != nil {
+			return stop
+		}
+		refreshed, refreshErr := c.read(ctx, id)
+		if refreshErr != nil {
+			failure := c.readFailure(ctx, refreshErr)
+			_, _ = fmt.Fprintf(c.out, "  DB retry for %s: ERROR %s\n", id, failure.detail)
+			return failure
+		}
+		row = refreshed
+		_, _ = fmt.Fprintf(c.out, "  DB retry: id=%s status=%s doc_type=%s\n", id, row.status, row.docType)
+		if row.status != "completed" {
+			return &checkFailure{reason: reasonNotCompleted, detail: "status=" + row.status}
+		}
+	}
+	if row.docType != expType {
+		return &checkFailure{reason: reasonWrongDocType, detail: fmt.Sprintf("doc_type=%s expected=%s", row.docType, expType)}
+	}
+	return nil
+}
+
 // verifyDatabase opens the service's PostgreSQL client, which validates
 // DATABASE_URL and DATABASE_SCHEMA before it starts a pool, and checks the
 // ingested documents.
@@ -440,50 +566,16 @@ func verifyDatabase(ctx context.Context, settings databaseSettings) {
 		return
 	}
 	defer func() { _ = client.Close(ctx) }()
-	pool := client.Pool
-	query := "SELECT status, doc_type FROM " + documentsTable(settings.schema) + " WHERE id = $1"
-
-	// Check both documents
-	for _, docInfo := range []struct {
-		id      string
-		expType string
-	}{
-		{guideID, "reference"},
-		{reportID, "report"},
-	} {
-		var status, docType string
-		err := pool.QueryRow(ctx, query, docInfo.id).Scan(&status, &docType)
-		if err != nil {
-			safeErr := sanitizeDatabaseError(err, settings.schema)
-			fmt.Printf("  DB check for %s: ERROR %v\n", docInfo.id, safeErr)
-			if errors.Is(err, pgx.ErrNoRows) {
-				// If not yet complete, wait more
-				fmt.Println("  Waiting 10 more seconds...")
-				if waitFor(ctx, 10*time.Second) {
-					err = pool.QueryRow(ctx, query, docInfo.id).Scan(&status, &docType)
-					safeErr = sanitizeDatabaseError(err, settings.schema)
-				}
-			}
-			if err != nil {
-				fmt.Printf("  DB check retry for %s: ERROR %v\n", docInfo.id, safeErr)
-				printScenario(0, "Postgres verify", "", "", nil, 0, []byte(safeErr.Error()), false, "document not found in DB")
-				return
-			}
-		}
-		fmt.Printf("  DB: id=%s status=%s doc_type=%s (expected=%s)\n", docInfo.id, status, docType, docInfo.expType)
-		if status != "completed" {
-			fmt.Printf("  WARNING: status is %q, not 'completed'. Waiting 10 more seconds...\n", status)
-			if waitFor(ctx, 10*time.Second) {
-				_ = pool.QueryRow(ctx, query, docInfo.id).Scan(&status, &docType)
-			}
-			fmt.Printf("  DB retry: id=%s status=%s doc_type=%s\n", docInfo.id, status, docType)
-			if status != "completed" {
-				printScenario(0, "Postgres verify", "", "", nil, 0, []byte(fmt.Sprintf("status=%s", status)), false, "document not completed after waiting")
-				return
-			}
-		}
-		if docType != docInfo.expType {
-			printScenario(0, "Postgres verify", "", "", nil, 0, []byte(fmt.Sprintf("doc_type=%s expected=%s", docType, docInfo.expType)), false, "wrong doc_type")
+	check := documentCheck{
+		db:     client.Pool,
+		query:  "SELECT status, doc_type FROM " + documentsTable(settings.schema) + " WHERE id = $1",
+		schema: settings.schema,
+		out:    os.Stdout,
+		wait:   func(waitCtx context.Context) error { return waitFor(waitCtx, databaseRetryWait) },
+	}
+	for _, doc := range []struct{ id, expType string }{{guideID, "reference"}, {reportID, "report"}} {
+		if failure := check.verify(ctx, doc.id, doc.expType); failure != nil {
+			printScenario(0, "Postgres verify", "", "", nil, 0, []byte(failure.detail), false, failure.reason)
 			return
 		}
 	}

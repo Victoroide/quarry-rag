@@ -394,14 +394,48 @@ func TestDocumentsTable(t *testing.T) {
 }
 
 func TestSanitizeDatabaseError(t *testing.T) {
+	ctx := t.Context()
 	pgErr := &pgconn.PgError{Code: "42P01", Message: `relation "Corpus A".documents does not exist`}
-	require.NoError(t, sanitizeDatabaseError(nil, "Corpus A"))
-	require.Equal(t, pgErr, sanitizeDatabaseError(pgErr, ""))
-	require.Equal(t, pgx.ErrNoRows, sanitizeDatabaseError(pgx.ErrNoRows, "Corpus A"))
+	require.NoError(t, sanitizeDatabaseError(ctx, nil, "Corpus A"))
+	require.Equal(t, pgErr, sanitizeDatabaseError(ctx, pgErr, ""))
+	require.Equal(t, pgx.ErrNoRows, sanitizeDatabaseError(ctx, pgx.ErrNoRows, "Corpus A"))
 
-	sanitized := sanitizeDatabaseError(pgErr, "Corpus A")
+	sanitized := sanitizeDatabaseError(ctx, pgErr, "Corpus A")
 	require.EqualError(t, sanitized, "query in DATABASE_SCHEMA failed (SQLSTATE 42P01)")
 	require.NotContains(t, sanitized.Error(), "Corpus A")
+	require.EqualError(t, sanitizeDatabaseError(ctx, fmt.Errorf("wrap: %w", pgErr), "Corpus A"), sanitized.Error())
+
+	refused := refusedConnectError(t)
+	config, err := pgconn.ParseConfig(fixtureURIDSN(unreachablePort, ""))
+	require.NoError(t, err)
+	config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &pgconn.PgError{Code: "57P03", Message: fixtureDatabase + " is starting up"}
+	}
+	_, rejected := pgconn.ConnectConfig(ctx, config)
+	require.ErrorAs(t, rejected, new(*pgconn.ConnectError))
+	require.ErrorAs(t, rejected, new(*pgconn.PgError))
+
+	for _, schema := range []string{"Corpus A", ""} {
+		for _, tc := range []struct {
+			err  error
+			want string
+		}{
+			{refused, "postgres: read: connection refused"},
+			{rejected, "postgres: read: server error SQLSTATE 57P03"},
+		} {
+			safeErr := sanitizeDatabaseError(ctx, tc.err, schema)
+			require.EqualError(t, safeErr, tc.want)
+			require.ErrorIs(t, safeErr, pgstore.ErrConnect)
+			require.NotErrorAs(t, safeErr, new(*pgconn.ConnectError))
+			for _, forbidden := range []string{fixtureUser, fixturePassword, fixtureDatabase, fixtureHost, net.JoinHostPort(fixtureHost, unreachablePort)} {
+				require.NotContains(t, safeErr.Error(), forbidden)
+			}
+		}
+	}
+
+	require.EqualError(t, sanitizeDatabaseError(ctx, readNetworkError(), ""), "postgres: read: connection closed by the server")
+	scanErr := nullDocTypeError()
+	require.Equal(t, scanErr, sanitizeDatabaseError(ctx, scanErr, "Corpus A"))
 }
 
 func TestDatabaseOpenFailureReason(t *testing.T) {

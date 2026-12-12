@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -695,10 +696,216 @@ func TestVerifyDatabaseReadsBoundSchema(t *testing.T) {
 		require.NoError(t, err)
 		content := "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"" + f.boundSchema + "\"\n"
 		run := runVerifyDatabaseEnv(t, content, docEnv...)
-		requireCleanFailureWith(t, run, "RESULT:   FAIL   document not found in DB")
+		requireCleanFailureWith(t, run, "RESULT:   FAIL   document query failed")
 		require.Contains(t, run.output, "SQLSTATE 42P01")
 		require.NotContains(t, run.output, "wrong doc_type")
 		require.NotContains(t, run.output, f.boundSchema)
 		require.NotContains(t, run.output, f.dsn)
+		require.NotContains(t, run.output, "document not found in DB")
+		require.NotContains(t, run.output, "DB check retry")
+		require.NotContains(t, run.output, "Waiting 10 more seconds")
 	})
+}
+
+type countingQuerier struct {
+	db    rowQuerier
+	calls int
+}
+
+func (q *countingQuerier) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.calls++
+	return q.db.QueryRow(ctx, sql, args...)
+}
+
+func documentCheckAdmin(t *testing.T) (admin *pgstore.Client, base string) {
+	t.Helper()
+	base = pgtest.Start(t)
+	admin, err := pgstore.NewClient(t.Context(), base)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, admin.Close(context.Background())) })
+	require.NoError(t, admin.RunMigrations(t.Context()))
+	return admin, base
+}
+
+func documentCheckClient(ctx context.Context, t *testing.T, base string) *pgstore.Client {
+	t.Helper()
+	client, err := pgstore.NewCorpusClient(ctx, base, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close(context.WithoutCancel(ctx))) })
+	return client
+}
+
+func insertCheckDocument(ctx context.Context, t *testing.T, admin *pgstore.Client, id, status string) {
+	t.Helper()
+	_, err := admin.Pool.Exec(ctx,
+		"INSERT INTO documents (id, content, status, doc_type) VALUES ($1, '', $2, 'reference')", id, status)
+	require.NoError(t, err)
+}
+
+const documentCheckQuery = "SELECT status, doc_type FROM documents WHERE id = $1"
+
+func TestDocumentCheckAgainstPostgres(t *testing.T) {
+	admin, base := documentCheckAdmin(t)
+	client := documentCheckClient(t.Context(), t, base)
+
+	for _, name := range []string{"missing_row", "appears_during_wait", "pending_then_completed"} {
+		t.Run(name, func(t *testing.T) {
+			id := uuid.NewString()
+			db := &countingQuerier{db: client.Pool}
+			var out bytes.Buffer
+			check := documentCheck{db: db, query: documentCheckQuery, out: &out}
+			switch name {
+			case "missing_row":
+				check.wait = func(context.Context) error { return nil }
+			case "appears_during_wait":
+				check.wait = func(ctx context.Context) error {
+					insertCheckDocument(ctx, t, admin, id, "completed")
+					return nil
+				}
+			case "pending_then_completed":
+				insertCheckDocument(t.Context(), t, admin, id, "pending")
+				check.wait = func(ctx context.Context) error {
+					_, err := admin.Pool.Exec(ctx, "UPDATE documents SET status = 'completed' WHERE id = $1", id)
+					require.NoError(t, err)
+					return nil
+				}
+			}
+			failure := check.verify(t.Context(), id, "reference")
+			require.Equal(t, 2, db.calls)
+			if name == "missing_row" {
+				require.Equal(t, &checkFailure{reason: "document not found in DB", detail: "no rows in result set"}, failure)
+				require.Contains(t, out.String(), "DB check retry for "+id+": ERROR no rows in result set")
+				return
+			}
+			require.Nil(t, failure)
+			if name == "pending_then_completed" {
+				require.Contains(t, out.String(), "DB retry: id="+id+" status=completed doc_type=reference")
+			}
+		})
+	}
+
+	t.Run("refresh_connection_lost", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		address, err := url.Parse(base)
+		require.NoError(t, err)
+		proxyAddress, cut := forwardingProxy(t, address.Host)
+		address.Host = proxyAddress
+		proxyClient := documentCheckClient(ctx, t, address.String())
+
+		id := uuid.NewString()
+		insertCheckDocument(ctx, t, admin, id, "pending")
+		db := &countingQuerier{db: proxyClient.Pool}
+		var out bytes.Buffer
+		check := documentCheck{db: db, query: documentCheckQuery, out: &out, wait: func(context.Context) error {
+			cut()
+			return nil
+		}}
+		failure := check.verify(ctx, id, "reference")
+		require.NotNil(t, failure)
+		require.Equal(t, "document query failed", failure.reason)
+		require.True(t, strings.HasPrefix(failure.detail, "postgres: read: "), "%q", failure.detail)
+		require.Equal(t, 2, db.calls)
+		require.Contains(t, out.String(), "DB retry for "+id+": ERROR "+failure.detail)
+		require.NotContains(t, out.String(), "DB retry: id=")
+		_, proxyPort, err := net.SplitHostPort(proxyAddress)
+		require.NoError(t, err)
+		for _, forbidden := range []string{proxyAddress, proxyPort, strings.TrimPrefix(address.Path, "/"), "failed to connect", "user=", fixtureHost} {
+			require.NotContains(t, failure.detail, forbidden)
+			// Document IDs are printed independently of errors and can contain the port digits.
+			require.NotContains(t, strings.ReplaceAll(out.String(), id, "<id>"), forbidden)
+		}
+	})
+}
+
+func TestDocumentCheckRefreshNullDocType(t *testing.T) {
+	admin, base := documentCheckAdmin(t)
+	client := documentCheckClient(t.Context(), t, base)
+	_, err := admin.Pool.Exec(t.Context(), "ALTER TABLE documents ALTER COLUMN doc_type DROP NOT NULL")
+	require.NoError(t, err)
+	id := uuid.NewString()
+	insertCheckDocument(t.Context(), t, admin, id, "pending")
+
+	var out bytes.Buffer
+	check := documentCheck{db: client.Pool, query: documentCheckQuery, out: &out, wait: func(ctx context.Context) error {
+		_, updateErr := admin.Pool.Exec(ctx, "UPDATE documents SET status = 'completed', doc_type = NULL WHERE id = $1", id)
+		require.NoError(t, updateErr)
+		return nil
+	}}
+	failure := check.verify(t.Context(), id, "reference")
+	require.NotNil(t, failure)
+	require.Equal(t, "document query failed", failure.reason)
+	require.Contains(t, failure.detail, "col: doc_type")
+	require.Contains(t, failure.detail, "cannot scan NULL into *string")
+	require.NotContains(t, out.String(), "DB retry: id=")
+}
+
+// forwardingProxy relays PostgreSQL traffic until cut closes all streams.
+func forwardingProxy(t *testing.T, target string) (address string, cut func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(fixtureHost, "0"))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var workers sync.WaitGroup
+	connections := make(map[net.Conn]struct{})
+	track := func(conn net.Conn) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil {
+			_ = conn.Close()
+			return false
+		}
+		connections[conn] = struct{}{}
+		return true
+	}
+	untrack := func(conn net.Conn) {
+		_ = conn.Close()
+		mu.Lock()
+		delete(connections, conn)
+		mu.Unlock()
+	}
+	workers.Go(func() {
+		for {
+			inbound, acceptErr := listener.Accept()
+			if acceptErr != nil || !track(inbound) {
+				return
+			}
+			workers.Go(func() {
+				defer untrack(inbound)
+				upstream, dialErr := (&net.Dialer{}).DialContext(ctx, "tcp", target)
+				if dialErr != nil || !track(upstream) {
+					return
+				}
+				defer untrack(upstream)
+				var reply sync.WaitGroup
+				reply.Go(func() {
+					_, _ = io.Copy(inbound, upstream)
+					_ = inbound.Close()
+				})
+				_, _ = io.Copy(upstream, inbound)
+				_ = upstream.Close()
+				reply.Wait()
+			})
+		}
+	})
+	var once sync.Once
+	cut = func() {
+		once.Do(func() {
+			cancel()
+			_ = listener.Close()
+			mu.Lock()
+			for conn := range connections {
+				_ = conn.Close()
+			}
+			mu.Unlock()
+			workers.Wait()
+		})
+	}
+	t.Cleanup(cut)
+	return listener.Addr().String(), cut
 }
