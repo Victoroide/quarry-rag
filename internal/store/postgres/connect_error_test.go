@@ -181,6 +181,33 @@ func connectClient(t *testing.T, dsn string) error {
 	return err
 }
 
+func TestConnectionFailure(t *testing.T) {
+	isolatePostgresEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+	defer cancel()
+	require.NoError(t, ConnectionFailure(ctx, "read", nil))
+
+	const port = "1"
+	_, dialErr := pgconn.Connect(ctx, connectDSN(connectLoopback, port, "sslmode=disable"))
+	require.ErrorAs(t, dialErr, new(*pgconn.ConnectError))
+	safeErr := ConnectionFailure(ctx, "read", dialErr)
+	require.EqualError(t, safeErr, "postgres: read: connection refused")
+	require.ErrorIs(t, safeErr, ErrConnect)
+	require.NotErrorAs(t, safeErr, new(*pgconn.ConnectError))
+	for _, rendered := range []string{safeErr.Error(), fmt.Sprintf("%+v", safeErr), fmt.Sprintf("%v", safeErr)} {
+		for _, value := range []string{configTestUser, configTestPassword, configTestDatabase, configTestHost, connectLoopback} {
+			require.NotContains(t, rendered, value)
+		}
+		require.NotContains(t, rendered, net.JoinHostPort(connectLoopback, port))
+	}
+
+	canceledCtx, stop := context.WithCancel(ctx)
+	stop()
+	canceledErr := ConnectionFailure(canceledCtx, "read", dialErr)
+	require.EqualError(t, canceledErr, "postgres: read: connection refused; canceled")
+	require.ErrorIs(t, canceledErr, context.Canceled)
+}
+
 func TestConnectFailureClasses(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		port := closedPort(t)
