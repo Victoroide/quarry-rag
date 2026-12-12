@@ -148,6 +148,15 @@ func connectFailure(ctx context.Context, step string, err error) error {
 	return failure
 }
 
+// ConnectionFailure returns err as a value-free error that names the failure
+// classes and SQLSTATE codes of the operation labeled step, as a failed ping
+// does. Use it for driver errors from an open pool: a new connection's error
+// names the user, database, host and address. It returns nil for a nil err.
+// The result matches ErrConnect, and context errors stay matchable.
+func ConnectionFailure(ctx context.Context, step string, err error) error {
+	return connectFailure(ctx, step, err)
+}
+
 // connectWalk gathers the independent failures inside a driver error. pgx joins
 // one error per host attempt, so each attempt becomes one branch.
 type connectWalk struct {
