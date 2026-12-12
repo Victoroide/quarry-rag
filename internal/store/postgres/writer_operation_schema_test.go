@@ -95,9 +95,17 @@ func TestWriterOperationBindsTheEffectiveCorpus(t *testing.T) {
 	require.Len(t, pending.OperationIDs, 1)
 
 	const mismatch = "vector writer gate and state resolve to different schemas"
+	freezeRefuses := func() {
+		t.Helper()
+		require.ErrorContains(t, control.FreezeWriters(t.Context(), "next"), mismatch)
+		// A new connection analyses the state read afresh, which a statement
+		// prepared before the shadow existed would otherwise hide.
+		control.Pool.Reset()
+		require.ErrorContains(t, control.FreezeWriters(t.Context(), "next"), mismatch)
+	}
 	grantExec(t, writer, `CREATE TABLE vector_state (singleton boolean)`)
 	require.ErrorContains(t, run(), mismatch)
-	require.ErrorContains(t, control.FreezeWriters(t.Context(), "next"), mismatch)
+	freezeRefuses()
 	require.Equal(t, 2, callbacks)
 	state, err := owner.VectorState(t.Context())
 	require.NoError(t, err)
@@ -106,7 +114,7 @@ func TestWriterOperationBindsTheEffectiveCorpus(t *testing.T) {
 		CREATE FUNCTION vector_writer_state() RETURNS TABLE(active text, frozen boolean, profile_hash text)
 		LANGUAGE sql AS 'SELECT ''legacy''::text,false,''''::text'`)
 	require.ErrorContains(t, run(), mismatch)
-	require.ErrorContains(t, control.FreezeWriters(t.Context(), "next"), mismatch)
+	freezeRefuses()
 	require.Equal(t, 2, callbacks)
 	state, err = owner.VectorState(t.Context())
 	require.NoError(t, err)

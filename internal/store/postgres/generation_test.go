@@ -373,6 +373,20 @@ func TestAttestedLegacyGenerationIsActive(t *testing.T) {
 	require.Equal(t, OriginAttested, got.Origin)
 }
 
+func TestFreezeWritersResolvesStateBeforeReadingIt(t *testing.T) {
+	dsn := startTestDatabase(t)
+	admin := migrationTestClient(t, dsn)
+	require.NoError(t, admin.RunMigrations(t.Context()))
+	// Only pg_catalog on the path: neither the gate nor the state resolves.
+	hidden := migrationTestClient(t, dsn, writerFixtureSearchPath("pg_catalog"))
+	err := hidden.FreezeWriters(t.Context(), "next")
+	require.ErrorContains(t, err, "postgres: vector writer state is unavailable")
+	require.NotContains(t, err.Error(), "read vector state")
+	state, err := admin.VectorState(t.Context())
+	require.NoError(t, err)
+	require.False(t, state.Frozen)
+}
+
 func TestFreezeGatesAdmissionClaimsAndDeletes(t *testing.T) {
 	parallelDatabaseTest(t)
 	c := jobsDatabase(t)
