@@ -121,6 +121,7 @@ Notable changes are grouped by release.
 - Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
 - Grants-mode server fatal errors identify the failing stage while keeping underlying diagnostics private.
 - Reindex staging recovery requires the pending write UUID, preventing stale confirmations from clearing a later mutation.
+- Without `DATABASE_SCHEMA`, a writer freeze reports a schema mismatch when a shadow table is already visible at its initial schema check, including on a fresh connection. Before publishing the freeze, it checks that the writer gate and vector state still resolve to the same corpus after the fixture check.
 
 ### Security
 
