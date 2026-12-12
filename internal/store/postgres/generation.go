@@ -589,16 +589,34 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, ingestAdmissionLock); err != nil {
 		return fmt.Errorf("postgres: wait for admissions: %w", err)
 	}
+	resolveSchema := func() (string, error) {
+		schema, schemaErr := c.writerOperationSchema(ctx, tx)
+		if schemaErr != nil {
+			return "", fmt.Errorf("postgres: resolve writer drain schema: %w", schemaErr)
+		}
+		if schema == "" {
+			return "", errors.New("postgres: vector writer state is unavailable")
+		}
+		return schema, nil
+	}
+	// Resolve the gate and the state before reading vector_state, so an existing
+	// shadow is refused as a schema mismatch even on a fresh connection.
+	schema, schemaErr := resolveSchema()
+	if schemaErr != nil {
+		return schemaErr
+	}
 	// Admissions are blocked now, so no fixture can appear before the freeze is published.
 	if fixtureErr := requireServiceableFixtures(ctx, tx, c.prefix, generation); fixtureErr != nil {
 		return fixtureErr
 	}
-	schema, schemaErr := c.writerOperationSchema(ctx, tx)
+	// The admission lock does not prevent DDL from changing name resolution
+	// during the fixture check. Revalidate before acting on the initial schema.
+	checkedSchema, schemaErr := resolveSchema()
 	if schemaErr != nil {
-		return fmt.Errorf("postgres: resolve writer drain schema: %w", schemaErr)
+		return schemaErr
 	}
-	if schema == "" {
-		return errors.New("postgres: vector writer state is unavailable")
+	if checkedSchema != schema {
+		return errors.New("postgres: vector writer schema changed during fixture check")
 	}
 	var operationsEnabled bool
 	if err = tx.QueryRow(ctx, `SELECT COALESCE((to_jsonb(s)->>'writer_operations_enabled')::boolean,FALSE)
