@@ -635,7 +635,7 @@ func TestNoTestResultAtGoOutputBoundary(t *testing.T) {
 }
 
 func TestNoTestResultFromGoWithLongPackageName(t *testing.T) {
-	// Go 1.27.4 emits this result in two plain output fragments of 1024 and
+	// The captured Go test result has two plain output fragments of 1024 and
 	// 23 bytes for a module containing only a package declaration.
 	pkg := "example.test/" + strings.Repeat(strings.Repeat("a", 207)+"/", 4) + strings.Repeat("b", 180)
 	requireNoTestResult(t, fixture(t, "long-no-test-result.json"), pkg)

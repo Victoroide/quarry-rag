@@ -12,7 +12,7 @@ import (
 func TestModuleGoFilesSkipsExcludedAndNestedModules(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
-		"go.mod":                            "module example.com/root\n\ngo 1.27.4\n",
+		"go.mod":                            "module example.com/root\n\ngo 1.27.5\n",
 		"internal/app/app.go":               "package app\n",
 		"internal/app/app_test.go":          "package app\n",
 		".github/scripts/tool/tool.go":      "package main\n",
@@ -20,7 +20,7 @@ func TestModuleGoFilesSkipsExcludedAndNestedModules(t *testing.T) {
 		".git/ignored/ignored.go":           "package ignored\n",
 		"vendor/dep/dep.go":                 "package dep\n",
 		"internal/app/testdata/fixture.go":  "package fixture\n",
-		"tools/nested/go.mod":               "module example.com/nested\n\ngo 1.27.4\n",
+		"tools/nested/go.mod":               "module example.com/nested\n\ngo 1.27.5\n",
 		"tools/nested/nested.go":            "package nested\n",
 		"internal/excluded/only_ignored.go": "//go:build ignore\n\npackage excluded\n",
 	}
@@ -46,7 +46,7 @@ func TestModuleGoFilesSkipsExcludedAndNestedModules(t *testing.T) {
 }
 
 func TestHasGoModIgnoreDirective(t *testing.T) {
-	require.False(t, HasGoModIgnoreDirective([]byte("module example.com\n\ngo 1.27.4\n// ignore ./skip\n")))
+	require.False(t, HasGoModIgnoreDirective([]byte("module example.com\n\ngo 1.27.5\n// ignore ./skip\n")))
 	require.True(t, HasGoModIgnoreDirective([]byte("module example.com\n\nignore ./skip\n")))
 	require.True(t, HasGoModIgnoreDirective([]byte("module example.com\n\nignore\t./skip\n")))
 	require.True(t, HasGoModIgnoreDirective([]byte("module example.com\n\nignore (\n\t./skip\n)\n")))
