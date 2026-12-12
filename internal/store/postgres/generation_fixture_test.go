@@ -8,6 +8,8 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -137,7 +139,82 @@ func TestStoreSwitchRefusesFixturesBoundElsewhere(t *testing.T) {
 		admitFixture(t, c, identity)
 		require.NoError(t, c.FreezeWriters(t.Context(), "g2"))
 	})
+
+	for _, tc := range []struct {
+		name        string
+		ddl         string
+		shadowState bool
+		wantError   string
+	}{
+		{
+			name:      "gate shadowed during fixture check",
+			ddl:       counterfeitGate,
+			wantError: "vector writer gate and state resolve to different schemas",
+		},
+		{
+			name:        "state shadowed during fixture check",
+			ddl:         counterfeitState,
+			shadowState: true,
+			wantError:   "vector writer gate and state resolve to different schemas",
+		},
+		{
+			name:        "gate and state move together during fixture check",
+			ddl:         counterfeitGate + ";\n" + counterfeitState,
+			shadowState: true,
+			wantError:   "vector writer schema changed during fixture check",
+		},
+		{
+			name:      "gate disappears during fixture check",
+			ddl:       `ALTER FUNCTION corpus.vector_writer_state() RENAME TO hidden_vector_writer_state`,
+			wantError: "vector writer gate and state resolve to different schemas",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMetadataFixture(t, "corpus")
+			_, err := f.owner.RegisterGeneration(t.Context(), target)
+			require.NoError(t, err)
+			if tc.shadowState {
+				fixture := admitFixture(t, f.owner, "postgres")
+				completeFixture(t, f.owner, fixture, "postgres")
+				require.ErrorIs(t, f.owner.FreezeWriters(t.Context(), target.Name), ErrFixtureReceipts)
+			}
+
+			tracer := &fixtureStateReadTracer{beforeRead: func(ctx context.Context) {
+				// Commit DDL on the admin connection before the freeze sends its first state read.
+				grantExecContext(ctx, t, f.admin, f.roles.sql(tc.ddl))
+				if tc.shadowState {
+					// The shadow makes the guard see the target as already active and skip the receipts.
+					// The counterfeit table has no default for the host the state read scans.
+					grantExecContext(ctx, t, f.admin, f.roles.sql(`UPDATE {writer}.vector_state SET active_generation=$1, legacy_host=''`), target.Name)
+				}
+			}}
+			control := f.login(t, "", WithQueryTracer(tracer))
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			freezeErr := control.FreezeWriters(ctx, target.Name)
+			require.Nil(t, tracer.beforeRead, "the fixture read must trigger the DDL")
+			state, err := f.owner.VectorState(t.Context())
+			require.NoError(t, err)
+			assert.ErrorContains(t, freezeErr, tc.wantError)
+			require.False(t, state.Frozen)
+		})
+	}
 }
+
+type fixtureStateReadTracer struct {
+	beforeRead func(context.Context)
+}
+
+func (tr *fixtureStateReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if tr.beforeRead != nil && data.SQL == "SELECT "+vectorStateColumns+" FROM vector_state" {
+		beforeRead := tr.beforeRead
+		tr.beforeRead = nil
+		beforeRead(ctx)
+	}
+	return ctx
+}
+
+func (*fixtureStateReadTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestActivationRepeatsTheFixtureCheck(t *testing.T) {
 	c := jobsDatabase(t)
