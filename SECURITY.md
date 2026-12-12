@@ -29,6 +29,10 @@ disclosure after a fix or mitigation is available.
 ## Scope and deployment boundaries
 
 - Service token vs grants authentication: every data route requires `X-Service-Token` in deployed modes; in `AUTHZ_MODE=service`, callers must send accurate `allowed_document_ids` for restricted queries, whereas in `AUTHZ_MODE=grants`, every data route also requires a verified short-lived JWT bearer token, enforces tenant/grant isolation server-side, redacts document/object/subject identifiers from telemetry, and records a restricted security audit trail (`grant_catalog_security_audit`). Keep service and subject credentials secret, rotate keys with overlap, and restrict direct network access to operator listeners (`METRICS_ADDR`).
+  The `/health`, `/livez` and `/readyz` probes are public by design and require
+  no authentication (see [API authentication](docs/api.md#authentication)).
+  When enabled, `GET /metrics` is served without authentication on a separate
+  listener. Restrict network access to it (see [deployment metrics](docs/deployment.md#metrics)).
 - S3 presigned downloads: a signed link grants temporary file access to anyone
   holding it. Avoid logging or sharing links and restrict storage permissions.
 - Uploaded file parsing: malformed documents, parser resource exhaustion and

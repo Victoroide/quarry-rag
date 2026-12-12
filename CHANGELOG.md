@@ -6,6 +6,7 @@ Notable changes are grouped by release.
 
 ### Documentation
 
+- Clarify the public probes and the optional metrics listener in the security policy.
 - Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check.
 
 ### Added
