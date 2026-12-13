@@ -16,7 +16,7 @@ import (
 func TestMeaningBearingPairs(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "meaning_bearing_pairs.json"))
 	require.NoError(t, err)
-	require.Equal(t, "b186c94acaa767fe5f5c5556a5fef664ad9f22b12d5b15d0a732c87aecacc393", fmt.Sprintf("%x", sha256.Sum256(data)))
+	require.Equal(t, "dc91119ef131cc416fb4348e28c53a6c1b2fd13e35872bf10d3276febeb28613", fmt.Sprintf("%x", sha256.Sum256(data)))
 	var fixture struct {
 		Version string `json:"version"`
 		Pairs   []struct {
@@ -65,10 +65,17 @@ func TestMeaningBearingPairs(t *testing.T) {
 	// Six layouts in six placements, both directions and both cut orientations:
 	// only the isolated placement is incidental.
 	require.Equal(t, 144, counts["reference-line"].total)
+	// Nine sentence starts and two unit controls after two reference lines, both
+	// directions and both cut orientations: only a unit keeps the number.
+	require.Equal(t, 88, counts["reference-line-break"].total)
 	for _, pair := range fixture.Pairs {
-		if pair.Category == "reference-line" {
+		switch pair.Category {
+		case "reference-line":
 			assert.True(t, pair.Lines, pair.ID)
 			assert.Equal(t, !strings.Contains(pair.ID, "-isolated-"), pair.MeaningBearing, pair.ID)
+		case "reference-line-break":
+			assert.True(t, pair.Lines, pair.ID)
+			assert.Equal(t, strings.Contains(pair.ID, "-unit-"), pair.MeaningBearing, pair.ID)
 		}
 	}
 	for category, r := range counts {
