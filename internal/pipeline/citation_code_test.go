@@ -303,6 +303,11 @@ func BenchmarkCitationCodeRanges(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/%dKiB", name, size>>10), func(b *testing.B) { run(b, text) })
 		}
 	}
+	// The parse hides the line scan on most shapes; these two isolate long and
+	// ordinary lines.
+	for _, shape := range benchmarkLineShapes()[:2] {
+		b.Run(shape.name+"/64KiB", func(b *testing.B) { run(b, shape.text) })
+	}
 	// Above the size bound the answer is not scanned at all.
 	b.Run("fallback nested quotes/1MiB", func(b *testing.B) { run(b, strings.Repeat(">", 1<<20)) })
 	b.Run("fallback deep nesting/64KiB", func(b *testing.B) {

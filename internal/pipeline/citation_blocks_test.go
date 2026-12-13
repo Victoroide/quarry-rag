@@ -366,3 +366,106 @@ func TestMarkdownCodeBlocksLineEndingEquivalence(t *testing.T) {
 		requireLineEndingEquivalence(t, answer)
 	}
 }
+
+// referenceLineBreak is the line rule written with a byte-by-byte set search.
+func referenceLineBreak(s string, start int) (end, next int) {
+	i := strings.IndexAny(s[start:], "\r\n")
+	if i < 0 {
+		return len(s), len(s)
+	}
+	end = start + i
+	if s[end] == '\r' && end+1 < len(s) && s[end+1] == '\n' {
+		return end, end + 2
+	}
+	return end, end + 1
+}
+
+// requireLinesMatchReference compares every (end, next) pair of the scanner
+// with the reference split of s.
+func requireLinesMatchReference(t *testing.T, s string) {
+	t.Helper()
+	lines := newLineScanner(s)
+	for start := 0; start < len(s); {
+		wantEnd, wantNext := referenceLineBreak(s, start)
+		end, next := lines.lineBreak(start)
+		require.Equal(t, [2]int{wantEnd, wantNext}, [2]int{end, next}, "line at %d of %q", start, s)
+		require.Greater(t, next, start, "line at %d of %q must advance", start, s)
+		start = next
+	}
+}
+
+func TestLineScannerMatchesReference(t *testing.T) {
+	for _, s := range []string{
+		"", "a", "\n", "\r", "\r\n", "a\n", "a\r", "a\r\n", "\na", "\ra", "\r\na",
+		"\r\r\n", "\n\r", "\n\r\n", "\r\n\r", "\r\r\r", "\n\n\n", "a\r\nb\rc\nd",
+		"a\r\r\nb", "a\n\rb", "\r\n\r\n\r\n",
+		strings.Repeat("a", 1000) + "\r\n" + strings.Repeat("b", 1000),
+		strings.Repeat("a", 1000) + "\n" + strings.Repeat("b", 1000) + "\r" + "c",
+		strings.Repeat("\r", 500), strings.Repeat("\n", 500), strings.Repeat("\r\n", 500),
+		strings.Repeat("a", 70) + "\r" + strings.Repeat("a", 70) + "\n" + strings.Repeat("a", 70),
+	} {
+		requireLinesMatchReference(t, s)
+	}
+}
+
+// TestLineScannerMatchesReferenceExhaustive covers every string over the three
+// bytes that matter to the line rule, up to eight bytes long.
+func TestLineScannerMatchesReferenceExhaustive(t *testing.T) {
+	const alphabet = "a\r\n"
+	var build func(prefix string, left int)
+	count := 0
+	build = func(prefix string, left int) {
+		requireLinesMatchReference(t, prefix)
+		count++
+		if left == 0 {
+			return
+		}
+		for i := range len(alphabet) {
+			build(prefix+string(alphabet[i]), left-1)
+		}
+	}
+	build("", 8)
+	require.Equal(t, 9841, count)
+}
+
+func TestLineScannerSkipsLinesAheadOfRememberedTerminators(t *testing.T) {
+	// A line start may jump past both remembered offsets, as when the caller
+	// resumes after a block that spans several lines.
+	s := "ab\ncd\r\nef\rgh\nij"
+	lines := newLineScanner(s)
+	end, next := lines.lineBreak(0)
+	require.Equal(t, [2]int{2, 3}, [2]int{end, next})
+	end, next = lines.lineBreak(11)
+	wantEnd, wantNext := referenceLineBreak(s, 11)
+	require.Equal(t, [2]int{wantEnd, wantNext}, [2]int{end, next})
+}
+
+func benchmarkLineShapes() []struct {
+	name string
+	text string
+} {
+	const size = 64 << 10
+	cut := func(unit string) string { return strings.Repeat(unit, size/len(unit)+1)[:size] }
+	return []struct {
+		name string
+		text string
+	}{
+		{"single line", strings.Repeat("a", size)},
+		{"80-byte lines", cut(strings.Repeat("a", 79) + "\n")},
+		{"80-byte CRLF lines", cut(strings.Repeat("a", 78) + "\r\n")},
+		{"80-byte CR lines", cut(strings.Repeat("a", 79) + "\r")},
+		{"1-byte lines", cut("a\n")},
+	}
+}
+
+func BenchmarkContainerDepthBound(b *testing.B) {
+	for _, shape := range benchmarkLineShapes() {
+		b.Run(shape.name+"/64KiB", func(b *testing.B) {
+			b.SetBytes(int64(len(shape.text)))
+			b.ReportAllocs()
+			for b.Loop() {
+				containerDepthBound(shape.text)
+			}
+		})
+	}
+}
