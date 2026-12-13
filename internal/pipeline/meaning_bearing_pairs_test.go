@@ -16,7 +16,7 @@ import (
 func TestMeaningBearingPairs(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "meaning_bearing_pairs.json"))
 	require.NoError(t, err)
-	require.Equal(t, "eb51ce60c410cc8ebf3388cfd29fb69f96564422bef5753026dab7529afc2c38", fmt.Sprintf("%x", sha256.Sum256(data)))
+	require.Equal(t, "5307905414772d71ab4bab80c26685ac8f40f4c85dd8c995a4151e8666905df3", fmt.Sprintf("%x", sha256.Sum256(data)))
 	var fixture struct {
 		Version string `json:"version"`
 		Pairs   []struct {
@@ -68,6 +68,17 @@ func TestMeaningBearingPairs(t *testing.T) {
 	// Nine sentence starts and two unit controls after two reference lines, both
 	// directions and both cut orientations: only a unit keeps the number.
 	require.Equal(t, 88, counts["reference-line-break"].total)
+	// Three cases in body and line views, uncut and in both cut orientations: a
+	// count after a wrapped dotted initial keeps its meaning, and after a
+	// paragraph break it stays a page number.
+	wrapped := 0
+	for _, pair := range fixture.Pairs {
+		if strings.HasPrefix(pair.ID, "wrapped-initial-") {
+			wrapped++
+			assert.Equal(t, !strings.Contains(pair.ID, "-paragraph-control"), pair.MeaningBearing, pair.ID)
+		}
+	}
+	require.Equal(t, 18, wrapped)
 	for _, pair := range fixture.Pairs {
 		switch pair.Category {
 		case "reference-line":

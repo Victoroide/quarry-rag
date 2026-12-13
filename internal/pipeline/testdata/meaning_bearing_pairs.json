@@ -5331,6 +5331,159 @@
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\n- Page 3 of 48 -\nkeep this copy with the files in the records office.",
       "candidate_cut": true,
       "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-initials",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\nS. 49 states reported damaged pallets.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-initials-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\nS. 49 states reported damaged pallets. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-initials-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\nS. 49 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\nS. 48 states reported damaged pallets. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-initials-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\nS. 49 states reported damaged pallets.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-initials-cut-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\nS. 49 states reported damaged pallets.\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-initials-cut-reversed-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\nS. 49 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\nS. 48 states reported damaged pallets.\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-country-page",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S.\np. 48 lists the totals.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S.\np. 49 lists the totals.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-country-page-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S.\np. 48 lists the totals.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S.\np. 49 lists the totals. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-country-page-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S.\np. 49 lists the totals.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.S.\np. 48 lists the totals. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-country-page-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.S.\np. 48 lists the totals.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.S.\np. 49 lists the totals.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-country-page-cut-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.S.\np. 48 lists the totals.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.S.\np. 49 lists the totals.\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-dotted-country-page-cut-reversed-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.S.\np. 49 lists the totals.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.S.\np. 48 lists the totals.\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "wrapped-initial-paragraph-control",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\n\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\n\nS. 49 states reported damaged pallets.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "wrapped-initial-paragraph-control-cut",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\n\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\n\nS. 49 states reported damaged pallets. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "wrapped-initial-paragraph-control-cut-reversed",
+      "category": "numbers",
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\n\nS. 49 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements. The U.\n\nS. 48 states reported damaged pallets. Keep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "wrapped-initial-paragraph-control-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 49 states reported damaged pallets.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "wrapped-initial-paragraph-control-cut-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 48 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 49 states reported damaged pallets.\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
+    },
+    {
+      "id": "wrapped-initial-paragraph-control-cut-reversed-proven-line",
+      "category": "numbers",
+      "lines": true,
+      "candidate": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 49 states reported damaged pallets.",
+      "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 48 states reported damaged pallets.\nKeep this copy with the files in the records office.",
+      "candidate_cut": true,
+      "meaning_bearing": false
     }
   ]
 }
