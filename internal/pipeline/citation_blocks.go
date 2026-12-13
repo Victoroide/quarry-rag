@@ -24,19 +24,44 @@ func codeStructureLimited(answer string) bool {
 	return len(answer) > maxCodeStructureBytes || containerDepthBound(answer) > maxCodeStructureDepth
 }
 
+// lineScanner splits a text into lines. A line ends at a line feed, a carriage
+// return and line feed, or a carriage return alone, as in CommonMark 0.31.2.
+// It keeps the offsets of the next line feed and the next carriage return that
+// strings.IndexByte found and searches again only once a line starts past one,
+// so each byte is searched at most once for each terminator. A set search with
+// strings.IndexAny would test one byte at a time instead.
+type lineScanner struct {
+	s      string
+	lf, cr int // offset of the next terminator at or after the last search, or len(s)
+}
+
+func newLineScanner(s string) lineScanner { return lineScanner{s: s, lf: -1, cr: -1} }
+
 // lineBreak returns the end of the line that starts at start and the start of
-// the next line. A line ends at a line feed, a carriage return and line feed,
-// or a carriage return alone, as in CommonMark 0.31.2.
-func lineBreak(s string, start int) (end, next int) {
-	i := strings.IndexAny(s[start:], "\r\n")
-	if i < 0 {
-		return len(s), len(s)
+// the next line. start must not decrease between calls.
+func (l *lineScanner) lineBreak(start int) (end, next int) {
+	if l.lf < start {
+		l.lf = indexByteFrom(l.s, start, '\n')
 	}
-	end = start + i
-	if s[end] == '\r' && end+1 < len(s) && s[end+1] == '\n' {
+	if l.cr < start {
+		l.cr = indexByteFrom(l.s, start, '\r')
+	}
+	end = min(l.lf, l.cr)
+	if end == len(l.s) {
+		return end, end
+	}
+	if l.cr == end && end+1 < len(l.s) && l.s[end+1] == '\n' {
 		return end, end + 2
 	}
 	return end, end + 1
+}
+
+// indexByteFrom returns the offset of the first c at or after from, or len(s).
+func indexByteFrom(s string, from int, c byte) int {
+	if i := strings.IndexByte(s[from:], c); i >= 0 {
+		return from + i
+	}
+	return len(s)
 }
 
 // containerDepthBound returns an upper bound on the block containers open at
@@ -49,8 +74,9 @@ func lineBreak(s string, start int) (end, next int) {
 // scan is linear in the length of answer.
 func containerDepthBound(answer string) int {
 	bound := 0
+	lines := newLineScanner(answer)
 	for lineStart := 0; lineStart < len(answer); {
-		lineEnd, next := lineBreak(answer, lineStart)
+		lineEnd, next := lines.lineBreak(lineStart)
 		bound = max(bound, linePrefixDepthBound(answer[lineStart:lineEnd]))
 		lineStart = next
 	}
