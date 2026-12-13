@@ -17,6 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	byteOrderMark  = "\ufeff"
+	colonFormError = "line 1: replace DATABASE_URL: with DATABASE_URL="
+	bareKeyError   = "line 1: DATABASE_URL has no ="
+)
+
 type envFileValueCase struct {
 	name      string
 	input     string
@@ -272,6 +278,156 @@ func envFileValueCases() []envFileValueCase {
 			input:   "DATABASE_URL=\t\"" + uri + "\"\n",
 			wantErr: "line 1: DATABASE_URL has a space after =",
 		},
+		{
+			name:      "bom_first_line",
+			input:     byteOrderMark + "DATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "bom_crlf",
+			input:     byteOrderMark + "DATABASE_URL=" + uri + "\r\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "bom_then_comment",
+			input:     byteOrderMark + "# settings\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "bom_then_export",
+			input:     byteOrderMark + "export DATABASE_URL='" + uri + "'\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:  "bom_only",
+			input: byteOrderMark,
+		},
+		{
+			name:  "double_bom_strips_one",
+			input: byteOrderMark + byteOrderMark + "DATABASE_URL=" + uri + "\n",
+		},
+		{
+			name:  "mid_file_bom_not_stripped",
+			input: "OTHER=1\n" + byteOrderMark + "DATABASE_URL=" + uri + "\n",
+		},
+		{
+			name:    "bom_error_names_line_one",
+			input:   byteOrderMark + "DATABASE_URL= " + uri + "\n",
+			wantErr: "line 1: DATABASE_URL has a space after =",
+		},
+		{
+			name:    "colon_space",
+			input:   "DATABASE_URL: " + uri + "\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "colon_no_space",
+			input:   "DATABASE_URL:" + uri + "\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "space_before_colon",
+			input:   "DATABASE_URL : " + uri + "\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "export_colon",
+			input:   "export DATABASE_URL: " + uri + "\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "bom_colon",
+			input:   byteOrderMark + "DATABASE_URL: " + uri + "\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "colon_then_equals",
+			input:   "DATABASE_URL:=" + uri + "\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "colon_empty",
+			input:   "DATABASE_URL:\n",
+			wantErr: colonFormError,
+		},
+		{
+			name:    "colon_after_definition",
+			input:   "DATABASE_URL=" + uri + "\nDATABASE_URL: " + uri + "\n",
+			wantErr: "line 2: replace DATABASE_URL: with DATABASE_URL=",
+		},
+		{
+			name:    "bare_key",
+			input:   "DATABASE_URL\n",
+			wantErr: bareKeyError,
+		},
+		{
+			name:    "bare_key_trailing_space",
+			input:   "DATABASE_URL  \t\n",
+			wantErr: bareKeyError,
+		},
+		{
+			name:    "export_bare_key",
+			input:   "export DATABASE_URL\n",
+			wantErr: bareKeyError,
+		},
+		{
+			name:    "bare_key_crlf",
+			input:   "DATABASE_URL\r\n",
+			wantErr: bareKeyError,
+		},
+		{
+			name:    "bom_bare_key",
+			input:   byteOrderMark + "DATABASE_URL\n",
+			wantErr: bareKeyError,
+		},
+		{
+			name:    "bare_key_last_line_without_newline",
+			input:   "OTHER=1\nDATABASE_URL",
+			wantErr: "line 2: DATABASE_URL has no =",
+		},
+		{
+			name:    "bare_key_after_definition",
+			input:   "DATABASE_URL=" + uri + "\nDATABASE_URL\n",
+			wantErr: "line 2: DATABASE_URL has no =",
+		},
+		{
+			name:  "bare_key_with_comment_ignored",
+			input: "DATABASE_URL # set later\n",
+		},
+		{
+			name:      "other_key_colon_ignored",
+			input:     "OTHER: x\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "longer_key_colon_ignored",
+			input:     "DATABASE_URL_OLD: x\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "longer_bare_key_ignored",
+			input:     "DATABASE_URL_OLD\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "commented_colon_ignored",
+			input:     "# DATABASE_URL: x\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "colon_in_value_is_kept",
+			input:     "DATABASE_URL=" + uri + "?options=a:b\n",
+			wantValue: uri + "?options=a:b",
+			wantFound: true,
+		},
 	}
 }
 
@@ -300,6 +456,8 @@ var envFileErrorPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has an unmatched quote$`),
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL contains \$ or \\, which env files expand; use single quotes$`),
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has an inline comment$`),
+	regexp.MustCompile(`^line [1-9]\d*: replace DATABASE_URL: with DATABASE_URL=$`),
+	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has no =$`),
 }
 
 func requireKnownEnvFileError(t *testing.T, err error) {
@@ -331,6 +489,9 @@ func FuzzEnvFileValue(f *testing.F) {
 		`a\b`,
 		"  padded  ",
 		"line1\r\nline2",
+		byteOrderMark,
+		"DATABASE_URL:",
+		"DATABASE_URL",
 	} {
 		f.Add(extra)
 	}
@@ -350,6 +511,21 @@ func FuzzEnvFileValue(f *testing.F) {
 			} else {
 				require.NoError(t, err2)
 			}
+		}
+
+		if !strings.HasPrefix(input, byteOrderMark) {
+			want, wantFound, wantErr := envFileValue([]byte(input), "DATABASE_URL")
+			got, gotFound, gotErr := envFileValue([]byte(byteOrderMark+input), "DATABASE_URL")
+			require.Equal(t, want, got)
+			require.Equal(t, wantFound, gotFound)
+			require.Equal(t, fmt.Sprint(wantErr), fmt.Sprint(gotErr))
+		}
+
+		for _, suffix := range []string{"DATABASE_URL: v", "DATABASE_URL", "export DATABASE_URL:"} {
+			_, found, err := envFileValue([]byte(input+"\n"+suffix), "DATABASE_URL")
+			require.Error(t, err, suffix)
+			require.False(t, found, suffix)
+			requireKnownEnvFileError(t, err)
 		}
 
 		if !strings.ContainsAny(input, "'\"$\\#\r\n") && strings.TrimSpace(input) == input {
@@ -599,6 +775,42 @@ func TestLoadDatabaseSettings(t *testing.T) {
 			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret One\n",
 			wantErr: ".env: line 2: DATABASE_SCHEMA has an unmatched quote",
 			forbid:  []string{"Secret One"},
+		},
+		{
+			name:    "schema_colon",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA: secret_corpus\n",
+			wantErr: ".env: line 2: replace DATABASE_SCHEMA: with DATABASE_SCHEMA=",
+			forbid:  []string{"secret_corpus"},
+		},
+		{
+			name:    "schema_bare_key",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA\n",
+			wantErr: ".env: line 2: DATABASE_SCHEMA has no =",
+		},
+		{
+			name:    "schema_bare_key_before_url",
+			content: "DATABASE_SCHEMA\nDATABASE_URL=" + uri + "\n",
+			wantErr: ".env: line 1: DATABASE_SCHEMA has no =",
+		},
+		{
+			name:    "schema_after_bom",
+			content: byteOrderMark + "DATABASE_SCHEMA=corpus\nDATABASE_URL=" + uri + "\n",
+			want:    databaseSettings{url: uri, schema: "corpus"},
+		},
+		{
+			name:    "url_after_bom",
+			content: byteOrderMark + "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=corpus\n",
+			want:    databaseSettings{url: uri, schema: "corpus"},
+		},
+		{
+			name:    "url_colon_without_schema",
+			content: "DATABASE_URL: " + uri + "\n",
+			wantErr: ".env: line 1: replace DATABASE_URL: with DATABASE_URL=",
+		},
+		{
+			name:    "url_bare_key",
+			content: "OTHER=1\nDATABASE_URL\n",
+			wantErr: ".env: line 2: DATABASE_URL has no =",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

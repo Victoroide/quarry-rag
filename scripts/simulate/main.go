@@ -29,6 +29,8 @@ const (
 	// databaseRetryWait is how long the database check waits before it reads a
 	// document again.
 	databaseRetryWait = 10 * time.Second
+	// utf8ByteOrderMark is the one prefix Compose removes from an env file.
+	utf8ByteOrderMark = "\ufeff"
 )
 
 const (
@@ -168,12 +170,15 @@ func printSummary() {
 	fmt.Printf("════════════════════════════════════════\n")
 }
 
-// envFileValue returns the value of key in .env data. A line may start with
-// "export" and spaces or tabs. One pair of matching single or double quotes
-// is removed; nothing is expanded. Errors name the line, never the value.
+// envFileValue returns the value of key in .env data. One leading UTF-8 byte
+// order mark is ignored. A line may start with "export" and spaces or tabs.
+// One pair of matching single or double quotes is removed; nothing is
+// expanded. A key followed by ":" or written without "=" is an error, because
+// Compose reads both forms and this reader does not. Errors name the line,
+// never the value.
 func envFileValue(data []byte, key string) (value string, found bool, err error) {
 	firstLine := 0
-	for index, rawLine := range strings.Split(string(data), "\n") {
+	for index, rawLine := range strings.Split(strings.TrimPrefix(string(data), utf8ByteOrderMark), "\n") {
 		lineNum := index + 1
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -182,10 +187,20 @@ func envFileValue(data []byte, key string) (value string, found bool, err error)
 		if rest, ok := strings.CutPrefix(line, "export"); ok && (strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t")) {
 			line = strings.TrimLeft(rest, " \t")
 		}
-		left, right, ok := strings.Cut(line, "=")
-		if !ok {
+		sep := strings.IndexAny(line, "=:")
+		if sep < 0 {
+			if line == key {
+				return "", false, fmt.Errorf("line %d: %s has no =", lineNum, key)
+			}
 			continue
 		}
+		if line[sep] == ':' {
+			if strings.TrimSpace(line[:sep]) == key {
+				return "", false, fmt.Errorf("line %d: replace %s: with %s=", lineNum, key, key)
+			}
+			continue
+		}
+		left, right := line[:sep], line[sep+1:]
 		if left != key {
 			if strings.TrimSpace(left) == key {
 				return "", false, fmt.Errorf("line %d: remove the spaces around %s=", lineNum, key)
