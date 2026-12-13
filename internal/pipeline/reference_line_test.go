@@ -117,6 +117,33 @@ func TestReferenceLineGrammarAccepts(t *testing.T) {
 		{"Copyright 2019 – 2024", numberCopyright},
 		{"Copyright 2019 - 24", numberCopyright},
 		{"Copyright 2019–2024", numberCopyright},
+		{"© 2024.", numberCopyright},
+		// A comma, ASCII or fullwidth, may join a CJK ordinal and its total.
+		{"第3页，共10页", numberPage},
+		{"第3页, 共10页", numberPage},
+		{"第3页,共10页", numberPage},
+		{"第3頁，共10頁", numberPage},
+		{"3页，共10页", numberPage},
+		// One attached period may end the line.
+		{"Page 3 of 48.", numberPage},
+		{"Page 3.", numberPage},
+		{"Page 3.1.", numberPage},
+		{"Pages 20 – 24.", numberPage},
+		{"Page 3, continued.", numberPage},
+		{"Page 3 of 48．", numberPage},
+		{"- 3 -.", numberPage},
+		// A labeled page may be framed by the same dash on both sides.
+		{"- Page 3 -", numberPage},
+		{"– Page 3 –", numberPage},
+		{"— Page 3 —", numberPage},
+		{"-Page 3-", numberPage},
+		{"- Page 3 of 48 -", numberPage},
+		{"- Page 3 - 4 -", numberPage},
+		{"– Pages 20–24 –", numberPage},
+		{"- p. 3 -", numberPage},
+		{"- Page 3, continued -", numberPage},
+		{"- Page 3/10 -", numberPage},
+		{"- Page 3 -.", numberPage},
 	} {
 		t.Run(tt.line, func(t *testing.T) {
 			segments, ok := referenceSegments(t, tt.line)
@@ -139,6 +166,8 @@ func TestReferenceLineGrammarAccepts(t *testing.T) {
 			"© 2024 | 第3页共10页 | — 3 —":          {numberCopyright, numberPage, numberPage},
 			"Page 3 of 48, continued | Page 4":  {numberPage, numberPage},
 			"Page 3 of 48, Page 4 of 48, cont.": {numberPage, numberPage},
+			"Page 3 of 48 · © 2024.":            {numberPage, numberCopyright},
+			"第3页，共10页 | — 4 —":                  {numberPage, numberPage},
 		} {
 			segments, ok := referenceSegments(t, line)
 			require.True(t, ok, line)
@@ -184,7 +213,6 @@ func TestReferenceLineGrammarRejects(t *testing.T) {
 		"p 3",
 		"p . 3",
 		"Pages 3. Next steps",
-		"Page 3.",
 		"共10页",
 		"第3页 共10",
 		"- 3",
@@ -213,6 +241,25 @@ func TestReferenceLineGrammarRejects(t *testing.T) {
 		// Attached dashes separate nothing.
 		"Page 3—Page 4",
 		"© 2024–Page 3",
+		// A period is attached, single, ASCII and last.
+		"Page 3 of 48 .",
+		"Page 3 of 48..",
+		"Page 3 of 48。",
+		"第3页。",
+		"Page 3 of 48. Next",
+		"Page 3., Page 4",
+		// A comma joins only a complete total, and the ideographic comma joins nothing.
+		"第3页，共10",
+		"第3页、共10页",
+		// A frame holds one labeled page, closed by the same dash, and ends the line.
+		"- Page 3 —",
+		"— Page 20 — 24 —",
+		"- Page 3 - Page 4 -",
+		"- Page 3 - 48 pallets",
+		"- Page 3",
+		"Page 3 -",
+		"- 第3页 -",
+		"- Page -",
 	} {
 		t.Run(line, func(t *testing.T) {
 			segments, ok := referenceSegments(t, line)
@@ -383,6 +430,9 @@ func TestReferenceLineNumbersIncidental(t *testing.T) {
 		{"— 3 —", []string{"3"}},
 		{"3页", []string{"3"}},
 		{"Copyright 2019 – 2024", []string{"2019", "2024"}},
+		{"第3页，共10页", []string{"3", "10"}},
+		{"Page 3 of 48.", []string{"3", "48"}},
+		{"- Page 3 of 48 -", []string{"3", "48"}},
 	} {
 		t.Run(tt.line, func(t *testing.T) {
 			// Alone on a proven, closed line every run is incidental.
@@ -446,6 +496,7 @@ func FuzzReferenceLine(f *testing.F) {
 		"Page 3 of 48", "Pages 20 – 24", "— 3 —", "第3页 共10页", "第3页/共10页", "3页", "© 2019 – 2024", "Copyright (c) 2019-24",
 		"Page 3 of 48 · © 2019 – 2024", "Page 3 of 48, continued | Page 4", "제3쪽", "3ページ目", "Page 3 — 48 pallet positions",
 		"Pages 20 — 24", "Page 3 / 10 / 48", "\xff", "Page ٣", "p. 3", "第３页",
+		"第3页，共10页", "Page 3 of 48.", "- Page 3 of 48 -", "— Page 3 —",
 	} {
 		f.Add(line)
 	}
