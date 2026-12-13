@@ -382,3 +382,55 @@ func TestFreezeReportsTheLockedCorpusState(t *testing.T) {
 		})
 	}
 }
+
+// Tables placed in the writer login's own schema, ahead of the corpus, that a
+// check reading through the search path would take for the corpus's own.
+const (
+	shadowFixtures = `CREATE TABLE {writer}.evaluation_fixtures (LIKE corpus.evaluation_fixtures);
+		GRANT SELECT ON {writer}.evaluation_fixtures TO {writer}`
+	shadowRegistry = `CREATE TABLE {writer}.vector_generations (LIKE corpus.vector_generations);
+		GRANT SELECT, UPDATE ON {writer}.vector_generations TO {writer}`
+	shadowRegistryCopy = shadowRegistry + `;
+		INSERT INTO {writer}.vector_generations SELECT * FROM corpus.vector_generations`
+)
+
+func TestFreezeFixtureCheckReadsTheWriterCorpus(t *testing.T) {
+	target := pineconeGeneration("g2")
+	identity := domain.FixtureVectorIdentity(target.Store, target.Target, target.Host)
+	const targetOnFixtureStore = shadowRegistryCopy + `;
+		UPDATE {writer}.vector_generations SET store='postgres' WHERE name='g2'`
+	for _, tc := range []struct {
+		name        string
+		ddl         string
+		serviceable bool
+	}{
+		{name: "empty fixtures ahead of the corpus", ddl: shadowFixtures},
+		{name: "registry without the target ahead of the corpus", ddl: shadowRegistry},
+		{name: "registry binding the target to the fixture's store ahead of the corpus", ddl: targetOnFixtureStore},
+		{name: "registry binding the target elsewhere cannot refuse a serviceable fixture", ddl: targetOnFixtureStore, serviceable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newMetadataFixture(t, "corpus")
+			_, err := f.owner.RegisterGeneration(ctx, target)
+			require.NoError(t, err)
+			if tc.serviceable {
+				admitFixture(t, f.owner, identity)
+			} else {
+				fixture := admitFixture(t, f.owner, "postgres")
+				completeFixture(t, f.owner, fixture, "postgres")
+			}
+			f.exec(t, tc.ddl)
+			freezeErr := f.login(t, "").FreezeWriters(ctx, target.Name)
+			state, err := f.owner.VectorState(ctx)
+			require.NoError(t, err)
+			if tc.serviceable {
+				require.NoError(t, freezeErr)
+				require.True(t, state.Frozen)
+				return
+			}
+			require.ErrorIs(t, freezeErr, ErrFixtureReceipts)
+			require.False(t, state.Frozen, "the refusal precedes the freeze")
+		})
+	}
+}
