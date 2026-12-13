@@ -330,3 +330,55 @@ func TestActivationFixtureCheckUsesTheLockedState(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StateVerified, generation.State)
 }
+
+// shadowStateOfAnotherShape is a vector_state ahead of the corpus that has none
+// of the state columns.
+const shadowStateOfAnotherShape = `CREATE TABLE {writer}.vector_state (singleton boolean PRIMARY KEY DEFAULT TRUE);
+	INSERT INTO {writer}.vector_state VALUES (TRUE); GRANT SELECT ON {writer}.vector_state TO {writer}`
+
+// TestFreezeReportsTheLockedCorpusState commits, without DATABASE_SCHEMA, a
+// vector_state ahead of the corpus while a freeze for another generation holds
+// the corpus row. The refusal must describe the row the freeze locked.
+func TestFreezeReportsTheLockedCorpusState(t *testing.T) {
+	isLock := func(sql string) bool { return strings.Contains(sql, "vector_state s WHERE singleton FOR UPDATE") }
+	isUpdate := func(sql string) bool {
+		return strings.HasPrefix(sql, "UPDATE ") && strings.Contains(sql, "vector_state SET frozen=TRUE")
+	}
+	for _, tc := range []struct {
+		name         string
+		at           func(string) bool
+		anotherShape bool
+		barrier      bool
+	}{
+		{name: "state naming another freeze committed before the lock", at: isLock},
+		{name: "state of another shape committed before the lock", at: isLock, anotherShape: true},
+		{name: "state naming another freeze committed before the update", at: isUpdate},
+		{name: "state of another shape committed before the update", at: isUpdate, anotherShape: true},
+		{name: "state naming another freeze with the durable barrier enabled", at: isUpdate, barrier: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newMetadataFixture(t, "corpus")
+			if tc.barrier {
+				grantExec(t, f.owner, enableBarrier)
+			}
+			require.NoError(t, f.owner.FreezeWriters(ctx, "first"))
+			before, err := f.owner.VectorState(ctx)
+			require.NoError(t, err)
+			tracer := &stagedStatementTracer{steps: []stagedStatement{{match: tc.at, run: func(ctx context.Context) {
+				if tc.anotherShape {
+					grantExecContext(ctx, t, f.admin, f.roles.sql(shadowStateOfAnotherShape))
+					return
+				}
+				grantExecContext(ctx, t, f.admin, f.roles.sql(counterfeitState))
+				grantExecContext(ctx, t, f.admin, f.roles.sql(`UPDATE {writer}.vector_state SET frozen=TRUE, frozen_at=now(), freeze_generation='shadow', legacy_host=''`))
+			}}}}
+			control := f.login(t, "", WithQueryTracer(tracer))
+			require.EqualError(t, control.FreezeWriters(ctx, "second"), `postgres: writers are already frozen for generation "first"`)
+			require.Equal(t, 1, tracer.fired(), "the staged DDL must commit during the freeze")
+			after, err := f.owner.VectorState(ctx)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "a refused freeze leaves the corpus state unchanged")
+		})
+	}
+}

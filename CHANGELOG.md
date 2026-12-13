@@ -127,6 +127,7 @@ Notable changes are grouped by release.
 - Without `DATABASE_SCHEMA`, a writer freeze reports a schema mismatch when a shadow table is already visible at its initial schema check, including on a fresh connection. Before publishing the freeze, it checks that the writer gate and vector state still resolve to the same corpus after the fixture check.
 - Without `DATABASE_SCHEMA`, the evaluation fixture check of a writer freeze reads the vector state through the schema the freeze publishes to, and activation checks fixtures against the vector state it has locked. A `vector_state` table placed ahead of the corpus on the search path can no longer let an activation proceed while active fixtures would lose their receipts.
 - CodeQL also analyzes the `tools/diagrams` module, which the root module's package build does not reach, and a unit test fails when a nested module is missing from the analysis build.
+- Without `DATABASE_SCHEMA`, a writer freeze refused because writers are already frozen for another generation names the generation recorded in the row it locked. It no longer reads the vector state again through the search path, where a table committed ahead of the corpus during the freeze could change the report or replace it with a database error.
 
 ### Security
 
