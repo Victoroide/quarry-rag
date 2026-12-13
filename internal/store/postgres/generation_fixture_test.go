@@ -300,7 +300,7 @@ func TestActivationFixtureCheckUsesTheLockedState(t *testing.T) {
 		{
 			// The target lock follows the state lock and precedes the fixture check.
 			match: func(sql string) bool {
-				return strings.HasSuffix(sql, "FROM vector_generations WHERE name=$1 FOR UPDATE")
+				return strings.HasSuffix(sql, "vector_generations WHERE name=$1 FOR UPDATE")
 			},
 			run: func(ctx context.Context) {
 				grantExecContext(ctx, t, f.admin, f.roles.sql(counterfeitState))
@@ -311,7 +311,9 @@ func TestActivationFixtureCheckUsesTheLockedState(t *testing.T) {
 		},
 		{
 			// Renaming the schema needs no lock on the shadow, which the session may hold.
-			match: func(sql string) bool { return strings.HasPrefix(sql, "SELECT "+writerQuiesceColumns) },
+			match: func(sql string) bool {
+				return strings.HasPrefix(sql, "SELECT "+writerQuiesceColumns(quotedSchema("corpus")+"."))
+			},
 			run: func(ctx context.Context) {
 				grantExecContext(ctx, t, f.admin, f.roles.sql(`ALTER SCHEMA {writer} RENAME TO {writer}_moved`))
 			},
@@ -431,6 +433,34 @@ func TestFreezeFixtureCheckReadsTheWriterCorpus(t *testing.T) {
 			}
 			require.ErrorIs(t, freezeErr, ErrFixtureReceipts)
 			require.False(t, state.Frozen, "the refusal precedes the freeze")
+		})
+	}
+}
+
+func TestActivationFixtureCheckReadsTheWriterCorpus(t *testing.T) {
+	target := pineconeGeneration("g2")
+	for _, tc := range []struct{ name, ddl string }{
+		{"empty fixtures ahead of the corpus", shadowFixtures},
+		{"registry without the target ahead of the corpus", shadowRegistry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newMetadataFixture(t, "corpus")
+			admitFixture(t, f.owner, "postgres")
+			// The freeze precedes registration, so only activation can see the
+			// receipt the target would strand.
+			require.NoError(t, f.owner.FreezeWriters(ctx, target.Name))
+			_, err := f.owner.RegisterGeneration(ctx, target)
+			require.NoError(t, err)
+			require.NoError(t, f.owner.RecordVerification(ctx, target.Name, "digest", json.RawMessage(`{"passed":true}`)))
+			f.exec(t, tc.ddl)
+			require.ErrorIs(t, f.login(t, "").ActivateGeneration(ctx, target.Name, "digest", 0), ErrFixtureReceipts)
+			state, err := f.owner.VectorState(ctx)
+			require.NoError(t, err)
+			require.Equal(t, LegacyGeneration, state.Active)
+			row, err := f.owner.Generation(ctx, target.Name)
+			require.NoError(t, err)
+			require.Equal(t, StateVerified, row.State)
 		})
 	}
 }

@@ -221,7 +221,7 @@ func (tr *activationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 	cancelOnLock := tr.cancelOnLock
 	tr.mu.Unlock()
 	if cancelOnLock != nil && data.Err == nil &&
-		strings.Contains(query.sql, "FROM vector_generations") && strings.HasSuffix(query.sql, "FOR UPDATE") {
+		strings.HasSuffix(query.sql, "vector_generations WHERE name=$1 FOR UPDATE") {
 		cancelOnLock()
 	}
 }
