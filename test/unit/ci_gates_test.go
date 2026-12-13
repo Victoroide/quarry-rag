@@ -845,3 +845,288 @@ func TestDiffHiddenPackages(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "./internal/other")
 }
+
+func TestContributorChecksNameHiddenPackages(t *testing.T) {
+	hidden := hiddenRootPackages(t)
+	required := append([]string{"./..."}, hidden...)
+	makefileBytes, err := os.ReadFile("../../Makefile")
+	require.NoError(t, err)
+	makefile := string(makefileBytes)
+
+	contributingBytes, err := os.ReadFile("../../CONTRIBUTING.md")
+	require.NoError(t, err)
+	contributingText := string(contributingBytes)
+	prerequisitesStart := strings.Index(contributingText, "## Prerequisites")
+	localSetupStart := strings.Index(contributingText, "## Local setup")
+	require.Greater(t, prerequisitesStart, -1, "CONTRIBUTING.md has no prerequisites section")
+	require.Greater(t, localSetupStart, prerequisitesStart, "CONTRIBUTING.md has no local setup section")
+	require.Contains(t, contributingText[prerequisitesStart:localSetupStart], "- make,")
+
+	contributing, ok := markdownFencedBlock(contributingText, "## Checks", "sh")
+	require.True(t, ok, "no `sh` block after ## Checks")
+	contributingGates := checkQuotedCommands(t, "CONTRIBUTING.md", []string{contributing}, makefile, required)
+	for _, gate := range []string{"build", "vet", "lint", "test"} {
+		require.True(t, contributingGates[gate], "CONTRIBUTING.md does not cover %s", gate)
+	}
+
+	templateBytes, err := os.ReadFile("../../.github/PULL_REQUEST_TEMPLATE.md")
+	require.NoError(t, err)
+	template := markdownCodeSpans(string(templateBytes), "## Checklist")
+	require.NotEmpty(t, template, "no code spans after ## Checklist")
+	templateGates := checkQuotedCommands(t, ".github/PULL_REQUEST_TEMPLATE.md", template, makefile, required)
+	for _, gate := range []string{"lint", "test"} {
+		require.True(t, templateGates[gate], "pull request template does not cover %s", gate)
+	}
+}
+
+func TestDevelopmentDocsPlaceContributorChecksAfterHiddenPackageRule(t *testing.T) {
+	developmentBytes, err := os.ReadFile("../../docs/development.md")
+	require.NoError(t, err)
+	development := string(developmentBytes)
+
+	hiddenPackageSentence := "and a unit test fails when one is missing."
+	hiddenPackageEnd := strings.Index(development, hiddenPackageSentence)
+	require.Greater(t, hiddenPackageEnd, -1, "development guide has no hidden-package rule")
+	sameRule := "The same rule covers"
+	sameRuleStart := strings.Index(development, sameRule)
+	require.Greater(t, sameRuleStart, hiddenPackageEnd, "development guide has no contributor-check reference")
+	require.Empty(t, strings.TrimSpace(development[hiddenPackageEnd+len(hiddenPackageSentence):sameRuleStart]))
+}
+
+func markdownFencedBlock(text, heading, lang string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	afterHeading := false
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if !afterHeading {
+			afterHeading = line == heading
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			return "", false
+		}
+		if !strings.HasPrefix(line, "```") {
+			continue
+		}
+		if strings.TrimSpace(strings.TrimPrefix(line, "```")) != lang {
+			for i++; i < len(lines); i++ {
+				if strings.TrimSpace(lines[i]) == "```" {
+					break
+				}
+			}
+			continue
+		}
+		var block []string
+		for i++; i < len(lines); i++ {
+			if strings.TrimSpace(lines[i]) == "```" {
+				return strings.Join(block, "\n"), true
+			}
+			block = append(block, lines[i])
+		}
+		return "", false
+	}
+	return "", false
+}
+
+func markdownCodeSpans(text, heading string) []string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	afterHeading := false
+	var spans []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !afterHeading {
+			afterHeading = trimmed == heading
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "- [ ]") {
+			continue
+		}
+		for rest := line; ; {
+			start := strings.IndexByte(rest, '`')
+			if start < 0 {
+				break
+			}
+			rest = rest[start+1:]
+			end := strings.IndexByte(rest, '`')
+			if end < 0 {
+				break
+			}
+			spans = append(spans, rest[:end])
+			rest = rest[end+1:]
+		}
+	}
+	return spans
+}
+
+func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile string, required []string) map[string]bool {
+	t.Helper()
+	gates, problems := quotedCommandProblems(source, scripts, makefile, required)
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	return gates
+}
+
+func quotedCommandProblems(source string, scripts []string, makefile string, required []string) (gates map[string]bool, problems []string) {
+	gates = map[string]bool{
+		"build":           false,
+		"vet":             false,
+		"lint":            false,
+		"test":            false,
+		"vulnerabilities": false,
+	}
+	checkPatterns := func(command string, words []string, gate string, defaultAll bool) {
+		gates[gate] = true
+		patterns := packagePatterns(words)
+		if len(patterns) == 0 && defaultAll {
+			patterns = []string{"./..."}
+		}
+		var missing []string
+		for _, pattern := range required {
+			if !slices.Contains(patterns, pattern) {
+				missing = append(missing, pattern)
+			}
+		}
+		if len(missing) > 0 {
+			problems = append(problems, fmt.Sprintf("%s quotes %q without package patterns %v", source, command, missing))
+		}
+	}
+
+	for _, script := range scripts {
+		for _, words := range gatePatterns(script) {
+			switch {
+			case isGoBuildCommand(words):
+				checkPatterns(strings.Join(words, " "), words, "build", false)
+			case isGoVetCommand(words):
+				checkPatterns(strings.Join(words, " "), words, "vet", false)
+			case isGoTestCommand(words):
+				checkPatterns(strings.Join(words, " "), words, "test", false)
+			case isGolangciLintRunCommand(words):
+				checkPatterns(strings.Join(words, " "), words, "lint", true)
+			case isGovulncheckCommand(words):
+				checkPatterns(strings.Join(words, " "), words, "vulnerabilities", false)
+			case len(words) > 0 && words[0] == "make":
+				for _, word := range words[1:] {
+					if strings.HasPrefix(word, "-") || isEnvAssignment(word) {
+						continue
+					}
+					if _, ok := makefileRecipe(makefile, word); !ok {
+						problems = append(problems, fmt.Sprintf("%s quotes unknown make target %q", source, word))
+						continue
+					}
+					switch word {
+					case "vet", "lint", "test":
+						gates[word] = true
+					case "ci":
+						gates["vet"] = true
+						gates["lint"] = true
+						gates["test"] = true
+					}
+				}
+			}
+		}
+	}
+	return gates, problems
+}
+
+func isGoTestCommand(words []string) bool {
+	return len(words) >= 2 && words[0] == "go" && words[1] == "test"
+}
+
+func TestCheckQuotedCommands(t *testing.T) {
+	required := []string{"./...", reporterGatePattern}
+	makefile := strings.Join([]string{
+		"vet:",
+		"\tgo vet ./... ./.github/scripts/testreport",
+		"lint:",
+		"\tgolangci-lint run ./... ./.github/scripts/testreport",
+		"test:",
+		"\tgo test -race -count=1 ./... ./.github/scripts/testreport",
+		"ci:",
+		"\t$(MAKE) vet",
+		"\t$(MAKE) lint",
+		"\t$(MAKE) test",
+	}, "\n")
+	tests := []struct {
+		name        string
+		scripts     []string
+		makefile    string
+		wantGates   []string
+		wantProblem string
+	}{
+		{
+			name:        "raw build without hidden package",
+			scripts:     []string{"go build ./..."},
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "raw vet without hidden package",
+			scripts:     []string{"go vet ./..."},
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "lint without explicit patterns",
+			scripts:     []string{"golangci-lint run --config=.golangci.yml"},
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "go test without race and hidden package",
+			scripts:     []string{"go test ./..."},
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "vulnerability scan without hidden package",
+			scripts:     []string{"govulncheck ./..."},
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "unknown make target",
+			scripts:     []string{"make vet"},
+			makefile:    "lint:\n\tgolangci-lint run\n",
+			wantProblem: "unknown make target",
+		},
+		{
+			name:      "make with assignment and flag",
+			scripts:   []string{"make -j2 lint FOO=1"},
+			makefile:  makefile,
+			wantGates: []string{"lint"},
+		},
+		{
+			name:      "make ci covers host gates",
+			scripts:   []string{"make ci"},
+			makefile:  makefile,
+			wantGates: []string{"vet", "lint", "test"},
+		},
+		{
+			name:    "docker command is ignored",
+			scripts: []string{"docker build --target runtime ."},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gates, problems := quotedCommandProblems("test input", tt.scripts, tt.makefile, required)
+			if tt.wantProblem == "" {
+				require.Empty(t, problems)
+			} else {
+				require.NotEmpty(t, problems)
+				require.Contains(t, strings.Join(problems, "\n"), tt.wantProblem)
+			}
+			for _, gate := range tt.wantGates {
+				require.True(t, gates[gate], "gate %s not covered", gate)
+			}
+		})
+	}
+
+	t.Run("crlf", func(t *testing.T) {
+		contributing, ok := markdownFencedBlock("## Checks\r\n\r\n```sh\r\ngo build ./... ./.github/scripts/testreport\r\n```\r\n", "## Checks", "sh")
+		require.True(t, ok)
+		require.Equal(t, "go build ./... ./.github/scripts/testreport", contributing)
+		require.Equal(t, []string{"make test"}, markdownCodeSpans("## Checklist\r\n- [ ] `make test` passes.\r\n", "## Checklist"))
+		gates, problems := quotedCommandProblems("CRLF input", []string{contributing}, makefile, required)
+		require.Empty(t, problems)
+		require.True(t, gates["build"])
+	})
+}
