@@ -27,8 +27,9 @@ func citationCodeRanges(text string) [][2]int {
 	blocks := markdownCodeBlocks(text)
 	var spans [][2]int
 	next := 0
+	lines := newLineScanner(text)
 	for lineStart := 0; lineStart < len(text); {
-		lineEnd, following := lineBreak(text, lineStart)
+		lineEnd, following := lines.lineBreak(lineStart)
 		for next < len(blocks) && blocks[next][1] <= lineStart {
 			next++
 		}
