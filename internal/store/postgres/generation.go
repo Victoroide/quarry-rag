@@ -624,9 +624,12 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 	if checkedSchema != schema {
 		return errors.New("postgres: vector writer schema changed during fixture check")
 	}
+	// The locked row is the one the update below publishes to, so its freeze
+	// generation explains a refusal without reading the state again.
 	var operationsEnabled bool
-	if err = tx.QueryRow(ctx, `SELECT COALESCE((to_jsonb(s)->>'writer_operations_enabled')::boolean,FALSE)
-		FROM `+schema+`vector_state s WHERE singleton FOR UPDATE`).Scan(&operationsEnabled); err != nil {
+	var lockedFreeze string
+	if err = tx.QueryRow(ctx, `SELECT COALESCE((to_jsonb(s)->>'writer_operations_enabled')::boolean,FALSE), COALESCE(s.freeze_generation, '')
+		FROM `+schema+`vector_state s WHERE singleton FOR UPDATE`).Scan(&operationsEnabled, &lockedFreeze); err != nil {
 		return fmt.Errorf("postgres: lock writer state: %w", err)
 	}
 	if operationsEnabled {
@@ -640,11 +643,7 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 		return fmt.Errorf("postgres: freeze writers: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		state, stateErr := readVectorState(ctx, tx, c.prefix)
-		if stateErr != nil {
-			return stateErr
-		}
-		return fmt.Errorf("postgres: writers are already frozen for generation %q", state.FreezeGeneration)
+		return fmt.Errorf("postgres: writers are already frozen for generation %q", lockedFreeze)
 	}
 	return tx.Commit(ctx)
 }

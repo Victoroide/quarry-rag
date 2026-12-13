@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -355,9 +356,9 @@ func TestMetadataSchemaUnsetKeepsResolvedGateRule(t *testing.T) {
 
 func TestMetadataSchemaFreezeStateReads(t *testing.T) {
 	f := newMetadataFixture(t, "Mixed Metadata")
-	// stateReads returns the fixture guard's state read and the already-frozen
-	// report's state read, in that order.
-	stateReads := func(schema string) []string {
+	// refusedFreeze returns the statements of a freeze refused because the
+	// writers are already frozen for another generation.
+	refusedFreeze := func(schema string) []string {
 		ctx := t.Context()
 		tracer := &metadataStatementTracer{}
 		writer := f.login(t, schema, WithQueryTracer(tracer))
@@ -366,22 +367,26 @@ func TestMetadataSchemaFreezeStateReads(t *testing.T) {
 		// run, and the second login must find the corpus thawed.
 		defer func() { require.NoError(t, writer.ThawWriters(ctx)) }()
 		before := len(tracer.snapshot())
-		require.ErrorContains(t, writer.FreezeWriters(ctx, "second"), "already frozen")
-		var reads []string
-		for _, statement := range tracer.snapshot()[before:] {
-			if strings.Contains(statement, vectorStateColumns) {
-				reads = append(reads, statement)
+		require.EqualError(t, writer.FreezeWriters(ctx, "second"), `postgres: writers are already frozen for generation "first"`)
+		return tracer.snapshot()[before:]
+	}
+	const resolved = `"Mixed Metadata".vector_state`
+	unqualified := regexp.MustCompile(`\b(FROM|UPDATE)\s+vector_state\b`)
+	for _, schema := range []string{"", "Mixed Metadata"} {
+		var reads, locks int
+		for _, statement := range refusedFreeze(schema) {
+			require.NotRegexp(t, unqualified, statement, "every vector state statement of the freeze names the resolved schema")
+			switch {
+			case strings.Contains(statement, vectorStateColumns):
+				reads++
+				require.True(t, strings.HasSuffix(statement, " FROM "+resolved), statement)
+			case strings.Contains(statement, "vector_state s WHERE singleton FOR UPDATE"):
+				locks++
+				require.Contains(t, statement, "FROM "+resolved+" s WHERE singleton FOR UPDATE")
 			}
 		}
-		require.Len(t, reads, 2, "the fixture guard and the already-frozen report each read the vector state")
-		return reads
-	}
-	const resolved = ` FROM "Mixed Metadata".vector_state`
-	unset := stateReads("")
-	require.True(t, strings.HasSuffix(unset[0], resolved), "without the setting the fixture guard reads the state through the resolved schema")
-	require.True(t, strings.HasSuffix(unset[1], " FROM vector_state"), "without the setting the already-frozen report stays unqualified")
-	for _, read := range stateReads("Mixed Metadata") {
-		require.True(t, strings.HasSuffix(read, resolved), "with the setting every state read names the bound schema")
+		require.Equal(t, 1, reads, "only the fixture guard reads the vector state; the already-frozen report uses the locked row")
+		require.Equal(t, 1, locks)
 	}
 }
 
