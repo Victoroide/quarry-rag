@@ -28,6 +28,7 @@ import (
 const (
 	connectLoopback = "127.0.0.1"
 	pingPrefix      = "postgres: ping: "
+	corpusPrefix    = "postgres: check the metadata corpus: "
 	// connectDeadline bounds a whole connection test; every row finishes well inside it.
 	connectDeadline = 10 * time.Second
 )
@@ -153,11 +154,18 @@ func connectDSN(host, port, extra string) string {
 // neither the text nor any formatting of the error carries a connection value.
 func requireValueFreeFailure(t *testing.T, err error, want string, ports ...string) {
 	t.Helper()
+	requireValueFreeStepFailure(t, err, pingPrefix, want, ports...)
+}
+
+// requireValueFreeStepFailure is requireValueFreeFailure for the operation whose
+// error text begins with prefix.
+func requireValueFreeStepFailure(t *testing.T, err error, prefix, want string, extra ...string) {
+	t.Helper()
 	require.Error(t, err)
-	require.Equal(t, pingPrefix+want, err.Error())
+	require.Equal(t, prefix+want, err.Error())
 	forbidden := append([]string{
 		configTestUser, configTestPassword, configTestDatabase, configTestHost, connectLoopback,
-	}, ports...)
+	}, extra...)
 	for _, rendered := range []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%v", err)} {
 		for _, value := range forbidden {
 			require.NotContains(t, rendered, value)
