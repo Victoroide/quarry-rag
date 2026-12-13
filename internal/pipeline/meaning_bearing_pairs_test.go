@@ -16,7 +16,7 @@ import (
 func TestMeaningBearingPairs(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "meaning_bearing_pairs.json"))
 	require.NoError(t, err)
-	require.Equal(t, "dc91119ef131cc416fb4348e28c53a6c1b2fd13e35872bf10d3276febeb28613", fmt.Sprintf("%x", sha256.Sum256(data)))
+	require.Equal(t, "eb51ce60c410cc8ebf3388cfd29fb69f96564422bef5753026dab7529afc2c38", fmt.Sprintf("%x", sha256.Sum256(data)))
 	var fixture struct {
 		Version string `json:"version"`
 		Pairs   []struct {
@@ -62,9 +62,9 @@ func TestMeaningBearingPairs(t *testing.T) {
 			assert.Equal(t, pair.MeaningBearing, difference(pair.Excerpt, pair.Candidate, false, pair.Lines), "%s reversed", pair.ID)
 		}
 	}
-	// Six layouts in six placements, both directions and both cut orientations:
+	// Nine layouts in six placements, both directions and both cut orientations:
 	// only the isolated placement is incidental.
-	require.Equal(t, 144, counts["reference-line"].total)
+	require.Equal(t, 216, counts["reference-line"].total)
 	// Nine sentence starts and two unit controls after two reference lines, both
 	// directions and both cut orientations: only a unit keeps the number.
 	require.Equal(t, 88, counts["reference-line-break"].total)
