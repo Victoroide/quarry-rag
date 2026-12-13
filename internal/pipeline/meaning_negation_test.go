@@ -1,0 +1,378 @@
+package pipeline
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Victoroide/quarry-rag/internal/textutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/text/unicode/norm"
+)
+
+// densePairContext wraps both sides of a pair in the same substantial lead and
+// tail so that the pair stays above the overlap threshold, as it does in the
+// selector. The tail keeps full anchor windows after the compared span, and
+// extra is text only the longer excerpt has.
+type densePairContext struct{ lead, tail, extra string }
+
+var (
+	koreanPair = densePairContext{
+		lead:  "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. ",
+		tail:  " 다음 회의 일정은 별도로 공유됩니다.",
+		extra: " 추가 안내는 게시판에 있습니다.",
+	}
+	japanesePair = densePairContext{
+		lead:  "総務部は申請書と機器管理同意書を毎週確認します。",
+		tail:  "次回の会議日程は別途共有します。",
+		extra: "追加の案内は掲示板にあります。",
+	}
+)
+
+func (c densePairContext) text(body string) string {
+	return sanitizeExcerpt(c.lead + body + c.tail)
+}
+
+// directions reports the four directional checks of a pair: both full
+// comparisons, then each side as the cut candidate against the other side
+// continued by extra text.
+func (c densePairContext) directions(a, b string) (full, fullReversed, cutA, cutB bool) {
+	ta, tb := c.text(a), c.text(b)
+	return meaningBearingDifference(ta, tb, false),
+		meaningBearingDifference(tb, ta, false),
+		meaningBearingDifference(ta, tb+c.extra, true),
+		meaningBearingDifference(tb, ta+c.extra, true)
+}
+
+// assertEquivalent requires every direction to keep the overlap penalty.
+func (c densePairContext) assertEquivalent(t *testing.T, a, b string) {
+	t.Helper()
+	full, fullReversed, cutA, cutB := c.directions(a, b)
+	assert.False(t, full, "full")
+	assert.False(t, fullReversed, "full reversed")
+	assert.False(t, cutA, "cut first")
+	assert.False(t, cutB, "cut second")
+}
+
+// assertNegation requires full comparisons to differ both ways. A cut negated
+// candidate differs; a cut affirmative cannot show that a negator was removed.
+func (c densePairContext) assertNegation(t *testing.T, negated, plain string) {
+	t.Helper()
+	full, fullReversed, cutNegated, cutPlain := c.directions(negated, plain)
+	assert.True(t, full, "full")
+	assert.True(t, fullReversed, "full reversed")
+	assert.True(t, cutNegated, "cut negated")
+	assert.False(t, cutPlain, "cut affirmative")
+}
+
+func TestKoreanPredicateNegation(t *testing.T) {
+	c := koreanPair
+
+	t.Run("lexical forms keep the overlap penalty", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"상자 안 전체를 확인했다.", "상자 내부 전체를 확인했다."},
+			{"상자 안 전체를 확인했다.", "상자 전체를 확인했다."},
+			{"창고 안 물건을 정리했다.", "창고 내부 물건을 정리했다."},
+			{"벽에 못 세 개를 박았다.", "벽에 나사 세 개를 박았다."},
+			{"벽에 못 세 개를 박았다.", "벽에 못 네 개를 박았다."},
+			{"안전 점검을 마쳤다.", "점검을 마쳤다."},
+			{"새 제안 검토를 마쳤다.", "새 검토를 마쳤다."},
+			{"안내문을 게시했다.", "공지문을 게시했다."},
+		} {
+			t.Run(tt.a, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("short forms with a standalone predicate ending", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"업무를 안 합니다.", "업무를 합니다."},
+			{"업무를 못 합니다.", "업무를 합니다."},
+			{"업무를 안 합니까.", "업무를 합니까."},
+			{"회의에 안 갔습니다.", "회의에 갔습니다."},
+			{"숙제를 안 했다.", "숙제를 했다."},
+			{"문을 안 열었다.", "문을 열었다."},
+			{"보고서를 안 읽어요.", "보고서를 읽어요."},
+			{"밥을 안 먹는다.", "밥을 먹는다."},
+			{"일을 안 하고 쉰다.", "일을 하고 쉰다."},
+			{"일을 안 해서 쉰다.", "일을 해서 쉰다."},
+			{"서류를 안 보냈어요.", "서류를 보냈어요."},
+			{"창문을 못 열었다.", "창문을 열었다."},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("short forms with an ending that needs a matched deletion", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"학교에 안 간다.", "학교에 간다."},
+			{"학교에 못 간다.", "학교에 간다."},
+			{"집에 안 가요.", "집에 가요."},
+			{"일찍 안 일어나요.", "일찍 일어나요."},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("an unmatched ending keeps the overlap penalty", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"학교에 안 간다.", "학교에 다닌다."},
+			{"학교에 안 간다.", "도서관으로 간다."},
+			{"집에 안 가요.", "밖으로 가요."},
+			{"집에 안 가요.", "집에 안 가요 정말."},
+			{"학교에 안 간다.", "학교에 안 간다. 도서관에 간다."},
+			{"상자 안 보인다.", "상자 내부 보인다."},
+		} {
+			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("long forms and attached forms", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"문을 열지 못합니다.", "문을 엽니다."},
+			{"문을 열지 못 합니다.", "문을 엽니다."},
+			{"문을 열지 않습니다.", "문을 엽니다."},
+			{"기록이 없습니다.", "기록이 있습니다."},
+			{"노래를 못합니다.", "노래를 잘합니다."},
+			{"노래를 못했다.", "노래를 잘했다."},
+			{"저는 수영을 못해.", "저는 수영을 잘해."},
+			{"수영 실력 못함.", "수영 실력 좋음."},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+		// An open stem without a further ending carries no predicate.
+		c.assertEquivalent(t, "이 못한 사람이 왔다.", "이 사람이 왔다.")
+		c.assertEquivalent(t, "그 못할 일이 남았다.", "그 일이 남았다.")
+	})
+
+	t.Run("marker and predicate must be adjacent", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"업무를 안, 합니다.", "업무를 합니다."},
+			{"업무를 안 (합니다)", "업무를 (합니다)"},
+			{"업무를 안 1건 합니다.", "업무를 1건 합니다."},
+		} {
+			c.assertEquivalent(t, tt.a, tt.b)
+		}
+		// A line break or paragraph break splits marker and predicate.
+		for _, tt := range []struct{ name, negated, plain string }{
+			{"line break", "업무를 안\n합니다.", "업무를 합니다."},
+			{"paragraph break", "업무를 안\n\n합니다.", "업무를 합니다."},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				assert.False(t, meaningBearingViewDifference(c.lead+tt.negated+c.tail, c.lead+tt.plain+c.tail, false))
+				assert.False(t, meaningBearingViewDifference(c.lead+tt.plain+c.tail, c.lead+tt.negated+c.tail, false))
+			})
+		}
+		// An attached form is one word, so a line wrap before it keeps its meaning.
+		assert.True(t, meaningBearingViewDifference(c.lead+"문을 열지\n못합니다."+c.tail, c.lead+"문을 엽니다."+c.tail, false))
+	})
+
+	t.Run("ingestion flattens a soft break but keeps a paragraph break", func(t *testing.T) {
+		soft := textutil.NormalizeForIngest(c.lead + "업무를 안\n합니다." + c.tail)
+		hard := textutil.NormalizeForIngest(c.lead + "업무를 안\n\n합니다." + c.tail)
+		plain := textutil.NormalizeForIngest(c.lead + "업무를 합니다." + c.tail)
+		require.Contains(t, soft, "안 합니다")
+		require.Contains(t, hard, "안\n\n합니다")
+		assert.True(t, meaningBearingDifference(sanitizeExcerpt(soft), sanitizeExcerpt(plain), false))
+		assert.False(t, meaningBearingDifference(sanitizeExcerpt(hard), sanitizeExcerpt(plain), false))
+	})
+
+	t.Run("a clipped marker carries no predicate", func(t *testing.T) {
+		assert.False(t, meaningBearingDifference(c.lead+"업무를 안", c.lead+"업무를 합니다.", true))
+		assert.False(t, meaningBearingDifference(c.lead+"업무를 안", c.lead+"업무를 합니다.", false))
+		assert.False(t, meaningBearingDifference(c.lead+"업무를 안 합", c.lead+"업무를 합니다.", true))
+		assert.False(t, meaningBearingDifference(c.lead+"업무를 못", c.lead+"업무를", true))
+	})
+
+	t.Run("a match needs the same anchors around the deletion", func(t *testing.T) {
+		// The plain verb appears, but not between the anchors of the negated one.
+		a := c.text("학교에 안 간다.")
+		b := c.text("도서관으로 간다.")
+		assert.False(t, meaningBearingDifference(a, b, false))
+		// The negated form is kept in both texts, so nothing was removed.
+		keep := c.text("학교에 안 간다. 도서관에 간다.")
+		assert.False(t, meaningBearingDifference(a, keep, false))
+		// The same sentence with and without the marker is a negation.
+		assert.True(t, meaningBearingDifference(a, c.text("학교에 간다."), false))
+	})
+
+	t.Run("repeated lexical and true forms", func(t *testing.T) {
+		lexical := strings.Repeat("상자 안 전체를 확인했다. ", 24)
+		c.assertEquivalent(t, lexical, strings.ReplaceAll(lexical, "안 ", "내부 "))
+		c.assertNegation(t, lexical+"업무를 안 합니다.", lexical+"업무를 합니다.")
+	})
+
+	t.Run("decomposed Hangul", func(t *testing.T) {
+		nfd := func(s string) string { return norm.NFD.String(s) }
+		c.assertEquivalent(t, nfd("상자 안 전체를 확인했다."), nfd("상자 내부 전체를 확인했다."))
+		c.assertNegation(t, nfd("업무를 안 합니다."), nfd("업무를 합니다."))
+		c.assertNegation(t, nfd("학교에 안 간다."), "학교에 간다.")
+	})
+
+	t.Run("occurrence cap", func(t *testing.T) {
+		for _, n := range []int{16, 17} {
+			t.Run(fmt.Sprint(n), func(t *testing.T) {
+				var negated, plain strings.Builder
+				for i := range n {
+					fmt.Fprintf(&negated, "구역%d에 안 간다. ", i)
+					if i == n-1 {
+						fmt.Fprintf(&plain, "구역%d에 간다. ", i)
+						continue
+					}
+					fmt.Fprintf(&plain, "구역%d에 안 간다. ", i)
+				}
+				// Only the sixteenth occurrence is examined: the one removed
+				// after it never overrides.
+				assert.Equal(t, n == 16, meaningBearingDifference(negated.String(), plain.String(), false), "full")
+			})
+		}
+	})
+}
+
+func TestJapanesePredicateNegation(t *testing.T) {
+	c := japanesePair
+
+	t.Run("lexical forms keep the overlap penalty", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"資料を捨てるのはもったいない。", "資料を捨てるのは惜しい。"},
+			{"資料を捨てるのは勿体ない。", "資料を捨てるのは惜しい。"},
+			{"彼の生活はだらしない。", "彼の生活は乱れている。"},
+			{"その道は危ない。", "その道は危険だ。"},
+			{"数が少ない。", "数が限られる。"},
+			{"とんでもない話だ。", "ひどい話だ。"},
+			{"それはつまらない話だ。", "それは退屈な話だ。"},
+			{"仕方ない結果だ。", "避けられない結果だ。"},
+			{"対象は3ないし5の項目です。", "対象は3から5の項目です。"},
+			{"対象は３ないし５の項目です。", "対象は3から5の項目です。"},
+		} {
+			t.Run(tt.a, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("a lexical form is not paired with a similar ending", func(t *testing.T) {
+		// Even when the other text ends with a plausible counterpart, the
+		// listed lexical forms are never read as an inflection.
+		for _, tt := range []struct{ a, b string }{
+			{"資料を捨てるのはもったいない。", "資料を捨てるのはもったいる。"},
+			{"彼の生活はだらしない。", "彼の生活はだらする。"},
+			{"彼の話はとんでもない。", "彼の話はとんでもる。"},
+		} {
+			c.assertEquivalent(t, tt.a, tt.b)
+		}
+	})
+
+	t.Run("godan verbs and plain stems", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"彼は毎朝行かない。", "彼は毎朝行く。"},
+			{"彼は川で泳がない。", "彼は川で泳ぐ。"},
+			{"彼は何も話さない。", "彼は何も話す。"},
+			{"彼は席で待たない。", "彼は席で待つ。"},
+			{"魚は水槽で死なない。", "魚は水槽で死ぬ。"},
+			{"彼は夜に遊ばない。", "彼は夜に遊ぶ。"},
+			{"彼は本を読まない。", "彼は本を読む。"},
+			{"彼は荷物を取らない。", "彼は荷物を取る。"},
+			{"彼は本を買わない。", "彼は本を買う。"},
+			{"彼は鍵を見ない。", "彼は鍵を見る。"},
+			{"彼は肉を食べない。", "彼は肉を食べる。"},
+			{"客は店に来ない。", "客は店に来る。"},
+			{"書類は提出できない。", "書類は提出できる。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("irregular and copular endings", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"彼は毎日運動しない。", "彼は毎日運動する。"},
+			{"犬は家に帰ってこない。", "犬は家に帰ってくる。"},
+			{"この部屋は広くない。", "この部屋は広い。"},
+			{"彼は学生ではない。", "彼は学生だ。"},
+			{"彼は学生ではない。", "彼は学生です。"},
+			{"彼は学生ではない。", "彼は学生である。"},
+			{"彼は学生でない。", "彼は学生だ。"},
+			{"彼は学生じゃない。", "彼は学生です。"},
+			{"無線端末が必要ない期間は交換する。", "無線端末が必要な期間は交換する。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("polite negation", func(t *testing.T) {
+		c.assertNegation(t, "備品は貸し出しません。", "備品は貸し出します。")
+		c.assertEquivalent(t, "備品は貸し出しません。", "備品は貸し出しません。")
+	})
+
+	t.Run("unpaired and unsupported endings keep the penalty", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"彼は行かない。", "彼は話す。"},
+			{"彼は知んない。", "彼は知る。"},
+			{"彼は行かない。", "彼女は夕方に行く。"},
+		} {
+			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("a same verb with different anchors is no match", func(t *testing.T) {
+		a := c.text("彼は行かない。")
+		assert.False(t, meaningBearingDifference(a, c.text("彼女は夕方に行く。"), false))
+		assert.True(t, meaningBearingDifference(a, c.text("彼は行く。"), false))
+	})
+
+	t.Run("halfwidth mixed text", func(t *testing.T) {
+		c.assertNegation(t, "ｶﾀﾛｸﾞを見ない。", "ｶﾀﾛｸﾞを見る。")
+		c.assertNegation(t, "ｱﾌﾟﾘを起動できない。", "ｱﾌﾟﾘを起動できる。")
+		c.assertEquivalent(t, "ｶﾀﾛｸﾞは危ない。", "カタログは危険だ。")
+	})
+
+	t.Run("boundaries", func(t *testing.T) {
+		difference := meaningBearingViewDifference
+		// A window shortened by a line start needs the same start in the other text.
+		assert.True(t, difference("彼は\n来ない", "彼は\n来る", false))
+		assert.False(t, difference("彼は\n来ない", "彼は 来る", false))
+		assert.False(t, difference("彼は 来ない", "彼は\n来る", false))
+		// A window never crosses a line break.
+		assert.False(t, difference("彼は\n来ない。次へ", "彼は来る。次へ", false))
+		assert.False(t, difference("彼は来ない。次へ", "彼は\n来る。次へ", false))
+		assert.True(t, difference("彼は来ない\n次へ", "彼は来る\n次へ", false))
+		assert.False(t, difference("彼は来ない\n次へ", "彼は来る 次へ", false))
+		// Two empty windows share no text.
+		assert.False(t, difference("彼は\nしない", "彼は\nする", false))
+		assert.False(t, difference("しない", "する", false))
+		assert.False(t, difference("しない\n", "する\n", false))
+		// Punctuation ends the match.
+		assert.False(t, difference("彼は来ない、次へ", "彼は来る。次へ", false))
+	})
+
+	t.Run("a negator kept in both texts is not an edit", func(t *testing.T) {
+		kept := c.text("彼は行かない。")
+		assert.False(t, meaningBearingDifference(kept, kept+c.extra, false))
+		assert.False(t, meaningBearingDifference(kept, kept+c.extra, true))
+		assert.False(t, meaningBearingDifference(kept+c.extra, kept, true))
+	})
+
+	t.Run("cut candidates", func(t *testing.T) {
+		negated := c.text("彼は行かない。")
+		plain := c.text("彼は行く。")
+		assert.True(t, meaningBearingDifference(negated, plain+c.extra, true))
+		assert.False(t, meaningBearingDifference(plain, negated+c.extra, true))
+		// The cut removes the text after the negator, so no window is left.
+		assert.False(t, meaningBearingDifference(c.lead+"彼は行かない", c.lead+"彼は行く。"+c.tail, true))
+	})
+
+	t.Run("occurrence cap", func(t *testing.T) {
+		for _, n := range []int{16, 17} {
+			t.Run(fmt.Sprint(n), func(t *testing.T) {
+				var negated, plain strings.Builder
+				for i := range n {
+					fmt.Fprintf(&negated, "区画%dには行かない。", i)
+					if i == n-1 {
+						fmt.Fprintf(&plain, "区画%dには行く。", i)
+						continue
+					}
+					fmt.Fprintf(&plain, "区画%dには行かない。", i)
+				}
+				assert.Equal(t, n == 16, meaningBearingDifference(negated.String(), plain.String(), false), "full")
+			})
+		}
+	})
+}

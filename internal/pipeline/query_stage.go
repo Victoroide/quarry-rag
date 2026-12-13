@@ -1132,6 +1132,7 @@ type selectedExcerpt struct {
 type meaningSignals struct {
 	runes   []rune
 	text    string
+	dense   denseNegators
 	numbers map[string]struct{}
 	tokens  []numberToken
 	terms   map[string]struct{}
@@ -1529,13 +1530,15 @@ func hasMeaningBearingSignalDiff(cand, exc *meaningSignals, candidateCut bool) b
 		!candidateCut && (termsDiffer(exc, cand) || hanEdited(exc, cand) || numberEdited(exc, cand))
 }
 
+// termsDiffer reports whether x has a listed term that y lacks, or an
+// ambiguous Korean or Japanese negator that y holds in rewritten form.
 func termsDiffer(x, y *meaningSignals) bool {
 	for term := range x.terms {
 		if _, ok := y.terms[term]; !ok {
 			return true
 		}
 	}
-	return false
+	return negatorEdited(x, y)
 }
 
 func hanEdited(x, y *meaningSignals) bool {
@@ -1668,6 +1671,7 @@ func extractMeaningSignals(text string, proven bool) meaningSignals {
 	runes := normalizeContextRunes(text, true)
 	signals := meaningSignals{runes: runes}
 	signals.extractNumbers(proven)
+	signals.scanDenseNegators()
 	for i, r := range runes {
 		if isLineSeparator(r) {
 			runes[i] = ' '
@@ -1684,10 +1688,6 @@ func extractMeaningSignals(text string, proven bool) meaningSignals {
 			signals.addTerm(term)
 		}
 	}
-	signals.addKoreanNegators()
-	if japaneseNaiTerm(runes) {
-		signals.addTerm("ない")
-	}
 	for i, r := range runes {
 		switch r {
 		case '不', '没', '無', '无', '未', '非':
@@ -1702,54 +1702,6 @@ func (x *meaningSignals) addTerm(term string) {
 		x.terms = make(map[string]struct{})
 	}
 	x.terms[term] = struct{}{}
-}
-
-func (x *meaningSignals) addKoreanNegators() {
-	runes := x.runes
-	for i := 0; i < len(runes); {
-		if !unicode.Is(unicode.Hangul, runes[i]) {
-			i++
-			continue
-		}
-		start := i
-		i++
-		for i < len(runes) && unicode.Is(unicode.Hangul, runes[i]) {
-			i++
-		}
-		switch {
-		case i-start == 1 && i+1 < len(runes) && runes[i] == ' ' && unicode.Is(unicode.Hangul, runes[i+1]):
-			if runes[start] == '안' || runes[start] == '못' {
-				x.addTerm(string(runes[start]))
-			}
-		case i-start >= 2 && runes[start] == '못':
-			switch runes[start+1] {
-			case '하', '한', '해', '했', '할', '합', '함':
-				x.addTerm("못")
-			}
-		}
-	}
-}
-
-var japaneseNaiAdjectives = [][]rune{
-	[]rune("少ない"), []rune("危ない"), []rune("切ない"), []rune("すくない"), []rune("あぶない"),
-	[]rune("せつない"), []rune("おさない"), []rune("きたない"), []rune("つたない"), []rune("はかない"),
-}
-
-func japaneseNaiTerm(runes []rune) bool {
-occurrence:
-	for i := 1; i+1 < len(runes); i++ {
-		if runes[i] != 'な' || runes[i+1] != 'い' || !unicode.In(runes[i-1], unicode.Hiragana, unicode.Han) {
-			continue
-		}
-		end := i + 2
-		for _, adjective := range japaneseNaiAdjectives {
-			if len(adjective) <= end && slices.Equal(runes[end-len(adjective):end], adjective) {
-				continue occurrence
-			}
-		}
-		return true
-	}
-	return false
 }
 
 func containsWordTerm(normStr, term string) bool {
