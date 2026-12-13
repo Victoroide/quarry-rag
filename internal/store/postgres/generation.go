@@ -198,8 +198,9 @@ type ledgerDatabase interface {
 // GenerationLedger tracks write intent and completion in PostgreSQL.
 type GenerationLedger struct {
 	db ledgerDatabase
-	// prefix qualifies vector_state with the bound metadata schema. It is
-	// empty when the schema is resolved through the search path.
+	// prefix qualifies the vector state and the generation registry. A fence's
+	// ledger uses the fence's schema; the pool's ledger uses the bound metadata
+	// schema, or is empty when the schema is resolved through the search path.
 	prefix string
 	// session is the fence session that owns the generation lock, or nil when
 	// the ledger runs on the pool.
@@ -650,9 +651,14 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 	return tx.Commit(ctx)
 }
 
-// ThawWriters resumes admission, job claims and deletions.
+// ThawWriters resumes admission, job claims and deletions in the corpus that
+// admission and freeze bind to.
 func (c *Client) ThawWriters(ctx context.Context) error {
-	state, err := c.VectorState(ctx)
+	schema, err := c.writerOperationSchema(ctx, c.Pool)
+	if err != nil {
+		return fmt.Errorf("postgres: resolve vector writer schema: %w", err)
+	}
+	state, err := readVectorState(ctx, c.Pool, schema)
 	if err != nil || !state.Frozen {
 		return err
 	}
@@ -661,10 +667,13 @@ func (c *Client) ThawWriters(ctx context.Context) error {
 		return err
 	}
 	defer fence.Close(ctx)
+	if fence.prefix != schema {
+		return errors.New("postgres: vector writer schema changed during thaw")
+	}
 	if _, err = fence.conn.Exec(ctx, `WITH opened AS (
- UPDATE `+c.prefix+`vector_state SET frozen=FALSE, frozen_at=NULL, freeze_generation=NULL
+ UPDATE `+fence.prefix+`vector_state SET frozen=FALSE, frozen_at=NULL, freeze_generation=NULL
  WHERE frozen_at=$1 AND freeze_generation=$2 RETURNING active_generation
-) UPDATE vector_generations SET state=CASE WHEN ever_active THEN 'retired' ELSE 'staging' END,
+) UPDATE `+fence.prefix+`vector_generations SET state=CASE WHEN ever_active THEN 'retired' ELSE 'staging' END,
  corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
  WHERE state='verified' AND name <> (SELECT active_generation FROM opened)`, state.FrozenAt, state.FreezeGeneration); err != nil {
 		return fmt.Errorf("postgres: resume writers: %w", err)
@@ -678,16 +687,20 @@ func (c *Client) WriterQuiesce(ctx context.Context, window time.Duration) (Quies
 	return readWriterQuiesce(ctx, c.Pool, c.prefix, window)
 }
 
-const writerQuiesceColumns = `frozen, COALESCE(frozen_at + make_interval(secs=>$1) <= NOW(), FALSE),
- (SELECT count(*) FROM ingest_jobs WHERE state='running' AND lease_until > NOW()),
- (SELECT count(*) FROM document_deletions WHERE NOT finalized),
- ARRAY(SELECT document_id::text FROM document_deletions WHERE NOT finalized ORDER BY document_id LIMIT $2)`
+// writerQuiesceColumns reads running jobs and open deletions from the schema
+// prefix names, or through the search path when prefix is empty.
+func writerQuiesceColumns(prefix string) string {
+	return `frozen, COALESCE(frozen_at + make_interval(secs=>$1) <= NOW(), FALSE),
+ (SELECT count(*) FROM ` + prefix + `ingest_jobs WHERE state='running' AND lease_until > NOW()),
+ (SELECT count(*) FROM ` + prefix + `document_deletions WHERE NOT finalized),
+ ARRAY(SELECT document_id::text FROM ` + prefix + `document_deletions WHERE NOT finalized ORDER BY document_id LIMIT $2)`
+}
 
 // ReadActivationReadiness observes quiescence and the requested generation's verification together.
 func (c *Client) ReadActivationReadiness(ctx context.Context, name string, window time.Duration) (ActivationReadiness, error) {
 	var result ActivationReadiness
 	row := c.Pool.QueryRow(ctx, `SELECT active_generation, COALESCE(freeze_generation, ''), frozen_at,
- target.state, target.pending_write, COALESCE(target.corpus_digest, ''), `+writerQuiesceColumns+`
+ target.state, target.pending_write, COALESCE(target.corpus_digest, ''), `+writerQuiesceColumns(c.prefix)+`
  FROM `+c.prefix+`vector_state CROSS JOIN vector_generations AS target WHERE target.name=$3`, window.Seconds(), maxReportedOpenDeletions, name)
 	if err := scanWriterQuiesce(row, &result.Quiesce, &result.Active, &result.FreezeGeneration, &result.FrozenAt,
 		&result.TargetState, &result.PendingWrite, &result.CorpusDigest); err != nil {
@@ -698,7 +711,7 @@ func (c *Client) ReadActivationReadiness(ctx context.Context, name string, windo
 
 func readWriterQuiesce(ctx context.Context, q queryRower, prefix string, window time.Duration) (Quiesce, error) {
 	var status Quiesce
-	row := q.QueryRow(ctx, `SELECT `+writerQuiesceColumns+` FROM `+prefix+`vector_state`, window.Seconds(), maxReportedOpenDeletions)
+	row := q.QueryRow(ctx, `SELECT `+writerQuiesceColumns(prefix)+` FROM `+prefix+`vector_state`, window.Seconds(), maxReportedOpenDeletions)
 	if err := scanWriterQuiesce(row, &status); err != nil {
 		return status, fmt.Errorf("postgres: read writer state: %w", err)
 	}
@@ -750,7 +763,7 @@ func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, err
 	if freezeErr := frozenFor(state, f.name); freezeErr != nil {
 		return time.Time{}, freezeErr
 	}
-	tag, err := tx.Exec(ctx, `UPDATE vector_generations
+	tag, err := tx.Exec(ctx, `UPDATE `+f.prefix+`vector_generations
  SET state=CASE WHEN ever_active THEN 'retired' ELSE 'staging' END,
  corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
  WHERE name=$1 AND state <> 'active'`, f.name)
@@ -784,7 +797,7 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 	if !frozenAt.IsZero() && (state.FrozenAt == nil || !state.FrozenAt.Equal(frozenAt)) {
 		return errors.New("postgres: writers were thawed during verification")
 	}
-	tag, err := tx.Exec(ctx, `UPDATE vector_generations SET state='verified', corpus_digest=$2, verification=$3, verified_at=NOW(), updated_at=NOW()
+	tag, err := tx.Exec(ctx, `UPDATE `+f.prefix+`vector_generations SET state='verified', corpus_digest=$2, verification=$3, verified_at=NOW(), updated_at=NOW()
  WHERE name=$1 AND state IN ('staging','verified','retired') AND NOT pending_write`, f.name, corpusDigest, []byte(report))
 	if err != nil {
 		return fmt.Errorf("postgres: record verification: %w", err)
@@ -889,10 +902,10 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if target.CorpusDigest != corpusDigest {
 		return fmt.Errorf("postgres: corpus changed since verification of generation %q", name)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE vector_generations SET state='retired', updated_at=NOW() WHERE name=$1 AND state='active'`, state.Active); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE `+f.prefix+`vector_generations SET state='retired', updated_at=NOW() WHERE name=$1 AND state='active'`, state.Active); err != nil {
 		return fmt.Errorf("postgres: retire generation %q: %w", state.Active, err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE vector_generations SET state='active', ever_active=TRUE, updated_at=NOW() WHERE name=$1`, name); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE `+f.prefix+`vector_generations SET state='active', ever_active=TRUE, updated_at=NOW() WHERE name=$1`, name); err != nil {
 		return fmt.Errorf("postgres: activate generation %q: %w", name, err)
 	}
 	if _, err = tx.Exec(ctx, `UPDATE `+f.prefix+`vector_state SET active_generation=$1, active_profile_hash=$2`, name, target.Profile.Hash()); err != nil {
@@ -916,7 +929,7 @@ func guardGenerationWrite(ctx context.Context, tx pgx.Tx, prefix, generation str
 	if state.Active == generation {
 		return fmt.Errorf("%w: %q", ErrLiveTarget, generation)
 	}
-	tag, err := tx.Exec(ctx, `UPDATE vector_generations SET state='staging', corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
+	tag, err := tx.Exec(ctx, `UPDATE `+prefix+`vector_generations SET state='staging', corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
  WHERE name=$1 AND state IN ('staging','verified','retired') AND NOT pending_write`, generation)
 	if err != nil {
 		return fmt.Errorf("postgres: mark generation %q staging: %w", generation, err)

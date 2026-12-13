@@ -76,9 +76,9 @@ func (e *WriterOperationFinishError) Unwrap() error { return e.err }
 // resolved vector_writer_state() gate and requires vector_state to resolve to
 // that same schema. Both missing indicates a pre-016 legacy schema. With a
 // bound metadata schema, both must resolve to it and anything else is refused.
-func (c *Client) writerOperationSchema(ctx context.Context, tx pgx.Tx) (string, error) {
+func (c *Client) writerOperationSchema(ctx context.Context, q queryRower) (string, error) {
 	var gate, state *string
-	err := tx.QueryRow(ctx, `SELECT
+	err := q.QueryRow(ctx, `SELECT
 		(SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 			WHERE p.oid = to_regprocedure('vector_writer_state()')),
 		(SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

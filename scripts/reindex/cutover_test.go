@@ -453,7 +453,7 @@ func runActivationWithLateManifest(ctx context.Context, t *testing.T, pg *pgstor
 		require.NoError(collect, pg.Pool.QueryRow(waitCtx, `SELECT EXISTS (
 			SELECT 1 FROM pg_stat_activity
 			WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
-			AND query LIKE '% FROM vector_state FOR UPDATE')`, pid).Scan(&blocked))
+			AND query LIKE '%vector_state FOR UPDATE')`, pid).Scan(&blocked))
 		require.True(collect, blocked)
 	}, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, holder.Commit(waitCtx))

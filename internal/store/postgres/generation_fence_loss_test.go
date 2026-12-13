@@ -65,6 +65,8 @@ func fenceLossRows() []fenceLossRow {
 			return nil
 		})
 	}
+	// Fence statements name the schema the writer gate resolves to.
+	corpus := quotedSchema("public") + "."
 	return []fenceLossRow{
 		{
 			name: "activate begin", method: "GenerationFence.Activate", fault: "begin isolation level", prefix: true,
@@ -87,7 +89,7 @@ func fenceLossRows() []fenceLossRow {
 			},
 		},
 		{
-			name: "record verification", method: "GenerationFence.RecordVerification", fault: "UPDATE vector_generations SET state='verified'", prefix: true,
+			name: "record verification", method: "GenerationFence.RecordVerification", fault: "UPDATE " + corpus + "vector_generations SET state='verified'", prefix: true,
 			freeze: true, stateLock: true,
 			call: func(ctx context.Context, _ fenceLossEnv, fence *GenerationFence) error {
 				return fence.RecordVerification(ctx, time.Time{}, fenceLossDigest, json.RawMessage(`{"passed":true}`))
@@ -101,7 +103,7 @@ func fenceLossRows() []fenceLossRow {
 			},
 		},
 		{
-			name: "clear active cleanup", method: "GenerationFence.ClearActiveCleanup", fault: "UPDATE vector_state SET active_cleanup_ids=NULL", prefix: true,
+			name: "clear active cleanup", method: "GenerationFence.ClearActiveCleanup", fault: "UPDATE " + corpus + "vector_state SET active_cleanup_ids=NULL", prefix: true,
 			call: func(ctx context.Context, _ fenceLossEnv, fence *GenerationFence) error {
 				return fence.ClearActiveCleanup(ctx, time.Now(), uuid.New(), ids, uuid.New())
 			},
@@ -113,14 +115,14 @@ func fenceLossRows() []fenceLossRow {
 			},
 		},
 		{
-			name: "write record", method: "GenerationFence.Write", fault: "UPDATE vector_generations\n SET pending_write=TRUE", prefix: true,
+			name: "write record", method: "GenerationFence.Write", fault: "UPDATE " + corpus + "vector_generations\n SET pending_write=TRUE", prefix: true,
 			call: write,
 			check: func(t *testing.T, env fenceLossEnv) {
 				require.Zero(t, env.writes.Load(), "the write must not be dispatched without its journal record")
 			},
 		},
 		{
-			name: "write acknowledge", method: "GenerationFence.Write", fault: "UPDATE vector_generations SET pending_write=FALSE", prefix: true,
+			name: "write acknowledge", method: "GenerationFence.Write", fault: "UPDATE " + corpus + "vector_generations SET pending_write=FALSE", prefix: true,
 			call: write,
 			check: func(t *testing.T, env fenceLossEnv) {
 				require.EqualValues(t, 1, env.writes.Load())
@@ -175,7 +177,7 @@ func fenceLossRows() []fenceLossRow {
 		},
 		// The reservation pins the legacy binding, so it runs after every row that registers a generation.
 		{
-			name: "reserve active cleanup", method: "GenerationFence.ReserveActiveCleanup", fault: "UPDATE vector_state SET active_cleanup_ids", prefix: true,
+			name: "reserve active cleanup", method: "GenerationFence.ReserveActiveCleanup", fault: "UPDATE " + corpus + "vector_state SET active_cleanup_ids", prefix: true,
 			active: true, stateLock: true,
 			call: func(ctx context.Context, env fenceLossEnv, fence *GenerationFence) error {
 				_, err := fence.ReserveActiveCleanup(ctx, env.epoch, cleanupTarget, cleanupHost, generationProfile(), ids, uuid.New())

@@ -22,7 +22,10 @@ const generationFenceRollbackTimeout = 3 * time.Second
 type GenerationFence struct {
 	conn *pgx.Conn
 	name string
-	// prefix qualifies vector_state with the bound metadata schema.
+	// prefix qualifies the vector state and the generation registry with the
+	// schema resolved when the fence was taken. It is empty only where neither
+	// the writer gate nor the vector state resolves, which admission also treats
+	// as a schema older than the gate.
 	prefix string
 }
 
@@ -50,7 +53,14 @@ func (c *Client) FenceGeneration(ctx context.Context, name string) (*GenerationF
 		closeFenceConnection(ctx, conn)
 		return nil, fmt.Errorf("postgres: another operation owns generation %q", name)
 	}
-	return &GenerationFence{conn: conn, name: name, prefix: c.prefix}, nil
+	// Every statement of the fence names the corpus that admission and freeze
+	// bind to, so a schema placed ahead of it later cannot split an operation.
+	schema, err := c.writerOperationSchema(ctx, conn)
+	if err != nil {
+		closeFenceConnection(ctx, conn)
+		return nil, fmt.Errorf("postgres: resolve vector writer schema: %w", err)
+	}
+	return &GenerationFence{conn: conn, name: name, prefix: schema}, nil
 }
 
 // Close releases the lock and the dedicated session.
@@ -203,7 +213,7 @@ func (f *GenerationFence) Write(ctx context.Context, write func() error) error {
 		return err
 	}
 	var writeID uuid.UUID
-	err := f.conn.QueryRow(ctx, `UPDATE vector_generations
+	err := f.conn.QueryRow(ctx, `UPDATE `+f.prefix+`vector_generations
  SET pending_write=TRUE, pending_write_id=gen_random_uuid(),
  state='staging', corpus_digest=NULL, verification=NULL, verified_at=NULL, updated_at=NOW()
  WHERE name=$1 AND NOT pending_write AND state IN ('staging','verified','retired')
@@ -228,7 +238,7 @@ func (f *GenerationFence) acknowledge(ctx context.Context, writeID uuid.UUID) er
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("postgres: acknowledge target write %s for generation %q: %w", writeID, f.name, err)
 	}
-	tag, err := f.conn.Exec(ctx, `UPDATE vector_generations SET pending_write=FALSE, pending_write_id=NULL
+	tag, err := f.conn.Exec(ctx, `UPDATE `+f.prefix+`vector_generations SET pending_write=FALSE, pending_write_id=NULL
  WHERE name=$1 AND pending_write AND pending_write_id=$2 AND state IN ('staging','verified','retired')
  AND name <> (SELECT active_generation FROM `+f.prefix+`vector_state)`, f.name, writeID)
 	if err != nil {

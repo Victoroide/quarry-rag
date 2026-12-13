@@ -101,6 +101,14 @@ func injectUndefinedTable(ctx context.Context, conn *pgx.Conn) error {
 	return err
 }
 
+// injectHiddenRegistry renames the generation registry inside the transaction of
+// a statement that names its schema, which a search path change cannot reach.
+// The rename rolls back with the failed transaction.
+func injectHiddenRegistry(ctx context.Context, conn *pgx.Conn) error {
+	_, err := conn.PgConn().Exec(ctx, `ALTER TABLE vector_generations RENAME TO vector_generations_hidden`).ReadAll()
+	return err
+}
+
 func injectCancel(cancel context.CancelFunc) func(context.Context, *pgx.Conn) error {
 	return func(context.Context, *pgx.Conn) error {
 		cancel()
@@ -479,7 +487,7 @@ func TestVerifyAppliedStepErrors(t *testing.T) {
 		h, f, apply := approvedGeneration(t)
 		ctx, cancel := context.WithTimeout(t.Context(), appliedStepTestTimeout)
 		defer cancel()
-		tr := newAppliedStepTracer(sqlBeginVerification, sqlRecordVerification, injectUndefinedTable)
+		tr := newAppliedStepTracer(sqlBeginVerification, sqlRecordVerification, injectHiddenRegistry)
 
 		out, err := runTraced(ctx, tracedDeps(t, h, tr), apply)
 		require.ErrorContains(t, err, `generation "g2" passed verification and any earlier approval was revoked, but the result could not be recorded: `)

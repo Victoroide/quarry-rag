@@ -274,8 +274,9 @@ Set [`DATABASE_SCHEMA`](configuration.md#environment-variables) to the name of
 the metadata schema. Every connection, pooled or dedicated, then puts that
 schema first, keeps the rest of the login's own search path, and is refused when
 the schema is missing or the login lacks `USAGE` on it. The gate, vector state,
-writer journal, corpus mode, drain, freeze and thaw statements are qualified
-with the schema, and admission and freeze refuse when `vector_writer_state()` or
+writer journal, corpus mode, drain, freeze, thaw, verification and activation
+statements are qualified with the schema, and admission, freeze, thaw and
+reindex generation operations refuse when `vector_writer_state()` or
 `vector_state` resolves to another schema. Server startup and the maintenance
 commands also refuse a schema that holds no migrated corpus. Server startup,
 cleanup and `grant-catalog -migrate` migrate it, so create the schema beforehand
@@ -283,9 +284,14 @@ and give the migrating login `USAGE` and `CREATE` on it. One database can hold
 several migrated corpora, each selected by its own `DATABASE_SCHEMA`.
 
 Without `DATABASE_SCHEMA`, keep the metadata schema first in the search path,
-ahead of every schema the runtime can write to. The service then binds to the
-schema of the resolved gate and refuses when the gate and the vector state
-resolve to different schemas.
+ahead of every schema the runtime can write to. Admission, freeze, thaw and
+each reindex generation operation then bind to the schema of the resolved gate
+and refuse when the gate and the vector state resolve to different schemas. A
+generation operation binds when it takes the generation lock, so the vector
+state and generation registry statements of its staging writes, verification,
+cleanup and activation, and the job and deletion counts of activation, stay on
+that schema. Staging ledger checkpoints, the quiesce and readiness reports and
+the other metadata statements still resolve through the search path.
 
 - Extension types and operators still resolve through the rest of the path.
 - Migrations take a database-wide advisory lock, so corpora that share a
