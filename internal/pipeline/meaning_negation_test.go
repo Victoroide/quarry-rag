@@ -1,10 +1,14 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -297,6 +301,26 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		}
 	})
 
+	t.Run("existential ない and ある", func(t *testing.T) {
+		// The predicate itself is negated, so ある is the counterpart at the same
+		// position: after a particle, after a Han noun, and as the third
+		// alternative after 必要.
+		for _, tt := range []struct{ negated, plain string }{
+			{"倉庫に在庫がない。", "倉庫に在庫がある。"},
+			{"変更の必要はない。", "変更の必要はある。"},
+			{"資料は手元にない。", "資料は手元にある。"},
+			{"この設定で問題ない。", "この設定で問題ある。"},
+			{"結果と関係ない。", "結果と関係ある。"},
+			{"その案には意味がない。", "その案には意味がある。"},
+			{"変更が必要ない。", "変更が必要ある。"},
+			{"その案には意味もない。", "その案には意味もある。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+		c.assertNegation(t, "無線端末が必要ない期間は交換する。", "無線端末が必要な期間は交換する。")
+		c.assertEquivalent(t, "在庫がない。", "在庫が少ない。")
+	})
+
 	t.Run("polite negation", func(t *testing.T) {
 		c.assertNegation(t, "備品は貸し出しません。", "備品は貸し出します。")
 		c.assertEquivalent(t, "備品は貸し出しません。", "備品は貸し出しません。")
@@ -375,4 +399,131 @@ func TestJapanesePredicateNegation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestDiverseSelectionDenseNegatorEvidence(t *testing.T) {
+	for _, tt := range []struct {
+		name                                   string
+		c                                      densePairContext
+		first, lexical, negated, complementary string
+	}{
+		{
+			name:          "korean",
+			c:             koreanPair,
+			first:         "상자 안 전체를 확인했다. 업무를 합니다.",
+			lexical:       "상자 내부 전체를 확인했다. 업무를 합니다.",
+			negated:       "상자 안 전체를 확인했다. 업무를 안 합니다.",
+			complementary: "철도 배송에는 서명된 수령증이 필요합니다.",
+		},
+		{
+			name:          "japanese",
+			c:             japanesePair,
+			first:         "資料を捨てるのはもったいない。この書類は提出できる。",
+			lexical:       "資料を捨てるのは惜しい。この書類は提出できる。",
+			negated:       "資料を捨てるのはもったいない。この書類は提出できない。",
+			complementary: "鉄道便の配送には署名入りの受領書が必要です。",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			chunks := func(variant string) []domain.ScoredChunk {
+				return []domain.ScoredChunk{
+					{Chunk: domain.Chunk{ID: "first", DocumentID: "doc-a", Text: textutil.NormalizeForIngest(tt.c.lead + tt.first + tt.c.tail)}, Score: .99},
+					{Chunk: domain.Chunk{ID: "variant", DocumentID: "doc-b", Text: textutil.NormalizeForIngest(tt.c.lead + variant + tt.c.tail)}, Score: .95},
+					{Chunk: domain.Chunk{ID: "other", DocumentID: "doc-c", Text: tt.complementary}, Score: .70},
+				}
+			}
+			ids := func(ctx context.Context, in []domain.ScoredChunk, policy string) ([]domain.ChunkID, error) {
+				selected, _, err := trimChunksForSynthesis(ctx, in, 1000, .55, policy, nil)
+				out := make([]domain.ChunkID, len(selected))
+				for i, s := range selected {
+					out[i] = s.Chunk.ID
+				}
+				return out, err
+			}
+			wantLexical := []domain.ChunkID{"first", "other", "variant"}
+			wantNegated := []domain.ChunkID{"first", "variant", "other"}
+
+			// Both variants sit above the overlap threshold, so only the
+			// meaning-bearing check can lift the penalty.
+			first := extractContextShingles(sanitizeExcerpt(tt.c.lead + tt.first + tt.c.tail))
+			for _, variant := range []string{tt.lexical, tt.negated} {
+				covered := make(map[uint64]struct{}, len(first))
+				for _, h := range first {
+					covered[h] = struct{}{}
+				}
+				shingles := extractContextShingles(sanitizeExcerpt(tt.c.lead + variant + tt.c.tail))
+				shared := 0
+				for _, h := range shingles {
+					if _, ok := covered[h]; ok {
+						shared++
+					}
+				}
+				require.GreaterOrEqual(t, float64(shared)/float64(len(shingles)), meaningBearingOverlapThreshold, variant)
+			}
+
+			got, err := ids(t.Context(), chunks(tt.lexical), config.SynthesisContextPolicyDiverse)
+			require.NoError(t, err)
+			assert.Equal(t, wantLexical, got, "lexical paraphrase yields to the complementary passage")
+			got, err = ids(t.Context(), chunks(tt.negated), config.SynthesisContextPolicyDiverse)
+			require.NoError(t, err)
+			assert.Equal(t, wantNegated, got, "true negation is kept")
+
+			// Ranked selection keeps the rank order for both inputs.
+			for _, variant := range []string{tt.lexical, tt.negated} {
+				got, err = ids(t.Context(), chunks(variant), config.SynthesisContextPolicyRanked)
+				require.NoError(t, err)
+				assert.Equal(t, wantNegated, got, "ranked")
+			}
+
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err = ids(canceled, chunks(tt.negated), config.SynthesisContextPolicyDiverse)
+			require.ErrorIs(t, err, context.Canceled)
+
+			// Repeated and concurrent selections share no state.
+			var wg sync.WaitGroup
+			for i := range 16 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					variant, want := tt.lexical, wantLexical
+					if i%2 == 1 {
+						variant, want = tt.negated, wantNegated
+					}
+					for range 4 {
+						got, err := ids(t.Context(), chunks(variant), config.SynthesisContextPolicyDiverse)
+						assert.NoError(t, err)
+						assert.Equal(t, want, got)
+					}
+				}()
+			}
+			wg.Wait()
+		})
+	}
+}
+
+// BenchmarkDenseNegatorOccurrences compares bodies that fill the occurrence
+// cap with ambiguous endings. Doubling the body must not double the work more
+// than the cap allows.
+func BenchmarkDenseNegatorOccurrences(b *testing.B) {
+	for _, tt := range []struct {
+		name, negated, plain string
+	}{
+		{"korean", "구역%d에 안 간다. ", "구역%d에 간다. "},
+		{"japanese", "区画%dには行かない。", "区画%dには行く。"},
+	} {
+		for _, n := range []int{16, 32} {
+			var negated, plain strings.Builder
+			for i := range n {
+				fmt.Fprintf(&negated, tt.negated, i)
+				fmt.Fprintf(&plain, tt.plain, i)
+			}
+			b.Run(fmt.Sprintf("%s/%d", tt.name, n), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					meaningBearingDifference(negated.String(), plain.String(), false)
+				}
+			})
+		}
+	}
 }

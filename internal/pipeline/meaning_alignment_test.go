@@ -109,6 +109,22 @@ func TestMeaningBearingCaps(t *testing.T) {
 
 func FuzzMeaningBearingDifference(f *testing.F) {
 	f.Add("", "", false)
+	const koreanLead, japaneseLead = "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. ", "総務部は申請書と機器管理同意書を毎週確認します。"
+	f.Add(koreanLead+"상자 안 전체를 확인했다.", koreanLead+"상자 내부 전체를 확인했다.", false)
+	f.Add(koreanLead+"상자 내부 전체를 확인했다.", koreanLead+"상자 안 전체를 확인했다.", true)
+	f.Add(japaneseLead+"資料を捨てるのはもったいない。", japaneseLead+"資料を捨てるのは惜しい。", false)
+	f.Add(japaneseLead+"資料を捨てるのは惜しい。", japaneseLead+"資料を捨てるのはもったいない。", true)
+	f.Add(koreanLead+"학교에 안 간다. 다음", koreanLead+"학교에 간다. 다음", false)
+	f.Add("업무를 안\n합니다.", "업무를 \xff합니다.", true)
+	f.Add("상자 안 \xff확인했다", "상자 \xed\xa0\x80 확인했다", false)
+	f.Add("彼は\n来ない", "彼は\n来る", false)
+	f.Add("彼は\u2029来ない。", "彼は 来る。", true)
+	f.Add(strings.Repeat("안 간다 ", 40), strings.Repeat("간다 ", 40), false)
+	f.Add(strings.Repeat("行かない。", 40), strings.Repeat("行く。", 40), true)
+	f.Add(strings.Repeat("な", 2000)+"い", strings.Repeat("あ", 2000)+"ない", false)
+	f.Add(strings.Repeat("못", 1500), strings.Repeat("못 합니다 ", 30), false)
+	f.Add(strings.Repeat("안", 1500)+" 합니다", strings.Repeat("한", 1500)+" 합니다", true)
+	f.Add("ｶﾀﾛｸﾞを見ない。\xff", "カタログを見る。\xe3\x81", false)
 	f.Add("已登记人员不获批准。", "已登记人员获批准。", false)
 	f.Add("Contract expires on 2026-03-15.", "Contract expires on 2026-04-15.", true)
 	f.Add("賛成しない。 \u200b Page 3.", "賛成する。 Page 2.", false)
