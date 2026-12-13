@@ -1138,7 +1138,17 @@ type meaningSignals struct {
 	terms   map[string]struct{}
 	han     []int
 	index   *anchorIndex
+
+	// anchors maps the exact context around each nonincidental number to how
+	// often each normalized value appears there. It is built when first
+	// compared.
+	anchors     map[numberAnchorKey]map[string]int
+	anchorsDone bool
 }
+
+// numberAnchorKey is the normalized text on both sides of a number. A window
+// shorter than numberAnchorWidth only sits at an edge of its body.
+type numberAnchorKey struct{ left, right string }
 
 type numberToken struct {
 	start, end int
@@ -1526,8 +1536,8 @@ func extractViewSignals(body, lines string) meaningSignals {
 }
 
 func hasMeaningBearingSignalDiff(cand, exc *meaningSignals, candidateCut bool) bool {
-	return termsDiffer(cand, exc) || hanEdited(cand, exc) || numberEdited(cand, exc) ||
-		!candidateCut && (termsDiffer(exc, cand) || hanEdited(exc, cand) || numberEdited(exc, cand))
+	return termsDiffer(cand, exc) || hanEdited(cand, exc) || numberEdited(cand, exc) || localNumberReplacement(cand, exc, candidateCut) ||
+		!candidateCut && (termsDiffer(exc, cand) || hanEdited(exc, cand) || numberEdited(exc, cand) || localNumberReplacement(exc, cand, false))
 }
 
 // termsDiffer reports whether x has a listed term that y lacks, or an
@@ -1583,6 +1593,91 @@ func numberEdited(x, y *meaningSignals) bool {
 		}
 	}
 	return false
+}
+
+// localNumberReplacement reports whether both texts hold, at the same anchor
+// pair, a value the other holds there less often. A value that y holds at
+// another anchor, in an incidental span, or anywhere else never satisfies the
+// slot. A row that only one text holds at a pair was removed, or its
+// surrounding words changed, so nothing was replaced there and the pair keeps
+// the overlap penalty. Rows that share both anchors and the same values cannot
+// be told apart, so they keep it too. When xCut is set, x ends where
+// its body was cut, so a number whose right anchor reaches that end has lost
+// its right context and is not compared.
+func localNumberReplacement(x, y *meaningSignals, xCut bool) bool {
+	if !x.hasEligibleNumber() || !y.hasEligibleNumber() {
+		return false
+	}
+	other := y.numberAnchors()
+	for key, values := range x.numberAnchors() {
+		if xCut && utf8.RuneCountInString(key.right) < numberAnchorWidth {
+			continue
+		}
+		known, ok := other[key]
+		if !ok {
+			continue
+		}
+		if surplus(values, known) && surplus(known, values) {
+			return true
+		}
+	}
+	return false
+}
+
+// surplus reports whether a holds some value more often than b.
+func surplus(a, b map[string]int) bool {
+	for value, n := range a {
+		if n > b[value] {
+			return true
+		}
+	}
+	return false
+}
+
+func (x *meaningSignals) hasEligibleNumber() bool {
+	return slices.ContainsFunc(x.tokens, func(t numberToken) bool { return !t.class.incidental() })
+}
+
+// numberAnchors counts the normalized values of the nonincidental numbers by
+// the five runes before and after each one.
+func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
+	if x.anchorsDone {
+		return x.anchors
+	}
+	x.anchorsDone = true
+	var value []rune
+	for _, token := range x.tokens {
+		if token.class.incidental() || token.start >= token.end {
+			continue
+		}
+		key := numberAnchorKey{
+			left:  string(x.runes[max(0, token.start-numberAnchorWidth):token.start]),
+			right: string(x.runes[token.end:min(len(x.runes), token.end+numberAnchorWidth)]),
+		}
+		if key == (numberAnchorKey{}) {
+			continue
+		}
+		value = value[:0]
+		for _, r := range x.runes[token.start:token.end] {
+			switch {
+			case r == ' ':
+			case isNumberRangeDash(r) || r == '—':
+				value = append(value, '-')
+			default:
+				value = append(value, r)
+			}
+		}
+		if x.anchors == nil {
+			x.anchors = make(map[numberAnchorKey]map[string]int)
+		}
+		values := x.anchors[key]
+		if values == nil {
+			values = make(map[string]int, 1)
+			x.anchors[key] = values
+		}
+		values[string(value)]++
+	}
+	return x.anchors
 }
 
 func (t numberToken) hasNewRun(numbers map[string]struct{}) bool {
