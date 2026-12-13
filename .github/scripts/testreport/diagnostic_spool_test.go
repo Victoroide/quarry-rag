@@ -13,7 +13,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -616,14 +618,117 @@ func testDiagnosticSpillTempInvocation(t *testing.T) {
 	}
 }
 
-const reportProcess = "QUARRY_TESTREPORT_PROCESS"
+const (
+	reportProcess = "QUARRY_TESTREPORT_PROCESS"
+	// reportAllocFile names the file where the reporter process writes the
+	// number of bytes it allocated, which switches the process to measuring.
+	reportAllocFile = "QUARRY_TESTREPORT_ALLOC_FILE"
+)
 
 func TestDiagnosticSpillProcess(*testing.T) {
 	if os.Getenv(reportProcess) != "1" {
 		return
 	}
+	if path := os.Getenv(reportAllocFile); path != "" {
+		os.Exit(measuredReport(path))
+	}
 	os.Args = []string{"testreport", "-diagnostic-spill"}
 	main()
+}
+
+// measuredReport runs the reporter as the command does and writes the bytes it
+// allocated to path. Allocated bytes accumulate and do not fall when the
+// collector runs, so they vary far less between runs than the resident set.
+func measuredReport(path string) int {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	status := reportMain([]string{"-diagnostic-spill"}, os.Stdin, os.Stdout, os.Stderr)
+	runtime.ReadMemStats(&after)
+	if err := writeAllocationCount(path, after.TotalAlloc-before.TotalAlloc); err != nil {
+		printf(os.Stderr, "testreport: write allocation count: %v\n", err)
+		return 3
+	}
+	return status
+}
+
+func writeAllocationCount(path string, allocated uint64) error {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.WriteFile(filepath.Base(path), []byte(strconv.FormatUint(allocated, 10)+"\n"), 0o600)
+}
+
+// readAllocationCount reads the file that writeAllocationCount wrote.
+func readAllocationCount(path string) (uint64, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(filepath.Base(path))
+	if err != nil {
+		return 0, err
+	}
+	text, ok := strings.CutSuffix(string(data), "\n")
+	if !ok {
+		return 0, fmt.Errorf("allocation count %q does not end with a newline", data)
+	}
+	return strconv.ParseUint(text, 10, 64)
+}
+
+// runMeasuredReport starts the measuring reporter process on a passing stream
+// and returns its exit status and standard error.
+func runMeasuredReport(t *testing.T, executable, allocFile string) (status int, stderr string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestDiagnosticSpillProcess$")
+	cmd.Env = append(os.Environ(), reportProcess+"=1", reportAllocFile+"="+allocFile)
+	var diagnostics bytes.Buffer
+	cmd.Stdin = strings.NewReader(stream(t,
+		event{Action: "output", Package: "a", Test: "TestA", Output: "test output\n"},
+		event{Action: "pass", Package: "a", Test: "TestA"},
+		event{Action: "pass", Package: "a"},
+	))
+	cmd.Stdout, cmd.Stderr = io.Discard, &diagnostics
+	runErr := cmd.Run()
+	var exited *exec.ExitError
+	switch {
+	case runErr == nil:
+		return 0, diagnostics.String()
+	case errors.As(runErr, &exited):
+		return exited.ExitCode(), diagnostics.String()
+	}
+	t.Fatalf("run the measuring reporter process: %v", runErr)
+	return -1, ""
+}
+
+func measuringExecutable(t *testing.T) string {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return executable
+}
+
+func TestMeasuredReportWritesAllocatedBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alloc")
+	if status, stderr := runMeasuredReport(t, measuringExecutable(t), path); status != 0 {
+		t.Fatalf("measuring reporter exit %d, stderr %q", status, stderr)
+	}
+	count, err := readAllocationCount(path)
+	if err != nil || count == 0 {
+		t.Fatalf("allocation count = %d, %v, want a positive decimal count and a newline", count, err)
+	}
+}
+
+func TestMeasuredReportWriteFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "alloc")
+	status, stderr := runMeasuredReport(t, measuringExecutable(t), path)
+	if status != 3 || stderr == "" {
+		t.Fatalf("exit %d, stderr %q, want status 3 and a message", status, stderr)
+	}
 }
 
 type testReportProcess struct {

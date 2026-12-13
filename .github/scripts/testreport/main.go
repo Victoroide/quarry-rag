@@ -18,15 +18,22 @@ import (
 )
 
 func main() {
-	o, ok := parseOptions(os.Args[1:], os.Stderr)
+	os.Exit(reportMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+// reportMain runs the command with the given arguments and streams and returns
+// its exit status. The process measurements in the tests run it, so that they
+// cover the same steps as the command.
+func reportMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	o, ok := parseOptions(args, stderr)
 	if !ok {
-		os.Exit(2)
+		return 2
 	}
 	if o.spill {
 		// A closed standard stream must reach the writer and spool cleanup.
 		signal.Ignore(syscall.SIGPIPE)
 	}
-	os.Exit(runReport(o, os.Stdin, os.Stdout, os.Stderr, createDiagnosticSpool, spoolLimit))
+	return runReport(o, stdin, stdout, stderr, createDiagnosticSpool, spoolLimit)
 }
 
 func parseOptions(args []string, stderr io.Writer) (options, bool) {
