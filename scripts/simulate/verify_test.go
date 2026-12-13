@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"syscall"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +34,36 @@ func isolatePostgresEnv(t *testing.T) {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))
 	}
+}
+
+func TestIsolatePostgresEnvClearsInheritedSettings(t *testing.T) {
+	// No sslmode: the default applies unless an inherited setting changes it.
+	fixture := (&url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(fixtureUser, fixturePassword),
+		Host:   net.JoinHostPort(fixtureHost, "5432"),
+		Path:   "/" + fixtureDatabase,
+	}).String()
+	for _, name := range postgresConfigEnvVars {
+		t.Setenv(name, "quarry-invalid")
+	}
+	_, err := pgxpool.ParseConfig(fixture)
+	require.Error(t, err, "the inherited settings must break parsing before isolation")
+
+	isolatePostgresEnv(t)
+	for _, name := range postgresConfigEnvVars {
+		_, set := os.LookupEnv(name)
+		require.False(t, set, name)
+	}
+	cfg, err := pgxpool.ParseConfig(fixture)
+	require.NoError(t, err)
+	require.Equal(t, fixtureHost, cfg.ConnConfig.Host)
+	require.Equal(t, uint16(5432), cfg.ConnConfig.Port)
+	// The default sslmode=prefer tries TLS first and then one plain fallback, so
+	// no inherited PGSSLMODE applies.
+	require.NotNil(t, cfg.ConnConfig.TLSConfig)
+	require.Len(t, cfg.ConnConfig.Fallbacks, 1)
+	require.Nil(t, cfg.ConnConfig.Fallbacks[0].TLSConfig)
 }
 
 type scanStep struct {
