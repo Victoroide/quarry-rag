@@ -512,7 +512,7 @@ func TestGenerationActivationCanceledParentStillRollsBack(t *testing.T) {
 			}
 			err := activationResult(t, result, deadline)
 			require.ErrorIs(t, err, context.Canceled)
-			require.ErrorContains(t, err, "postgres: read vector state: ")
+			require.ErrorContains(t, err, `postgres: read generation "g2": `)
 			assertActivationRollbackContext(ctx, t, trace)
 			state, err := owner.VectorState(t.Context())
 			require.NoError(t, err)

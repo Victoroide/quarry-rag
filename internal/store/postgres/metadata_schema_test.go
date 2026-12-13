@@ -353,9 +353,11 @@ func TestMetadataSchemaUnsetKeepsResolvedGateRule(t *testing.T) {
 	require.Equal(t, 1, resolving(bound))
 }
 
-func TestMetadataSchemaUnsetKeepsFreezeStateReadUnqualified(t *testing.T) {
+func TestMetadataSchemaFreezeStateReads(t *testing.T) {
 	f := newMetadataFixture(t, "Mixed Metadata")
-	stateRead := func(schema string) string {
+	// stateReads returns the fixture guard's state read and the already-frozen
+	// report's state read, in that order.
+	stateReads := func(schema string) []string {
 		ctx := t.Context()
 		tracer := &metadataStatementTracer{}
 		writer := f.login(t, schema, WithQueryTracer(tracer))
@@ -365,16 +367,22 @@ func TestMetadataSchemaUnsetKeepsFreezeStateReadUnqualified(t *testing.T) {
 		defer func() { require.NoError(t, writer.ThawWriters(ctx)) }()
 		before := len(tracer.snapshot())
 		require.ErrorContains(t, writer.FreezeWriters(ctx, "second"), "already frozen")
+		var reads []string
 		for _, statement := range tracer.snapshot()[before:] {
 			if strings.Contains(statement, vectorStateColumns) {
-				return statement
+				reads = append(reads, statement)
 			}
 		}
-		require.FailNow(t, "the already-frozen path did not read the vector state")
-		return ""
+		require.Len(t, reads, 2, "the fixture guard and the already-frozen report each read the vector state")
+		return reads
 	}
-	require.True(t, strings.HasSuffix(stateRead(""), " FROM vector_state"), "without the setting the read stays unqualified")
-	require.True(t, strings.HasSuffix(stateRead("Mixed Metadata"), `"Mixed Metadata".vector_state`), "with the setting the read names the bound schema")
+	const resolved = ` FROM "Mixed Metadata".vector_state`
+	unset := stateReads("")
+	require.True(t, strings.HasSuffix(unset[0], resolved), "without the setting the fixture guard reads the state through the resolved schema")
+	require.True(t, strings.HasSuffix(unset[1], " FROM vector_state"), "without the setting the already-frozen report stays unqualified")
+	for _, read := range stateReads("Mixed Metadata") {
+		require.True(t, strings.HasSuffix(read, resolved), "with the setting every state read names the bound schema")
+	}
 }
 
 func TestMetadataSchemaReindexAndWriterOperationGrants(t *testing.T) {
