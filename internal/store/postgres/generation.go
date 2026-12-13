@@ -605,8 +605,14 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 	if schemaErr != nil {
 		return schemaErr
 	}
-	// Admissions are blocked now, so no fixture can appear before the freeze is published.
-	if fixtureErr := requireServiceableFixtures(ctx, tx, c.prefix, generation); fixtureErr != nil {
+	// Admissions are blocked now, so no fixture can appear before the freeze is
+	// published. The guard reads the state the freeze publishes to, through the
+	// resolved schema and never through the search path.
+	current, err := readVectorState(ctx, tx, schema)
+	if err != nil {
+		return err
+	}
+	if fixtureErr := requireServiceableFixtures(ctx, tx, current.Active, generation); fixtureErr != nil {
 		return fixtureErr
 	}
 	// The admission lock does not prevent DDL from changing name resolution
@@ -794,13 +800,11 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 // bound store, and the replicas of the previous generation are fenced after the
 // switch. An unknown legacy binding matches no store. Deleting a fixture by its
 // original receipt retires the reservation, so it no longer blocks the switch.
-// A generation that is unregistered or already active changes nothing.
-func requireServiceableFixtures(ctx context.Context, q queryRower, prefix, generation string) error {
-	state, err := readVectorState(ctx, q, prefix)
-	if err != nil {
-		return err
-	}
-	if state.Active == generation {
+// A generation that is unregistered or already active changes nothing. active
+// is the generation recorded in the vector state the caller locks or publishes
+// to, so a vector_state elsewhere on the search path cannot skip the check.
+func requireServiceableFixtures(ctx context.Context, q queryRower, active, generation string) error {
+	if active == generation {
 		return nil
 	}
 	target, err := readGeneration(ctx, q, generation, "")
@@ -866,7 +870,7 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if freezeErr := frozenFor(state, name); freezeErr != nil {
 		return freezeErr
 	}
-	if fixtureErr := requireServiceableFixtures(ctx, tx, f.prefix, name); fixtureErr != nil {
+	if fixtureErr := requireServiceableFixtures(ctx, tx, state.Active, name); fixtureErr != nil {
 		return fixtureErr
 	}
 	quiesce, err := readWriterQuiesce(ctx, tx, f.prefix, window)
