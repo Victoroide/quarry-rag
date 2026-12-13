@@ -346,6 +346,21 @@ func TestVerifyDatabaseRejectsAmbiguousEnvFileValues(t *testing.T) {
 			content:    "DATABASE_URL=\"'" + uri + "'\"\n",
 			wantDetail: ".env: DATABASE_URL must start with a URL scheme or a connection keyword",
 		},
+		{
+			name:       "colon",
+			content:    "DATABASE_URL: " + uri + "\n",
+			wantDetail: ".env: line 1: replace DATABASE_URL: with DATABASE_URL=",
+		},
+		{
+			name:       "bom-colon",
+			content:    byteOrderMark + "DATABASE_URL: " + uri + "\n",
+			wantDetail: ".env: line 1: replace DATABASE_URL: with DATABASE_URL=",
+		},
+		{
+			name:       "bare-key",
+			content:    "OTHER=1\nDATABASE_URL\n",
+			wantDetail: ".env: line 2: DATABASE_URL has no =",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := runVerifyDatabaseEnv(t, tc.content)
@@ -353,6 +368,23 @@ func TestVerifyDatabaseRejectsAmbiguousEnvFileValues(t *testing.T) {
 			require.Contains(t, run.output, tc.wantDetail)
 			require.NotContains(t, run.output, "postgres: ping:")
 			require.NotContains(t, run.output, ".s.PGSQL")
+		})
+	}
+}
+
+func TestVerifyDatabaseReadsEnvFileAfterByteOrderMark(t *testing.T) {
+	uri := fixtureURIDSN(unreachablePort, "")
+	for _, tc := range []struct {
+		name       string
+		lineEnding string
+	}{
+		{name: "lf", lineEnding: "\n"},
+		{name: "crlf", lineEnding: "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runVerifyDatabaseEnv(t, byteOrderMark+"DATABASE_URL="+uri+tc.lineEnding)
+			requireCleanFailure(t, run)
+			require.NotContains(t, run.output, "WARNING: DATABASE_URL not found")
 		})
 	}
 }
@@ -507,6 +539,17 @@ func TestVerifyDatabaseRejectsInvalidSchema(t *testing.T) {
 			wantDetail: ".env: line 2: DATABASE_SCHEMA has an unmatched quote",
 			forbid:     []string{"Secret One"},
 		},
+		{
+			name:       "schema_colon",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA: corpus_marker\n",
+			wantDetail: ".env: line 2: replace DATABASE_SCHEMA: with DATABASE_SCHEMA=",
+			forbid:     []string{"corpus_marker"},
+		},
+		{
+			name:       "schema_bare_key",
+			content:    "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA\n",
+			wantDetail: ".env: line 2: DATABASE_SCHEMA has no =",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := runVerifyDatabaseEnv(t, tc.content)
@@ -637,6 +680,14 @@ func TestVerifyDatabaseReadsBoundSchema(t *testing.T) {
 		verifyConfiguredDatabase(t.Context())
 		require.Equal(t, originalTotal, total, "verification reported a failed scenario")
 		require.Equal(t, originalPassed, passed)
+	})
+
+	t.Run("byte_order_mark", func(t *testing.T) {
+		content := byteOrderMark + "DATABASE_SCHEMA=\"" + f.boundSchema + "\"\nDATABASE_URL=\"" + f.dsn + "\"\n"
+		run := runVerifyDatabaseEnv(t, content, docEnv...)
+		require.Contains(t, run.output, "Postgres verification: PASSED")
+		require.NotContains(t, run.output, "WARNING: DATABASE_URL not found")
+		require.NotContains(t, run.output, "RESULT:   FAIL")
 	})
 
 	t.Run("unbound", func(t *testing.T) {
