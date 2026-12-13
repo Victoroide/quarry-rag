@@ -38,6 +38,9 @@ jobs:
           build-mode: manual
       - name: Build packages
         run: go build ./... ./.github/scripts/testreport
+      - name: Build the diagrams module
+        working-directory: tools/diagrams
+        run: go build ./...
       - name: Analyze
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
