@@ -9,7 +9,7 @@ import (
 // closed: a line with any other token is not a reference line, so a reference
 // can never absorb a quantity, unit or count from other text.
 //
-//	line    = segment { sep segment }
+//	line    = segment { sep segment } [ "." ]                  the period attached
 //	sep     = "|" | "·" | "•" | "," | ";" | SP dash SP        dash = "-" | "–" | "—"
 //	segment = page | cjk | copy | framed
 //	page    = label num [ total ] [ [ "," ] continued ]
@@ -17,11 +17,11 @@ import (
 //	num     = dotted [ rangeDash dotted ]                       rangeDash = "-" | "–"
 //	dotted  = DIGITS { "." DIGITS }                             dots attached
 //	total   = "/" DIGITS | totalWord DIGITS
-//	cjk     = ordinal [ [ "/" ] "共" DIGITS ( "页" | "頁" ) ]
+//	cjk     = ordinal [ [ "/" | "," ] "共" DIGITS ( "页" | "頁" ) ]
 //	ordinal = ( "第" | "제" ) DIGITS suffix | DIGITS ( suffix | "ページ目" )
 //	copy    = cue [ cue2 ] YEAR4 [ rangeDash ( YEAR4 | YEAR2 ) ]
 //	cue     = "copyright" | "©"                                 cue2 = "©" | "(" "c" ")"
-//	framed  = dash DIGITS dash                                  the same dash twice
+//	framed  = dash ( DIGITS | page ) dash                       the same dash twice
 //
 // Words are lowercase, and the only whitespace is one space.
 
@@ -79,6 +79,11 @@ func parseReferenceLine(runes []rune, lexemes []numberLexeme, segments []referen
 		}
 		segments = append(segments, referenceSegment{p.tokens[i].start, p.tokens[end-1].end, class})
 		if end == len(p.tokens) {
+			return segments, true
+		}
+		// One attached period may end the line.
+		if end == len(p.tokens)-1 && p.mark(end) == '.' && p.attached(end) {
+			segments[len(segments)-1].end = p.tokens[end].end
 			return segments, true
 		}
 		if i = p.separator(end); i < 0 || i == len(p.tokens) {
@@ -304,7 +309,7 @@ func (p *referenceParser) cjk(i int) int {
 		return -1
 	}
 	k := j
-	if p.mark(k) == '/' {
+	if r := p.mark(k); r == '/' || r == ',' {
 		k++
 	}
 	if p.word(k, "共") && p.digits(k+1) > 0 && p.word(k+2, referenceChinesePages...) {
@@ -350,9 +355,22 @@ func (p *referenceParser) symbolCue(i int) int {
 	return -1
 }
 
+// framed returns the end of a number or a labeled page framed by the same
+// dash on both sides, or -1.
 func (p *referenceParser) framed(i int) int {
-	if p.digits(i+1) > 0 && p.mark(i+2) == p.mark(i) {
-		return i + 3
+	j := i + 1
+	switch {
+	case p.digits(j) > 0:
+		j++
+	case p.word(j, referencePageWords...) || p.word(j, referencePageAbbreviation...):
+		if j = p.page(j); j < 0 {
+			return -1
+		}
+	default:
+		return -1
 	}
-	return -1
+	if p.mark(j) != p.mark(i) {
+		return -1
+	}
+	return j + 1
 }
