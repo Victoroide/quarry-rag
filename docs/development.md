@@ -49,7 +49,7 @@ go test -short -race -count=1 ./...
 
 The `internal/api/handler` tests use `awaitSignal` to wait for asynchronous events up to the test deadline. The stream disconnect fixture waits for the provider to acknowledge readiness before canceling the client. Queue and health probe concurrency checks and the Pinecone attempt-deadline visibility check use `testing/synctest`, so their timers do not depend on runner speed; the visibility check serves requests through an in-memory transport.
 
-Tests that replace the default logger use `testutil.SetDefaultLogger` or `testutil.RestoreDefaultLogger`, which also restore the `log` package's writer and flags, and a unit test rejects direct swaps. These tests must not run in parallel with tests that log.
+Tests that replace the default logger use `testutil.SetDefaultLogger` or `testutil.RestoreDefaultLogger`, which also restore the `log` package's writer and flags, and a unit test rejects direct swaps in test files and in the non-test files of test helper packages (the subpackages of `internal/testutil`, `test/`, and any file that imports `testing`). These tests must not run in parallel with tests that log.
 
 Scope of unit tests:
 - **Chat token counting (`internal/llm/chat_pretokenization_test.go`)**: Compares both `cl100k_base` and `o200k_base` split boundaries and per-piece counts with a corpus recorded from tiktoken 0.14.0 (`internal/llm/testdata/chat_pretokenization.json`), regenerated with `internal/llm/testdata/chat_pretokenization.py` when the reference version changes.
