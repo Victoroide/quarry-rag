@@ -291,6 +291,35 @@ func isReferenceLineIn(view string) bool {
 	return ok && class == numberPage
 }
 
+func TestReferenceLineAfterWrappedInitial(t *testing.T) {
+	const before, after = "Inspectors reviewed the logs.", "Keep this copy."
+	classOf := func(t *testing.T, view, run string) numberClass {
+		t.Helper()
+		class, ok := tokenClassOf(extractMeaningSignals(view, true), run)
+		require.True(t, ok, "%q", view)
+		return class
+	}
+	t.Run("interior line after a wrapped initial", func(t *testing.T) {
+		view := provenView(before+"\nThe U.", "S. 48 states reported damaged pallets.", after)
+		assert.Equal(t, numberValue, classOf(t, view, "48"))
+	})
+	t.Run("paragraph break keeps the page reading", func(t *testing.T) {
+		view := before + "\nThe U.\n\nS. 48 states reported damaged pallets.\n" + after
+		assert.Equal(t, numberPage, classOf(t, view, "48"))
+	})
+	t.Run("footer line stays a reference line", func(t *testing.T) {
+		view := provenView(before+"\nPlan B.", "S. 48", after)
+		assert.Equal(t, numberPage, classOf(t, view, "48"))
+		assert.False(t, meaningBearingViewDifference(view, strings.Replace(view, "48", "49", 1), false))
+	})
+	t.Run("excerpts that differ in the count are kept", func(t *testing.T) {
+		view := provenView(before+"\nThe U.", "S. 48 states reported damaged pallets.", after)
+		other := strings.Replace(view, "48", "49", 1)
+		assert.True(t, meaningBearingViewDifference(view, other, false))
+		assert.True(t, meaningBearingViewDifference(other, view, false))
+	})
+}
+
 func TestReferenceLineEdges(t *testing.T) {
 	const line = "Page 3 of 48"
 	t.Run("previous line", func(t *testing.T) {
@@ -535,6 +564,10 @@ func FuzzMeaningSignalsProvenView(f *testing.F) {
 	f.Add("\n\n\n— 3 —\n")
 	f.Add("Done.\nPage 3 of 48\nA new section")
 	f.Add("Done.\n© 2024\nMs. Rivera")
+	f.Add("Done.\nThe U.\nS. 48 states reported damaged pallets.\nKeep this copy.")
+	f.Add("Done.\nThe U.S.\np. 12 lists the totals.\nKeep this copy.")
+	f.Add("Done.\nPlan B.\nS. 48\nKeep this copy.")
+	f.Add("Done.\nThe U.\n\nS. 48 states\n")
 	f.Fuzz(func(t *testing.T, text string) {
 		if len(text) > 16<<10 {
 			t.Skip()

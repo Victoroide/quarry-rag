@@ -129,6 +129,8 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 	f.Add("Contract expires on 2026-03-15.", "Contract expires on 2026-04-15.", true)
 	f.Add("賛成しない。 \u200b Page 3.", "賛成する。 Page 2.", false)
 	f.Add("Ⅷ ５０ \xff", "50", true)
+	f.Add("The U.\nS. 48 states reported damaged pallets.", "The U.\nS. 49 states reported damaged pallets.", false)
+	f.Add("See Appendix A.\np. 12 lists the totals.", "See Appendix A.\np. 13 lists the totals.", true)
 	f.Fuzz(func(t *testing.T, a, b string, cut bool) {
 		if len(a)+len(b) > 16<<10 {
 			t.Skip()
