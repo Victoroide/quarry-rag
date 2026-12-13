@@ -17,6 +17,8 @@ import (
 const requiredRaceCheck = "Test with race detection"
 
 type workflowStep struct {
+	Name  string            `yaml:"name"`
+	If    string            `yaml:"if"`
 	Shell string            `yaml:"shell"`
 	Env   map[string]string `yaml:"env"`
 	Run   string            `yaml:"run"`
@@ -79,6 +81,15 @@ func raceSuiteStep(job raceJob) (workflowStep, string, bool) {
 		}
 	}
 	return workflowStep{}, "", false
+}
+
+// raceSuiteIndex returns the position of the step that runs the race suite, or
+// -1 when the job has none.
+func raceSuiteIndex(job raceJob) int {
+	return slices.IndexFunc(job.Steps, func(step workflowStep) bool {
+		_, ok := raceSuiteCommand(step.Run)
+		return ok
+	})
 }
 
 func loadWorkflowJobs(t *testing.T) map[string]raceJob {
@@ -222,6 +233,119 @@ func checkDurabilityOrderingIsEnforced(t *testing.T, job raceJob) {
 	removed := raceJob{Steps: slices.Delete(slices.Clone(job.Steps), checkIndex, checkIndex+1)}
 	if err := checkDurabilityBeforeSuite(removed); err == nil {
 		t.Error("a workflow without the check was accepted")
+	}
+}
+
+// runnerCPUStep returns the index and step that print the runner's CPU model.
+func runnerCPUStep(job raceJob) (int, workflowStep, bool) {
+	for i, step := range job.Steps {
+		if strings.Contains(step.Run, `"$CPUINFO"`) && strings.Contains(step.Run, `echo "cpu: $model"`) {
+			return i, step, true
+		}
+	}
+	return -1, workflowStep{}, false
+}
+
+// checkRunnerCPUBeforeSuite requires an unconditional step that names the
+// runner's CPU model from /proc/cpuinfo, placed before the durability check and
+// before the step that runs the suite, so that the line is logged even when a
+// later step fails.
+func checkRunnerCPUBeforeSuite(job raceJob) error {
+	cpuIndex, cpu, ok := runnerCPUStep(job)
+	if !ok {
+		return errors.New("the race job must print the runner CPU model before the suite")
+	}
+	if got := cpu.Env["CPUINFO"]; got != "/proc/cpuinfo" {
+		return fmt.Errorf("the runner CPU step reads %q, want /proc/cpuinfo", got)
+	}
+	if cpu.If != "" {
+		return fmt.Errorf("the runner CPU step is conditional (%q) and must run in every race job", cpu.If)
+	}
+	suiteIndex := raceSuiteIndex(job)
+	if suiteIndex < 0 {
+		return errors.New("race job does not run the race suite")
+	}
+	if cpuIndex >= suiteIndex {
+		return fmt.Errorf("the runner CPU step is step %d and must come before the race suite at step %d", cpuIndex, suiteIndex)
+	}
+	for i, step := range job.Steps {
+		if strings.Contains(step.Run, "grep -Fx 'off off off'") && cpuIndex >= i {
+			return fmt.Errorf("the runner CPU step is step %d and must come before the durability check at step %d", cpuIndex, i)
+		}
+	}
+	return nil
+}
+
+// TestWorkflowNamesTheRunnerCPUBeforeTheSuite keeps every race job, including
+// a shard job added later that reuses the shared steps, printing its own runner
+// CPU model with the same script.
+func TestWorkflowNamesTheRunnerCPUBeforeTheSuite(t *testing.T) {
+	jobs := loadRaceJobs(t)
+	var firstID, firstScript string
+	for _, id := range sortedJobIDs(jobs) {
+		if err := checkRunnerCPUBeforeSuite(jobs[id]); err != nil {
+			t.Errorf("%s: %v", id, err)
+			continue
+		}
+		_, step, _ := runnerCPUStep(jobs[id])
+		if firstID == "" {
+			firstID, firstScript = id, step.Run
+			continue
+		}
+		if step.Run != firstScript {
+			t.Errorf("%s: the runner CPU script differs from the one in %s", id, firstID)
+		}
+	}
+}
+
+// TestRunnerCPUCheckMustPrecedeSuite proves the check rejects a job whose
+// runner CPU step runs after the suite, after the durability check, or is
+// missing, or conditional.
+func TestRunnerCPUCheckMustPrecedeSuite(t *testing.T) {
+	jobs := loadRaceJobs(t)
+	for _, id := range sortedJobIDs(jobs) {
+		t.Run(id, func(t *testing.T) {
+			job := jobs[id]
+			if err := checkRunnerCPUBeforeSuite(job); err != nil {
+				t.Fatalf("the workflow itself must satisfy the ordering: %v", err)
+			}
+			cpuIndex, _, _ := runnerCPUStep(job)
+			suiteIndex := raceSuiteIndex(job)
+
+			moved := raceJob{Steps: slices.Clone(job.Steps)}
+			cpu := moved.Steps[cpuIndex]
+			moved.Steps = slices.Delete(moved.Steps, cpuIndex, cpuIndex+1)
+			moved.Steps = slices.Insert(moved.Steps, suiteIndex, cpu) // after the suite, which shifted down by one
+			if err := checkRunnerCPUBeforeSuite(moved); err == nil {
+				t.Error("a runner CPU step placed after the suite was accepted")
+			}
+
+			afterCheck := raceJob{Steps: slices.Clone(job.Steps)}
+			cpu = afterCheck.Steps[cpuIndex]
+			afterCheck.Steps = slices.Delete(afterCheck.Steps, cpuIndex, cpuIndex+1)
+			checkIndex := slices.IndexFunc(afterCheck.Steps, func(step workflowStep) bool { return strings.Contains(step.Run, "grep -Fx 'off off off'") })
+			afterCheck.Steps = slices.Insert(afterCheck.Steps, checkIndex+1, cpu)
+			if err := checkRunnerCPUBeforeSuite(afterCheck); err == nil {
+				t.Error("a runner CPU step placed after the durability check was accepted")
+			}
+
+			removed := raceJob{Steps: slices.Delete(slices.Clone(job.Steps), cpuIndex, cpuIndex+1)}
+			if err := checkRunnerCPUBeforeSuite(removed); err == nil {
+				t.Error("a workflow without the runner CPU step was accepted")
+			}
+
+			conditional := raceJob{Steps: slices.Clone(job.Steps)}
+			conditional.Steps[cpuIndex].If = "failure()"
+			if err := checkRunnerCPUBeforeSuite(conditional); err == nil {
+				t.Error("a conditional runner CPU step was accepted")
+			}
+
+			elsewhere := raceJob{Steps: slices.Clone(job.Steps)}
+			elsewhere.Steps[cpuIndex].Env = map[string]string{"CPUINFO": "/etc/cpuinfo"}
+			if err := checkRunnerCPUBeforeSuite(elsewhere); err == nil {
+				t.Error("a runner CPU step that reads another file was accepted")
+			}
+		})
 	}
 }
 
