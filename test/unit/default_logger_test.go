@@ -19,7 +19,8 @@ import (
 
 // TestTestsSwapTheDefaultLoggerThroughTestutil rejects direct swaps of the
 // default slog logger or the standard log package's output and flags in test
-// files. Direct restores leave log writing into a finished test's buffer.
+// files and in the non-test files of test helper packages. Direct restores
+// leave log writing into a finished test's buffer.
 func TestTestsSwapTheDefaultLoggerThroughTestutil(t *testing.T) {
 	root, err := os.OpenRoot(filepath.Join("..", ".."))
 	require.NoError(t, err)
@@ -30,7 +31,7 @@ func TestTestsSwapTheDefaultLoggerThroughTestutil(t *testing.T) {
 	findings, checked, err := findDirectDefaultLoggerSwaps(root.FS())
 	require.NoError(t, err)
 	if checked < 50 {
-		t.Fatalf("found only %d Go test files; the walk does not cover the repository", checked)
+		t.Fatalf("found only %d Go test and helper files; the walk does not cover the repository", checked)
 	}
 	require.Empty(t, findings, "swap the default logger through internal/testutil")
 }
@@ -191,24 +192,51 @@ func f() { _ = Default() }
 
 	t.Run("walk includes hidden directories and exempts internal/testutil only", func(t *testing.T) {
 		swap := []byte("package p\nimport \"log/slog\"\nfunc f() { slog.SetDefault(slog.Default()) }\n")
+		swapWithTesting := []byte("package p\nimport (\n\t\"log/slog\"\n\t\"testing\"\n)\nvar _ testing.TB\nfunc f() { slog.SetDefault(slog.Default()) }\n")
 		findings, checked, err := findDirectDefaultLoggerSwaps(fstest.MapFS{
 			".git/ignored_test.go":                   {Data: swap},
 			"vendor/mod/ignored_test.go":             {Data: swap},
 			"testdata/ignored_test.go":               {Data: swap},
 			"nested/.git":                            {},
 			"nested/ignored_test.go":                 {Data: swap},
+			"internal/testutil/logger.go":            {Data: swapWithTesting},
 			"internal/testutil/logger_test.go":       {Data: swap},
 			"internal/testutil/pgtest/bad_test.go":   {Data: swap},
+			"internal/testutil/pgtest/helper.go":     {Data: swap},
+			"internal/testutil/pineconetest/http.go": {Data: swap},
+			"test/integration/helpers.go":            {Data: swap},
+			"internal/report/helper.go":              {Data: swapWithTesting},
+			"internal/report/service.go":             {Data: swap},
 			".github/scripts/testreport/bad_test.go": {Data: swap},
+			".github/scripts/testreport/main.go":     {Data: swap},
 			"cmd/server/main.go":                     {Data: swap},
 			"internal/api/clean_test.go":             {Data: []byte("package api\n")},
+			"internal/api/readme.txt":                {Data: swap},
 		})
 		require.NoError(t, err)
-		require.Equal(t, 3, checked)
+		require.Equal(t, 7, checked)
 		require.Equal(t, []string{
 			".github/scripts/testreport/bad_test.go:3: direct slog.SetDefault",
+			"internal/report/helper.go:7: direct slog.SetDefault",
 			"internal/testutil/pgtest/bad_test.go:3: direct slog.SetDefault",
+			"internal/testutil/pgtest/helper.go:3: direct slog.SetDefault",
+			"internal/testutil/pineconetest/http.go:3: direct slog.SetDefault",
+			"test/integration/helpers.go:3: direct slog.SetDefault",
 		}, findings)
+	})
+
+	t.Run("helper parse errors fail the walk", func(t *testing.T) {
+		for name, files := range map[string]fstest.MapFS{
+			"directory rule": {"internal/testutil/pgtest/broken.go": {Data: []byte("package p\nfunc (\n")}},
+			"test directory": {"test/integration/broken.go": {Data: []byte("package p\nfunc (\n")}},
+			"import rule":    {"internal/broken/helper.go": {Data: []byte("package p\nimport \"testing\"\nfunc (\n")}},
+			"broken imports": {"internal/broken/helper.go": {Data: []byte("package p\nimport (\n")}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, _, err := findDirectDefaultLoggerSwaps(files)
+				require.Error(t, err)
+			})
+		}
 	})
 }
 
@@ -232,15 +260,21 @@ func findDirectDefaultLoggerSwaps(repository fs.FS) (findings []string, checked 
 			}
 			return nil
 		}
-		if !strings.HasSuffix(name, "_test.go") {
-			return nil
-		}
-		if path.Dir(name) == "internal/testutil" {
+		if !strings.HasSuffix(name, ".go") || path.Dir(name) == "internal/testutil" {
 			return nil
 		}
 		data, readErr := fs.ReadFile(repository, name)
 		if readErr != nil {
 			return readErr
+		}
+		if !strings.HasSuffix(name, "_test.go") {
+			helper, helperErr := isTestHelperFile(name, data)
+			if helperErr != nil {
+				return helperErr
+			}
+			if !helper {
+				return nil
+			}
 		}
 		checked++
 		fileFindings, parseErr := detectDirectDefaultLoggerSwaps(name, data)
@@ -251,6 +285,30 @@ func findDirectDefaultLoggerSwaps(repository fs.FS) (findings []string, checked 
 		return nil
 	})
 	return findings, checked, err
+}
+
+// isTestHelperFile reports whether a non-test Go file belongs to a package that
+// only tests compile: a file below a subpackage of internal/testutil or below
+// test/, or any file that imports "testing". The imports-only parse keeps the
+// walk cheap for the production files it has to rule out.
+func isTestHelperFile(name string, src []byte) (bool, error) {
+	if strings.HasPrefix(name, "internal/testutil/") || strings.HasPrefix(name, "test/") {
+		return true, nil
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
+	if err != nil {
+		return false, err
+	}
+	for _, spec := range file.Imports {
+		importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
+		if unquoteErr != nil {
+			return false, unquoteErr
+		}
+		if importPath == "testing" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func detectDirectDefaultLoggerSwaps(filename string, src []byte) ([]string, error) {
