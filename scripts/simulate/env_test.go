@@ -397,15 +397,60 @@ func TestSanitizeDatabaseError(t *testing.T) {
 	isolatePostgresEnv(t)
 
 	ctx := t.Context()
-	pgErr := &pgconn.PgError{Code: "42P01", Message: `relation "Corpus A".documents does not exist`}
-	require.NoError(t, sanitizeDatabaseError(ctx, nil, "Corpus A"))
-	require.Equal(t, pgErr, sanitizeDatabaseError(ctx, pgErr, ""))
-	require.Equal(t, pgx.ErrNoRows, sanitizeDatabaseError(ctx, pgx.ErrNoRows, "Corpus A"))
+	forbiddenValues := []string{fixtureUser, fixturePassword, fixtureDatabase, fixtureHost, net.JoinHostPort(fixtureHost, unreachablePort), "db.example.test", "5432", "Corpus A", "does not exist"}
+	requireValueFree := func(t *testing.T, err error) {
+		t.Helper()
+		for _, rendered := range []string{err.Error(), fmt.Sprintf("%v", err), fmt.Sprintf("%+v", err)} {
+			for _, forbidden := range forbiddenValues {
+				require.NotContains(t, rendered, forbidden)
+			}
+		}
+	}
 
-	sanitized := sanitizeDatabaseError(ctx, pgErr, "Corpus A")
-	require.EqualError(t, sanitized, "query in DATABASE_SCHEMA failed (SQLSTATE 42P01)")
-	require.NotContains(t, sanitized.Error(), "Corpus A")
-	require.EqualError(t, sanitizeDatabaseError(ctx, fmt.Errorf("wrap: %w", pgErr), "Corpus A"), sanitized.Error())
+	require.NoError(t, sanitizeDatabaseError(ctx, nil))
+	require.Equal(t, pgx.ErrNoRows, sanitizeDatabaseError(ctx, pgx.ErrNoRows))
+	scanErr := nullDocTypeError()
+	require.Equal(t, scanErr, sanitizeDatabaseError(ctx, scanErr))
+
+	t.Run("statement_error_keeps_only_sqlstate", func(t *testing.T) {
+		pgErr := &pgconn.PgError{Code: "42P01", Message: `relation "Corpus A".documents does not exist`}
+		sanitized := sanitizeDatabaseError(ctx, pgErr)
+		require.EqualError(t, sanitized, "postgres: read: server error SQLSTATE 42P01")
+		require.ErrorIs(t, sanitized, pgstore.ErrConnect)
+		var kept *pgconn.PgError
+		require.ErrorAs(t, sanitized, &kept)
+		require.Equal(t, "42P01", kept.Code)
+		require.Empty(t, kept.Message)
+		requireValueFree(t, sanitized)
+		require.EqualError(t, sanitizeDatabaseError(ctx, fmt.Errorf("wrap: %w", pgErr)), sanitized.Error())
+	})
+
+	t.Run("server_message_with_a_host", func(t *testing.T) {
+		pgErr := &pgconn.PgError{Severity: "FATAL", Code: "08006", Message: "could not reach db.example.test:5432"}
+		sanitized := sanitizeDatabaseError(ctx, pgErr)
+		require.EqualError(t, sanitized, "postgres: read: server error SQLSTATE 08006")
+		requireValueFree(t, sanitized)
+	})
+
+	t.Run("invalid_sqlstate_is_dropped", func(t *testing.T) {
+		for _, code := range []string{"8006", "080066", "08oo6", "0800 ", "X'; --", ""} {
+			sanitized := sanitizeDatabaseError(ctx, &pgconn.PgError{Code: code, Message: "db.example.test:5432"})
+			require.EqualError(t, sanitized, "postgres: read: server error", code)
+			require.ErrorIs(t, sanitized, pgstore.ErrConnect, code)
+			require.NotErrorAs(t, sanitized, new(*pgconn.PgError), code)
+			require.NotContains(t, sanitized.Error(), "SQLSTATE", code)
+			requireValueFree(t, sanitized)
+		}
+	})
+
+	t.Run("joined_server_errors_collapse", func(t *testing.T) {
+		sanitized := sanitizeDatabaseError(ctx, errors.Join(
+			&pgconn.PgError{Code: "57P01", Message: "host db.example.test"},
+			&pgconn.PgError{Code: "57P01"},
+		))
+		require.EqualError(t, sanitized, "postgres: read: server error SQLSTATE 57P01")
+		requireValueFree(t, sanitized)
+	})
 
 	refused := refusedConnectError(t)
 	config, err := pgconn.ParseConfig(fixtureURIDSN(unreachablePort, ""))
@@ -417,27 +462,24 @@ func TestSanitizeDatabaseError(t *testing.T) {
 	require.ErrorAs(t, rejected, new(*pgconn.ConnectError))
 	require.ErrorAs(t, rejected, new(*pgconn.PgError))
 
-	for _, schema := range []string{"Corpus A", ""} {
-		for _, tc := range []struct {
-			err  error
-			want string
-		}{
-			{refused, "postgres: read: connection refused"},
-			{rejected, "postgres: read: server error SQLSTATE 57P03"},
-		} {
-			safeErr := sanitizeDatabaseError(ctx, tc.err, schema)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"refused", refused, "postgres: read: connection refused"},
+		{"rejected", rejected, "postgres: read: server error SQLSTATE 57P03"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			safeErr := sanitizeDatabaseError(ctx, tc.err)
 			require.EqualError(t, safeErr, tc.want)
 			require.ErrorIs(t, safeErr, pgstore.ErrConnect)
 			require.NotErrorAs(t, safeErr, new(*pgconn.ConnectError))
-			for _, forbidden := range []string{fixtureUser, fixturePassword, fixtureDatabase, fixtureHost, net.JoinHostPort(fixtureHost, unreachablePort)} {
-				require.NotContains(t, safeErr.Error(), forbidden)
-			}
-		}
+			requireValueFree(t, safeErr)
+		})
 	}
 
-	require.EqualError(t, sanitizeDatabaseError(ctx, readNetworkError(), ""), "postgres: read: connection closed by the server")
-	scanErr := nullDocTypeError()
-	require.Equal(t, scanErr, sanitizeDatabaseError(ctx, scanErr, "Corpus A"))
+	require.EqualError(t, sanitizeDatabaseError(ctx, readNetworkError()), "postgres: read: connection closed by the server")
 }
 
 func TestDatabaseOpenFailureReason(t *testing.T) {
@@ -474,6 +516,11 @@ func TestDatabaseOpenFailureReason(t *testing.T) {
 		{
 			name: "deadline_exceeded",
 			err:  context.DeadlineExceeded,
+			want: "could not open the PostgreSQL client",
+		},
+		{
+			name: "corpus_check_connection_failure",
+			err:  pgstore.ConnectionFailure(context.Background(), "check the metadata corpus", readNetworkError()),
 			want: "could not open the PostgreSQL client",
 		},
 	} {
