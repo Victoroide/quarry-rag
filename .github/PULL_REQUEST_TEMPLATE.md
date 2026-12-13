@@ -12,6 +12,6 @@ Summarize the approach, verification and any migration or compatibility impact.
 
 ## Checklist
 
-- [ ] Tests cover the change and `go test -race -count=1 ./...` passes.
-- [ ] `golangci-lint run --timeout=5m --config=.golangci.yml` passes.
+- [ ] Tests cover the change and `make test` passes.
+- [ ] `make vet` and `make lint` pass.
 - [ ] Documentation is updated, or no documentation change is needed.
