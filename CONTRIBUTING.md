@@ -94,9 +94,9 @@ private reporting link in SECURITY.md. Changes that add behavior include tests
 that fail without the change.
 From a full checkout, run
 `QUARRY_REQUIRE_MARKDOWN_LINKS=1 go test -count=1 ./test/unit -run '^TestRelativeMarkdownLinks$'`
-to verify relative file links and heading anchors. GitHub Actions requires this
-check. Ordinary unit tests skip the checkout scan when Git or checkout metadata
-is unavailable.
+to verify relative file links and anchors written as Markdown links or as the
+`href` of HTML `a` elements. GitHub Actions requires this check. Ordinary unit
+tests skip the checkout scan when Git or checkout metadata is unavailable.
 
 ## Commits and pull requests
 
