@@ -34,6 +34,7 @@ func (e *metadataSchemaError) Is(target error) bool {
 const (
 	currentSchemaQuery   = `SELECT pg_catalog.current_schema()`
 	metadataProbeTimeout = 5 * time.Second
+	corpusCheckStep      = "check the metadata corpus"
 )
 
 // NewClientWithSchema creates a client whose metadata access is bound to one
@@ -175,7 +176,10 @@ func requirePooledSchema(schema string, next func(context.Context, *pgx.Conn) (b
 
 // CheckMetadataCorpus verifies that the bound schema holds a migrated corpus
 // for this connection: its migration history, vector state and writer gate.
-// It does nothing when no schema is bound.
+// It does nothing when no schema is bound. A failed read reports
+// ErrMetadataSchema when the server says the schema is missing, unreadable or
+// not migrated, and otherwise its failure classes and SQLSTATE codes, matching
+// ErrConnect, as a failed ping does.
 func (c *Client) CheckMetadataCorpus(ctx context.Context) error {
 	if c.metadataSchema == "" {
 		return nil
@@ -187,7 +191,7 @@ func (c *Client) CheckMetadataCorpus(ctx context.Context) error {
 		pg_catalog.to_regprocedure($4) IS NOT NULL`,
 		c.metadataSchema, c.metadataName("schema_migrations"), c.metadataName("vector_state"), c.metadataName("vector_writer_state()")).
 		Scan(&current, &history, &state, &gate); err != nil {
-		return fmt.Errorf("postgres: check the metadata corpus: %w", metadataSchemaReadError(err))
+		return corpusCheckFailure(ctx, err)
 	}
 	switch {
 	case !current:
@@ -212,6 +216,22 @@ func metadataSchemaReadError(err error) error {
 		}
 	}
 	return err
+}
+
+// corpusCheckFailure maps a failed corpus check. A statement error that means
+// the bound schema is missing, unreadable or not migrated becomes
+// ErrMetadataSchema, and a binding refusal keeps its own value-free text. Any
+// other failure, including a failed replacement connection, is reduced to its
+// failure classes and SQLSTATE codes as a failed ping is, so the text never
+// carries a server message or connection values.
+func corpusCheckFailure(ctx context.Context, err error) error {
+	var connectErr *pgconn.ConnectError
+	if !errors.Is(err, ErrMetadataSchema) && !errors.As(err, &connectErr) {
+		if mapped := metadataSchemaReadError(err); errors.Is(mapped, ErrMetadataSchema) {
+			return fmt.Errorf("postgres: %s: %w", corpusCheckStep, mapped)
+		}
+	}
+	return connectFailure(ctx, corpusCheckStep, err)
 }
 
 // wrapGateRead labels a failed gate read, leaving binding refusals as they are.

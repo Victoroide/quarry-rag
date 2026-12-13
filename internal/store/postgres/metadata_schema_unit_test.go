@@ -7,9 +7,11 @@ import (
 	"io"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -395,5 +397,123 @@ func TestNewClientWithSchemaKeepsHookSchemaRefusal(t *testing.T) {
 	require.NotErrorAs(t, err, new(*pgconn.ConnectError))
 	for _, value := range []string{schema, "Secret", configTestUser, configTestPassword, configTestDatabase, connectLoopback, fake.port} {
 		require.NotContains(t, err.Error(), value)
+	}
+}
+
+func TestCorpusCheckFailure(t *testing.T) {
+	const (
+		secret   = "Secret Schema"
+		hostPort = "db.example.test:5432"
+		prefix   = corpusPrefix
+	)
+	refusalText := prefix + "postgres: metadata schema binding refused: the metadata schema is missing, not migrated or not granted to the login; check its existence, USAGE and EXECUTE"
+	canceledCtx := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	reset := fmt.Errorf("failed to receive message: %w", &net.OpError{
+		Op: "read", Net: "tcp",
+		Addr: &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 5432},
+		Err:  syscall.ECONNRESET,
+	})
+	connectTo := func(t *testing.T, dsn string, hook pgconn.AfterConnectFunc) error {
+		t.Helper()
+		isolatePostgresEnv(t)
+		ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
+		defer cancel()
+		config, err := pgconn.ParseConfig(dsn)
+		require.NoError(t, err)
+		config.AfterConnect = hook
+		_, err = pgconn.ConnectConfig(ctx, config)
+		require.Error(t, err)
+		var connectErr *pgconn.ConnectError
+		require.ErrorAs(t, err, &connectErr, "the fixture must be a failed connection")
+		return err
+	}
+
+	type row struct {
+		name    string
+		ctx     context.Context
+		err     func(t *testing.T) error
+		want    string
+		schema  bool // reports ErrMetadataSchema, not ErrConnect
+		code    string
+		wantCtx error
+	}
+	fixed := func(err error) func(*testing.T) error { return func(*testing.T) error { return err } }
+	for _, tc := range []row{
+		{name: "nil", err: fixed(nil)},
+		{name: "refused", err: func(t *testing.T) error {
+			return connectTo(t, connectDSN(connectLoopback, closedPort(t), "sslmode=disable"), nil)
+		}, want: prefix + "connection refused"},
+		{name: "connect-time permission denied is a server error", err: func(t *testing.T) error {
+			fake := newConnectFake(t, startupError(pgproto3.ErrorResponse{
+				Severity: "FATAL", Code: "42501", Message: "permission denied for database " + configTestDatabase,
+			}))
+			return connectTo(t, connectDSN(connectLoopback, fake.port, "sslmode=disable"), nil)
+		}, want: prefix + "server error SQLSTATE 42501", code: "42501"},
+		{name: "binding refusal on a replacement connection", err: func(t *testing.T) error {
+			fake := newConnectFake(t, authThenHandle(func(conn net.Conn, _ *pgproto3.Backend) { _, _ = io.Copy(io.Discard, conn) }))
+			return connectTo(t, connectDSN(connectLoopback, fake.port, "sslmode=disable"), func(context.Context, *pgconn.PgConn) error {
+				return &metadataSchemaError{detail: "the schema is not usable"}
+			})
+		}, want: "postgres: metadata schema binding refused: the schema is not usable", schema: true},
+		{name: "server error with a host", err: fixed(&pgconn.PgError{
+			Severity: "ERROR", Code: "57P01", Message: "terminating connection for " + configTestHost + ` in "` + secret + `"`,
+		}), want: prefix + "server error SQLSTATE 57P01", code: "57P01"},
+		{name: "server error carrying an address", err: fixed(&pgconn.PgError{Code: "08006", Message: hostPort}),
+			want: prefix + "server error SQLSTATE 08006", code: "08006"},
+		{name: "invalid code", err: fixed(&pgconn.PgError{Code: "x'; 9", Message: hostPort}), want: prefix + "server error", code: "-"},
+		{name: "network reset", err: fixed(reset), want: prefix + "connection closed by the server"},
+		{name: "network reset after cancellation", ctx: canceledCtx(), err: fixed(reset),
+			want: prefix + "connection closed by the server; canceled", wantCtx: context.Canceled},
+		{name: "scan error", err: fixed(pgx.ScanArgError{ColumnIndex: 1, Err: errors.New("cannot scan")}), want: prefix + "connection failed"},
+		{name: "missing relation", err: fixed(&pgconn.PgError{Code: "42P01", Message: `relation "` + secret + `".schema_migrations`}), want: refusalText, schema: true},
+		{name: "permission denied", err: fixed(&pgconn.PgError{Code: "42501", Message: `permission denied for schema "` + secret + `"`}), want: refusalText, schema: true},
+		{name: "missing schema", err: fixed(&pgconn.PgError{Code: "3F000", Message: `schema "` + secret + `" does not exist`}), want: refusalText, schema: true},
+		{name: "missing function", err: fixed(&pgconn.PgError{Code: "42883", Message: `function ` + secret + `.f() does not exist`}), want: refusalText, schema: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := tc.ctx
+			if ctx == nil {
+				ctx = t.Context()
+			}
+			err := corpusCheckFailure(ctx, tc.err(t))
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+			if tc.schema {
+				require.ErrorIs(t, err, ErrMetadataSchema)
+				require.NotErrorIs(t, err, ErrConnect)
+			} else {
+				require.ErrorIs(t, err, ErrConnect)
+				require.NotErrorIs(t, err, ErrMetadataSchema)
+			}
+			require.NotErrorAs(t, err, new(*pgconn.ConnectError))
+			var pgErr *pgconn.PgError
+			switch tc.code {
+			case "":
+			case "-":
+				require.NotErrorAs(t, err, &pgErr)
+			default:
+				require.ErrorAs(t, err, &pgErr)
+				require.Equal(t, tc.code, pgErr.Code)
+				require.Empty(t, pgErr.Message)
+			}
+			if tc.wantCtx != nil {
+				require.ErrorIs(t, err, tc.wantCtx)
+			}
+			for _, rendered := range []string{err.Error(), fmt.Sprintf("%v", err), fmt.Sprintf("%+v", err)} {
+				for _, value := range []string{
+					"Secret", configTestHost, configTestUser, configTestPassword, configTestDatabase,
+					"db.example.test", "192.0.2.10", connectLoopback, "SQLSTATE x",
+				} {
+					require.NotContains(t, rendered, value)
+				}
+			}
+		})
 	}
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -39,6 +41,7 @@ type schemaServer struct {
 	schema           atomic.Pointer[string]
 	mode             atomic.Int32
 	once             atomic.Int32 // answers the next query only, then falls back to mode
+	corpus           atomic.Int32 // mode for the corpus statement; answerSchema leaves it to mode and once
 	queries          chan string
 	reached          chan struct{} // signals a query that the server leaves unanswered
 	opened           atomic.Int32
@@ -110,6 +113,7 @@ func (s *schemaServer) serve(conn net.Conn) {
 		return
 	}
 	var parsed bool
+	var query string
 	for {
 		message, receiveErr := backend.Receive()
 		if receiveErr != nil {
@@ -133,6 +137,7 @@ func (s *schemaServer) serve(conn net.Conn) {
 				return
 			}
 			s.queries <- msg.Query
+			query = msg.Query
 			parsed = true
 		case *pgproto3.Bind:
 			if msg.PreparedStatement != "" {
@@ -147,7 +152,9 @@ func (s *schemaServer) serve(conn net.Conn) {
 			}
 			parsed = false
 			mode := s.mode.Load()
-			if once := s.once.Swap(answerSchema); once != answerSchema {
+			if corpus := s.corpus.Load(); corpus != answerSchema && strings.Contains(query, "pg_catalog.to_regprocedure($4)") {
+				mode = corpus
+			} else if once := s.once.Swap(answerSchema); once != answerSchema {
 				mode = once
 			}
 			switch mode {
@@ -490,4 +497,87 @@ func TestPooledSchemaCheckAcceptsSessionEncodingAndConformingStrings(t *testing.
 			require.Zero(t, poolServer.unexpectedSimple.Load())
 		})
 	}
+}
+
+func TestNewCorpusClientReportsCorpusFailuresByClass(t *testing.T) {
+	const schema = "Secret Schema"
+	for _, test := range []struct {
+		name    string
+		mode    int32
+		timeout time.Duration
+		want    string
+		wantCtx error
+	}{
+		{name: "server_error", mode: answerError, want: "server error SQLSTATE 57P01"},
+		{name: "connection_closed", mode: answerClose, want: "connection closed by the server"},
+		{name: "canceled", mode: answerNothing, want: "canceled", wantCtx: context.Canceled},
+		{name: "deadline", mode: answerNothing, timeout: 300 * time.Millisecond, want: "timed out", wantCtx: context.DeadlineExceeded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolatePostgresEnv(t)
+			server := startSchemaServer(t, schema)
+			server.corpus.Store(test.mode)
+			_, port, err := net.SplitHostPort(server.listener.Addr().String())
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test.timeout > 0 {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, test.timeout)
+				defer stop()
+			} else if test.wantCtx != nil {
+				go func() {
+					select {
+					case <-server.reached:
+						cancel()
+					case <-ctx.Done():
+					}
+				}()
+			}
+
+			// The exec mode keeps the corpus statement unnamed, which the fake
+			// server requires.
+			client, err := NewCorpusClient(ctx, server.dsn()+" default_query_exec_mode=exec", schema)
+			require.Nil(t, client)
+			requireValueFreeStepFailure(t, err, corpusPrefix, test.want, port, schema, "Secret", "quarry")
+			require.NotErrorIs(t, err, ErrMetadataSchema)
+			if test.mode == answerError {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				require.Equal(t, "57P01", pgErr.Code)
+				require.Empty(t, pgErr.Message)
+			}
+			if test.wantCtx != nil {
+				require.ErrorIs(t, err, test.wantCtx)
+			}
+			require.Eventually(t, func() bool { return server.closed.Load() == server.opened.Load() },
+				5*time.Second, 5*time.Millisecond, "the pool is closed when the corpus check fails")
+		})
+	}
+}
+
+func TestCheckMetadataCorpusReportsRefusedReplacementByClass(t *testing.T) {
+	isolatePostgresEnv(t)
+	const schema = "Secret Schema"
+	server := startSchemaServer(t, schema)
+	_, port, err := net.SplitHostPort(server.listener.Addr().String())
+	require.NoError(t, err)
+	pool := poolOnSchemaServer(t, server, schema)
+	conn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	conn.Release()
+	client := &Client{
+		GenerationLedger: GenerationLedger{prefix: pgx.Identifier{schema}.Sanitize() + "."},
+		Pool:             pool,
+		metadataSchema:   schema,
+	}
+
+	// The pooled connection hangs up at its check and the replacement dial is
+	// refused, which is the case whose driver text names the user and database.
+	require.NoError(t, server.listener.Close())
+	server.once.Store(answerClose)
+	err = client.CheckMetadataCorpus(t.Context())
+	requireValueFreeStepFailure(t, err, corpusPrefix, "connection refused", port, schema, "Secret", "quarry", "user=")
+	require.NotErrorIs(t, err, ErrMetadataSchema)
 }
