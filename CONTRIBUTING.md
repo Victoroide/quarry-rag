@@ -5,6 +5,7 @@
 - The Go version declared in [go.mod](go.mod).
 - Docker with a running daemon for integration tests and image builds.
 - golangci-lint v2.15.0, matching the CI configuration.
+- make, for the checks below.
 
 Read CODE_OF_CONDUCT.md before participating. Report security findings privately
 as described in SECURITY.md, not in an issue or pull request.
@@ -52,14 +53,16 @@ the disposable database with `docker rm --force rag-dev-db`.
 Run these from the repository root before submitting a change:
 
 ```sh
-go build ./...
-go vet ./...
-go test -race -count=1 ./...
-golangci-lint run --timeout=5m --config=.golangci.yml
+go build ./... ./.github/scripts/testreport
+make vet
+make lint
+make test
 docker build --target runtime --tag quarry-rag:local .
 ```
 
-Format changed source files with gofmt. The full test command includes integration
+Format changed source files with gofmt. The `make` targets also check packages
+that Go's `./...` pattern skips; see
+[Test Suites](docs/development.md#test-suites). `make test` includes integration
 tests that start temporary database containers, so leave Docker running. Live
 smoke tests are opt-in; do not enable RUN_SMOKE against shared or deployed data.
 
