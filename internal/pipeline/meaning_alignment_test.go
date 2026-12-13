@@ -131,6 +131,13 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 	f.Add("Ⅷ ５０ \xff", "50", true)
 	f.Add("The U.\nS. 48 states reported damaged pallets.", "The U.\nS. 49 states reported damaged pallets.", false)
 	f.Add("See Appendix A.\np. 12 lists the totals.", "See Appendix A.\np. 13 lists the totals.", true)
+	f.Add("Section 4.2 requires signoff. Appendix 5.1 remains in force.", "Section 5.1 requires signoff. Appendix 4.2 remains in force.", false)
+	f.Add("Row 4.2 applies. Row 5.1 applies. Row 4.2 applies.", "Row 5.1 applies. Row 4.2 applies. Row 5.1 applies.", true)
+	f.Add("Ref "+strings.Repeat("9", 300)+" ok. Ref 1 ok.", "Ref 1 ok. Ref "+strings.Repeat("9", 300)+" ok.", false)
+	f.Add("Section ４.２ 第4条 Раздел 4.2 ok", "Section 4.2 第5条 Раздел 2.4 ok", false)
+	f.Add("Section 4.2 \xff requires \xc3", "Section 2.4 \xff requires \xc3\x28", true)
+	f.Add("Section 4.2 requ", "Section 5.1 requires signoff.", true)
+	f.Add("x", "Lead text. The fee is 10. The rate is 20.", true)
 	f.Fuzz(func(t *testing.T, a, b string, cut bool) {
 		if len(a)+len(b) > 16<<10 {
 			t.Skip()
@@ -143,6 +150,16 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 		want := hasMeaningBearingSignalDiff(&cand, &exc, cut)
 		require.Equal(t, meaningBearingDifference(a, b, cut), want)
 		require.Equal(t, want, hasMeaningBearingSignalDiff(&cand, &exc, cut))
+		// A prefix cut at a sentence or line end never holds a replaced number.
+		for i, seen := 0, 0; i < len(b) && seen < 32; i++ {
+			if b[i] != '.' && b[i] != '\n' {
+				continue
+			}
+			seen++
+			prefix := extractMeaningSignals(b[:i+1], false)
+			full := extractMeaningSignals(b, false)
+			require.False(t, localNumberReplacement(&prefix, &full, true), "prefix %q", b[:i+1])
+		}
 	})
 }
 
