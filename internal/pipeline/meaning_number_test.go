@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,6 +144,32 @@ func TestNumberReferenceHomonyms(t *testing.T) {
 		{"copyright word before c mark", "Copyright (c) %s Example Company", "2024", "2025", false},
 		{"copyright word before upper c mark range", "Copyright (C) 2019–%s Example Company", "2024", "2025", false},
 		{"copyright sign", "© %s Example Company", "2024", "2025", false},
+
+		// A line break that is not a paragraph break reads like a space for the
+		// dotted single letter check.
+		{"spaced dotted initials wrapped", "The U.\nS. %s states reported damaged pallets.", "48", "49", true},
+		{"dotted country wrapped", "The U.S.\np. %s lists the totals.", "48", "49", true},
+		{"sentence ending in an initial wrapped", "See Appendix A.\np. %s lists the totals.", "48", "49", true},
+		{"wrapped initial before pp", "The U.\npp. %s lists the totals.", "48", "49", true},
+		{"wrapped initial before pg", "The U.\npg. %s lists the totals.", "48", "49", true},
+		{"wrapped initial before pág", "The U.\npág. %s lists the totals.", "48", "49", true},
+		{"wrapped initial before pag", "The U.\npag. %s lists the totals.", "48", "49", true},
+		{"wrapped lowercase initial", "The u.\ns. %s states reported damaged pallets.", "48", "49", true},
+		{"wrapped initial with accent", "Siehe é.\nS. %s im Handbuch.", "48", "49", true},
+		{"wrapped initial after digit", "Table 3a.\np. %s lists the totals.", "48", "49", true},
+		{"wrapped initial after crlf", "The U.\r\nS. %s states reported damaged pallets.", "48", "49", true},
+		{"wrapped initial after lone cr", "The U.\rS. %s states reported damaged pallets.", "48", "49", true},
+		{"wrapped initial after form feed", "The U.\fS. %s states reported damaged pallets.", "48", "49", true},
+		{"wrapped initial after line separator", "The U. S. %s states reported damaged pallets.", "48", "49", true},
+		{"dotted digit is not an initial", "Table 3.\np. %s lists the totals.", "48", "49", false},
+		{"dotted word wrapped", "Siehe Anhang etc.\nS. %s im Handbuch.", "48", "49", false},
+		{"initial before paragraph break", "The U.\n\nS. %s states reported damaged pallets.", "48", "49", false},
+		{"initial before paragraph separator", "The U.\u2029S. %s states reported damaged pallets.", "48", "49", false},
+		{"initial before crlf paragraph break", "The U.\r\n\r\nS. %s states reported damaged pallets.", "48", "49", false},
+		{"initial then opening punctuation", "Refer to U.\n(p. %s) for totals.", "48", "49", false},
+		{"initial with space before period", "Refer to U .\np. %s for totals.", "48", "49", false},
+		{"two rune word with a mark", "Refer to q́.\np. %s for totals.", "48", "49", false},
+		{"wrapped word label is unchanged", "The U.\nPage %s lists the totals.", "48", "49", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertNumberReferenceDifference(t,
@@ -151,6 +178,120 @@ func TestNumberReferenceHomonyms(t *testing.T) {
 				tt.meaningful,
 			)
 		})
+	}
+}
+
+func TestEndsInDottedInitial(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want bool
+	}{
+		{"", false},
+		{".", false},
+		{"u.", true},
+		{"U.", true},
+		{"The U.", true},
+		{"U.S.", true},
+		{"etc.", false},
+		{"3.", false},
+		{"a3.", false},
+		{"3a.", true},
+		{"é.", true},
+		{"q́.", false},
+		{"u .", false},
+		{"u.)", false},
+		{"u,", false},
+		{"uu", false},
+	} {
+		t.Run(tt.text, func(t *testing.T) {
+			assert.Equal(t, tt.want, endsInDottedInitial([]rune(tt.text)))
+		})
+	}
+}
+
+func TestWrappedAfterInitial(t *testing.T) {
+	runes := func(s string) []rune { return []rune(s) }
+	assert.True(t, wrappedAfterInitial(runes("The U.\nS. 48"), 7))
+	assert.False(t, wrappedAfterInitial(runes("The U.\nS. 48"), 0), "text edge")
+	assert.False(t, wrappedAfterInitial(runes("The U. S. 48"), 7), "paragraph break")
+	assert.False(t, wrappedAfterInitial(runes("The U. S. 48"), 8), "space is not a line break")
+	assert.False(t, wrappedAfterInitial(runes("\nS. 48"), 1), "empty previous line")
+	assert.False(t, wrappedAfterInitial(runes("Plan.\nS. 48"), 6), "word of several runes")
+}
+
+// TestWrappedInitialMatchesSpacedReading holds that a wrapped initial gives a
+// label the reading it has after a space on one line.
+func TestWrappedInitialMatchesSpacedReading(t *testing.T) {
+	for _, label := range []string{"p.", "pp.", "pg.", "pág.", "pag.", "s.", "P.", "S.", "Page", "page", "Seite", "(p.", "[S.", "«s."} {
+		for _, n := range []string{"48", "3.1", "3-5", "3–5", "3/10", "3 of 48", "48 kg", "48%", "#48", ":48", "1,248.50"} {
+			wrapped := extractMeaningSignals(sanitizeExcerpt("The U.\n"+label+" "+n), false)
+			spaced := extractMeaningSignals(sanitizeExcerpt("The U. "+label+" "+n), false)
+			require.Len(t, wrapped.tokens, len(spaced.tokens), "%s %s", label, n)
+			for i := range spaced.tokens {
+				assert.Equal(t, spaced.tokens[i].class, wrapped.tokens[i].class, "%s %s", label, n)
+			}
+		}
+	}
+}
+
+func TestWrappedInitialReadsAsValue(t *testing.T) {
+	for _, proven := range []bool{false, true} {
+		s := extractMeaningSignals(sanitizeExcerpt("U.\nS. 48 crates"), proven)
+		class, ok := tokenClassOf(s, "48")
+		require.True(t, ok, "proven %v", proven)
+		assert.Equal(t, numberValue, class, "proven %v", proven)
+	}
+	s := extractMeaningSignals(sanitizeExcerpt("U.\n\nS. 48 crates"), false)
+	class, ok := tokenClassOf(s, "48")
+	require.True(t, ok)
+	assert.Equal(t, numberPage, class, "paragraph break keeps the page reading")
+}
+
+// wrappedInitialLines composes the lines of the probe: a label, a number form
+// and a suffix, spaced and attached.
+func wrappedInitialLines() []string {
+	var lines []string
+	for _, label := range []string{"p.", "pp.", "pg.", "pág.", "pag.", "s.", "P.", "S.", "page", "pages", "página", "páginas", "pagina", "pagine", "Seite", "(p.", "[s.", "«pp."} {
+		for _, n := range []string{"48", "3.1", "3-5", "3–5", "3/10", "3 of 48", "48 kg", "48%", "#48", ":48", "1,248.50", "2024-03-15", "v1.2", "€5", "3 4"} {
+			for _, suffix := range []string{"", " crates", ".", ", total", " of 50", " – 3", " —", " kg", ")"} {
+				lines = append(lines, label+" "+n+suffix, label+n+suffix)
+			}
+		}
+	}
+	return lines
+}
+
+// incidentalRunes returns the rune indexes that lie inside an incidental token.
+func incidentalRunes(s meaningSignals) map[int]bool {
+	runes := make(map[int]bool)
+	for _, token := range s.tokens {
+		if token.class.incidental() {
+			for i := token.start; i < token.end; i++ {
+				runes[i] = true
+			}
+		}
+	}
+	return runes
+}
+
+func TestWrappedInitialOnlyRemovesIncidentalReadings(t *testing.T) {
+	for _, line := range wrappedInitialLines() {
+		assertWrappedInitialOnlyRemovesIncidentalReadings(t, line)
+	}
+}
+
+func assertWrappedInitialOnlyRemovesIncidentalReadings(t testing.TB, line string) {
+	t.Helper()
+	runes := slices.DeleteFunc(normalizeContextRunes(line, true), isLineSeparator)
+	classify := func(wrapped bool) map[int]bool {
+		copied := slices.Clone(runes)
+		x := meaningSignals{runes: copied}
+		x.extractLineNumbers(copied, 0, nil, false, wrapped)
+		return incidentalRunes(x)
+	}
+	with, without := classify(true), classify(false)
+	for i := range with {
+		require.True(t, without[i], "rune %d of %q is incidental only when the line follows a wrapped initial", i, line)
 	}
 }
 

@@ -38,6 +38,9 @@ type numberLexeme struct {
 type numberGrammar struct {
 	runes   []rune
 	lexemes []numberLexeme
+	// wrappedInitial marks a line that follows a line break, not a paragraph
+	// break, after a previous line that ends in a dotted single letter.
+	wrappedInitial bool
 }
 
 // maxReferenceLineRunes bounds the lines that may be reference lines.
@@ -103,11 +106,11 @@ func (x *meaningSignals) extractNumbers(proven bool) {
 		start := 0
 		for i, r := range x.runes {
 			if isLineSeparator(r) {
-				lexemes, _ = x.extractLineNumbers(x.runes[start:i], start, lexemes[:0], false)
+				lexemes, _ = x.extractLineNumbers(x.runes[start:i], start, lexemes[:0], false, wrappedAfterInitial(x.runes, start))
 				start = i + 1
 			}
 		}
-		x.extractLineNumbers(x.runes[start:], start, lexemes[:0], false)
+		x.extractLineNumbers(x.runes[start:], start, lexemes[:0], false, wrappedAfterInitial(x.runes, start))
 		return
 	}
 	var joinBuffer [8]int
@@ -134,7 +137,7 @@ func (x *meaningSignals) extractNumbers(proven bool) {
 			after := span.after == paragraphRune || !continuesLine(spans[i+1].first)
 			candidate = before && after
 		}
-		lexemes, previousReference = x.extractLineNumbers(x.runes[span.start:span.end], span.start, lexemes[:0], candidate)
+		lexemes, previousReference = x.extractLineNumbers(x.runes[span.start:span.end], span.start, lexemes[:0], candidate, wrappedAfterInitial(x.runes, span.start))
 	}
 }
 
@@ -193,9 +196,28 @@ func opensSentence(g numberGrammar, original []rune) bool {
 	return g.is(next, numberWord) && !g.attached(word, next) && unicode.IsLower(original[g.lexemes[next].start])
 }
 
+// isNumberWordRune reports whether r belongs to a word lexeme: a run of
+// letters and marks.
+func isNumberWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsMark(r) }
+
+// endsInDottedInitial reports whether runes end in a period attached to a word
+// of one rune, the reading abbreviationBoundary gives a dotted single letter.
+func endsInDottedInitial(runes []rune) bool {
+	n := len(runes)
+	return n >= 2 && runes[n-1] == '.' && isNumberWordRune(runes[n-2]) && (n == 2 || !isNumberWordRune(runes[n-3]))
+}
+
+// wrappedAfterInitial reports whether the line starting at start follows a line
+// break, not a paragraph break, after a line that ends in a dotted single
+// letter. Such a break reads like a space between the letter and the line.
+func wrappedAfterInitial(runes []rune, start int) bool {
+	return start > 0 && runes[start-1] == '\n' && endsInDottedInitial(runes[:start-1])
+}
+
 // extractLineNumbers classifies the digit runs of one line. A candidate line
 // is a reference line when it is made only of page and copyright references.
-func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []numberLexeme, candidate bool) ([]numberLexeme, bool) {
+// wrappedInitial tells that the line follows a wrapped dotted single letter.
+func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []numberLexeme, candidate, wrappedInitial bool) ([]numberLexeme, bool) {
 	if !slices.ContainsFunc(runes, unicode.IsDigit) {
 		for i, r := range runes {
 			runes[i] = unicode.ToLower(r)
@@ -203,7 +225,7 @@ func (x *meaningSignals) extractLineNumbers(runes []rune, offset int, lexemes []
 		return lexemes, false
 	}
 	lexemes = lexNumberLine(runes, lexemes)
-	g := numberGrammar{runes: runes, lexemes: lexemes}
+	g := numberGrammar{runes: runes, lexemes: lexemes, wrappedInitial: wrappedInitial}
 	if candidate {
 		var buffer [8]referenceSegment
 		if segments, ok := parseReferenceLine(runes, lexemes, buffer[:0]); ok {
@@ -251,9 +273,9 @@ func lexNumberLine(runes []rune, lexemes []numberLexeme) []numberLexeme {
 			for i < len(runes) && unicode.IsDigit(runes[i]) {
 				i++
 			}
-		case unicode.IsLetter(r) || unicode.IsMark(r):
+		case isNumberWordRune(r):
 			kind = numberWord
-			for i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsMark(runes[i])) {
+			for i < len(runes) && isNumberWordRune(runes[i]) {
 				i++
 			}
 			for j := start + 1; j < i; j++ {
@@ -480,12 +502,13 @@ func (g numberGrammar) pagePrefix(at int) int {
 }
 
 // abbreviationBoundary reports whether an abbreviated label starts a word: it
-// begins the line, follows attached opening punctuation, or follows a space
-// that does not end a dotted single letter.
+// begins the text, follows a paragraph break, follows a line break or a space
+// that does not end a dotted single letter, or follows attached opening
+// punctuation.
 func (g numberGrammar) abbreviationBoundary(label int) bool {
 	before := label - 1
 	if before < 0 {
-		return true
+		return !g.wrappedInitial
 	}
 	if g.attached(before, label) {
 		r := g.mark(before)
