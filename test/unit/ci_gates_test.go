@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -50,14 +51,7 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 	workflowRunScripts := func(source map[string]any, jobName string) func(t *testing.T) []string {
 		return func(t *testing.T) []string {
 			t.Helper()
-			steps := workflowSteps(t, workflowJob(t, source, jobName))
-			var scripts []string
-			for _, step := range steps {
-				if run, ok := step["run"].(string); ok && strings.TrimSpace(run) != "" {
-					scripts = append(scripts, run)
-				}
-			}
-			return scripts
+			return rootRunScripts(workflowSteps(t, workflowJob(t, source, jobName)))
 		}
 	}
 
@@ -173,6 +167,48 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 			require.Empty(t, missing, "%s is missing package patterns %v (found %v)", gate.source, missing, patterns)
 		})
 	}
+}
+
+// rootRunScripts returns the run scripts of steps that execute in the
+// repository root. A step with another working-directory builds a nested module,
+// so its ./... must not satisfy a root-module gate.
+func rootRunScripts(steps []map[string]any) []string {
+	var scripts []string
+	for _, step := range steps {
+		workingDirectory, _ := step["working-directory"].(string)
+		if workingDirectory = strings.TrimSpace(workingDirectory); workingDirectory != "" && path.Clean(workingDirectory) != "." {
+			continue
+		}
+		if run, ok := step["run"].(string); ok && strings.TrimSpace(run) != "" {
+			scripts = append(scripts, run)
+		}
+	}
+	return scripts
+}
+
+func TestRootRunScriptsSkipNestedWorkingDirectories(t *testing.T) {
+	rootStep := map[string]any{"run": "go build ./... ./.github/scripts/testreport"}
+	nestedStep := map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."}
+	dotStep := map[string]any{"working-directory": "./.", "run": "go vet ./..."}
+	emptyStep := map[string]any{"run": "  "}
+	usesStep := map[string]any{"uses": "actions/checkout@v1"}
+
+	scripts := rootRunScripts([]map[string]any{usesStep, rootStep, nestedStep, dotStep, emptyStep})
+	require.Equal(t, []string{"go build ./... ./.github/scripts/testreport", "go vet ./..."}, scripts)
+
+	patterns, matched := extractGatePatterns(scripts, isGoBuildCommand, false)
+	require.Equal(t, 1, matched)
+	require.Contains(t, patterns, "./...")
+
+	missingRoot := map[string]any{"run": "go build ./cmd/..."}
+	scripts = rootRunScripts([]map[string]any{missingRoot, nestedStep})
+	patterns, matched = extractGatePatterns(scripts, isGoBuildCommand, false)
+	require.Equal(t, 1, matched)
+	require.NotContains(t, patterns, "./...", "the nested module's ./... must not count for the root")
+
+	scripts = rootRunScripts([]map[string]any{{"run": "go -C tools/diagrams build ./..."}})
+	_, matched = extractGatePatterns(scripts, isGoBuildCommand, false)
+	require.Zero(t, matched, "go -C is not a package build gate")
 }
 
 // hiddenRootPackages returns sorted ./-prefixed root-module packages skipped by
