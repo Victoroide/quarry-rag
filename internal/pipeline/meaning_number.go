@@ -142,7 +142,8 @@ func (x *meaningSignals) extractNumbers(proven bool) {
 // a unit, sign, currency symbol, fraction or range that the joined text
 // attaches to it. Such a break does not end a line, so the number keeps the
 // reading it has in the body, and the joined line is never a reference line.
-// The joined copy keeps the caller's runes intact.
+// A capitalized word that opens a sentence does not attach. The joined copy
+// keeps the caller's runes intact.
 func splitsQuantity(runes []rune, i int) bool {
 	if i == 0 || i+1 >= len(runes) || !unicode.IsDigit(runes[i-1]) {
 		return false
@@ -160,10 +161,36 @@ func splitsQuantity(runes []rune, i int) bool {
 	var lexemeBuffer [8]numberLexeme
 	g := numberGrammar{runes: joined, lexemes: lexNumberLine(joined, lexemeBuffer[:0])}
 	if g.quantity(0, 1) {
-		return true
+		return !opensSentence(g, runes[start:end])
 	}
 	next := g.mark(1)
 	return (next == '/' || isNumberRangeDash(next) || unicode.Is(unicode.Sm, next)) && g.is(2, numberDigits)
+}
+
+// opensSentence reports whether the word after the break in g opens a
+// sentence rather than naming a unit. The word is capitalized with no other
+// capital letter, and a spaced word starting with a lowercase letter follows
+// it, or it takes an attached period before a spaced capitalized word, as an
+// initial or a title such as "Ms." does. Lowercase and all-capital symbols
+// such as "kg", "KG" and "MHz", and a capital letter before another
+// capitalized word, as in "V DC", still name a unit. The lexemes of g index
+// original, the unfolded runes of the joined copy.
+func opensSentence(g numberGrammar, original []rune) bool {
+	const word = 1
+	if !g.is(word, numberWord) || !g.lexemes[word].upper {
+		return false
+	}
+	for _, r := range original[g.lexemes[word].start+1 : g.lexemes[word].end] {
+		if unicode.IsUpper(r) || unicode.IsTitle(r) {
+			return false
+		}
+	}
+	next := word + 1
+	if g.mark(next) == '.' && g.attached(word, next) {
+		next++
+		return g.is(next, numberWord) && !g.attached(next-1, next) && g.lexemes[next].upper
+	}
+	return g.is(next, numberWord) && !g.attached(word, next) && unicode.IsLower(original[g.lexemes[next].start])
 }
 
 // extractLineNumbers classifies the digit runs of one line. A candidate line

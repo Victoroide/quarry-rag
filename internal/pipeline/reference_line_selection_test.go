@@ -279,4 +279,15 @@ func TestTrimChunksForSynthesisSplitQuantity(t *testing.T) {
 		}
 		assert.Equal(t, idsWhenDuplicate, trimWithViews(t, referenceLineChunks(view("Page 3 of 48"), view("Page 3 of 49"), true)))
 	})
+	// A capitalized word that opens a sentence after the footer is not a unit,
+	// so the footers are incidental and the near-duplicates are deduplicated.
+	for _, start := range []string{"A new section begins here.", "Ms. Rivera signed the intake logs."} {
+		t.Run("sentence start/"+start, func(t *testing.T) {
+			view := func(line string) string {
+				return referenceLinePrefix + "\n" + line + "\n" + start + "\n" + referenceLineSuffix
+			}
+			assert.Equal(t, idsWhenDistinct, trimWithViews(t, referenceLineChunks(view("Page 3 of 48"), view("Page 3 of 49"), false)))
+			assert.Equal(t, idsWhenDuplicate, trimWithViews(t, referenceLineChunks(view("Page 3 of 48"), view("Page 3 of 49"), true)))
+		})
+	}
 }

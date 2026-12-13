@@ -482,6 +482,8 @@ func FuzzMeaningSignalsProvenView(f *testing.F) {
 	f.Add("Done.\n\n© 2019 – 2024\n\nNext")
 	f.Add("a\r\n\r\nb c d 3页")
 	f.Add("\n\n\n— 3 —\n")
+	f.Add("Done.\nPage 3 of 48\nA new section")
+	f.Add("Done.\n© 2024\nMs. Rivera")
 	f.Fuzz(func(t *testing.T, text string) {
 		if len(text) > 16<<10 {
 			t.Skip()
@@ -555,12 +557,14 @@ var splitQuantityContinuations = []string{
 	"kWh were metered.",
 	"USD were invoiced.",
 	"EUR were invoiced.",
-	"K is the color temperature.",
+	// A single capital letter before a lowercase word opens a sentence, so
+	// the unit forms below keep the join through a mark or an acronym.
+	"K (kelvin) is the color temperature.",
 	"V DC is the supply rating.",
-	"W is the rated power.",
-	"N is the rated force.",
-	"A is the rated current.",
-	"T is the field strength.",
+	"W RMS is the rated power.",
+	"N·m is the rated torque.",
+	"A DC is the rated current.",
+	"T, the field strength, was logged.",
 	"/ 50 pallet positions remained empty.",
 	"– 50 pallet positions remained empty.",
 	"- 50 pallet positions remained empty.",
@@ -652,9 +656,10 @@ func TestReferenceLineSplitQuantityControls(t *testing.T) {
 		{"paragraph break stays a separator", "Page 3 of 48\n\n% of pallets were inspected.", "Page 3 of 49\n\n% of pallets were inspected.", false},
 		{"framed footer ends in a dash", "— 3 —\n% of pallets were inspected.", "— 4 —\n% of pallets were inspected.", false},
 		{"copyright year before a sentence", "© 2024\nAcme owns this page.", "© 2025\nAcme owns this page.", false},
-		// A single upper-case letter unit follows quantity, so the article "A"
-		// keeps the number meaning-bearing, as it does in the joined text.
-		{"article after a total", "Page 3 of 48\nA new section begins here.", "Page 3 of 49\nA new section begins here.", true},
+		// A capital letter before a lowercase word opens a sentence, so the
+		// article "A" ends the reference line before it.
+		{"article after a total", "Page 3 of 48\nA new section begins here.", "Page 3 of 49\nA new section begins here.", false},
+		{"unit before an acronym", "Page 3 of 48\nA DC is the rated current.", "Page 3 of 49\nA DC is the rated current.", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			a, b := previous+"\n"+tt.a, previous+"\n"+tt.b
@@ -748,6 +753,126 @@ func TestSplitsQuantityOnlyAfterANumber(t *testing.T) {
 				return
 			}
 			assert.Equal(t, tt.want, splitsQuantity(runes, i))
+		})
+	}
+}
+
+// sentenceStarts are second lines that open a sentence with a capitalized word
+// that also spells a unit symbol. After a page or copyright reference the
+// word is a sentence start, not a unit, so the break ends the reference line.
+// Each single capital letter row has the written form of the article in "A new
+// section". Reading such a row as a sentence start lets the number before it
+// be read as incidental, which the join did not: the effect is bounded to a
+// number that its own line already reads as incidental.
+var sentenceStarts = []string{
+	"A new section begins here.",
+	"A is the rated current.",
+	"K is the color temperature.",
+	"W is the rated power.",
+	"N is the rated force.",
+	"T is the field strength.",
+	"M denotes the mass of each crate.",
+	"S denotes the stack height.",
+	"H denotes the pallet height.",
+	"L denotes the pallet length.",
+	"G denotes the gross weight.",
+	"Bar charts summarize the intake logs.",
+	"Pa signed the intake logs.",
+	"Ms. Rivera signed the intake logs.",
+	"M. Dupont signed the intake logs.",
+	"H. G. Wells wrote the preface.",
+	"Ａ new section begins here.",
+}
+
+func TestSplitsQuantityAtSentenceStart(t *testing.T) {
+	for _, tt := range []struct {
+		next string
+		want bool
+	}{
+		// A capitalized word with no other capital that a lowercase word or an
+		// initial's period and a capitalized word follow opens a sentence.
+		{"A new", false},
+		{"K is", false},
+		{"Bar charts", false},
+		{"Pa signed", false},
+		{"Ms. Rivera", false},
+		{"M. Dupont", false},
+		{"H. G. Wells", false},
+		{"Ａ new", false},
+		{"A\u00a0new", false},
+		// Units keep the join: lowercase and all-capital symbols, a capital
+		// before a capitalized word, an acronym or a mark, and a word alone.
+		{"kg of", true},
+		{"KG of", true},
+		{"MHz clocks", true},
+		{"MHZ clocks", true},
+		{"BAR charts", true},
+		{"V DC", true},
+		{"A DC", true},
+		{"W RMS", true},
+		{"K (kelvin)", true},
+		{"N·m", true},
+		{"T, the", true},
+		{"Kg Ladung", true},
+		{"Ms Rivera", true},
+		{"A, B", true},
+		{"A-weighted", true},
+		{"M&A deals", true},
+		{"A 新しい", true},
+		{"A.", true},
+		{"A.Smith", true},
+		{"A .Smith", true},
+		{"A. smith", true},
+		{"Ms. 49", true},
+		{"Bar", true},
+		{"Bar.", true},
+		{"Pa", true},
+	} {
+		for _, previous := range []string{"Page 3 of 48", "© 2024"} {
+			t.Run(previous+"/"+tt.next, func(t *testing.T) {
+				runes := normalizeContextRunes(previous+"\n"+tt.next, true)
+				assert.Equal(t, tt.want, splitsQuantity(runes, slices.Index(runes, '\n')))
+			})
+		}
+	}
+}
+
+func TestReferenceLineBeforeSentenceStart(t *testing.T) {
+	const previous = "Results were reviewed by the evening crew."
+	const tail = "Closing remarks follow in the next section."
+	join := func(s string) string { return strings.ReplaceAll(s, "\n", " ") }
+	for _, layout := range splitQuantityLayouts {
+		for _, start := range sentenceStarts {
+			t.Run(layout.name+"/"+start, func(t *testing.T) {
+				a, b := previous+"\n"+layout.a+"\n"+start, previous+"\n"+layout.b+"\n"+start
+				// The body grammar is unchanged: the joined text still reads the
+				// number as a quantity.
+				require.True(t, meaningBearingDifference(join(a), join(b), false))
+				assert.False(t, meaningBearingViewDifference(a, b, false), "uncut")
+				assert.False(t, meaningBearingViewDifference(b, a, false), "uncut, reversed")
+				assert.False(t, meaningBearingViewDifference(a+"\n"+tail, b+"\n"+tail, true), "cut candidate")
+				assert.False(t, meaningBearingViewDifference(b+"\n"+tail, a+"\n"+tail, true), "cut candidate, reversed")
+			})
+		}
+	}
+	// A line that is not a whole reference line reads the number the way its own
+	// text does: a compact copyright year or a labeled page is incidental, a
+	// plain count is not, and a unit still joins.
+	for _, tt := range []struct {
+		name, lines string
+		other       string
+		meaning     bool
+	}{
+		{"copyright year", "© 2024\nA new section begins here.", "© 2025\nA new section begins here.", false},
+		{"labeled page", "see Page 48\nA new section begins here.", "see Page 49\nA new section begins here.", false},
+		{"plain count", "We moved 48\nA new section begins here.", "We moved 49\nA new section begins here.", true},
+		{"unit after a copyright year", "© 2024\nkg of steel arrived.", "© 2025\nkg of steel arrived.", true},
+	} {
+		t.Run("ordinary line/"+tt.name, func(t *testing.T) {
+			const open = "Results were reviewed by the evening crew"
+			a, b := open+"\n"+tt.lines, open+"\n"+tt.other
+			assert.Equal(t, tt.meaning, meaningBearingViewDifference(a, b, false))
+			assert.Equal(t, tt.meaning, meaningBearingViewDifference(b, a, false))
 		})
 	}
 }
