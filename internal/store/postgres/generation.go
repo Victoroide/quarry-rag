@@ -394,15 +394,17 @@ func scanVectorState(row pgx.Row, state *VectorState) error {
 
 // Generation returns a registered generation, or nil when it is not registered.
 func (c *Client) Generation(ctx context.Context, name string) (*Generation, error) {
-	return readGeneration(ctx, c.Pool, name, "")
+	return readGeneration(ctx, c.Pool, c.prefix, name, "")
 }
 
-func readGeneration(ctx context.Context, q queryRower, name, lock string) (*Generation, error) {
+// readGeneration reads a registered generation from the registry in the schema
+// prefix names, or through the search path when prefix is empty.
+func readGeneration(ctx context.Context, q queryRower, prefix, name, lock string) (*Generation, error) {
 	var g Generation
 	var profile []byte
 	var digest *string
 	err := q.QueryRow(ctx, `SELECT name, store, target, host, profile, profile_origin, state, corpus_digest, verified_at, COALESCE(verification, 'null'::jsonb), ever_active, pending_write, pending_write_id
- FROM vector_generations WHERE name=$1 `+lock, name).Scan(&g.Name, &g.Store, &g.Target, &g.Host, &profile, &g.Origin, &g.State, &digest, &g.VerifiedAt, &g.Verification, &g.EverActive, &g.PendingWrite, &g.PendingWriteID)
+ FROM `+prefix+`vector_generations WHERE name=$1 `+lock, name).Scan(&g.Name, &g.Store, &g.Target, &g.Host, &profile, &g.Origin, &g.State, &digest, &g.VerifiedAt, &g.Verification, &g.EverActive, &g.PendingWrite, &g.PendingWriteID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -462,7 +464,7 @@ func (c *Client) RegisterGeneration(ctx context.Context, g Generation) (Generati
 		}
 		return Generation{}, fmt.Errorf("postgres: register generation %q: %w", g.Name, err)
 	}
-	got, err := readGeneration(ctx, tx, g.Name, "")
+	got, err := readGeneration(ctx, tx, c.prefix, g.Name, "")
 	if err != nil {
 		return Generation{}, err
 	}
@@ -612,7 +614,7 @@ func (c *Client) FreezeWriters(ctx context.Context, generation string) error {
 	if err != nil {
 		return err
 	}
-	if fixtureErr := requireServiceableFixtures(ctx, tx, current.Active, generation); fixtureErr != nil {
+	if fixtureErr := requireServiceableFixtures(ctx, tx, schema, current.Active, generation); fixtureErr != nil {
 		return fixtureErr
 	}
 	// The admission lock does not prevent DDL from changing name resolution
@@ -802,16 +804,18 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 // A generation that is unregistered or already active changes nothing. active
 // is the generation recorded in the vector state the caller locks or publishes
 // to, so a vector_state elsewhere on the search path cannot skip the check.
-func requireServiceableFixtures(ctx context.Context, q queryRower, active, generation string) error {
+// prefix names the schema of that vector state, and the target and the
+// fixtures are read from the same schema.
+func requireServiceableFixtures(ctx context.Context, q queryRower, prefix, active, generation string) error {
 	if active == generation {
 		return nil
 	}
-	target, err := readGeneration(ctx, q, generation, "")
+	target, err := readGeneration(ctx, q, prefix, generation, "")
 	if err != nil || target == nil {
 		return err
 	}
 	var stranded int
-	err = q.QueryRow(ctx, `SELECT count(*) FROM evaluation_fixtures WHERE active_document_id IS NOT NULL AND vector_identity IS DISTINCT FROM $1`,
+	err = q.QueryRow(ctx, `SELECT count(*) FROM `+prefix+`evaluation_fixtures WHERE active_document_id IS NOT NULL AND vector_identity IS DISTINCT FROM $1`,
 		domain.FixtureVectorIdentity(target.Store, target.Target, target.Host)).Scan(&stranded)
 	if err != nil {
 		return fmt.Errorf("postgres: read evaluation fixture bindings: %w", err)
@@ -856,7 +860,7 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if err != nil {
 		return err
 	}
-	target, err := readGeneration(ctx, tx, name, "FOR UPDATE")
+	target, err := readGeneration(ctx, tx, f.prefix, name, "FOR UPDATE")
 	if err != nil {
 		return err
 	}
@@ -869,7 +873,7 @@ func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, win
 	if freezeErr := frozenFor(state, name); freezeErr != nil {
 		return freezeErr
 	}
-	if fixtureErr := requireServiceableFixtures(ctx, tx, state.Active, name); fixtureErr != nil {
+	if fixtureErr := requireServiceableFixtures(ctx, tx, f.prefix, state.Active, name); fixtureErr != nil {
 		return fixtureErr
 	}
 	quiesce, err := readWriterQuiesce(ctx, tx, f.prefix, window)

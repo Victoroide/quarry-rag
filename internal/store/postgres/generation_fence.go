@@ -174,7 +174,7 @@ func (f *GenerationFence) ClearActiveCleanup(ctx context.Context, epoch time.Tim
 // the write currently recorded for this generation.
 func (f *GenerationFence) RequireAcknowledged(ctx context.Context, confirmation uuid.UUID) error {
 	defer endLostSession(f.conn)
-	row, err := readGeneration(ctx, f.conn, f.name, "")
+	row, err := readGeneration(ctx, f.conn, f.prefix, f.name, "")
 	if err != nil {
 		return err
 	}

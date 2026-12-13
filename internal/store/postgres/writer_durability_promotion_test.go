@@ -169,7 +169,7 @@ func TestWriterJournalsSurviveSynchronousPromotion(t *testing.T) {
 	require.NoError(t, err)
 	defer recoveredStaging.Close(ctx)
 	requireDurabilitySettings(ctx, t, recoveredStaging.conn, "local")
-	generation, err := readGeneration(ctx, recoveredStaging.conn, target.Name, "")
+	generation, err := readGeneration(ctx, recoveredStaging.conn, recoveredStaging.prefix, target.Name, "")
 	require.NoError(t, err)
 	require.NotNil(t, generation)
 	require.Equal(t, target.Target, generation.Target)
@@ -229,7 +229,7 @@ func TestWriterJournalsSurviveSynchronousPromotion(t *testing.T) {
 	// After modeled provider settlement, only the exact reservation can
 	// discard the staging barrier.
 	require.NoError(t, recoveredStaging.RequireAcknowledged(ctx, pending.PendingWriteID.UUID))
-	generation, err = readGeneration(ctx, recoveredStaging.conn, target.Name, "")
+	generation, err = readGeneration(ctx, recoveredStaging.conn, recoveredStaging.prefix, target.Name, "")
 	require.NoError(t, err)
 	require.NotNil(t, generation)
 	require.False(t, generation.PendingWrite)
@@ -304,7 +304,7 @@ func testDurabilityDeadline(t *testing.T, cluster *pgtest.Replication, writer *C
 	recovered, err := writer.FenceGeneration(ctx, target.Name)
 	require.NoError(t, err)
 	defer recovered.Close(ctx)
-	record, err := readGeneration(ctx, recovered.conn, target.Name, "")
+	record, err := readGeneration(ctx, recovered.conn, recovered.prefix, target.Name, "")
 	require.NoError(t, err)
 	require.NotNil(t, record)
 	require.True(t, record.PendingWrite)
