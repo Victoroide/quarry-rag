@@ -697,7 +697,8 @@ func TestVerifyDatabaseReadsBoundSchema(t *testing.T) {
 		content := "DATABASE_URL=\"" + f.dsn + "\"\nDATABASE_SCHEMA=\"" + f.boundSchema + "\"\n"
 		run := runVerifyDatabaseEnv(t, content, docEnv...)
 		requireCleanFailureWith(t, run, "RESULT:   FAIL   document query failed")
-		require.Contains(t, run.output, "SQLSTATE 42P01")
+		require.Contains(t, run.output, "postgres: read: server error SQLSTATE 42P01")
+		require.NotContains(t, run.output, "does not exist")
 		require.NotContains(t, run.output, "wrong doc_type")
 		require.NotContains(t, run.output, f.boundSchema)
 		require.NotContains(t, run.output, f.dsn)
@@ -816,6 +817,31 @@ func TestDocumentCheckAgainstPostgres(t *testing.T) {
 			require.NotContains(t, strings.ReplaceAll(out.String(), id, "<id>"), forbidden)
 		}
 	})
+}
+
+func TestDocumentCheckRedactsServerMessage(t *testing.T) {
+	admin, base := documentCheckAdmin(t)
+	client := documentCheckClient(t.Context(), t, base)
+	// The function raises a server error whose message names an address, as a
+	// proxy or a foreign data wrapper can, without touching any table.
+	_, err := admin.Pool.Exec(t.Context(), `CREATE FUNCTION simulate_message_probe(text) RETURNS TABLE(status text, doc_type text)
+		LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION USING ERRCODE = '08006', MESSAGE = 'could not reach db.example.test:5432'; END $$`)
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	check := documentCheck{
+		db:    client.Pool,
+		query: "SELECT status, doc_type FROM simulate_message_probe($1)",
+		out:   &out,
+		wait:  func(context.Context) error { t.Fatal("a server error is not retried"); return nil },
+	}
+	failure := check.verify(t.Context(), "probe", "reference")
+	require.Equal(t, &checkFailure{reason: "document query failed", detail: "postgres: read: server error SQLSTATE 08006"}, failure)
+	require.Contains(t, out.String(), "DB check for probe: ERROR postgres: read: server error SQLSTATE 08006")
+	for _, forbidden := range []string{"db.example.test", ":5432", "could not reach"} {
+		require.NotContains(t, out.String(), forbidden)
+		require.NotContains(t, failure.detail, forbidden)
+	}
 }
 
 func TestDocumentCheckRefreshNullDocType(t *testing.T) {

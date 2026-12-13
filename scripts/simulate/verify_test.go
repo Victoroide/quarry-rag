@@ -99,7 +99,6 @@ func TestDocumentCheck(t *testing.T) {
 
 	const (
 		id                = "guide"
-		schema            = "Corpus A"
 		waitLine          = "Waiting 10 more seconds..."
 		checkRetry        = "DB check retry for guide: ERROR "
 		refreshRetry      = "DB retry for guide: ERROR "
@@ -110,6 +109,7 @@ func TestDocumentCheck(t *testing.T) {
 		wrongType         = "wrong doc_type"
 		operatorStop      = "operator stop"
 		connectionRefused = "postgres: read: connection refused"
+		serverError       = "postgres: read: server error SQLSTATE "
 	)
 	completed := scanStep{values: []string{"completed", "reference"}}
 	otherType := scanStep{values: []string{"completed", "report"}}
@@ -117,6 +117,7 @@ func TestDocumentCheck(t *testing.T) {
 	absent := scanStep{err: pgx.ErrNoRows}
 	noRows := pgx.ErrNoRows.Error()
 	relationErr := &pgconn.PgError{Code: "42P01", Message: `relation "Corpus A".documents does not exist`}
+	leaky := &pgconn.PgError{Code: "08006", Message: "could not reach db.example.test:5432"}
 	shutdown := scanStep{err: &pgconn.PgError{Code: "57P01"}}
 	partial := scanStep{values: []string{"completed"}, err: nullDocTypeError()}
 	partialDetail := "can't scan into dest[1] (col: doc_type): cannot scan NULL into *string"
@@ -125,7 +126,7 @@ func TestDocumentCheck(t *testing.T) {
 		net.JoinHostPort(fixtureHost, unreachablePort), "failed to connect", "user="}
 
 	tests := []struct {
-		name, schema      string
+		name              string
 		steps             []scanStep
 		waits             int
 		stopOnWait        bool
@@ -148,22 +149,29 @@ func TestDocumentCheck(t *testing.T) {
 			reason: missing, detail: noRows, contains: []string{checkRetry + noRows}, omits: []string{refreshRetry, refreshOK},
 		},
 		{
-			name: "first_read_query_error", schema: schema, steps: []scanStep{{err: relationErr}},
-			reason: queryFailed, detail: "query in DATABASE_SCHEMA failed (SQLSTATE 42P01)",
-			contains: []string{"DB check for guide: ERROR", "SQLSTATE 42P01"}, omits: []string{waitLine, "retry", schema},
+			name: "first_read_query_error", steps: []scanStep{{err: relationErr}},
+			reason: queryFailed, detail: serverError + "42P01",
+			contains: []string{"DB check for guide: ERROR " + serverError + "42P01"},
+			omits:    []string{waitLine, "retry", "Corpus A", "does not exist"},
 		},
 		{
-			name: "first_read_query_error_unbound", steps: []scanStep{{err: relationErr}},
-			reason: queryFailed, detail: relationErr.Error(),
-			contains: []string{relationErr.Error()}, omits: []string{waitLine, "retry"},
+			name: "first_read_permission_denied", steps: []scanStep{{err: &pgconn.PgError{Code: "42501"}}},
+			reason: queryFailed, detail: serverError + "42501", omits: []string{waitLine, "retry"},
 		},
 		{
-			name: "first_read_permission_denied", schema: schema, steps: []scanStep{{err: &pgconn.PgError{Code: "42501"}}},
-			reason: queryFailed, detail: "query in DATABASE_SCHEMA failed (SQLSTATE 42501)", omits: []string{waitLine, "retry"},
+			name: "server_message_redacted", steps: []scanStep{{err: leaky}},
+			reason: queryFailed, detail: serverError + "08006",
+			contains: []string{"DB check for guide: ERROR " + serverError + "08006"},
+			omits:    []string{"db.example.test", ":5432", "could not reach", waitLine, "retry"},
 		},
 		{
-			name: "retry_query_error", schema: schema, steps: []scanStep{absent, shutdown}, waits: 1,
-			reason: queryFailed, detail: "query in DATABASE_SCHEMA failed (SQLSTATE 57P01)",
+			name: "invalid_sqlstate_dropped", steps: []scanStep{{err: &pgconn.PgError{Code: "08006 db.example.test", Message: "x"}}},
+			reason: queryFailed, detail: "postgres: read: server error",
+			omits: []string{"db.example.test", "SQLSTATE", waitLine, "retry"},
+		},
+		{
+			name: "retry_query_error", steps: []scanStep{absent, shutdown}, waits: 1,
+			reason: queryFailed, detail: serverError + "57P01",
 			contains: []string{checkRetry}, omits: []string{refreshRetry, refreshOK},
 		},
 		{
@@ -179,12 +187,7 @@ func TestDocumentCheck(t *testing.T) {
 			reason: wrongType, detail: "doc_type=report expected=reference", omits: []string{waitLine, "retry"},
 		},
 		{
-			name: "connect_error_redacted/bound", schema: schema, steps: []scanStep{refused},
-			reason: queryFailed, detail: connectionRefused,
-			contains: []string{connectionRefused}, omits: connectionValues,
-		},
-		{
-			name: "connect_error_redacted/unbound", steps: []scanStep{refused},
+			name: "connect_error_redacted", steps: []scanStep{refused},
 			reason: queryFailed, detail: connectionRefused,
 			contains: []string{connectionRefused}, omits: connectionValues,
 		},
@@ -212,9 +215,15 @@ func TestDocumentCheck(t *testing.T) {
 			contains: []string{refreshOK + "status=processing doc_type=reference"}, omits: []string{checkRetry, refreshRetry},
 		},
 		{
-			name: "refresh_query_error", schema: schema, steps: []scanStep{pending, shutdown}, waits: 1,
-			reason: queryFailed, detail: "query in DATABASE_SCHEMA failed (SQLSTATE 57P01)",
+			name: "refresh_query_error", steps: []scanStep{pending, shutdown}, waits: 1,
+			reason: queryFailed, detail: serverError + "57P01",
 			contains: []string{refreshRetry}, omits: []string{checkRetry, refreshOK, "not completed"},
+		},
+		{
+			name: "refresh_server_message_redacted", steps: []scanStep{pending, {err: leaky}}, waits: 1,
+			reason: queryFailed, detail: serverError + "08006",
+			contains: []string{refreshRetry + serverError + "08006"},
+			omits:    []string{"db.example.test", ":5432", "could not reach", checkRetry, refreshOK},
 		},
 		{
 			name: "refresh_partial_scan", steps: []scanStep{pending, partial}, waits: 1,
@@ -233,12 +242,7 @@ func TestDocumentCheck(t *testing.T) {
 			reason: missing, detail: noRows, contains: []string{refreshRetry + noRows}, omits: []string{checkRetry, refreshOK},
 		},
 		{
-			name: "refresh_connect_error_redacted/bound", schema: schema, steps: []scanStep{pending, refused}, waits: 1,
-			reason: queryFailed, detail: connectionRefused,
-			contains: []string{refreshRetry + connectionRefused}, omits: connectionValues,
-		},
-		{
-			name: "refresh_connect_error_redacted/unbound", steps: []scanStep{pending, refused}, waits: 1,
+			name: "refresh_connect_error_redacted", steps: []scanStep{pending, refused}, waits: 1,
 			reason: queryFailed, detail: connectionRefused,
 			contains: []string{refreshRetry + connectionRefused}, omits: connectionValues,
 		},
@@ -264,7 +268,7 @@ func TestDocumentCheck(t *testing.T) {
 			var out bytes.Buffer
 			db := &fakeQuerier{t: t, steps: tc.steps}
 			var recorder waitRecorder
-			check := documentCheck{db: db, schema: tc.schema, out: &out, wait: func(waitCtx context.Context) error {
+			check := documentCheck{db: db, out: &out, wait: func(waitCtx context.Context) error {
 				if tc.stopOnWait {
 					cancel(errors.New(operatorStop))
 					recorder.err = waitFor(waitCtx, time.Hour)

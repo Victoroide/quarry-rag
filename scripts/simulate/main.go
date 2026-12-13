@@ -20,7 +20,6 @@ import (
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -277,24 +276,15 @@ func databaseOpenFailureReason(err error) string {
 	return "could not open the PostgreSQL client"
 }
 
-// sanitizeDatabaseError returns a read error without connection values. A
-// missing row and a scan error keep their text. A server error keeps its
-// SQLSTATE and, without DATABASE_SCHEMA, its message. Any other driver error,
-// including a failed new connection, is reduced to its failure classes.
-func sanitizeDatabaseError(ctx context.Context, err error, schema string) error {
-	var connectErr *pgconn.ConnectError
-	var pgErr *pgconn.PgError
+// sanitizeDatabaseError returns a read error without server messages or
+// connection values. A missing row and a scan error keep their text. Any other
+// error, including a server error and a failed new connection, is reduced to
+// its failure classes and valid SQLSTATE codes.
+func sanitizeDatabaseError(ctx context.Context, err error) error {
 	var scanErr pgx.ScanArgError
 	switch {
 	case err == nil, errors.Is(err, pgx.ErrNoRows):
 		return err
-	case errors.As(err, &connectErr):
-		return pgstore.ConnectionFailure(ctx, "read", err)
-	case errors.As(err, &pgErr):
-		if schema == "" {
-			return err
-		}
-		return fmt.Errorf("query in DATABASE_SCHEMA failed (SQLSTATE %s)", pgErr.Code)
 	case errors.As(err, &scanErr):
 		return err
 	default:
@@ -468,11 +458,10 @@ type checkFailure struct{ reason, detail string }
 
 // documentCheck reads ingested documents and checks their status and doc_type.
 type documentCheck struct {
-	db     rowQuerier
-	query  string
-	schema string
-	out    io.Writer
-	wait   func(context.Context) error
+	db    rowQuerier
+	query string
+	out   io.Writer
+	wait  func(context.Context) error
 }
 
 // read returns one row. It scans into fresh variables and returns a zero row
@@ -494,7 +483,7 @@ func (c documentCheck) readFailure(ctx context.Context, err error) *checkFailure
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &checkFailure{reason: reasonDocumentMissing, detail: err.Error()}
 	}
-	return &checkFailure{reason: reasonDocumentQuery, detail: sanitizeDatabaseError(ctx, err, c.schema).Error()}
+	return &checkFailure{reason: reasonDocumentQuery, detail: sanitizeDatabaseError(ctx, err).Error()}
 }
 
 // pause waits before a second read and reports an ended context.
@@ -567,11 +556,10 @@ func verifyDatabase(ctx context.Context, settings databaseSettings) {
 	}
 	defer func() { _ = client.Close(ctx) }()
 	check := documentCheck{
-		db:     client.Pool,
-		query:  "SELECT status, doc_type FROM " + documentsTable(settings.schema) + " WHERE id = $1",
-		schema: settings.schema,
-		out:    os.Stdout,
-		wait:   func(waitCtx context.Context) error { return waitFor(waitCtx, databaseRetryWait) },
+		db:    client.Pool,
+		query: "SELECT status, doc_type FROM " + documentsTable(settings.schema) + " WHERE id = $1",
+		out:   os.Stdout,
+		wait:  func(waitCtx context.Context) error { return waitFor(waitCtx, databaseRetryWait) },
 	}
 	for _, doc := range []struct{ id, expType string }{{guideID, "reference"}, {reportID, "report"}} {
 		if failure := check.verify(ctx, doc.id, doc.expType); failure != nil {
