@@ -67,6 +67,18 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
+      - &race-runner-cpu
+        name: Name the runner CPU
+        shell: bash
+        env:
+          CPUINFO: /proc/cpuinfo
+        run: |
+          model=$(awk '/^model name[[:space:]]*:/ { sub(/^model name[[:space:]]*:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$CPUINFO" 2>/dev/null || true)
+          if [ -z "$model" ]; then
+            echo "::warning title=Runner CPU::$CPUINFO names no CPU model"
+            model=unknown
+          fi
+          echo "cpu: $model"
       - &race-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,6 +175,7 @@ jobs:
       QUARRY_TEST_POSTGRES_STORE_SHARD: 2/3
     services: *race-services
     steps: &store-shard-steps
+      - *race-runner-cpu
       - *race-checkout
       - *race-setup-go
       - *race-go-caches
