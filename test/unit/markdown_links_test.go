@@ -609,3 +609,24 @@ func TestMarkdownDocumentRepeatedHeadingsAndDenseLinks(t *testing.T) {
 		require.Equal(t, markdownLink{target: "#repeat-1", line: line}, doc.links[3*row+2])
 	}
 }
+
+func FuzzParseMarkdownDocument(f *testing.F) {
+	for _, tc := range markdownRenderedLinkCases {
+		f.Add([]byte(tc.body + "\n"))
+	}
+	for _, seed := range []string{
+		"[one](a.md) <a href=\"b.md\">b</a> [three](c.md)\n\n<div>\n<a href=\"d.md\">\n<a href=\"e.md\">\n</div>\n",
+		"<a\n", "<!--", "\t<a href=x>", "",
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, source []byte) {
+		doc := parseMarkdownDocument(source)
+		lines := bytes.Count(source, []byte{'\n'}) + 1
+		for _, link := range doc.links {
+			require.GreaterOrEqual(t, link.line, 1, "link %q", link.target)
+			require.LessOrEqual(t, link.line, lines, "link %q", link.target)
+		}
+		require.Equal(t, doc, parseMarkdownDocument(source))
+	})
+}
