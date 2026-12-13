@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -232,9 +233,15 @@ func parseMarkdownDocument(source []byte) markdownDocument {
 			nextSuffix[id] = 1
 			doc.anchors[id] = true
 		case *ast.RawHTML:
-			addMarkdownHTMLAnchors(doc.anchors, node.Segments.Value(source))
+			doc.addHTML(source, lineStarts, node.Segments.Sliced(0, node.Segments.Len()))
 		case *ast.HTMLBlock:
-			addMarkdownHTMLAnchors(doc.anchors, node.Lines().Value(source))
+			lines := node.Lines()
+			// Goldmark keeps the closing line of some HTML blocks outside Lines.
+			segments := slices.Clone(lines.Sliced(0, lines.Len()))
+			if node.HasClosure() {
+				segments = append(segments, node.ClosureLine)
+			}
+			doc.addHTML(source, lineStarts, segments)
 		}
 		return ast.WalkContinue, nil
 	})
@@ -293,9 +300,20 @@ func markdownHeadingSlug(heading *ast.Heading, source []byte) string {
 	}, title.String())
 }
 
-func addMarkdownHTMLAnchors(anchors map[string]bool, raw []byte) {
+// addHTML records the anchor names and href destinations of the a elements in
+// one raw HTML node. A destination keeps the line where its tag starts.
+func (doc *markdownDocument) addHTML(source []byte, lineStarts []int, segments []text.Segment) {
+	var raw []byte
+	ends := make([]int, len(segments))
+	for i, segment := range segments {
+		raw = append(raw, segment.Value(source)...)
+		ends[i] = len(raw)
+	}
 	tokens := html.NewTokenizer(bytes.NewReader(raw))
+	offset := 0
 	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		start := offset
+		offset += len(tokens.Raw())
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
 			continue
 		}
@@ -304,11 +322,36 @@ func addMarkdownHTMLAnchors(anchors map[string]bool, raw []byte) {
 			continue
 		}
 		for _, attr := range tag.Attr {
-			if attr.Key == "id" || attr.Key == "name" {
-				anchors[attr.Val] = true
+			switch attr.Key {
+			case "id", "name":
+				doc.anchors[attr.Val] = true
+			case "href":
+				doc.links = append(doc.links, markdownLink{
+					target: htmlLinkDestination(attr.Val),
+					line:   markdownSegmentLine(segments, ends, lineStarts, start),
+				})
 			}
 		}
 	}
+}
+
+// markdownSegmentLine maps an offset in the joined segment values to its 1-based
+// source line. Segment values begin with padding for expanded tabs.
+func markdownSegmentLine(segments []text.Segment, ends, lineStarts []int, offset int) int {
+	i := sort.SearchInts(ends, offset+1)
+	local := offset
+	if i > 0 {
+		local -= ends[i-1]
+	}
+	position := segments[i].Start + max(0, local-segments[i].Padding)
+	return sort.SearchInts(lineStarts, position+1)
+}
+
+// htmlLinkDestination reads an href value as a browser does: leading and trailing
+// control characters and spaces are dropped and tabs and line breaks removed.
+func htmlLinkDestination(href string) string {
+	href = strings.TrimFunc(href, func(r rune) bool { return r <= ' ' })
+	return strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(href)
 }
 
 func TestParseMarkdownDocument(t *testing.T) {
@@ -348,6 +391,69 @@ func TestParseMarkdownDocument(t *testing.T) {
 	}, doc.links)
 }
 
+// markdownRenderedLinkCases lists documents with at most one link. A line of 0
+// means no link; fail marks a link whose anchor must be reported missing.
+var markdownRenderedLinkCases = []struct {
+	name string
+	body string
+	line int
+	fail bool
+}{
+	{"full reference after use", "[broken][ref]\n\n[ref]: docs/api.md#missing-anchor", 1, true},
+	{"collapsed reference before use", "[ref]: docs/api.md#missing-anchor\n\n[ref][]", 3, true},
+	{"shortcut reference after use", "[ref]\n\n[ref]: docs/api.md#missing-anchor", 1, true},
+	{"valid reference before use", "[ref]: docs/api.md#authentication\n\n[link][ref]", 3, false},
+	{"table reference", "| Link |\n| --- |\n| [ref][] |\n\n[ref]: docs/api.md#missing-anchor", 3, true},
+	{"table inline link", "| Link |\n| --- |\n| [api](docs/api.md#missing-anchor) |", 3, true},
+	{"literal table cell", "| Link |\n| --- |\n| [literal](docs/missing|file.md) |", 0, false},
+	{"fenced code", "```md\n[script](missing.md)\n```", 0, false},
+	{"leading space entity", "# &#x20;a\n\n[link](#-a)", 3, false},
+	{"trimmed leading space", "# &#x20;a\n\n[link](#a)", 3, true},
+	{"trailing space entity", "# a&#32;\n\n[link](#a-)", 3, false},
+	{"trimmed trailing space", "# a&#32;\n\n[link](#a)", 3, true},
+	{"rendered code padding", "# `  a  `\n\n[link](#-a-)", 3, false},
+	{"multiline Setext code", "First `Two\nThree`\n------------------\n\n[link](#first-two-three)", 5, false},
+	{"multiline CRLF code", "First `Two\r\nThree`\r\n------------------\r\n\r\n[link](#first-two-three)", 5, false},
+	{"named heading entity", "# A&amp;copy;\n\n[link](#acopy)", 3, false},
+	{"escaped heading entity", "# A\\&copy;\n\n[link](#acopy)", 3, false},
+	{"numeric heading entity", "# A&#38;copy;\n\n[link](#acopy)", 3, false},
+	{"decoded heading twice", "# A&#38;copy;\n\n[link](#a)", 3, true},
+	{"escaped ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal\\&copy;)", 3, false},
+	{"numeric ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal&#38;copy;)", 3, false},
+	{"named ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal&amp;copy;)", 3, false},
+	{"decoded fragment twice", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal&copy;)", 3, true},
+	{"percent escape after entity", "<a id=\"literal&amp;copy;\"></a>\n\n[link](#literal&#37;26copy;)", 3, false},
+	{"percent escape stays literal", "<a id=\"literal%26copy;\"></a>\n\n[link](#literal%2526copy;)", 3, false},
+	{"html inline broken fragment", `<a href="docs/api.md#missing-anchor">link</a>`, 1, true},
+	{"html inline valid fragment", `See <a href="docs/api.md#authentication">auth</a>.`, 1, false},
+	{"html block broken fragment", "<a href=\"docs/api.md#missing-anchor\">\nlink\n</a>", 1, true},
+	{"html tag split across lines", "Text\n<a\nhref=\"docs/api.md#missing-anchor\">x</a>", 2, true},
+	{"html CRLF tag split", "Text <a\r\nhref=\"docs/api.md#missing-anchor\">x</a>", 1, true},
+	{"html in block quote", "> <div>\n> <a href=\"docs/api.md#missing-anchor\">x</a>\n> </div>", 2, true},
+	{"html in list with tab", "- item\n\n\t<div>\n\t<a href=\"docs/api.md#missing-anchor\">\n", 4, true},
+	{"html comment closing line", "<!--\nnote\n--> <a href=\"docs/api.md#missing-anchor\">x</a>", 3, true},
+	{"html pre closing line", "<pre>\ntext\n</pre> <a href=\"docs/api.md#missing-anchor\">x</a>", 3, true},
+	{"html closing line anchor", "<!--\nnote\n--> <a id=\"closure-anchor\"></a>\n\n[link](#closure-anchor)", 5, false},
+	{"html table cell", "| Link |\n| --- |\n| <a href=\"docs/api.md#missing-anchor\">x</a> |", 3, true},
+	{"html in heading", `# Title <a href="docs/api.md#missing-anchor">x</a>`, 1, true},
+	{"html numeric reference", `<a href="docs/api.md&#35;authentication">x</a>`, 1, false},
+	{"html named ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n<a href=\"#literal&amp;copy;\">x</a>", 3, false},
+	{"html decoded twice", "<a name=\"literal&amp;copy;\"></a>\n\n<a href=\"#literal&copy;\">x</a>", 3, true},
+	{"html surrounding whitespace", "<a href=\" docs/api.md#authen\ntication \">x</a>", 1, false},
+	{"html uppercase duplicate", `<A HREF="docs/api.md#missing-anchor" href="docs/api.md#authentication">x</A>`, 1, true},
+	{"html external scheme", `<a href="mailto:security">x</a>`, 1, false},
+	{"html empty href", `<a href>x</a>`, 1, false},
+	{"html comment", `<!-- <a href="missing.md"> -->`, 0, false},
+	{"html escaped tag", `\<a href="missing.md">x`, 0, false},
+	{"html entity tag", `&lt;a href="missing.md"&gt;`, 0, false},
+	{"html code span", "`<a href=\"missing.md\">`", 0, false},
+	{"html fenced code", "```html\n<a href=\"missing.md\">\n```", 0, false},
+	{"html indented code", "Text\n\n    <a href=\"missing.md\">", 0, false},
+	{"html script block", "<script>\n<a href=\"missing.md\">\n</script>", 0, false},
+	{"html end tag and other element", `</a href="missing.md"> <abbr href="missing.md">x</abbr>`, 0, false},
+	{"html anchor without href", `<a name="only-name"></a>`, 0, false},
+}
+
 func TestMarkdownRenderedLinks(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
@@ -359,38 +465,7 @@ func TestMarkdownRenderedLinks(t *testing.T) {
 	require.NoError(t, err)
 	api := parseMarkdownDocument([]byte("# Authentication\n"))
 
-	for _, tc := range []struct {
-		name string
-		body string
-		line int
-		fail bool
-	}{
-		{"full reference after use", "[broken][ref]\n\n[ref]: docs/api.md#missing-anchor", 1, true},
-		{"collapsed reference before use", "[ref]: docs/api.md#missing-anchor\n\n[ref][]", 3, true},
-		{"shortcut reference after use", "[ref]\n\n[ref]: docs/api.md#missing-anchor", 1, true},
-		{"valid reference before use", "[ref]: docs/api.md#authentication\n\n[link][ref]", 3, false},
-		{"table reference", "| Link |\n| --- |\n| [ref][] |\n\n[ref]: docs/api.md#missing-anchor", 3, true},
-		{"table inline link", "| Link |\n| --- |\n| [api](docs/api.md#missing-anchor) |", 3, true},
-		{"literal table cell", "| Link |\n| --- |\n| [literal](docs/missing|file.md) |", 0, false},
-		{"fenced code", "```md\n[script](missing.md)\n```", 0, false},
-		{"leading space entity", "# &#x20;a\n\n[link](#-a)", 3, false},
-		{"trimmed leading space", "# &#x20;a\n\n[link](#a)", 3, true},
-		{"trailing space entity", "# a&#32;\n\n[link](#a-)", 3, false},
-		{"trimmed trailing space", "# a&#32;\n\n[link](#a)", 3, true},
-		{"rendered code padding", "# `  a  `\n\n[link](#-a-)", 3, false},
-		{"multiline Setext code", "First `Two\nThree`\n------------------\n\n[link](#first-two-three)", 5, false},
-		{"multiline CRLF code", "First `Two\r\nThree`\r\n------------------\r\n\r\n[link](#first-two-three)", 5, false},
-		{"named heading entity", "# A&amp;copy;\n\n[link](#acopy)", 3, false},
-		{"escaped heading entity", "# A\\&copy;\n\n[link](#acopy)", 3, false},
-		{"numeric heading entity", "# A&#38;copy;\n\n[link](#acopy)", 3, false},
-		{"decoded heading twice", "# A&#38;copy;\n\n[link](#a)", 3, true},
-		{"escaped ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal\\&copy;)", 3, false},
-		{"numeric ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal&#38;copy;)", 3, false},
-		{"named ampersand", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal&amp;copy;)", 3, false},
-		{"decoded fragment twice", "<a name=\"literal&amp;copy;\"></a>\n\n[link](#literal&copy;)", 3, true},
-		{"percent escape after entity", "<a id=\"literal&amp;copy;\"></a>\n\n[link](#literal&#37;26copy;)", 3, false},
-		{"percent escape stays literal", "<a id=\"literal%26copy;\"></a>\n\n[link](#literal%2526copy;)", 3, false},
-	} {
+	for _, tc := range markdownRenderedLinkCases {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := parseMarkdownDocument([]byte(tc.body + "\n"))
 			if tc.line == 0 {
@@ -411,6 +486,40 @@ func TestMarkdownRenderedLinks(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestMarkdownHTMLLinkOrderAndErrors(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	require.NoError(t, root.WriteFile("SECURITY.md", nil, 0o600))
+	tree, err := parseMarkdownTree("100644 abc 0\tSECURITY.md\x00")
+	require.NoError(t, err)
+
+	t.Run("document order across syntaxes", func(t *testing.T) {
+		doc := parseMarkdownDocument([]byte("[one](a.md) <a href=\"b.md\">b</a> [three](c.md)\n\n<div>\n<a href=\"d.md\">\n<a href=\"e.md\">\n</div>\n"))
+		require.Equal(t, []markdownLink{
+			{target: "a.md", line: 1}, {target: "b.md", line: 1}, {target: "c.md", line: 1},
+			{target: "d.md", line: 4}, {target: "e.md", line: 5},
+		}, doc.links)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		body   string
+		reason string
+	}{
+		{"invalid destination", `<a href="%zz">x</a>`, "invalid link destination"},
+		{"escaping path", `<a href="../outside.md">x</a>`, "absent from the Git index"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseMarkdownDocument([]byte(tc.body + "\n"))
+			require.Len(t, doc.links, 1)
+			load := func(string) (markdownDocument, error) { return doc, nil }
+			err := tree.checkLink(root, "SECURITY.md", doc.links[0].target, load)
+			require.ErrorContains(t, err, tc.reason)
 		})
 	}
 }
@@ -484,7 +593,7 @@ func TestMarkdownDocumentRepeatedHeadingsAndDenseLinks(t *testing.T) {
 	}
 	source.WriteByte('\n')
 	for range repeats {
-		source.WriteString("Café [first](#repeat) [second](#repeat-1)\n\n")
+		source.WriteString("Café [first](#repeat) <a href=\"#repeat-2\">second</a> [third](#repeat-1)\n\n")
 	}
 	doc := parseMarkdownDocument([]byte(source.String()))
 	require.Len(t, doc.anchors, repeats+6)
@@ -492,10 +601,11 @@ func TestMarkdownDocumentRepeatedHeadingsAndDenseLinks(t *testing.T) {
 	for suffix := 1; suffix <= repeats+4; suffix++ {
 		require.True(t, doc.anchors[fmt.Sprintf("repeat-%d", suffix)], "suffix %d", suffix)
 	}
-	require.Len(t, doc.links, 2*repeats)
+	require.Len(t, doc.links, 3*repeats)
 	for row := range repeats {
 		line := repeats + 8 + 2*row
-		require.Equal(t, markdownLink{target: "#repeat", line: line}, doc.links[2*row])
-		require.Equal(t, markdownLink{target: "#repeat-1", line: line}, doc.links[2*row+1])
+		require.Equal(t, markdownLink{target: "#repeat", line: line}, doc.links[3*row])
+		require.Equal(t, markdownLink{target: "#repeat-2", line: line}, doc.links[3*row+1])
+		require.Equal(t, markdownLink{target: "#repeat-1", line: line}, doc.links[3*row+2])
 	}
 }
