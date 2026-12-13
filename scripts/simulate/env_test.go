@@ -628,6 +628,8 @@ func TestLoadDatabaseSettings(t *testing.T) {
 }
 
 func TestDSNWithSearchPath(t *testing.T) {
+	isolatePostgresEnv(t)
+
 	for _, base := range []string{
 		"postgres://fixture:fixture-password@127.0.0.1:5432/fixture_database",
 		"postgres://fixture:fixture-password@127.0.0.1:5432/fixture_database?sslmode=disable",
