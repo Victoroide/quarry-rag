@@ -61,3 +61,18 @@ func FuzzCodeBlocksMatchRenderedHTML(f *testing.F) {
 		requireLineEndingEquivalence(t, answer)
 	})
 }
+
+func FuzzLineScannerMatchesReference(f *testing.F) {
+	for _, seed := range []string{
+		"", "a", "\n", "\r", "\r\n", "a\r\nb\rc\nd", "\r\r\n", "\n\r", "a\x00\r\xff\n\xc3",
+		"```\r\nx\r```\n", "> a\r>>> b",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > fuzzMaxAnswerBytes {
+			t.Skip()
+		}
+		requireLinesMatchReference(t, s)
+	})
+}
