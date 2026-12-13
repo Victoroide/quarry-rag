@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,7 +145,9 @@ func TestStoreSwitchRefusesFixturesBoundElsewhere(t *testing.T) {
 		name        string
 		ddl         string
 		shadowState bool
+		stranded    bool
 		wantError   string
+		wantIs      error
 	}{
 		{
 			name:      "gate shadowed during fixture check",
@@ -168,53 +171,93 @@ func TestStoreSwitchRefusesFixturesBoundElsewhere(t *testing.T) {
 			ddl:       `ALTER FUNCTION corpus.vector_writer_state() RENAME TO hidden_vector_writer_state`,
 			wantError: "vector writer gate and state resolve to different schemas",
 		},
+		{
+			name:      "state of another shape shadowed during fixture check",
+			ddl:       `CREATE TABLE {writer}.vector_state (singleton boolean PRIMARY KEY DEFAULT TRUE); INSERT INTO {writer}.vector_state VALUES (TRUE); GRANT SELECT ON {writer}.vector_state TO {writer}`,
+			wantError: "vector writer gate and state resolve to different schemas",
+		},
+		{
+			name:        "shadowed state naming the target cannot hide stranded receipts",
+			ddl:         counterfeitState,
+			shadowState: true,
+			stranded:    true,
+			wantIs:      ErrFixtureReceipts,
+		},
+		{
+			name:        "shadowed gate and state naming the target cannot hide stranded receipts",
+			ddl:         counterfeitGate + ";\n" + counterfeitState,
+			shadowState: true,
+			stranded:    true,
+			wantIs:      ErrFixtureReceipts,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newMetadataFixture(t, "corpus")
 			_, err := f.owner.RegisterGeneration(t.Context(), target)
 			require.NoError(t, err)
-			if tc.shadowState {
+			if tc.stranded {
 				fixture := admitFixture(t, f.owner, "postgres")
 				completeFixture(t, f.owner, fixture, "postgres")
 				require.ErrorIs(t, f.owner.FreezeWriters(t.Context(), target.Name), ErrFixtureReceipts)
 			}
 
-			tracer := &fixtureStateReadTracer{beforeRead: func(ctx context.Context) {
-				// Commit DDL on the admin connection before the freeze sends its first state read.
-				grantExecContext(ctx, t, f.admin, f.roles.sql(tc.ddl))
-				if tc.shadowState {
-					// The shadow makes the guard see the target as already active and skip the receipts.
-					// The counterfeit table has no default for the host the state read scans.
-					grantExecContext(ctx, t, f.admin, f.roles.sql(`UPDATE {writer}.vector_state SET active_generation=$1, legacy_host=''`), target.Name)
-				}
-			}}
+			tracer := &stagedStatementTracer{steps: []stagedStatement{{
+				// The first vector state read of a freeze is the fixture guard's.
+				match: func(sql string) bool { return strings.HasPrefix(sql, "SELECT "+vectorStateColumns+" FROM ") },
+				run: func(ctx context.Context) {
+					// Commit DDL on the admin connection before the guard reads the state.
+					grantExecContext(ctx, t, f.admin, f.roles.sql(tc.ddl))
+					if tc.shadowState {
+						// The shadow names the target as already active, so a guard that read it would skip the receipts.
+						// The counterfeit table has no default for the host the state read scans.
+						grantExecContext(ctx, t, f.admin, f.roles.sql(`UPDATE {writer}.vector_state SET active_generation=$1, legacy_host=''`), target.Name)
+					}
+				},
+			}}}
 			control := f.login(t, "", WithQueryTracer(tracer))
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			freezeErr := control.FreezeWriters(ctx, target.Name)
-			require.Nil(t, tracer.beforeRead, "the fixture read must trigger the DDL")
+			require.Equal(t, 1, tracer.fired(), "the fixture guard's state read must trigger the DDL")
 			state, err := f.owner.VectorState(t.Context())
 			require.NoError(t, err)
-			assert.ErrorContains(t, freezeErr, tc.wantError)
+			if tc.wantIs != nil {
+				assert.ErrorIs(t, freezeErr, tc.wantIs)
+			} else {
+				assert.ErrorContains(t, freezeErr, tc.wantError)
+			}
 			require.False(t, state.Frozen)
 		})
 	}
 }
 
-type fixtureStateReadTracer struct {
-	beforeRead func(context.Context)
+// stagedStatement runs once, before the first statement matching it that a
+// client sends after the previous step has run.
+type stagedStatement struct {
+	match func(string) bool
+	run   func(context.Context)
 }
 
-func (tr *fixtureStateReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if tr.beforeRead != nil && data.SQL == "SELECT "+vectorStateColumns+" FROM vector_state" {
-		beforeRead := tr.beforeRead
-		tr.beforeRead = nil
-		beforeRead(ctx)
+// stagedStatementTracer stages DDL from another session at chosen points of a
+// call. Steps run in order on the calling goroutine.
+type stagedStatementTracer struct {
+	steps []stagedStatement
+	next  int
+}
+
+func (tr *stagedStatementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if tr.next < len(tr.steps) && tr.steps[tr.next].match(data.SQL) {
+		step := tr.steps[tr.next]
+		tr.next++
+		step.run(ctx)
 	}
 	return ctx
 }
 
-func (*fixtureStateReadTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*stagedStatementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// fired reports how many steps have run.
+func (tr *stagedStatementTracer) fired() int { return tr.next }
 
 func TestActivationRepeatsTheFixtureCheck(t *testing.T) {
 	c := jobsDatabase(t)
@@ -235,4 +278,55 @@ func TestActivationRepeatsTheFixtureCheck(t *testing.T) {
 	_, err = c.Pool.Exec(t.Context(), `UPDATE evaluation_fixtures SET active_document_id=NULL WHERE document_id=$1`, string(f.id))
 	require.NoError(t, err)
 	require.NoError(t, c.ActivateGeneration(t.Context(), "g2", "digest", 0))
+}
+
+// TestActivationFixtureCheckUsesTheLockedState stages, without DATABASE_SCHEMA,
+// a vector_state in a schema ahead of the corpus between the activation's state
+// lock and its fixture check. The shadow names the target as active, and it
+// leaves the search path before the switch so the switch lands on the corpus.
+func TestActivationFixtureCheckUsesTheLockedState(t *testing.T) {
+	target := pineconeGeneration("g2")
+	f := newMetadataFixture(t, "corpus")
+	admitFixture(t, f.owner, "postgres")
+	// The freeze precedes registration, so the fixture check of the freeze
+	// passes and only activation can see the receipt the target would strand.
+	require.NoError(t, f.owner.FreezeWriters(t.Context(), target.Name))
+	_, err := f.owner.RegisterGeneration(t.Context(), target)
+	require.NoError(t, err)
+	require.NoError(t, f.owner.RecordVerification(t.Context(), target.Name, "digest", json.RawMessage(`{"passed":true}`)))
+	require.ErrorIs(t, f.owner.ActivateGeneration(t.Context(), target.Name, "digest", 0), ErrFixtureReceipts, "the receipt is stranded before the shadow exists")
+
+	tracer := &stagedStatementTracer{steps: []stagedStatement{
+		{
+			// The target lock follows the state lock and precedes the fixture check.
+			match: func(sql string) bool {
+				return strings.HasSuffix(sql, "FROM vector_generations WHERE name=$1 FOR UPDATE")
+			},
+			run: func(ctx context.Context) {
+				grantExecContext(ctx, t, f.admin, f.roles.sql(counterfeitState))
+				// A settled freeze for the target, so only the fixture check can refuse.
+				grantExecContext(ctx, t, f.admin, f.roles.sql(`UPDATE {writer}.vector_state SET active_generation=$1,
+					frozen=TRUE, frozen_at=now()-interval '1 hour', freeze_generation=$1, legacy_host=''`), target.Name)
+			},
+		},
+		{
+			// Renaming the schema needs no lock on the shadow, which the session may hold.
+			match: func(sql string) bool { return strings.HasPrefix(sql, "SELECT "+writerQuiesceColumns) },
+			run: func(ctx context.Context) {
+				grantExecContext(ctx, t, f.admin, f.roles.sql(`ALTER SCHEMA {writer} RENAME TO {writer}_moved`))
+			},
+		},
+	}}
+	control := f.login(t, "", WithQueryTracer(tracer))
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	activateErr := control.ActivateGeneration(ctx, target.Name, "digest", 0)
+	require.Positive(t, tracer.fired(), "the target lock must stage the shadow")
+	require.ErrorIs(t, activateErr, ErrFixtureReceipts)
+	state, err := f.owner.VectorState(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, LegacyGeneration, state.Active, "a refused activation leaves the corpus serving the live generation")
+	generation, err := f.owner.Generation(t.Context(), target.Name)
+	require.NoError(t, err)
+	require.Equal(t, StateVerified, generation.State)
 }

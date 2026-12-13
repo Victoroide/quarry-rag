@@ -108,7 +108,7 @@ func admissionRollbackCases() []admissionRollbackCase {
 		},
 		{
 			name:      "freeze",
-			statement: "SELECT " + vectorStateColumns + " FROM vector_state",
+			statement: "SELECT " + vectorStateColumns + " FROM ", // the fixture guard's read through the resolved schema
 			prefix:    "postgres: read vector state",
 			call:      func(ctx context.Context, c *Client) error { return c.FreezeWriters(ctx, "g2") },
 			state: func(ctx context.Context, t *testing.T, observer *pgx.Conn) string {
