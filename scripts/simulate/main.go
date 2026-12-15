@@ -182,10 +182,12 @@ func printSummary() {
 // double quotes is removed from the key's value, and inside single quotes a
 // backslash before "'" is removed; nothing is expanded. A value of the key
 // that spans lines, text after its closing quote, a repeated key, a key
-// followed by ":" or written without "=", spaces around "=", inline comments,
-// "$" or "\" outside single quotes, an unclosed quote anywhere in the file,
-// and a key name that Compose rejects, such as one with a quote, "#" or a space
-// inside, are errors that name the line, never the value.
+// followed by ":" or written without "=", spaces around "=" including any
+// whitespace Compose skips after it (tab, vertical tab, form feed, carriage
+// return, U+0085 or a no-break space), inline comments, "$" or "\" outside
+// single quotes, an unclosed quote anywhere in the file, and a key name that
+// Compose rejects, such as one with a quote, "#" or a space inside, are errors
+// that name the line, never the value.
 func envFileValue(data []byte, key string) (value string, found bool, err error) {
 	s := strings.TrimPrefix(string(data), utf8ByteOrderMark)
 	i, line, firstLine := 0, 1, 0
@@ -405,7 +407,7 @@ func singleQuotedValue(content string) (string, bool) {
 
 func parseTargetEnvValue(right, key string, lineNum int) (string, error) {
 	right = strings.TrimRightFunc(right, unicode.IsSpace)
-	if strings.HasPrefix(right, " ") || strings.HasPrefix(right, "\t") {
+	if first, _ := utf8.DecodeRuneInString(right); right != "" && isComposeSpace(first) {
 		return "", fmt.Errorf("line %d: %s has a space after =", lineNum, key)
 	}
 	if strings.HasPrefix(right, `"`) || strings.HasPrefix(right, "'") {
