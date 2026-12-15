@@ -398,6 +398,35 @@ func (h loggerHolder) holdsLiteral(lit *ast.CompositeLit) bool {
 	return false
 }
 
+// embedsLoggerField reports whether a struct type declared in the package
+// embeds log.Logger or *log.Logger under name.
+func (facts *loggerFacts) embedsLoggerField(name string) bool {
+	for _, layouts := range facts.structs {
+		for _, layout := range layouts {
+			if embedsLoggerNamed(layout, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// embeddedLoggerOwner returns the struct value whose embedded logger lhs sets,
+// or nil when lhs is not X.F with F an embedded logger field of a struct type
+// declared in the package. A dereference of X is looked through, so (*p).F names
+// p.
+func (facts *loggerFacts) embeddedLoggerOwner(lhs ast.Expr) ast.Expr {
+	sel, ok := unwrapParens(lhs).(*ast.SelectorExpr)
+	if !ok || !facts.embedsLoggerField(sel.Sel.Name) {
+		return nil
+	}
+	owner := unwrapParens(sel.X)
+	if star, ok := owner.(*ast.StarExpr); ok {
+		owner = unwrapParens(star.X)
+	}
+	return owner
+}
+
 func embedsLoggerNamed(layout []structField, name string) bool {
 	for _, field := range layout {
 		if field.embedsLogger && field.name == name {
@@ -471,7 +500,13 @@ func localAliases(decl ast.Decl, logNames map[string]bool, facts *loggerFacts) m
 			switch node := node.(type) {
 			case *ast.AssignStmt:
 				holder.holdingPositions(len(node.Lhs), node.Rhs, func(i int) {
-					if ident, ok := node.Lhs[i].(*ast.Ident); ok && track(ident) {
+					target := node.Lhs[i]
+					if owner, ok := facts.embeddedLoggerOwner(target).(*ast.Ident); ok {
+						// h.Logger = log.Default() makes h hold the logger
+						// through its promoted methods.
+						target = owner
+					}
+					if ident, ok := target.(*ast.Ident); ok && track(ident) {
 						grew = true
 					}
 				})
