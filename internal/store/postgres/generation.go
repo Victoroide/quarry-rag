@@ -45,6 +45,10 @@ var (
 	ErrFixtureReceipts = errors.New("active evaluation fixtures are bound to a different vector store")
 	// ErrLiveTarget marks a write aimed at the active vector generation.
 	ErrLiveTarget = errors.New("the active vector generation is protected from migration writes")
+	// ErrGenerationCommitUnconfirmed marks a verification step whose COMMIT may have
+	// reached the server but whose outcome the client could not confirm. The server may
+	// have applied it.
+	ErrGenerationCommitUnconfirmed = errors.New("vector generation commit not confirmed")
 )
 
 // ValidGenerationName reports whether name can identify a generation and name its table.
@@ -738,7 +742,8 @@ func frozenFor(state VectorState, generation string) error {
 	return nil
 }
 
-// RecordVerification stores a passing verification of a generation under the freeze.
+// RecordVerification stores a passing verification of a generation under the freeze. It
+// may return ErrGenerationCommitUnconfirmed if the commit outcome cannot be confirmed.
 func (c *Client) RecordVerification(ctx context.Context, generation, corpusDigest string, report json.RawMessage) error {
 	fence, err := c.FenceGeneration(ctx, generation)
 	if err != nil {
@@ -748,7 +753,18 @@ func (c *Client) RecordVerification(ctx context.Context, generation, corpusDiges
 	return fence.RecordVerification(ctx, time.Time{}, corpusDigest, report)
 }
 
+// commitVerificationStep commits tx. A commit error that cannot prove the
+// transaction was not applied is marked ErrGenerationCommitUnconfirmed.
+func commitVerificationStep(ctx context.Context, tx pgx.Tx) error {
+	err := tx.Commit(ctx)
+	if sqlMutationUnconfirmed(err) {
+		return fmt.Errorf("%w: %w", ErrGenerationCommitUnconfirmed, err)
+	}
+	return err
+}
+
 // BeginVerification revokes any approval before checking the target again.
+// A commit whose outcome is unknown returns ErrGenerationCommitUnconfirmed; the approval may then already be revoked.
 func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, error) {
 	defer endLostSession(f.conn)
 	tx, err := beginSession(ctx, f.conn, pgx.TxOptions{})
@@ -773,10 +789,14 @@ func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, err
 	if tag.RowsAffected() != 1 || state.FrozenAt == nil {
 		return time.Time{}, fmt.Errorf("postgres: cannot begin verification of generation %q", f.name)
 	}
-	return *state.FrozenAt, tx.Commit(ctx)
+	if err := commitVerificationStep(ctx, tx); err != nil {
+		return time.Time{}, err
+	}
+	return *state.FrozenAt, nil
 }
 
 // RecordVerification approves this target only under the same writer freeze.
+// A commit whose outcome is unknown returns ErrGenerationCommitUnconfirmed; the approval may then already be recorded.
 func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.Time, corpusDigest string, report json.RawMessage) error {
 	defer endLostSession(f.conn)
 	if corpusDigest == "" {
@@ -805,7 +825,7 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("postgres: generation %q is missing, already active or has an unconfirmed target write", f.name)
 	}
-	return tx.Commit(ctx)
+	return commitVerificationStep(ctx, tx)
 }
 
 // requireServiceableFixtures refuses to move serving to a generation that binds

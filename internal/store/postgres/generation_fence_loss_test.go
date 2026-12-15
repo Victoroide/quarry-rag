@@ -333,7 +333,11 @@ func runFenceLossRow(t *testing.T, dsn string, owner *Client, secure *tls.Config
 	}
 	close(socket.releaseRead)
 
-	require.Error(t, activationResult(t, result, started.Add(5*time.Second)))
+	callErr := activationResult(t, result, started.Add(5*time.Second))
+	require.Error(t, callErr)
+	if row.method == "GenerationFence.BeginVerification" || row.method == "GenerationFence.RecordVerification" {
+		require.NotErrorIs(t, callErr, ErrGenerationCommitUnconfirmed)
+	}
 	assertActivationSocketClosed(t, socket, fence)
 	// pgx's cancel dial is still parked, so only the method itself can have
 	// ended the session at this point.
