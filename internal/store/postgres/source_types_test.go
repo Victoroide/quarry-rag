@@ -38,6 +38,27 @@ func identObject(info *types.Info, id *ast.Ident) types.Object {
 	return info.Uses[id]
 }
 
+func enclosingFunc(stack []ast.Node) ast.Node {
+	for i := len(stack) - 1; i >= 0; i-- {
+		switch stack[i].(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+			return stack[i]
+		}
+	}
+	return nil
+}
+
+func enclosingLoops(stack []ast.Node) []ast.Node {
+	var loops []ast.Node
+	for _, n := range stack {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			loops = append(loops, n)
+		}
+	}
+	return loops
+}
+
 func TestResolveIdentifiersScopes(t *testing.T) {
 	const src = `package p
 import "github.com/jackc/pgx/v5"
