@@ -97,7 +97,7 @@ func citationNumbers(marker string) []int {
 }
 
 func cleanCitationMarkers(answer string, count int) string {
-	cleaned, _ := cleanCitationMarkersInto(answer, count, nil, false)
+	cleaned, _ := cleanCitationMarkersInto(answer, count, nil, nil)
 	return cleaned
 }
 
@@ -108,20 +108,17 @@ type citationCleanup struct {
 
 func cleanCitationMarkersForAssessment(answer string, count int) (string, *citationCleanup) {
 	cleanup := &citationCleanup{origins: make(map[int]int), editedMarkers: make(map[int]struct{})}
-	cleaned, _ := cleanCitationMarkersInto(answer, count, cleanup, false)
+	cleaned, _ := cleanCitationMarkersInto(answer, count, cleanup, nil)
 	return cleaned, cleanup
 }
 
 // cleanCitationMarkersInto removes or canonicalizes bracketed numbers. With
-// preserveCode, Markdown code is copied byte for byte, bracketed numbers inside
-// it are left alone, and the returned ranges locate that code in the cleaned
-// answer. A bracket that encloses code is never a marker, because indented code
-// can hold only digits and commas, so the ranges are never edited afterwards.
-func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup, preserveCode bool) (cleaned string, literal [][2]int) {
-	var code [][2]int
-	if preserveCode {
-		code = citationCodeRanges(answer)
-	}
+// code ranges from citationCodeRanges, that code is copied byte for byte,
+// bracketed numbers inside it are left alone, and the returned ranges locate
+// that code in the cleaned answer. A bracket that encloses code is never a
+// marker, because indented code can hold only digits and commas, so the ranges
+// are never edited afterwards.
+func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup, code [][2]int) (cleaned string, literal [][2]int) {
 	type opening struct {
 		start   int
 		source  int
