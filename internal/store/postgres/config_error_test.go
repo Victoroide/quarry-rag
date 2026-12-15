@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +27,9 @@ const (
 	configTestValue    = "fixture_value_marker"
 
 	invalidSettingNameError   = configErrorPrefix + "invalid setting name; a connection URI must use the postgres or postgresql scheme"
+	wrongCaseKeywordError     = configErrorPrefix + "invalid setting name; connection keywords are lowercase"
+	wrongCaseServiceError     = configErrorPrefix + "invalid setting name; settings that the service also sets are lowercase"
+	repeatedSettingError      = configErrorPrefix + "invalid setting name; a setting is repeated in a different case"
 	badSettingServiceName     = "bad_setting_service"
 	invalidKeywordValueDetail = "invalid keyword/value connection string"
 )
@@ -491,14 +496,262 @@ func TestCheckSettingNames(t *testing.T) {
 
 func TestCheckSettingNamesOmitsName(t *testing.T) {
 	const bad = "bad name " + configTestValue
-	params := map[string]string{"application_name": "x", "TimeZone": "UTC", bad: configTestPassword, "search_path": "public"}
-	// Map iteration order is random; the outcome must not depend on it.
-	for range 50 {
-		err := checkSettingNames(params)
-		require.EqualError(t, err, invalidSettingNameError)
-		require.ErrorIs(t, err, ErrInvalidConfig)
-		require.NotContains(t, err.Error(), bad)
-		require.NotContains(t, err.Error(), configTestValue)
-		require.NotContains(t, err.Error(), configTestPassword)
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		want   string
+		secret []string
+	}{
+		{
+			name:   "invalid_identifier",
+			params: map[string]string{"application_name": "x", "TimeZone": "UTC", bad: configTestPassword, "search_path": "public"},
+			want:   invalidSettingNameError,
+			secret: []string{bad, configTestValue, configTestPassword},
+		},
+		{
+			name:   "wrong_case_keyword",
+			params: map[string]string{"application_name": "x", "Password": configTestPassword, "TimeZone": "UTC"},
+			want:   wrongCaseKeywordError,
+			secret: []string{"Password", configTestPassword},
+		},
+		{
+			name:   "wrong_case_service_setting",
+			params: map[string]string{"application_name": "x", "Search_Path": configTestValue, "statement_timeout": "30000"},
+			want:   wrongCaseServiceError,
+			secret: []string{"Search_Path", configTestValue},
+		},
+		{
+			name:   "repeated_setting",
+			params: map[string]string{"TimeZone": configTestValue, "timezone": configTestPassword},
+			want:   repeatedSettingError,
+			secret: []string{"TimeZone", "timezone", configTestValue, configTestPassword},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Map iteration order is random; the outcome must not depend on it.
+			for range 50 {
+				err := checkSettingNames(tc.params)
+				require.EqualError(t, err, tc.want)
+				require.ErrorIs(t, err, ErrInvalidConfig)
+				for _, s := range tc.secret {
+					require.NotContains(t, err.Error(), s)
+				}
+			}
+		})
 	}
+}
+
+func TestCheckSettingNamesRejectsWrongCaseKeywords(t *testing.T) {
+	const secret = "fixture-secret"
+	for _, kw := range slices.Sorted(maps.Keys(connectionKeywords)) {
+		spellings := []string{
+			strings.ToUpper(kw),
+			strings.ToUpper(kw[:1]) + kw[1:],
+		}
+		for _, spelling := range spellings {
+			t.Run(spelling, func(t *testing.T) {
+				err := checkSettingNames(map[string]string{spelling: secret})
+				require.EqualError(t, err, wrongCaseKeywordError)
+				require.ErrorIs(t, err, ErrInvalidConfig)
+				require.NotContains(t, err.Error(), secret)
+				require.NotContains(t, err.Error(), spelling)
+			})
+		}
+	}
+}
+
+func TestCheckSettingNamesRejectsWrongCaseServiceSettings(t *testing.T) {
+	const secret = "fixture-secret"
+	for _, name := range []string{"Statement_Timeout", "STATEMENT_TIMEOUT", "Search_Path", "SEARCH_PATH"} {
+		t.Run(name, func(t *testing.T) {
+			err := checkSettingNames(map[string]string{name: secret})
+			require.EqualError(t, err, wrongCaseServiceError)
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			require.NotContains(t, err.Error(), secret)
+			require.NotContains(t, err.Error(), name)
+		})
+	}
+}
+
+func TestCheckSettingNamesRejectsRepeatedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+	}{
+		{"timezone", map[string]string{"TimeZone": "UTC", "timezone": "Asia/Tokyo"}},
+		{"work_mem", map[string]string{"work_mem": "4MB", "WORK_MEM": "8MB"}},
+		{"qualified", map[string]string{"a.B": "1", "a.b": "2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkSettingNames(tc.params)
+			require.EqualError(t, err, repeatedSettingError)
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			for k, v := range tc.params {
+				require.NotContains(t, err.Error(), k)
+				require.NotContains(t, err.Error(), v)
+			}
+		})
+	}
+}
+
+func TestCheckSettingNamesAcceptsValidSpellings(t *testing.T) {
+	valid := []string{
+		"TimeZone",
+		"DateStyle",
+		"application_name",
+		"options",
+		"my.custom",
+		"statement_timeout",
+		"search_path",
+		"ssl",
+		"HO\u017fT",
+		"\u212aRBSPN",
+	}
+	combined := make(map[string]string, len(valid))
+	for _, name := range valid {
+		combined[name] = "1"
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, checkSettingNames(map[string]string{name: "1"}))
+		})
+	}
+	require.NoError(t, checkSettingNames(combined))
+}
+
+func TestCheckSettingNamesPriorityIsStable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		want   string
+	}{
+		{
+			name:   "invalid_over_all",
+			params: map[string]string{"1bad": "x", "HOST": "h", "Statement_Timeout": "1", "TimeZone": "UTC", "timezone": "X"},
+			want:   invalidSettingNameError,
+		},
+		{
+			name:   "keyword_over_service_and_repeated",
+			params: map[string]string{"HOST": "h", "TimeZone": "UTC", "timezone": "X", "Statement_Timeout": "1"},
+			want:   wrongCaseKeywordError,
+		},
+		{
+			name:   "service_over_repeated",
+			params: map[string]string{"Statement_Timeout": "1", "statement_timeout": "30000", "TimeZone": "UTC", "timezone": "X"},
+			want:   wrongCaseServiceError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 200 {
+				err := checkSettingNames(tc.params)
+				require.EqualError(t, err, tc.want)
+				require.ErrorIs(t, err, ErrInvalidConfig)
+			}
+		})
+	}
+}
+
+func TestConnectionKeywordsAreConsumedByPgx(t *testing.T) {
+	isolatePostgresEnv(t)
+	tmpDir := t.TempDir()
+	serviceFile := filepath.ToSlash(filepath.Join(tmpDir, "pg_service.conf"))
+	require.NoError(t, os.WriteFile(serviceFile, []byte("[svc]\nhost=127.0.0.1\n"), 0o600))
+	passFile := filepath.ToSlash(filepath.Join(tmpDir, "pgpass"))
+	require.NoError(t, os.WriteFile(passFile, nil, 0o600))
+
+	samples := []struct {
+		key string
+		dsn string
+	}{
+		{"host", "host=127.0.0.1 sslmode=disable"},
+		{"port", "port=5432 sslmode=disable"},
+		{"database", "database=rag sslmode=disable"},
+		{"user", "user=app sslmode=disable"},
+		{"password", "password=" + configTestValue + " sslmode=disable"},
+		{"passfile", "passfile='" + passFile + "' sslmode=disable"},
+		{"connect_timeout", "connect_timeout=5 sslmode=disable"},
+		{"sslmode", "sslmode=disable"},
+		{"sslkey", "sslmode=disable sslkey=unused"},
+		{"sslcert", "sslmode=disable sslcert=unused"},
+		{"sslcertmode", "sslmode=disable sslcertmode=allow"},
+		{"sslrootcert", "sslmode=disable sslrootcert=unused"},
+		{"sslnegotiation", "sslmode=disable sslnegotiation=postgres"},
+		{"sslpassword", "sslmode=disable sslpassword=" + configTestValue},
+		{"sslsni", "sslmode=disable sslsni=0"},
+		{"krbspn", "krbspn=postgres/example sslmode=disable"},
+		{"krbsrvname", "krbsrvname=postgres sslmode=disable"},
+		{"target_session_attrs", "target_session_attrs=any sslmode=disable"},
+		{"service", "service=svc servicefile='" + serviceFile + "' sslmode=disable"},
+		{"servicefile", "service=svc servicefile='" + serviceFile + "' sslmode=disable"},
+		{"min_protocol_version", "min_protocol_version=3.0 sslmode=disable"},
+		{"max_protocol_version", "max_protocol_version=3.0 sslmode=disable"},
+		{"channel_binding", "channel_binding=prefer sslmode=disable"},
+		{"require_auth", "require_auth=scram-sha-256 sslmode=disable"},
+		{"dbname", "dbname=x sslmode=disable"},
+		{"ssl", "postgres://h/db?ssl=true"},
+		{"statement_cache_capacity", "statement_cache_capacity=16 sslmode=disable"},
+		{"description_cache_capacity", "description_cache_capacity=16 sslmode=disable"},
+		{"default_query_exec_mode", "default_query_exec_mode=exec sslmode=disable"},
+		{"pool_max_conns", "pool_max_conns=4 sslmode=disable"},
+		{"pool_min_conns", "pool_min_conns=1 sslmode=disable"},
+		{"pool_min_idle_conns", "pool_min_idle_conns=1 sslmode=disable"},
+		{"pool_max_conn_lifetime", "pool_max_conn_lifetime=1m sslmode=disable"},
+		{"pool_max_conn_idle_time", "pool_max_conn_idle_time=1m sslmode=disable"},
+		{"pool_health_check_period", "pool_health_check_period=30s sslmode=disable"},
+		{"pool_max_conn_lifetime_jitter", "pool_max_conn_lifetime_jitter=5s sslmode=disable"},
+		{"pool_ping_timeout", "pool_ping_timeout=5s sslmode=disable"},
+	}
+
+	covered := make(map[string]struct{}, len(samples))
+	for _, sample := range samples {
+		covered[sample.key] = struct{}{}
+		t.Run(sample.key, func(t *testing.T) {
+			cfg, err := poolConfig(sample.dsn)
+			require.NoError(t, err)
+			require.NotContains(t, cfg.ConnConfig.RuntimeParams, sample.key, "pgx no longer consumes %q", sample.key)
+		})
+	}
+	require.Equal(t, connectionKeywords, covered, "samples must match connectionKeywords exactly")
+}
+
+func TestConnectionKeywordsPinnedToPgxVersion(t *testing.T) {
+	const (
+		modulePath  = "github.com/jackc/pgx/v5"
+		wantVersion = "v5.13.0"
+	)
+	raw, err := os.ReadFile("../../../go.mod")
+	require.NoError(t, err)
+
+	var found string
+	inRequire := false
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[0] == "require" {
+			if len(fields) >= 2 && fields[1] == "(" {
+				inRequire = true
+				continue
+			}
+			if len(fields) >= 3 && fields[1] == modulePath {
+				found = fields[2]
+				break
+			}
+			continue
+		}
+		if inRequire {
+			if fields[0] == ")" {
+				inRequire = false
+				continue
+			}
+			if len(fields) >= 2 && fields[0] == modulePath {
+				found = fields[1]
+				break
+			}
+		}
+	}
+	require.Equal(t, wantVersion, found,
+		"pgx version changed in go.mod: re-derive connectionKeywords from pgconn notRuntimeParams, pgx ParseConfig and pgxpool ParseConfig, and re-verify parseFailures messages")
 }
