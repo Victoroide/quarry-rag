@@ -30,7 +30,11 @@ type envFileValueCase struct {
 	wantValue string
 	wantFound bool
 	wantErr   string
+	// forbid lists text from the input that an error must not repeat.
+	forbid []string
 }
+
+const keyCharError = "a key has an unsupported character"
 
 func envFileValueCases() []envFileValueCase {
 	uri := fixtureURIDSN(unreachablePort, "")
@@ -504,12 +508,16 @@ func envFileValueCases() []envFileValueCase {
 			input: byteOrderMark,
 		},
 		{
-			name:  "double_bom_strips_one",
-			input: byteOrderMark + byteOrderMark + "DATABASE_URL=" + uri + "\n",
+			name:    "double_bom_is_a_key_character",
+			input:   byteOrderMark + byteOrderMark + "DATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"DATABASE_URL"},
 		},
 		{
-			name:  "mid_file_bom_not_stripped",
-			input: "OTHER=1\n" + byteOrderMark + "DATABASE_URL=" + uri + "\n",
+			name:    "mid_file_bom_is_a_key_character",
+			input:   "OTHER=1\n" + byteOrderMark + "DATABASE_URL=" + uri + "\n",
+			wantErr: "line 2: " + keyCharError,
+			forbid:  []string{"DATABASE_URL"},
 		},
 		{
 			name:    "bom_error_names_line_one",
@@ -592,8 +600,10 @@ func envFileValueCases() []envFileValueCase {
 			wantErr: "line 2: DATABASE_URL has no =",
 		},
 		{
-			name:  "bare_key_with_comment_ignored",
-			input: "DATABASE_URL # set later\n",
+			name:    "bare_key_with_comment",
+			input:   "DATABASE_URL # set later\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"set later"},
 		},
 		{
 			name:      "other_key_colon_ignored",
@@ -625,6 +635,128 @@ func envFileValueCases() []envFileValueCase {
 			wantValue: uri + "?options=a:b",
 			wantFound: true,
 		},
+		{
+			name:    "quote_after_closing_quote",
+			input:   "OTHER=\"a\"\"b\nDATABASE_URL=evil\"\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"evil", "OTHER"},
+		},
+		{
+			name:    "text_and_quote_after_closing_quote",
+			input:   "OTHER=\"a\"b\"\nDATABASE_URL=postgres://host/db\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"postgres://host/db", "OTHER"},
+		},
+		{
+			name:    "space_in_key",
+			input:   "MY KEY=1\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"MY KEY"},
+		},
+		{
+			name:    "space_in_bare_key",
+			input:   "abc def\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"abc def"},
+		},
+		{
+			name:    "hash_in_key",
+			input:   "a#b=1\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"a#b"},
+		},
+		{
+			name:    "invalid_utf8_in_key",
+			input:   "A\xffB=1\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+		},
+		{
+			name:    "ideographic_space_in_key",
+			input:   "A　B=1\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+		},
+		{
+			name:    "bad_key_after_the_target",
+			input:   "DATABASE_URL=x\nb\"=1\n",
+			wantErr: "line 2: " + keyCharError,
+			forbid:  []string{"b\""},
+		},
+		{
+			name:    "colon_form_bad_key",
+			input:   "a\"b: 1\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+			forbid:  []string{"a\"b"},
+		},
+		{
+			name:    "export_form_bad_key",
+			input:   "export \"b=1\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: " + keyCharError,
+		},
+		{
+			name:    "bad_key_last_line_without_newline",
+			input:   "DATABASE_URL=x\nab\"",
+			wantErr: "line 2: " + keyCharError,
+		},
+		{
+			name:    "multi_line_value_then_bad_key",
+			input:   "OTHER=\"a\nb\"c\"\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 2: " + keyCharError,
+		},
+		{
+			name:    "crlf_multi_line_value_then_bad_key",
+			input:   "OTHER=\"a\r\nb\"c\"\r\nDATABASE_URL=" + uri + "\r\n",
+			wantErr: "line 2: " + keyCharError,
+		},
+		{
+			name:    "crlf_bad_key_after_the_target",
+			input:   "DATABASE_URL=x\r\nOTHER=1\r\nb\"=1\r\n",
+			wantErr: "line 3: " + keyCharError,
+		},
+		{
+			// Compose reads a space only when a separator follows; the reader
+			// rejects the last line too, so a trailing statement never changes
+			// the result.
+			name:    "space_in_bare_key_last_line_without_newline",
+			input:   "DATABASE_URL=x\nabc def",
+			wantErr: "line 2: " + keyCharError,
+			forbid:  []string{"abc def"},
+		},
+		{
+			name:      "tab_and_no_break_space_in_key",
+			input:     "ab\tc=2\nA B=1\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "non_ascii_letters_and_numbers_in_key",
+			input:     "Ключ=1\nA½=1\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "brackets_dots_and_dashes_in_key",
+			input:     "a[0]=1\na.b-c=2\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "bare_key_after_closing_quote",
+			input:     "OTHER='a'b\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "statement_after_closing_quote",
+			input:     "OTHER='a'DATABASE_URL=x\n",
+			wantValue: "x",
+			wantFound: true,
+		},
+		{
+			name:      "comment_after_closing_quote",
+			input:     "OTHER=\"a\" # c\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
 	}
 }
 
@@ -637,11 +769,68 @@ func TestEnvFileValue(t *testing.T) {
 				require.False(t, found)
 				require.Empty(t, got)
 				require.NotContains(t, err.Error(), fixturePassword)
+				for _, text := range tc.forbid {
+					require.NotContains(t, err.Error(), text)
+				}
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantFound, found)
 			require.Equal(t, tc.wantValue, got)
+		})
+	}
+}
+
+// TestEnvFileValueKeyErrorForOtherKey checks that a key Compose rejects fails
+// the read for DATABASE_SCHEMA the same way, whether the file defines the
+// looked-up key or not.
+func TestEnvFileValueKeyErrorForOtherKey(t *testing.T) {
+	for _, tc := range envFileValueCases() {
+		if !strings.HasSuffix(tc.wantErr, keyCharError) {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			got, found, err := envFileValue([]byte(tc.input), "DATABASE_SCHEMA")
+			require.EqualError(t, err, tc.wantErr)
+			require.False(t, found)
+			require.Empty(t, got)
+
+			got, found, err = envFileValue([]byte("DATABASE_SCHEMA=app\n"+tc.input), "DATABASE_SCHEMA")
+			require.Error(t, err)
+			require.False(t, found)
+			require.Empty(t, got)
+			requireKnownEnvFileErrorForKey(t, err, "DATABASE_SCHEMA")
+		})
+	}
+}
+
+func TestComposeKeyName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"letter", "A", true},
+		{"punctuation_and_digits", "a_b.c-d[0]", true},
+		{"cyrillic_letters", "Ключ", true},
+		{"fraction_number", "A½", true},
+		{"tab_inside", "ab\tc", true},
+		{"no_break_space_inside", "A B", true},
+		{"trailing_whitespace", "KEY \t", true},
+		{"trailing_carriage_return", "KEY\r", true},
+		{"empty", "", true},
+		{"quote", "\"b", false},
+		{"hash", "a#b", false},
+		{"space_inside", "a b", false},
+		{"ideographic_space", "A　B", false},
+		{"invalid_utf8", "A\xffB", false},
+		{"byte_order_mark", byteOrderMark + "KEY", false},
+		{"dollar", "a$b", false},
+		{"slash", "a/b", false},
+		{"equals", "a=b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, composeKeyName(tc.text))
 		})
 	}
 }
@@ -656,6 +845,7 @@ var envFileErrorPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^line [1-9]\d*: replace DATABASE_URL: with DATABASE_URL=$`),
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has no =$`),
 	regexp.MustCompile(`^line [1-9]\d*: a quoted value has no closing quote$`),
+	regexp.MustCompile(`^line [1-9]\d*: a key has an unsupported character$`),
 }
 
 var envErrorLinePattern = regexp.MustCompile(`line (\d+)`)
@@ -796,6 +986,10 @@ func FuzzEnvFileValue(f *testing.F) {
 		byteOrderMark,
 		"DATABASE_URL:",
 		"DATABASE_URL",
+		"OTHER=\"a\"\"b\nDATABASE_URL=evil\"",
+		"OTHER=\"a\"b\"\nDATABASE_URL=postgres://host/db",
+		"DATABASE_URL=x\nabc def",
+		byteOrderMark + byteOrderMark + "DATABASE_URL=x",
 	} {
 		f.Add(extra)
 	}
@@ -877,6 +1071,10 @@ func FuzzEnvFileValueSkipsQuotedValues(f *testing.F) {
 		{"DATABASE_URL=\"a\nb\"\n", "x\ny"},
 		{"DATABASE_URL='a\\'b'\n", `\'`},
 		{byteOrderMark + "DATABASE_URL=" + uri + "\n", "bom"},
+		{"OTHER=\"a\"\"b\nDATABASE_URL=evil\"", "x"},
+		{"OTHER=\"a\"b\"\nDATABASE_URL=" + uri + "\n", "x"},
+		{"DATABASE_URL=x\nabc def", "x"},
+		{byteOrderMark + byteOrderMark + "DATABASE_URL=x", "x"},
 	} {
 		f.Add(seed[0], seed[1])
 	}
@@ -1198,6 +1396,29 @@ func TestLoadDatabaseSettings(t *testing.T) {
 			name:    "unclosed_other_quote",
 			content: "DATABASE_URL=" + uri + "\nOTHER=\"unclosed\n",
 			wantErr: ".env: line 2: a quoted value has no closing quote",
+		},
+		{
+			name:    "quote_after_closing_quote",
+			content: "OTHER=\"a\"\"b\nDATABASE_URL=evil\"\n",
+			wantErr: ".env: line 1: a key has an unsupported character",
+			forbid:  []string{"evil"},
+		},
+		{
+			name:    "text_and_quote_after_closing_quote",
+			content: "OTHER=\"a\"b\"\nDATABASE_URL=postgres://host/db\n",
+			wantErr: ".env: line 1: a key has an unsupported character",
+			forbid:  []string{"postgres://host/db", "host/db"},
+		},
+		{
+			name:    "bad_key_after_url",
+			content: "DATABASE_URL=" + uri + "\nb\"=1\n",
+			wantErr: ".env: line 2: a key has an unsupported character",
+		},
+		{
+			name:    "bad_key_after_schema_without_url",
+			content: "DATABASE_SCHEMA=\"Corpus A\"\nMY KEY=1\n",
+			wantErr: ".env: line 2: a key has an unsupported character",
+			forbid:  []string{"Corpus A", "MY KEY"},
 		},
 		{
 			name:    "multi_line_schema_rejected",
