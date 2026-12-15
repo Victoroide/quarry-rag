@@ -127,9 +127,13 @@ func backwardGotoLoops(files []*ast.File) map[ast.Node][]gotoLoop {
 
 func TestResolveIdentifiersScopes(t *testing.T) {
 	const src = `package p
-import "github.com/jackc/pgx/v5"
+import (
+	"context"
+	"time"
+	"github.com/jackc/pgx/v5"
+)
 var c = 1
-func f(tx pgx.Tx) {
+func f(ctx context.Context, tx pgx.Tx) {
 	if c > 0 {
 		c := 2
 		_ = c
@@ -139,6 +143,9 @@ func f(tx pgx.Tx) {
 	func() { local = 2 }()
 	local, other := 3, 4
 	_, _ = local, other
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	rbCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_, _ = rbCtx, cancel
 }`
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "scopes.go", src, 0)
@@ -176,6 +183,15 @@ func f(tx pgx.Tx) {
 	for _, id := range locals[1:] {
 		require.Same(t, declared, identObject(info, id), "%s at %s", id.Name, fset.Position(id.Pos()))
 	}
+
+	// cancel: declaration by := lands in Defs; reassignment by = lands in Uses.
+	cancels := named("cancel")
+	require.Len(t, cancels, 3)
+	cancelObj := info.Defs[cancels[0]]
+	require.NotNil(t, cancelObj)
+	require.Nil(t, info.Defs[cancels[1]], "reassigned cancel is not a new definition")
+	require.Same(t, cancelObj, info.Uses[cancels[1]], "reassigned cancel resolves through Uses")
+	require.Same(t, cancelObj, info.Uses[cancels[2]])
 
 	// The unresolved pgx import does not stop identifiers from resolving.
 	require.NotNil(t, identObject(info, named("tx")[1]))
