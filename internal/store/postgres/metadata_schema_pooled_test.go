@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -301,6 +303,142 @@ func TestPooledSchemaCheckReplacesBrokenConnection(t *testing.T) {
 	require.NoError(t, err, "a broken idle connection is replaced without refusing the caller")
 	require.NotNil(t, doc)
 	require.NotEqual(t, pid, backendPID(t, f.writer))
+}
+
+var pingWireMarker = []byte("-- ping\x00")
+
+// countPings wraps ConnConfig.DialFunc so every write of pgx's simple-query
+// liveness ping ("-- ping\x00") is counted on the wire.
+func countPings(count *atomic.Int64) Option {
+	return func(config *pgxpool.Config) {
+		dial := config.ConnConfig.DialFunc
+		if dial == nil {
+			var d net.Dialer
+			dial = d.DialContext
+		}
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &pingCountingConn{Conn: conn, count: count}, nil
+		}
+	}
+}
+
+type pingCountingConn struct {
+	net.Conn
+	mu    sync.Mutex
+	tail  []byte
+	count *atomic.Int64
+}
+
+func (c *pingCountingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.scan(p[:n])
+	} else if err != nil && len(p) > 0 {
+		// Count an attempted ping even when the closed peer rejects the write.
+		c.scan(p)
+	}
+	return n, err
+}
+
+func (c *pingCountingConn) scan(written []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	buf := make([]byte, len(c.tail)+len(written))
+	copy(buf, c.tail)
+	copy(buf[len(c.tail):], written)
+	if matches := bytes.Count(buf, pingWireMarker); matches > 0 {
+		c.count.Add(int64(matches))
+		last := bytes.LastIndex(buf, pingWireMarker)
+		buf = buf[last+len(pingWireMarker):]
+	}
+	keep := len(pingWireMarker) - 1
+	if len(buf) > keep {
+		buf = buf[len(buf)-keep:]
+	}
+	c.tail = append(c.tail[:0], buf...)
+}
+
+func TestPooledSchemaCheckReplacesBrokenConnectionWithoutPing(t *testing.T) {
+	ctx := t.Context()
+	var n atomic.Int64
+	tracer := &metadataStatementTracer{}
+	f := newPooledFixture(t, countPings(&n), WithQueryTracer(tracer))
+	require.Equal(t, int64(1), n.Load(), "startup ping reaches the wire")
+	n.Store(0)
+
+	pid := f.warm(t)
+	waitIdle(t, livenessPingIdleWait)
+
+	before := len(tracer.snapshot())
+	doc, err := f.writer.GetDocument(ctx, f.realID)
+	require.NoError(t, err)
+	require.NotNil(t, doc)
+	require.Equal(t, "real content", doc.Content)
+	got := tracer.snapshot()[before:]
+	require.Len(t, got, 2, strings.Join(got, "\n"))
+	require.Equal(t, currentSchemaQuery, got[0], "the check runs first on an idle connection")
+	require.Contains(t, got[1], "FROM documents", "the operation follows its check")
+	require.Equal(t, pid, backendPID(t, f.writer), "the healthy idle connection is reused")
+	require.Zero(t, n.Load(), "an idle bound acquisition sends no liveness ping")
+
+	_, err = f.admin.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, pid)
+	require.NoError(t, err)
+	f.requireBackendGone(t, pid)
+	waitIdle(t, livenessPingIdleWait)
+
+	doc, err = f.writer.GetDocument(ctx, f.realID)
+	require.NoError(t, err, "a broken idle connection is replaced without refusing the caller")
+	require.NotNil(t, doc)
+	require.Equal(t, "real content", doc.Content)
+	require.NotEqual(t, pid, backendPID(t, f.writer))
+	require.Zero(t, n.Load(), "replacing a broken idle connection sends no liveness ping")
+}
+
+func TestPooledSchemaCheckReplacesEveryBrokenIdleConnection(t *testing.T) {
+	ctx := t.Context()
+	var n atomic.Int64
+	f := newPooledFixture(t, maxConnsOption(3), countPings(&n))
+	require.Equal(t, int64(1), n.Load(), "startup ping reaches the wire")
+	n.Store(0)
+
+	held := make([]*pgxpool.Conn, 0, 3)
+	oldPIDs := make(map[int32]struct{}, 3)
+	for range 3 {
+		conn, err := f.writer.Pool.Acquire(ctx)
+		require.NoError(t, err)
+		held = append(held, conn)
+		var pid int32
+		require.NoError(t, conn.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+		oldPIDs[pid] = struct{}{}
+	}
+	for _, conn := range held {
+		conn.Release()
+	}
+	require.Len(t, oldPIDs, 3)
+	require.EqualValues(t, 3, f.writer.Pool.Stat().TotalConns())
+
+	for pid := range oldPIDs {
+		_, err := f.admin.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, pid)
+		require.NoError(t, err)
+	}
+	for pid := range oldPIDs {
+		f.requireBackendGone(t, pid)
+	}
+	waitIdle(t, livenessPingIdleWait)
+
+	doc, err := f.writer.GetDocument(ctx, f.realID)
+	require.NoError(t, err, "every broken idle connection is replaced without refusing the caller")
+	require.NotNil(t, doc)
+	require.Equal(t, "real content", doc.Content)
+	require.Zero(t, n.Load(), "replacing every broken idle connection sends no liveness ping")
+
+	newPID := backendPID(t, f.writer)
+	require.NotContains(t, oldPIDs, newPID)
+	require.Eventually(t, func() bool { return f.writer.Pool.Stat().TotalConns() == 1 }, 5*time.Second, 20*time.Millisecond)
 }
 
 func TestPooledSchemaCheckCoversHijackedConnections(t *testing.T) {
