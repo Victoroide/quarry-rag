@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -88,6 +91,76 @@ func TestDocumentSetRecallReport(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Logf("recommended exact-scope threshold: %d eligible chunks", report.Recommendation)
+}
+
+func TestDocumentSetRecallSeedBatches(t *testing.T) {
+	dsn := pgtest.StartVector(t)
+	ctx := t.Context()
+	f := newRecallFixture(ctx, t, dsn, recallDimensions)
+
+	const count = recallDocumentBatchSize + 4
+	dir := t.TempDir()
+	path := filepath.Join(dir, "corpus.jsonl")
+	principals := []domain.Principal{f.ownership.owner, f.ownership.owner, f.ownership.peer, f.ownership.outsider}
+	want := make(map[domain.Principal][]domain.ReadableDocument, 3)
+	wantChunks := make([]string, 0, count)
+	var input strings.Builder
+	input.WriteString(recallTestHeader())
+	for ordinal := range count {
+		key := fmt.Sprintf("document-%d", ordinal)
+		input.WriteByte('\n')
+		input.WriteString(recallTestRecord(key))
+		hash := sha256.Sum256([]byte(key))
+		p := principals[ordinal%4]
+		want[p] = append(want[p], domain.ReadableDocument{
+			ID:          recallID("document", hash).String(),
+			Incarnation: recallID("incarnation", hash).String(),
+		})
+		wantChunks = append(wantChunks, recallID("chunk", hash).String())
+	}
+	require.NoError(t, os.WriteFile(path, []byte(input.String()), 0o600))
+
+	seed, err := seedRecallCorpus(ctx, f, path, count)
+	require.NoError(t, err)
+	require.Equal(t, count, seed.indexed)
+
+	var assignedCount int
+	require.NoError(t, f.owner.Pool.QueryRow(ctx, "SELECT count(*) FROM documents WHERE grant_catalog_assigned").Scan(&assignedCount))
+	require.Equal(t, count, assignedCount)
+
+	rows, err := f.owner.Pool.Query(ctx, `
+SELECT v.chunk_id FROM chunk_vectors v
+JOIN recall_input i ON i.doc = v.document_id
+ORDER BY v.ctid`)
+	require.NoError(t, err)
+	gotChunks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Equal(t, wantChunks, gotChunks, "chunk_vectors physical order matches input ordinals")
+
+	var firstXmin, lastInBatchXmin, nextBatchXmin string
+	require.NoError(t, f.owner.Pool.QueryRow(ctx, `
+SELECT d.xmin::text FROM documents d JOIN recall_input i ON i.doc = d.id WHERE i.ordinal = 0`).Scan(&firstXmin))
+	require.NoError(t, f.owner.Pool.QueryRow(ctx, `
+SELECT d.xmin::text FROM documents d JOIN recall_input i ON i.doc = d.id WHERE i.ordinal = $1`, recallDocumentBatchSize-1).Scan(&lastInBatchXmin))
+	require.NoError(t, f.owner.Pool.QueryRow(ctx, `
+SELECT d.xmin::text FROM documents d JOIN recall_input i ON i.doc = d.id WHERE i.ordinal = $1`, recallDocumentBatchSize).Scan(&nextBatchXmin))
+	require.Equal(t, firstXmin, lastInBatchXmin, "rows in the same batch share one transaction")
+	require.NotEqual(t, firstXmin, nextBatchXmin, "subsequent document batch commits in a new transaction")
+
+	reader := GrantReader{Pool: f.serving.Pool}
+	for principal, documents := range want {
+		scope, scopeErr := reader.DeriveReadScope(ctx, principal, domain.ReadScopeRequest{Membership: count})
+		require.NoError(t, scopeErr)
+		require.False(t, scope.Exceeded)
+		require.ElementsMatch(t, documents, scope.Documents)
+	}
+
+	require.NoError(t, seed.addMultiplicity(ctx))
+	wantMultiplicity := count + (count-2)/10 + 1
+	require.Equal(t, wantMultiplicity, seed.indexed)
+	var indexed int
+	require.NoError(t, f.owner.Pool.QueryRow(ctx, "SELECT count(*) FROM chunk_vectors").Scan(&indexed))
+	require.Equal(t, wantMultiplicity, indexed)
 }
 
 func evaluateRecallReport(ctx context.Context, t *testing.T, seed recallSeed, selections []recallSelection, vectors [][]float32, report *recallReport) error {
