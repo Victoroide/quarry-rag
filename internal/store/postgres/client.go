@@ -127,8 +127,9 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		if errors.Is(err, ErrMetadataSchema) {
-			// The driver text for a refused connection carries host, user
-			// and database values.
+			// Only a session whose first usable schema is not the bound schema is
+			// refused here; the driver text for that refused connection carries
+			// host, user and database values.
 			return nil, errors.Join(&metadataSchemaError{detail: "the schema is not usable on a new connection; check that it exists and that the login has USAGE on it"}, ctx.Err())
 		}
 		return nil, connectFailure(ctx, "ping", err)
