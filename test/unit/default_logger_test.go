@@ -28,16 +28,18 @@ import (
 //
 // The guard also follows the standard logger through the places a package
 // stores it: a package-level variable (assigned in any file or function), a
-// struct field, an embedded *log.Logger whose promoted methods are called, and
-// the result of a function or method. A holder declared in any file of a package
-// is known to every other file of that package, and the walk parses the files
-// without type information, so names are matched and a reused name is reported
-// conservatively.
+// struct field, an embedded *log.Logger whose promoted methods are called,
+// whether a composite literal or a later assignment to the embedded field sets
+// it, and the result of a function or method. A holder declared in any file of
+// a package is known to every other file of that package, and the walk parses
+// the files without type information, so names are matched and a reused name is
+// reported conservatively.
 //
 // Known limits, each of which would need type information: a holder exported by
 // another package, loggers kept in slices, maps, channels or interfaces, loggers
 // passed as arguments to a function that swaps them, function values stored in
-// variables, and structs that embed a struct that embeds the logger.
+// variables, structs that embed a struct that embeds the logger, and an embedded
+// logger set through an index expression.
 func TestTestsSwapTheDefaultLoggerThroughTestutil(t *testing.T) {
 	root, err := os.OpenRoot(filepath.Join("..", ".."))
 	require.NoError(t, err)
@@ -757,6 +759,20 @@ func f(w any) {
 			want: []string{"sample_test.go:7: direct log.Default().SetOutput through log"},
 		},
 		{
+			name: "embedded logger of a nested field",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+type outer struct{ h helper }
+func f(w any) {
+	var s outer
+	s.h.Logger = log.Default()
+	s.h.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:8: direct log.Default().SetOutput through s.h"},
+		},
+		{
 			name: "inline literal with an embedded default logger",
 			source: `package p
 import "log"
@@ -955,6 +971,8 @@ func FuzzDetectDirectDefaultLoggerSwaps(f *testing.F) {
 		"package p\nimport \"log\"\nfunc std() (int, *log.Logger) { return 0, log.Default() }\nfunc f() { _, l := std(); l.SetFlags(0); std().SetFlags(0) }\n",
 		"package p\nimport \"log\"\ntype h struct{ *log.Logger }\nfunc f(w any) { x := &h{log.Default()}; x.SetOutput(w); x.Logger.SetFlags(0); h{Logger: log.Default()}.SetOutput(w) }\n",
 		"package p\nimport \"log\"\nvar std *log.Logger\nfunc init() { std = log.Default() }\nfunc (h *t) get() *log.Logger { return std }\nfunc f() { x.get().SetFlags(0) }\n",
+		"package p\nimport \"log\"\ntype helper struct{ *log.Logger }\nfunc f(w any) { var h helper; h.Logger = log.Default(); h.SetOutput(w) }\n",
+		"package p\nimport \"log\"\ntype helper struct{ *log.Logger }\ntype outer struct{ h helper }\nfunc f(w any) { var s outer; s.h.Logger = log.Default(); s.h.SetOutput(w); p := &helper{}; (*p).Logger = log.Default(); p.SetFlags(0) }\n",
 		"", "package", "package p\nimport \"",
 	} {
 		f.Add([]byte(seed))
@@ -1025,6 +1043,57 @@ func TestDefaultLoggerSwapDetectorAcrossFiles(t *testing.T) {
 			},
 			checked: 1,
 			want:    []string{"p/c_test.go:2: direct log.Default().SetOutput through cp"},
+		},
+		{
+			name: "package struct variable with its embedded logger assigned in init",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ *log.Logger }\nvar h helper\nfunc init() { h.Logger = log.Default() }\n",
+				"p/b_test.go": "package p\nfunc g(w any) { h.SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "package struct variable with its embedded logger assigned through a dereference",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ *log.Logger }\nvar h = &helper{}\nfunc init() { (*h).Logger = log.Default() }\n",
+				"p/b_test.go": "package p\nfunc g(w any) { h.SetFlags(0) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetFlags through h"},
+		},
+		{
+			name: "struct field with its embedded logger assigned in another file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ *log.Logger }\ntype outer struct{ h helper }\nfunc (o *outer) init() { o.h.Logger = log.Default() }\n",
+				"p/b_test.go": "package p\nfunc g(o *outer, w any) { o.h.SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetOutput through o.h"},
+		},
+		{
+			name: "embedded logger assigned in a file that sorts after the struct declaration",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ *log.Logger }\n",
+				"p/b_test.go": "package p\nvar h helper\nfunc g(w any) { h.SetOutput(w) }\n",
+				"p/c.go":      "package p\nimport \"log\"\nfunc init() { h.Logger = log.Default() }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:3: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "embedded logger assigned from log.New in another file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ *log.Logger }\nvar h helper\nfunc init() { h.Logger = log.New(nil, \"\", 0) }\n",
+				"p/b_test.go": "package p\nfunc g(w any) { h.SetOutput(w) }\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "embedded logger assigned and called in a production file is not reported",
+			files: map[string]string{
+				"p/a.go": "package p\nimport \"log\"\ntype helper struct{ *log.Logger }\nvar h helper\nfunc init() { h.Logger = log.Default(); h.SetOutput(nil) }\n",
+			},
 		},
 		{
 			name: "holder used in a production file is not reported",
