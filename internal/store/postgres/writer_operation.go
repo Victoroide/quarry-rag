@@ -310,10 +310,16 @@ func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOpera
 	if !settled {
 		if attempts {
 			// Declare that no further attempt follows, so settlement may judge the
-			// recorded evidence. A failed release leaves the unreleased row for
-			// the manual procedure and does not change the work's result.
-			if releaseErr := c.releaseWriterOperation(ctx, schema, op, sender, state.sqlUnconfirmed()); releaseErr != nil {
+			// recorded evidence, and then mark any attempt whose registration
+			// commit failed as rejected. A failed release leaves the unreleased
+			// row for the manual procedure and does not change the work's result.
+			releaseErr, rejectErr := state.releaseThenReject(ctx, func(ctx context.Context) error {
+				return c.releaseWriterOperation(ctx, schema, op, sender, state.sqlUnconfirmed())
+			})
+			if releaseErr != nil {
 				slog.WarnContext(context.WithoutCancel(ctx), "writer operation release unconfirmed", "operation_id", op, "error", releaseErr)
+			} else if rejectErr != nil && !errors.Is(rejectErr, errWriterReservationMissing) {
+				slog.WarnContext(context.WithoutCancel(ctx), "writer attempt rejection unconfirmed", "operation_id", op, "error", rejectErr)
 			}
 		}
 		return workErr
@@ -376,13 +382,15 @@ type externalWriterState struct {
 	// journalMu serializes journal writes, so that a fixture-shaped removal
 	// session, which is a single connection, never carries two at once.
 	// It is taken after mu, and never the other way around.
-	journalMu sync.Mutex
-	mark      func(context.Context) error
-	register  func(ctx context.Context, seq int, target domain.ExternalWriterTarget) error
-	reply     func(ctx context.Context, seq int, provider string, reply domain.ExternalWriterReply) error
-	markErr   error
-	seq       int
-	active    int
+	journalMu      sync.Mutex
+	mark           func(context.Context) error
+	register       func(ctx context.Context, seq int, target domain.ExternalWriterTarget) error
+	reply          func(ctx context.Context, seq int, provider string, reply domain.ExternalWriterReply) error
+	markErr        error
+	seq            int
+	unsent         int
+	unsentProvider string
+	active         int
 	// unsettled is set when an attempt may still take effect or its evidence
 	// is not recorded. acknowledged is set for a Pinecone mutation that
 	// cannot be confirmed in process.
@@ -411,6 +419,10 @@ func (s *externalWriterState) start(ctx context.Context, target domain.ExternalW
 				s.journalMu.Lock()
 				s.markErr = s.register(ctx, s.seq, target)
 				s.journalMu.Unlock()
+				if s.markErr != nil {
+					s.unsent = s.seq
+					s.unsentProvider = target.Provider
+				}
 			}
 		case s.mark != nil:
 			s.markErr = s.mark(ctx)
@@ -487,4 +499,30 @@ func (s *externalWriterState) sqlUnconfirmed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sqlUnknown
+}
+
+// rejectUnsent records the attempt whose registration failed as rejected:
+// it was never sent. The runner calls it only after the operation was
+// released, whose row lock waits for a registration commit in flight.
+func (s *externalWriterState) rejectUnsent(ctx context.Context) error {
+	s.mu.Lock()
+	seq, provider, reply := s.unsent, s.unsentProvider, s.reply
+	s.mu.Unlock()
+	if seq == 0 || reply == nil {
+		return nil
+	}
+	replyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
+	defer cancel()
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	return reply(replyCtx, seq, provider, domain.ExternalWriterReply{Outcome: domain.ExternalWriterNotSent})
+}
+
+// releaseThenReject releases the operation and, only once that succeeded,
+// records the attempt whose registration failed as rejected.
+func (s *externalWriterState) releaseThenReject(ctx context.Context, release func(context.Context) error) (releaseErr, rejectErr error) {
+	if err := release(ctx); err != nil {
+		return err, nil
+	}
+	return nil, s.rejectUnsent(ctx)
 }

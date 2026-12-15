@@ -197,3 +197,182 @@ func TestWriterFinishFailureWithoutAttemptJournal(t *testing.T) {
 		require.NotContains(t, stmt, "vector_writer_operation_release(")
 	}
 }
+
+type writerTraceChain []pgx.QueryTracer
+
+func (c writerTraceChain) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	for _, trace := range c {
+		ctx = trace.TraceQueryStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (c writerTraceChain) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	for _, trace := range c {
+		trace.TraceQueryEnd(ctx, conn, data)
+	}
+}
+
+func TestWriterRegistrationCommitLossRecordsRejection(t *testing.T) {
+	for _, mode := range []string{"lost reply", "terminate", "canceled", "settled first"} {
+		t.Run(mode, func(t *testing.T) {
+			owner, _ := attemptDatabase(t, true)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			workCtx, cancelWork := context.WithCancel(ctx)
+			defer cancelWork()
+			allowFailure := make(chan struct{})
+			fail := sync.OnceFunc(func() { close(allowFailure) })
+			defer fail()
+			reached := make(chan struct{}, 1)
+			innerErrors := make(chan error, 1)
+			settledFirst := make(chan error, 1)
+			regTrace := &writerFaultTrace{
+				match: commitAfterJournalCall("vector_writer_operation_attempt($1"),
+				before: func(_ context.Context, conn *pgx.Conn) {
+					reached <- struct{}{}
+					switch mode {
+					case "lost reply":
+						conn.PgConn().Conn().(*writerReplyFault).inject.Store(true)
+						innerErrors <- nil
+					case "terminate", "settled first":
+						innerErrors <- terminateBackend(ctx, owner, conn.PgConn().PID())
+					case "canceled":
+						cancelWork()
+						innerErrors <- nil
+					}
+				},
+			}
+			var trace pgx.QueryTracer = regTrace
+			if mode == "settled first" {
+				settleTrace := &writerFaultTrace{
+					match: func(query string) bool {
+						return strings.Contains(query, "vector_writer_operation_attempt_reply($1")
+					},
+					before: func(_ context.Context, _ *pgx.Conn) {
+						var op, sender uuid.UUID
+						err := owner.Pool.QueryRow(ctx, `SELECT operation_id, sender_id FROM vector_writer_operations`).Scan(&op, &sender)
+						if err == nil {
+							tx, txErr := owner.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+							if txErr != nil {
+								err = txErr
+							} else {
+								var settled bool
+								err = tx.QueryRow(ctx, `SELECT vector_writer_operation_settle($1,$2,NULL,NULL,NULL)`, op, sender).Scan(&settled)
+								if err == nil {
+									err = tx.Commit(ctx)
+								}
+								if err == nil && !settled {
+									err = errors.New("expected settlement before rejection to succeed")
+								}
+								rollbackFencedWriterTx(ctx, tx)
+							}
+						}
+						settledFirst <- err
+					},
+				}
+				trace = writerTraceChain{regTrace, settleTrace}
+			}
+			c := writerFaultClient(t, owner, trace, allowFailure)
+			var logBuf bytes.Buffer
+			if mode == "settled first" {
+				testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logBuf, nil)))
+			}
+			var sends atomic.Int32
+			result := make(chan error, 1)
+			go func() {
+				result <- c.RunWriterOperation(workCtx, domain.WriterOperationDelete, "doc", func(ctx context.Context) error {
+					return domain.DispatchExternalWriter(ctx, testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) {
+						sends.Add(1)
+						return writerTestReply(true), nil
+					})
+				})
+			}()
+			select {
+			case <-reached:
+			case err := <-result:
+				t.Fatalf("operation ended before registration commit: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			select {
+			case err := <-innerErrors:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if mode == "lost reply" {
+				require.Eventually(t, func() bool {
+					return countRows(t, owner, `SELECT count(*) FROM vector_writer_operation_attempts`) == 1
+				}, 5*time.Second, 20*time.Millisecond, "the registration commit must reach the server before the reply is lost")
+			}
+			fail()
+			var err error
+			select {
+			case err = <-result:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			require.ErrorContains(t, err, "confirm writer operation dispatch")
+			require.Zero(t, sends.Load())
+			if mode == "settled first" {
+				select {
+				case settleErr := <-settledFirst:
+					require.NoError(t, settleErr)
+				default:
+					t.Fatal("attempt reply statement was not called after release")
+				}
+				require.Empty(t, logBuf.String())
+				require.Zero(t, countRows(t, owner, `SELECT count(*) FROM vector_writer_operations`))
+				require.Zero(t, countRows(t, owner, `SELECT count(*) FROM vector_writer_operation_attempts`))
+				require.NoError(t, owner.FreezeWriters(ctx, "g2"))
+				return
+			}
+			var op, sender uuid.UUID
+			var released, sqlUnconfirmed, pendingProvider bool
+			require.NoError(t, owner.Pool.QueryRow(ctx, `SELECT operation_id, sender_id, released_at IS NOT NULL, sql_unconfirmed, pending_provider
+				FROM vector_writer_operations`).Scan(&op, &sender, &released, &sqlUnconfirmed, &pendingProvider))
+			require.Equal(t, writerOperationSender(), sender)
+			require.True(t, released)
+			require.False(t, sqlUnconfirmed)
+			type attemptRow struct {
+				seq     int
+				outcome string
+				replied bool
+			}
+			rows, queryErr := owner.Pool.Query(ctx, `SELECT attempt_seq, outcome, replied_at IS NOT NULL
+				FROM vector_writer_operation_attempts WHERE operation_id=$1 ORDER BY attempt_seq`, op)
+			require.NoError(t, queryErr)
+			defer rows.Close()
+			var attempts []attemptRow
+			for rows.Next() {
+				var row attemptRow
+				require.NoError(t, rows.Scan(&row.seq, &row.outcome, &row.replied))
+				attempts = append(attempts, row)
+			}
+			require.NoError(t, rows.Err())
+			switch mode {
+			case "lost reply":
+				require.True(t, pendingProvider)
+				require.Equal(t, []attemptRow{{seq: 1, outcome: "rejected", replied: true}}, attempts)
+			case "terminate":
+				require.False(t, pendingProvider)
+				require.Empty(t, attempts)
+			case "canceled":
+				require.LessOrEqual(t, len(attempts), 1)
+				if len(attempts) == 0 {
+					require.False(t, pendingProvider)
+				} else {
+					require.True(t, pendingProvider)
+					require.Equal(t, []attemptRow{{seq: 1, outcome: "rejected", replied: true}}, attempts)
+				}
+			}
+			candidate := settlementCandidates(ctx, t, owner, op)
+			require.Nil(t, candidate.blocking)
+			require.Empty(t, candidate.namespaces)
+			require.Empty(t, candidate.lsns)
+			require.True(t, settleOperationReadCommitted(ctx, t, owner, op, sender))
+			require.NoError(t, owner.FreezeWriters(ctx, "g2"))
+		})
+	}
+}
