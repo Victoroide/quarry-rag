@@ -289,8 +289,10 @@ type naiRewrite struct {
 // japaneseNaiRewrites lists the affirmative forms of the ない at runes[i:i+2].
 // An irregular or copular rule is the only rewrite when it matches. Otherwise
 // each regular rule that fits is tried, up to maxNegatorAlternatives: the
-// inflection rules and the existential ない, whose counterpart is ある. total
-// is the number of rewrites the rules produced before the cap.
+// inflection rules and the existential ない, whose counterpart is ある. か
+// after 行 gives the te form って; after hiragana い, 逝 or 往 it gives both
+// って and いて. total is the number of rewrites the rules produced before the
+// cap.
 func japaneseNaiRewrites(runes []rune, i int) (rewrites [maxNegatorAlternatives]naiRewrite, n, total int) {
 	add := func(start, end int, text string) {
 		total++
@@ -338,11 +340,18 @@ func japaneseNaiRewrites(runes []rune, i int) (rewrites [maxNegatorAlternatives]
 	if godan, ok := godanForms(prev); ok {
 		switch {
 		case te:
-			form := godan.te
-			if prev == 'か' && i >= 2 && runes[i-2] == '行' {
-				form = "って"
+			switch {
+			case prev == 'か' && i >= 2 && runes[i-2] == '行':
+				// 行く has only the irregular te form.
+				add(i-1, i+3, "って")
+			case prev == 'か' && i >= 2 && strings.ContainsRune("い逝往", runes[i-2]):
+				// いく, 逝く and 往く take the irregular te form; the regular one is
+				// kept as well because some spellings and readings conjugate regularly.
+				add(i-1, i+3, "って")
+				add(i-1, i+3, godan.te)
+			default:
+				add(i-1, i+3, godan.te)
 			}
-			add(i-1, i+3, form)
 		case polite:
 			add(i-1, end, string(godan.stem)+"ます")
 		default:

@@ -16,7 +16,7 @@ import (
 func TestMeaningBearingPairs(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "meaning_bearing_pairs.json"))
 	require.NoError(t, err)
-	require.Equal(t, "46938e290c579ed921c1f87ff39feb8348b6abc5c756cf6b9dd55134ef053274", fmt.Sprintf("%x", sha256.Sum256(data)))
+	require.Equal(t, "78f861fcb5e368ffc8013fa26b3d3bcd9b3742bf50b145991bad21d29c50fbc1", fmt.Sprintf("%x", sha256.Sum256(data)))
 	var fixture struct {
 		Version string `json:"version"`
 		Pairs   []struct {
@@ -79,8 +79,9 @@ func TestMeaningBearingPairs(t *testing.T) {
 		}
 	}
 	require.Equal(t, 18, wrapped)
-	// Seven dense-negation register pairs uncut and cut, plus seven lexical or
-	// wrong-form controls that must keep the overlap penalty.
+	// Seven dense-negation register pairs uncut and cut, one hiragana いく
+	// te-form pair, plus seven lexical or wrong-form controls that must keep
+	// the overlap penalty.
 	register := 0
 	for _, pair := range fixture.Pairs {
 		if strings.HasPrefix(pair.ID, "register-") {
@@ -88,8 +89,8 @@ func TestMeaningBearingPairs(t *testing.T) {
 			assert.Equal(t, !strings.Contains(pair.ID, "-control"), pair.MeaningBearing, pair.ID)
 		}
 	}
-	require.Equal(t, 21, register)
-	require.Equal(t, 667, len(fixture.Pairs))
+	require.Equal(t, 22, register)
+	require.Equal(t, 668, len(fixture.Pairs))
 	for _, pair := range fixture.Pairs {
 		switch pair.Category {
 		case "reference-line":
