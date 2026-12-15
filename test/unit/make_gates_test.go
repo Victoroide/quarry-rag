@@ -14,6 +14,9 @@ import (
 type makeInvocation struct {
 	targets  []string
 	problems []string
+	// noRecipe is the first option that makes make run no recipe, spelled as
+	// written.
+	noRecipe string
 }
 
 type makeOptionKind int
@@ -76,6 +79,16 @@ var makeLongOptions = map[string]makeOptionKind{
 	"what-if":                  makeValue,
 }
 
+// makeNoRecipeLongOptions are the long options with which make reads or prints
+// something instead of running recipes: a dry run, a question, a touch, the
+// version and the help. -p and --print-data-base are not among them: they print
+// the database and still run the recipes.
+var makeNoRecipeLongOptions = []string{"dry-run", "just-print", "recon", "question", "touch", "version", "help"}
+
+// makeNoRecipeShortOptions are the short forms of makeNoRecipeLongOptions:
+// -n, -q, -t, -v and -h.
+const makeNoRecipeShortOptions = "nqtvh"
+
 // makeShortOptions maps the short options that take an argument. The numeric
 // ones take the next word only when it is a number; -O takes only an attached
 // type.
@@ -90,10 +103,16 @@ var makeShortOptions = map[byte]makeOptionKind{
 // "--", short options group, a value-taking option takes the rest of its word
 // or else the next word, long options may be abbreviated, and a word with "="
 // is a variable assignment. -C must name the repository root and -f the root
-// Makefile, because the guard reads no other makefile; a command line that does
-// not is a problem and has no targets.
+// Makefile, because the guard reads no other makefile, and a dry run, a
+// question, a touch, the version and the help (-n, -q, -t, -v, -h and their
+// long forms) run no recipe; a command line that does any of these is a problem
+// and has no targets. -p and --print-data-base still run recipes. MAKEFLAGS in
+// the environment or in a command-line variable is not read.
 func parseMakeArgs(args []string) makeInvocation {
 	inv := readMakeArgs(args)
+	if inv.noRecipe != "" {
+		inv.problems = append(inv.problems, fmt.Sprintf("uses %s, which runs no recipe", inv.noRecipe))
+	}
 	if len(inv.problems) > 0 {
 		inv.targets = nil
 	}
@@ -122,6 +141,11 @@ func readMakeArgs(args []string) makeInvocation {
 	missing := func(name string) {
 		inv.problems = append(inv.problems, fmt.Sprintf("option %q needs a value", name))
 	}
+	runsNothing := func(option string) {
+		if inv.noRecipe == "" {
+			inv.noRecipe = option
+		}
+	}
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -134,8 +158,12 @@ func readMakeArgs(args []string) makeInvocation {
 		case strings.HasPrefix(arg, "--"):
 			name, value, hasValue := strings.Cut(arg[2:], "=")
 			kind := resolveMakeLongOption(name)
+			spelled := name
 			if full := resolveMakeLongName(name); full != "" {
 				name = full
+			}
+			if slices.Contains(makeNoRecipeLongOptions, name) {
+				runsNothing("--" + spelled)
 			}
 			switch {
 			case kind == makeValue && hasValue:
@@ -149,7 +177,7 @@ func readMakeArgs(args []string) makeInvocation {
 				i++
 			}
 		case len(arg) > 1 && arg[0] == '-':
-			i = parseMakeShortOptions(args, i, takeOption, missing)
+			i = parseMakeShortOptions(args, i, takeOption, missing, runsNothing)
 		default:
 			addTarget(arg)
 		}
@@ -158,10 +186,15 @@ func readMakeArgs(args []string) makeInvocation {
 }
 
 // parseMakeShortOptions reads the grouped short options of args[i] and returns
-// the index of the last word it consumed.
-func parseMakeShortOptions(args []string, i int, takeOption func(name, value string), missing func(name string)) int {
+// the index of the last word it consumed. A value option ends the group, so in
+// -Cn the n is the directory.
+func parseMakeShortOptions(args []string, i int, takeOption func(name, value string), missing func(name string), runsNothing func(option string)) int {
 	arg := args[i]
 	for k := 1; k < len(arg); k++ {
+		if strings.IndexByte(makeNoRecipeShortOptions, arg[k]) >= 0 {
+			runsNothing("-" + string(arg[k]))
+			continue
+		}
 		kind, ok := makeShortOptions[arg[k]]
 		if !ok {
 			continue
@@ -419,6 +452,30 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "unknown long option is a flag", line: "make --nonsense vet", wantTargets: []string{"vet"}},
 		{name: "several targets", line: "make vet lint test", wantTargets: []string{"vet", "lint", "test"}},
 		{name: "no target", line: "make"},
+		{name: "dry run", line: "make -n vet", wantProblem: "uses -n, which runs no recipe"},
+		{name: "dry run long", line: "make --dry-run vet", wantProblem: "uses --dry-run, which runs no recipe"},
+		{name: "dry run alias just print", line: "make --just-print vet", wantProblem: "uses --just-print, which runs no recipe"},
+		{name: "dry run alias recon", line: "make --recon vet", wantProblem: "uses --recon, which runs no recipe"},
+		{name: "dry run abbreviation", line: "make --dry vet", wantProblem: "uses --dry, which runs no recipe"},
+		{name: "question", line: "make -q vet", wantProblem: "uses -q, which runs no recipe"},
+		{name: "question long", line: "make --question vet", wantProblem: "uses --question, which runs no recipe"},
+		{name: "touch", line: "make -t vet", wantProblem: "uses -t, which runs no recipe"},
+		{name: "touch long", line: "make --touch vet", wantProblem: "uses --touch, which runs no recipe"},
+		{name: "version", line: "make -v vet", wantProblem: "uses -v, which runs no recipe"},
+		{name: "version long", line: "make --version vet", wantProblem: "uses --version, which runs no recipe"},
+		{name: "help", line: "make -h vet", wantProblem: "uses -h, which runs no recipe"},
+		{name: "help long", line: "make --help vet", wantProblem: "uses --help, which runs no recipe"},
+		{name: "dry run grouped after a flag", line: "make -kn vet", wantProblem: "uses -n, which runs no recipe"},
+		{name: "dry run grouped before a flag", line: "make -nk vet", wantProblem: "uses -n, which runs no recipe"},
+		{name: "dry run after the target", line: "make vet -n", wantProblem: "uses -n, which runs no recipe"},
+		{name: "dry run with directory", line: "make -n -C . vet", wantProblem: "which runs no recipe"},
+		{name: "dry run before directory in a group", line: "make -nC . vet", wantProblem: "which runs no recipe"},
+		{name: "first no-recipe option is named", line: "make -t -n vet", wantProblem: "uses -t, which runs no recipe"},
+		{name: "directory takes the rest of the group", line: "make -Cn vet", wantProblem: "another directory"},
+		{name: "dry run after end of options is a target", line: "make -- -n vet", wantTargets: []string{"-n", "vet"}},
+		{name: "print data base still runs recipes", line: "make -p vet", wantTargets: []string{"vet"}},
+		{name: "print data base long still runs recipes", line: "make --print-data-base vet", wantTargets: []string{"vet"}},
+		{name: "silent still runs recipes", line: "make -s vet", wantTargets: []string{"vet"}},
 		{name: "directory without value", line: "make -C", wantProblem: "needs a value"},
 		{name: "long option without value", line: "make --file", wantProblem: "needs a value"},
 	}
@@ -428,6 +485,9 @@ func TestParseMakeArgs(t *testing.T) {
 			require.Len(t, commands, 1)
 			got := parseMakeArgs(commands[0][1:])
 			require.Equal(t, tt.wantTargets, got.targets)
+			if strings.Contains(tt.wantProblem, "runs no recipe") {
+				require.Empty(t, got.targets, "a call that runs no recipe credits no target")
+			}
 			if tt.wantProblem == "" {
 				require.Empty(t, got.problems)
 				return
@@ -446,6 +506,10 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make --j --file=Makefile -O -l 2.5.1",
 		"make -E",
 		"make -- -- =",
+		"make -n vet",
+		"make -kn vet",
+		"make --dry vet",
+		"make -p vet",
 	} {
 		f.Add(seed)
 	}
@@ -630,6 +694,24 @@ func TestMakeTargetCommands(t *testing.T) {
 			makefile:    "a:\n\tenv -C tools $(MAKE) vet\nvet:\n\tgo vet ./...\n",
 			target:      "a",
 			wantProblem: `make target "a" uses another directory ("tools")`,
+		},
+		{
+			name:        "recipe make call that runs no recipe",
+			makefile:    "a:\n\t$(MAKE) -n vet\nvet:\n\tgo vet ./...\n",
+			target:      "a",
+			wantProblem: `make target "a" uses -n, which runs no recipe`,
+		},
+		{
+			name:        "recipe make call that runs no recipe behind a wrapper",
+			makefile:    "a:\n\tenv $(MAKE) --question vet\nvet:\n\tgo vet ./...\n",
+			target:      "a",
+			wantProblem: `make target "a" uses --question, which runs no recipe`,
+		},
+		{
+			name:         "recipe make call that prints the database",
+			makefile:     "a:\n\t$(MAKE) -p vet\nvet:\n\tgo vet ./...\n",
+			target:       "a",
+			wantCommands: [][]string{words("go vet ./...")},
 		},
 		{
 			name:         "recipe go command in another directory is no command of this module",
