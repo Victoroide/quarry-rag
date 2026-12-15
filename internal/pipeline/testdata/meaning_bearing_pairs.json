@@ -5484,6 +5484,174 @@
       "excerpt": "Inspectors reviewed the intake logs and confirmed that the shipment met the handling requirements.\nThe U.\n\nS. 48 states reported damaged pallets.\nKeep this copy with the files in the records office.",
       "candidate_cut": true,
       "meaning_bearing": false
+    },
+    {
+      "id": "register-ja-plain-polite",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は行かない。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は行きます。",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-polite",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は行かないです。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は行きます。",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-existential-polite",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。在庫がないです。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。在庫があります。",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-te",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は見ないで帰る。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は見て帰る。",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-yokunai",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。結果はよくない。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。結果はいい。",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ko-casual",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 학교에 안 가.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 학교에 가.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ko-attributive",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 수영을 못하는 사람이 있다.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 수영을 하는 사람이 있다.",
+      "candidate_cut": false,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-plain-polite-cut",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は行かない。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は行きます。",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-polite-cut",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は行かないです。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は行きます。",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-existential-polite-cut",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。在庫がないです。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。在庫があります。",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-te-cut",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は見ないで帰る。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は見て帰る。",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-yokunai-cut",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。結果はよくない。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。結果はいい。",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ko-casual-cut",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 학교에 안 가.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 학교에 가.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ko-attributive-cut",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 수영을 못하는 사람이 있다.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 수영을 하는 사람이 있다.",
+      "candidate_cut": true,
+      "meaning_bearing": true
+    },
+    {
+      "id": "register-ja-mottainai-control",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。もったいないです。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。惜しいです。",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "register-ja-tsumaranai-control",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。つまらないです。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。退屈です。",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "register-ja-wrong-te-kaku-control",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は書かないで帰る。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は書きて帰る。",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "register-ja-wrong-te-iku-control",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼は行かないで帰る。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼は行いて帰る。",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "register-ko-nail-numeral-control",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 벽에 못 세 개를 박았다.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 벽에 세 개를 박았다.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "register-ko-interior-numeral-control",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 상자 안 한 개를 꺼냈다.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 상자 한 개를 꺼냈다.",
+      "candidate_cut": false,
+      "meaning_bearing": false
+    },
+    {
+      "id": "register-ko-interior-noun-control",
+      "category": "ko",
+      "candidate": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 방 안 의자에 앉았다.",
+      "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 방 의자에 앉았다.",
+      "candidate_cut": false,
+      "meaning_bearing": false
     }
   ]
 }
