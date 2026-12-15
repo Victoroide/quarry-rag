@@ -326,6 +326,97 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		c.assertEquivalent(t, "備品は貸し出しません。", "備品は貸し出しません。")
 	})
 
+	t.Run("polite counterparts", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"彼は行かない。", "彼は行きます。"},
+			{"彼は行かないです。", "彼は行きます。"},
+			{"在庫がないです。", "在庫があります。"},
+			{"この設定で問題ないです。", "この設定で問題あります。"},
+			{"彼は毎日運動しないです。", "彼は毎日運動します。"},
+			{"客は店に来ないです。", "客は店に来ます。"},
+			{"犬は家に帰ってこないです。", "犬は家に帰ってきます。"},
+			{"彼は鍵を見ないです。", "彼は鍵を見ます。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("te form counterparts", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"彼は見ないで帰る。", "彼は見て帰る。"},
+			{"彼は書かないで帰る。", "彼は書いて帰る。"},
+			{"彼は行かないで帰る。", "彼は行って帰る。"},
+			{"彼は泳がないで帰る。", "彼は泳いで帰る。"},
+			{"彼は話さないで帰る。", "彼は話して帰る。"},
+			{"彼は待たないで帰る。", "彼は待って帰る。"},
+			{"魚は死なないで残る。", "魚は死んで残る。"},
+			{"彼は遊ばないで帰る。", "彼は遊んで帰る。"},
+			{"彼は本を読まないで帰る。", "彼は本を読んで帰る。"},
+			{"彼は買わないで帰る。", "彼は買って帰る。"},
+			{"彼は何もしないで帰る。", "彼は何もして帰る。"},
+			{"客は店に来ないで帰る。", "客は店に来て帰る。"},
+			{"犬は帰ってこないで待つ。", "犬は帰ってきて待つ。"},
+			{"機械に触らないでください。", "機械に触ってください。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("good counterpart", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"結果はよくない。", "結果はいい。"},
+			{"結果はよくないです。", "結果はいいです。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("copula polite", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"彼は学生ではないです。", "彼は学生だ。"},
+			{"彼は学生ではないです。", "彼は学生です。"},
+			{"彼は学生じゃないです。", "彼は学生です。"},
+			{"彼は学生でないです。", "彼は学生である。"},
+		} {
+			t.Run(tt.negated+"|"+tt.plain, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("conjecture keeps plain counterparts", func(t *testing.T) {
+		c.assertNegation(t, "客は店に来ないでしょう。", "客は店に来るでしょう。")
+	})
+
+	t.Run("wrong te forms", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"彼は書かないで帰る。", "彼は書きて帰る。"},
+			{"彼は行かないで帰る。", "彼は行いて帰る。"},
+		} {
+			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("unrelated polite verb", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"彼は行かない。", "彼は話します。"},
+			{"彼は行かないです。", "彼女は夕方に行きます。"},
+		} {
+			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("lexical forms stay lexical", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"資料を捨てるのはもったいないです。", "資料を捨てるのは惜しいです。"},
+			{"それはつまらないです。", "それは退屈です。"},
+		} {
+			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("identical te form", func(t *testing.T) {
+		c.assertEquivalent(t, "彼は見ないで帰る。", "彼は見ないで帰る。")
+	})
+
 	t.Run("unpaired and unsupported endings keep the penalty", func(t *testing.T) {
 		for _, tt := range []struct{ a, b string }{
 			{"彼は行かない。", "彼は話す。"},
@@ -399,6 +490,116 @@ func TestJapanesePredicateNegation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestJapaneseNaiRewriteCap(t *testing.T) {
+	type suffixKind int
+	const (
+		kindPlain suffixKind = iota
+		kindPolite
+		kindTe
+	)
+	suffixes := []struct {
+		text string
+		kind suffixKind
+	}{
+		{"ない。", kindPlain},
+		{"ないです。", kindPolite},
+		{"ないで帰る。", kindTe},
+		{"ないでしょう。", kindPlain},
+		{"ないで", kindTe},
+	}
+
+	godan := func(dict, stem, te string) (plain, polite, teForms []string) {
+		return []string{dict, stem + "ます", "ある", "あります"},
+			[]string{stem + "ます", "あります"},
+			[]string{te, "ある", "あります"}
+	}
+	vowelPlain := []string{"る", "ます", "ある", "あります"}
+	vowelPolite := []string{"ます", "あります"}
+	vowelTe := []string{"て", "ある", "あります"}
+	copula := []string{"だ", "です", "である"}
+
+	type stemCase struct {
+		stem   string
+		plain  []string
+		polite []string
+		te     []string
+	}
+	godanCase := func(stem, dict, masuStem, te string) stemCase {
+		p, po, tForms := godan(dict, masuStem, te)
+		return stemCase{stem: stem, plain: p, polite: po, te: tForms}
+	}
+
+	cases := []stemCase{
+		godanCase("書か", "く", "き", "いて"),
+		godanCase("行か", "く", "き", "って"),
+		godanCase("泳が", "ぐ", "ぎ", "いで"),
+		godanCase("話さ", "す", "し", "して"),
+		godanCase("待た", "つ", "ち", "って"),
+		godanCase("死な", "ぬ", "に", "んで"),
+		godanCase("遊ば", "ぶ", "び", "んで"),
+		godanCase("読ま", "む", "み", "んで"),
+		godanCase("取ら", "る", "り", "って"),
+		godanCase("買わ", "う", "い", "って"),
+		{stem: "し", plain: []string{"する", "します"}, polite: []string{"します"}, te: []string{"して"}},
+		{stem: "こ", plain: []string{"くる", "きます"}, polite: []string{"きます"}, te: []string{"きて"}},
+		{stem: "見", plain: vowelPlain, polite: vowelPolite, te: vowelTe},
+		{stem: "でき", plain: vowelPlain, polite: vowelPolite, te: vowelTe},
+		{stem: "食べ", plain: vowelPlain, polite: vowelPolite, te: vowelTe},
+		{stem: "では", plain: copula, polite: copula, te: copula},
+		{stem: "じゃ", plain: copula, polite: copula, te: copula},
+		{stem: "で", plain: copula, polite: copula, te: copula},
+		{stem: "よく", plain: []string{"い", "いい", "ある", "あります"}, polite: []string{"い", "いい", "あります"}, te: []string{"い", "いい", "ある", "あります"}},
+		{stem: "広く", plain: []string{"い", "ある", "あります"}, polite: []string{"い", "あります"}, te: []string{"い", "ある", "あります"}},
+		{stem: "必要", plain: []string{"る", "ます", "な", "ある", "あります"}, polite: vowelPolite, te: []string{"て", "な", "ある", "あります"}},
+		{stem: "不要", plain: []string{"る", "ます", "な", "ある", "あります"}, polite: vowelPolite, te: []string{"て", "な", "ある", "あります"}},
+		godanCase("が", "ぐ", "ぎ", "いで"),
+		{stem: "は", plain: []string{"ある", "あります"}, polite: []string{"あります"}, te: []string{"ある", "あります"}},
+		{stem: "も", plain: []string{"ある", "あります"}, polite: []string{"あります"}, te: []string{"ある", "あります"}},
+	}
+
+	maxSeen, ran := 0, 0
+	for _, tc := range cases {
+		for _, suffix := range suffixes {
+			s := tc.stem + suffix.text
+			var want []string
+			switch suffix.kind {
+			case kindPlain:
+				want = tc.plain
+			case kindPolite:
+				want = tc.polite
+			case kindTe:
+				want = tc.te
+			}
+			t.Run(s, func(t *testing.T) {
+				ran++
+				runes := []rune(s)
+				idx := -1
+				for i := 1; i+1 < len(runes); i++ {
+					if runes[i] == 'な' && runes[i+1] == 'い' {
+						idx = i
+						break
+					}
+				}
+				require.Greater(t, idx, 0, s)
+				rewrites, n, total := japaneseNaiRewrites(runes, idx)
+				if total > maxSeen {
+					maxSeen = total
+				}
+				assert.LessOrEqual(t, total, maxNegatorAlternatives, "%s produced %d rewrites, exceeding cap %d", s, total, maxNegatorAlternatives)
+				assert.Equal(t, total, n, "%s truncated from %d to %d rewrites", s, total, n)
+				got := make([]string, n)
+				for i := range n {
+					got[i] = rewrites[i].text
+				}
+				assert.ElementsMatch(t, want, got)
+			})
+		}
+	}
+	if ran == len(cases)*len(suffixes) {
+		assert.Equal(t, maxNegatorAlternatives, maxSeen, "maxNegatorAlternatives should match the largest rewrite set")
+	}
 }
 
 func TestDiverseSelectionDenseNegatorEvidence(t *testing.T) {

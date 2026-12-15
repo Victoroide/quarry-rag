@@ -20,8 +20,9 @@ import (
 const (
 	// negatorAnchorWidth is the number of runes kept on each side of an edit.
 	negatorAnchorWidth = 2
-	// maxNegatorAlternatives bounds the rewrites tried for one occurrence.
-	maxNegatorAlternatives = 3
+	// maxNegatorAlternatives bounds the rewrites tried for one occurrence
+	// (the largest set, 必要ない, yields る, ます, な, ある and あります).
+	maxNegatorAlternatives = 5
 )
 
 // negatorEdit is one proof that a negator was added or removed. original is the
@@ -206,9 +207,9 @@ func (x *meaningSignals) scanJapanese() {
 			continue
 		}
 		var occurrence negatorOccurrence
-		rewrites, count := japaneseNaiRewrites(runes, i)
+		rewrites, count, _ := japaneseNaiRewrites(runes, i)
 		for _, rewrite := range rewrites[:count] {
-			if edit, ok := x.anchoredEdit(rewrite.start, i+2, rewrite.text); ok {
+			if edit, ok := x.anchoredEdit(rewrite.start, rewrite.end, rewrite.text); ok {
 				occurrence.edits[occurrence.n] = edit
 				occurrence.n++
 			}
@@ -219,27 +220,36 @@ func (x *meaningSignals) scanJapanese() {
 	}
 }
 
-// naiRewrite replaces runes[start:end of ない] with text.
+// naiRewrite replaces runes[start:end] with text.
 type naiRewrite struct {
-	start int
-	text  string
+	start, end int
+	text       string
 }
 
 // japaneseNaiRewrites lists the affirmative forms of the ない at runes[i:i+2].
 // An irregular or copular rule is the only rewrite when it matches. Otherwise
 // each regular rule that fits is tried, up to maxNegatorAlternatives: the
-// inflection rules and the existential ない, whose counterpart is ある.
-func japaneseNaiRewrites(runes []rune, i int) (rewrites [maxNegatorAlternatives]naiRewrite, n int) {
-	add := func(start int, text string) {
+// inflection rules and the existential ない, whose counterpart is ある. total
+// is the number of rewrites the rules produced before the cap.
+func japaneseNaiRewrites(runes []rune, i int) (rewrites [maxNegatorAlternatives]naiRewrite, n, total int) {
+	add := func(start, end int, text string) {
+		total++
 		if n < len(rewrites) {
-			rewrites[n] = naiRewrite{start, text}
+			rewrites[n] = naiRewrite{start, end, text}
 			n++
 		}
 	}
+	plain := i + 2
+	end := plain
+	polite := i+3 < len(runes) && runes[i+2] == 'で' && runes[i+3] == 'す'
+	te := !polite && i+2 < len(runes) && runes[i+2] == 'で' && (i+3 >= len(runes) || runes[i+3] != 'し')
+	if polite {
+		end = i + 4
+	}
 	copula := func(start int) {
-		add(start, "だ")
-		add(start, "です")
-		add(start, "である")
+		add(start, end, "だ")
+		add(start, end, "です")
+		add(start, end, "である")
 	}
 	prev := runes[i-1]
 	switch {
@@ -249,53 +259,94 @@ func japaneseNaiRewrites(runes []rune, i int) (rewrites [maxNegatorAlternatives]
 	case prev == 'で':
 		copula(i - 1)
 		return
-	case prev == 'し':
-		add(i-1, "する")
-		return
-	case prev == 'こ':
-		add(i-1, "くる")
+	case prev == 'し' || prev == 'こ':
+		stem, dictionary := "し", "する"
+		if prev == 'こ' {
+			stem, dictionary = "き", "くる"
+		}
+		switch {
+		case te:
+			add(i-1, i+3, stem+"て")
+		case polite:
+			add(i-1, end, stem+"ます")
+		default:
+			add(i-1, plain, dictionary)
+			add(i-1, plain, stem+"ます")
+		}
 		return
 	}
-	if dictionary, ok := godanDictionaryEnding(prev); ok {
-		add(i-1, string(dictionary))
+	if godan, ok := godanForms(prev); ok {
+		switch {
+		case te:
+			form := godan.te
+			if prev == 'か' && i >= 2 && runes[i-2] == '行' {
+				form = "って"
+			}
+			add(i-1, i+3, form)
+		case polite:
+			add(i-1, end, string(godan.stem)+"ます")
+		default:
+			add(i-1, plain, string(godan.dictionary))
+			add(i-1, plain, string(godan.stem)+"ます")
+		}
 	}
 	if prev == 'く' {
-		add(i-1, "い")
+		add(i-1, plain, "い")
+		if i >= 2 && runes[i-2] == 'よ' {
+			add(i-2, plain, "いい")
+		}
 	}
 	if isVowelStemEnd(prev) {
-		add(i, "る")
+		switch {
+		case te:
+			add(i, i+3, "て")
+		case polite:
+			add(i, end, "ます")
+		default:
+			add(i, plain, "る")
+			add(i, plain, "ます")
+		}
 	}
-	if i >= 2 && (runes[i-2] == '必' || runes[i-2] == '不') && prev == '要' {
-		add(i, "な")
+	if !polite && i >= 2 && (runes[i-2] == '必' || runes[i-2] == '不') && prev == '要' {
+		add(i, plain, "な")
 	}
-	add(i, "ある")
+	if !polite {
+		add(i, plain, "ある")
+	}
+	add(i, end, "あります")
 	return
 }
 
-// godanDictionaryEnding maps the final kana of a godan negative stem to the
-// ending of the dictionary form: 行かない to 行く.
-func godanDictionaryEnding(r rune) (rune, bool) {
+type godanForm struct {
+	dictionary, stem rune
+	te               string
+}
+
+// godanForms maps the final kana of a godan negative stem to the endings of
+// its dictionary form, its ます stem and its て form: 書かない to 書く, 書き
+// and 書いて.
+func godanForms(r rune) (godanForm, bool) {
 	switch r {
 	case 'か':
-		return 'く', true
+		return godanForm{'く', 'き', "いて"}, true
 	case 'が':
-		return 'ぐ', true
+		return godanForm{'ぐ', 'ぎ', "いで"}, true
 	case 'さ':
-		return 'す', true
+		return godanForm{'す', 'し', "して"}, true
 	case 'た':
-		return 'つ', true
+		return godanForm{'つ', 'ち', "って"}, true
 	case 'な':
-		return 'ぬ', true
+		return godanForm{'ぬ', 'に', "んで"}, true
 	case 'ば':
-		return 'ぶ', true
+		return godanForm{'ぶ', 'び', "んで"}, true
 	case 'ま':
-		return 'む', true
+		return godanForm{'む', 'み', "んで"}, true
 	case 'ら':
-		return 'る', true
+		return godanForm{'る', 'り', "って"}, true
 	case 'わ':
-		return 'う', true
+		return godanForm{'う', 'い', "って"}, true
 	}
-	return 0, false
+	return godanForm{}, false
 }
 
 // isVowelStemEnd reports whether r can end the stem of a vowel-stem verb: a Han
