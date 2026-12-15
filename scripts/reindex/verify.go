@@ -655,6 +655,18 @@ func verificationStoppedError(generation string, passed bool, err error) error {
 	return fmt.Errorf("generation %q: any earlier approval was revoked, but verification did not finish: %w", generation, err)
 }
 
+// verificationRevocationUnconfirmedError names the approval that an applied verification may have revoked when the
+// commit of the revocation was sent but not confirmed.
+func verificationRevocationUnconfirmedError(generation string, err error) error {
+	return fmt.Errorf("generation %q: the commit that revokes any earlier approval was not confirmed, so the approval may already be revoked; check target.state in inventory before relying on it: %w", generation, err)
+}
+
+// verificationRecordUnconfirmedError names the result that an applied verification may have recorded when the
+// commit of the result was sent but not confirmed.
+func verificationRecordUnconfirmedError(generation string, err error) error {
+	return fmt.Errorf("generation %q passed verification and any earlier approval was revoked, but the commit that records the result was not confirmed, so the result may already be recorded; check target.state in inventory before relying on it: %w", generation, err)
+}
+
 // verificationFailedError names the revocation that accompanies a verification that ran but did not pass.
 func verificationFailedError(generation string, applied bool) error {
 	if applied {
@@ -665,7 +677,8 @@ func verificationFailedError(generation string, applied bool) error {
 
 // verify checks a staged generation and, with -apply under the freeze, records a passing result. Before an applied
 // verification revokes an earlier approval it runs the read-only checks and opens the target and the current target, so
-// a failure of any of them leaves the approval in place. The checks run again once the revocation has committed.
+// a failure of any of them leaves the approval in place. The checks run again once the revocation has committed. When
+// the commit of the revocation or of a passing result is not confirmed, the error says that it may have taken effect.
 func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Writer) error {
 	var fence *pgstore.GenerationFence
 	var frozenAt time.Time
@@ -689,6 +702,9 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 	if opts.Apply {
 		frozenAt, err = fence.BeginVerification(ctx)
 		if err != nil {
+			if errors.Is(err, pgstore.ErrGenerationCommitUnconfirmed) {
+				return verificationRevocationUnconfirmedError(p.generation, err)
+			}
 			return err
 		}
 		if err = d.verifyGuard(ctx, opts, p, in); err != nil {
@@ -698,6 +714,9 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 	rep, err := d.scanTarget(ctx, opts, p, in, target, source, fence, frozenAt)
 	if err != nil {
 		if opts.Apply {
+			if rep.Passed && errors.Is(err, pgstore.ErrGenerationCommitUnconfirmed) {
+				return verificationRecordUnconfirmedError(p.generation, err)
+			}
 			return verificationStoppedError(p.generation, rep.Passed, err)
 		}
 		return err
@@ -801,7 +820,8 @@ func (d deps) openVerifyStores(ctx context.Context, p targetPlan, in verifyInput
 }
 
 // scanTarget scans the target and, with a fence, records a passing result. A returned error with rep.Passed set means
-// the target passed but its result was not recorded.
+// the target passed but its result was not recorded, or, when the error wraps
+// pgstore.ErrGenerationCommitUnconfirmed, may have been recorded.
 func (d deps) scanTarget(ctx context.Context, opts options, p targetPlan, in verifyInputs, target, source vectorReader, fence *pgstore.GenerationFence, frozenAt time.Time) (verifyReport, error) {
 	row := in.row
 	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: in.sourceProfile, sourceQueryOnly: in.sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
