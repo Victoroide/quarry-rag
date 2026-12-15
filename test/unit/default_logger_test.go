@@ -607,6 +607,156 @@ func f(w io.Writer) {
 `,
 		},
 		{
+			name: "embedded logger assigned after declaration",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f(w any) {
+	var h helper
+	h.Logger = log.Default()
+	h.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "embedded logger assigned through a pointer",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f() {
+	h := &helper{}
+	h.Logger = log.Default()
+	h.SetFlags(0)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetFlags through h"},
+		},
+		{
+			name: "embedded logger assigned through a dereference",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f(w any) {
+	p := &helper{}
+	(*p).Logger = log.Default()
+	p.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetOutput through p"},
+		},
+		{
+			name: "embedded logger assigned in parentheses",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f(w any) {
+	var h helper
+	(h).Logger = log.Default()
+	h.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "embedded logger assigned after the call",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f(w any) {
+	var h helper
+	h.SetOutput(w)
+	h.Logger = log.Default()
+}
+`,
+			want: []string{"sample_test.go:6: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "embedded logger assigned from a result pair",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func pair() (*log.Logger, int) { return log.Default(), 0 }
+func f(w any) {
+	var h helper
+	var n int
+	h.Logger, n = pair()
+	h.SetOutput(w)
+	_ = n
+}
+`,
+			want: []string{"sample_test.go:9: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "embedded logger under an import alias",
+			source: `package p
+import stdlog "log"
+type helper struct{ *stdlog.Logger }
+func f(w any) {
+	var h helper
+	h.Logger = stdlog.Default()
+	h.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "embedded logger assigned from log.New",
+			source: `package p
+import (
+	"io"
+	"log"
+)
+type helper struct{ *log.Logger }
+func f(w io.Writer) {
+	var h helper
+	h.Logger = log.New(w, "", 0)
+	h.SetOutput(w)
+}
+`,
+		},
+		{
+			name: "named field that is not embedded",
+			source: `package p
+import "log"
+type helper struct{ logger *log.Logger }
+func (helper) SetOutput(any) {}
+func f(w any) {
+	var h helper
+	h.logger = log.Default()
+	h.SetOutput(w)
+}
+`,
+		},
+		{
+			name: "named field called Logger",
+			source: `package p
+import "log"
+type other struct{ Logger *log.Logger }
+func (other) SetOutput(any) {}
+func f(w any) {
+	var o other
+	o.Logger = log.Default()
+	o.SetOutput(w)
+	o.Logger.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:9: direct log.Default().SetOutput through o.Logger"},
+		},
+		{
+			name: "embedded logger owner named like the log package",
+			source: `package p
+import stdlog "log"
+type helper struct{ *stdlog.Logger }
+func f(w any) {
+	var log helper
+	log.Logger = stdlog.Default()
+	log.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetOutput through log"},
+		},
+		{
 			name: "inline literal with an embedded default logger",
 			source: `package p
 import "log"
