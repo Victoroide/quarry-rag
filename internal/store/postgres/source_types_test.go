@@ -59,6 +59,72 @@ func enclosingLoops(stack []ast.Node) []ast.Node {
 	return loops
 }
 
+// gotoLoop is the source span from a label to a backward goto that targets it
+// in the same function.
+type gotoLoop struct {
+	start token.Pos
+	end   token.Pos
+}
+
+// backwardGotoLoops collects per-function regions from each label to any
+// subsequent goto that targets it in the same function.
+func backwardGotoLoops(files []*ast.File) map[ast.Node][]gotoLoop {
+	type gotoJump struct {
+		label string
+		pos   token.Pos
+		end   token.Pos
+	}
+	labels := map[ast.Node]map[string]token.Pos{}
+	gotos := map[ast.Node][]gotoJump{}
+
+	for _, file := range files {
+		var stack []ast.Node
+		ast.Inspect(file, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return false
+			}
+			stack = append(stack, n)
+
+			fn := enclosingFunc(stack)
+			if fn == nil {
+				return true
+			}
+			switch node := n.(type) {
+			case *ast.LabeledStmt:
+				if node.Label == nil {
+					return true
+				}
+				if labels[fn] == nil {
+					labels[fn] = map[string]token.Pos{}
+				}
+				labels[fn][node.Label.Name] = node.Pos()
+			case *ast.BranchStmt:
+				if node.Tok == token.GOTO && node.Label != nil {
+					gotos[fn] = append(gotos[fn], gotoJump{
+						label: node.Label.Name,
+						pos:   node.Pos(),
+						end:   node.End(),
+					})
+				}
+			}
+			return true
+		})
+	}
+
+	loops := map[ast.Node][]gotoLoop{}
+	for fn, jumps := range gotos {
+		fnLabels := labels[fn]
+		for _, jump := range jumps {
+			labelPos, ok := fnLabels[jump.label]
+			if ok && labelPos < jump.pos {
+				loops[fn] = append(loops[fn], gotoLoop{start: labelPos, end: jump.end})
+			}
+		}
+	}
+	return loops
+}
+
 func TestResolveIdentifiersScopes(t *testing.T) {
 	const src = `package p
 import "github.com/jackc/pgx/v5"
@@ -113,4 +179,83 @@ func f(tx pgx.Tx) {
 
 	// The unresolved pgx import does not stop identifiers from resolving.
 	require.NotNil(t, identObject(info, named("tx")[1]))
+}
+
+func TestBackwardGotoLoops(t *testing.T) {
+	const src = `package p
+func backward(ok bool) {
+L:
+	if ok {
+		goto L
+	}
+}
+func forward() {
+	goto L
+L:
+}
+func nested(ok bool) {
+	if false {
+		goto L
+	}
+L:
+	func() {
+	L:
+		if ok {
+			goto L
+		}
+	}()
+}`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "goto.go", src, 0)
+	require.NoError(t, err)
+
+	funcs := map[string]*ast.FuncDecl{}
+	var nestedLit *ast.FuncLit
+	var backwardLabel *ast.LabeledStmt
+	var backwardGoto *ast.BranchStmt
+	var litLabel *ast.LabeledStmt
+	var litGoto *ast.BranchStmt
+
+	var stack []ast.Node
+	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return false
+		}
+		stack = append(stack, n)
+		switch node := n.(type) {
+		case *ast.FuncDecl:
+			funcs[node.Name.Name] = node
+		case *ast.FuncLit:
+			nestedLit = node
+		case *ast.LabeledStmt:
+			if enclosingFunc(stack) == funcs["backward"] {
+				backwardLabel = node
+			} else if enclosingFunc(stack) == nestedLit {
+				litLabel = node
+			}
+		case *ast.BranchStmt:
+			if node.Tok != token.GOTO {
+				return true
+			}
+			if enclosingFunc(stack) == funcs["backward"] {
+				backwardGoto = node
+			} else if enclosingFunc(stack) == nestedLit {
+				litGoto = node
+			}
+		}
+		return true
+	})
+
+	require.NotNil(t, nestedLit)
+	require.NotNil(t, backwardLabel)
+	require.NotNil(t, backwardGoto)
+	require.NotNil(t, litLabel)
+	require.NotNil(t, litGoto)
+
+	loops := backwardGotoLoops([]*ast.File{file})
+	require.Equal(t, []gotoLoop{{start: backwardLabel.Pos(), end: backwardGoto.End()}}, loops[funcs["backward"]])
+	require.Empty(t, loops[funcs["forward"]])
+	require.Empty(t, loops[funcs["nested"]], "a backward goto in a function literal must not create a region for the outer function")
+	require.Equal(t, []gotoLoop{{start: litLabel.Pos(), end: litGoto.End()}}, loops[nestedLit])
 }
