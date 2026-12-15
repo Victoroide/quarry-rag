@@ -290,12 +290,15 @@ func lexNumberLine(runes []rune, lexemes []numberLexeme) []numberLexeme {
 // addNumberToken records the digit runs of lexemes[from:end] as one token.
 func (x *meaningSignals) addNumberToken(g numberGrammar, offset, from, end int, class numberClass) {
 	token := numberToken{class: class}
-	for _, l := range g.lexemes[from:end] {
+	for i, l := range g.lexemes[from:end] {
 		if l.kind != numberDigits {
 			continue
 		}
 		if token.runs == nil {
 			token.start = offset + l.start
+			if !class.incidental() {
+				token.sign = g.sign(from + i)
+			}
 		}
 		run := string(g.runes[l.start:l.end])
 		token.runs = append(token.runs, run)
@@ -306,6 +309,34 @@ func (x *meaningSignals) addNumberToken(g numberGrammar, offset, from, end int, 
 		token.end = offset + l.end
 	}
 	x.tokens = append(x.tokens, token)
+}
+
+// sign returns '-' or '+' when a minus or plus sign is attached before the
+// digits at, and 0 otherwise. The sign must start a word: it begins the line,
+// follows a space after anything but digits, or follows attached opening
+// punctuation, a quote or a currency symbol.
+func (g numberGrammar) sign(at int) rune {
+	s := at - 1
+	var sign rune
+	switch g.mark(s) {
+	case '-', '\u2212':
+		sign = '-'
+	case '+':
+		sign = '+'
+	default:
+		return 0
+	}
+	// A dash after a number reads as a range.
+	if !g.attached(s, at) || g.is(s-1, numberDigits) {
+		return 0
+	}
+	if !g.attached(s-1, s) {
+		return sign
+	}
+	if r := g.mark(s - 1); unicode.In(r, unicode.Ps, unicode.Pi, unicode.Sc) || r == '"' || r == '\'' {
+		return sign
+	}
+	return 0
 }
 
 func (g numberGrammar) is(at int, kind numberLexemeKind) bool {

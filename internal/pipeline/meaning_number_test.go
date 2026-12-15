@@ -659,3 +659,39 @@ func TestMeaningSignalsTextUnchangedByLineView(t *testing.T) {
 		}
 	}
 }
+
+func TestNumberSign(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		sign rune
+	}{
+		{"at -5 degrees", '-'},
+		{"at −5 degrees", '-'},
+		{"at +5 degrees", '+'},
+		{"-5 at the start", '-'},
+		{"a\n-5 b", '-'},
+		{"at (-5) degrees", '-'},
+		{"at \"-5\" degrees", '-'},
+		{"refund $-5 today", '-'},
+		{"refund -$5 today", 0},
+		{"use covid-19 rules", 0},
+		{"range 10 -20 units", 0},
+		{"range 10–20 units", 0},
+		{"at - 5 degrees", 0},
+		{"x=-5 here", 0},
+	} {
+		t.Run(tt.text, func(t *testing.T) {
+			s := extractMeaningSignals(tt.text, false)
+			require.NotEmpty(t, s.tokens)
+			last := s.tokens[len(s.tokens)-1]
+			assert.Equal(t, tt.sign, last.sign)
+			assert.NotContains(t, strings.Join(last.runs, " "), "-", "digit runs never hold the sign")
+			if last.sign != 0 {
+				assert.Contains(t, map[rune]string{'-': "-−", '+': "+"}[last.sign], string(s.runes[last.start-1]), "the sign sits right before the digits")
+			}
+		})
+	}
+	ranged := extractMeaningSignals("range 10–20 units", false)
+	require.Len(t, ranged.tokens, 1)
+	assert.Equal(t, []string{"10", "20"}, ranged.tokens[0].runs)
+}

@@ -29,17 +29,17 @@ func (x *meaningSignals) boundNumberAnchors() {
 			continue
 		}
 		var left, right anchorStop
-		t.left, left = anchorStart(x.runes, t.start, numberAnchorWidth)
+		t.left, left = anchorStart(x.runes, t.valueStart(), numberAnchorWidth)
 		t.right, right = anchorEnd(x.runes, t.end, numberAnchorWidth)
 		switch {
 		case left == anchorFull && right == anchorClause:
-			t.left, left = anchorStart(x.runes, t.start, 2*numberAnchorWidth-(t.right-t.end))
+			t.left, left = anchorStart(x.runes, t.valueStart(), 2*numberAnchorWidth-(t.right-t.end))
 		case left == anchorClause && right == anchorFull:
-			t.right, right = anchorEnd(x.runes, t.end, 2*numberAnchorWidth-(t.start-t.left))
+			t.right, right = anchorEnd(x.runes, t.end, 2*numberAnchorWidth-(t.valueStart()-t.left))
 		case left == anchorEdge && right == anchorFull:
 			t.right, _ = anchorEnd(x.runes, t.end, 2*numberAnchorWidth)
 		case left == anchorFull && right == anchorEdge:
-			t.left, _ = anchorStart(x.runes, t.start, 2*numberAnchorWidth)
+			t.left, _ = anchorStart(x.runes, t.valueStart(), 2*numberAnchorWidth)
 		}
 		t.edge = left == anchorEdge || right == anchorEdge
 	}
@@ -89,7 +89,7 @@ func anchorEnd(runes []rune, end, limit int) (int, anchorStop) {
 }
 
 // endsClause reports whether runes[i] ends a clause: a line break before a
-// line that does not start with a digit, a paragraph break, '!', '?', ';',
+// line that does not start with a number, a paragraph break, '!', '?', ';',
 // '。' or '、', a '.' followed by a space or a line break, or a ',' followed
 // by a space or a line break and then anything but a number. A comma before
 // a number separates items of one list, which share the list's label.
@@ -100,7 +100,7 @@ func endsClause(runes []rune, i int) bool {
 	}
 	switch runes[i] {
 	case '\n':
-		return !unicode.IsDigit(next)
+		return !startsNumber(runes, i+1)
 	case paragraphRune, '!', '?', ';', '。', '、':
 		return true
 	case '.':
@@ -120,10 +120,21 @@ func startsNumber(runes []rune, i int) bool {
 	return i < len(runes) && unicode.IsDigit(runes[i])
 }
 
-// appendValue appends the normalized value of t: a year-first numeric date as
-// its digit runs, or any other number as its text without spaces and with
-// range dashes as '-'.
+// valueStart returns the offset of the sign before t, or of t without one.
+func (t numberToken) valueStart() int {
+	if t.sign != 0 {
+		return t.start - 1
+	}
+	return t.start
+}
+
+// appendValue appends the normalized value of t: a minus sign as '-', then a
+// year-first numeric date as its digit runs, or any other number as its text
+// without spaces and with range dashes as '-'. A plus sign is dropped.
 func (t numberToken) appendValue(value, runes []rune) []rune {
+	if t.sign == '-' {
+		value = append(value, '-')
+	}
 	if t.yearFirstDate() {
 		for i, run := range t.runs {
 			if i > 0 {
