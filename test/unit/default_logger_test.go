@@ -23,9 +23,21 @@ import (
 
 // TestTestsSwapTheDefaultLoggerThroughTestutil rejects direct swaps of the
 // default slog logger or the standard log package's output and flags in test
-// files and in the non-test files of test helper packages, including swaps made
-// through a stored reference to the standard logger. Direct restores leave log
-// writing into a finished test's buffer.
+// files and in the non-test files of test helper packages. Direct restores leave
+// log writing into a finished test's buffer.
+//
+// The guard also follows the standard logger through the places a package
+// stores it: a package-level variable (assigned in any file or function), a
+// struct field, an embedded *log.Logger whose promoted methods are called, and
+// the result of a function or method. A holder declared in any file of a package
+// is known to every other file of that package, and the walk parses the files
+// without type information, so names are matched and a reused name is reported
+// conservatively.
+//
+// Known limits, each of which would need type information: a holder exported by
+// another package, loggers kept in slices, maps, channels or interfaces, loggers
+// passed as arguments to a function that swaps them, function values stored in
+// variables, and structs that embed a struct that embeds the logger.
 func TestTestsSwapTheDefaultLoggerThroughTestutil(t *testing.T) {
 	root, err := os.OpenRoot(filepath.Join("..", ".."))
 	require.NoError(t, err)
