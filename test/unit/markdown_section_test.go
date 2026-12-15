@@ -33,8 +33,9 @@ type markdownSection struct {
 // block without a label is a problem because it may hold commands, and so is an
 // indented code block outside a list and a fence inside a block quote. Blocks
 // with another label are skipped. Checklist items are list items that start
-// with [ ], [x] or [X]; their code spans, and those of their continuation
-// lines, are collected in order. source names the document in problems.
+// with [ ], [x] or [X]; a plain list item nested under one is read as an item
+// of its own. The code spans of each item, and of its continuation lines, are
+// collected in order. source names the document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -91,6 +92,8 @@ type sectionReader struct {
 	indented bool
 	// quoteFence is the fence open inside a block quote.
 	quoteFence *markdownFence
+	// checklist is the last checklist item, whose plain sub-items are read.
+	checklist *markdownItem
 
 	out markdownSection
 }
@@ -111,10 +114,13 @@ func (r *sectionReader) read(line string) {
 	if fence := r.openingFence(indent, body); fence != nil {
 		r.fence = fence
 		r.afterGap, r.inParagraph, r.indented = true, false, false
+		if !fence.lenient {
+			r.checklist = nil
+		}
 		return
 	}
 	if markdownHeadingLine.MatchString(line) {
-		r.inParagraph, r.indented = false, false
+		r.inParagraph, r.indented, r.checklist = false, false, nil
 		if r.inSection && r.subsections && headingLevel(line) > r.level {
 			r.item, r.list, r.afterGap = nil, false, false
 			return
@@ -138,7 +144,7 @@ func (r *sectionReader) read(line string) {
 			r.indented = true
 			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: indented code block after %s; use a fenced sh or bash block", r.source, r.heading))
 		}
-		r.item = nil
+		r.item, r.checklist = nil, nil
 		return
 	}
 	r.inParagraph = true
@@ -146,9 +152,18 @@ func (r *sectionReader) read(line string) {
 		r.list, r.listBase = true, indent
 		r.item = nil
 		rest := strings.TrimLeft(body[len(marker):], " \t")
-		if box := markdownCheckbox.FindString(rest); box != "" {
+		switch box := markdownCheckbox.FindString(rest); {
+		case box != "":
 			r.item = &markdownItem{indent: indent, text: []string{rest[len(box):]}}
 			r.items = append(r.items, r.item)
+			r.checklist = r.item
+		case r.checklist != nil && indent > r.checklist.indent:
+			// A plain item nested under a checklist item is read as an item of
+			// its own, so that a code span never joins text across two items.
+			r.item = &markdownItem{indent: indent, text: []string{rest}}
+			r.items = append(r.items, r.item)
+		default:
+			r.checklist = nil
 		}
 		r.afterGap = false
 		return
@@ -157,6 +172,9 @@ func (r *sectionReader) read(line string) {
 		r.item.text = append(r.item.text, strings.TrimSpace(body))
 	} else {
 		r.item = nil
+		if r.checklist != nil && indent <= r.checklist.indent {
+			r.checklist = nil
+		}
 		if indent <= r.listBase {
 			r.list = false
 		}
@@ -749,6 +767,90 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantProblems: []string{"indented code block", "code block inside a block quote"},
 		},
 		{
+			name:      "plain sub-item under a checklist item",
+			text:      "## Checklist\n- [ ] Checks pass\n  - run `go test ./...`\n",
+			wantSpans: []string{"go test ./..."},
+		},
+		{
+			name:      "deeper plain sub-item",
+			text:      "## Checklist\n- [ ] a\n  - b\n    - c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "ordered plain sub-item",
+			text:      "## Checklist\n- [ ] a\n  1. run `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "plain sub-item indented by four spaces",
+			text:      "## Checklist\n- [ ] a\n    - run `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "plain sub-item indented by a tab",
+			text:      "## Checklist\n- [ ] a\n\t- run `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "sub-item continuation line",
+			text:      "## Checklist\n- [ ] a\n  - run it:\n    `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "sub-item continuation line at the indent of the sub-item",
+			text:      "## Checklist\n- [ ] a\n  - run it:\n  `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "sub-item after a blank line",
+			text:      "## Checklist\n- [ ] a\n\n  - run `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "plain sub-items and checklist items together",
+			text:      "## Checklist\n- [ ] a `make vet`\n  - b `make lint`\n- [x] c `make test`\n  - d `go build ./...`\n",
+			wantSpans: []string{"make vet", "make lint", "make test", "go build ./..."},
+		},
+		{
+			name: "sibling plain item after a checklist item",
+			text: "## Checklist\n- [ ] a\n- b `make vet`\n",
+		},
+		{
+			name: "plain item under a plain item",
+			text: "## Checklist\n- a\n  - b `make vet`\n",
+		},
+		{
+			name: "sub-item of a sibling plain item",
+			text: "## Checklist\n- [ ] a\n- b\n  - c `make vet`\n",
+		},
+		{
+			name: "plain item after a paragraph that ends the checklist item",
+			text: "## Checklist\n- [ ] a\n\ntext\n  - b `make vet`\n",
+		},
+		{
+			name:        "plain item after a fence at the margin",
+			text:        "## Checklist\n- [ ] a\n```sh\nx\n```\n  - b `make vet`\n",
+			wantScripts: []string{"x"},
+		},
+		{
+			name: "plain sub-item after the section",
+			text: "## Checklist\n- [ ] a\n## Next\n  - b `make vet`\n",
+		},
+		{
+			name: "spans never join across items",
+			text: "## Checklist\n- [ ] a `x\n  - b` y\n",
+		},
+		{
+			name:      "span in a sub-item next to an open run in its parent",
+			text:      "## Checklist\n- [ ] a `x\n  - b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "crlf plain sub-item",
+			text:      "## Checklist\r\n- [ ] a\r\n  - run `make vet`\r\n    `make lint`\r\n",
+			wantSpans: []string{"make vet", "make lint"},
+		},
+		{
 			name:        "carriage returns",
 			text:        "## Checks\r\n\r\n```sh\r\ngo build ./... ./.github/scripts/testreport\r\n```\r\n- [x] `make test` passes.\r\n",
 			wantScripts: []string{"go build ./... ./.github/scripts/testreport"},
@@ -798,6 +900,14 @@ func TestReadMarkdownTree(t *testing.T) {
 		require.Len(t, got.problems, 1, "%v", got.problems)
 		require.Contains(t, got.problems[0], "indented code block after ## A")
 	})
+	t.Run("a plain sub-item after a subheading is read", func(t *testing.T) {
+		got := readMarkdownTree("doc.md", "## A\n### B\n- [ ] `make vet`\n  - run `make lint`\n## C\n- [ ] x\n  - run `make test`\n", "## A")
+		require.Equal(t, []string{"make vet", "make lint"}, got.spans)
+	})
+	t.Run("a subheading ends the scope of a checklist item", func(t *testing.T) {
+		got := readMarkdownTree("doc.md", "## A\n- [ ] x\n### B\n  - run `make vet`\n", "## A")
+		require.Empty(t, got.spans)
+	})
 	t.Run("items after a subheading are read", func(t *testing.T) {
 		got := readMarkdownTree("doc.md", "## A\n- [ ] `make vet`\n### B\n- [x] `make lint`\n## C\n- [ ] `make test`\n", "## A")
 		require.Equal(t, []string{"make vet", "make lint"}, got.spans)
@@ -817,6 +927,8 @@ func FuzzReadMarkdownSection(f *testing.F) {
 		"## Checks\n\n    go test ./...\n",
 		"## Checks\n> ```sh\n> x\n> ```\n",
 		"## Checks\n>> ```sh\n> x\ny\n```zsh\nmake vet\n```\n",
+		"## Checks\n- [ ] a\n  - `make vet`\n",
+		"## Checks\n- [ ] a `x\n  - b` y\n    `z`\n",
 	} {
 		f.Add(seed)
 	}
