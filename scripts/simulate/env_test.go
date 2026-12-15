@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,10 +97,186 @@ func envFileValueCases() []envFileValueCase {
 			wantFound: false,
 		},
 		{
-			name:      "unrelated_key_invalid_syntax_ignored",
+			name:      "other_key_quote_spans_into_database_url",
 			input:     "OTHER=\"unmatched\nBAD=$EXPANDED\nDATABASE_URL=\"" + uri + "\"\n",
+			wantValue: "",
+			wantFound: false,
+		},
+		{
+			name:      "multi_line_other_colon_line",
+			input:     "OTHER=\"first\nDATABASE_URL: x\"\nDATABASE_URL=" + uri + "\n",
 			wantValue: uri,
 			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_bare_key_line",
+			input:     "OTHER=\"first\nDATABASE_URL\n\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_duplicate_key_line",
+			input:     "OTHER=\"first\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_single_quoted",
+			input:     "OTHER='first\nDATABASE_URL=evil'\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_space_after_equals",
+			input:     "OTHER= \"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_tab_after_equals",
+			input:     "OTHER=\t\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_colon_space",
+			input:     "OTHER: \"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_space_colon",
+			input:     "OTHER :\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_export_space",
+			input:     "export OTHER=\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_export_tab",
+			input:     "export\tOTHER=\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_leading_spaces",
+			input:     "  OTHER=\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_crlf",
+			input:     "OTHER=\"a\r\nDATABASE_URL=evil\"\r\nDATABASE_URL=" + uri + "\r\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_after_bom",
+			input:     byteOrderMark + "OTHER=\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_escaped_double_quote",
+			input:     "OTHER=\"a\\\"\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "multi_line_other_escaped_single_quote",
+			input:     "OTHER='a\\'\nDATABASE_URL=evil'\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "other_escaped_backslash_closes_quote",
+			input:     "OTHER=\"a\\\\\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "statement_after_other_closing_quote",
+			input:     "OTHER=\"a\nb\"DATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "comment_after_other_closing_quote",
+			input:     "OTHER=\"a\nb\" # c\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "hash_line_inside_other_multi_line_quote",
+			input:     "OTHER=\"a\n#DATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "only_inside_other_multi_line_quote",
+			input:     "OTHER=\"a\nDATABASE_URL=" + uri + "\"",
+			wantValue: "",
+			wantFound: false,
+		},
+		{
+			name:      "multi_line_other_last_line_without_newline",
+			input:     "DATABASE_URL=" + uri + "\nOTHER=\"a\nb\"",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:    "unclosed_other_double_quote_after_target",
+			input:   "DATABASE_URL=" + uri + "\nOTHER=\"a\n",
+			wantErr: "line 2: a quoted value has no closing quote",
+		},
+		{
+			name:    "unclosed_other_single_quote_with_double_quote",
+			input:   "OTHER='a\"\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 1: a quoted value has no closing quote",
+		},
+		{
+			name:      "other_mid_value_quote_not_quoted",
+			input:     "OTHER=a\"b\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "other_backtick_not_quoted",
+			input:     "OTHER=`a\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "other_empty_double_quoted",
+			input:     "OTHER=\"\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "other_nel_before_quote",
+			input:     "OTHER=\u0085\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "other_nbsp_before_quote",
+			input:     "OTHER=\u00a0\"a\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:    "error_line_after_multi_line_other",
+			input:   "OTHER=\"a\nb\nc\"\nDATABASE_URL: x\n",
+			wantErr: "line 4: replace DATABASE_URL: with DATABASE_URL=",
+		},
+		{
+			name:    "duplicate_line_after_closing_quote_statement",
+			input:   "OTHER=\"a\nb\"DATABASE_URL=" + uri + "\nDATABASE_URL=" + uri + "\n",
+			wantErr: "line 3: DATABASE_URL is defined again (first on line 2)",
 		},
 		{
 			name:      "empty_file",
@@ -138,16 +315,36 @@ func envFileValueCases() []envFileValueCase {
 			wantFound: true,
 		},
 		{
-			name:      "inner_double_quote_after_outer_pair_removed",
-			input:     "DATABASE_URL=\"a\"b\"\n",
-			wantValue: "a\"b",
+			name:    "inner_double_quote_rejected",
+			input:   "DATABASE_URL=\"a\"b\"\n",
+			wantErr: "line 1: DATABASE_URL has an unmatched quote",
+		},
+		{
+			name:    "inner_single_quote_rejected",
+			input:   "DATABASE_URL='a'b'\n",
+			wantErr: "line 1: DATABASE_URL has an unmatched quote",
+		},
+		{
+			name:      "single_quoted_escaped_single_quote",
+			input:     "DATABASE_URL='a\\'b'\n",
+			wantValue: "a'b",
 			wantFound: true,
 		},
 		{
-			name:      "inner_single_quote_after_outer_pair_removed",
-			input:     "DATABASE_URL='a'b'\n",
-			wantValue: "a'b",
+			name:    "single_quoted_odd_trailing_backslash",
+			input:   "DATABASE_URL='abc\\'\n",
+			wantErr: "line 1: DATABASE_URL has an unmatched quote",
+		},
+		{
+			name:      "single_quoted_even_trailing_backslashes",
+			input:     "DATABASE_URL='abc\\\\'\n",
+			wantValue: `abc\\`,
 			wantFound: true,
+		},
+		{
+			name:    "multi_line_target_double_quoted_rejected",
+			input:   "DATABASE_URL=\"a\nb\"\n",
+			wantErr: "line 1: DATABASE_URL has an unmatched quote",
 		},
 		{
 			name:      "single_quoted_keeps_dollar_and_backslash",
@@ -458,17 +655,124 @@ var envFileErrorPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has an inline comment$`),
 	regexp.MustCompile(`^line [1-9]\d*: replace DATABASE_URL: with DATABASE_URL=$`),
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has no =$`),
+	regexp.MustCompile(`^line [1-9]\d*: a quoted value has no closing quote$`),
 }
+
+var envErrorLinePattern = regexp.MustCompile(`line (\d+)`)
 
 func requireKnownEnvFileError(t *testing.T, err error) {
 	t.Helper()
-	msg := err.Error()
+	requireKnownEnvFileErrorForKey(t, err, "DATABASE_URL")
+}
+
+func requireKnownEnvFileErrorForKey(t *testing.T, err error, key string) {
+	t.Helper()
+	msg := strings.ReplaceAll(err.Error(), key, "DATABASE_URL")
 	for _, pattern := range envFileErrorPatterns {
 		if pattern.MatchString(msg) {
 			return
 		}
 	}
-	t.Fatalf("error %q did not match any fixed format", msg)
+	t.Fatalf("error %q did not match any fixed format", err.Error())
+}
+
+func hasOddTrailingBackslashes(s string) bool {
+	count := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		count++
+	}
+	return count%2 == 1
+}
+
+func escapeQuotedEnvPayload(payload string, quote byte) string {
+	var b strings.Builder
+	b.Grow(len(payload))
+	for i := 0; i < len(payload); i++ {
+		c := payload[i]
+		if c == '\\' || c == quote {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func shiftEnvErrorLines(msg string, delta int) string {
+	return envErrorLinePattern.ReplaceAllStringFunc(msg, func(match string) string {
+		n, err := strconv.Atoi(strings.TrimPrefix(match, "line "))
+		if err != nil {
+			return match
+		}
+		return fmt.Sprintf("line %d", n+delta)
+	})
+}
+
+func TestSkipQuoted(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		input        string
+		open         int
+		wantNext     int
+		wantNewlines int
+		wantOK       bool
+	}{
+		{name: "empty_double", input: `""`, open: 0, wantNext: 2, wantOK: true},
+		{name: "empty_single", input: `''`, open: 0, wantNext: 2, wantOK: true},
+		{name: "double_with_rest", input: `"ab"rest`, open: 0, wantNext: 4, wantOK: true},
+		{name: "single_with_double_inside", input: `'a"b'x`, open: 0, wantNext: 5, wantOK: true},
+		{name: "double_with_single_inside", input: `"a'b"x`, open: 0, wantNext: 5, wantOK: true},
+		{name: "escaped_double_quote", input: "\"a\\\"b\"c", open: 0, wantNext: 6, wantOK: true},
+		{name: "escaped_single_quote", input: `'a\'b'c`, open: 0, wantNext: 6, wantOK: true},
+		{name: "escaped_backslash_before_double_quote", input: "\"a\\\\\"b", open: 0, wantNext: 5, wantOK: true},
+		{name: "escaped_backslash_before_single_quote", input: `'a\\'b`, open: 0, wantNext: 5, wantOK: true},
+		{name: "multi_line_newlines_counted", input: "\"a\nb\nc\"d", open: 0, wantNext: 7, wantNewlines: 2, wantOK: true},
+		{name: "escaped_newline_counted", input: "\"a\\\nb\"c", open: 0, wantNext: 6, wantNewlines: 1, wantOK: true},
+		{name: "unclosed_double", input: "\"a\nb", open: 0, wantNext: 4, wantNewlines: 1, wantOK: false},
+		{name: "unclosed_single", input: "'a\nb", open: 0, wantNext: 4, wantNewlines: 1, wantOK: false},
+		{name: "unclosed_escaped_end_quote", input: `"a\"`, open: 0, wantNext: 4, wantOK: false},
+		{name: "multibyte_utf8", input: "\"héllo\n世界\\é\"tail", open: 0, wantNext: len("\"héllo\n世界\\é\""), wantNewlines: 1, wantOK: true},
+		{name: "nonzero_open_after_nel", input: "K=\u0085\"a\nb\"rest", open: len("K=\u0085"), wantNext: len("K=\u0085\"a\nb\""), wantNewlines: 1, wantOK: true},
+		{name: "nonzero_open_after_nbsp", input: "K=\u00a0'a\nb'rest", open: len("K=\u00a0"), wantNext: len("K=\u00a0'a\nb'"), wantNewlines: 1, wantOK: true},
+		{name: "not_a_quote", input: "abc", open: 0, wantOK: false},
+		{name: "negative_open", input: `"a"`, open: -1, wantOK: false},
+		{name: "past_end", input: `"a"`, open: 3, wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotNext, gotNewlines, gotOK := skipQuoted(tc.input, tc.open)
+			require.Equal(t, tc.wantOK, gotOK)
+			require.Equal(t, tc.wantNext, gotNext)
+			require.Equal(t, tc.wantNewlines, gotNewlines)
+		})
+	}
+}
+
+func TestSingleQuotedValue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		input  string
+		want   string
+		wantOK bool
+	}{
+		{name: "empty", input: "", want: "", wantOK: true},
+		{name: "plain", input: "abc", want: "abc", wantOK: true},
+		{name: "escaped_single_quote", input: `a\'b`, want: "a'b", wantOK: true},
+		{name: "escaped_password_quote", input: `pa\'ss`, want: "pa'ss", wantOK: true},
+		{name: "only_escaped_quote", input: `\'`, want: "'", wantOK: true},
+		{name: "unescaped_single_quote", input: "a'b", wantOK: false},
+		{name: "odd_trailing_backslash", input: `abc\`, wantOK: false},
+		{name: "three_trailing_backslashes", input: `abc\\\`, wantOK: false},
+		{name: "even_trailing_backslashes", input: `abc\\`, want: `abc\\`, wantOK: true},
+		{name: "escaped_backslash_then_unescaped_quote", input: `a\\'b`, wantOK: false},
+		{name: "escaped_backslash_then_escaped_quote", input: `a\\\'b`, want: `a\\'b`, wantOK: true},
+		{name: "keeps_dollar_and_other_escapes", input: `$VAR\n\t\"`, want: `$VAR\n\t\"`, wantOK: true},
+		{name: "multibyte_utf8", input: `héllo\世界\'✓`, want: `héllo\世界'✓`, wantOK: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := singleQuotedValue(tc.input)
+			require.Equal(t, tc.wantOK, ok)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func FuzzEnvFileValue(f *testing.F) {
@@ -543,9 +847,82 @@ func FuzzEnvFileValue(f *testing.F) {
 
 		if !strings.ContainsAny(input, "'\r\n") {
 			val, found, err := envFileValue([]byte("DATABASE_URL='"+input+"'"), "DATABASE_URL")
-			require.NoError(t, err)
-			require.True(t, found)
-			require.Equal(t, input, val)
+			if hasOddTrailingBackslashes(input) {
+				require.EqualError(t, err, "line 1: DATABASE_URL has an unmatched quote")
+				require.False(t, found)
+				require.Empty(t, val)
+			} else {
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, input, val)
+			}
+		}
+	})
+}
+
+func FuzzEnvFileValueSkipsQuotedValues(f *testing.F) {
+	uri := fixtureURIDSN(unreachablePort, "")
+	for _, seed := range [][2]string{
+		{"", ""},
+		{"DATABASE_URL=" + uri + "\n", "first\nDATABASE_URL: x"},
+		{"DATABASE_URL=" + uri + "\n", "first\nDATABASE_URL=evil"},
+		{"DATABASE_URL=" + uri + "\n", "first\nDATABASE_URL\n"},
+		{"DATABASE_URL=" + uri + "\n", "a\"\nDATABASE_URL=evil"},
+		{"DATABASE_URL=" + uri + "\n", "a'\nDATABASE_URL=evil"},
+		{"DATABASE_URL=" + uri + "\n", `a\\`},
+		{"OTHER=\"first\nDATABASE_URL: x\"\nDATABASE_URL=" + uri + "\n", "line1\nline2"},
+		{"OTHER=\"first\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\n", `escaped\"and\\`},
+		{"OTHER=\"first\nDATABASE_URL\n\"\nDATABASE_URL=" + uri + "\n", "DATABASE_SCHEMA=bad"},
+		{"DATABASE_SCHEMA=\"Corpus A\"\n", "DATABASE_SCHEMA: x\nDATABASE_URL=evil"},
+		{"DATABASE_URL=\"a\nb\"\n", "x\ny"},
+		{"DATABASE_URL='a\\'b'\n", `\'`},
+		{byteOrderMark + "DATABASE_URL=" + uri + "\n", "bom"},
+	} {
+		f.Add(seed[0], seed[1])
+	}
+
+	f.Fuzz(func(t *testing.T, input, payload string) {
+		for _, key := range []string{"DATABASE_URL", "DATABASE_SCHEMA"} {
+			baseVal, baseFound, baseErr := envFileValue([]byte(input), key)
+			if baseErr != nil {
+				require.False(t, baseFound)
+				require.Empty(t, baseVal)
+				requireKnownEnvFileErrorForKey(t, baseErr, key)
+			} else if baseFound {
+				require.NotContains(t, baseVal, "\n")
+			}
+
+			for _, quote := range []byte{'"', '\''} {
+				quoted := string(quote) + escapeQuotedEnvPayload(payload, quote) + string(quote)
+
+				if baseErr == nil || !strings.HasSuffix(baseErr.Error(), ": a quoted value has no closing quote") {
+					sufVal, sufFound, sufErr := envFileValue([]byte(input+"\nOTHER="+quoted+"\n"), key)
+					require.Equal(t, baseVal, sufVal)
+					require.Equal(t, baseFound, sufFound)
+					require.Equal(t, fmt.Sprint(baseErr), fmt.Sprint(sufErr))
+					if sufErr != nil {
+						requireKnownEnvFileErrorForKey(t, sufErr, key)
+					} else if sufFound {
+						require.NotContains(t, sufVal, "\n")
+					}
+				}
+
+				if !strings.HasPrefix(input, byteOrderMark) {
+					prefix := "OTHER=" + quoted + "\n"
+					preVal, preFound, preErr := envFileValue([]byte(prefix+input), key)
+					require.Equal(t, baseVal, preVal)
+					require.Equal(t, baseFound, preFound)
+					if baseErr == nil {
+						require.NoError(t, preErr)
+						if preFound {
+							require.NotContains(t, preVal, "\n")
+						}
+					} else {
+						require.EqualError(t, preErr, shiftEnvErrorLines(baseErr.Error(), strings.Count(prefix, "\n")))
+						requireKnownEnvFileErrorForKey(t, preErr, key)
+					}
+				}
+			}
 		}
 	})
 }
@@ -811,6 +1188,22 @@ func TestLoadDatabaseSettings(t *testing.T) {
 			name:    "url_bare_key",
 			content: "OTHER=1\nDATABASE_URL\n",
 			wantErr: ".env: line 2: DATABASE_URL has no =",
+		},
+		{
+			name:    "schema_and_url_after_multi_line_other",
+			content: "OTHER=\"first\nDATABASE_SCHEMA: x\nDATABASE_URL=evil\"\nDATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Corpus A\"\n",
+			want:    databaseSettings{url: uri, schema: "Corpus A"},
+		},
+		{
+			name:    "unclosed_other_quote",
+			content: "DATABASE_URL=" + uri + "\nOTHER=\"unclosed\n",
+			wantErr: ".env: line 2: a quoted value has no closing quote",
+		},
+		{
+			name:    "multi_line_schema_rejected",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret\nOne\"\n",
+			wantErr: ".env: line 2: DATABASE_SCHEMA has an unmatched quote",
+			forbid:  []string{"Secret", "One"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

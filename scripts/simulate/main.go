@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -32,6 +34,9 @@ const (
 	// utf8ByteOrderMark is the one prefix Compose removes from an env file.
 	utf8ByteOrderMark = "\ufeff"
 )
+
+// errUnclosedQuotedValue marks an env file error from another key's unclosed quote.
+var errUnclosedQuotedValue = errors.New("a quoted value has no closing quote")
 
 const (
 	// reasonDocumentMissing identifies a missing row on a retry or refresh.
@@ -170,73 +175,239 @@ func printSummary() {
 	fmt.Printf("════════════════════════════════════════\n")
 }
 
-// envFileValue returns the value of key in .env data. One leading UTF-8 byte
-// order mark is ignored. A line may start with "export" and spaces or tabs.
-// One pair of matching single or double quotes is removed; nothing is
-// expanded. A key followed by ":" or written without "=" is an error, because
-// Compose reads both forms and this reader does not. Errors name the line,
-// never the value.
+// envFileValue reads statements from .env data as Compose reads an env_file
+// and returns the value of key. One leading UTF-8 byte order mark is ignored,
+// and statements may start with "export". Other keys' values are skipped,
+// including quoted values that span lines. One pair of matching single or
+// double quotes is removed from the key's value, and inside single quotes a
+// backslash before "'" is removed; nothing is expanded. A value of the key
+// that spans lines, text after its closing quote, a repeated key, a key
+// followed by ":" or written without "=", spaces around "=", inline comments,
+// "$" or "\" outside single quotes, and an unclosed quote anywhere in the
+// file are errors that name the line, never the value.
 func envFileValue(data []byte, key string) (value string, found bool, err error) {
-	firstLine := 0
-	for index, rawLine := range strings.Split(strings.TrimPrefix(string(data), utf8ByteOrderMark), "\n") {
-		lineNum := index + 1
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+	s := strings.TrimPrefix(string(data), utf8ByteOrderMark)
+	i, line, firstLine := 0, 1, 0
+	for {
+		i, line = skipStatementStart(s, i, line)
+		if i >= len(s) {
+			return value, found, nil
 		}
-		if rest, ok := strings.CutPrefix(line, "export"); ok && (strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t")) {
-			line = strings.TrimLeft(rest, " \t")
-		}
-		sep := strings.IndexAny(line, "=:")
-		if sep < 0 {
-			if line == key {
-				return "", false, fmt.Errorf("line %d: %s has no =", lineNum, key)
+		stmtLine := line
+		i = skipExportPrefix(s, i)
+		sepRel := strings.IndexAny(s[i:], "=:\n")
+		if sepRel < 0 {
+			if strings.TrimSpace(s[i:]) == key {
+				return "", false, fmt.Errorf("line %d: %s has no =", stmtLine, key)
 			}
-			continue
+			return value, found, nil
 		}
-		if line[sep] == ':' {
-			if strings.TrimSpace(line[:sep]) == key {
-				return "", false, fmt.Errorf("line %d: replace %s: with %s=", lineNum, key, key)
+		keyText := s[i : i+sepRel]
+		sep := s[i+sepRel]
+		i += sepRel
+		switch sep {
+		case '\n':
+			if strings.TrimSpace(keyText) == key {
+				return "", false, fmt.Errorf("line %d: %s has no =", stmtLine, key)
 			}
-			continue
-		}
-		left, right := line[:sep], line[sep+1:]
-		if left != key {
-			if strings.TrimSpace(left) == key {
-				return "", false, fmt.Errorf("line %d: remove the spaces around %s=", lineNum, key)
+		case ':':
+			if strings.TrimSpace(keyText) == key {
+				return "", false, fmt.Errorf("line %d: replace %s: with %s=", stmtLine, key, key)
 			}
-			continue
-		}
-		if found {
-			return "", false, fmt.Errorf("line %d: %s is defined again (first on line %d)", lineNum, key, firstLine)
-		}
-		if strings.HasPrefix(right, " ") || strings.HasPrefix(right, "\t") {
-			return "", false, fmt.Errorf("line %d: %s has a space after =", lineNum, key)
-		}
-		quoted := false
-		singleQuoted := false
-		if strings.HasPrefix(right, `"`) || strings.HasPrefix(right, "'") {
-			quote := right[0]
-			if len(right) < 2 || right[len(right)-1] != quote {
-				return "", false, fmt.Errorf("line %d: %s has an unmatched quote", lineNum, key)
+			i, line, err = skipOtherEnvValue(s, i+1, stmtLine, line)
+			if err != nil {
+				return "", false, err
 			}
-			right = right[1 : len(right)-1]
-			quoted = true
-			singleQuoted = quote == '\''
-		}
-		if !singleQuoted {
-			if strings.ContainsAny(right, `$\`) {
-				return "", false, fmt.Errorf(`line %d: %s contains $ or \, which env files expand; use single quotes`, lineNum, key)
+		case '=':
+			if keyText != key {
+				if strings.TrimSpace(keyText) == key {
+					return "", false, fmt.Errorf("line %d: remove the spaces around %s=", stmtLine, key)
+				}
+				i, line, err = skipOtherEnvValue(s, i+1, stmtLine, line)
+				if err != nil {
+					return "", false, err
+				}
+				continue
 			}
-			if !quoted && (strings.Contains(right, " #") || strings.Contains(right, "\t#")) {
-				return "", false, fmt.Errorf("line %d: %s has an inline comment", lineNum, key)
+			if found {
+				return "", false, fmt.Errorf("line %d: %s is defined again (first on line %d)", stmtLine, key, firstLine)
 			}
+			valStart := i + 1
+			valEnd := len(s)
+			if nl := strings.IndexByte(s[valStart:], '\n'); nl >= 0 {
+				valEnd = valStart + nl
+			}
+			parsed, parseErr := parseTargetEnvValue(s[valStart:valEnd], key, stmtLine)
+			if parseErr != nil {
+				return "", false, parseErr
+			}
+			value = parsed
+			found = true
+			firstLine = stmtLine
+			i = valEnd
 		}
-		value = right
-		found = true
-		firstLine = lineNum
 	}
-	return value, found, nil
+}
+
+func isComposeSpace(r rune) bool {
+	switch r {
+	case '\t', '\v', '\f', '\r', ' ', '\u0085', '\u00a0':
+		return true
+	default:
+		return false
+	}
+}
+
+func skipComposeSpace(s string, i int) int {
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !isComposeSpace(r) {
+			break
+		}
+		i += size
+	}
+	return i
+}
+
+func skipStatementStart(s string, i, line int) (next, nextLine int) {
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			if r == '\n' {
+				line++
+			}
+			i += size
+			continue
+		}
+		if s[i] != '#' {
+			return i, line
+		}
+		nl := strings.IndexByte(s[i:], '\n')
+		if nl < 0 {
+			return len(s), line
+		}
+		i += nl
+	}
+	return i, line
+}
+
+func skipExportPrefix(s string, i int) int {
+	const prefix = "export"
+	if !strings.HasPrefix(s[i:], prefix) || i+len(prefix) >= len(s) {
+		return i
+	}
+	switch s[i+len(prefix)] {
+	case '\t', '\n', '\f', '\r', ' ':
+		return skipComposeSpace(s, i+len(prefix))
+	default:
+		return i
+	}
+}
+
+func skipQuoted(s string, open int) (next, newlines int, ok bool) {
+	if open < 0 || open >= len(s) || (s[open] != '"' && s[open] != '\'') {
+		return 0, 0, false
+	}
+	quote := s[open]
+	escaped := false
+	for i := open + 1; i < len(s); i++ {
+		b := s[i]
+		if b == '\n' {
+			newlines++
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		if b == '\\' {
+			escaped = true
+			continue
+		}
+		if b == quote {
+			return i + 1, newlines, true
+		}
+	}
+	return len(s), newlines, false
+}
+
+func skipOtherEnvValue(s string, i, stmtLine, line int) (next, nextLine int, err error) {
+	i = skipComposeSpace(s, i)
+	if i < len(s) && (s[i] == '"' || s[i] == '\'') {
+		after, newlines, ok := skipQuoted(s, i)
+		if !ok {
+			return 0, 0, fmt.Errorf("line %d: %w", stmtLine, errUnclosedQuotedValue)
+		}
+		return after, line + newlines, nil
+	}
+	nl := strings.IndexByte(s[i:], '\n')
+	if nl < 0 {
+		return len(s), line, nil
+	}
+	return i + nl, line, nil
+}
+
+func singleQuotedValue(content string) (string, bool) {
+	var out strings.Builder
+	out.Grow(len(content))
+	escaped := false
+	for i := 0; i < len(content); i++ {
+		b := content[i]
+		if escaped {
+			if b != '\'' {
+				out.WriteByte('\\')
+			}
+			out.WriteByte(b)
+			escaped = false
+			continue
+		}
+		if b == '\\' {
+			escaped = true
+			continue
+		}
+		if b == '\'' {
+			return "", false
+		}
+		out.WriteByte(b)
+	}
+	if escaped {
+		return "", false
+	}
+	return out.String(), true
+}
+
+func parseTargetEnvValue(right, key string, lineNum int) (string, error) {
+	right = strings.TrimRightFunc(right, unicode.IsSpace)
+	if strings.HasPrefix(right, " ") || strings.HasPrefix(right, "\t") {
+		return "", fmt.Errorf("line %d: %s has a space after =", lineNum, key)
+	}
+	if strings.HasPrefix(right, `"`) || strings.HasPrefix(right, "'") {
+		quote := right[0]
+		if len(right) < 2 || right[len(right)-1] != quote {
+			return "", fmt.Errorf("line %d: %s has an unmatched quote", lineNum, key)
+		}
+		content := right[1 : len(right)-1]
+		if quote == '"' {
+			if strings.ContainsAny(content, `$\`) {
+				return "", fmt.Errorf(`line %d: %s contains $ or \, which env files expand; use single quotes`, lineNum, key)
+			}
+			if strings.ContainsRune(content, '"') {
+				return "", fmt.Errorf("line %d: %s has an unmatched quote", lineNum, key)
+			}
+			return content, nil
+		}
+		parsed, ok := singleQuotedValue(content)
+		if !ok {
+			return "", fmt.Errorf("line %d: %s has an unmatched quote", lineNum, key)
+		}
+		return parsed, nil
+	}
+	if strings.ContainsAny(right, `$\`) {
+		return "", fmt.Errorf(`line %d: %s contains $ or \, which env files expand; use single quotes`, lineNum, key)
+	}
+	if strings.Contains(right, " #") || strings.Contains(right, "\t#") {
+		return "", fmt.Errorf("line %d: %s has an inline comment", lineNum, key)
+	}
+	return right, nil
 }
 
 func isASCIILetter(b byte) bool {
@@ -259,6 +430,11 @@ func loadDatabaseSettings() (databaseSettings, error) {
 	}
 	dbURL, found, err := envFileValue(data, "DATABASE_URL")
 	if err != nil {
+		if errors.Is(err, errUnclosedQuotedValue) {
+			if _, _, schemaErr := envFileValue(data, "DATABASE_SCHEMA"); schemaErr != nil && !errors.Is(schemaErr, errUnclosedQuotedValue) {
+				return databaseSettings{}, fmt.Errorf(".env: %w", schemaErr)
+			}
+		}
 		return databaseSettings{}, fmt.Errorf(".env: %w", err)
 	}
 	if !found || dbURL == "" {
