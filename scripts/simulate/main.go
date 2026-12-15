@@ -185,9 +185,10 @@ func printSummary() {
 // followed by ":" or written without "=", spaces around "=" including any
 // whitespace Compose skips after it (tab, vertical tab, form feed, carriage
 // return, U+0085 or a no-break space), inline comments, "$" or "\" outside
-// single quotes, an unclosed quote anywhere in the file, and a key name that
-// Compose rejects, such as one with a quote, "#" or a space inside, are errors
-// that name the line, never the value.
+// single quotes, an unclosed quote anywhere in the file, an "export" followed
+// only by whitespace other than a line break at the end of the file, and a key
+// name that Compose rejects, such as one with a quote, "#" or a space inside,
+// are errors that name the line, never the value.
 func envFileValue(data []byte, key string) (value string, found bool, err error) {
 	s := strings.TrimPrefix(string(data), utf8ByteOrderMark)
 	i, line, firstLine := 0, 1, 0
@@ -197,7 +198,12 @@ func envFileValue(data []byte, key string) (value string, found bool, err error)
 			return value, found, nil
 		}
 		stmtLine := line
-		i = skipExportPrefix(s, i)
+		if next := skipExportPrefix(s, i); next != i {
+			i = next
+			if i >= len(s) {
+				return "", false, fmt.Errorf("line %d: export has no key", stmtLine)
+			}
+		}
 		sepRel := strings.IndexAny(s[i:], "=:\n")
 		if sepRel < 0 {
 			if strings.TrimSpace(s[i:]) == key {
