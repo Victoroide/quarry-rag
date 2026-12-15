@@ -263,7 +263,19 @@ func expandMakeTarget(makefile, target string, running []string) (commands [][]s
 			expand(prerequisite)
 		}
 	}
-	for _, words := range gatePatterns(recipe) {
+	for _, written := range gatePatterns(recipe) {
+		words, problem := unwrapCommand(written)
+		if problem != "" {
+			// A command that runs in another directory is no command of this
+			// module, but a recursive make there cannot be followed.
+			if words == nil || isMakeCommand(words) {
+				problems = append(problems, fmt.Sprintf("make target %q %s", target, problem))
+			}
+			continue
+		}
+		if len(words) == 0 {
+			continue
+		}
 		if !isMakeCommand(words) {
 			commands = append(commands, words)
 			continue
@@ -581,6 +593,48 @@ func TestMakeTargetCommands(t *testing.T) {
 			name:         "simple variable of the same name is not a rule",
 			makefile:     "vet:=1\nvet:\n\tgo vet ./...\n",
 			target:       "vet",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:         "recipe wraps recursive make",
+			makefile:     "a:\n\tenv $(MAKE) vet\nvet:\n\tgo vet ./...\n",
+			target:       "a",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:         "recipe commands recursive make",
+			makefile:     "a:\n\tcommand make lint\nlint:\n\tgolangci-lint run\n",
+			target:       "a",
+			wantCommands: [][]string{words("golangci-lint run")},
+		},
+		{
+			name:         "recipe wraps a command",
+			makefile:     "test:\n\ttime go test -race ./...\n",
+			target:       "test",
+			wantCommands: [][]string{words("go test -race ./...")},
+		},
+		{
+			name:         "recipe runs a command in a subshell",
+			makefile:     "vet:\n\t(go -C . vet ./...)\n",
+			target:       "vet",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:         "recipe wrapper that runs nothing",
+			makefile:     "a:\n\tcommand -v go\n\tgo vet ./...\n",
+			target:       "a",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:        "recipe wrapper changes directory",
+			makefile:    "a:\n\tenv -C tools $(MAKE) vet\nvet:\n\tgo vet ./...\n",
+			target:      "a",
+			wantProblem: `make target "a" uses another directory ("tools")`,
+		},
+		{
+			name:         "recipe go command in another directory is no command of this module",
+			makefile:     "a:\n\tgo -C tools test ./...\n\tenv -C tools go vet ./...\n\tgo vet ./...\n",
+			target:       "a",
 			wantCommands: [][]string{words("go vet ./...")},
 		},
 	}
