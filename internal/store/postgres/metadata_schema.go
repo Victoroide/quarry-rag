@@ -127,7 +127,9 @@ func metadataSearchPathValue(schema, probed string) string {
 
 // requireCurrentSchema refuses a connection whose first usable schema is not
 // the metadata schema, for example because it is missing, renamed or not
-// granted to the login. The existing hook runs first.
+// granted to the login. The existing hook runs first. A failure to read the
+// schema is returned unchanged, so it is reported by class like any other
+// connection failure.
 func requireCurrentSchema(schema string, next pgconn.AfterConnectFunc) pgconn.AfterConnectFunc {
 	return func(ctx context.Context, conn *pgconn.PgConn) error {
 		if next != nil {
@@ -137,7 +139,10 @@ func requireCurrentSchema(schema string, next pgconn.AfterConnectFunc) pgconn.Af
 		}
 		result := conn.ExecParams(ctx, currentSchemaQuery, nil, nil, nil, nil).Read()
 		if result.Err != nil {
-			return &metadataSchemaError{detail: "cannot read the current schema"}
+			// current_schema() cannot fail for a schema reason: a failed read is a
+			// server, transport or context failure and is reported like any other
+			// connection failure.
+			return result.Err
 		}
 		if len(result.Rows) != 1 || len(result.Rows[0]) != 1 || result.Rows[0][0] == nil || string(result.Rows[0][0]) != schema {
 			return &metadataSchemaError{detail: "DATABASE_SCHEMA is not the first usable schema; check that it exists and that the login has USAGE on it"}
