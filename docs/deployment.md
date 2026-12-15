@@ -302,14 +302,19 @@ the other metadata statements still resolve through the search path.
   must already put the schema first, or connections are refused.
 - With `DATABASE_SCHEMA` set, each pooled connection checks that the schema
   still resolves first before it is handed out, which adds one round trip per
-  acquisition. A connection on which it no longer resolves first is closed and
-  the call is refused; a connection that cannot run the check is replaced, and
-  new connections are refused by the connection check. Without
-  `DATABASE_SCHEMA`, pooled connections are not rechecked. A connection already
-  in use, and a dedicated session already open, keep their path until they
-  finish. Stop the server and the maintenance commands before renaming the
-  schema or revoking `USAGE`, then update `DATABASE_SCHEMA` (or, without it,
-  the search path) and start them again.
+  acquisition. The check also detects a broken connection, so it replaces the
+  driver's liveness ping of connections idle for more than one second, unless
+  `pool_ping_timeout` is set in `DATABASE_URL`; an idle connection then costs
+  one round trip instead of two. A call canceled while its connection runs the
+  check closes that connection, and the pool opens another when needed. A
+  connection on which it no longer resolves first is closed and the call is
+  refused; a connection that cannot run the check is replaced, and new
+  connections are refused by the connection check. Without `DATABASE_SCHEMA`,
+  pooled connections are not rechecked. A connection already in use, and a
+  dedicated session already open, keep their path until they finish. Stop the
+  server and the maintenance commands before renaming the schema or revoking
+  `USAGE`, then update `DATABASE_SCHEMA` (or, without it, the search path) and
+  start them again.
 
 #### PostgreSQL writer journal durability
 
