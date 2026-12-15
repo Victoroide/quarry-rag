@@ -38,10 +38,23 @@ func endDedicatedSession(ctx context.Context, conn *pgx.Conn) {
 	_ = conn.Close(ctx)
 }
 
-// endLostSession closes the socket of a dedicated connection that pgx has
-// already marked closed. It does nothing for nil or healthy connections.
+// endLostSession closes the socket of a dedicated or pooled connection that pgx
+// has already marked closed. It does nothing for nil or healthy connections.
 func endLostSession(conn *pgx.Conn) {
 	if conn != nil && conn.IsClosed() {
 		discardTransport(conn)
+	}
+}
+
+// endLostPooledSession returns a pgxpool BeforeClose hook. It closes the socket
+// of a pooled connection that pgx has already marked closed, so PostgreSQL ends
+// the session and releases its locks as soon as the pool drops the connection,
+// then runs next. A healthy connection keeps pgx's graceful close.
+func endLostPooledSession(next func(*pgx.Conn)) func(*pgx.Conn) {
+	return func(conn *pgx.Conn) {
+		endLostSession(conn)
+		if next != nil {
+			next(conn)
+		}
 	}
 }

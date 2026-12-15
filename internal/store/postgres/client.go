@@ -49,7 +49,9 @@ func (c *Client) EnableHostedVectorManifests(enabled bool) {
 	c.hostedManifests.Store(enabled)
 }
 
-// Option customizes PostgreSQL pool construction.
+// Option customizes PostgreSQL pool construction. An option that sets
+// BeforeClose keeps it; it runs after the client closes the socket of a
+// connection that pgx has already marked closed.
 type Option func(*pgxpool.Config)
 
 // WithQueryTracer installs a query tracer on every pooled connection.
@@ -107,6 +109,9 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 	for _, opt := range opts {
 		opt(config)
 	}
+	// Close the socket of a lost pooled connection when the pool drops it, so
+	// its locks do not outlive the caller. An option's BeforeClose runs after.
+	config.BeforeClose = endLostPooledSession(config.BeforeClose)
 	if config.HealthCheckPeriod <= 0 {
 		return nil, &configError{detail: "pool_health_check_period must be greater than zero"}
 	}
