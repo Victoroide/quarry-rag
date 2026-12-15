@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -502,10 +503,35 @@ func TestFinalizeCitationsLogsStructureLimit(t *testing.T) {
 		require.Contains(t, logs.String(), `"answer_bytes":`)
 		require.Contains(t, logs.String(), `"depth_bound":`)
 		require.NotContains(t, logs.String(), "secret")
+		var record map[string]any
+		require.NoError(t, json.Unmarshal([]byte(logs.String()), &record))
+		require.Equal(t, float64(len(answer)), record["answer_bytes"])
+		require.Equal(t, float64(containerDepthBound(answer)), record["depth_bound"])
 	}
 	logs.Reset()
 	_, _ = preservingFinalize(t, "within the limits [1]", 1, false, true)
 	require.Empty(t, logs.String())
+}
+
+func TestFinalizeCitationsLogsOversizedWithoutDepth(t *testing.T) {
+	answer := strings.Repeat(">", maxCodeStructureBytes+1) + " secret [1]"
+	var logs strings.Builder
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+	for _, streaming := range []bool{false, true} {
+		logs.Reset()
+		got, citations := preservingFinalize(t, answer, 1, streaming, true)
+		require.Equal(t, answer, got)
+		require.Empty(t, citations)
+		require.Equal(t, 1, strings.Count(logs.String(), "\n"), "one warning per query")
+		require.Contains(t, logs.String(), `"level":"WARN"`)
+		require.Contains(t, logs.String(), `"answer_bytes":`)
+		require.NotContains(t, logs.String(), `"depth_bound"`)
+		require.NotContains(t, logs.String(), "secret")
+		var record map[string]any
+		require.NoError(t, json.Unmarshal([]byte(logs.String()), &record))
+		require.Equal(t, float64(len(answer)), record["answer_bytes"])
+		require.NotContains(t, record, "depth_bound")
+	}
 }
 
 // adversarialShapes builds answers of about size bytes within the structure

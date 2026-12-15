@@ -385,22 +385,22 @@ func dottedInitials(word string) bool {
 func (s *SynthesisStage) finalizeCitations(ctx context.Context, qc *QueryContext) error {
 	answer := qc.FinalAnswer
 	var cleanup *citationCleanup
+	var code [][2]int
+	if qc.PreserveCode {
+		structure := measureCodeStructure(answer)
+		code = measuredCodeRanges(answer, structure)
+		if structure.limited() {
+			logCodeStructureLimit(ctx, structure)
+		}
+	}
 	var literal [][2]int
 	if qc.Stream == nil {
 		if s.citationVerifier != nil {
 			cleanup = &citationCleanup{origins: make(map[int]int), editedMarkers: make(map[int]struct{})}
 		}
-		var code [][2]int
-		if qc.PreserveCode {
-			code = citationCodeRanges(answer)
-		}
 		qc.FinalAnswer, literal = cleanCitationMarkersInto(answer, len(qc.Excerpts), cleanup, code)
-	} else if qc.PreserveCode {
-		literal = citationCodeRanges(answer)
-	}
-	if qc.PreserveCode && codeStructureLimited(answer) {
-		slog.WarnContext(ctx, "preserve_code answer exceeds Markdown structure limits; treating it as code",
-			"answer_bytes", len(answer), "depth_bound", containerDepthBound(answer))
+	} else {
+		literal = code
 	}
 	qc.Citations = verifyCitationMarkers(qc.FinalAnswer, qc.Excerpts, literal)
 	if s.citationVerifier == nil {
@@ -435,6 +435,17 @@ func (s *SynthesisStage) finalizeCitations(ctx context.Context, qc *QueryContext
 		}
 	}
 	return ctx.Err()
+}
+
+// logCodeStructureLimit warns that a preserve_code answer is treated as code
+// without logging its text. An oversized answer has no depth bound.
+func logCodeStructureLimit(ctx context.Context, structure codeStructure) {
+	const msg = "preserve_code answer exceeds Markdown structure limits; treating it as code"
+	if structure.depth < 0 {
+		slog.WarnContext(ctx, msg, "answer_bytes", structure.bytes)
+		return
+	}
+	slog.WarnContext(ctx, msg, "answer_bytes", structure.bytes, "depth_bound", structure.depth)
 }
 
 func (s *SynthesisStage) prepareCitationBatch(qc *QueryContext, sentences []citedSentence) (citationsupport.Batch, [][]*citationsupport.Assessment) {
