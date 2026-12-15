@@ -23,7 +23,7 @@ Notable changes are grouped by release.
 - Vector reindex supports tagged documents in both directions between Pinecone and PostgreSQL, including retrieval and checkpointed deletion after PostgreSQL cutover.
 - Opt-in subject-bound document sets (`DOCUMENT_SETS_ENABLED`, `DOCUMENT_SET_MAX_MEMBERS`, `DOCUMENT_SET_MAX_BATCHES`, migration `031_document_sets.sql`, `scripts/document-sets`). Under `AUTHZ_MODE=grants`, `POST /query`, the Go client and the stdio query tool accept an optional `document_set_id` that narrows a query to an immutable, expiring selection of up to 100,000 documents owned by the authenticated subject. A reference grants no access, an unusable one returns one uniform `404`, and pgvector joins the set before ranking while Pinecone partitions the authorized incarnations within a total search budget. Existing serving roles need the new view and function grants; see the serving-role upgrade procedure.
 - Each CI race job prints its runner's CPU model before its tests, so PostgreSQL store shard times can be compared by runner class.
-- The CI benchmark of the race reporter's memory also reports the bytes the reporter allocates for 16 MiB and 128 MiB streams, which vary much less between runs than its peak resident set size.
+- The CI benchmark of the race reporter's memory also reports the bytes the reporter allocates for 16 MiB and 128 MiB streams. It counts them in a separate process with the collector off, so they vary much less between runs than its peak resident set size.
 
 ### Changed
 
@@ -45,6 +45,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
+- The CI benchmark of the race reporter's memory reads each reporter process's own peak resident set size. On Linux the peak it reported could include the size of the benchmark process that started the reporter, which hid the difference between the 16 MiB and 128 MiB streams.
 - The end-to-end simulation reads `.env` as Compose does: a quoted value of another key that spans lines no longer fails the run or supplies `DATABASE_URL`, a setting after another key's closing quote on the same line is read, and a backslash before a quote in a single-quoted `DATABASE_URL` is read as Compose reads it.
 - With `DATABASE_SCHEMA` set, a connection failure at startup, in grant-catalog or in document-sets reports its failure class and SQLSTATE instead of a metadata schema refusal, as it does without the setting.
 - With `DATABASE_SCHEMA` set, a connection failure at startup, in grant-catalog, in document-sets or when a pooled connection is opened later, including one while a new connection reads its current schema, reports its failure class and SQLSTATE instead of a metadata schema refusal, as it does without the setting.
