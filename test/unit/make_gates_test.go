@@ -1,0 +1,598 @@
+package unit
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// makeInvocation is a parsed make command line.
+type makeInvocation struct {
+	targets  []string
+	problems []string
+}
+
+type makeOptionKind int
+
+const (
+	makeFlag makeOptionKind = iota
+	// makeValue takes a value, separate or attached with "=".
+	makeValue
+	// makeNumber takes an optional number, which may be the next word.
+	makeNumber
+	// makeAttached takes an optional value attached with "=".
+	makeAttached
+)
+
+// makeLongOptions are the long options of GNU Make 4.4 (make --help). Options
+// with a different spelling in older releases resolve the same way.
+var makeLongOptions = map[string]makeOptionKind{
+	"always-make":              makeFlag,
+	"assume-new":               makeValue,
+	"assume-old":               makeValue,
+	"check-symlink-times":      makeFlag,
+	"debug":                    makeAttached,
+	"directory":                makeValue,
+	"dry-run":                  makeFlag,
+	"environment-overrides":    makeFlag,
+	"eval":                     makeValue,
+	"file":                     makeValue,
+	"help":                     makeFlag,
+	"ignore-errors":            makeFlag,
+	"include-dir":              makeValue,
+	"jobs":                     makeNumber,
+	"jobserver-auth":           makeValue,
+	"jobserver-fds":            makeValue,
+	"jobserver-style":          makeValue,
+	"just-print":               makeFlag,
+	"keep-going":               makeFlag,
+	"load-average":             makeNumber,
+	"makefile":                 makeValue,
+	"max-load":                 makeNumber,
+	"new-file":                 makeValue,
+	"no-builtin-rules":         makeFlag,
+	"no-builtin-variables":     makeFlag,
+	"no-keep-going":            makeFlag,
+	"no-print-directory":       makeFlag,
+	"no-silent":                makeFlag,
+	"old-file":                 makeValue,
+	"output-sync":              makeAttached,
+	"print-data-base":          makeFlag,
+	"print-directory":          makeFlag,
+	"question":                 makeFlag,
+	"quiet":                    makeFlag,
+	"recon":                    makeFlag,
+	"shuffle":                  makeAttached,
+	"silent":                   makeFlag,
+	"stop":                     makeFlag,
+	"touch":                    makeFlag,
+	"trace":                    makeFlag,
+	"version":                  makeFlag,
+	"warn-undefined-variables": makeFlag,
+	"what-if":                  makeValue,
+}
+
+// makeShortOptions maps the short options that take an argument. The numeric
+// ones take the next word only when it is a number; -O takes only an attached
+// type.
+var makeShortOptions = map[byte]makeOptionKind{
+	'C': makeValue, 'f': makeValue, 'I': makeValue, 'o': makeValue, 'W': makeValue, 'E': makeValue,
+	'j': makeNumber, 'l': makeNumber,
+	'O': makeAttached,
+}
+
+// parseMakeArgs reads the arguments that follow make on a command line and
+// returns its targets. It follows GNU make: options may appear anywhere before
+// "--", short options group, a value-taking option takes the rest of its word
+// or else the next word, long options may be abbreviated, and a word with "="
+// is a variable assignment. -C must name the repository root and -f the root
+// Makefile, because the guard reads no other makefile; a command line that does
+// not is a problem and has no targets.
+func parseMakeArgs(args []string) makeInvocation {
+	inv := readMakeArgs(args)
+	if len(inv.problems) > 0 {
+		inv.targets = nil
+	}
+	return inv
+}
+
+func readMakeArgs(args []string) makeInvocation {
+	var inv makeInvocation
+	takeOption := func(name, value string) {
+		switch name {
+		case "C", "directory":
+			if path.Clean(value) != "." {
+				inv.problems = append(inv.problems, fmt.Sprintf("uses another directory (%q)", value))
+			}
+		case "f", "file", "makefile":
+			if path.Clean(value) != "Makefile" {
+				inv.problems = append(inv.problems, fmt.Sprintf("uses another makefile (%q)", value))
+			}
+		}
+	}
+	addTarget := func(word string) {
+		if !strings.Contains(word, "=") {
+			inv.targets = append(inv.targets, word)
+		}
+	}
+	missing := func(name string) {
+		inv.problems = append(inv.problems, fmt.Sprintf("option %q needs a value", name))
+	}
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			for _, word := range args[i+1:] {
+				addTarget(word)
+			}
+			return inv
+		case strings.HasPrefix(arg, "--"):
+			name, value, hasValue := strings.Cut(arg[2:], "=")
+			kind := resolveMakeLongOption(name)
+			if full := resolveMakeLongName(name); full != "" {
+				name = full
+			}
+			switch {
+			case kind == makeValue && hasValue:
+				takeOption(name, value)
+			case kind == makeValue && i+1 < len(args):
+				i++
+				takeOption(name, args[i])
+			case kind == makeValue:
+				missing("--" + name)
+			case kind == makeNumber && !hasValue && i+1 < len(args) && isMakeNumber(args[i+1], name == "jobs"):
+				i++
+			}
+		case len(arg) > 1 && arg[0] == '-':
+			i = parseMakeShortOptions(args, i, takeOption, missing)
+		default:
+			addTarget(arg)
+		}
+	}
+	return inv
+}
+
+// parseMakeShortOptions reads the grouped short options of args[i] and returns
+// the index of the last word it consumed.
+func parseMakeShortOptions(args []string, i int, takeOption func(name, value string), missing func(name string)) int {
+	arg := args[i]
+	for k := 1; k < len(arg); k++ {
+		kind, ok := makeShortOptions[arg[k]]
+		if !ok {
+			continue
+		}
+		name := string(arg[k])
+		rest := arg[k+1:]
+		switch kind {
+		case makeValue:
+			switch {
+			case rest != "":
+				takeOption(name, rest)
+			case i+1 < len(args):
+				i++
+				takeOption(name, args[i])
+			default:
+				missing("-" + name)
+			}
+		case makeNumber:
+			if rest == "" && i+1 < len(args) && isMakeNumber(args[i+1], name == "j") {
+				i++
+			}
+		}
+		return i
+	}
+	return i
+}
+
+// resolveMakeLongOption returns the kind of the long option name, which may be
+// an unambiguous abbreviation. An unknown or ambiguous name is a flag.
+func resolveMakeLongOption(name string) makeOptionKind {
+	if full := resolveMakeLongName(name); full != "" {
+		return makeLongOptions[full]
+	}
+	return makeFlag
+}
+
+func resolveMakeLongName(name string) string {
+	if name == "" {
+		return ""
+	}
+	if _, ok := makeLongOptions[name]; ok {
+		return name
+	}
+	match := ""
+	for option := range makeLongOptions {
+		if !strings.HasPrefix(option, name) {
+			continue
+		}
+		if match != "" {
+			return ""
+		}
+		match = option
+	}
+	return match
+}
+
+// isMakeNumber reports whether make reads word as the number of -j (digits) or
+// of -l (digits with at most one dot).
+func isMakeNumber(word string, integer bool) bool {
+	digits, dots := 0, 0
+	for i := 0; i < len(word); i++ {
+		switch {
+		case word[i] >= '0' && word[i] <= '9':
+			digits++
+		case word[i] == '.' && !integer:
+			dots++
+		default:
+			return false
+		}
+	}
+	return digits > 0 && dots <= 1
+}
+
+// makeTargetCommands returns the commands make runs for target in makefile: the
+// commands of its prerequisites that are targets of the makefile, then those
+// of its recipe, with each recursive make call replaced by the commands of the
+// targets it names. Problems report an unknown target, a target that runs
+// itself and a make call that reads another directory or makefile.
+func makeTargetCommands(makefile, target string) (commands [][]string, problems []string) {
+	return expandMakeTarget(makefile, target, nil)
+}
+
+func expandMakeTarget(makefile, target string, running []string) (commands [][]string, problems []string) {
+	if slices.Contains(running, target) {
+		return nil, []string{fmt.Sprintf("make target %q runs itself", target)}
+	}
+	prerequisites, recipe, ok := makefileRule(makefile, target)
+	if !ok {
+		return nil, []string{fmt.Sprintf("unknown make target %q", target)}
+	}
+	running = append(slices.Clone(running), target)
+	expand := func(name string) {
+		c, p := expandMakeTarget(makefile, name, running)
+		commands = append(commands, c...)
+		problems = append(problems, p...)
+	}
+	for _, prerequisite := range prerequisites {
+		if _, _, isTarget := makefileRule(makefile, prerequisite); isTarget {
+			expand(prerequisite)
+		}
+	}
+	for _, words := range gatePatterns(recipe) {
+		if !isMakeCommand(words) {
+			commands = append(commands, words)
+			continue
+		}
+		inv := parseMakeArgs(words[1:])
+		for _, problem := range inv.problems {
+			problems = append(problems, fmt.Sprintf("make target %q %s", target, problem))
+		}
+		for _, name := range inv.targets {
+			expand(name)
+		}
+	}
+	return commands, problems
+}
+
+// isMakeCommand matches a recursive make call in a recipe.
+func isMakeCommand(words []string) bool {
+	return len(words) > 0 && (words[0] == "make" || words[0] == "$(MAKE)" || words[0] == "${MAKE}")
+}
+
+// makefileRule returns the prerequisites and the recipe of target. The recipe
+// holds the text after ";" on the rule line and the lines that start with a
+// tab. Blank lines and comment lines may sit among them, and a line that ends
+// with a backslash continues on the next line, whatever it starts with.
+func makefileRule(makefile, target string) (prerequisites []string, recipe string, ok bool) {
+	lines := strings.Split(strings.ReplaceAll(makefile, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		rest, ok := strings.CutPrefix(line, target)
+		if !ok {
+			continue
+		}
+		rest, ok = strings.CutPrefix(strings.TrimLeft(rest, " \t"), ":")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimPrefix(rest, ":")
+		if strings.HasPrefix(rest, "=") {
+			continue
+		}
+		var steps []string
+		semicolon, comment := strings.Index(rest, ";"), strings.Index(rest, "#")
+		switch {
+		case comment >= 0 && (semicolon < 0 || comment < semicolon):
+			rest = rest[:comment]
+		case semicolon >= 0:
+			steps = append(steps, strings.TrimSpace(rest[semicolon+1:]))
+			rest = rest[:semicolon]
+		}
+		prerequisites = nil
+		if !strings.Contains(rest, "=") {
+			for _, word := range strings.Fields(rest) {
+				if word != "|" {
+					prerequisites = append(prerequisites, word)
+				}
+			}
+		}
+		continued := false
+		for _, next := range lines[i+1:] {
+			trimmed := strings.TrimSpace(next)
+			switch {
+			case continued:
+				steps[len(steps)-1] += "\n" + strings.TrimPrefix(next, "\t")
+			case strings.HasPrefix(next, "\t"):
+				steps = append(steps, strings.TrimLeft(strings.TrimPrefix(next, "\t"), "@-+"))
+			case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+				continue
+			default:
+				return prerequisites, strings.Join(steps, "\n"), true
+			}
+			continued = hasOddTrailingBackslashes(steps[len(steps)-1])
+		}
+		return prerequisites, strings.Join(steps, "\n"), true
+	}
+	return nil, "", false
+}
+
+// makefileRecipe returns the recipe of target.
+func makefileRecipe(makefile, target string) (string, bool) {
+	_, recipe, ok := makefileRule(makefile, target)
+	return recipe, ok
+}
+
+func hasOddTrailingBackslashes(s string) bool {
+	n := len(s) - len(strings.TrimRight(s, "\\"))
+	return n%2 == 1
+}
+
+func TestParseMakeArgs(t *testing.T) {
+	tests := []struct {
+		name        string
+		line        string
+		wantTargets []string
+		wantProblem string
+	}{
+		{name: "directory option", line: "make -C . vet", wantTargets: []string{"vet"}},
+		{name: "directory attached", line: "make -C./ vet", wantTargets: []string{"vet"}},
+		{name: "directory long with equals", line: "make --directory=. vet", wantTargets: []string{"vet"}},
+		{name: "directory long separate", line: "make --directory . vet", wantTargets: []string{"vet"}},
+		{name: "directory long abbreviation", line: "make --dir=. vet", wantTargets: []string{"vet"}},
+		{name: "directory that resolves to the root", line: "make -C tools/.. vet", wantTargets: []string{"vet"}},
+		{name: "another directory", line: "make -C tools vet", wantProblem: "another directory"},
+		{name: "another directory attached", line: "make -Ctools vet", wantProblem: "another directory"},
+		{name: "another directory after the target", line: "make vet --directory=tools", wantProblem: "another directory"},
+		{name: "one of two directories is another", line: "make -C . -C tools vet", wantProblem: "another directory"},
+		{name: "makefile option", line: "make -f Makefile lint", wantTargets: []string{"lint"}},
+		{name: "makefile long", line: "make --file=./Makefile lint", wantTargets: []string{"lint"}},
+		{name: "makefile long alias", line: "make --makefile Makefile lint", wantTargets: []string{"lint"}},
+		{name: "another makefile", line: "make -f other.mk lint", wantProblem: "another makefile"},
+		{name: "makefile from standard input", line: "make -f - lint", wantProblem: "another makefile"},
+		{name: "second makefile", line: "make -f Makefile -f other.mk lint", wantProblem: "another makefile"},
+		{name: "include old new and what-if files", line: "make -I dir -o file -W file test", wantTargets: []string{"test"}},
+		{name: "long forms of file options", line: "make --include-dir dir --old-file=a --assume-old b --what-if c --new-file d --assume-new=e test", wantTargets: []string{"test"}},
+		{name: "grouped flags then directory", line: "make -sC . test", wantTargets: []string{"test"}},
+		{name: "grouped flags with attached directory", line: "make -skC. test", wantTargets: []string{"test"}},
+		{name: "grouped flags with another directory", line: "make -sCtools test", wantProblem: "another directory"},
+		{name: "jobs separate", line: "make -j 4 lint", wantTargets: []string{"lint"}},
+		{name: "jobs attached", line: "make -j4 lint", wantTargets: []string{"lint"}},
+		{name: "jobs long", line: "make --jobs=4 lint", wantTargets: []string{"lint"}},
+		{name: "jobs long separate", line: "make --jobs 4 lint", wantTargets: []string{"lint"}},
+		{name: "jobs without number", line: "make -j lint", wantTargets: []string{"lint"}},
+		{name: "jobs grouped", line: "make -sj 4 lint", wantTargets: []string{"lint"}},
+		{name: "jobs followed by a non-number target", line: "make -j 4x lint", wantTargets: []string{"4x", "lint"}},
+		{name: "load average", line: "make -l 2.5 lint", wantTargets: []string{"lint"}},
+		{name: "load average without number", line: "make -l lint", wantTargets: []string{"lint"}},
+		{name: "load average long", line: "make --max-load 2 lint", wantTargets: []string{"lint"}},
+		{name: "load average with two dots", line: "make -l 2.5.1 lint", wantTargets: []string{"2.5.1", "lint"}},
+		{name: "eval", line: "make -E 'x:=1' vet", wantTargets: []string{"vet"}},
+		{name: "eval long", line: "make --eval=x vet", wantTargets: []string{"vet"}},
+		{name: "jobserver style", line: "make --jobserver-style=fifo vet", wantTargets: []string{"vet"}},
+		{name: "output sync is attached only", line: "make -O vet", wantTargets: []string{"vet"}},
+		{name: "output sync with type", line: "make -Otarget vet", wantTargets: []string{"vet"}},
+		{name: "output sync long", line: "make --output-sync vet", wantTargets: []string{"vet"}},
+		{name: "flags without values", line: "make -s -k --no-print-directory --debug=b vet", wantTargets: []string{"vet"}},
+		{name: "assignments", line: "make FOO=1 A:=b vet", wantTargets: []string{"vet"}},
+		{name: "assignment with spaces", line: "make 'FOO=a b' vet", wantTargets: []string{"vet"}},
+		{name: "options after targets", line: "make vet -j 4 lint", wantTargets: []string{"vet", "lint"}},
+		{name: "end of options", line: "make -- vet", wantTargets: []string{"vet"}},
+		{name: "dash words after end of options", line: "make -- -x vet FOO=1", wantTargets: []string{"-x", "vet"}},
+		{name: "lone dash is a target", line: "make -", wantTargets: []string{"-"}},
+		{name: "ambiguous long option is a flag", line: "make --j vet", wantTargets: []string{"vet"}},
+		{name: "unknown long option is a flag", line: "make --nonsense vet", wantTargets: []string{"vet"}},
+		{name: "several targets", line: "make vet lint test", wantTargets: []string{"vet", "lint", "test"}},
+		{name: "no target", line: "make"},
+		{name: "directory without value", line: "make -C", wantProblem: "needs a value"},
+		{name: "long option without value", line: "make --file", wantProblem: "needs a value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			commands := gatePatterns(tt.line)
+			require.Len(t, commands, 1)
+			got := parseMakeArgs(commands[0][1:])
+			require.Equal(t, tt.wantTargets, got.targets)
+			if tt.wantProblem == "" {
+				require.Empty(t, got.problems)
+				return
+			}
+			require.Contains(t, strings.Join(got.problems, "\n"), tt.wantProblem)
+		})
+	}
+}
+
+func FuzzParseMakeArgs(f *testing.F) {
+	for _, seed := range []string{
+		"make",
+		"make -C . vet",
+		"make -sCtools -j 4 lint FOO=1 -- -x",
+		"make --directory",
+		"make --j --file=Makefile -O -l 2.5.1",
+		"make -E",
+		"make -- -- =",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		for _, words := range gatePatterns(line) {
+			if len(words) == 0 {
+				continue
+			}
+			args := words[1:]
+			got := parseMakeArgs(args)
+			again := parseMakeArgs(args)
+			require.Equal(t, got, again, "parser is not deterministic")
+			for _, target := range got.targets {
+				require.NotContains(t, target, "=", "assignment parsed as a target")
+				require.Contains(t, args, target, "target is not an argument")
+			}
+		}
+	})
+}
+
+func TestMakeTargetCommands(t *testing.T) {
+	words := func(command string) []string { return gatePatterns(command)[0] }
+	tests := []struct {
+		name         string
+		makefile     string
+		target       string
+		wantCommands [][]string
+		wantProblem  string
+	}{
+		{
+			name:         "recipe commands",
+			makefile:     "vet:\n\tgo vet ./...\n\t@echo done\n",
+			target:       "vet",
+			wantCommands: [][]string{words("go vet ./..."), words("echo done")},
+		},
+		{
+			name:         "recursive make with option and brace form",
+			makefile:     "ci:\n\t$(MAKE) -C . vet\n\t${MAKE} lint\n\tmake test\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run\ntest:\n\tgo test ./...\n",
+			target:       "ci",
+			wantCommands: [][]string{words("go vet ./..."), words("golangci-lint run"), words("go test ./...")},
+		},
+		{
+			name:         "prerequisites run before the recipe",
+			makefile:     "ci: vet lint\n\techo done\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run\n",
+			target:       "ci",
+			wantCommands: [][]string{words("go vet ./..."), words("golangci-lint run"), words("echo done")},
+		},
+		{
+			name:         "prerequisite comment order-only marker and files",
+			makefile:     "ci: vet main.go | lint # note\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run\n",
+			target:       "ci",
+			wantCommands: [][]string{words("go vet ./..."), words("golangci-lint run")},
+		},
+		{
+			name:         "double colon and inline recipe",
+			makefile:     "ci:: vet ; echo inline\n\techo recipe\nvet:\n\tgo vet ./...\n",
+			target:       "ci",
+			wantCommands: [][]string{words("go vet ./..."), words("echo inline"), words("echo recipe")},
+		},
+		{
+			name:         "target specific variable is not a prerequisite",
+			makefile:     "ci: FOO=vet\n\techo done\nvet:\n\tgo vet ./...\n",
+			target:       "ci",
+			wantCommands: [][]string{words("echo done")},
+		},
+		{
+			name:         "diamond is not a cycle",
+			makefile:     "a: b c\nb: d\nc: d\nd:\n\tgo vet ./...\n",
+			target:       "a",
+			wantCommands: [][]string{words("go vet ./..."), words("go vet ./...")},
+		},
+		{
+			name:         "blank and comment lines between recipe lines",
+			makefile:     "ci:\n\t$(MAKE) vet\n\n# note\n\t$(MAKE) lint\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run\n",
+			target:       "ci",
+			wantCommands: [][]string{words("go vet ./..."), words("golangci-lint run")},
+		},
+		{
+			name:         "continuation line without a tab",
+			makefile:     "test:\n\tgo test -race \\\n./... ./.github/scripts/testreport\n",
+			target:       "test",
+			wantCommands: [][]string{words("go test -race ./... ./.github/scripts/testreport")},
+		},
+		{
+			name:         "recipe stops at the next rule",
+			makefile:     "vet:\n\tgo vet ./...\n\nlint:\n\tgolangci-lint run\n",
+			target:       "vet",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:        "cycle",
+			makefile:    "a:\n\t$(MAKE) b\nb:\n\t$(MAKE) a\n",
+			target:      "a",
+			wantProblem: `make target "a" runs itself`,
+		},
+		{
+			name:        "cycle through prerequisites",
+			makefile:    "a: b\nb: a\n",
+			target:      "a",
+			wantProblem: "runs itself",
+		},
+		{
+			name:        "unknown target",
+			makefile:    "a:\n\t$(MAKE) missing\n",
+			target:      "a",
+			wantProblem: `unknown make target "missing"`,
+		},
+		{
+			name:        "unknown quoted target",
+			makefile:    "a:\n\techo\n",
+			target:      "missing",
+			wantProblem: `unknown make target "missing"`,
+		},
+		{
+			name:        "recipe uses another directory",
+			makefile:    "a:\n\t$(MAKE) -C tools vet\nvet:\n\tgo vet ./...\n",
+			target:      "a",
+			wantProblem: "another directory",
+		},
+		{
+			name:         "variable assignment is not a target",
+			makefile:     "a:\n\t$(MAKE) FOO=1 vet\nvet:\n\tgo vet ./...\n",
+			target:       "a",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:         "space before the colon",
+			makefile:     "vet : lint\n\tgo vet ./...\nlint:\n\tgolangci-lint run\n",
+			target:       "vet",
+			wantCommands: [][]string{words("golangci-lint run"), words("go vet ./...")},
+		},
+		{
+			name:        "longer target name is not a match",
+			makefile:    "vet-all:\n\tgo vet ./...\n",
+			target:      "vet",
+			wantProblem: `unknown make target "vet"`,
+		},
+		{
+			name:        "grouped assignment of the same name is not a rule",
+			makefile:    "vet::=1\n",
+			target:      "vet",
+			wantProblem: `unknown make target "vet"`,
+		},
+		{
+			name:         "simple variable of the same name is not a rule",
+			makefile:     "vet:=1\nvet:\n\tgo vet ./...\n",
+			target:       "vet",
+			wantCommands: [][]string{words("go vet ./...")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			commands, problems := makeTargetCommands(tt.makefile, tt.target)
+			if tt.wantProblem != "" {
+				require.Contains(t, strings.Join(problems, "\n"), tt.wantProblem)
+				return
+			}
+			require.Empty(t, problems)
+			require.Equal(t, tt.wantCommands, commands)
+		})
+	}
+}

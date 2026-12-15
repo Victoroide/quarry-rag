@@ -582,31 +582,6 @@ func hasGoValueFlag(args []string, name, want string) bool {
 	return found && got == want
 }
 
-func makefileRecipe(makefile, target string) (string, bool) {
-	text := strings.ReplaceAll(makefile, "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	prefix := target + ":"
-	for i, line := range lines {
-		if !strings.HasPrefix(line, prefix) {
-			continue
-		}
-		if len(line) > len(prefix) && line[len(prefix)] == '=' {
-			continue
-		}
-		var recipe []string
-		for j := i + 1; j < len(lines); j++ {
-			if !strings.HasPrefix(lines[j], "\t") {
-				break
-			}
-			step := strings.TrimPrefix(lines[j], "\t")
-			step = strings.TrimLeft(step, "@-+")
-			recipe = append(recipe, step)
-		}
-		return strings.Join(recipe, "\n"), true
-	}
-	return "", false
-}
-
 func dockerfileRunScripts(stage string) []string {
 	text := strings.ReplaceAll(stage, "\r\n", "\n")
 	rawLines := strings.Split(text, "\n")
@@ -946,6 +921,12 @@ func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile
 	return gates
 }
 
+// quotedCommandProblems checks the commands a document quotes as checks. Each
+// script is shell code or one code span. A raw build, vet, lint, race test or
+// vulnerability scan must name every required package pattern, a raw go test
+// must run with -race and -count=1 as make test does, and a make command counts
+// for the gates of the commands its targets run, read from the Makefile recipes
+// and prerequisites. gates reports the gates the commands cover.
 func quotedCommandProblems(source string, scripts []string, makefile string, required []string) (gates map[string]bool, problems []string) {
 	gates = map[string]bool{
 		"build":           false,
@@ -954,58 +935,83 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 		"test":            false,
 		"vulnerabilities": false,
 	}
-	checkPatterns := func(command string, words []string, gate string, defaultAll bool) {
-		gates[gate] = true
-		patterns := packagePatterns(words)
-		if len(patterns) == 0 && defaultAll {
-			patterns = []string{"./..."}
+	classify := func(quoted string, words []string, viaRecipe bool) {
+		gate, reason := quotedGateCommand(words, required)
+		if gate != "" {
+			gates[gate] = true
 		}
-		var missing []string
-		for _, pattern := range required {
-			if !slices.Contains(patterns, pattern) {
-				missing = append(missing, pattern)
-			}
+		if reason == "" {
+			return
 		}
-		if len(missing) > 0 {
-			problems = append(problems, fmt.Sprintf("%s quotes %q without package patterns %v", source, command, missing))
+		command := strings.Join(words, " ")
+		if viaRecipe {
+			problems = append(problems, fmt.Sprintf("%s quotes %q, whose recipe runs %q %s", source, quoted, command, reason))
+			return
 		}
+		problems = append(problems, fmt.Sprintf("%s quotes %q %s", source, quoted, reason))
 	}
 
 	for _, script := range scripts {
 		for _, words := range gatePatterns(script) {
-			switch {
-			case isGoBuildCommand(words):
-				checkPatterns(strings.Join(words, " "), words, "build", false)
-			case isGoVetCommand(words):
-				checkPatterns(strings.Join(words, " "), words, "vet", false)
-			case isGoTestCommand(words):
-				checkPatterns(strings.Join(words, " "), words, "test", false)
-			case isGolangciLintRunCommand(words):
-				checkPatterns(strings.Join(words, " "), words, "lint", true)
-			case isGovulncheckCommand(words):
-				checkPatterns(strings.Join(words, " "), words, "vulnerabilities", false)
-			case len(words) > 0 && words[0] == "make":
-				for _, word := range words[1:] {
-					if strings.HasPrefix(word, "-") || isEnvAssignment(word) {
-						continue
-					}
-					if _, ok := makefileRecipe(makefile, word); !ok {
-						problems = append(problems, fmt.Sprintf("%s quotes unknown make target %q", source, word))
-						continue
-					}
-					switch word {
-					case "vet", "lint", "test":
-						gates[word] = true
-					case "ci":
-						gates["vet"] = true
-						gates["lint"] = true
-						gates["test"] = true
-					}
+			if len(words) == 0 || words[0] != "make" {
+				classify(strings.Join(words, " "), words, false)
+				continue
+			}
+			quoted := strings.Join(words, " ")
+			inv := parseMakeArgs(words[1:])
+			for _, problem := range inv.problems {
+				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
+			}
+			for _, target := range inv.targets {
+				commands, targetProblems := makeTargetCommands(makefile, target)
+				for _, problem := range targetProblems {
+					problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
+				}
+				for _, command := range commands {
+					classify("make "+target, command, true)
 				}
 			}
 		}
 	}
 	return gates, problems
+}
+
+// quotedGateCommand returns the gate that a raw command stands for, or an empty
+// gate for any other command, and the reason when the command does not meet the
+// rule of its gate.
+func quotedGateCommand(words, required []string) (gate, reason string) {
+	defaultAll := false
+	switch {
+	case isGoBuildCommand(words):
+		gate = "build"
+	case isGoVetCommand(words):
+		gate = "vet"
+	case isGoTestCommand(words):
+		if !isGoTestRaceCountOneCommand(words) {
+			return "", "without -race -count=1"
+		}
+		gate = "test"
+	case isGolangciLintRunCommand(words):
+		gate, defaultAll = "lint", true
+	case isGovulncheckCommand(words):
+		gate = "vulnerabilities"
+	default:
+		return "", ""
+	}
+	patterns := packagePatterns(words)
+	if len(patterns) == 0 && defaultAll {
+		patterns = []string{"./..."}
+	}
+	var missing []string
+	for _, pattern := range required {
+		if !slices.Contains(patterns, pattern) {
+			missing = append(missing, pattern)
+		}
+	}
+	if len(missing) > 0 {
+		reason = fmt.Sprintf("without package patterns %v", missing)
+	}
+	return gate, reason
 }
 
 func isGoTestCommand(words []string) bool {
@@ -1031,6 +1037,7 @@ func TestCheckQuotedCommands(t *testing.T) {
 		scripts     []string
 		makefile    string
 		wantGates   []string
+		wantNoGates []string
 		wantProblem string
 	}{
 		{
@@ -1049,9 +1056,50 @@ func TestCheckQuotedCommands(t *testing.T) {
 			wantProblem: "without package patterns",
 		},
 		{
-			name:        "go test without race and hidden package",
-			scripts:     []string{"go test ./..."},
+			name:        "go test without race and count",
+			scripts:     []string{"go test ./... ./.github/scripts/testreport"},
+			wantProblem: `quotes "go test ./... ./.github/scripts/testreport" without -race -count=1`,
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "go test without count",
+			scripts:     []string{"go test -race ./... ./.github/scripts/testreport"},
+			wantProblem: "without -race -count=1",
+		},
+		{
+			name:        "go test without race",
+			scripts:     []string{"go test -count=1 ./... ./.github/scripts/testreport"},
+			wantProblem: "without -race -count=1",
+		},
+		{
+			name:        "go test with race and count but without hidden package",
+			scripts:     []string{"go test -race -count=1 ./..."},
 			wantProblem: "without package patterns",
+		},
+		{
+			name:      "go test with race and count",
+			scripts:   []string{"go test -race -count=1 ./... ./.github/scripts/testreport"},
+			wantGates: []string{"test"},
+		},
+		{
+			name:      "raw vet with hidden package",
+			scripts:   []string{"go vet ./... ./.github/scripts/testreport"},
+			wantGates: []string{"vet"},
+		},
+		{
+			name:      "raw lint with hidden package",
+			scripts:   []string{"golangci-lint run ./... ./.github/scripts/testreport"},
+			wantGates: []string{"lint"},
+		},
+		{
+			name:      "raw vulnerability scan with hidden package",
+			scripts:   []string{"govulncheck ./... ./.github/scripts/testreport"},
+			wantGates: []string{"vulnerabilities"},
+		},
+		{
+			name:      "raw build with hidden package",
+			scripts:   []string{"go build ./... ./.github/scripts/testreport"},
+			wantGates: []string{"build"},
 		},
 		{
 			name:        "vulnerability scan without hidden package",
@@ -1077,6 +1125,82 @@ func TestCheckQuotedCommands(t *testing.T) {
 			wantGates: []string{"vet", "lint", "test"},
 		},
 		{
+			name:        "make ci whose recipe dropped the test gate",
+			scripts:     []string{"make ci"},
+			makefile:    "vet:\n\tgo vet ./... ./.github/scripts/testreport\nlint:\n\tgolangci-lint run ./... ./.github/scripts/testreport\ntest:\n\tgo test -race -count=1 ./... ./.github/scripts/testreport\nci:\n\t$(MAKE) vet\n\t$(MAKE) lint\n",
+			wantGates:   []string{"vet", "lint"},
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "make ci whose vet recipe dropped the hidden package",
+			scripts:     []string{"make ci"},
+			makefile:    "vet:\n\tgo vet ./...\nci:\n\t$(MAKE) vet\n",
+			wantProblem: `quotes "make ci", whose recipe runs "go vet ./..." without package patterns [./.github/scripts/testreport]`,
+		},
+		{
+			name:        "make test whose recipe dropped race",
+			scripts:     []string{"make test"},
+			makefile:    "test:\n\tgo test -count=1 ./... ./.github/scripts/testreport\n",
+			wantProblem: `quotes "make test", whose recipe runs "go test -count=1 ./... ./.github/scripts/testreport" without -race -count=1`,
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "make ci with prerequisites",
+			scripts:     []string{"make ci"},
+			makefile:    "vet:\n\tgo vet ./... ./.github/scripts/testreport\nlint:\n\tgolangci-lint run ./... ./.github/scripts/testreport\nci: vet lint\n",
+			wantGates:   []string{"vet", "lint"},
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "recipe make calls with directory and brace form",
+			scripts:     []string{"make ci"},
+			makefile:    "vet:\n\tgo vet ./... ./.github/scripts/testreport\nlint:\n\tgolangci-lint run ./... ./.github/scripts/testreport\nci:\n\t$(MAKE) -C . vet\n\t${MAKE} lint\n",
+			wantGates:   []string{"vet", "lint"},
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "make target that runs itself",
+			scripts:     []string{"make a"},
+			makefile:    "a:\n\t$(MAKE) b\nb:\n\t$(MAKE) a\n",
+			wantProblem: "runs itself",
+		},
+		{
+			name:        "recipe calls an unknown target",
+			scripts:     []string{"make a"},
+			makefile:    "a:\n\t$(MAKE) missing\n",
+			wantProblem: `unknown make target "missing"`,
+		},
+		{
+			name:      "make with directory option",
+			scripts:   []string{"make -C . vet"},
+			makefile:  makefile,
+			wantGates: []string{"vet"},
+		},
+		{
+			name:      "make with job count",
+			scripts:   []string{"make -j 4 lint"},
+			makefile:  makefile,
+			wantGates: []string{"lint"},
+		},
+		{
+			name:        "make with another directory",
+			scripts:     []string{"make -C tools vet"},
+			makefile:    makefile,
+			wantProblem: `quotes "make -C tools vet": uses another directory`,
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "make with another makefile",
+			scripts:     []string{"make -f other.mk vet"},
+			makefile:    makefile,
+			wantProblem: "uses another makefile",
+		},
+		{
+			name:     "make target without a gate",
+			scripts:  []string{"make build"},
+			makefile: "build:\n\tdocker build --target builder .\n",
+		},
+		{
 			name:    "docker command is ignored",
 			scripts: []string{"docker build --target runtime ."},
 		},
@@ -1093,8 +1217,21 @@ func TestCheckQuotedCommands(t *testing.T) {
 			for _, gate := range tt.wantGates {
 				require.True(t, gates[gate], "gate %s not covered", gate)
 			}
+			for _, gate := range tt.wantNoGates {
+				require.False(t, gates[gate], "gate %s is covered", gate)
+			}
 		})
 	}
+
+	t.Run("second block and ticked item in a section", func(t *testing.T) {
+		text := "## Checks\n\n```sh\nmake vet\n```\n\nThen:\n\n```bash\ngo test ./...\n```\n\n- [x] `go test ./... ./.github/scripts/testreport`\n"
+		section := readMarkdownSection("doc.md", text, "## Checks")
+		require.Empty(t, section.problems)
+		_, problems := quotedCommandProblems("doc.md", append(slices.Clone(section.scripts), section.spans...), makefile, required)
+		require.Len(t, problems, 2, "%v", problems)
+		require.Contains(t, problems[0], `quotes "go test ./..." without -race -count=1`)
+		require.Contains(t, problems[1], `quotes "go test ./... ./.github/scripts/testreport" without -race -count=1`)
+	})
 
 	t.Run("crlf", func(t *testing.T) {
 		text := "## Checks\r\n\r\n```sh\r\ngo build ./... ./.github/scripts/testreport\r\n```\r\n\r\n## Checklist\r\n- [ ] `make test` passes.\r\n"
