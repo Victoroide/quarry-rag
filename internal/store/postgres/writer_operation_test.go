@@ -391,11 +391,17 @@ func TestWriterOperationFinishFailurePreservesWorkErrorAndReservation(t *testing
 	require.ErrorIs(t, err, workErr)
 	var finish *WriterOperationFinishError
 	require.ErrorAs(t, err, &finish)
-	var operation uuid.UUID
-	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT operation_id FROM vector_writer_operations`).Scan(&operation))
+	var operation, sender uuid.UUID
+	var released, sqlUnconfirmed bool
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT operation_id, sender_id, released_at IS NOT NULL, sql_unconfirmed FROM vector_writer_operations`).
+		Scan(&operation, &sender, &released, &sqlUnconfirmed))
 	require.Equal(t, operation, finish.OperationID)
+	require.True(t, released)
+	require.False(t, sqlUnconfirmed)
 	var pending *ErrWriterOperationsPending
 	require.ErrorAs(t, c.FreezeWriters(ctx, "g2"), &pending)
+	require.True(t, settleOperationReadCommitted(ctx, t, c, operation, sender))
+	require.NoError(t, c.FreezeWriters(ctx, "g2"))
 }
 
 func TestWriterOperationMissingReservationPreventsDispatch(t *testing.T) {

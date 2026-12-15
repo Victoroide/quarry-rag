@@ -48,6 +48,8 @@ const writerOperationCompletionTimeout = 5 * time.Second
 // exhausted the PostgreSQL INTEGER sequence range for attempt records.
 var ErrWriterOperationAttemptLimit = fmt.Errorf("postgres: writer operation reached the attempt limit of %d; split the run", math.MaxInt32)
 
+var errWriterReservationMissing = errors.New("postgres: writer operation reservation missing")
+
 // ErrWriterOperationsPending identifies the bounded set of reservations
 // preventing a freeze. The count includes reservations beyond the sample.
 type ErrWriterOperationsPending struct {
@@ -305,21 +307,25 @@ func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOpera
 		workErr = work(domain.WithExternalWriterDispatch(workCtx, state.dispatch), nil)
 	}
 	settled := state.close()
-	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
-	defer cancel()
 	if !settled {
 		if attempts {
 			// Declare that no further attempt follows, so settlement may judge the
 			// recorded evidence. A failed release leaves the unreleased row for
 			// the manual procedure and does not change the work's result.
-			if releaseErr := c.confirmWriterOperationChange(completionCtx,
-				`SELECT `+schema+`vector_writer_operation_release($1,$2,$3)`, op, sender, state.sqlUnconfirmed()); releaseErr != nil {
-				slog.WarnContext(completionCtx, "writer operation release unconfirmed", "operation_id", op, "error", releaseErr)
+			if releaseErr := c.releaseWriterOperation(ctx, schema, op, sender, state.sqlUnconfirmed()); releaseErr != nil {
+				slog.WarnContext(context.WithoutCancel(ctx), "writer operation release unconfirmed", "operation_id", op, "error", releaseErr)
 			}
 		}
 		return workErr
 	}
+	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
+	defer cancel()
 	if err = c.confirmWriterOperationChange(completionCtx, `SELECT `+schema+`vector_writer_operation_finish($1,$2)`, op, sender); err != nil {
+		if attempts {
+			if releaseErr := c.releaseWriterOperation(ctx, schema, op, sender, false); releaseErr != nil && !errors.Is(releaseErr, errWriterReservationMissing) {
+				slog.WarnContext(context.WithoutCancel(ctx), "writer operation release unconfirmed", "operation_id", op, "error", releaseErr)
+			}
+		}
 		finishErr := &WriterOperationFinishError{OperationID: op, err: err}
 		if workErr != nil {
 			return errors.Join(workErr, finishErr)
@@ -330,6 +336,15 @@ func (c *Client) runWriterOperation(ctx context.Context, kind domain.WriterOpera
 }
 
 var _ domain.WriterOperationRunner = (*Client)(nil)
+
+// releaseWriterOperation declares that the sender makes no further attempt
+// for op, on its own completion deadline and without the caller's cancellation.
+func (c *Client) releaseWriterOperation(ctx context.Context, schema string, op, sender uuid.UUID, sqlUnconfirmed bool) error {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writerOperationCompletionTimeout)
+	defer cancel()
+	return c.confirmWriterOperationChange(releaseCtx,
+		`SELECT `+schema+`vector_writer_operation_release($1,$2,$3)`, op, sender, sqlUnconfirmed)
+}
 
 func (c *Client) confirmWriterOperationChange(ctx context.Context, query string, args ...any) error {
 	begin := c.Pool.BeginTx
@@ -348,7 +363,7 @@ func (c *Client) confirmWriterOperationChange(ctx context.Context, query string,
 		return scanErr
 	}
 	if !changed {
-		return errors.New("postgres: writer operation reservation missing")
+		return errWriterReservationMissing
 	}
 	return tx.Commit(ctx)
 }
