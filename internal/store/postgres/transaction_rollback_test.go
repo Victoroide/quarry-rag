@@ -975,6 +975,37 @@ func plainRefusalRows(principal domain.Principal) []refusalRow {
 					}
 			},
 		},
+		{
+			name:  "ActivateGrants",
+			limit: pooledRollbackLimit,
+			setup: func(_ context.Context, _ *testing.T, c *Client, _ *pgx.Conn) (*Client, func(context.Context) error, func(*testing.T, error)) {
+				return c, func(opCtx context.Context) error {
+						_, err := c.ActivateGrants(opCtx, false)
+						return err
+					}, func(t *testing.T, err error) {
+						require.EqualError(t, err, "grants activation: checkpointed document deletion must be activated first")
+					}
+			},
+		},
+		{
+			name:  "CreateDocumentSet",
+			limit: pooledRollbackLimit,
+			setup: func(_ context.Context, _ *testing.T, c *Client, _ *pgx.Conn) (*Client, func(context.Context) error, func(*testing.T, error)) {
+				req := DocumentSetRequest{
+					TenantID:    uuid.NewString(),
+					OwnerID:     uuid.NewString(),
+					DocumentIDs: []string{uuid.NewString()},
+					MaxMembers:  10,
+				}
+				return c, func(opCtx context.Context) error {
+						_, err := c.CreateDocumentSet(opCtx, req)
+						return err
+					}, func(t *testing.T, err error) {
+						require.ErrorContains(t, err, "document set")
+						require.NotErrorIs(t, err, context.Canceled)
+					}
+			},
+		},
 	}
 }
 

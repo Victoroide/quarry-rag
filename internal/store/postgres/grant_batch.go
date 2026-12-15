@@ -70,7 +70,7 @@ func (c *Client) ImportPreparedGrantBatch(ctx context.Context, batch GrantBatch,
 		options = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	}
 	var result GrantImportResult
-	err := pgx.BeginTxFunc(ctx, c.Pool, options, func(tx pgx.Tx) error {
+	err := withBoundedTx(ctx, c.Pool.BeginTx, options, func(tx pgx.Tx) error {
 		if _, setupErr := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '25s'`); setupErr != nil {
 			return setupErr
 		}
