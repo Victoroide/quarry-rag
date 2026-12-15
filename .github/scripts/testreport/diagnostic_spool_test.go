@@ -644,24 +644,25 @@ func measuredReport(path string) int {
 	runtime.ReadMemStats(&before)
 	status := reportMain([]string{"-diagnostic-spill"}, os.Stdin, os.Stdout, os.Stderr)
 	runtime.ReadMemStats(&after)
-	if err := writeAllocationCount(path, after.TotalAlloc-before.TotalAlloc); err != nil {
+	if err := writeCount(path, after.TotalAlloc-before.TotalAlloc); err != nil {
 		printf(os.Stderr, "testreport: write allocation count: %v\n", err)
 		return 3
 	}
 	return status
 }
 
-func writeAllocationCount(path string, allocated uint64) error {
+// writeCount writes count as decimal digits followed by a newline to path.
+func writeCount(path string, count uint64) error {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	return root.WriteFile(filepath.Base(path), []byte(strconv.FormatUint(allocated, 10)+"\n"), 0o600)
+	return root.WriteFile(filepath.Base(path), []byte(strconv.FormatUint(count, 10)+"\n"), 0o600)
 }
 
-// readAllocationCount reads the file that writeAllocationCount wrote.
-func readAllocationCount(path string) (uint64, error) {
+// readCount reads the file that writeCount wrote.
+func readCount(path string) (uint64, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return 0, err
@@ -673,7 +674,7 @@ func readAllocationCount(path string) (uint64, error) {
 	}
 	text, ok := strings.CutSuffix(string(data), "\n")
 	if !ok {
-		return 0, fmt.Errorf("allocation count %q does not end with a newline", data)
+		return 0, fmt.Errorf("count %q does not end with a newline", data)
 	}
 	return strconv.ParseUint(text, 10, 64)
 }
@@ -717,7 +718,7 @@ func TestMeasuredReportWritesAllocatedBytes(t *testing.T) {
 	if status, stderr := runMeasuredReport(t, measuringExecutable(t), path); status != 0 {
 		t.Fatalf("measuring reporter exit %d, stderr %q", status, stderr)
 	}
-	count, err := readAllocationCount(path)
+	count, err := readCount(path)
 	if err != nil || count == 0 {
 		t.Fatalf("allocation count = %d, %v, want a positive decimal count and a newline", count, err)
 	}
