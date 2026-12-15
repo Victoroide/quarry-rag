@@ -1,0 +1,133 @@
+package pipeline
+
+import "unicode"
+
+// anchorStop tells why an anchor window ended.
+type anchorStop uint8
+
+const (
+	anchorFull anchorStop = iota
+	anchorClause
+	anchorEdge
+)
+
+// boundNumberAnchors sets the anchor windows of the eligible numbers while
+// line separators are still in place. Each window holds up to
+// numberAnchorWidth runes of the number's own clause. When one side ends at
+// its clause first, the other side may take its unused runes. A window that
+// reaches a text edge first marks the number, because a chunk or cut edge
+// does not show where the number sits in its source. The edge side cannot
+// show whether its window would have stopped at a clause either, so the other
+// side takes the longest window it could have had.
+func (x *meaningSignals) boundNumberAnchors() {
+	for i := range x.tokens {
+		t := &x.tokens[i]
+		if t.class.incidental() || t.start >= t.end {
+			continue
+		}
+		var left, right anchorStop
+		t.left, left = anchorStart(x.runes, t.start, numberAnchorWidth)
+		t.right, right = anchorEnd(x.runes, t.end, numberAnchorWidth)
+		switch {
+		case left == anchorFull && right == anchorClause:
+			t.left, left = anchorStart(x.runes, t.start, 2*numberAnchorWidth-(t.right-t.end))
+		case left == anchorClause && right == anchorFull:
+			t.right, right = anchorEnd(x.runes, t.end, 2*numberAnchorWidth-(t.start-t.left))
+		case left == anchorEdge && right == anchorFull:
+			t.right, _ = anchorEnd(x.runes, t.end, 2*numberAnchorWidth)
+		case left == anchorFull && right == anchorEdge:
+			t.left, _ = anchorStart(x.runes, t.start, 2*numberAnchorWidth)
+		}
+		t.edge = left == anchorEdge || right == anchorEdge
+	}
+}
+
+// anchorStart scans left from start for up to limit runes. It stops after
+// the whitespace that follows the end of the previous clause, so a label at
+// the start of a clause has the same window as the same label after a space.
+func anchorStart(runes []rune, start, limit int) (int, anchorStop) {
+	left := start
+	for start-left < limit {
+		if left == 0 {
+			return left, anchorEdge
+		}
+		before := left - 1
+		if endsClause(runes, before) {
+			if isLineSeparator(runes[before]) {
+				return before, anchorClause
+			}
+			return left, anchorClause
+		}
+		left--
+	}
+	return left, anchorFull
+}
+
+// anchorEnd scans right from end for up to limit runes and stops before the
+// rune that ends the clause.
+func anchorEnd(runes []rune, end, limit int) (int, anchorStop) {
+	right := end
+	for right-end < limit {
+		if right == len(runes) {
+			return right, anchorEdge
+		}
+		// A final '.' or ',' does not show whether the clause ends there,
+		// because that depends on the rune after it. Stop before it and treat
+		// the number as ending its text, whatever the window limit is.
+		if right == len(runes)-1 && (runes[right] == '.' || runes[right] == ',') {
+			return right, anchorEdge
+		}
+		if endsClause(runes, right) {
+			return right, anchorClause
+		}
+		right++
+	}
+	return right, anchorFull
+}
+
+// endsClause reports whether runes[i] ends a clause: a line break before a
+// line that does not start with a digit, a paragraph break, '!', '?', ';',
+// '。' or '、', a '.' followed by a space or a line break, or a ',' followed
+// by a space or a line break and then anything but a number. A comma before
+// a number separates items of one list, which share the list's label.
+func endsClause(runes []rune, i int) bool {
+	next := rune(0)
+	if i+1 < len(runes) {
+		next = runes[i+1]
+	}
+	switch runes[i] {
+	case '\n':
+		return !unicode.IsDigit(next)
+	case paragraphRune, '!', '?', ';', '。', '、':
+		return true
+	case '.':
+		return next == ' ' || isLineSeparator(next)
+	case ',':
+		return (next == ' ' || isLineSeparator(next)) && !startsNumber(runes, i+2)
+	}
+	return false
+}
+
+// startsNumber reports whether runes[i:] starts with a digit, or with a '-',
+// '+' or minus sign attached to one.
+func startsNumber(runes []rune, i int) bool {
+	if i < len(runes) && (runes[i] == '-' || runes[i] == '+' || runes[i] == '\u2212') {
+		i++
+	}
+	return i < len(runes) && unicode.IsDigit(runes[i])
+}
+
+// appendValue appends the normalized value of t: its text without spaces and
+// with range dashes as '-'.
+func (t numberToken) appendValue(value, runes []rune) []rune {
+	for _, r := range runes[t.start:t.end] {
+		switch {
+		case r == ' ':
+		case isNumberRangeDash(r) || r == '—':
+			value = append(value, '-')
+		default:
+			value = append(value, r)
+		}
+	}
+	return value
+}

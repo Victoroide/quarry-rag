@@ -48,6 +48,7 @@ func TestLocalNumberReplacement(t *testing.T) {
 }
 
 func TestLocalNumberReplacementBoundaries(t *testing.T) {
+	// A number whose anchor reaches a text edge is not compared locally.
 	for _, tt := range []struct {
 		name, a, b string
 		want       bool
@@ -56,13 +57,13 @@ func TestLocalNumberReplacementBoundaries(t *testing.T) {
 		{"empty against text", "", "Section 4.2 applies", false},
 		{"all numeric bodies", "4.2", "2.4", false},
 		{"all numeric lines", "4.2\n5.1", "5.1\n4.2", false},
-		{"shared start boundary", "4.2 applies to staff", "2.4 applies to staff", true},
-		{"shared end boundary", "Applies to staff 4.2", "Applies to staff 2.4", true},
+		{"shared start boundary", "4.2 applies to staff", "2.4 applies to staff", false},
+		{"shared end boundary", "Applies to staff 4.2", "Applies to staff 2.4", false},
 		{"short boundary against longer context", "ab 4.2 cdefg", "xab 2.4 cdefg", false},
 		{"short boundary against suffix of longer context", "b 4.2 cdefg", "ab 2.4 cdefg", false},
-		{"shared short boundary", "ab 4.2 cdefg", "ab 2.4 cdefg", true},
-		{"left only context", "Staff 4.2", "Staff 2.4", true},
-		{"right only context", "4.2 staff only", "2.4 staff only", true},
+		{"shared short boundary", "ab 4.2 cdefg", "ab 2.4 cdefg", false},
+		{"left only context", "Staff 4.2", "Staff 2.4", false},
+		{"right only context", "4.2 staff only", "2.4 staff only", false},
 		{"unmatched single sided context", "Staff 4.2 staff", "Staff 2.4 crew", false},
 		{"line breaks read as spaces", "Section\n4.2 requires\nsignoff.", "Section 2.4 requires signoff.", true},
 		{"leading zeroes are values", "Section 04.2 requires signoff.", "Section 4.2 requires signoff.", true},
@@ -132,15 +133,15 @@ func TestLocalNumberReplacementCutAndIncidental(t *testing.T) {
 func TestLocalNumberReplacementDirections(t *testing.T) {
 	a := extractMeaningSignals("Section 4.2 requires signoff. Section 5.1 requires signoff.", false)
 	b := extractMeaningSignals("Section 4.2 requires signoff.", false)
-	assert.False(t, localNumberReplacement(&a, &b, false), "a removed row replaces nothing")
-	assert.False(t, localNumberReplacement(&b, &a, false), "every value of x is in y")
+	assert.False(t, localNumberReplacement(&a, &b), "a removed row replaces nothing")
+	assert.False(t, localNumberReplacement(&b, &a), "every value of x is in y")
 	c := extractMeaningSignals("Section 4.2 requires signoff. Section 6.3 requires signoff.", false)
-	assert.True(t, localNumberReplacement(&a, &c, false), "each text holds a value the other lacks")
-	assert.True(t, localNumberReplacement(&c, &a, false), "each text holds a value the other lacks")
-	assert.False(t, localNumberReplacement(&a, &a, false))
+	assert.True(t, localNumberReplacement(&a, &c), "each text holds a value the other lacks")
+	assert.True(t, localNumberReplacement(&c, &a), "each text holds a value the other lacks")
+	assert.False(t, localNumberReplacement(&a, &a))
 	var zero meaningSignals
-	assert.False(t, localNumberReplacement(&zero, &a, false))
-	assert.False(t, localNumberReplacement(&a, &zero, false))
+	assert.False(t, localNumberReplacement(&zero, &a))
+	assert.False(t, localNumberReplacement(&a, &zero))
 }
 
 // TestLocalNumberReplacementContextEdits covers edits that change the words
@@ -166,8 +167,8 @@ func TestLocalNumberReplacementContextEdits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assertNumberReferenceDifference(t, tt.a, tt.b, tt.want)
 			x, y := extractMeaningSignals(sanitizeExcerpt(tt.a), false), extractMeaningSignals(sanitizeExcerpt(tt.b), false)
-			assert.Equal(t, tt.want, localNumberReplacement(&x, &y, false), "local")
-			assert.Equal(t, tt.want, localNumberReplacement(&y, &x, false), "local reversed")
+			assert.Equal(t, tt.want, localNumberReplacement(&x, &y), "local")
+			assert.Equal(t, tt.want, localNumberReplacement(&y, &x), "local reversed")
 		})
 	}
 }
@@ -197,8 +198,8 @@ func TestLocalNumberReplacementNegatorBesideNumber(t *testing.T) {
 				assert.True(t, meaningBearingDifference(a, b, false), "uncut")
 				assert.True(t, meaningBearingDifference(b, a, false), "uncut reversed")
 				x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
-				assert.False(t, localNumberReplacement(&x, &y, false), "local")
-				assert.False(t, localNumberReplacement(&y, &x, false), "local reversed")
+				assert.False(t, localNumberReplacement(&x, &y), "local")
+				assert.False(t, localNumberReplacement(&y, &x), "local reversed")
 			})
 		}
 	}
@@ -344,8 +345,8 @@ func TestLocalNumberReplacementAllocationsScaleLinearly(t *testing.T) {
 			x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
 			allocs[n] = testing.AllocsPerRun(5, func() {
 				x.anchors, x.anchorsDone, y.anchors, y.anchorsDone = nil, false, nil, false
-				localNumberReplacement(&x, &y, false)
-				localNumberReplacement(&y, &x, false)
+				localNumberReplacement(&x, &y)
+				localNumberReplacement(&y, &x)
 			})
 		}
 		assert.Less(t, allocs[512], 3*allocs[256], "doubling the occurrences stays under 3x, change=%v (%v -> %v)", change, allocs[256], allocs[512])
@@ -364,11 +365,345 @@ func BenchmarkLocalNumberReplacementRepeatedAnchors(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					x, y := extractMeaningSignals(a, false), extractMeaningSignals(c, false)
-					if (localNumberReplacement(&x, &y, false) || localNumberReplacement(&y, &x, false)) != change {
+					if (localNumberReplacement(&x, &y) || localNumberReplacement(&y, &x)) != change {
 						b.Fatal("unexpected comparison result")
 					}
 				}
 			})
 		}
+	}
+}
+
+// edgeRowBodies returns two texts whose n numbers have no text on either side,
+// in opposite orders, so every number is an edge row.
+func edgeRowBodies(n int) (first, second string) {
+	var x, y strings.Builder
+	x.WriteString("Lead text here. Fee ")
+	y.WriteString("Lead text here. Fee ")
+	for i := range n {
+		fmt.Fprintf(&x, "%d;", i+1)
+		fmt.Fprintf(&y, "%d;", n-i)
+	}
+	x.WriteString(" end of list.")
+	y.WriteString(" end of list.")
+	return x.String(), y.String()
+}
+
+func TestLocalNumberReplacementEdgeRowsScaleLinearly(t *testing.T) {
+	allocs := make(map[int]float64)
+	for _, n := range []int{256, 512} {
+		a, b := edgeRowBodies(n)
+		x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
+		assert.False(t, localNumberReplacement(&x, &y), "reordered rows, n=%d", n)
+		assert.False(t, localNumberReplacement(&y, &x), "reordered rows, n=%d", n)
+		allocs[n] = testing.AllocsPerRun(5, func() {
+			x.anchors, x.anchorsDone, y.anchors, y.anchorsDone = nil, false, nil, false
+			localNumberReplacement(&x, &y)
+			localNumberReplacement(&y, &x)
+		})
+	}
+	assert.Less(t, allocs[512], 3*allocs[256], "doubling the edge rows stays under 3x (%v -> %v)", allocs[256], allocs[512])
+}
+
+func BenchmarkLocalNumberReplacementEdgeRows(b *testing.B) {
+	for _, n := range []int{256, 1024, 4096} {
+		first, second := edgeRowBodies(n)
+		x, y := extractMeaningSignals(first, false), extractMeaningSignals(second, false)
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				x.anchors, x.anchorsDone, y.anchors, y.anchorsDone = nil, false, nil, false
+				if localNumberReplacement(&x, &y) || localNumberReplacement(&y, &x) {
+					b.Fatal("unexpected comparison result")
+				}
+			}
+		})
+	}
+}
+
+// TestLocalNumberReplacementClauses covers anchors that stay inside the
+// number's clause, so rows that only change order share their anchors.
+func TestLocalNumberReplacementClauses(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"short rows reordered", "Row 4.2. Row 5.1. End of list.", "Row 5.1. Row 4.2. End of list.", false},
+		{"semicolon rows reordered", "Fee 10; Fee 20; Tax 30; end", "Fee 20; Fee 10; Tax 30; end", false},
+		{"comma rows reordered", "Fee 10, Fee 20, Tax 30, end", "Fee 20, Fee 10, Tax 30, end", false},
+		{"one-letter rows reordered", "R 4.2. R 5.1. End.", "R 5.1. R 4.2. End.", false},
+		{"long rows reordered", "Row 4.2 applies. Row 5.1 applies.", "Row 5.1 applies. Row 4.2 applies.", false},
+		{"clause punctuation edited", "Fee 10; Fee 20.", "Fee 10. Fee 20.", false},
+		{"different labels swapped", "A 4.2. B 5.1. End.", "A 5.1. B 4.2. End.", true},
+		{"clause-final values swapped", "The fee is 10. The rate is 20. Done.", "The fee is 20. The rate is 10. Done.", true},
+		{"dates at clause ends swapped", "Opens on 2026-03-15. Closes on 2026-04-15.", "Opens on 2026-04-15. Closes on 2026-03-15.", true},
+		{"colon labels swapped", "Fee: 10; Tax: 20; end", "Fee: 20; Tax: 10; end", true},
+		{"abbreviated labels swapped", "No. 5 and No. 6 apply.", "No. 6 and No. 5 apply.", true},
+		{"ideographic sentences swapped", "価格は10円。税は20円。以上。", "価格は20円。税は10円。以上。", true},
+		{"ideographic list swapped", "A10、B20、C30。", "A20、B10、C30。", true},
+		{"value moved between flattened rows", "Fee 10 Fee 20 Tax 30 end", "Fee 10 Tax 20 Fee 30 end", true},
+		{"list items reordered", "See sections 4, 5 and 6 first. End.", "See sections 5, 4 and 6 first. End.", false},
+		{"pair items reordered", "Fees 10, 20. End.", "Fees 20, 10. End.", false},
+		{"pair items reordered beside another pair", "Fees 10, 20. Taxes 30, 40. End.", "Fees 20, 10. Taxes 30, 40. End.", false},
+		{"signed list items reordered", "Range -5, 10 and 15 here. End.", "Range 10, -5 and 15 here. End.", false},
+		{"value moved to another labeled list", "Fees 10, 20. Taxes 30, 40. End.", "Fees 10, 40. Taxes 30, 20. End.", true},
+		{"unspaced unlabeled items reordered", "Fee 10;20;30; end", "Fee 20;10;30; end", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assertNumberReferenceDifference(t, tt.a, tt.b, tt.want)
+		})
+	}
+}
+
+// TestLocalNumberReplacementLineView covers stored source lines, which bound
+// anchors like clauses. A line that starts with a digit continues the line
+// before it.
+func TestLocalNumberReplacementLineView(t *testing.T) {
+	lines := func(rows string) string { return numberPairPrefix + "\n" + rows + "\nEnd of table." }
+	for _, tt := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"rows reordered", lines("Fee 10\nFee 20\nTax 30"), lines("Fee 20\nFee 10\nTax 30"), false},
+		{"value moved to another label", lines("Fee 10\nFee 20\nTax 30"), lines("Fee 10\nTax 20\nFee 30"), true},
+		{"wrapped number keeps its label", numberPairPrefix + "Section\n4.2 requires signoff.", numberPairPrefix + "Section\n2.4 requires signoff.", true},
+		{"bullet rows reordered", lines("- Fee 10\n- Fee 20\n- Tax 30"), lines("- Fee 20\n- Fee 10\n- Tax 30"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, meaningBearingViewDifference(tt.a, tt.b, false))
+			assert.Equal(t, tt.want, meaningBearingViewDifference(tt.b, tt.a, false))
+		})
+	}
+	rows := func(rows string) string { return referenceLinePrefix + "\n" + rows + "\n" + referenceLineSuffix }
+	assert.Equal(t, idsWhenDuplicate, trimWithViews(t, referenceLineChunks(rows("Fee 10\nFee 20\nTax 30"), rows("Fee 20\nFee 10\nTax 30"), true)))
+	assert.Equal(t, idsWhenDistinct, trimWithViews(t, referenceLineChunks(rows("Fee 10\nFee 20\nTax 30"), rows("Fee 10\nTax 20\nFee 30"), true)))
+}
+
+// TestLocalNumberReplacementTextEdges covers numbers whose anchor reaches a
+// text edge. They are not compared locally, while the aligned check still
+// sees a new value there.
+func TestLocalNumberReplacementTextEdges(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+	}{
+		{"chunk start numbers", "3. The vendor shall deliver the goods. 4. The buyer shall pay within 30 days of delivery.", "4. The buyer shall pay within 30 days of delivery. The agent countersigns the receipt under clause 3 ok."},
+		{"start edge", "4.2 applies to staff", "2.4 applies to staff"},
+		{"end edge", "Applies to staff 4.2", "Applies to staff 2.4"},
+		{"short start edge", "ab 4.2 cdefg", "ab 2.4 cdefg"},
+		{"left context only", "Staff 4.2", "Staff 2.4"},
+		{"right context only", "4.2 staff only", "2.4 staff only"},
+		{"end value with its digits elsewhere", "Lead text here. We stock 20 crates. The fee is 10.", "Lead text here. We ship 10 boxes. The fee is 20."},
+		{"start value with its digits elsewhere", "10 units ship today. We stock 20 crates here.", "20 units ship today. We ship 10 boxes here."},
+		{"borrowed window reaches the start", "Fee is 10. Rate is 20.", "Fee is 20. Rate is 10."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+			assert.False(t, meaningBearingDifference(a, b, false), "uncut")
+			assert.False(t, meaningBearingDifference(b, a, false), "uncut reversed")
+			assert.False(t, meaningBearingDifference(a, b, true), "cut")
+			assert.False(t, meaningBearingDifference(b, a, true), "cut reversed")
+		})
+	}
+	// The same swaps after a lead and before a following clause are inside
+	// the text and still count.
+	for _, tt := range []struct{ name, a, b string }{
+		{"start of a clause", "4.2 applies to staff today.", "2.4 applies to staff today."},
+		{"end of a clause", "Applies to staff 4.2. Done.", "Applies to staff 2.4. Done."},
+		{"short context inside a clause", "ab 4.2 cdefg", "ab 2.4 cdefg"},
+		{"left context inside a clause", "Staff 4.2. Done.", "Staff 2.4. Done."},
+		{"right context inside a clause", "4.2 staff only. Done.", "2.4 staff only. Done."},
+		{"borrowed window inside the text", "Fee is 10. Rate is 20. Done.", "Fee is 20. Rate is 10. Done."},
+	} {
+		t.Run(tt.name, func(t *testing.T) { assertNumberReferenceDifference(t, tt.a, tt.b, true) })
+	}
+	// A new value at an edge is still an aligned edit.
+	for _, tt := range []struct{ name, a, b string }{
+		{"aligned edit at the start", "4.2 applies to staff", "4.3 applies to staff"},
+		{"aligned edit at the end", "Applies to staff 4.2", "Applies to staff 4.3"},
+		{"aligned edit in the last sentence", "Lead text here. The fee is 10.", "Lead text here. The fee is 20."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+			assert.True(t, meaningBearingDifference(a, b, false), "uncut")
+			assert.True(t, meaningBearingDifference(b, a, false), "uncut reversed")
+			assert.True(t, meaningBearingDifference(a, b, true), "cut")
+			assert.True(t, meaningBearingDifference(b, a, true), "cut reversed")
+		})
+	}
+}
+
+// TestLocalNumberReplacementEdgeRows covers rows reordered into or out of a
+// text edge. The edge number is not compared at its own window, but its value
+// still counts as held at a compatible anchor pair in the other text.
+func TestLocalNumberReplacementEdgeRows(t *testing.T) {
+	const tail = " Keep this copy with the files in the records office."
+	for _, tt := range []struct{ name, a, b string }{
+		{"labeled pairs reordered", "Lead text here. Fees 10, 20. Taxes 30, 40.", "Lead text here. Taxes 30, 40. Fees 10, 20."},
+		{"rows reordered at the start", "Row 4.2. Row 5.1. Row 6.3. End of list.", "Row 5.1. Row 4.2. Row 6.3. End of list."},
+		{"semicolon rows reordered at the start", "Fee 10; Fee 20; Tax 30; end", "Fee 20; Fee 10; Tax 30; end"},
+		{"line rows reordered at the start", "Fee 10\nFee 20\nFee 25\nTax 30\nend", "Fee 20\nFee 10\nFee 25\nTax 30\nend"},
+		{"rows reordered at the end", "Intro text for the list. Row 4.2. Row 5.1. Row 6.3.", "Intro text for the list. Row 4.2. Row 6.3. Row 5.1."},
+		{"unlabeled rows reordered", "Fee;10;Tax;20;30;", "Fee;10;Tax;30;20;"},
+		{"sentences ending at the window limit", "Lead text here. Fee 10 a b. Fee 20 a b.", "Lead text here. Fee 20 a b. Fee 10 a b."},
+		{"list sentences ending at the window limit", "Lead text here. Fees 10, 30. Fees 20, 30.", "Lead text here. Fees 20, 30. Fees 10, 30."},
+		{"signed list sentences ending at the window limit", "Lead text here. Taxs 10, -5. Taxs 20, -5.", "Lead text here. Taxs 20, -5. Taxs 10, -5."},
+		{"comma rows ending at the window limit", "Lead text here. Fee 10 a b, Fee 20 a b,", "Lead text here. Fee 20 a b, Fee 10 a b,"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+			assert.False(t, meaningBearingDifference(a, b, false), "uncut")
+			assert.False(t, meaningBearingDifference(b, a, false), "uncut reversed")
+			assert.False(t, meaningBearingDifference(a, b+tail, true), "cut")
+			assert.False(t, meaningBearingDifference(b, a+tail, true), "cut reversed")
+			x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
+			assert.False(t, localNumberReplacement(&x, &y), "local")
+			assert.False(t, localNumberReplacement(&y, &x), "local reversed")
+		})
+	}
+	// A value moved to another label still counts when the last row ends on
+	// the window limit.
+	for _, tt := range []struct{ name, a, b string }{
+		{"sentences", "Lead text here. Fee 10 a b. Tax 20 a b.", "Lead text here. Fee 20 a b. Tax 10 a b."},
+		{"comma rows", "Lead text here. Fee 10 a b, Tax 20 a b,", "Lead text here. Fee 20 a b, Tax 10 a b,"},
+	} {
+		t.Run(tt.name+" moved to another label", func(t *testing.T) {
+			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+			assert.True(t, meaningBearingDifference(a, b, false), "uncut")
+			assert.True(t, meaningBearingDifference(b, a, false), "uncut reversed")
+			assert.True(t, meaningBearingDifference(a, b+tail, true), "cut")
+			assert.True(t, meaningBearingDifference(b, a+tail, true), "cut reversed")
+			x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
+			assert.True(t, localNumberReplacement(&x, &y), "local")
+			assert.True(t, localNumberReplacement(&y, &x), "local reversed")
+		})
+	}
+	// A swap between different labels still counts when the cut text holds
+	// one of the values at its edge.
+	a := sanitizeExcerpt(numberPairPrefix + "Opens on 2026-03-15. Closes on 2026-04-15.")
+	b := sanitizeExcerpt(numberPairPrefix + "Opens on 2026-04-15. Closes on 2026-03-15." + tail)
+	x, y := extractMeaningSignals(a, true), extractMeaningSignals(b, false)
+	assert.True(t, localNumberReplacement(&x, &y))
+	assert.True(t, localNumberReplacement(&y, &x))
+	assert.NotEmpty(t, x.edgeRows, "the cut text holds an edge row")
+	assert.True(t, meaningBearingDifference(a, b, true))
+}
+
+// TestCompatibleAnchorKeys pins the check that lets an edge row stand for a
+// row whose window it truncates.
+func TestCompatibleAnchorKeys(t *testing.T) {
+	key := numberAnchorKey{" fee is ", " per day"}
+	for _, tt := range []struct {
+		name string
+		edge numberAnchorKey
+		want bool
+	}{
+		{"same key", key, true},
+		{"empty key", numberAnchorKey{}, true},
+		{"left truncated at the start", numberAnchorKey{"is ", " per day"}, true},
+		{"right truncated at the end", numberAnchorKey{" fee is ", " per"}, true},
+		{"longer known side", numberAnchorKey{"the fee is ", " per day today"}, true},
+		{"other left words", numberAnchorKey{" tax is ", " per day"}, false},
+		{"other right words", numberAnchorKey{" fee is ", " a day"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, compatibleKeys(key, tt.edge))
+			assert.Equal(t, tt.want, compatibleKeys(tt.edge, key))
+		})
+	}
+}
+
+// TestNumberAnchorWindows pins the anchor windows and values of every number
+// that is not incidental.
+func TestNumberAnchorWindows(t *testing.T) {
+	type window struct {
+		value, left, right string
+		edge               bool
+	}
+	for _, tt := range []struct {
+		text string
+		want []window
+	}{
+		{"Lead text. Fee 10; Fee 20; Tax 30; end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}, {"30", " tax ", "", false}}},
+		{"Lead text.\nFee 10\nFee 20\nTax 30\nEnd", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}, {"30", " tax ", "", false}}},
+		{"Lead text. Row 4.2. Row 5.1. End of list.", []window{{"4.2", " row ", "", false}, {"5.1", " row ", "", false}}},
+		{"Lead text. The fee is 10. The rate is 20. Done.", []window{{"10", "he fee is ", "", false}, {"20", "e rate is ", "", false}}},
+		{"Lead text. 4.2 applies to staff today.", []window{{"4.2", " ", " applies ", false}}},
+		{"Section\n4.2 requires\nsignoff.", []window{{"4.2", "tion ", " requ", false}}},
+		{"Fee is 10. Rate is 20.", []window{{"10", "fee is ", "", true}, {"20", " rate is ", "", true}}},
+		{"Lead text. Limit is 4.", []window{{"4", " limit is ", "", true}}},
+		{"Lead text. Fee 10 a b.", []window{{"10", " fee ", " a b", true}}},
+		{"Lead text. Fees 10, 30.", []window{{"10", " fees ", ", 30", true}, {"30", " fees 10, ", "", true}}},
+		{"Lead text. Fee 10 a b,", []window{{"10", " fee ", " a b", true}}},
+		{"Lead text. See sections 4, 5 and 6 first.", []window{{"4", "ions ", ", 5 a", false}, {"5", "s 4, ", " and ", false}, {"6", " and ", " firs", false}}},
+		{"4 applies to the staff here.", []window{{"4", "", " applies t", true}}},
+		{"価格は10円。税は20円。以上。", []window{{"10", "価格は", "円", true}, {"20", "税は", "円", false}}},
+	} {
+		t.Run(tt.text, func(t *testing.T) {
+			s := extractMeaningSignals(tt.text, false)
+			var got []window
+			for _, token := range s.tokens {
+				if token.class.incidental() || token.start >= token.end {
+					continue
+				}
+				got = append(got, window{
+					value: string(token.appendValue(nil, s.runes)),
+					left:  string(s.runes[token.left:token.start]),
+					right: string(s.runes[token.end:token.right]),
+					edge:  token.edge,
+				})
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestEndsClause(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		want       bool
+	}{
+		{"line break before a digit", "a\n4", false},
+		{"line break before a letter", "a\nb", true},
+		{"line break at the end", "a\n", true},
+		{"paragraph break before a digit", "a 4", true},
+		{"exclamation mark", "a!b", true},
+		{"question mark", "a?b", true},
+		{"semicolon", "a;b", true},
+		{"ideographic full stop", "a。b", true},
+		{"ideographic comma", "a、b", true},
+		{"dot before a space", "a. b", true},
+		{"dot before a line break", "a.\nb", true},
+		{"dot before a paragraph break", "a. b", true},
+		{"dot before a digit", "4.2", false},
+		{"dot before a letter", "a.b", false},
+		{"dot at the end", "a.", false},
+		{"comma before a space", "a, b", true},
+		{"comma before a line break", "a,\nb", true},
+		{"comma before a digit", "1,200", false},
+		{"comma before a number", "a, 4", false},
+		{"comma before a signed number", "a, -5", false},
+		{"comma before a minus sign and a number", "a, \u22125", false},
+		{"comma before a line break and a number", "a,\n4", false},
+		{"comma before a spaced dash", "a, - b", true},
+		{"ideographic comma before a digit", "a、4", true},
+		{"comma at the end", "a,", false},
+		{"colon", "a: b", false},
+		{"letter", "ab", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, endsClause([]rune(tt.text), 1))
+		})
+	}
+}
+
+func TestDiverseSelectionClauseAnchors(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+		wantSecond domain.ChunkID
+	}{
+		{"short rows reordered", "Row 4.2. Row 5.1. End of list.", "Row 5.1. Row 4.2. End of list.", "other"},
+		{"semicolon rows reordered", "Fee 10; Fee 20; Tax 30; end", "Fee 20; Fee 10; Tax 30; end", "other"},
+	} {
+		t.Run(tt.name, func(t *testing.T) { assertNormalizedNumberSelection(t, tt.a, tt.b, tt.wantSecond) })
 	}
 }
