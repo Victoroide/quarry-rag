@@ -1,6 +1,9 @@
 package pipeline
 
-import "unicode"
+import (
+	"unicode"
+	"unicode/utf8"
+)
 
 // anchorStop tells why an anchor window ended.
 type anchorStop uint8
@@ -117,9 +120,21 @@ func startsNumber(runes []rune, i int) bool {
 	return i < len(runes) && unicode.IsDigit(runes[i])
 }
 
-// appendValue appends the normalized value of t: its text without spaces and
-// with range dashes as '-'.
+// appendValue appends the normalized value of t: a year-first numeric date as
+// its digit runs, or any other number as its text without spaces and with
+// range dashes as '-'.
 func (t numberToken) appendValue(value, runes []rune) []rune {
+	if t.yearFirstDate() {
+		for i, run := range t.runs {
+			if i > 0 {
+				value = append(value, '-')
+			}
+			for _, r := range run {
+				value = append(value, r)
+			}
+		}
+		return value
+	}
 	for _, r := range runes[t.start:t.end] {
 		switch {
 		case r == ' ':
@@ -130,4 +145,10 @@ func (t numberToken) appendValue(value, runes []rune) []rune {
 		}
 	}
 	return value
+}
+
+// yearFirstDate reports whether t is a numeric date that starts with a
+// four-digit year, such as 2026-03-15. Its separators carry no field order.
+func (t numberToken) yearFirstDate() bool {
+	return t.class == numberDate && len(t.runs) == 3 && utf8.RuneCountInString(t.runs[0]) == 4
 }
