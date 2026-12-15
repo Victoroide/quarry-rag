@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -1144,16 +1145,33 @@ type meaningSignals struct {
 	// compared.
 	anchors     map[numberAnchorKey]map[string]int
 	anchorsDone bool
+	// edgeRows maps the normalized value of each nonincidental number whose
+	// window does not show where it sits, because it reaches a text edge or
+	// holds no text on either side, to the windows it has. It is built with
+	// anchors.
+	edgeRows map[string][]edgeWindow
 }
 
-// numberAnchorKey is the normalized text on both sides of a number. A window
-// shorter than numberAnchorWidth only sits at an edge of its body.
+// numberAnchorKey is the normalized text on both sides of a number, bounded
+// by the number's clause.
 type numberAnchorKey struct{ left, right string }
+
+// edgeWindow is the part of a window that an edge row shows, and how many
+// rows of one value have it.
+type edgeWindow struct {
+	key numberAnchorKey
+	n   int
+}
 
 type numberToken struct {
 	start, end int
 	runs       []string
 	class      numberClass
+
+	// left and right bound the anchor windows before and after the number.
+	// edge reports that a window reached a text edge.
+	left, right int
+	edge        bool
 }
 
 // Anchor windows map to their start offsets in ascending order.
@@ -1536,8 +1554,8 @@ func extractViewSignals(body, lines string) meaningSignals {
 }
 
 func hasMeaningBearingSignalDiff(cand, exc *meaningSignals, candidateCut bool) bool {
-	return termsDiffer(cand, exc) || hanEdited(cand, exc) || numberEdited(cand, exc) || localNumberReplacement(cand, exc, candidateCut) ||
-		!candidateCut && (termsDiffer(exc, cand) || hanEdited(exc, cand) || numberEdited(exc, cand) || localNumberReplacement(exc, cand, false))
+	return termsDiffer(cand, exc) || hanEdited(cand, exc) || numberEdited(cand, exc) || localNumberReplacement(cand, exc) ||
+		!candidateCut && (termsDiffer(exc, cand) || hanEdited(exc, cand) || numberEdited(exc, cand) || localNumberReplacement(exc, cand))
 }
 
 // termsDiffer reports whether x has a listed term that y lacks, or an
@@ -1601,37 +1619,82 @@ func numberEdited(x, y *meaningSignals) bool {
 // slot. A row that only one text holds at a pair was removed, or its
 // surrounding words changed, so nothing was replaced there and the pair keeps
 // the overlap penalty. Rows that share both anchors and the same values cannot
-// be told apart, so they keep it too. When xCut is set, x ends where
-// its body was cut, so a number whose right anchor reaches that end has lost
-// its right context and is not compared.
-func localNumberReplacement(x, y *meaningSignals, xCut bool) bool {
+// be told apart, so they keep it too. Anchors stay inside the number's clause,
+// so rows that only change order share them. A number whose anchor reaches a
+// text edge, including the end of a cut body, or that has no text on either
+// side, is not compared at its own window, because the window does not show
+// where the number sits in its source. Its value still counts as held at any
+// anchor pair that agrees with the part of its window it shows.
+func localNumberReplacement(x, y *meaningSignals) bool {
 	if !x.hasEligibleNumber() || !y.hasEligibleNumber() {
 		return false
 	}
-	other := y.numberAnchors()
-	for key, values := range x.numberAnchors() {
-		if xCut && utf8.RuneCountInString(key.right) < numberAnchorWidth {
-			continue
-		}
+	mine, other := x.numberAnchors(), y.numberAnchors()
+	xEdges, yEdges := unmatchedEdgeRows(x.edgeRows, y.edgeRows)
+	for key, values := range mine {
 		known, ok := other[key]
 		if !ok {
 			continue
 		}
-		if surplus(values, known) && surplus(known, values) {
+		if surplus(key, values, known, yEdges) && surplus(key, known, values, xEdges) {
 			return true
 		}
 	}
 	return false
 }
 
-// surplus reports whether a holds some value more often than b.
-func surplus(a, b map[string]int) bool {
+// surplus reports whether a holds some value at key more often than b, where
+// an edge row with that value and a window compatible with key also counts
+// for b.
+func surplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWindow) bool {
 	for value, n := range a {
-		if n > b[value] {
+		held := b[value]
+		for _, e := range edges[value] {
+			if compatibleKeys(key, e.key) {
+				held += e.n
+			}
+		}
+		if n > held {
 			return true
 		}
 	}
 	return false
+}
+
+// unmatchedEdgeRows drops, one for one, the edge rows that both texts hold
+// with the same value at compatible windows. It allocates only when both
+// texts hold edge rows. Rows of one value share at most one window that does
+// not reach a text edge, so each value has few windows to pair.
+func unmatchedEdgeRows(x, y map[string][]edgeWindow) (xs, ys map[string][]edgeWindow) {
+	if len(x) == 0 || len(y) == 0 {
+		return x, y
+	}
+	xs, ys = maps.Clone(x), maps.Clone(y)
+	for value, xw := range x {
+		yw, ok := y[value]
+		if !ok {
+			continue
+		}
+		xw, yw = slices.Clone(xw), slices.Clone(yw)
+		for i := range xw {
+			for j := range yw {
+				if xw[i].n > 0 && yw[j].n > 0 && compatibleKeys(xw[i].key, yw[j].key) {
+					m := min(xw[i].n, yw[j].n)
+					xw[i].n -= m
+					yw[j].n -= m
+				}
+			}
+		}
+		xs[value], ys[value] = xw, yw
+	}
+	return xs, ys
+}
+
+// compatibleKeys reports whether two windows can be truncations of the same
+// context: on each side, one window extends the other away from the number.
+func compatibleKeys(a, b numberAnchorKey) bool {
+	return (strings.HasSuffix(a.left, b.left) || strings.HasSuffix(b.left, a.left)) &&
+		(strings.HasPrefix(a.right, b.right) || strings.HasPrefix(b.right, a.right))
 }
 
 func (x *meaningSignals) hasEligibleNumber() bool {
@@ -1639,33 +1702,28 @@ func (x *meaningSignals) hasEligibleNumber() bool {
 }
 
 // numberAnchors counts the normalized values of the nonincidental numbers by
-// the five runes before and after each one.
+// the anchor windows that boundNumberAnchors set before and after each one.
+// It collects the numbers whose windows do not show where they sit as edge
+// rows instead.
 func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 	if x.anchorsDone {
 		return x.anchors
 	}
 	x.anchorsDone = true
+	x.edgeRows = nil
 	var value []rune
 	for _, token := range x.tokens {
 		if token.class.incidental() || token.start >= token.end {
 			continue
 		}
 		key := numberAnchorKey{
-			left:  string(x.runes[max(0, token.start-numberAnchorWidth):token.start]),
-			right: string(x.runes[token.end:min(len(x.runes), token.end+numberAnchorWidth)]),
+			left:  string(x.runes[token.left:token.start]),
+			right: string(x.runes[token.end:token.right]),
 		}
-		if key == (numberAnchorKey{}) {
+		value = token.appendValue(value[:0], x.runes)
+		if token.edge || key == (numberAnchorKey{}) {
+			x.addEdgeRow(string(value), key)
 			continue
-		}
-		value = value[:0]
-		for _, r := range x.runes[token.start:token.end] {
-			switch {
-			case r == ' ':
-			case isNumberRangeDash(r) || r == '—':
-				value = append(value, '-')
-			default:
-				value = append(value, r)
-			}
 		}
 		if x.anchors == nil {
 			x.anchors = make(map[numberAnchorKey]map[string]int)
@@ -1678,6 +1736,21 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 		values[string(value)]++
 	}
 	return x.anchors
+}
+
+// addEdgeRow counts one edge row of value with the window key.
+func (x *meaningSignals) addEdgeRow(value string, key numberAnchorKey) {
+	if x.edgeRows == nil {
+		x.edgeRows = make(map[string][]edgeWindow)
+	}
+	windows := x.edgeRows[value]
+	for i := range windows {
+		if windows[i].key == key {
+			windows[i].n++
+			return
+		}
+	}
+	x.edgeRows[value] = append(windows, edgeWindow{key, 1})
 }
 
 func (t numberToken) hasNewRun(numbers map[string]struct{}) bool {
@@ -1767,6 +1840,7 @@ func extractMeaningSignals(text string, proven bool) meaningSignals {
 	signals := meaningSignals{runes: runes}
 	signals.extractNumbers(proven)
 	signals.scanDenseNegators()
+	signals.boundNumberAnchors()
 	for i, r := range runes {
 		if isLineSeparator(r) {
 			runes[i] = ' '
