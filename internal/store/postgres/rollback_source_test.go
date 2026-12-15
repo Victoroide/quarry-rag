@@ -92,6 +92,8 @@ type contextFacts struct {
 	deferredLits map[*ast.FuncLit]*ast.DeferStmt
 	// calledLits holds function literals that are called where they are written.
 	calledLits map[*ast.FuncLit]bool
+	// gotoLoops maps each function to the spans of its backward goto loops.
+	gotoLoops map[ast.Node][]gotoLoop
 }
 
 func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
@@ -101,6 +103,7 @@ func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
 		uses:         map[types.Object][]cancelUse{},
 		deferredLits: map[*ast.FuncLit]*ast.DeferStmt{},
 		calledLits:   map[*ast.FuncLit]bool{},
+		gotoLoops:    backwardGotoLoops(files),
 	}
 	for _, file := range files {
 		ctxPkg := importName(file, "context")
@@ -245,7 +248,7 @@ func (f *contextFacts) rollbackProblem(call *ast.CallExpr, stack []ast.Node, inf
 }
 
 // cancelProblem reports a use of the binding's cancel that can run before the
-// Rollback call.
+// Rollback call. A backward goto forms a loop like for and range.
 func (f *contextFacts) cancelProblem(b ctxBinding, call *ast.CallExpr, stack []ast.Node) string {
 	const early = "the cancel of the Rollback context can run before Rollback"
 	// Find where the Rollback runs relative to the binding's function: inline,
@@ -285,6 +288,13 @@ func (f *contextFacts) cancelProblem(b ctxBinding, call *ast.CallExpr, stack []a
 		case use.stmt && use.pos > call.End() && !deferredAt.IsValid():
 			for _, loop := range use.loops {
 				if slices.Contains(callLoops, loop) && (b.pos < loop.Pos() || b.pos >= loop.End()) {
+					return early
+				}
+			}
+			for _, loop := range f.gotoLoops[b.fn] {
+				if loop.start <= call.Pos() && call.End() <= loop.end &&
+					loop.start <= use.pos && use.pos < loop.end &&
+					(b.pos < loop.start || b.pos >= loop.end) {
 					return early
 				}
 			}
@@ -828,6 +838,83 @@ func f(tx pgx.Tx) {
 	go tx.Rollback(c)
 }`),
 			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "backward goto re-runs Rollback after cancel",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx, ok bool) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+L:
+	_ = tx.Rollback(c)
+	cancel()
+	if ok {
+		goto L
+	}
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "backward goto with the binding inside the region",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx, ok bool) {
+L:
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_ = tx.Rollback(c)
+	cancel()
+	if ok {
+		goto L
+	}
+}`),
+			wantViolations: 0,
+			wantChecked:    1,
+		},
+		{
+			name: "forward goto",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_ = tx.Rollback(c)
+	goto L
+L:
+	cancel()
+}`),
+			wantViolations: 0,
+			wantChecked:    1,
+		},
+		{
+			name: "backward goto that does not hold Rollback",
+			src: rollbackSource(`func work() {}
+func f(ctx context.Context, tx pgx.Tx, ok bool) {
+L:
+	work()
+	if ok {
+		goto L
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_ = tx.Rollback(c)
+	cancel()
+}`),
+			wantViolations: 0,
+			wantChecked:    1,
+		},
+		{
+			name: "goto inside a function literal does not form a loop for the outer function",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx, ok bool) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	if false {
+		goto L
+	}
+L:
+	_ = tx.Rollback(c)
+	cancel()
+	func() {
+	L:
+		if ok {
+			goto L
+		}
+	}()
+}`),
+			wantViolations: 0,
 			wantChecked:    1,
 		},
 	}
