@@ -183,8 +183,9 @@ func printSummary() {
 // backslash before "'" is removed; nothing is expanded. A value of the key
 // that spans lines, text after its closing quote, a repeated key, a key
 // followed by ":" or written without "=", spaces around "=", inline comments,
-// "$" or "\" outside single quotes, and an unclosed quote anywhere in the
-// file are errors that name the line, never the value.
+// "$" or "\" outside single quotes, an unclosed quote anywhere in the file,
+// and a key name that Compose rejects, such as one with a quote, "#" or a space
+// inside, are errors that name the line, never the value.
 func envFileValue(data []byte, key string) (value string, found bool, err error) {
 	s := strings.TrimPrefix(string(data), utf8ByteOrderMark)
 	i, line, firstLine := 0, 1, 0
@@ -200,6 +201,9 @@ func envFileValue(data []byte, key string) (value string, found bool, err error)
 			if strings.TrimSpace(s[i:]) == key {
 				return "", false, fmt.Errorf("line %d: %s has no =", stmtLine, key)
 			}
+			if !composeKeyName(s[i:]) {
+				return "", false, fmt.Errorf("line %d: a key has an unsupported character", stmtLine)
+			}
 			return value, found, nil
 		}
 		keyText := s[i : i+sepRel]
@@ -210,9 +214,15 @@ func envFileValue(data []byte, key string) (value string, found bool, err error)
 			if strings.TrimSpace(keyText) == key {
 				return "", false, fmt.Errorf("line %d: %s has no =", stmtLine, key)
 			}
+			if !composeKeyName(keyText) {
+				return "", false, fmt.Errorf("line %d: a key has an unsupported character", stmtLine)
+			}
 		case ':':
 			if strings.TrimSpace(keyText) == key {
 				return "", false, fmt.Errorf("line %d: replace %s: with %s=", stmtLine, key, key)
+			}
+			if !composeKeyName(keyText) {
+				return "", false, fmt.Errorf("line %d: a key has an unsupported character", stmtLine)
 			}
 			i, line, err = skipOtherEnvValue(s, i+1, stmtLine, line)
 			if err != nil {
@@ -222,6 +232,9 @@ func envFileValue(data []byte, key string) (value string, found bool, err error)
 			if keyText != key {
 				if strings.TrimSpace(keyText) == key {
 					return "", false, fmt.Errorf("line %d: remove the spaces around %s=", stmtLine, key)
+				}
+				if !composeKeyName(keyText) {
+					return "", false, fmt.Errorf("line %d: a key has an unsupported character", stmtLine)
 				}
 				i, line, err = skipOtherEnvValue(s, i+1, stmtLine, line)
 				if err != nil {
@@ -256,6 +269,21 @@ func isComposeSpace(r rune) bool {
 	default:
 		return false
 	}
+}
+
+// composeKeyName reports whether Compose accepts text, the start of a
+// statement up to its "=", ":" or line end, as a key name: Compose's
+// whitespace, letters, numbers, "_", ".", "-", "[" and "]", with no space
+// left inside once trailing whitespace is removed.
+func composeKeyName(text string) bool {
+	for _, r := range text {
+		switch {
+		case isComposeSpace(r), unicode.IsLetter(r), unicode.IsNumber(r), strings.ContainsRune("_.-[]", r):
+		default:
+			return false
+		}
+	}
+	return !strings.Contains(strings.TrimRightFunc(text, unicode.IsSpace), " ")
 }
 
 func skipComposeSpace(s string, i int) int {
