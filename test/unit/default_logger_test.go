@@ -6,10 +6,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -491,6 +494,213 @@ func f() {
 			want: []string{"sample_test.go:5: direct log.SetOutput"},
 		},
 		{
+			name: "struct field set in a keyed literal",
+			source: `package p
+import "log"
+type helper struct{ logger *log.Logger }
+func f(w any) {
+	h := helper{logger: log.Default()}
+	h.logger.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:6: direct log.Default().SetOutput through h.logger"},
+		},
+		{
+			name: "struct field set by assignment",
+			source: `package p
+import "log"
+type helper struct{ logger *log.Logger }
+func f(w any) {
+	var h helper
+	h.logger = log.Default()
+	h.logger.SetFlags(0)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetFlags through h.logger"},
+		},
+		{
+			name: "struct field set from a logger that is not the default",
+			source: `package p
+import (
+	"io"
+	"log"
+)
+type helper struct{ logger *log.Logger }
+func f(w io.Writer) {
+	h := helper{logger: log.New(w, "", 0)}
+	h.logger.SetOutput(w)
+}
+`,
+		},
+		{
+			name: "function result",
+			source: `package p
+import "log"
+func std() *log.Logger { return log.Default() }
+func f() { std().SetFlags(0) }
+`,
+			want: []string{"sample_test.go:4: direct log.Default().SetFlags through std()"},
+		},
+		{
+			name: "function result assigned with an error",
+			source: `package p
+import "log"
+func newLogger() (*log.Logger, error) { return log.Default(), nil }
+func f() {
+	l, err := newLogger()
+	_ = err
+	l.SetFlags(0)
+}
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetFlags through l"},
+		},
+		{
+			name: "method result",
+			source: `package p
+import "log"
+type helper struct{}
+func (helper) get() *log.Logger { return log.Default() }
+func f(h helper, w any) { h.get().SetOutput(w) }
+`,
+			want: []string{"sample_test.go:5: direct log.Default().SetOutput through h.get()"},
+		},
+		{
+			name: "embedded logger with a promoted method",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f(w any) {
+	h := helper{Logger: log.Default()}
+	h.SetOutput(w)
+	h.Logger.SetFlags(0)
+}
+`,
+			want: []string{
+				"sample_test.go:6: direct log.Default().SetOutput through h",
+				"sample_test.go:7: direct log.Default().SetFlags through h.Logger",
+			},
+		},
+		{
+			name: "embedded logger set from log.New",
+			source: `package p
+import (
+	"io"
+	"log"
+)
+type helper struct{ *log.Logger }
+func f(w io.Writer) {
+	h := helper{log.New(w, "", 0)}
+	h.SetOutput(w)
+}
+`,
+		},
+		{
+			name: "inline literal with an embedded default logger",
+			source: `package p
+import "log"
+type helper struct{ *log.Logger }
+func f(w any) { helper{Logger: log.Default()}.SetOutput(w) }
+`,
+			want: []string{"sample_test.go:4: direct log.Default().SetOutput through helper{…}"},
+		},
+		{
+			name: "pointer literal with an embedded default logger",
+			source: `package p
+import stdlog "log"
+type helper struct{ *stdlog.Logger }
+func f(w any) {
+	h := &helper{stdlog.Default()}
+	h.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:6: direct log.Default().SetOutput through h"},
+		},
+		{
+			name: "generic struct field",
+			source: `package p
+import "log"
+type helper[T any] struct{ logger *log.Logger }
+func f(w any) {
+	h := helper[int]{logger: log.Default()}
+	h.logger.SetOutput(w)
+}
+`,
+			want: []string{"sample_test.go:6: direct log.Default().SetOutput through h.logger"},
+		},
+		{
+			name: "result named and returned bare",
+			source: `package p
+import "log"
+func std() (l *log.Logger) {
+	l = log.Default()
+	return
+}
+func f() { std().SetFlags(0) }
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetFlags through std()"},
+		},
+		{
+			name: "result returned through a local alias",
+			source: `package p
+import "log"
+func std() *log.Logger {
+	l := log.Default()
+	return l
+}
+func f() { std().SetFlags(0) }
+`,
+			want: []string{"sample_test.go:7: direct log.Default().SetFlags through std()"},
+		},
+		{
+			name: "package variable assigned in init",
+			source: `package p
+import "log"
+var std *log.Logger
+func init() { std = log.Default() }
+func f() { std.SetFlags(0) }
+`,
+			want: []string{"sample_test.go:5: direct log.Default().SetFlags through std"},
+		},
+		{
+			name: "package variable assigned from a function result tuple",
+			source: `package p
+import "log"
+var std *log.Logger
+func pair() (int, *log.Logger) { return 0, log.Default() }
+func init() { _, std = pair() }
+func f() { std.SetFlags(0) }
+`,
+			want: []string{"sample_test.go:6: direct log.Default().SetFlags through std"},
+		},
+		{
+			name: "function result index mismatch",
+			source: `package p
+import "log"
+type counter int
+func (counter) SetFlags(int) {}
+func pair() (counter, *log.Logger) { return 0, log.Default() }
+func f() {
+	l, _ := pair()
+	l.SetFlags(0)
+}
+`,
+		},
+		{
+			name: "return inside a closure does not mark the outer function",
+			source: `package p
+import (
+	"io"
+	"log"
+)
+func f(w io.Writer) *log.Logger {
+	g := func() *log.Logger { return log.Default() }
+	_ = g
+	return log.New(w, "", 0)
+}
+func h(w io.Writer) { f(w).SetOutput(w) }
+`,
+		},
+		{
 			name: "dot import of log",
 			source: `package p
 import . "log"
@@ -555,6 +765,11 @@ func f() { _ = Default() }
 			"test directory": {"test/integration/broken.go": {Data: []byte("package p\nfunc (\n")}},
 			"import rule":    {"internal/broken/helper.go": {Data: []byte("package p\nimport \"testing\"\nfunc (\n")}},
 			"broken imports": {"internal/broken/helper.go": {Data: []byte("package p\nimport (\n")}},
+			"production file": {
+				"p/a_test.go": {Data: []byte("package p\n")},
+				"p/broken.go": {Data: []byte("package p\nfunc (\n")},
+			},
+			"production file without tests": {"p/broken.go": {Data: []byte("package p\nfunc (\n")}},
 		} {
 			t.Run(name, func(t *testing.T) {
 				_, _, err := findDirectDefaultLoggerSwaps(files)
@@ -573,6 +788,11 @@ func FuzzDetectDirectDefaultLoggerSwaps(f *testing.F) {
 		"package p\nimport \"log\"\nfunc f() { log := log.Default(); log.SetOutput(nil) }\n",
 		"package p\nimport \"log\"\nfunc f() { var a, b, c = b, c, a; a.SetOutput(nil) }\n",
 		"package p\nimport \"log\"\nfunc f() { l, _ := log.Default(), 1; l.SetFlags(0) }\n",
+		"package p\nimport \"log\"\ntype h struct{ l *log.Logger }\nfunc f(w any) { x := h{l: log.Default()}; x.l.SetOutput(w) }\n",
+		"package p\nimport \"log\"\ntype h struct{ a, b int; l *log.Logger }\nfunc f() { x := h{1, 2, log.Default()}; x.l.SetFlags(0) }\n",
+		"package p\nimport \"log\"\nfunc std() (int, *log.Logger) { return 0, log.Default() }\nfunc f() { _, l := std(); l.SetFlags(0); std().SetFlags(0) }\n",
+		"package p\nimport \"log\"\ntype h struct{ *log.Logger }\nfunc f(w any) { x := &h{log.Default()}; x.SetOutput(w); x.Logger.SetFlags(0); h{Logger: log.Default()}.SetOutput(w) }\n",
+		"package p\nimport \"log\"\nvar std *log.Logger\nfunc init() { std = log.Default() }\nfunc (h *t) get() *log.Logger { return std }\nfunc f() { x.get().SetFlags(0) }\n",
 		"", "package", "package p\nimport \"",
 	} {
 		f.Add([]byte(seed))
@@ -599,7 +819,409 @@ func FuzzDetectDirectDefaultLoggerSwaps(f *testing.F) {
 	})
 }
 
+func TestDefaultLoggerSwapDetectorAcrossFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		files   map[string]string
+		checked int
+		want    []string
+	}{
+		{
+			name: "package variable stored in a sibling file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nvar std = log.Default()\n",
+				"p/a_test.go": "package p\nimport \"io\"\nfunc f(w io.Writer) { std.SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/a_test.go:3: direct log.Default().SetOutput through std"},
+		},
+		{
+			name: "package variable assigned in init of another file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nvar std *log.Logger\nfunc init() { std = log.Default() }\n",
+				"p/b_test.go": "package p\nfunc g() { std.SetFlags(0) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetFlags through std"},
+		},
+		{
+			name: "package variable assigned in a function of a test file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nvar std *log.Logger\nfunc use() { std.SetFlags(0) }\n",
+				"p/b_test.go": "package p\nimport \"log\"\nfunc setup() { std = log.Default() }\n",
+				"p/c_test.go": "package p\nfunc g() { std.SetFlags(0) }\n",
+			},
+			checked: 2,
+			want:    []string{"p/c_test.go:2: direct log.Default().SetFlags through std"},
+		},
+		{
+			name: "copy declared in a file that sorts before the original",
+			files: map[string]string{
+				"p/a.go":      "package p\nvar cp = std\n",
+				"p/b.go":      "package p\nimport \"log\"\nvar std = log.Default()\n",
+				"p/c_test.go": "package p\nfunc g(w any) { cp.SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/c_test.go:2: direct log.Default().SetOutput through cp"},
+		},
+		{
+			name: "holder used in a production file is not reported",
+			files: map[string]string{
+				"p/a.go": "package p\nimport (\n\t\"io\"\n\t\"log\"\n)\nvar std = log.Default()\nfunc f(w io.Writer) { std.SetOutput(w) }\n",
+			},
+		},
+		{
+			name: "external test package does not see the package names",
+			files: map[string]string{
+				"p/a.go": "package p\nimport \"log\"\nvar std = log.Default()\n",
+				"p/a_test.go": "package p_test\ntype fake struct{}\nfunc (fake) SetOutput(any) {}\n" +
+					"func g() { std := fake{}; std.SetOutput(nil) }\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "external test package keeps its own holders",
+			files: map[string]string{
+				"p/a.go":      "package p\n",
+				"p/a_test.go": "package p_test\nimport \"log\"\nvar std = log.Default()\n",
+				"p/b_test.go": "package p_test\nfunc g() { std.SetFlags(0) }\n",
+			},
+			checked: 2,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetFlags through std"},
+		},
+		{
+			name: "same package name in another directory is a different package",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nvar std = log.Default()\n",
+				"q/a_test.go": "package p\nfunc g() { std.SetFlags(0) }\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "struct field set in a keyed literal",
+			files: map[string]string{
+				"p/h_test.go": "package p\nimport \"log\"\ntype h struct{ l *log.Logger }\nfunc f(w any) {\n\tx := h{l: log.Default()}\n\tx.l.SetOutput(w)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/h_test.go:6: direct log.Default().SetOutput through x.l"},
+		},
+		{
+			name: "struct field assigned in a method of another file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ l *log.Logger }\nfunc (h *helper) init() { h.l = log.Default() }\n",
+				"p/a_test.go": "package p\nfunc f(y helper) { y.l.SetFlags(0) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/a_test.go:2: direct log.Default().SetFlags through y.l"},
+		},
+		{
+			name: "struct field set in a nested selector assignment",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype inner struct{ l *log.Logger }\ntype outer struct{ in inner }\nfunc (o *outer) init() { o.in.l = log.Default() }\n",
+				"p/a_test.go": "package p\nfunc f(o outer) { o.in.l.SetFlags(0) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/a_test.go:2: direct log.Default().SetFlags through o.in.l"},
+		},
+		{
+			name: "struct field set in an unkeyed literal with a multi-name field list",
+			files: map[string]string{
+				"p/h_test.go": "package p\nimport \"log\"\ntype h struct{ a, b int; l *log.Logger }\nfunc f(w any) {\n\tx := h{1, 2, log.Default()}\n\tx.l.SetOutput(w)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/h_test.go:6: direct log.Default().SetOutput through x.l"},
+		},
+		{
+			name: "struct declared in another file of the package",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype h struct{ a int; l *log.Logger }\n",
+				"p/b_test.go": "package p\nimport \"log\"\nfunc f(w any) {\n\tx := h{1, log.Default()}\n\tx.l.SetOutput(w)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:5: direct log.Default().SetOutput through x.l"},
+		},
+		{
+			name: "function result",
+			files: map[string]string{
+				"p/std_test.go": "package p\nimport \"log\"\nfunc std() *log.Logger { return log.Default() }\nfunc f(w any) { std().SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/std_test.go:4: direct log.Default().SetOutput through std()"},
+		},
+		{
+			name: "function result at index one",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nfunc pair() (int, *log.Logger) { return 0, log.Default() }\n",
+				"p/b_test.go": "package p\nfunc f() {\n\t_, l := pair()\n\tl.SetFlags(0)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:4: direct log.Default().SetFlags through l"},
+		},
+		{
+			name: "function result at index zero is not the logger at index one",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nfunc pair() (int, *log.Logger) { return 0, log.Default() }\n",
+				"p/b_test.go": "package p\nfunc f() {\n\tl, _ := pair()\n\tl.SetFlags(0)\n}\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "function result through a returned call",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nfunc pair() (int, *log.Logger) { return 0, log.Default() }\nfunc again() (int, *log.Logger) { return pair() }\n",
+				"p/b_test.go": "package p\nfunc f() {\n\t_, l := again()\n\tl.SetFlags(0)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:4: direct log.Default().SetFlags through l"},
+		},
+		{
+			name: "method result",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{}\nfunc (helper) get() *log.Logger { return log.Default() }\n",
+				"p/b_test.go": "package p\nfunc f(h helper, w any) { h.get().SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetOutput through h.get()"},
+		},
+		{
+			name: "return inside a closure does not mark the outer function",
+			files: map[string]string{
+				"p/a.go": "package p\nimport (\n\t\"io\"\n\t\"log\"\n)\n" +
+					"func f(w io.Writer) *log.Logger {\n\tg := func() *log.Logger { return log.Default() }\n\t_ = g\n\treturn log.New(w, \"\", 0)\n}\n",
+				"p/b_test.go": "package p\nfunc g(w any) { f(nil).SetOutput(w) }\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "function result that returns a package variable of another file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\nvar pkgVar = log.Default()\n",
+				"p/b_test.go": "package p\nimport \"log\"\nfunc std() *log.Logger { return pkgVar }\nfunc f(w any) { std().SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:4: direct log.Default().SetOutput through std()"},
+		},
+		{
+			name: "function result that returns a stored field",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype helper struct{ l *log.Logger }\nfunc newHelper() helper { return helper{l: log.Default()} }\nfunc (h helper) get() *log.Logger { return h.l }\n",
+				"p/b_test.go": "package p\nfunc f(h helper, w any) { h.get().SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetOutput through h.get()"},
+		},
+		{
+			name: "embedded logger with promoted methods",
+			files: map[string]string{
+				"p/h_test.go": "package p\nimport \"log\"\ntype h struct{ *log.Logger }\nfunc f(w any) {\n\tx := h{log.Default()}\n\tx.SetOutput(w)\n\tx.Logger.SetFlags(0)\n}\n",
+			},
+			checked: 1,
+			want: []string{
+				"p/h_test.go:6: direct log.Default().SetOutput through x",
+				"p/h_test.go:7: direct log.Default().SetFlags through x.Logger",
+			},
+		},
+		{
+			name: "embedded logger declared in another file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype h struct{ *log.Logger }\n",
+				"p/b_test.go": "package p\nimport \"log\"\nfunc f(w any) {\n\tx := h{Logger: log.Default()}\n\tx.SetOutput(w)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:5: direct log.Default().SetOutput through x"},
+		},
+		{
+			name: "package variable holding a struct with the embedded logger",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype h struct{ *log.Logger }\nvar std = h{Logger: log.Default()}\n",
+				"p/b_test.go": "package p\nfunc f(w any) { std.SetOutput(w) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetOutput through std"},
+		},
+		{
+			name: "function result holding a struct with the embedded logger",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport \"log\"\ntype h struct{ *log.Logger }\nfunc newH() h { return h{log.Default()} }\n",
+				"p/b_test.go": "package p\nfunc f(w any) {\n\tx := newH()\n\tx.SetOutput(w)\n}\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:4: direct log.Default().SetOutput through x"},
+		},
+		{
+			name: "embedded logger set from log.New",
+			files: map[string]string{
+				"p/h_test.go": "package p\nimport (\n\t\"io\"\n\t\"log\"\n)\ntype h struct{ *log.Logger }\nfunc f(w io.Writer) {\n\tx := h{log.New(w, \"\", 0)}\n\tx.SetOutput(w)\n}\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "struct embedding another type is not a logger holder",
+			files: map[string]string{
+				"p/h_test.go": "package p\nimport \"log\"\ntype base struct{}\nfunc (base) SetOutput(any) {}\ntype h struct{ base }\nfunc f() {\n\t_ = log.Flags()\n\tx := h{base{}}\n\tx.SetOutput(nil)\n}\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "aliased log import in the holder file and none in the user file",
+			files: map[string]string{
+				"p/a.go":      "package p\nimport stdlog \"log\"\nvar std = stdlog.Default()\n",
+				"p/b_test.go": "package p\nfunc f() { std.SetOutput(nil) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:2: direct log.Default().SetOutput through std"},
+		},
+		{
+			name: "dot import of log in a sibling file is still reported",
+			files: map[string]string{
+				"p/a_test.go": "package p\nimport . \"log\"\nfunc f() { _ = Flags() }\n",
+				"p/b_test.go": "package p\nimport \"log/slog\"\nfunc f() { slog.SetDefault(nil) }\n",
+			},
+			checked: 2,
+			want: []string{
+				`p/a_test.go:2: dot import of "log"`,
+				"p/b_test.go:3: direct slog.SetDefault",
+			},
+		},
+		{
+			name: "reused name is reported conservatively",
+			files: map[string]string{
+				"p/a.go": "package p\nimport \"log\"\nvar std = log.Default()\n",
+				"p/b_test.go": "package p\ntype fake struct{}\nfunc (fake) SetOutput(any) {}\n" +
+					"func g(std fake) { std.SetOutput(nil) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/b_test.go:4: direct log.Default().SetOutput through std"},
+		},
+		{
+			name: "internal testutil holder used by its own tests is exempt",
+			files: map[string]string{
+				"internal/testutil/a.go":      "package testutil\nimport \"log\"\nvar std = log.Default()\n",
+				"internal/testutil/a_test.go": "package testutil\nfunc f() { std.SetOutput(nil) }\n",
+			},
+		},
+		{
+			name: "build tagged holder file",
+			files: map[string]string{
+				"p/a_linux.go": "//go:build linux\n\npackage p\nimport \"log\"\nvar std = log.Default()\n",
+				"p/a_test.go":  "package p\nfunc f() { std.SetFlags(0) }\n",
+			},
+			checked: 1,
+			want:    []string{"p/a_test.go:2: direct log.Default().SetFlags through std"},
+		},
+		{
+			name: "cgo file in the package",
+			files: map[string]string{
+				"p/c.go":      "package p\n\n// #include <stdio.h>\nimport \"C\"\n",
+				"p/a_test.go": "package p\nfunc f() {}\n",
+			},
+			checked: 1,
+		},
+		{
+			name: "helper file of a test package uses a sibling holder",
+			files: map[string]string{
+				"test/helpers/a.go": "package helpers\nimport \"log\"\nvar std = log.Default()\n",
+				"test/helpers/b.go": "package helpers\nfunc swap(w any) { std.SetOutput(w) }\n",
+			},
+			checked: 2,
+			want:    []string{"test/helpers/b.go:2: direct log.Default().SetOutput through std"},
+		},
+		{
+			name: "findings follow directory and file order",
+			files: map[string]string{
+				"q/z_test.go": "package q\nimport \"log\"\nfunc f() { log.SetFlags(0) }\n",
+				"p/b_test.go": "package p\nimport \"log\"\nfunc f() { log.SetFlags(0) }\n",
+				"p/a_test.go": "package p\nimport \"log\"\nfunc f() { log.SetFlags(0) }\n",
+			},
+			checked: 3,
+			want: []string{
+				"p/a_test.go:3: direct log.SetFlags",
+				"p/b_test.go:3: direct log.SetFlags",
+				"q/z_test.go:3: direct log.SetFlags",
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repository := fstest.MapFS{}
+			for name, source := range tt.files {
+				repository[name] = &fstest.MapFile{Data: []byte(source)}
+			}
+			got, checked, err := findDirectDefaultLoggerSwaps(repository)
+			require.NoError(t, err)
+			require.Equal(t, tt.checked, checked)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func FuzzDetectDefaultLoggerSwapsAcrossFiles(f *testing.F) {
+	for _, seed := range [][2]string{
+		{"package p\nimport \"log\"\nvar std = log.Default()\n", "package p\nfunc f(w any) { std.SetOutput(w) }\n"},
+		{"package p\nimport \"log\"\nvar std *log.Logger\nfunc init() { std = log.Default() }\n", "package p\nfunc f() { std.SetFlags(0) }\n"},
+		{"package p\nimport \"log\"\ntype h struct{ a, b int; l *log.Logger }\nfunc (h) get() *log.Logger { return log.Default() }\n", "package p\nfunc f() { x := h{1, 2, nil}; x.get().SetFlags(0); x.l.SetOutput(nil) }\n"},
+		{"package p\nimport \"log\"\ntype h struct{ *log.Logger }\nfunc pair() (int, *log.Logger) { return 0, log.Default() }\n", "package p\nfunc f() { _, l := pair(); l.SetFlags(0); x := h{l}; x.SetOutput(nil) }\n"},
+		{"package p\nimport \"testing\"\nimport \"log\"\nvar std = log.Default()\n", "package p\nvar _ = std\nfunc f() { std.SetFlags(0) }\n"},
+		{"", ""}, {"package p\nfunc (", "package p\n"}, {"package p\n", "package q\nfunc ("},
+	} {
+		f.Add([]byte(seed[0]), []byte(seed[1]))
+	}
+	f.Fuzz(func(t *testing.T, a, b []byte) {
+		repository := fstest.MapFS{
+			"p/a.go":      {Data: a},
+			"p/b_test.go": {Data: b},
+		}
+		findings, _, err := findDirectDefaultLoggerSwaps(repository)
+
+		lines := map[string]int{"p/a.go": bytes.Count(a, []byte{'\n'}) + 1, "p/b_test.go": bytes.Count(b, []byte{'\n'}) + 1}
+		parsable := true
+		importsTesting := false
+		for name, source := range map[string][]byte{"p/a.go": a, "p/b_test.go": b} {
+			file, parseErr := parser.ParseFile(token.NewFileSet(), name, source, parser.ImportsOnly)
+			if _, fullErr := parser.ParseFile(token.NewFileSet(), name, source, 0); fullErr != nil {
+				parsable = false
+			}
+			if parseErr == nil && name == "p/a.go" {
+				for _, spec := range file.Imports {
+					importPath, _ := strconv.Unquote(spec.Path.Value)
+					importsTesting = importsTesting || importPath == "testing"
+				}
+			}
+		}
+		if !parsable {
+			require.Error(t, err)
+			require.Nil(t, findings)
+			return
+		}
+		require.NoError(t, err)
+
+		for _, finding := range findings {
+			var name string
+			var line int
+			switch {
+			case strings.HasPrefix(finding, "p/b_test.go:"):
+				name = "p/b_test.go"
+			case importsTesting && strings.HasPrefix(finding, "p/a.go:"):
+				name = "p/a.go"
+			default:
+				t.Fatalf("finding %q names a file that is not checked", finding)
+			}
+			_, scanErr := fmt.Sscanf(strings.TrimPrefix(finding, name+":"), "%d:", &line)
+			require.NoError(t, scanErr, "finding %q", finding)
+			require.GreaterOrEqual(t, line, 1, "finding %q", finding)
+			require.LessOrEqual(t, line, lines[name], "finding %q", finding)
+		}
+		again, _, againErr := findDirectDefaultLoggerSwaps(repository)
+		require.NoError(t, againErr)
+		require.Equal(t, findings, again)
+	})
+}
+
+// findDirectDefaultLoggerSwaps walks the repository and checks the test files
+// and the non-test files of test helper packages. Every Go file of a walked
+// directory is parsed once and grouped by package clause, so the holders that a
+// package declares in any of its files are known when a file is checked.
 func findDirectDefaultLoggerSwaps(repository fs.FS) (findings []string, checked int, err error) {
+	directories := map[string][]string{}
 	err = fs.WalkDir(repository, ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -619,49 +1241,85 @@ func findDirectDefaultLoggerSwaps(repository fs.FS) (findings []string, checked 
 			}
 			return nil
 		}
-		if !strings.HasSuffix(name, ".go") || path.Dir(name) == "internal/testutil" {
-			return nil
+		if strings.HasSuffix(name, ".go") {
+			directories[path.Dir(name)] = append(directories[path.Dir(name)], name)
 		}
-		data, readErr := fs.ReadFile(repository, name)
-		if readErr != nil {
-			return readErr
-		}
-		if !strings.HasSuffix(name, "_test.go") {
-			helper, helperErr := isTestHelperFile(name, data)
-			if helperErr != nil {
-				return helperErr
-			}
-			if !helper {
-				return nil
-			}
-		}
-		checked++
-		fileFindings, parseErr := detectDirectDefaultLoggerSwaps(name, data)
-		if parseErr != nil {
-			return parseErr
-		}
-		findings = append(findings, fileFindings...)
 		return nil
 	})
-	return findings, checked, err
+	if err != nil {
+		return nil, 0, err
+	}
+
+	for _, directory := range slices.Sorted(maps.Keys(directories)) {
+		directoryFindings, directoryChecked, checkErr := checkDirectory(repository, directories[directory])
+		if checkErr != nil {
+			return findings, checked, checkErr
+		}
+		findings = append(findings, directoryFindings...)
+		checked += directoryChecked
+	}
+	return findings, checked, nil
+}
+
+// checkDirectory parses the Go files of one directory, in the order given, and
+// checks the test files and the helper files against the holders of their own
+// package. The files of internal/testutil contribute holders but are never
+// reported. Findings follow the order of the files.
+func checkDirectory(repository fs.FS, names []string) (findings []string, checked int, err error) {
+	fset := token.NewFileSet()
+	files := make([]packageFile, len(names))
+	packages := make([]string, len(names))
+	check := make([]bool, len(names))
+	byPackage := map[string][]packageFile{}
+	for i, name := range names {
+		data, readErr := fs.ReadFile(repository, name)
+		if readErr != nil {
+			return nil, 0, readErr
+		}
+		file, parseErr := parser.ParseFile(fset, name, data, 0)
+		if parseErr != nil {
+			return nil, 0, parseErr
+		}
+		parsed, importErr := newPackageFile(name, file)
+		if importErr != nil {
+			return nil, 0, importErr
+		}
+		checkFile := path.Dir(name) != "internal/testutil"
+		if checkFile && !strings.HasSuffix(name, "_test.go") {
+			if checkFile, err = isTestHelperFile(name, file); err != nil {
+				return nil, 0, err
+			}
+		}
+		files[i], packages[i], check[i] = parsed, file.Name.Name, checkFile
+		byPackage[packages[i]] = append(byPackage[packages[i]], parsed)
+	}
+
+	facts := map[string]*loggerFacts{}
+	for i, file := range files {
+		if !check[i] {
+			continue
+		}
+		checked++
+		if facts[packages[i]] == nil {
+			computed := packageLoggerFacts(byPackage[packages[i]])
+			facts[packages[i]] = &computed
+		}
+		findings = append(findings, detectPackageDefaultLoggerSwaps(fset, file, facts[packages[i]])...)
+	}
+	return findings, checked, nil
 }
 
 // isTestHelperFile reports whether a non-test Go file belongs to a package that
 // only tests compile: a file below a subpackage of internal/testutil or below
-// test/, or any file that imports "testing". The imports-only parse keeps the
-// walk cheap for the production files it has to rule out.
-func isTestHelperFile(name string, src []byte) (bool, error) {
+// test/, or any file that imports "testing".
+func isTestHelperFile(name string, file *ast.File) (bool, error) {
 	if strings.HasPrefix(name, "internal/testutil/") || strings.HasPrefix(name, "test/") {
 		return true, nil
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
-	if err != nil {
-		return false, err
-	}
 	for _, spec := range file.Imports {
-		importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
-		if unquoteErr != nil {
-			return false, unquoteErr
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return false, err
 		}
 		if importPath == "testing" {
 			return true, nil
@@ -670,57 +1328,36 @@ func isTestHelperFile(name string, src []byte) (bool, error) {
 	return false, nil
 }
 
+// detectDirectDefaultLoggerSwaps checks one file as a package of its own.
 func detectDirectDefaultLoggerSwaps(filename string, src []byte) ([]string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, 0)
 	if err != nil {
 		return nil, err
 	}
+	parsed, err := newPackageFile(filename, file)
+	if err != nil {
+		return nil, err
+	}
+	facts := packageLoggerFacts([]packageFile{parsed})
+	return detectPackageDefaultLoggerSwaps(fset, parsed, &facts), nil
+}
 
-	logNames := map[string]bool{}
-	slogNames := map[string]bool{}
+// detectPackageDefaultLoggerSwaps reports the swaps of the default logger in
+// one file, given the holders that its package declares.
+func detectPackageDefaultLoggerSwaps(fset *token.FileSet, file packageFile, facts *loggerFacts) []string {
 	var findings []string
-
-	for _, spec := range file.Imports {
-		importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
-		if unquoteErr != nil {
-			return nil, unquoteErr
-		}
-		if importPath != "log" && importPath != "log/slog" {
-			continue
-		}
-		localName := path.Base(importPath)
-		if spec.Name != nil {
-			switch spec.Name.Name {
-			case "_":
-				continue
-			case ".":
-				findings = append(findings, fmt.Sprintf("%s:%d: dot import of %q", filename, fset.Position(spec.Pos()).Line, importPath))
-				continue
-			default:
-				localName = spec.Name.Name
-			}
-		}
-		if importPath == "log" {
-			logNames[localName] = true
-		} else {
-			slogNames[localName] = true
-		}
+	for _, spec := range file.dotImports {
+		findings = append(findings, fmt.Sprintf("%s:%d: dot import of %q", file.name, fset.Position(spec.pos).Line, spec.path))
+	}
+	if len(file.logNames) == 0 && len(file.slogNames) == 0 && facts.empty() {
+		return findings
 	}
 
-	if len(logNames) == 0 && len(slogNames) == 0 {
-		return findings, nil
-	}
-
-	var fileAliases map[string]bool
-	if len(logNames) > 0 {
-		fileAliases = packageLevelAliases(file, logNames)
-	}
-
-	for _, decl := range file.Decls {
-		aliases := fileAliases
-		if len(logNames) > 0 {
-			aliases = localAliases(decl, logNames, fileAliases)
+	for _, decl := range file.file.Decls {
+		holder := loggerHolder{logNames: file.logNames, facts: facts}
+		if len(file.logNames) > 0 || !facts.empty() {
+			holder.aliases = localAliases(decl, file.logNames, facts)
 		}
 		ast.Inspect(decl, func(node ast.Node) bool {
 			sel, ok := node.(*ast.SelectorExpr)
@@ -729,114 +1366,28 @@ func detectDirectDefaultLoggerSwaps(filename string, src []byte) ([]string, erro
 			}
 			line := fset.Position(sel.Sel.Pos()).Line
 			target := unwrapParens(sel.X)
+			swap := sel.Sel.Name == "SetOutput" || sel.Sel.Name == "SetFlags"
 			if ident, ok := target.(*ast.Ident); ok {
-				if slogNames[ident.Name] && sel.Sel.Name == "SetDefault" {
-					findings = append(findings, fmt.Sprintf("%s:%d: direct slog.SetDefault", filename, line))
+				if file.slogNames[ident.Name] && sel.Sel.Name == "SetDefault" {
+					findings = append(findings, fmt.Sprintf("%s:%d: direct slog.SetDefault", file.name, line))
 					return true
 				}
-				if logNames[ident.Name] && (sel.Sel.Name == "SetOutput" || sel.Sel.Name == "SetFlags") {
-					findings = append(findings, fmt.Sprintf("%s:%d: direct log.%s", filename, line, sel.Sel.Name))
-					return true
-				}
-				if aliases[ident.Name] && (sel.Sel.Name == "SetOutput" || sel.Sel.Name == "SetFlags") {
-					findings = append(findings, fmt.Sprintf("%s:%d: direct log.Default().%s through %s", filename, line, sel.Sel.Name, ident.Name))
+				if file.logNames[ident.Name] && swap {
+					findings = append(findings, fmt.Sprintf("%s:%d: direct log.%s", file.name, line, sel.Sel.Name))
 					return true
 				}
 			}
-			if (sel.Sel.Name == "SetOutput" || sel.Sel.Name == "SetFlags") && isLogDefaultCall(target, logNames) {
-				findings = append(findings, fmt.Sprintf("%s:%d: direct log.Default().%s", filename, line, sel.Sel.Name))
+			switch {
+			case !swap:
+			case isLogDefaultCall(target, file.logNames):
+				findings = append(findings, fmt.Sprintf("%s:%d: direct log.Default().%s", file.name, line, sel.Sel.Name))
+			case holder.holds(target):
+				findings = append(findings, fmt.Sprintf("%s:%d: direct log.Default().%s through %s", file.name, line, sel.Sel.Name, types.ExprString(target)))
 			}
 			return true
 		})
 	}
-
-	return findings, nil
-}
-
-// packageLevelAliases returns the package-level variables that hold the
-// standard logger, directly or through copies of another such variable. The
-// check is by name and needs no type information.
-func packageLevelAliases(file *ast.File, logNames map[string]bool) map[string]bool {
-	aliases := map[string]bool{}
-	for grew := true; grew; {
-		grew = false
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				if value, ok := spec.(*ast.ValueSpec); ok && trackValueSpec(value, logNames, aliases) {
-					grew = true
-				}
-			}
-		}
-	}
-	return aliases
-}
-
-// localAliases extends the package-level aliases with the identifiers that a
-// top-level declaration assigns from log.Default() or from another alias. It
-// repeats until the set stops growing, so copies written before the original
-// assignment in source order are still followed.
-func localAliases(decl ast.Decl, logNames, packageAliases map[string]bool) map[string]bool {
-	aliases := make(map[string]bool, len(packageAliases))
-	for name := range packageAliases {
-		aliases[name] = true
-	}
-	for grew := true; grew; {
-		grew = false
-		ast.Inspect(decl, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.AssignStmt:
-				if len(node.Lhs) != len(node.Rhs) {
-					return true
-				}
-				for i, lhs := range node.Lhs {
-					if ident, ok := lhs.(*ast.Ident); ok && trackAlias(ident, node.Rhs[i], logNames, aliases) {
-						grew = true
-					}
-				}
-			case *ast.ValueSpec:
-				if trackValueSpec(node, logNames, aliases) {
-					grew = true
-				}
-			}
-			return true
-		})
-	}
-	return aliases
-}
-
-func trackValueSpec(spec *ast.ValueSpec, logNames, aliases map[string]bool) (grew bool) {
-	if len(spec.Names) != len(spec.Values) {
-		return false
-	}
-	for i, ident := range spec.Names {
-		if trackAlias(ident, spec.Values[i], logNames, aliases) {
-			grew = true
-		}
-	}
-	return grew
-}
-
-// trackAlias records name as an alias when value is log.Default() or an
-// existing alias. A name that is also the log import stays with the package
-// identifier rule, and the blank identifier holds nothing.
-func trackAlias(name *ast.Ident, value ast.Expr, logNames, aliases map[string]bool) bool {
-	if name.Name == "_" || logNames[name.Name] || aliases[name.Name] {
-		return false
-	}
-	value = unwrapParens(value)
-	isAlias := isLogDefaultCall(value, logNames)
-	if source, ok := value.(*ast.Ident); ok {
-		isAlias = aliases[source.Name]
-	}
-	if !isAlias {
-		return false
-	}
-	aliases[name.Name] = true
-	return true
+	return findings
 }
 
 func unwrapParens(expr ast.Expr) ast.Expr {
