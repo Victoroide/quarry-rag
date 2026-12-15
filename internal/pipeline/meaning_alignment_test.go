@@ -140,6 +140,8 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 	f.Add("x", "Lead text. The fee is 10. The rate is 20.", true)
 	f.Add(japaneseLead+"彼は行かないです。", japaneseLead+"彼は行きます。", false)
 	f.Add(koreanLead+"학교에 안 가.", koreanLead+"학교에 가.", false)
+	f.Add(koreanLead+"상자 안 내용이다.", koreanLead+"상자 내부 내용이다.", false)
+	f.Add(koreanLead+"글씨가 안 보입니다.", koreanLead+"글씨가 보입니다.", false)
 	f.Fuzz(func(t *testing.T, a, b string, cut bool) {
 		if len(a)+len(b) > 16<<10 {
 			t.Skip()

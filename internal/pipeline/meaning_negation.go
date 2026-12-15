@@ -60,6 +60,28 @@ var koreanWholePredicates = runeLists(
 	"해", "해요", "해라", "해도", "하다", "한다", "했다", "하고", "해서", "하면", "하며", "하니", "하지", "하게",
 )
 
+// koreanCopulaShapes are endings that the copula 이다 shares with verbs whose
+// stem ends in 이, as in 내용이다 and 보입니다. After 안 or 못 they count only
+// with a matched deletion, because 안 before a noun is the noun "interior" and
+// 못 the noun "nail".
+var koreanCopulaShapes = runeLists(
+	"이다", "입니다", "입니까", "이니까", "이었다", "였다", "이었었다", "였었다",
+	"이었습니다", "였습니다", "이었습니까", "였습니까", "이었었습니다", "였었습니다",
+	"이었어요", "였어요", "이었었어요", "였었어요", "이십니다", "이십니까", "이셨습니다", "이셨어요",
+)
+
+// koreanCopulaShaped reports whether word ends in a copula shape. 하였다 and
+// the other 하였- forms are the verb 하다 and are not copula-shaped.
+func koreanCopulaShaped(word []rune) bool {
+	for _, shape := range koreanCopulaShapes {
+		if hasRuneSuffix(word, shape) {
+			rest := len(word) - len(shape)
+			return shape[0] != '였' || rest == 0 || word[rest-1] != '하'
+		}
+	}
+	return false
+}
+
 // japaneseLexicalNai lists words that end in ない without being negations.
 var japaneseLexicalNai = runeLists(
 	"少ない", "危ない", "切ない", "すくない", "あぶない", "せつない", "おさない", "きたない", "つたない", "はかない",
@@ -129,8 +151,9 @@ func (x *meaningSignals) scanKorean() {
 // scanKoreanShortNegator reads a one-syllable 안 or 못 token that stands before
 // the predicate it negates. The predicate is the next Hangul word, after one
 // space and no punctuation or line break. A supported ending confirms the
-// negator. Any other regular stem ending in 다 or 요 is kept as a candidate that
-// needs an edit.
+// negator unless it has the shape of the copula 이다. Copula-shaped words,
+// casual endings, 하다 attributives and any other regular stem ending in 다 or
+// 요 are kept as candidates that need an edit.
 func (x *meaningSignals) scanKoreanShortNegator(start, end int) {
 	runes := x.runes
 	next := end + 1
@@ -142,11 +165,12 @@ func (x *meaningSignals) scanKoreanShortNegator(start, end int) {
 		stop++
 	}
 	predicate := runes[next:stop]
+	copula := koreanCopulaShaped(predicate)
 	switch last := predicate[len(predicate)-1]; {
-	case koreanPredicate(predicate),
+	case !copula && koreanPredicate(predicate),
 		runes[start] == '못' && x.followsJi(start) && isKoreanAbilityStem(predicate[0]):
 		x.addTerm(string(runes[start]))
-	case (len(predicate) >= 2 && (last == '다' || last == '요') || koreanCasualEnding(last) || koreanHaAttributive(predicate)) && len(x.dense.korean) < maxAlignedEdits:
+	case (copula || len(predicate) >= 2 && (last == '다' || last == '요') || koreanCasualEnding(last) || koreanHaAttributive(predicate)) && len(x.dense.korean) < maxAlignedEdits:
 		if edit, ok := x.anchoredEdit(start, stop, string(predicate)); ok {
 			x.dense.korean = append(x.dense.korean, negatorOccurrence{edits: [maxNegatorAlternatives]negatorEdit{edit}, n: 1})
 		}

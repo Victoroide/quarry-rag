@@ -160,6 +160,61 @@ func TestKoreanPredicateNegation(t *testing.T) {
 		c.assertEquivalent(t, "학교에 안 가.", "학교에 안 가.")
 	})
 
+	t.Run("copula after the noun 안 keeps the overlap penalty", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"상자 안 내용이다.", "상자 내부 내용이다."},
+			{"상자 안 물건입니다.", "상자 내부 물건입니다."},
+			{"상자 안 내용이었다.", "상자 내부 내용이었다."},
+			{"상자 안 의자였다.", "상자 내부 의자였다."},
+			{"상자 안 물건입니까.", "상자 내부 물건입니까."},
+			{"상자 안 물건이니까 둔다.", "상자 내부 물건이니까 둔다."},
+			{"상자 안 내용이었었다.", "상자 내부 내용이었었다."},
+			{"상자 안 의자였었다.", "상자 내부 의자였었다."},
+			{"상자 안 물건이었습니다.", "상자 내부 물건이었습니다."},
+			{"상자 안 의자였습니다.", "상자 내부 의자였습니다."},
+			{"상자 안 물건이었습니까.", "상자 내부 물건이었습니까."},
+			{"상자 안 의자였습니까.", "상자 내부 의자였습니까."},
+			{"상자 안 물건이었었습니다.", "상자 내부 물건이었었습니다."},
+			{"상자 안 의자였었습니다.", "상자 내부 의자였었습니다."},
+			{"상자 안 내용이었어요.", "상자 내부 내용이었어요."},
+			{"상자 안 의자였어요.", "상자 내부 의자였어요."},
+			{"상자 안 내용이었었어요.", "상자 내부 내용이었었어요."},
+			{"상자 안 의자였었어요.", "상자 내부 의자였었어요."},
+			{"상자 안 선생님이십니다.", "상자 내부 선생님이십니다."},
+			{"상자 안 선생님이십니까.", "상자 내부 선생님이십니까."},
+			{"상자 안 선생님이셨습니다.", "상자 내부 선생님이셨습니다."},
+			{"상자 안 선생님이셨어요.", "상자 내부 선생님이셨어요."},
+			{"상자 안 물건이에요.", "상자 내부 물건이에요."},
+			{"상자 안 의자예요.", "상자 내부 의자예요."},
+			{"벽에 박힌 것은 못 상자였다.", "벽에 박힌 것은 나사 상자였다."},
+		} {
+			t.Run(tt.a, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("copula-shaped verbs need a matched deletion", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"글씨가 안 보입니다.", "글씨가 보입니다."},
+			{"비용을 안 줄였다.", "비용을 줄였다."},
+			{"아이에게 밥을 안 먹였다.", "아이에게 밥을 먹였다."},
+			{"글씨가 안 보입니까.", "글씨가 보입니까."},
+			{"글씨가 안 보이니까 크게 쓴다.", "글씨가 보이니까 크게 쓴다."},
+			{"글씨가 못 보였다.", "글씨가 보였다."},
+			{"줄을 안 이었다.", "줄을 이었다."},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("하였 forms confirm by themselves", func(t *testing.T) {
+		full, fullReversed, cutNegated, cutPlain := c.directions("숙제를 안 하였다.", "과제를 하였다.")
+		assert.True(t, full, "full")
+		assert.True(t, fullReversed, "full reversed")
+		assert.True(t, cutNegated, "cut negated")
+		assert.False(t, cutPlain, "cut affirmative")
+		c.assertNegation(t, "숙제를 안 하였습니다.", "숙제를 하였습니다.")
+	})
+
 	t.Run("an unmatched ending keeps the overlap penalty", func(t *testing.T) {
 		for _, tt := range []struct{ a, b string }{
 			{"학교에 안 간다.", "학교에 다닌다."},
@@ -168,6 +223,8 @@ func TestKoreanPredicateNegation(t *testing.T) {
 			{"집에 안 가요.", "집에 안 가요 정말."},
 			{"학교에 안 간다.", "학교에 안 간다. 도서관에 간다."},
 			{"상자 안 보인다.", "상자 내부 보인다."},
+			// Accepted trade-off: an 이-stem verb without a matched deletion keeps the overlap penalty.
+			{"글씨가 안 보입니다.", "글씨가 잘 보입니다."},
 		} {
 			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
 		}
@@ -203,6 +260,7 @@ func TestKoreanPredicateNegation(t *testing.T) {
 		for _, tt := range []struct{ name, negated, plain string }{
 			{"line break", "업무를 안\n합니다.", "업무를 합니다."},
 			{"paragraph break", "업무를 안\n\n합니다.", "업무를 합니다."},
+			{"copula line break", "상자 안\n내용이다.", "상자 내용이다."},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				assert.False(t, meaningBearingViewDifference(c.lead+tt.negated+c.tail, c.lead+tt.plain+c.tail, false))
@@ -251,6 +309,7 @@ func TestKoreanPredicateNegation(t *testing.T) {
 	t.Run("decomposed Hangul", func(t *testing.T) {
 		nfd := func(s string) string { return norm.NFD.String(s) }
 		c.assertEquivalent(t, nfd("상자 안 전체를 확인했다."), nfd("상자 내부 전체를 확인했다."))
+		c.assertEquivalent(t, nfd("상자 안 내용이다."), nfd("상자 내부 내용이다."))
 		c.assertNegation(t, nfd("업무를 안 합니다."), nfd("업무를 합니다."))
 		c.assertNegation(t, nfd("학교에 안 간다."), "학교에 간다.")
 	})
@@ -272,6 +331,14 @@ func TestKoreanPredicateNegation(t *testing.T) {
 				assert.Equal(t, n == 16, meaningBearingDifference(negated.String(), plain.String(), false), "full")
 			})
 		}
+		t.Run("copula slots 15", func(t *testing.T) {
+			prefix := strings.Repeat("상자 안 내용이다. ", 15)
+			c.assertNegation(t, prefix+"학교에 안 간다.", prefix+"학교에 간다.")
+		})
+		t.Run("copula slots 16", func(t *testing.T) {
+			prefix := strings.Repeat("상자 안 내용이다. ", 16)
+			c.assertEquivalent(t, prefix+"학교에 안 간다.", prefix+"학교에 간다.")
+		})
 	})
 }
 
@@ -318,6 +385,47 @@ func TestKoreanHaAttributive(t *testing.T) {
 	} {
 		t.Run(tt.word, func(t *testing.T) {
 			assert.Equal(t, tt.want, koreanHaAttributive([]rune(tt.word)))
+		})
+	}
+}
+
+func TestKoreanCopulaShapes(t *testing.T) {
+	for i, a := range koreanCopulaShapes {
+		for j, b := range koreanCopulaShapes {
+			if i != j {
+				assert.False(t, hasRuneSuffix(a, b), "%q is a suffix of %q", string(b), string(a))
+			}
+		}
+		matchedEnding := false
+		for _, ending := range koreanPredicateEndings {
+			if hasRuneSuffix(a, ending) {
+				matchedEnding = true
+				break
+			}
+		}
+		assert.True(t, matchedEnding, "%q does not end in a koreanPredicateEndings entry", string(a))
+	}
+
+	for _, tt := range []struct {
+		word string
+		want bool
+	}{
+		{"내용이다", true},
+		{"물건입니다", true},
+		{"의자였다", true},
+		{"보였다", true},
+		{"이었다", true},
+		{"하였다", false},
+		{"하였습니다", false},
+		{"했다", false},
+		{"갔습니다", false},
+		{"합니다", false},
+		{"물건이에요", false},
+		{"다", false},
+		{"", false},
+	} {
+		t.Run(tt.word, func(t *testing.T) {
+			assert.Equal(t, tt.want, koreanCopulaShaped([]rune(tt.word)))
 		})
 	}
 }
@@ -719,6 +827,14 @@ func TestDiverseSelectionDenseNegatorEvidence(t *testing.T) {
 			first:         "상자 안 전체를 확인했다. 학교에 가.",
 			lexical:       "상자 내부 전체를 확인했다. 학교에 가.",
 			negated:       "상자 안 전체를 확인했다. 학교에 안 가.",
+			complementary: "철도 배송에는 서명된 수령증이 필요합니다.",
+		},
+		{
+			name:          "korean copula",
+			c:             koreanPair,
+			first:         "상자 안 내용이다. 글씨가 보입니다.",
+			lexical:       "상자 내부 내용이다. 글씨가 보입니다.",
+			negated:       "상자 안 내용이다. 글씨가 안 보입니다.",
 			complementary: "철도 배송에는 서명된 수령증이 필요합니다.",
 		},
 		{
