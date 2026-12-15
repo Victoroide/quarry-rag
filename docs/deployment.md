@@ -1544,8 +1544,13 @@ SQL replies are confirmed deletes its row and attempts, as before. Any other
 operation releases its row: it sets `released_at`, which declares that the
 sender sends no further request for it, and sets `sql_unconfirmed` if an SQL
 reply was lost. A released row keeps blocking freeze and grants activation
-until it is resolved with the procedure below. If the release write fails, the
-row stays unreleased and is resolved the same way.
+until it is resolved with the procedure below. An operation whose finish write
+fails also releases its row; if the finish did commit, nothing is left to
+release. When the commit of an attempt row fails, the sender sends nothing more
+for the operation, releases its row and then records that attempt as
+`rejected`, because the release waits for a registration commit still in
+progress. If the release write fails, the row stays unreleased and is resolved
+with the procedure below.
 
 Binaries from before migration 050 keep using the dispatch mark. Their
 completion deletes the row and its attempts, and a row they leave behind has
