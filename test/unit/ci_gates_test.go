@@ -928,7 +928,8 @@ func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile
 // for the gates of the commands its targets run, read from the Makefile recipes
 // and prerequisites. With moduleWideOnly, a raw command that does not name
 // ./... (or, for golangci-lint, any pattern) is a targeted run and is not
-// checked. gates reports the gates the commands cover.
+// checked. Wrappers and subshells are removed with unwrapCommand first. gates
+// reports the gates the commands cover.
 func quotedCommandProblems(source string, scripts []string, makefile string, required []string, moduleWideOnly bool) (gates map[string]bool, problems []string) {
 	gates = map[string]bool{
 		"build":           false,
@@ -954,12 +955,20 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 	}
 
 	for _, script := range scripts {
-		for _, words := range gatePatterns(script) {
-			if len(words) == 0 || words[0] != "make" {
-				classify(strings.Join(words, " "), words, false)
+		for _, written := range gatePatterns(script) {
+			quoted := strings.Join(written, " ")
+			words, problem := unwrapCommand(written)
+			if problem != "" {
+				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
 				continue
 			}
-			quoted := strings.Join(words, " ")
+			if len(words) == 0 {
+				continue
+			}
+			if words[0] != "make" {
+				classify(quoted, words, false)
+				continue
+			}
 			inv := parseMakeArgs(words[1:])
 			for _, problem := range inv.problems {
 				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
@@ -1169,6 +1178,14 @@ func TestCheckQuotedCommands(t *testing.T) {
 		"\t$(MAKE) vet",
 		"\t$(MAKE) lint",
 		"\t$(MAKE) test",
+		"wrapped:",
+		"\tenv $(MAKE) vet",
+		"commanded:",
+		"\tcommand make lint",
+		"timed:",
+		"\ttime go test -race -count=1 ./... ./.github/scripts/testreport",
+		"elsewhere:",
+		"\tenv -C tools $(MAKE) vet",
 	}, "\n")
 	tests := []struct {
 		name        string
@@ -1342,6 +1359,108 @@ func TestCheckQuotedCommands(t *testing.T) {
 			name:    "docker command is ignored",
 			scripts: []string{"docker build --target runtime ."},
 		},
+		{
+			name:      "wrapped go test with race and count",
+			scripts:   []string{"time -p go test -race -count=1 ./... ./.github/scripts/testreport"},
+			wantGates: []string{"test"},
+		},
+		{
+			name:      "go vet in the root directory",
+			scripts:   []string{"go -C=. vet ./... ./.github/scripts/testreport"},
+			wantGates: []string{"vet"},
+		},
+		{
+			name:      "wrapped make vet",
+			scripts:   []string{"time make vet"},
+			makefile:  makefile,
+			wantGates: []string{"vet"},
+		},
+		{
+			name:      "wrapped make test",
+			scripts:   []string{"env make test"},
+			makefile:  makefile,
+			wantGates: []string{"test"},
+		},
+		{
+			name:        "go vet in another directory",
+			scripts:     []string{"go -C tools vet ./..."},
+			wantProblem: `quotes "go -C tools vet ./...": uses another directory ("tools")`,
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "env in another directory",
+			scripts:     []string{"env -C tools go vet ./..."},
+			wantProblem: `quotes "env -C tools go vet ./...": uses another directory ("tools")`,
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "env that splits a string",
+			scripts:     []string{"env -S 'go test ./...'"},
+			wantProblem: "splits a string",
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "wrapper option without a value",
+			scripts:     []string{"env -u"},
+			wantProblem: `quotes "env -u": option "-u" needs a value`,
+		},
+		{
+			name:    "command lookup runs nothing",
+			scripts: []string{"command -v golangci-lint"},
+		},
+		{
+			name:        "sudo is a known limit",
+			scripts:     []string{"sudo go test ./..."},
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:      "make target whose recipe wraps make",
+			scripts:   []string{"make wrapped"},
+			makefile:  makefile,
+			wantGates: []string{"vet"},
+		},
+		{
+			name:      "make target whose recipe commands make",
+			scripts:   []string{"make commanded"},
+			makefile:  makefile,
+			wantGates: []string{"lint"},
+		},
+		{
+			name:      "make target whose recipe times the test",
+			scripts:   []string{"make timed"},
+			makefile:  makefile,
+			wantGates: []string{"test"},
+		},
+		{
+			name:        "make target whose recipe changes directory",
+			scripts:     []string{"make elsewhere"},
+			makefile:    makefile,
+			wantProblem: `quotes "make elsewhere": make target "elsewhere" uses another directory ("tools")`,
+			wantNoGates: []string{"vet"},
+		},
+	}
+	for _, quoted := range []string{
+		"time go test ./...",
+		"env go test ./...",
+		"nice go test ./...",
+		"command go test ./...",
+		"exec go test ./...",
+		"(go test ./...)",
+		"go -C . test ./...",
+	} {
+		tests = append(tests, struct {
+			name        string
+			scripts     []string
+			makefile    string
+			wantGates   []string
+			wantNoGates []string
+			wantProblem string
+		}{
+			name:        "wrapped go test without race and count: " + quoted,
+			scripts:     []string{quoted},
+			wantProblem: "without -race -count=1",
+			wantNoGates: []string{"test"},
+		})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
