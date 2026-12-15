@@ -319,7 +319,7 @@ func (c *Client) releaseLegacyHostedHold(ctx context.Context, guard pgx.Tx, id d
 // it is live; otherwise they are read through the pool.
 func (c *Client) releaseHeldWithSession(ctx context.Context, guard pgx.Tx, legacyOnly bool, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
 	config := c.Pool.Config().ConnConfig
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := connectDedicated(ctx, config)
 	if err != nil {
 		return fmt.Errorf("connect held release: %w", err)
 	}
@@ -378,7 +378,7 @@ func (h heldRelease) releaseClaim(ctx context.Context, id domain.DocumentID, inc
 	// claim update outside the pool while the writer barrier is still held.
 	retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deletionClaimReleaseTimeout)
 	defer cancel()
-	conn, err := pgx.ConnectConfig(retryCtx, h.claimConnConfig)
+	conn, err := connectDedicated(retryCtx, h.claimConnConfig)
 	if err != nil {
 		return
 	}
