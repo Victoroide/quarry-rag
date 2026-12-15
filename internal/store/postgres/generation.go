@@ -191,7 +191,7 @@ type queryRower interface {
 
 type ledgerDatabase interface {
 	queryRower
-	Begin(context.Context) (pgx.Tx, error)
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
@@ -751,7 +751,7 @@ func (c *Client) RecordVerification(ctx context.Context, generation, corpusDiges
 // BeginVerification revokes any approval before checking the target again.
 func (f *GenerationFence) BeginVerification(ctx context.Context) (time.Time, error) {
 	defer endLostSession(f.conn)
-	tx, err := f.conn.Begin(ctx)
+	tx, err := beginSession(ctx, f.conn, pgx.TxOptions{})
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -782,7 +782,7 @@ func (f *GenerationFence) RecordVerification(ctx context.Context, frozenAt time.
 	if corpusDigest == "" {
 		return errors.New("postgres: a verification needs a corpus digest")
 	}
-	tx, err := f.conn.Begin(ctx)
+	tx, err := beginSession(ctx, f.conn, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -864,7 +864,7 @@ func (c *Client) ActivateGeneration(ctx context.Context, name, corpusDigest stri
 func (f *GenerationFence) Activate(ctx context.Context, corpusDigest string, window time.Duration) error {
 	defer endLostSession(f.conn)
 	name := f.name
-	tx, err := f.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := beginSession(ctx, f.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -969,7 +969,7 @@ func (l GenerationLedger) GenerationCheckpoints(ctx context.Context, generation 
 // cannot find.
 func (l GenerationLedger) BeginGenerationDocument(ctx context.Context, generation, documentID string, chunkIDs []string) ([]string, error) {
 	defer endLostSession(l.session)
-	tx, err := l.db.Begin(ctx)
+	tx, err := beginSession(ctx, l.db, pgx.TxOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -1000,7 +1000,7 @@ func (l GenerationLedger) CompleteGenerationDocument(ctx context.Context, genera
 	if revision == "" || incarnation == "" {
 		return errors.New("postgres: a checkpoint needs a source revision and incarnation")
 	}
-	tx, err := l.db.Begin(ctx)
+	tx, err := beginSession(ctx, l.db, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -1077,7 +1077,7 @@ func (l GenerationLedger) CountOrphanedGenerationDocuments(ctx context.Context, 
 // ForgetGenerationDocument removes a ledger entry after its target keys are gone.
 func (l GenerationLedger) ForgetGenerationDocument(ctx context.Context, generation, documentID string) error {
 	defer endLostSession(l.session)
-	tx, err := l.db.Begin(ctx)
+	tx, err := beginSession(ctx, l.db, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}

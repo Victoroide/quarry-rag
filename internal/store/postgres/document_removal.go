@@ -76,7 +76,7 @@ func (c *Client) removalSession(ctx context.Context) *pgxpool.Conn {
 
 func (c *Client) beginRemoval(ctx context.Context) (pgx.Tx, error) {
 	if conn := c.removalSession(ctx); conn != nil {
-		return conn.Begin(ctx)
+		return beginSession(ctx, conn, pgx.TxOptions{})
 	}
 	return c.Pool.Begin(ctx)
 }

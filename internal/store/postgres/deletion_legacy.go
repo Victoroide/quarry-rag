@@ -173,7 +173,7 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 	if l.conn == nil {
 		return target, errors.New("postgres: legacy deletion session was lost")
 	}
-	tx, err := l.conn.Begin(ctx)
+	tx, err := beginSession(ctx, l.conn, pgx.TxOptions{})
 	if err != nil {
 		return target, err
 	}
