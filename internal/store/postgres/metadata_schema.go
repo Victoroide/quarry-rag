@@ -221,12 +221,13 @@ func metadataSchemaReadError(err error) error {
 // corpusCheckFailure maps a failed corpus check. A statement error that means
 // the bound schema is missing, unreadable or not migrated becomes
 // ErrMetadataSchema, and a binding refusal keeps its own value-free text. Any
-// other failure, including a failed replacement connection, is reduced to its
-// failure classes and SQLSTATE codes as a failed ping is, so the text never
-// carries a server message or connection values.
+// other failure, including a failed replacement connection that arrives
+// already reported by class, is reduced to its failure classes and SQLSTATE
+// codes as a failed ping is, so the text never carries a server message or
+// connection values.
 func corpusCheckFailure(ctx context.Context, err error) error {
 	var connectErr *pgconn.ConnectError
-	if !errors.Is(err, ErrMetadataSchema) && !errors.As(err, &connectErr) {
+	if !errors.Is(err, ErrMetadataSchema) && !errors.Is(err, ErrConnect) && !errors.As(err, &connectErr) {
 		if mapped := metadataSchemaReadError(err); errors.Is(mapped, ErrMetadataSchema) {
 			return fmt.Errorf("postgres: %s: %w", corpusCheckStep, mapped)
 		}
