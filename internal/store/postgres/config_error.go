@@ -16,7 +16,60 @@ const (
 	invalidConfigDetail = "invalid connection string"
 
 	invalidSettingNameDetail = "invalid setting name; a connection URI must use the postgres or postgresql scheme"
+	wrongCaseKeywordDetail   = "invalid setting name; connection keywords are lowercase"
+	wrongCaseServiceDetail   = "invalid setting name; settings that the service also sets are lowercase"
+	repeatedSettingDetail    = "invalid setting name; a setting is repeated in a different case"
 )
+
+// connectionKeywords lists the keys that pgx v5.13.0 consumes instead of sending
+// them to the server: pgconn's connection settings and the dbname and URI ssl
+// aliases, pgx's statement settings and pgxpool's pool settings. pgx matches
+// them only in lowercase, so another spelling becomes a startup parameter.
+var connectionKeywords = map[string]struct{}{
+	"host":                          {},
+	"port":                          {},
+	"database":                      {},
+	"user":                          {},
+	"password":                      {},
+	"passfile":                      {},
+	"connect_timeout":               {},
+	"sslmode":                       {},
+	"sslkey":                        {},
+	"sslcert":                       {},
+	"sslcertmode":                   {},
+	"sslrootcert":                   {},
+	"sslnegotiation":                {},
+	"sslpassword":                   {},
+	"sslsni":                        {},
+	"krbspn":                        {},
+	"krbsrvname":                    {},
+	"target_session_attrs":          {},
+	"service":                       {},
+	"servicefile":                   {},
+	"min_protocol_version":          {},
+	"max_protocol_version":          {},
+	"channel_binding":               {},
+	"require_auth":                  {},
+	"dbname":                        {},
+	"ssl":                           {},
+	"statement_cache_capacity":      {},
+	"description_cache_capacity":    {},
+	"default_query_exec_mode":       {},
+	"pool_max_conns":                {},
+	"pool_min_conns":                {},
+	"pool_min_idle_conns":           {},
+	"pool_max_conn_lifetime":        {},
+	"pool_max_conn_idle_time":       {},
+	"pool_health_check_period":      {},
+	"pool_max_conn_lifetime_jitter": {},
+	"pool_ping_timeout":             {},
+}
+
+// serviceSettings lists the startup parameters that the service sets itself.
+var serviceSettings = map[string]struct{}{
+	"statement_timeout": {},
+	"search_path":       {},
+}
 
 type configError struct {
 	detail string
@@ -95,17 +148,74 @@ func matchParseFailure(text, message string, static bool) bool {
 	return rest == "" || strings.HasPrefix(rest, " (")
 }
 
-// checkSettingNames rejects a runtime parameter whose name is not shaped like
-// a PostgreSQL setting name. When pgx reads a URI as keyword/value settings,
-// the first name holds the URI up to the first equals sign, including any
-// credentials. The error names neither the setting nor any value.
+// checkSettingNames rejects runtime parameters that would misroute startup or
+// make session settings unpredictable:
+//   - a name not shaped like a PostgreSQL setting name (when pgx reads a URI as
+//     keyword/value settings, the first name holds the URI up to the first
+//     equals sign, including any credentials);
+//   - a connection keyword written in another case, because pgx matches
+//     keywords case-sensitively and sends another spelling to the server as a
+//     startup parameter with its value;
+//   - a setting the service also sets (statement_timeout or search_path)
+//     written in another case, which would compete with the lowercase parameter
+//     because PostgreSQL matches setting names in any case and pgx sends
+//     parameters in map order;
+//   - two names that match in ASCII lowercase, for the same reason.
+//
+// The checks run in that fixed priority so the error does not depend on map
+// iteration order, and each error text is fixed and names neither the setting
+// nor any value.
 func checkSettingNames(params map[string]string) error {
 	for name := range params {
 		if !validSettingName(name) {
 			return &configError{detail: invalidSettingNameDetail}
 		}
 	}
+	var wrongService, repeated bool
+	seen := make(map[string]struct{}, len(params))
+	for name := range params {
+		lower := asciiLower(name)
+		if lower != name {
+			if _, ok := connectionKeywords[lower]; ok {
+				return &configError{detail: wrongCaseKeywordDetail}
+			}
+			if _, ok := serviceSettings[lower]; ok {
+				wrongService = true
+			}
+		}
+		if _, ok := seen[lower]; ok {
+			repeated = true
+		}
+		seen[lower] = struct{}{}
+	}
+	switch {
+	case wrongService:
+		return &configError{detail: wrongCaseServiceDetail}
+	case repeated:
+		return &configError{detail: repeatedSettingDetail}
+	}
 	return nil
+}
+
+// asciiLower folds ASCII letters only, as pgx and PostgreSQL compare names.
+func asciiLower(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(name))
+				b.WriteString(name[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return name
+	}
+	return b.String()
 }
 
 // validSettingName reports whether name is one or more identifiers joined by
