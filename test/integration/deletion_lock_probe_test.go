@@ -24,7 +24,7 @@ func TestDeletionLockProbeCancellation(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		probe func(context.Context, *pgxpool.Pool) (int, error)
+		probe func(context.Context, *pgstore.Pool) (int, error)
 	}{
 		{name: "count", probe: countDeletionAdvisoryLocks},
 		{name: "termination", probe: endDeletionActivationHolders},

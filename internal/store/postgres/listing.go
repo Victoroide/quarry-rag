@@ -7,7 +7,6 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const summaryColumns = `id::text, doc_type, collection, s3_key, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, last_error, COALESCE(index_visibility,'unknown'), index_visibility_observed_at,
@@ -19,7 +18,7 @@ var (
 )
 
 type documentLister struct {
-	pool               *pgxpool.Pool
+	pool               *Pool
 	includeIncarnation bool
 }
 

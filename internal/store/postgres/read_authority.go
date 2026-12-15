@@ -7,14 +7,13 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // GrantReader derives and rechecks a verified principal's read authority from
 // the authoritative primary database. It reads only the owner-defined readable
 // relation and revision function, never the catalog tables.
 type GrantReader struct {
-	Pool *pgxpool.Pool
+	Pool *Pool
 }
 
 var (

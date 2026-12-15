@@ -64,6 +64,7 @@ type connectError struct {
 	step    string
 	classes []string
 	causes  []error
+	retry   bool
 }
 
 func (e *connectError) Error() string {
@@ -73,6 +74,15 @@ func (e *connectError) Error() string {
 func (e *connectError) Is(target error) bool { return target == ErrConnect }
 
 func (e *connectError) Unwrap() []error { return e.causes }
+
+// redactedFailure is implemented by the errors that connectFailure returns.
+type redactedFailure interface{ redacted() *connectError }
+
+func (e *connectError) redacted() *connectError { return e }
+
+// SafeToRetry reports what the driver reported for the original error, so that
+// callers of pgconn.SafeToRetry decide as they would on the unredacted error.
+func (e *connectError) SafeToRetry() bool { return e.retry }
 
 // connectFailure replaces a driver connection error with a value-free one that
 // names what failed during the operation labeled step. The driver error is not
@@ -98,7 +108,7 @@ func connectFailure(ctx context.Context, step string, err error) error {
 	walk := connectWalk{budget: maxConnectBranches}
 	walk.collect(err)
 
-	failure := &connectError{step: step}
+	failure := &connectError{step: step, retry: pgconn.SafeToRetry(err)}
 	seen := make(map[string]struct{})
 	add := func(class string) {
 		if _, ok := seen[class]; !ok {
@@ -109,6 +119,28 @@ func connectFailure(ctx context.Context, step string, err error) error {
 	var canceled, expired bool
 	var codes []string
 	for _, branch := range walk.branches {
+		if prior, ok := branch.(redactedFailure); ok {
+			// An error this function already produced keeps its classes, so
+			// that a pooled failure reported again under another step reads
+			// the same.
+			earlier := prior.redacted()
+			for _, class := range earlier.classes {
+				add(class)
+			}
+			for _, cause := range earlier.causes {
+				var server *pgconn.PgError
+				if errors.As(cause, &server) {
+					if !slices.Contains(codes, server.Code) {
+						codes = append(codes, server.Code)
+						failure.causes = append(failure.causes, server)
+					}
+					continue
+				}
+				canceled = canceled || errors.Is(cause, context.Canceled)
+				expired = expired || errors.Is(cause, context.DeadlineExceeded)
+			}
+			continue
+		}
 		class, server := classifyConnectBranch(branch)
 		add(class)
 		canceled = canceled || errors.Is(branch, context.Canceled)
@@ -175,6 +207,10 @@ func (w *connectWalk) collect(err error) {
 	}
 	w.budget--
 	for probe := err; probe != nil; probe = errors.Unwrap(probe) {
+		if _, ok := probe.(redactedFailure); ok {
+			w.branches = append(w.branches, probe)
+			return
+		}
 		if multi, ok := probe.(interface{ Unwrap() []error }); ok {
 			for _, child := range multi.Unwrap() {
 				w.collect(child)

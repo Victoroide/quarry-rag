@@ -19,11 +19,11 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	s3store "github.com/Victoroide/quarry-rag/internal/store/s3"
 	"github.com/Victoroide/quarry-rag/internal/subjectauth"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/Victoroide/quarry-rag/internal/worker"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // RouterDeps groups the dependencies required to construct the HTTP router.
@@ -39,7 +39,7 @@ type RouterDeps struct {
 	Worker                *worker.Worker
 	S3Client              *s3store.Client
 	PineconeDriver        domain.VectorDeleter
-	PGPool                *pgxpool.Pool
+	PGPool                *pgstore.Pool
 	Probes                *handler.Probes
 	Metrics               *metrics.Service
 	Reranker              retriever.Reranker
