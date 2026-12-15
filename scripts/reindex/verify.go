@@ -663,7 +663,9 @@ func verificationFailedError(generation string, applied bool) error {
 	return errNotVerified
 }
 
-// verify checks a staged generation and, with -apply under the freeze, records a passing result.
+// verify checks a staged generation and, with -apply under the freeze, records a passing result. Before an applied
+// verification revokes an earlier approval it runs the read-only checks and opens the target and the current target, so
+// a failure of any of them leaves the approval in place. The checks run again once the revocation has committed.
 func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Writer) error {
 	var fence *pgstore.GenerationFence
 	var frozenAt time.Time
@@ -674,12 +676,26 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 			return err
 		}
 		defer fence.Close(ctx)
+	}
+	in, err := d.verifyPreconditions(ctx, opts, p)
+	if err != nil {
+		return err
+	}
+	target, source, closeStores, err := d.openVerifyStores(ctx, p, in)
+	if err != nil {
+		return err
+	}
+	defer closeStores()
+	if opts.Apply {
 		frozenAt, err = fence.BeginVerification(ctx)
 		if err != nil {
 			return err
 		}
+		if err = d.verifyGuard(ctx, opts, p, in); err != nil {
+			return verificationStoppedError(p.generation, false, err)
+		}
 	}
-	rep, err := d.verifyTarget(ctx, opts, p, fence, frozenAt)
+	rep, err := d.scanTarget(ctx, opts, p, in, target, source, fence, frozenAt)
 	if err != nil {
 		if opts.Apply {
 			return verificationStoppedError(p.generation, rep.Passed, err)
@@ -695,38 +711,66 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 	return nil
 }
 
-// verifyTarget scans the target and, with a fence, records a passing result. A returned error with rep.Passed set
-// means the target passed but its result was not recorded.
-func (d deps) verifyTarget(ctx context.Context, opts options, p targetPlan, fence *pgstore.GenerationFence, frozenAt time.Time) (verifyReport, error) {
+// verifyInputs are the facts the read-only checks of a verification establish.
+type verifyInputs struct {
+	row             *pgstore.Generation
+	sourceProfile   domain.EmbeddingProfile
+	sourceHost      string
+	sourceQueryOnly bool
+}
+
+// sameVerifyInputs reports whether b binds the same target, current target and profiles as a. It ignores the state and
+// the approval evidence of the row, which beginning a verification changes itself.
+func sameVerifyInputs(a, b verifyInputs) bool {
+	return a.row.Name == b.row.Name && a.row.Store == b.row.Store && a.row.Target == b.row.Target && a.row.Host == b.row.Host &&
+		a.row.Profile.Hash() == b.row.Profile.Hash() && a.row.Origin == b.row.Origin &&
+		a.sourceProfile.Hash() == b.sourceProfile.Hash() && a.sourceHost == b.sourceHost && a.sourceQueryOnly == b.sourceQueryOnly
+}
+
+// verifyGuard repeats the read-only checks after an applied verification has revoked the approval and requires them to
+// bind what the first run bound.
+func (d deps) verifyGuard(ctx context.Context, opts options, p targetPlan, first verifyInputs) error {
+	again, err := d.verifyPreconditions(ctx, opts, p)
+	if err != nil {
+		return err
+	}
+	if !sameVerifyInputs(first, again) {
+		return fmt.Errorf("generation %q or the current target changed before verification began", p.generation)
+	}
+	return nil
+}
+
+// verifyPreconditions runs the read-only checks of a verification and changes nothing.
+func (d deps) verifyPreconditions(ctx context.Context, opts options, p targetPlan) (verifyInputs, error) {
 	row, err := d.pg.Generation(ctx, p.generation)
 	if err != nil {
-		return verifyReport{}, err
+		return verifyInputs{}, err
 	}
 	if row == nil {
-		return verifyReport{}, fmt.Errorf("generation %q is not registered", p.generation)
+		return verifyInputs{}, fmt.Errorf("generation %q is not registered", p.generation)
 	}
 	if row.PendingWrite {
-		return verifyReport{}, fmt.Errorf("generation %q has an unconfirmed target write %s", row.Name, row.PendingWriteID.UUID)
+		return verifyInputs{}, fmt.Errorf("generation %q has an unconfirmed target write %s", row.Name, row.PendingWriteID.UUID)
 	}
 	state, err := d.pg.VectorState(ctx)
 	if err != nil {
-		return verifyReport{}, err
+		return verifyInputs{}, err
 	}
 	if state.Active == p.generation || row.State == pgstore.StateActive {
-		return verifyReport{}, fmt.Errorf("generation %q is active; verify a staged generation", p.generation)
+		return verifyInputs{}, fmt.Errorf("generation %q is active; verify a staged generation", p.generation)
 	}
 	if opts.Profile != "" {
 		given, readErr := d.loadTargetProfile(opts)
 		if readErr != nil {
-			return verifyReport{}, readErr
+			return verifyInputs{}, readErr
 		}
 		if given.Hash() != row.Profile.Hash() {
-			return verifyReport{}, fmt.Errorf("%w: the profile file differs from the recorded profile", pgstore.ErrGenerationDrift)
+			return verifyInputs{}, fmt.Errorf("%w: the profile file differs from the recorded profile", pgstore.ErrGenerationDrift)
 		}
 	}
 	sourceProfile, _, sourceHost, err := d.sourceProfile(ctx, p.live)
 	if err != nil {
-		return verifyReport{}, err
+		return verifyInputs{}, err
 	}
 	sourceQueryOnly := sourceProfile == nil
 	if sourceQueryOnly {
@@ -734,21 +778,33 @@ func (d deps) verifyTarget(ctx context.Context, opts options, p targetPlan, fenc
 		// historical vectors remain unattested and cannot be used for copying.
 		settings := d.cfg.EmbeddingSettings()
 		if configErr := settings.Validate(); configErr != nil {
-			return verifyReport{}, fmt.Errorf("configure the live serving query encoder for verification: %w", configErr)
+			return verifyInputs{}, fmt.Errorf("configure the live serving query encoder for verification: %w", configErr)
 		}
 		sourceProfile = &settings
 	}
+	return verifyInputs{row: row, sourceProfile: *sourceProfile, sourceHost: sourceHost, sourceQueryOnly: sourceQueryOnly}, nil
+}
+
+// openVerifyStores opens the target and the current target the scan reads. The returned function closes both.
+func (d deps) openVerifyStores(ctx context.Context, p targetPlan, in verifyInputs) (target, source vectorReader, closeStores func(), err error) {
+	row := in.row
 	target, closeTarget, _, err := d.openBound(ctx, targetSpec{Store: row.Store, Target: row.Target, Generation: row.Name, Dimensions: row.Profile.Dimensions}, row.Host)
 	if err != nil {
-		return verifyReport{}, fmt.Errorf("open the target: %w", err)
+		return nil, nil, nil, fmt.Errorf("open the target: %w", err)
 	}
-	defer closeTarget()
-	source, closeSource, _, err := d.openBound(ctx, targetSpec{Store: p.live.store, Target: p.live.target, Generation: p.live.generation, Dimensions: sourceProfile.Dimensions}, sourceHost)
+	source, closeSource, _, err := d.openBound(ctx, targetSpec{Store: p.live.store, Target: p.live.target, Generation: p.live.generation, Dimensions: in.sourceProfile.Dimensions}, in.sourceHost)
 	if err != nil {
-		return verifyReport{}, fmt.Errorf("open the current target as the baseline: %w", err)
+		closeTarget()
+		return nil, nil, nil, fmt.Errorf("open the current target as the baseline: %w", err)
 	}
-	defer closeSource()
-	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: *sourceProfile, sourceQueryOnly: sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
+	return target, source, func() { closeSource(); closeTarget() }, nil
+}
+
+// scanTarget scans the target and, with a fence, records a passing result. A returned error with rep.Passed set means
+// the target passed but its result was not recorded.
+func (d deps) scanTarget(ctx context.Context, opts options, p targetPlan, in verifyInputs, target, source vectorReader, fence *pgstore.GenerationFence, frozenAt time.Time) (verifyReport, error) {
+	row := in.row
+	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: in.sourceProfile, sourceQueryOnly: in.sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
 	rep, err := v.run(ctx)
 	if err != nil {
 		return verifyReport{}, err
