@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,18 +17,12 @@ const pgxImportPath = "github.com/jackc/pgx/v5"
 // unbounded or caller-canceled context, or delegate rollback to pgx.BeginFunc
 // or pgx.BeginTxFunc.
 func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []string, checked int) {
+	info := resolveIdentifiers(fset, files)
+	facts := collectContextFacts(files, info)
 	for _, file := range files {
-		ctxPkg := importName(file, "context")
 		pgxPkg := importName(file, pgxImportPath)
 
-		var stack []ast.Node
 		ast.Inspect(file, func(n ast.Node) bool {
-			if n == nil {
-				stack = stack[:len(stack)-1]
-				return false
-			}
-			stack = append(stack, n)
-
 			switch node := n.(type) {
 			case *ast.SelectorExpr:
 				if pgxPkg != "" && pgxPkg != "_" && pgxPkg != "." {
@@ -48,10 +43,8 @@ func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []st
 					return true
 				}
 				checked++
-				arg, ok := node.Args[0].(*ast.Ident)
-				if !ok || arg.Name == "_" || !identBoundToBoundedRollbackCtx(arg.Name, stack, ctxPkg) {
-					violations = append(violations, fmt.Sprintf("%s: Rollback argument is not bound to context.WithTimeout(context.WithoutCancel(...), ...)",
-						fset.Position(node.Pos())))
+				if problem := facts.rollbackProblem(node, info); problem != "" {
+					violations = append(violations, fmt.Sprintf("%s: %s", fset.Position(node.Pos()), problem))
 				}
 			}
 			return true
@@ -60,103 +53,106 @@ func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []st
 	return violations, checked
 }
 
-func identBoundToBoundedRollbackCtx(name string, stack []ast.Node, ctxPkg string) bool {
-	if ctxPkg == "" || ctxPkg == "_" {
-		return false
-	}
-	for i := len(stack) - 1; i >= 0; i-- {
-		var recv *ast.FieldList
-		var ftype *ast.FuncType
-		var body *ast.BlockStmt
-		switch fn := stack[i].(type) {
-		case *ast.FuncDecl:
-			recv = fn.Recv
-			ftype = fn.Type
-			body = fn.Body
-		case *ast.FuncLit:
-			ftype = fn.Type
-			body = fn.Body
-		default:
-			continue
-		}
-
-		found, allBounded := checkFuncBindings(name, recv, ftype, body, ctxPkg)
-		if found {
-			return allBounded
-		}
-	}
-	return false
+// ctxBinding is one place that sets a context variable.
+type ctxBinding struct {
+	bounded bool
 }
 
-func checkFuncBindings(name string, recv *ast.FieldList, ftype *ast.FuncType, body *ast.BlockStmt, ctxPkg string) (found, allBounded bool) {
-	allBounded = true
-	for _, list := range []*ast.FieldList{recv, ftype.Params, ftype.Results} {
-		if fieldListBinds(list, name) {
-			found = true
-			allBounded = false
-		}
-	}
-	if body == nil {
-		return found, allBounded
-	}
-
-	ast.Inspect(body, func(n ast.Node) bool {
-		if n == nil {
-			return false
-		}
-		if _, isLit := n.(*ast.FuncLit); isLit {
-			return false
-		}
-		switch stmt := n.(type) {
-		case *ast.AssignStmt:
-			for idx, lhs := range stmt.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if !ok || id.Name != name {
-					continue
-				}
-				found = true
-				if idx != 0 || len(stmt.Rhs) != 1 || (stmt.Tok != token.DEFINE && stmt.Tok != token.ASSIGN) ||
-					!isBoundedRollbackCtxExpr(stmt.Rhs[0], ctxPkg) {
-					allBounded = false
-				}
-			}
-		case *ast.ValueSpec:
-			for idx, specName := range stmt.Names {
-				if specName.Name != name {
-					continue
-				}
-				found = true
-				if idx != 0 || len(stmt.Values) != 1 || !isBoundedRollbackCtxExpr(stmt.Values[0], ctxPkg) {
-					allBounded = false
-				}
-			}
-		case *ast.RangeStmt:
-			if id, ok := stmt.Key.(*ast.Ident); ok && id.Name == name {
-				found = true
-				allBounded = false
-			}
-			if id, ok := stmt.Value.(*ast.Ident); ok && id.Name == name {
-				found = true
-				allBounded = false
-			}
-		}
-		return true
-	})
-	return found, allBounded
+type contextFacts struct {
+	bindings map[types.Object][]ctxBinding
+	address  map[types.Object]bool
 }
 
-func fieldListBinds(list *ast.FieldList, name string) bool {
-	if list == nil {
-		return false
+func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
+	facts := &contextFacts{
+		bindings: map[types.Object][]ctxBinding{},
+		address:  map[types.Object]bool{},
 	}
-	for _, field := range list.List {
-		for _, id := range field.Names {
-			if id.Name == name {
-				return true
+	for _, file := range files {
+		ctxPkg := importName(file, "context")
+		bounded := func(expr ast.Expr) bool {
+			return ctxPkg != "" && ctxPkg != "_" && isBoundedRollbackCtxExpr(expr, ctxPkg)
+		}
+		bind := func(id *ast.Ident, b ctxBinding) {
+			if obj := identObject(info, id); obj != nil {
+				facts.bindings[obj] = append(facts.bindings[obj], b)
 			}
 		}
+		bindFields := func(list *ast.FieldList) {
+			if list == nil {
+				return
+			}
+			for _, field := range list.List {
+				for _, id := range field.Names {
+					bind(id, ctxBinding{})
+				}
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.FuncDecl:
+				bindFields(node.Recv)
+				bindFields(node.Type.Params)
+				bindFields(node.Type.Results)
+			case *ast.FuncLit:
+				bindFields(node.Type.Params)
+				bindFields(node.Type.Results)
+			case *ast.AssignStmt:
+				for idx, lhs := range node.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok || id.Name == "_" {
+						continue
+					}
+					bind(id, ctxBinding{bounded: idx == 0 && len(node.Rhs) == 1 &&
+						(node.Tok == token.DEFINE || node.Tok == token.ASSIGN) && bounded(node.Rhs[0])})
+				}
+			case *ast.ValueSpec:
+				for idx, id := range node.Names {
+					if id.Name == "_" {
+						continue
+					}
+					bind(id, ctxBinding{bounded: idx == 0 && len(node.Values) == 1 && bounded(node.Values[0])})
+				}
+			case *ast.RangeStmt:
+				for _, expr := range []ast.Expr{node.Key, node.Value} {
+					if id, ok := expr.(*ast.Ident); ok && id.Name != "_" {
+						bind(id, ctxBinding{})
+					}
+				}
+			case *ast.UnaryExpr:
+				if id, ok := node.X.(*ast.Ident); ok && node.Op == token.AND {
+					if obj := identObject(info, id); obj != nil {
+						facts.address[obj] = true
+					}
+				}
+			}
+			return true
+		})
 	}
-	return false
+	return facts
+}
+
+// rollbackProblem explains why call, a Rollback with one argument, may run
+// on an unbounded context, or returns "".
+func (f *contextFacts) rollbackProblem(call *ast.CallExpr, info *types.Info) string {
+	const unbound = "Rollback argument is not bound to context.WithTimeout(context.WithoutCancel(...), ...)"
+	arg, ok := call.Args[0].(*ast.Ident)
+	if !ok || arg.Name == "_" {
+		return unbound
+	}
+	obj, ok := info.Uses[arg].(*types.Var)
+	if !ok || len(f.bindings[obj]) == 0 {
+		return unbound
+	}
+	if f.address[obj] {
+		return "Rollback argument has its address taken"
+	}
+	for _, b := range f.bindings[obj] {
+		if !b.bounded {
+			return unbound
+		}
+	}
+	return ""
 }
 
 func isBoundedRollbackCtxExpr(expr ast.Expr, ctxPkg string) bool {
@@ -191,10 +187,18 @@ func TestPostgresRollbacksAreBounded(t *testing.T) {
 	require.Empty(t, violations, "roll back with rollbackFencedWriterTx, rollbackIngestTx or a context from context.WithTimeout(context.WithoutCancel(ctx), d)")
 }
 
+// rollbackSource wraps declarations in a file that imports context, time and
+// pgx.
+func rollbackSource(decls string) string {
+	return "package p\nimport (\n\t\"context\"\n\t\"time\"\n\t\"github.com/jackc/pgx/v5\"\n)\n" + decls
+}
+
 func TestRollbackSourceCheck(t *testing.T) {
 	cases := []struct {
-		name           string
-		src            string
+		name string
+		src  string
+		// srcs holds one source per file when a case spans several files.
+		srcs           []string
 		wantViolations int
 		wantChecked    int
 	}{
@@ -414,15 +418,99 @@ func f(ctx context.Context, tx pgx.Tx) {
 			wantViolations: 0,
 			wantChecked:    1,
 		},
+		{
+			name: "reassignment in a nested literal",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	func() { c = ctx }()
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "write through a pointer",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	p := &c
+	*p = ctx
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "package variable hidden by an unrelated inner block",
+			src: rollbackSource(`var c = context.Background()
+func f(ctx context.Context, tx pgx.Tx, ok bool) {
+	if ok {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_ = c
+	}
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "local variable hidden by an inner block",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx, ok bool) {
+	c := ctx
+	if ok {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_ = c
+	}
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "package variable reassigned in another file",
+			srcs: []string{
+				rollbackSource(`var c, stop = context.WithTimeout(context.WithoutCancel(context.Background()), time.Second)
+func f(tx pgx.Tx) {
+	_ = tx.Rollback(c)
+	_ = stop
+}`),
+				rollbackSource(`func g() {
+	c = context.Background()
+}`),
+			},
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "range variable",
+			src: rollbackSource(`func f(cs []context.Context, tx pgx.Tx) {
+	for _, c := range cs {
+		_ = tx.Rollback(c)
+	}
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			sources := tc.srcs
+			if len(sources) == 0 {
+				sources = []string{tc.src}
+			}
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "case.go", tc.src, 0)
-			require.NoError(t, err)
+			var files []*ast.File
+			for i, src := range sources {
+				file, err := parser.ParseFile(fset, fmt.Sprintf("case_%c.go", 'a'+i), src, 0)
+				require.NoError(t, err)
+				files = append(files, file)
+			}
 
-			violations, checked := uncheckedRollbacks(fset, []*ast.File{file})
+			violations, checked := uncheckedRollbacks(fset, files)
 			require.Len(t, violations, tc.wantViolations, "violations: %v", violations)
 			require.Equal(t, tc.wantChecked, checked)
 		})
