@@ -879,7 +879,7 @@ func TestContributorChecksNameHiddenPackages(t *testing.T) {
 	}
 	contributingCommands := append(slices.Clone(contributing.scripts), contributing.spans...)
 	require.NotEmpty(t, contributingCommands, "CONTRIBUTING.md quotes no command after ## Checks")
-	contributingGates := checkQuotedCommands(t, "CONTRIBUTING.md", contributingCommands, makefile, required)
+	contributingGates := checkQuotedCommands(t, "CONTRIBUTING.md", contributingCommands, makefile, required, false)
 	for _, gate := range []string{"build", "vet", "lint", "test"} {
 		require.True(t, contributingGates[gate], "CONTRIBUTING.md does not cover %s", gate)
 	}
@@ -892,7 +892,7 @@ func TestContributorChecksNameHiddenPackages(t *testing.T) {
 	}
 	templateCommands := append(slices.Clone(template.scripts), template.spans...)
 	require.NotEmpty(t, templateCommands, "pull request template quotes no command after ## Checklist")
-	templateGates := checkQuotedCommands(t, ".github/PULL_REQUEST_TEMPLATE.md", templateCommands, makefile, required)
+	templateGates := checkQuotedCommands(t, ".github/PULL_REQUEST_TEMPLATE.md", templateCommands, makefile, required, false)
 	for _, gate := range []string{"lint", "test"} {
 		require.True(t, templateGates[gate], "pull request template does not cover %s", gate)
 	}
@@ -912,9 +912,9 @@ func TestDevelopmentDocsPlaceContributorChecksAfterHiddenPackageRule(t *testing.
 	require.Empty(t, strings.TrimSpace(development[hiddenPackageEnd+len(hiddenPackageSentence):sameRuleStart]))
 }
 
-func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile string, required []string) map[string]bool {
+func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile string, required []string, moduleWideOnly bool) map[string]bool {
 	t.Helper()
-	gates, problems := quotedCommandProblems(source, scripts, makefile, required)
+	gates, problems := quotedCommandProblems(source, scripts, makefile, required, moduleWideOnly)
 	for _, problem := range problems {
 		t.Error(problem)
 	}
@@ -926,8 +926,10 @@ func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile
 // vulnerability scan must name every required package pattern, a raw go test
 // must run with -race and -count=1 as make test does, and a make command counts
 // for the gates of the commands its targets run, read from the Makefile recipes
-// and prerequisites. gates reports the gates the commands cover.
-func quotedCommandProblems(source string, scripts []string, makefile string, required []string) (gates map[string]bool, problems []string) {
+// and prerequisites. With moduleWideOnly, a raw command that does not name
+// ./... (or, for golangci-lint, any pattern) is a targeted run and is not
+// checked. gates reports the gates the commands cover.
+func quotedCommandProblems(source string, scripts []string, makefile string, required []string, moduleWideOnly bool) (gates map[string]bool, problems []string) {
 	gates = map[string]bool{
 		"build":           false,
 		"vet":             false,
@@ -936,7 +938,7 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 		"vulnerabilities": false,
 	}
 	classify := func(quoted string, words []string, viaRecipe bool) {
-		gate, reason := quotedGateCommand(words, required)
+		gate, reason := quotedGateCommand(words, required, moduleWideOnly)
 		if gate != "" {
 			gates[gate] = true
 		}
@@ -978,8 +980,9 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 
 // quotedGateCommand returns the gate that a raw command stands for, or an empty
 // gate for any other command, and the reason when the command does not meet the
-// rule of its gate.
-func quotedGateCommand(words, required []string) (gate, reason string) {
+// rule of its gate. With moduleWideOnly a command that does not cover the whole
+// module is a targeted run and stands for no gate.
+func quotedGateCommand(words, required []string, moduleWideOnly bool) (gate, reason string) {
 	defaultAll := false
 	switch {
 	case isGoBuildCommand(words):
@@ -987,9 +990,6 @@ func quotedGateCommand(words, required []string) (gate, reason string) {
 	case isGoVetCommand(words):
 		gate = "vet"
 	case isGoTestCommand(words):
-		if !isGoTestRaceCountOneCommand(words) {
-			return "", "without -race -count=1"
-		}
 		gate = "test"
 	case isGolangciLintRunCommand(words):
 		gate, defaultAll = "lint", true
@@ -1001,6 +1001,12 @@ func quotedGateCommand(words, required []string) (gate, reason string) {
 	patterns := packagePatterns(words)
 	if len(patterns) == 0 && defaultAll {
 		patterns = []string{"./..."}
+	}
+	if moduleWideOnly && !slices.Contains(patterns, "./...") {
+		return "", ""
+	}
+	if gate == "test" && !isGoTestRaceCountOneCommand(words) {
+		return "", "without -race -count=1"
 	}
 	var missing []string
 	for _, pattern := range required {
@@ -1016,6 +1022,138 @@ func quotedGateCommand(words, required []string) (gate, reason string) {
 
 func isGoTestCommand(words []string) bool {
 	return len(words) >= 2 && words[0] == "go" && words[1] == "test"
+}
+
+func TestCheckQuotedCommandsModuleWide(t *testing.T) {
+	required := []string{"./...", reporterGatePattern}
+	makefile := "vet:\n\tgo vet ./... ./.github/scripts/testreport\nlint:\n\tgolangci-lint run ./... ./.github/scripts/testreport\ntest:\n\tgo test -race -count=1 ./... ./.github/scripts/testreport\nfuzz:\n\tFUZZTIME=\"$(FUZZTIME)\" sh .github/scripts/fuzz.sh\nnarrow:\n\tgo vet ./internal/store/postgres\nbroad:\n\tgo vet ./...\n"
+	tests := []struct {
+		name        string
+		script      string
+		wantGates   []string
+		wantNoGates []string
+		wantProblem string
+	}{
+		{
+			name:        "short suite with the reporter",
+			script:      "go test -short -race -count=1 ./... ./.github/scripts/testreport",
+			wantGates:   []string{"test"},
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "short suite without the reporter",
+			script:      "go test -short -race -count=1 ./...",
+			wantProblem: `quotes "go test -short -race -count=1 ./..." without package patterns [./.github/scripts/testreport]`,
+		},
+		{
+			name:        "short suite without race and count",
+			script:      "go test -short ./... ./.github/scripts/testreport",
+			wantProblem: "without -race -count=1",
+		},
+		{
+			name:        "targeted tree run",
+			script:      "go test -race -count=1 ./internal/store/postgres/...",
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "targeted run without race",
+			script:      "RUN_SMOKE=1 go test ./test/smoke/... -count=1 -v -timeout 120s",
+			wantNoGates: []string{"test"},
+		},
+		{
+			name:        "module-wide vet without the reporter",
+			script:      "go vet ./...",
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "targeted vet",
+			script:      "go vet ./internal/store/postgres",
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "lint without patterns is module-wide",
+			script:      "golangci-lint run",
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "targeted lint",
+			script:      "golangci-lint run ./internal/...",
+			wantNoGates: []string{"lint"},
+		},
+		{
+			name:        "vulnerability scan of the module",
+			script:      "govulncheck ./...",
+			wantProblem: "without package patterns",
+		},
+		{
+			name:        "reporter usage pipeline is a module-wide run, so it stays outside the guarded section",
+			script:      "go test -race -count=1 -json ./... | go run ./.github/scripts/testreport -diagnostic-spill",
+			wantProblem: "without package patterns",
+		},
+		{
+			name:      "make targets keep covering their gates",
+			script:    "make vet\nmake lint\nmake test",
+			wantGates: []string{"vet", "lint", "test"},
+		},
+		{
+			name:        "make target that only assigns a variable",
+			script:      "make fuzz FUZZTIME=2m",
+			wantNoGates: []string{"vet", "lint", "test"},
+		},
+		{
+			name:        "make target with a targeted recipe",
+			script:      "make narrow",
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "make target with a module-wide recipe that dropped the reporter",
+			script:      "make broad",
+			wantProblem: `quotes "make broad", whose recipe runs "go vet ./..." without package patterns`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gates, problems := quotedCommandProblems("doc.md", []string{tt.script}, makefile, required, true)
+			if tt.wantProblem == "" {
+				require.Empty(t, problems)
+			} else {
+				require.Contains(t, strings.Join(problems, "\n"), tt.wantProblem)
+			}
+			for _, gate := range tt.wantGates {
+				require.True(t, gates[gate], "gate %s not covered", gate)
+			}
+			for _, gate := range tt.wantNoGates {
+				require.False(t, gates[gate], "gate %s is covered", gate)
+			}
+		})
+	}
+
+	t.Run("module-wide rule is off for contributor documents", func(t *testing.T) {
+		_, problems := quotedCommandProblems("doc.md", []string{"go test ./internal/store/postgres/..."}, makefile, required, false)
+		require.Contains(t, strings.Join(problems, "\n"), "without -race -count=1")
+	})
+}
+
+func TestDevelopmentGuideTestSuitesNameHiddenPackages(t *testing.T) {
+	required := append([]string{"./..."}, hiddenRootPackages(t)...)
+	makefileBytes, err := os.ReadFile("../../Makefile")
+	require.NoError(t, err)
+	developmentBytes, err := os.ReadFile("../../docs/development.md")
+	require.NoError(t, err)
+
+	section := readMarkdownTree("docs/development.md", string(developmentBytes), "## Test Suites")
+	for _, problem := range section.problems {
+		t.Error(problem)
+	}
+	commands := append(slices.Clone(section.scripts), section.spans...)
+	require.NotEmpty(t, commands, "docs/development.md quotes no command in Test Suites")
+	for _, command := range commands {
+		require.NotContains(t, command, "-diagnostic-spill", "the reporter usage example is not a gate")
+	}
+	gates := checkQuotedCommands(t, "docs/development.md", commands, string(makefileBytes), required, true)
+	for _, gate := range []string{"vet", "lint", "test"} {
+		require.True(t, gates[gate], "docs/development.md does not cover %s in Test Suites", gate)
+	}
 }
 
 func TestCheckQuotedCommands(t *testing.T) {
@@ -1207,7 +1345,7 @@ func TestCheckQuotedCommands(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gates, problems := quotedCommandProblems("test input", tt.scripts, tt.makefile, required)
+			gates, problems := quotedCommandProblems("test input", tt.scripts, tt.makefile, required, false)
 			if tt.wantProblem == "" {
 				require.Empty(t, problems)
 			} else {
@@ -1227,7 +1365,7 @@ func TestCheckQuotedCommands(t *testing.T) {
 		text := "## Checks\n\n```sh\nmake vet\n```\n\nThen:\n\n```bash\ngo test ./...\n```\n\n- [x] `go test ./... ./.github/scripts/testreport`\n"
 		section := readMarkdownSection("doc.md", text, "## Checks")
 		require.Empty(t, section.problems)
-		_, problems := quotedCommandProblems("doc.md", append(slices.Clone(section.scripts), section.spans...), makefile, required)
+		_, problems := quotedCommandProblems("doc.md", append(slices.Clone(section.scripts), section.spans...), makefile, required, false)
 		require.Len(t, problems, 2, "%v", problems)
 		require.Contains(t, problems[0], `quotes "go test ./..." without -race -count=1`)
 		require.Contains(t, problems[1], `quotes "go test ./... ./.github/scripts/testreport" without -race -count=1`)
@@ -1241,7 +1379,7 @@ func TestCheckQuotedCommands(t *testing.T) {
 		checklist := readMarkdownSection("CRLF input", text, "## Checklist")
 		require.Empty(t, checklist.problems)
 		require.Equal(t, []string{"make test"}, checklist.spans)
-		gates, problems := quotedCommandProblems("CRLF input", section.scripts, makefile, required)
+		gates, problems := quotedCommandProblems("CRLF input", section.scripts, makefile, required, false)
 		require.Empty(t, problems)
 		require.True(t, gates["build"])
 	})

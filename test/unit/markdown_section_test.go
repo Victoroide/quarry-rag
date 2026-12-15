@@ -34,9 +34,20 @@ type markdownSection struct {
 // those of their continuation lines, are collected in order. source names the
 // document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
+	return readMarkdown(source, text, heading, false)
+}
+
+// readMarkdownTree reads like readMarkdownSection, but the section also covers
+// the subsections under the heading: it ends at the next heading of the same or
+// a higher level.
+func readMarkdownTree(source, text, heading string) markdownSection {
+	return readMarkdown(source, text, heading, true)
+}
+
+func readMarkdown(source, text, heading string, subsections bool) markdownSection {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	text = strings.TrimSuffix(text, "\n")
-	r := &sectionReader{source: source, heading: heading}
+	r := &sectionReader{source: source, heading: heading, subsections: subsections, level: headingLevel(heading)}
 	for line := range strings.SplitSeq(text, "\n") {
 		r.read(line)
 	}
@@ -60,6 +71,8 @@ type markdownItem struct {
 
 type sectionReader struct {
 	source, heading string
+	subsections     bool
+	level           int
 
 	found     bool
 	inSection bool
@@ -85,6 +98,10 @@ func (r *sectionReader) read(line string) {
 		return
 	}
 	if markdownHeadingLine.MatchString(line) {
+		if r.inSection && r.subsections && headingLevel(line) > r.level {
+			r.item, r.list, r.afterGap = nil, false, false
+			return
+		}
 		r.inSection = strings.TrimSpace(line) == r.heading
 		r.found = r.found || r.inSection
 		r.item, r.list, r.afterGap = nil, false, false
@@ -211,6 +228,12 @@ func (r *sectionReader) finish() markdownSection {
 		r.out.spans = append(r.out.spans, markdownCodeSpans(strings.Join(item.text, " "))...)
 	}
 	return r.out
+}
+
+// headingLevel returns the number of # characters that open an ATX heading line.
+func headingLevel(line string) int {
+	trimmed := strings.TrimLeft(line, " ")
+	return len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
 }
 
 // markdownIndent returns the width of the leading whitespace of line, with tabs
@@ -494,6 +517,26 @@ func TestReadMarkdownSection(t *testing.T) {
 	}
 }
 
+func TestReadMarkdownTree(t *testing.T) {
+	text := "## Suites\n```sh\nmake vet\n```\n### 1. Unit\n```sh\ngo test ./...\n```\n#### Deeper\n```bash\nmake lint\n```\n```\nunlabeled\n```\n## After\n```sh\nmake test\n```\n"
+	got := readMarkdownTree("doc.md", text, "## Suites")
+	require.Equal(t, []string{"make vet", "go test ./...", "make lint"}, got.scripts)
+	require.Len(t, got.problems, 1)
+	require.Contains(t, got.problems[0], "unlabeled code block after ## Suites")
+
+	flat := readMarkdownSection("doc.md", text, "## Suites")
+	require.Equal(t, []string{"make vet"}, flat.scripts)
+
+	t.Run("a same level heading ends the section", func(t *testing.T) {
+		got := readMarkdownTree("doc.md", "### A\n```sh\nmake vet\n```\n#### B\n```sh\nmake lint\n```\n### C\n```sh\nmake test\n```\n## D\n```sh\nmake ci\n```\n", "### A")
+		require.Equal(t, []string{"make vet", "make lint"}, got.scripts)
+	})
+	t.Run("items after a subheading are read", func(t *testing.T) {
+		got := readMarkdownTree("doc.md", "## A\n- [ ] `make vet`\n### B\n- [x] `make lint`\n## C\n- [ ] `make test`\n", "## A")
+		require.Equal(t, []string{"make vet", "make lint"}, got.spans)
+	})
+}
+
 func FuzzReadMarkdownSection(f *testing.F) {
 	for _, seed := range []string{
 		"",
@@ -519,6 +562,15 @@ func FuzzReadMarkdownSection(f *testing.F) {
 		}
 		for _, span := range got.spans {
 			require.NotContains(t, span, "\n")
+		}
+
+		tree := readMarkdownTree("fuzz.md", text, "## Checks")
+		require.Equal(t, tree, readMarkdownTree("fuzz.md", text, "## Checks"), "tree reader is not deterministic")
+		require.GreaterOrEqual(t, len(tree.scripts)+len(tree.problems), len(got.scripts)+len(got.problems), "subsections removed commands")
+		for _, script := range tree.scripts {
+			for line := range strings.SplitSeq(script, "\n") {
+				require.Contains(t, normalized, line, "script line is not in the text")
+			}
 		}
 	})
 }

@@ -6,6 +6,7 @@ Notable changes are grouped by release.
 
 ### Documentation
 
+- The short unit suite command in the development guide also tests the CI race reporter, which Go's `./...` pattern skips.
 - Clarify the public probes and the optional metrics listener in the security policy.
 - Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check.
 
