@@ -11,6 +11,7 @@ Notable changes are grouped by release.
 
 ### Added
 
+- CI builds the Docker `test` and `lint` stages, so a change to their commands runs before merge.
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it.
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; pooled connections recheck the schema when acquired.
 - Chat token counting is checked against split boundaries and token counts recorded from tiktoken 0.14.0 for `cl100k_base` and `o200k_base`.
