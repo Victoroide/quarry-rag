@@ -488,6 +488,25 @@ func TestReindexHostedChunkPositionPostgresSnapshot(t *testing.T) {
 	require.Equal(t, 1.0, coverage["profile_coverage"])
 }
 
+// fullQueryFixtures holds query vectors for every chunk of every completed document, embedded with sourceModel for
+// both sides of the comparison.
+func fullQueryFixtures(f *fixture, profileHash string) queryFixtures {
+	fixtures := queryFixtures{SourceProfile: profileHash, TargetProfile: profileHash, Queries: map[string]queryVectors{}}
+	for _, doc := range f.docs {
+		if doc.Status != "completed" {
+			continue
+		}
+		for _, chunk := range f.chunks[doc.ID] {
+			fixtures.Queries[string(chunk.ID)] = queryVectors{
+				TextHash: fmt.Sprintf("%x", sha256.Sum256([]byte(chunk.Text))),
+				Source:   embedWith(sourceModel, chunk.Text),
+				Target:   embedWith(sourceModel, chunk.Text),
+			}
+		}
+	}
+	return fixtures
+}
+
 func TestStageWithAnUnknownProfileRecomputesWithinTheBudget(t *testing.T) {
 	f := newFixture(t)
 	h := newHarness(t, f, "postgres")
@@ -512,19 +531,7 @@ func TestStageWithAnUnknownProfileRecomputesWithinTheBudget(t *testing.T) {
 	require.Equal(t, true, sample["source_profile_query_only"])
 	profileHash := testProfile(sourceModel).Hash()
 	require.Equal(t, profileHash, sample["source_profile_hash"])
-	fixtures := queryFixtures{SourceProfile: profileHash, TargetProfile: profileHash, Queries: map[string]queryVectors{}}
-	for _, doc := range f.docs {
-		if doc.Status != "completed" {
-			continue
-		}
-		for _, chunk := range f.chunks[doc.ID] {
-			fixtures.Queries[string(chunk.ID)] = queryVectors{
-				TextHash: fmt.Sprintf("%x", sha256.Sum256([]byte(chunk.Text))),
-				Source:   embedWith(sourceModel, chunk.Text),
-				Target:   embedWith(sourceModel, chunk.Text),
-			}
-		}
-	}
+	fixtures := fullQueryFixtures(f, profileHash)
 	verify.QueryFixtures = filepath.Join(h.dir, "queries.json")
 	writeFixtures := func(input queryFixtures) {
 		t.Helper()
