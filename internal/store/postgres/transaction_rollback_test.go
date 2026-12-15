@@ -1217,23 +1217,58 @@ func TestInsertChunksRollsBackAfterCancellation(t *testing.T) {
 func TestLegacyReservationRollback(t *testing.T) {
 	parallelDatabaseTest(t)
 
-	t.Run("canceled before begin", func(t *testing.T) {
-		parallelDatabaseTest(t)
-		c, observer, ctx := ingestRollbackDatabase(t, ingestTxTracer{})
-		id := jobsAccept(t, c, "legacy canceled before begin")
-		trace := &ingestTxTrace{}
-		canceled, cancel := context.WithCancel(context.WithValue(ctx, ingestTraceKey{}, trace))
-		cancel()
-		err := c.WithLegacyDeletion(ctx, id, func(store domain.LegacyDocumentStore) error {
-			_, prepErr := store.PrepareLegacyDeletion(canceled, id, domain.LegacyDeletionSpec{})
-			return prepErr
+	for _, tc := range []struct {
+		name   string
+		done   func(context.Context) (context.Context, context.CancelFunc)
+		wanted error
+	}{
+		{
+			name: "canceled before begin",
+			done: func(parent context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(parent)
+				cancel()
+				return ctx, cancel
+			},
+			wanted: context.Canceled,
+		},
+		{
+			name: "deadline before begin",
+			done: func(parent context.Context) (context.Context, context.CancelFunc) {
+				return context.WithDeadline(parent, time.Now().Add(-time.Second))
+			},
+			wanted: context.DeadlineExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parallelDatabaseTest(t)
+			c, observer, ctx := ingestRollbackDatabase(t, ingestTxTracer{})
+			id := jobsAccept(t, c, "legacy "+tc.name)
+			wantIncarnation := storedIncarnation(t, c, id)
+			trace := &ingestTxTrace{}
+			done, cancel := tc.done(context.WithValue(ctx, ingestTraceKey{}, trace))
+			defer cancel()
+			err := c.WithLegacyDeletion(ctx, id, func(store domain.LegacyDocumentStore) error {
+				session := store.(*legacyDeletion)
+				conn := session.conn
+				require.NotNil(t, conn)
+
+				_, prepErr := store.PrepareLegacyDeletion(done, id, domain.LegacyDeletionSpec{})
+				require.ErrorIs(t, prepErr, tc.wanted)
+				require.Same(t, conn, session.conn)
+				require.False(t, conn.IsClosed(), "a done context must not end the session")
+
+				target, nextErr := store.PrepareLegacyDeletion(ctx, id, domain.LegacyDeletionSpec{})
+				require.NoError(t, nextErr)
+				require.Equal(t, wantIncarnation, target.Incarnation)
+				return prepErr
+			})
+			require.ErrorIs(t, err, tc.wanted)
+			require.Empty(t, trace.rollbacks)
+			require.Zero(t, trace.commits)
+			require.Zero(t, c.Pool.Stat().AcquiredConns())
+			requireTryLock(ctx, t, observer, `SELECT pg_try_advisory_xact_lock($1)`, false, DeletionActivationLockID)
 		})
-		require.ErrorIs(t, err, context.Canceled)
-		require.Empty(t, trace.rollbacks)
-		require.Zero(t, trace.commits)
-		require.Zero(t, c.Pool.Stat().AcquiredConns())
-		requireTryLock(ctx, t, observer, `SELECT pg_try_advisory_xact_lock($1)`, false, DeletionActivationLockID)
-	})
+	}
 
 	t.Run("refusal keeps the session", func(t *testing.T) {
 		parallelDatabaseTest(t)
