@@ -167,6 +167,7 @@ func poolConfig(url string) (*pgxpool.Config, error) {
 	if config.ConnConfig.RuntimeParams["statement_timeout"] == "" {
 		config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	}
+	config.ConnConfig.DialFunc = addressFreeDial(config.ConnConfig.DialFunc)
 	return config, nil
 }
 
