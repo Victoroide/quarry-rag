@@ -1186,6 +1186,8 @@ func TestCheckQuotedCommands(t *testing.T) {
 		"\ttime go test -race -count=1 ./... ./.github/scripts/testreport",
 		"elsewhere:",
 		"\tenv -C tools $(MAKE) vet",
+		"dry:",
+		"\t$(MAKE) -n vet",
 	}, "\n")
 	tests := []struct {
 		name        string
@@ -1439,6 +1441,61 @@ func TestCheckQuotedCommands(t *testing.T) {
 			wantNoGates: []string{"vet"},
 		},
 	}
+	for _, quoted := range []string{
+		"make -n vet",
+		"make --dry-run test",
+		"make --dry vet",
+		"make -q lint",
+		"make -t test",
+		"make -v vet",
+		"make --help vet",
+		"make -kn vet",
+		"time make -n vet",
+	} {
+		tests = append(tests, struct {
+			name        string
+			scripts     []string
+			makefile    string
+			wantGates   []string
+			wantNoGates []string
+			wantProblem string
+		}{
+			name:        "make call that runs no recipe: " + quoted,
+			scripts:     []string{quoted},
+			makefile:    makefile,
+			wantProblem: "which runs no recipe",
+			wantNoGates: []string{"vet", "lint", "test"},
+		})
+	}
+	for _, quoted := range []string{"make -p vet", "make --print-data-base vet"} {
+		tests = append(tests, struct {
+			name        string
+			scripts     []string
+			makefile    string
+			wantGates   []string
+			wantNoGates []string
+			wantProblem string
+		}{
+			name:      "make call that prints the database still runs the recipe: " + quoted,
+			scripts:   []string{quoted},
+			makefile:  makefile,
+			wantGates: []string{"vet"},
+		})
+	}
+	tests = append(tests, struct {
+		name        string
+		scripts     []string
+		makefile    string
+		wantGates   []string
+		wantNoGates []string
+		wantProblem string
+	}{
+		name:        "make target whose recipe runs no recipe",
+		scripts:     []string{"make dry"},
+		makefile:    makefile,
+		wantProblem: `quotes "make dry": make target "dry" uses -n, which runs no recipe`,
+		wantNoGates: []string{"vet"},
+	})
 	for _, quoted := range []string{
 		"time go test ./...",
 		"env go test ./...",
