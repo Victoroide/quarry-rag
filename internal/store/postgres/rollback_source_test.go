@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,8 @@ import (
 const pgxImportPath = "github.com/jackc/pgx/v5"
 
 // uncheckedRollbacks scans files for transactions that roll back on an
-// unbounded or caller-canceled context, or delegate rollback to pgx.BeginFunc
+// unbounded or caller-canceled context, call Rollback as a method value, as a
+// method expression or without a context, or delegate rollback to pgx.BeginFunc
 // or pgx.BeginTxFunc.
 func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []string, checked int) {
 	info := resolveIdentifiers(fset, files)
@@ -42,8 +44,10 @@ func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []st
 				}
 				if node.Sel.Name == "Rollback" {
 					if call, ok := stack[len(stack)-2].(*ast.CallExpr); !ok || call.Fun != node {
-						violations = append(violations, fmt.Sprintf("%s: Rollback is used as a method value; call it with a bounded context",
-							fset.Position(node.Pos())))
+						if !isMethodExprCallTarget(stack, node) {
+							violations = append(violations, fmt.Sprintf("%s: Rollback is used as a method value; call it with a bounded context",
+								fset.Position(node.Pos())))
+						}
 					}
 				}
 			case *ast.Ident:
@@ -52,8 +56,21 @@ func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []st
 						fset.Position(node.Pos()), node.Name))
 				}
 			case *ast.CallExpr:
-				sel, ok := node.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "Rollback" || len(node.Args) != 1 {
+				sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Rollback" {
+					return true
+				}
+				if len(node.Args) != 1 {
+					checked++
+					form := "called as a method expression"
+					if len(node.Args) == 0 {
+						form = "called without a context"
+					}
+					violations = append(violations, fmt.Sprintf("%s: Rollback is %s; call tx.Rollback with a bounded context",
+						fset.Position(node.Pos()), form))
+					return true
+				}
+				if node.Fun != sel {
 					return true
 				}
 				checked++
@@ -65,6 +82,19 @@ func uncheckedRollbacks(fset *token.FileSet, files []*ast.File) (violations []st
 		})
 	}
 	return violations, checked
+}
+
+// isMethodExprCallTarget reports whether sel is the parenthesized callee of an
+// enclosing CallExpr already reported for its argument count.
+func isMethodExprCallTarget(stack []ast.Node, sel *ast.SelectorExpr) bool {
+	for i := len(stack) - 2; i >= 0; i-- {
+		if _, ok := stack[i].(*ast.ParenExpr); ok {
+			continue
+		}
+		call, ok := stack[i].(*ast.CallExpr)
+		return ok && ast.Unparen(call.Fun) == sel && len(call.Args) != 1
+	}
+	return false
 }
 
 // ctxBinding is one place that sets a context variable.
@@ -94,8 +124,14 @@ type contextFacts struct {
 	calledLits map[*ast.FuncLit]bool
 	// gotoLoops maps each function to the spans of its backward goto loops.
 	gotoLoops map[ast.Node][]gotoLoop
+	// rebinds marks cancel identifier nodes on the left-hand side of a bounded
+	// context assignment so they are not recorded as cancel uses.
+	rebinds map[*ast.Ident]bool
 }
 
+// collectContextFacts records context bindings, address-taking, cancel uses,
+// and backward goto loops across files. The cancel slot of a bounded rebinding
+// is not recorded as a cancel use.
 func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
 	facts := &contextFacts{
 		bindings:     map[types.Object][]ctxBinding{},
@@ -104,6 +140,7 @@ func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
 		deferredLits: map[*ast.FuncLit]*ast.DeferStmt{},
 		calledLits:   map[*ast.FuncLit]bool{},
 		gotoLoops:    backwardGotoLoops(files),
+		rebinds:      map[*ast.Ident]bool{},
 	}
 	for _, file := range files {
 		ctxPkg := importName(file, "context")
@@ -165,6 +202,9 @@ func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
 					if b.bounded && len(node.Lhs) == 2 {
 						if cancel, ok := node.Lhs[1].(*ast.Ident); ok && cancel.Name != "_" {
 							b.cancel = identObject(info, cancel)
+							if b.cancel != nil {
+								facts.rebinds[cancel] = true
+							}
 						}
 					}
 					bind(id, b)
@@ -193,6 +233,9 @@ func collectContextFacts(files []*ast.File, info *types.Info) *contextFacts {
 					}
 				}
 			case *ast.Ident:
+				if facts.rebinds[node] {
+					return true
+				}
 				obj := info.Uses[node]
 				if obj == nil {
 					return true
@@ -351,6 +394,7 @@ func TestRollbackSourceCheck(t *testing.T) {
 		srcs           []string
 		wantViolations int
 		wantChecked    int
+		wantMessages   []string
 	}{
 		{
 			name: "caller context",
@@ -917,6 +961,137 @@ L:
 			wantViolations: 0,
 			wantChecked:    1,
 		},
+		{
+			name: "zero-argument call",
+			src: `package p
+type T struct{}
+func (T) Rollback() error { return nil }
+func f(t T) {
+	_ = t.Rollback()
+}`,
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"Rollback is called without a context"},
+		},
+		{
+			name: "database/sql rollback",
+			src: `package p
+import "database/sql"
+func f(tx *sql.Tx) {
+	_ = tx.Rollback()
+}`,
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"Rollback is called without a context"},
+		},
+		{
+			name: "parenthesized zero-argument call",
+			src: `package p
+type T struct{}
+func (T) Rollback() error { return nil }
+func f(t T) {
+	_ = (t.Rollback)()
+}`,
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"Rollback is called without a context"},
+		},
+		{
+			name: "method expression with a bounded context",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_ = pgx.Tx.Rollback(tx, c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"called as a method expression"},
+		},
+		{
+			name: "method expression with the caller context",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	_ = pgx.Tx.Rollback(tx, ctx)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"called as a method expression"},
+		},
+		{
+			name: "parenthesized method expression",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	_ = (pgx.Tx.Rollback)(tx, ctx)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"called as a method expression"},
+		},
+		{
+			name: "method expression of a local type",
+			src: rollbackSource(`type T struct{}
+func (T) Rollback(context.Context) error { return nil }
+func f(ctx context.Context) {
+	_ = T.Rollback(T{}, ctx)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"called as a method expression"},
+		},
+		{
+			name: "pointer method expression",
+			src: rollbackSource(`type T struct{}
+func (*T) Rollback(context.Context) error { return nil }
+func f(ctx context.Context) {
+	_ = (*T).Rollback(&T{}, ctx)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+			wantMessages:   []string{"called as a method expression"},
+		},
+		{
+			name: "method expression stored, not called",
+			src: rollbackSource(`func f() {
+	fn := pgx.Tx.Rollback
+	_ = fn
+}`),
+			wantViolations: 1,
+			wantChecked:    0,
+			wantMessages:   []string{"used as a method value"},
+		},
+		{
+			name: "reassigned cancel with its own defers",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_ = tx.Rollback(c)
+	c, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 0,
+			wantChecked:    2,
+		},
+		{
+			name: "reassigned cancel called early",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	c, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	cancel()
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
+		{
+			name: "reassignment of cancel to another value",
+			src: rollbackSource(`func f(ctx context.Context, tx pgx.Tx) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	cancel = func() {}
+	_ = tx.Rollback(c)
+}`),
+			wantViolations: 1,
+			wantChecked:    1,
+		},
 	}
 
 	for _, tc := range cases {
@@ -936,6 +1111,12 @@ L:
 			violations, checked := uncheckedRollbacks(fset, files)
 			require.Len(t, violations, tc.wantViolations, "violations: %v", violations)
 			require.Equal(t, tc.wantChecked, checked)
+			if len(tc.wantMessages) > 0 {
+				require.Len(t, violations, len(tc.wantMessages))
+				for i, message := range tc.wantMessages {
+					require.True(t, strings.Contains(violations[i], message), "violation %d: %s", i, violations[i])
+				}
+			}
 		})
 	}
 }
