@@ -114,10 +114,12 @@ func parseVMHWM(status []byte) (uint64, error) {
 // BenchmarkDiagnosticSpillPeakRSS runs each input in fresh Linux reporter
 // processes. One child measures its own peak resident set size from VmHWM in
 // /proc/self/status, because the usage reported for a child also counts the
-// parent's image that execve replaced. The guard fails when the 128 MiB peak
-// exceeds the 16 MiB peak by more than 32 MiB; across five -benchtime=1x runs
-// on linux/arm64 (10-core Apple M5), peaks spread by about 2 to 3 MiB.
-// Allocation counts are measured in a second child process.
+// parent's image that execve replaced; the guard fails when the 128 MiB peak
+// exceeds the 16 MiB peak by more than 32 MiB. A second child counts allocated
+// bytes with the collector off. Measured across five -benchtime=1x runs on
+// linux/arm64 (10-core Apple M5), peaks spread by about 2 MiB (16 MiB: 2,064
+// KiB; 128 MiB: 2,224 KiB) and allocation counts spread by at most 22 KiB
+// (16 MiB: 6 KiB; 128 MiB: 22 KiB; delta: 17 KiB).
 func BenchmarkDiagnosticSpillPeakRSS(b *testing.B) {
 	const maxRSSIncreaseKiB int64 = 32 * 1024
 	var small, large reporterUsage
@@ -147,10 +149,16 @@ type reporterUsage struct {
 	allocBytes uint64
 }
 
+const (
+	peakReporterEntry  = "^TestDiagnosticSpillPeakProcess$"
+	allocReporterEntry = "^TestDiagnosticSpillProcess$"
+)
+
 func rssDeltaKiB(b *testing.B, small, large uint64) int64 {
 	b.Helper()
 	if large >= small {
 		diff := large - small
+		// VmHWM values fit in KiB uint64; bound the conversion for gosec.
 		if diff > math.MaxInt64 {
 			b.Fatalf("peak RSS delta out of range: small=%d KiB, large=%d KiB", small, large)
 			return 0
@@ -158,6 +166,7 @@ func rssDeltaKiB(b *testing.B, small, large uint64) int64 {
 		return int64(diff)
 	}
 	diff := small - large
+	// VmHWM values fit in KiB uint64; bound the conversion for gosec.
 	if diff > math.MaxInt64 {
 		b.Fatalf("peak RSS delta out of range: small=%d KiB, large=%d KiB", small, large)
 		return 0
@@ -165,28 +174,27 @@ func rssDeltaKiB(b *testing.B, small, large uint64) int64 {
 	return -int64(diff)
 }
 
-func reporterCommand(ctx context.Context, entry, fileVar, file string, extraEnv ...string) *exec.Cmd {
+func reporterCommand(ctx context.Context, entry, fileVar, file string) *exec.Cmd {
 	var cmd *exec.Cmd
 	switch entry {
-	case "^TestDiagnosticSpillPeakProcess$":
-		cmd = exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestDiagnosticSpillPeakProcess$")
-	case "^TestDiagnosticSpillProcess$":
-		cmd = exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestDiagnosticSpillProcess$")
+	case peakReporterEntry:
+		cmd = exec.CommandContext(ctx, "/proc/self/exe", "-test.run="+peakReporterEntry)
+	case allocReporterEntry:
+		cmd = exec.CommandContext(ctx, "/proc/self/exe", "-test.run="+allocReporterEntry)
 	default:
 		panic("unexpected reporter test entry: " + entry)
 	}
 	// The last value of a repeated variable wins, so an inherited file variable cannot redirect the count.
 	cmd.Env = append(os.Environ(), reportProcess+"=1", fileVar+"="+file)
-	cmd.Env = append(cmd.Env, extraEnv...)
 	return cmd
 }
 
 // runReporterChild runs one reporter process on a generated stream of the
 // given size and returns the count it wrote to the file named by fileVar.
-func runReporterChild(b *testing.B, mebibytes int, entry, fileVar string, extraEnv ...string) uint64 {
+func runReporterChild(b *testing.B, mebibytes int, entry, fileVar string) uint64 {
 	b.Helper()
 	file := filepath.Join(b.TempDir(), "count")
-	cmd := reporterCommand(b.Context(), entry, fileVar, file, extraEnv...)
+	cmd := reporterCommand(b.Context(), entry, fileVar, file)
 	input := newVolumeReader(mebibytes, false)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, io.Discard, io.Discard
 	var exited *exec.ExitError
@@ -203,8 +211,8 @@ func runReporterChild(b *testing.B, mebibytes int, entry, fileVar string, extraE
 
 func diagnosticUsage(b *testing.B, mebibytes int) reporterUsage {
 	b.Helper()
-	peak := runReporterChild(b, mebibytes, "^TestDiagnosticSpillPeakProcess$", reportPeakFile)
-	allocated := runReporterChild(b, mebibytes, "^TestDiagnosticSpillProcess$", reportAllocFile)
+	peak := runReporterChild(b, mebibytes, peakReporterEntry, reportPeakFile)
+	allocated := runReporterChild(b, mebibytes, allocReporterEntry, reportAllocFile)
 	if peak == 0 {
 		b.Fatalf("%d MiB reporter reported a zero peak resident set size", mebibytes)
 	}
@@ -312,7 +320,7 @@ func TestParseVMHWM(t *testing.T) {
 
 func runPeakReport(t *testing.T, peakFile string) (status int, stderr string) {
 	t.Helper()
-	cmd := reporterCommand(t.Context(), "^TestDiagnosticSpillPeakProcess$", reportPeakFile, peakFile)
+	cmd := reporterCommand(t.Context(), peakReporterEntry, reportPeakFile, peakFile)
 	var diagnostics bytes.Buffer
 	cmd.Stdin = strings.NewReader(stream(t,
 		event{Action: "output", Package: "a", Test: "TestA", Output: "test output\n"},
@@ -333,10 +341,14 @@ func runPeakReport(t *testing.T, peakFile string) (status int, stderr string) {
 }
 
 func TestPeakReportWritesPeak(t *testing.T) {
-	t.Setenv(reportPeakFile, filepath.Join(t.TempDir(), "inherited"))
+	inherited := filepath.Join(t.TempDir(), "inherited")
+	t.Setenv(reportPeakFile, inherited)
 	path := filepath.Join(t.TempDir(), "peak")
 	if status, stderr := runPeakReport(t, path); status != 0 {
 		t.Fatalf("peak reporter exit %d, stderr %q", status, stderr)
+	}
+	if _, err := os.Stat(inherited); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inherited peak file %q exists or was inaccessible: %v", inherited, err)
 	}
 	peak, err := readCount(path)
 	if err != nil || peak == 0 {
@@ -359,7 +371,7 @@ func TestDiagnosticSpillPeakExcludesParent(t *testing.T) {
 		ballast[i] = 1
 	}
 	peakFile := filepath.Join(t.TempDir(), "peak")
-	cmd := reporterCommand(t.Context(), "^TestDiagnosticSpillPeakProcess$", reportPeakFile, peakFile)
+	cmd := reporterCommand(t.Context(), peakReporterEntry, reportPeakFile, peakFile)
 	input := newVolumeReader(1, false)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, io.Discard, io.Discard
 	var exited *exec.ExitError
