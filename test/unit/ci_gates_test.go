@@ -898,18 +898,26 @@ func TestContributorChecksNameHiddenPackages(t *testing.T) {
 	require.Greater(t, localSetupStart, prerequisitesStart, "CONTRIBUTING.md has no local setup section")
 	require.Contains(t, contributingText[prerequisitesStart:localSetupStart], "- make,")
 
-	contributing, ok := markdownFencedBlock(contributingText, "## Checks", "sh")
-	require.True(t, ok, "no `sh` block after ## Checks")
-	contributingGates := checkQuotedCommands(t, "CONTRIBUTING.md", []string{contributing}, makefile, required)
+	contributing := readMarkdownSection("CONTRIBUTING.md", contributingText, "## Checks")
+	for _, problem := range contributing.problems {
+		t.Error(problem)
+	}
+	contributingCommands := append(slices.Clone(contributing.scripts), contributing.spans...)
+	require.NotEmpty(t, contributingCommands, "CONTRIBUTING.md quotes no command after ## Checks")
+	contributingGates := checkQuotedCommands(t, "CONTRIBUTING.md", contributingCommands, makefile, required)
 	for _, gate := range []string{"build", "vet", "lint", "test"} {
 		require.True(t, contributingGates[gate], "CONTRIBUTING.md does not cover %s", gate)
 	}
 
 	templateBytes, err := os.ReadFile("../../.github/PULL_REQUEST_TEMPLATE.md")
 	require.NoError(t, err)
-	template := markdownCodeSpans(string(templateBytes), "## Checklist")
-	require.NotEmpty(t, template, "no code spans after ## Checklist")
-	templateGates := checkQuotedCommands(t, ".github/PULL_REQUEST_TEMPLATE.md", template, makefile, required)
+	template := readMarkdownSection(".github/PULL_REQUEST_TEMPLATE.md", string(templateBytes), "## Checklist")
+	for _, problem := range template.problems {
+		t.Error(problem)
+	}
+	templateCommands := append(slices.Clone(template.scripts), template.spans...)
+	require.NotEmpty(t, templateCommands, "pull request template quotes no command after ## Checklist")
+	templateGates := checkQuotedCommands(t, ".github/PULL_REQUEST_TEMPLATE.md", templateCommands, makefile, required)
 	for _, gate := range []string{"lint", "test"} {
 		require.True(t, templateGates[gate], "pull request template does not cover %s", gate)
 	}
@@ -927,74 +935,6 @@ func TestDevelopmentDocsPlaceContributorChecksAfterHiddenPackageRule(t *testing.
 	sameRuleStart := strings.Index(development, sameRule)
 	require.Greater(t, sameRuleStart, hiddenPackageEnd, "development guide has no contributor-check reference")
 	require.Empty(t, strings.TrimSpace(development[hiddenPackageEnd+len(hiddenPackageSentence):sameRuleStart]))
-}
-
-func markdownFencedBlock(text, heading, lang string) (string, bool) {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	afterHeading := false
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		if !afterHeading {
-			afterHeading = line == heading
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
-			return "", false
-		}
-		if !strings.HasPrefix(line, "```") {
-			continue
-		}
-		if strings.TrimSpace(strings.TrimPrefix(line, "```")) != lang {
-			for i++; i < len(lines); i++ {
-				if strings.TrimSpace(lines[i]) == "```" {
-					break
-				}
-			}
-			continue
-		}
-		var block []string
-		for i++; i < len(lines); i++ {
-			if strings.TrimSpace(lines[i]) == "```" {
-				return strings.Join(block, "\n"), true
-			}
-			block = append(block, lines[i])
-		}
-		return "", false
-	}
-	return "", false
-}
-
-func markdownCodeSpans(text, heading string) []string {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	afterHeading := false
-	var spans []string
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if !afterHeading {
-			afterHeading = trimmed == heading
-			continue
-		}
-		if strings.HasPrefix(trimmed, "#") {
-			break
-		}
-		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "- [ ]") {
-			continue
-		}
-		for rest := line; ; {
-			start := strings.IndexByte(rest, '`')
-			if start < 0 {
-				break
-			}
-			rest = rest[start+1:]
-			end := strings.IndexByte(rest, '`')
-			if end < 0 {
-				break
-			}
-			spans = append(spans, rest[:end])
-			rest = rest[end+1:]
-		}
-	}
-	return spans
 }
 
 func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile string, required []string) map[string]bool {
@@ -1157,11 +1097,14 @@ func TestCheckQuotedCommands(t *testing.T) {
 	}
 
 	t.Run("crlf", func(t *testing.T) {
-		contributing, ok := markdownFencedBlock("## Checks\r\n\r\n```sh\r\ngo build ./... ./.github/scripts/testreport\r\n```\r\n", "## Checks", "sh")
-		require.True(t, ok)
-		require.Equal(t, "go build ./... ./.github/scripts/testreport", contributing)
-		require.Equal(t, []string{"make test"}, markdownCodeSpans("## Checklist\r\n- [ ] `make test` passes.\r\n", "## Checklist"))
-		gates, problems := quotedCommandProblems("CRLF input", []string{contributing}, makefile, required)
+		text := "## Checks\r\n\r\n```sh\r\ngo build ./... ./.github/scripts/testreport\r\n```\r\n\r\n## Checklist\r\n- [ ] `make test` passes.\r\n"
+		section := readMarkdownSection("CRLF input", text, "## Checks")
+		require.Empty(t, section.problems)
+		require.Equal(t, []string{"go build ./... ./.github/scripts/testreport"}, section.scripts)
+		checklist := readMarkdownSection("CRLF input", text, "## Checklist")
+		require.Empty(t, checklist.problems)
+		require.Equal(t, []string{"make test"}, checklist.spans)
+		gates, problems := quotedCommandProblems("CRLF input", section.scripts, makefile, required)
 		require.Empty(t, problems)
 		require.True(t, gates["build"])
 	})
