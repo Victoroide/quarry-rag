@@ -45,8 +45,10 @@ const (
 // schema first in its search path, keeps the rest of the login's own path, and
 // is refused when the schema is not the first usable one. Each pooled
 // connection also rechecks the schema when it is handed out, at the cost of one
-// round trip, and is closed when the schema no longer resolves first. Options
-// that prepare connections must set PrepareConn, which runs after that check.
+// round trip, and is closed when the schema no longer resolves first. The check
+// replaces pgxpool's liveness ping of idle connections, unless an option sets
+// ShouldPing or the configuration sets pool_ping_timeout. Options that prepare
+// connections must set PrepareConn, which runs after that check.
 func NewClientWithSchema(ctx context.Context, databaseURL, schema string, opts ...Option) (*Client, error) {
 	return newBoundClient(ctx, databaseURL, schema, poolConfig, opts)
 }
@@ -92,8 +94,19 @@ func bindMetadataSchemaConfig(ctx context.Context, poolConfig *pgxpool.Config, s
 	poolConfig.ConnConfig.RuntimeParams["search_path"] = metadataSearchPathValue(schema, probed)
 	poolConfig.ConnConfig.AfterConnect = requireCurrentSchema(schema, poolConfig.ConnConfig.AfterConnect)
 	poolConfig.PrepareConn = requirePooledSchema(schema, poolConfig.PrepareConn)
+	if poolConfig.ShouldPing == nil && poolConfig.PingTimeout == 0 {
+		// The schema check fails on a broken connection, which the pool then
+		// replaces as after a failed ping, so the ping would only add a round
+		// trip. A ping timeout keeps the ping: it bounds a stalled connection
+		// separately from the caller's deadline.
+		poolConfig.ShouldPing = skipLivenessPing
+	}
 	return nil
 }
+
+// skipLivenessPing disables pgxpool's liveness ping when the pooled schema
+// check runs on every acquisition.
+func skipLivenessPing(context.Context, pgxpool.ShouldPingParams) bool { return false }
 
 func probeSearchPath(ctx context.Context, connConfig *pgx.ConnConfig) (string, error) {
 	// The probe is set mode's first connection. It reports failures as the
