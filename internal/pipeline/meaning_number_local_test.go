@@ -456,7 +456,7 @@ func TestLocalNumberReplacementClauses(t *testing.T) {
 }
 
 // TestLocalNumberReplacementLineView covers stored source lines, which bound
-// anchors like clauses. A line that starts with a digit continues the line
+// anchors like clauses. A line that starts with a number continues the line
 // before it.
 func TestLocalNumberReplacementLineView(t *testing.T) {
 	lines := func(rows string) string { return numberPairPrefix + "\n" + rows + "\nEnd of table." }
@@ -467,6 +467,7 @@ func TestLocalNumberReplacementLineView(t *testing.T) {
 		{"rows reordered", lines("Fee 10\nFee 20\nTax 30"), lines("Fee 20\nFee 10\nTax 30"), false},
 		{"value moved to another label", lines("Fee 10\nFee 20\nTax 30"), lines("Fee 10\nTax 20\nFee 30"), true},
 		{"wrapped number keeps its label", numberPairPrefix + "Section\n4.2 requires signoff.", numberPairPrefix + "Section\n2.4 requires signoff.", true},
+		{"wrapped signed number keeps its label", numberPairPrefix + "Store at\n-5 degrees now.", numberPairPrefix + "Store at\n5 degrees now.", true},
 		{"bullet rows reordered", lines("- Fee 10\n- Fee 20\n- Tax 30"), lines("- Fee 20\n- Fee 10\n- Tax 30"), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -630,6 +631,8 @@ func TestNumberAnchorWindows(t *testing.T) {
 		{"Lead text. 4.2 applies to staff today.", []window{{"4.2", " ", " applies ", false}}},
 		{"Section\n4.2 requires\nsignoff.", []window{{"4.2", "tion ", " requ", false}}},
 		{"Fee is 10. Rate is 20.", []window{{"10", "fee is ", "", true}, {"20", " rate is ", "", true}}},
+		{"Lead text. Store at -5 degrees.", []window{{"-5", "e at ", " degr", false}}},
+		{"Lead text. Refund $-5 today.", []window{{"-5", "und $", " toda", false}}},
 		{"Lead text. Opens on 2026/03/15 at noon.", []window{{"2026-03-15", "s on ", " at n", false}}},
 		{"Lead text. Limit is 4.", []window{{"4", " limit is ", "", true}}},
 		{"Lead text. Fee 10 a b.", []window{{"10", " fee ", " a b", true}}},
@@ -648,7 +651,7 @@ func TestNumberAnchorWindows(t *testing.T) {
 				}
 				got = append(got, window{
 					value: string(token.appendValue(nil, s.runes)),
-					left:  string(s.runes[token.left:token.start]),
+					left:  string(s.runes[token.left:token.valueStart()]),
 					right: string(s.runes[token.end:token.right]),
 					edge:  token.edge,
 				})
@@ -687,6 +690,10 @@ func TestEndsClause(t *testing.T) {
 		{"comma before a line break and a number", "a,\n4", false},
 		{"comma before a spaced dash", "a, - b", true},
 		{"ideographic comma before a digit", "a、4", true},
+		{"line break before a signed number", "a\n-5", false},
+		{"line break before a plus sign and a number", "a\n+5", false},
+		{"line break before a spaced dash", "a\n- 5", true},
+		{"line break before a dash and a letter", "a\n-b", true},
 		{"comma at the end", "a,", false},
 		{"colon", "a: b", false},
 		{"letter", "ab", false},
@@ -705,6 +712,7 @@ func TestDiverseSelectionClauseAnchors(t *testing.T) {
 		{"short rows reordered", "Row 4.2. Row 5.1. End of list.", "Row 5.1. Row 4.2. End of list.", "other"},
 		{"semicolon rows reordered", "Fee 10; Fee 20; Tax 30; end", "Fee 20; Fee 10; Tax 30; end", "other"},
 		{"year-first date restyled", "Opens on 2026-03-15 at noon.", "Opens on 2026/03/15 at noon.", "other"},
+		{"sign removed", "Store at -5 degrees.", "Store at 5 degrees.", "variant"},
 	} {
 		t.Run(tt.name, func(t *testing.T) { assertNormalizedNumberSelection(t, tt.a, tt.b, tt.wantSecond) })
 	}
@@ -749,5 +757,30 @@ func TestYearFirstDate(t *testing.T) {
 			require.Len(t, s.tokens, 1)
 			assert.Equal(t, tt.want, s.tokens[0].yearFirstDate())
 		})
+	}
+}
+
+// TestLocalNumberReplacementSign covers a sign attached before the digits,
+// which is part of the value.
+func TestLocalNumberReplacementSign(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"minus removed", "Store at -5 degrees.", "Store at 5 degrees.", true},
+		{"plus removed", "Store at +5 degrees.", "Store at 5 degrees.", false},
+		{"minus sign and hyphen", "Store at \u22125 degrees.", "Store at -5 degrees.", false},
+		{"minus sign removed", "Store at \u22125 degrees.", "Store at 5 degrees.", true},
+		{"minus before a unit", "Store at -5°C overnight.", "Store at 5°C overnight.", true},
+		{"minus against plus", "Store at -5 degrees.", "Store at +5 degrees.", true},
+		{"minus in parentheses", "Store at (-5) degrees.", "Store at (5) degrees.", true},
+		{"minus after a currency symbol", "Refund $-5 today.", "Refund $5 today.", true},
+		{"minus before a currency symbol", "Refund -$5 today.", "Refund $5 today.", false},
+		{"hyphenated identifier", "Use COVID-19 rules.", "Use COVID 19 rules.", false},
+		{"spaced dash after a number", "Allowed range 10 -20 units.", "Allowed range 10 20 units.", false},
+		{"minus at the start of a wrapped line", "Store at\n-5 degrees now.", "Store at\n5 degrees now.", true},
+		{"minus sign at the start of a wrapped line", "Store at\n\u22125 degrees now.", "Store at\n5 degrees now.", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) { assertNumberReferenceDifference(t, tt.a, tt.b, tt.want) })
 	}
 }

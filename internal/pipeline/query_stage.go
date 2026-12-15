@@ -1168,8 +1168,11 @@ type numberToken struct {
 	runs       []string
 	class      numberClass
 
-	// left and right bound the anchor windows before and after the number.
-	// edge reports that a window reached a text edge.
+	// sign is '-' or '+' for a sign attached before the number, which
+	// x.runes holds at start-1, and 0 otherwise.
+	sign rune
+	// left and right bound the anchor windows before the sign or number and
+	// after the number. edge reports that a window reached a text edge.
 	left, right int
 	edge        bool
 }
@@ -1717,7 +1720,7 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 			continue
 		}
 		key := numberAnchorKey{
-			left:  string(x.runes[token.left:token.start]),
+			left:  string(x.runes[token.left:token.valueStart()]),
 			right: string(x.runes[token.end:token.right]),
 		}
 		value = token.appendValue(value[:0], x.runes)
