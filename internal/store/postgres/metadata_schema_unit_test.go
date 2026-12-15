@@ -255,6 +255,47 @@ func TestSchemaModesReportSameConnectFailure(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "hook server error",
+			setup: func(t *testing.T) failureSetup {
+				fake := newConnectFake(t, probeThenFault(hookFatal))
+				return failureSetup{
+					dsn:      connectDSN(connectLoopback, fake.port, "sslmode=disable default_query_exec_mode=exec"),
+					port:     fake.port,
+					startCtx: defaultCtx,
+					want:     "server error SQLSTATE 57P01",
+					wantCode: "57P01",
+				}
+			},
+		},
+		{
+			name: "hook connection closed",
+			setup: func(t *testing.T) failureSetup {
+				fake := newConnectFake(t, probeThenFault(hookClose))
+				return failureSetup{
+					dsn:      connectDSN(connectLoopback, fake.port, "sslmode=disable default_query_exec_mode=exec"),
+					port:     fake.port,
+					startCtx: defaultCtx,
+					want:     "connection closed by the server",
+				}
+			},
+		},
+		{
+			name: "hook deadline",
+			setup: func(t *testing.T) failureSetup {
+				fake := newConnectFake(t, probeThenFault(hookSilent))
+				return failureSetup{
+					dsn:  connectDSN(connectLoopback, fake.port, "sslmode=disable default_query_exec_mode=exec"),
+					port: fake.port,
+					startCtx: func(t *testing.T) (context.Context, context.CancelFunc) {
+						t.Helper()
+						return context.WithTimeout(t.Context(), 300*time.Millisecond)
+					},
+					want:    "timed out",
+					wantCtx: context.DeadlineExceeded,
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolatePostgresEnv(t)
@@ -312,6 +353,95 @@ func authThenHandle(onReady func(conn net.Conn, backend *pgproto3.Backend)) func
 		}
 		onReady(conn, backend)
 	}
+}
+
+// hookFault is what probeThenFault does to the first statement that is not
+// the search path probe.
+type hookFault int
+
+const (
+	hookFatal  hookFault = iota // ErrorResponse FATAL 57P01, then close
+	hookClose                   // close without answering
+	hookSilent                  // never answer
+)
+
+// probeThenFault authenticates, answers the search path probe with "$user", public
+// and applies fault to the first other statement on the connection: the
+// connection check in set mode and the liveness ping in unset mode.
+func probeThenFault(fault hookFault) func(net.Conn) {
+	return probeThenFaultNotify(fault, nil)
+}
+
+func probeThenFaultNotify(fault hookFault, reached chan<- struct{}) func(net.Conn) {
+	return authThenHandle(func(_ net.Conn, backend *pgproto3.Backend) {
+		var isProbe bool
+		applyFault := func() {
+			if reached != nil {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+			}
+			switch fault {
+			case hookFatal:
+				backend.Send(&pgproto3.ErrorResponse{
+					Severity:            "FATAL",
+					SeverityUnlocalized: "FATAL",
+					Code:                "57P01",
+					Message:             `terminating connection due to administrator command for ` + configTestUser + ` in "Secret Schema"`,
+				})
+				_ = backend.Flush()
+			case hookClose:
+			case hookSilent:
+				for {
+					next, recvErr := backend.Receive()
+					if recvErr != nil {
+						return
+					}
+					if _, ok := next.(*pgproto3.Terminate); ok {
+						return
+					}
+				}
+			}
+		}
+		for {
+			msg, err := backend.Receive()
+			if err != nil {
+				return
+			}
+			switch msg := msg.(type) {
+			case *pgproto3.Parse:
+				isProbe = strings.Contains(msg.Query, "current_setting('search_path')")
+			case *pgproto3.Sync:
+				if !isProbe {
+					applyFault()
+					return
+				}
+				isProbe = false
+				backend.Send(&pgproto3.ParseComplete{})
+				backend.Send(&pgproto3.BindComplete{})
+				backend.Send(&pgproto3.RowDescription{
+					Fields: []pgproto3.FieldDescription{{
+						Name:         []byte("current_setting"),
+						DataTypeOID:  25,
+						DataTypeSize: -1,
+						TypeModifier: -1,
+					}},
+				})
+				backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte(`"$user", public`)}})
+				backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
+				backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+				if backend.Flush() != nil {
+					return
+				}
+			case *pgproto3.Query:
+				applyFault()
+				return
+			case *pgproto3.Terminate:
+				return
+			}
+		}
+	})
 }
 
 func TestProbeSearchPathQueryFailure(t *testing.T) {
