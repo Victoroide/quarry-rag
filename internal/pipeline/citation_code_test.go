@@ -404,7 +404,7 @@ func TestVerifyCitationsPreservingCodeKeepsJoinedBytes(t *testing.T) {
 	// Removing the invalid marker between two spans joins their backtick runs.
 	// The code bytes stay intact; the joined text need not clean to itself.
 	answer := "`a`[0]`b`"
-	cleaned, literal := cleanCitationMarkersInto(answer, 1, nil, true)
+	cleaned, literal := cleanCitationMarkersInto(answer, 1, nil, citationCodeRanges(answer))
 	require.Equal(t, "`a``b`", cleaned)
 	require.Equal(t, [][2]int{{0, 3}, {3, 6}}, literal)
 	require.Equal(t, "`a`", cleaned[literal[0][0]:literal[0][1]])
@@ -413,7 +413,7 @@ func TestVerifyCitationsPreservingCodeKeepsJoinedBytes(t *testing.T) {
 
 func TestCleanCitationMarkersLiteralRangesAreCleanedCoordinates(t *testing.T) {
 	answer := "Intro [9] and `a[0]`, then [8]\n```\nx[0]\n```\n[1]"
-	cleaned, literal := cleanCitationMarkersInto(answer, 1, nil, true)
+	cleaned, literal := cleanCitationMarkersInto(answer, 1, nil, citationCodeRanges(answer))
 	require.Equal(t, "Intro and `a[0]`, then\n```\nx[0]\n```\n[1]", cleaned)
 	var spans []string
 	for _, r := range literal {

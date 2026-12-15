@@ -317,7 +317,7 @@ func TestPreserveCodeMarkerNeverEnclosesCode(t *testing.T) {
 		{"nested brackets around code", "[[1,\n\n    2\n\n, 3] 1]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cleaned, literal := cleanCitationMarkersInto(tc.answer, 3, nil, true)
+			cleaned, literal := cleanCitationMarkersInto(tc.answer, 3, nil, citationCodeRanges(tc.answer))
 			require.Equal(t, tc.answer, cleaned, "JSON cleanup must not edit code")
 			require.NotEmpty(t, literal)
 			for _, streaming := range []bool{false, true} {
@@ -329,7 +329,7 @@ func TestPreserveCodeMarkerNeverEnclosesCode(t *testing.T) {
 	}
 	// Brackets that close before the code are still markers.
 	answer := "[1] and [2,\n\n    2\n\n]"
-	cleaned, _ := cleanCitationMarkersInto(answer, 3, nil, true)
+	cleaned, _ := cleanCitationMarkersInto(answer, 3, nil, citationCodeRanges(answer))
 	require.Equal(t, answer, cleaned)
 	got, citations := preservingFinalize(t, "Use [1]\n\n    2\n\n[1]", 3, true, true)
 	require.Equal(t, "Use [1]\n\n    2\n\n[1]", got)
@@ -397,6 +397,72 @@ func TestCitationCodeRangesStructureLimits(t *testing.T) {
 		require.True(t, codeStructureLimited(answer))
 		require.Equal(t, [][2]int{{0, len(answer)}}, citationCodeRanges(answer))
 	})
+}
+
+func TestMeasureCodeStructure(t *testing.T) {
+	prefix := "Then [1] `c`\n"
+	sized := func(n int) string { return prefix + strings.Repeat("x", n-len(prefix)) }
+	for _, tc := range []struct {
+		name        string
+		answer      string
+		wantDepth   int
+		wantLimited bool
+	}{
+		{
+			name:        "empty answer",
+			answer:      "",
+			wantDepth:   0,
+			wantLimited: false,
+		},
+		{
+			name:        "exactly max bytes",
+			answer:      sized(maxCodeStructureBytes),
+			wantDepth:   0,
+			wantLimited: false,
+		},
+		{
+			name:        "one byte over max bytes",
+			answer:      sized(maxCodeStructureBytes + 1),
+			wantDepth:   -1,
+			wantLimited: true,
+		},
+		{
+			name:        "oversized with deep containers skips depth scan",
+			answer:      strings.Repeat(">", maxCodeStructureBytes+1),
+			wantDepth:   -1,
+			wantLimited: true,
+		},
+		{
+			name:        "max depth within size bound",
+			answer:      strings.Repeat(" ", 2*(maxCodeStructureDepth-1)) + "- a",
+			wantDepth:   maxCodeStructureDepth,
+			wantLimited: false,
+		},
+		{
+			name:        "over max depth within size bound",
+			answer:      strings.Repeat(" ", 2*maxCodeStructureDepth) + "- a",
+			wantDepth:   maxCodeStructureDepth + 1,
+			wantLimited: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := measureCodeStructure(tc.answer)
+			require.Equal(t, len(tc.answer), got.bytes)
+			require.Equal(t, tc.wantDepth, got.depth)
+			require.Equal(t, tc.wantLimited, got.limited())
+			require.Equal(t, tc.wantLimited, codeStructureLimited(tc.answer))
+			if tc.wantDepth >= 0 {
+				require.Equal(t, containerDepthBound(tc.answer), got.depth)
+			}
+			ranges := measuredCodeRanges(tc.answer, got)
+			require.Equal(t, citationCodeRanges(tc.answer), ranges)
+			if tc.answer == "" {
+				require.Nil(t, ranges)
+				require.Nil(t, citationCodeRanges(""))
+				require.Nil(t, measuredCodeRanges("", codeStructure{depth: -1}))
+			}
+		})
+	}
 }
 
 func TestPreserveCodeOffSkipsStructureLimit(t *testing.T) {

@@ -390,7 +390,11 @@ func (s *SynthesisStage) finalizeCitations(ctx context.Context, qc *QueryContext
 		if s.citationVerifier != nil {
 			cleanup = &citationCleanup{origins: make(map[int]int), editedMarkers: make(map[int]struct{})}
 		}
-		qc.FinalAnswer, literal = cleanCitationMarkersInto(answer, len(qc.Excerpts), cleanup, qc.PreserveCode)
+		var code [][2]int
+		if qc.PreserveCode {
+			code = citationCodeRanges(answer)
+		}
+		qc.FinalAnswer, literal = cleanCitationMarkersInto(answer, len(qc.Excerpts), cleanup, code)
 	} else if qc.PreserveCode {
 		literal = citationCodeRanges(answer)
 	}

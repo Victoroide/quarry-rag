@@ -21,7 +21,15 @@ func citationCodeRanges(text string) [][2]int {
 	if text == "" {
 		return nil
 	}
-	if codeStructureLimited(text) {
+	return measuredCodeRanges(text, measureCodeStructure(text))
+}
+
+// measuredCodeRanges is citationCodeRanges with the structure already measured.
+func measuredCodeRanges(text string, structure codeStructure) [][2]int {
+	if text == "" {
+		return nil
+	}
+	if structure.limited() {
 		return [][2]int{{0, len(text)}}
 	}
 	blocks := markdownCodeBlocks(text)

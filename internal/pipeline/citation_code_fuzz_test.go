@@ -120,7 +120,7 @@ func FuzzVerifyCitationsPreservingCode(f *testing.F) {
 			}
 			literal := citationCodeRanges(answer)
 			if !streaming {
-				_, cleanedLiteral := cleanCitationMarkersInto(answer, excerpts, nil, true)
+				_, cleanedLiteral := cleanCitationMarkersInto(answer, excerpts, nil, citationCodeRanges(answer))
 				require.Len(t, cleanedLiteral, len(literal))
 				for i, r := range literal {
 					require.Equal(t, answer[r[0]:r[1]], gotAnswer[cleanedLiteral[i][0]:cleanedLiteral[i][1]])

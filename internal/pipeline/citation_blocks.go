@@ -18,10 +18,24 @@ const (
 	maxCodeStructureDepth = 32
 )
 
+// codeStructure is the size and container depth bound of an answer. depth
+// is -1 for an answer longer than maxCodeStructureBytes, which is not scanned.
+type codeStructure struct{ bytes, depth int }
+
+func measureCodeStructure(answer string) codeStructure {
+	if len(answer) > maxCodeStructureBytes {
+		return codeStructure{bytes: len(answer), depth: -1}
+	}
+	return codeStructure{bytes: len(answer), depth: containerDepthBound(answer)}
+}
+
+// limited reports whether the answer exceeds the parsing bounds.
+func (c codeStructure) limited() bool { return c.depth < 0 || c.depth > maxCodeStructureDepth }
+
 // codeStructureLimited reports whether answer exceeds the parsing bounds. The
 // size check comes first, so an oversized answer is never scanned.
 func codeStructureLimited(answer string) bool {
-	return len(answer) > maxCodeStructureBytes || containerDepthBound(answer) > maxCodeStructureDepth
+	return measureCodeStructure(answer).limited()
 }
 
 // lineScanner splits a text into lines. A line ends at a line feed, a carriage
