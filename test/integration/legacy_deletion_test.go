@@ -30,7 +30,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -100,7 +99,7 @@ func terminateActivationHolders(t *testing.T, c *pgstore.Client) int {
 	return n
 }
 
-func endDeletionActivationHolders(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+func endDeletionActivationHolders(ctx context.Context, pool *pgstore.Pool) (int, error) {
 	rows, err := pool.Query(ctx, `SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND mode='ShareLock'
 		AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
 		AND classid::bigint=$1 AND objid::bigint=$2 AND objsubid=1`,
@@ -580,7 +579,7 @@ func advisoryLocks(t *testing.T, c *pgstore.Client) int {
 	return n
 }
 
-func countDeletionAdvisoryLocks(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+func countDeletionAdvisoryLocks(ctx context.Context, pool *pgstore.Pool) (int, error) {
 	var n int
 	err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted
 		AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&n)

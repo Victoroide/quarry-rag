@@ -9,7 +9,6 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,7 +33,7 @@ func waitForLeaseExpiry(t *testing.T, c *Client, id domain.DocumentID, within ti
 	}, within, 15*time.Millisecond, "observe the lease expiring while the row is locked")
 }
 
-func hasAdvisoryWaiter(ctx context.Context, pool *pgxpool.Pool, advisoryKey int64) (bool, error) {
+func hasAdvisoryWaiter(ctx context.Context, pool *Pool, advisoryKey int64) (bool, error) {
 	var waiting bool
 	err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks
 		WHERE locktype='advisory' AND NOT granted

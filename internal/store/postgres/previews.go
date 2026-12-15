@@ -5,12 +5,11 @@ import (
 	"fmt"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Previews loads document previews for authorized routing candidates.
 type Previews struct {
-	Pool       *pgxpool.Pool
+	Pool       *Pool
 	Collection string
 	DocType    string
 	// Subject, when set, limits previews to documents it may read now.

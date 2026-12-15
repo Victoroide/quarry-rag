@@ -77,7 +77,7 @@ func TestSubjectCredentialsWithGrantCatalog(t *testing.T) {
 	servingConfig.ConnConfig.Tracer = tracing.NewQueryTracer()
 	pool, err := pgxpool.NewWithConfig(t.Context(), servingConfig)
 	require.NoError(t, err)
-	serving := &postgres.Client{Pool: pool}
+	serving := &postgres.Client{Pool: &postgres.Pool{Pool: pool}}
 	t.Cleanup(serving.Pool.Close)
 	var inaccessible bool
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT NOT has_table_privilege(current_user, 'grant_catalog_principals', 'SELECT')`).Scan(&inaccessible))

@@ -403,7 +403,7 @@ func newRecallFixture(ctx context.Context, t *testing.T, dsn string, dimensions 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	serving := &Client{Pool: pool}
+	serving := &Client{Pool: &Pool{Pool: pool}}
 	grantExecContext(ctx, t, owner, roles.sql("GRANT SELECT ON chunk_vectors TO {quarry_service}"))
 	return &recallFixture{owner, serving, roleClientContext(ctx, t, owner, roles.name("quarry_auditor")),
 		provisionOwnedFixtureContext(ctx, t, owner), store}

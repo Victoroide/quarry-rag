@@ -66,7 +66,7 @@ func roleClientContext(ctx context.Context, t *testing.T, owner *Client, role st
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	return &Client{Pool: pool}
+	return &Client{Pool: &Pool{Pool: pool}}
 }
 
 func requireSQLState(t *testing.T, err error, code string) {

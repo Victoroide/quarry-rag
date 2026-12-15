@@ -459,7 +459,7 @@ func verifyConfiguredDatabase(ctx context.Context) {
 	verifyDatabase(ctx, settings)
 }
 
-// rowQuerier is the query method of *pgxpool.Pool that the document check uses.
+// rowQuerier is the query method of *pgstore.Pool that the document check uses.
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }

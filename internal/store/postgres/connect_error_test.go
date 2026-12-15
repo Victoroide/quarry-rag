@@ -574,3 +574,85 @@ func TestConnectFailurePreservesMetadataSchemaRefusal(t *testing.T) {
 	require.NotErrorIs(t, gotCanceled, ErrConnect)
 	require.NotContains(t, gotCanceled.Error(), configTestHost)
 }
+
+// retryableFailure is a driver error that reports whether it is safe to retry.
+type retryableFailure struct{ retry bool }
+
+func (retryableFailure) Error() string       { return "synthetic failure" }
+func (r retryableFailure) SafeToRetry() bool { return r.retry }
+func (r retryableFailure) Unwrap() error     { return syscall.ECONNREFUSED }
+
+func TestConnectFailureKeepsRetrySemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"retryable", retryableFailure{retry: true}},
+		{"not retryable", retryableFailure{retry: false}},
+		{"wrapped retryable", fmt.Errorf("dial: %w", retryableFailure{retry: true})},
+		{"joined retryable", errors.Join(syscall.ECONNRESET, retryableFailure{retry: true})},
+		{"no report", syscall.ECONNREFUSED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := connectFailure(t.Context(), "ping", tc.err)
+			require.Equal(t, pgconn.SafeToRetry(tc.err), pgconn.SafeToRetry(failure))
+		})
+	}
+	require.True(t, pgconn.SafeToRetry(connectFailure(t.Context(), "ping", retryableFailure{retry: true})))
+	require.False(t, pgconn.SafeToRetry(connectFailure(t.Context(), "ping", retryableFailure{retry: false})))
+}
+
+func TestConnectFailureKeepsClassesOfARedactedFailure(t *testing.T) {
+	server := &pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "28000", Message: "role " + configTestUser}
+	for _, tc := range []struct {
+		name  string
+		first error
+		want  string
+	}{
+		{"refused", syscall.ECONNREFUSED, "postgres: read: connection refused"},
+		{"several classes", errors.Join(syscall.ECONNREFUSED, io.EOF), "postgres: read: connection refused; connection closed by the server"},
+		{"server error", server, "postgres: read: server error SQLSTATE 28000"},
+		{"retryable", retryableFailure{retry: true}, "postgres: read: connection refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redacted := connectFailure(t.Context(), "connect", tc.first)
+			wrapped := fmt.Errorf("postgres: read vector state: %w", redacted)
+			for _, err := range []error{redacted, wrapped, errors.Join(wrapped, redacted)} {
+				again := connectFailure(t.Context(), "read", err)
+				requireValueFreeStepFailure(t, again, "postgres: read: ", strings.TrimPrefix(tc.want, "postgres: read: "))
+				require.Equal(t, pgconn.SafeToRetry(tc.first), pgconn.SafeToRetry(again))
+			}
+		})
+	}
+
+	t.Run("keeps the server error", func(t *testing.T) {
+		again := connectFailure(t.Context(), "read", connectFailure(t.Context(), "connect", server))
+		var kept *pgconn.PgError
+		require.ErrorAs(t, again, &kept)
+		require.Equal(t, "28000", kept.Code)
+		require.Empty(t, kept.Message)
+	})
+
+	t.Run("keeps the context error", func(t *testing.T) {
+		first := connectFailure(t.Context(), "connect", context.DeadlineExceeded)
+		again := connectFailure(t.Context(), "read", first)
+		require.ErrorIs(t, again, context.DeadlineExceeded)
+		require.NotErrorIs(t, again, context.Canceled)
+		require.Equal(t, "postgres: read: timed out", again.Error())
+
+		firstCanceled := connectFailure(t.Context(), "connect", context.Canceled)
+		againCanceled := connectFailure(t.Context(), "read", firstCanceled)
+		require.ErrorIs(t, againCanceled, context.Canceled)
+		require.NotErrorIs(t, againCanceled, context.DeadlineExceeded)
+		require.Equal(t, "postgres: read: canceled", againCanceled.Error())
+	})
+
+	t.Run("adds a context that ended since", func(t *testing.T) {
+		first := connectFailure(t.Context(), "connect", syscall.ECONNREFUSED)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		again := connectFailure(ctx, "read", first)
+		require.ErrorIs(t, again, context.Canceled)
+		require.Equal(t, "postgres: read: connection refused; canceled", again.Error())
+	})
+}

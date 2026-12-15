@@ -439,7 +439,7 @@ func TestMigrationsAreAppliedOnce(t *testing.T) {
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	client := &Client{Pool: pool}
+	client := &Client{Pool: &Pool{Pool: pool}}
 	require.NoError(t, client.RunMigrations(t.Context()))
 	first := counter.queries.Load()
 	require.Positive(t, first)

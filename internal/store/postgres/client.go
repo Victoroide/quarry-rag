@@ -19,7 +19,7 @@ import (
 // chunk metadata and document fingerprint operations.
 type Client struct {
 	GenerationLedger
-	Pool             *pgxpool.Pool
+	Pool             *Pool
 	vectorDimensions atomic.Int64
 	vectorTable      atomic.Pointer[string]
 	vectorPin        atomic.Pointer[vectorPin]
@@ -134,9 +134,12 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 		return nil, connectFailure(ctx, "ping", err)
 	}
 	slog.InfoContext(ctx, "postgres connected")
+	// Startup used the raw pool for its own ping; every later caller gets the
+	// pool that reports connection failures by class.
+	wrapped := &Pool{Pool: pool}
 	return &Client{
-		Pool:             pool,
-		GenerationLedger: GenerationLedger{db: pool, prefix: prefix},
+		Pool:             wrapped,
+		GenerationLedger: GenerationLedger{db: wrapped, prefix: prefix},
 		writerSlots:      make(chan struct{}, config.MaxConns),
 		legacy:           legacySlots{limit: legacyBound(int(config.MaxConns), 0)},
 		metadataSchema:   schema,

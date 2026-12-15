@@ -20,7 +20,6 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // QueryRequest is the POST /query request body.
@@ -148,7 +147,7 @@ func validateQueryRequest(req *QueryRequest) *APIError {
 }
 
 // QueryHandler returns an HTTP handler for POST /query.
-func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Config, pool *pgxpool.Pool, opts ...QueryOption) http.HandlerFunc {
+func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Config, pool *pgstore.Pool, opts ...QueryOption) http.HandlerFunc {
 	options := queryOptions{}
 	for _, opt := range opts {
 		opt(&options)

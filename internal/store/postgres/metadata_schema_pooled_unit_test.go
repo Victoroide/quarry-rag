@@ -569,7 +569,7 @@ func TestCheckMetadataCorpusReportsRefusedReplacementByClass(t *testing.T) {
 	conn.Release()
 	client := &Client{
 		GenerationLedger: GenerationLedger{prefix: pgx.Identifier{schema}.Sanitize() + "."},
-		Pool:             pool,
+		Pool:             &Pool{Pool: pool},
 		metadataSchema:   schema,
 	}
 
