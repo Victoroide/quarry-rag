@@ -581,3 +581,30 @@ func TestCheckMetadataCorpusReportsRefusedReplacementByClass(t *testing.T) {
 	requireValueFreeStepFailure(t, err, corpusPrefix, "connection refused", port, schema, "Secret", "quarry", "user=")
 	require.NotErrorIs(t, err, ErrMetadataSchema)
 }
+
+func TestCheckMetadataCorpusReportsRejectedReplacementByClass(t *testing.T) {
+	const schema = "Secret Schema"
+	for _, code := range []string{"42501", "3F000", "42883", "42P01"} {
+		t.Run("SQLSTATE_"+code, func(t *testing.T) {
+			fake := newConnectFake(t, startupError(pgproto3.ErrorResponse{
+				Severity: "FATAL",
+				Code:     code,
+				Message:  `permission denied for database "Secret Database"`,
+			}))
+			raw := lazyPool(t, connectDSN(connectLoopback, fake.port, "sslmode=disable"))
+			client := &Client{
+				GenerationLedger: GenerationLedger{prefix: pgx.Identifier{schema}.Sanitize() + "."},
+				Pool:             &Pool{Pool: raw},
+				metadataSchema:   schema,
+			}
+
+			err := client.CheckMetadataCorpus(t.Context())
+			requireValueFreeStepFailure(t, err, corpusPrefix, "server error SQLSTATE "+code, fake.port, schema, "Secret", "Database")
+			require.NotErrorIs(t, err, ErrMetadataSchema)
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, code, pgErr.Code)
+			require.Empty(t, pgErr.Message)
+		})
+	}
+}
