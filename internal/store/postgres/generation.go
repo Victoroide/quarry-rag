@@ -347,7 +347,7 @@ func (c *Client) openWriterSession(ctx context.Context, check writerTxCheck) (se
 	returnSlot = func() { <-c.writerSlots }
 	// The lock must not consume a pool connection while the operation uses
 	// the pool for document metadata or while a freeze is waiting for it.
-	conn, err := pgx.ConnectConfig(ctx, c.Pool.Config().ConnConfig)
+	conn, err := connectDedicated(ctx, c.Pool.Config().ConnConfig)
 	if err != nil {
 		returnSlot()
 		return nil, nil, nil, err

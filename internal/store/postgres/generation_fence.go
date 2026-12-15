@@ -39,7 +39,7 @@ func (c *Client) FenceGeneration(ctx context.Context, name string) (*GenerationF
 	if !ValidGenerationName(name) {
 		return nil, fmt.Errorf("postgres: invalid generation name %q", name)
 	}
-	conn, err := pgx.ConnectConfig(ctx, c.Pool.Config().ConnConfig)
+	conn, err := connectDedicated(ctx, c.Pool.Config().ConnConfig)
 	if err != nil {
 		return nil, err
 	}

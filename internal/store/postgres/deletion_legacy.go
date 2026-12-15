@@ -37,7 +37,7 @@ func (c *Client) WithLegacyDeletion(ctx context.Context, id domain.DocumentID, r
 		return err
 	}
 	defer releaseSlot()
-	conn, err := pgx.ConnectConfig(ctx, c.Pool.Config().ConnConfig)
+	conn, err := connectDedicated(ctx, c.Pool.Config().ConnConfig)
 	if err != nil {
 		return fmt.Errorf("open legacy document deletion session: %w", err)
 	}
