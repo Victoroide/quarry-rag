@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -636,14 +638,20 @@ func TestDiagnosticSpillProcess(*testing.T) {
 	main()
 }
 
-// measuredReport runs the reporter as the command does and writes the bytes it
-// allocated to path. Allocated bytes accumulate and do not fall when the
-// collector runs, so they vary far less between runs than the resident set.
+// measuredReport runs the reporter as the command does with the collector
+// off and writes the bytes it allocated to path. With the collector on, the
+// count depends on when collections run relative to the reporter.
 func measuredReport(path string) int {
+	debug.SetMemoryLimit(math.MaxInt64)
+	debug.SetGCPercent(-1)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	status := reportMain([]string{"-diagnostic-spill"}, os.Stdin, os.Stdout, os.Stderr)
 	runtime.ReadMemStats(&after)
+	if after.NumGC != before.NumGC {
+		printf(os.Stderr, "testreport: the collector ran %d times during the measured report\n", after.NumGC-before.NumGC)
+		return 3
+	}
 	if err := writeCount(path, after.TotalAlloc-before.TotalAlloc); err != nil {
 		printf(os.Stderr, "testreport: write allocation count: %v\n", err)
 		return 3
@@ -681,10 +689,11 @@ func readCount(path string) (uint64, error) {
 
 // runMeasuredReport starts the measuring reporter process on a passing stream
 // and returns its exit status and standard error.
-func runMeasuredReport(t *testing.T, executable, allocFile string) (status int, stderr string) {
+func runMeasuredReport(t *testing.T, executable, allocFile string, extraEnv ...string) (status int, stderr string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestDiagnosticSpillProcess$")
 	cmd.Env = append(os.Environ(), reportProcess+"=1", reportAllocFile+"="+allocFile)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	var diagnostics bytes.Buffer
 	cmd.Stdin = strings.NewReader(stream(t,
 		event{Action: "output", Package: "a", Test: "TestA", Output: "test output\n"},
@@ -716,6 +725,17 @@ func measuringExecutable(t *testing.T) string {
 func TestMeasuredReportWritesAllocatedBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alloc")
 	if status, stderr := runMeasuredReport(t, measuringExecutable(t), path); status != 0 {
+		t.Fatalf("measuring reporter exit %d, stderr %q", status, stderr)
+	}
+	count, err := readCount(path)
+	if err != nil || count == 0 {
+		t.Fatalf("allocation count = %d, %v, want a positive decimal count and a newline", count, err)
+	}
+}
+
+func TestMeasuredReportIgnoresInheritedCollectorSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alloc")
+	if status, stderr := runMeasuredReport(t, measuringExecutable(t), path, "GOGC=1", "GOMEMLIMIT=1MiB"); status != 0 {
 		t.Fatalf("measuring reporter exit %d, stderr %q", status, stderr)
 	}
 	count, err := readCount(path)
