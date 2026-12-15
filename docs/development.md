@@ -37,14 +37,14 @@ make test
 make ci
 ```
 
-`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without requiring a nested Docker daemon. Every vet, lint, race-suite and vulnerability-scan command in the Makefile, the CI workflow and the Dockerfile, and the package builds in the CI and CodeQL workflows, name each root-module package that `./...` skips (directories beginning with `.` or `_`), such as `.github/scripts/testreport`, and a unit test fails when one is missing. The same rule covers every command block and checklist item in the checks of `CONTRIBUTING.md` and the pull request template, follows `make` targets through their recipes, and requires `-race -count=1` on a quoted `go test`. The host suite checks that the build context includes the Go test files and repository files they name with literal paths. Add a `.dockerignore` exception when a test needs another file from `docs/`.
+`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without requiring a nested Docker daemon. Every vet, lint, race-suite and vulnerability-scan command in the Makefile, the CI workflow and the Dockerfile, and the package builds in the CI and CodeQL workflows, name each root-module package that `./...` skips (directories beginning with `.` or `_`), such as `.github/scripts/testreport`, and a unit test fails when one is missing. The same rule covers every command block and checklist item in the checks of `CONTRIBUTING.md` and the pull request template and every module-wide command quoted under Test Suites in this guide; it follows `make` targets through their recipes and requires `-race -count=1` on a quoted `go test`. The host suite checks that the build context includes the Go test files and repository files they name with literal paths. Add a `.dockerignore` exception when a test needs another file from `docs/`.
 
 ### 1. Unit Tests
 
 Unit tests cover domain functions, data parsing, HTTP behavior and pipeline logic using local implementations. They live beside the packages under `internal/` as well as in `test/unit/`. The short suite runs these tests and skips database-backed integration tests:
 
 ```sh
-go test -short -race -count=1 ./...
+go test -short -race -count=1 ./... ./.github/scripts/testreport
 ```
 
 The `internal/api/handler` tests use `awaitSignal` to wait for asynchronous events up to the test deadline. The stream disconnect fixture waits for the provider to acknowledge readiness before canceling the client. Queue and health probe concurrency checks and the Pinecone attempt-deadline visibility check use `testing/synctest`, so their timers do not depend on runner speed; the visibility check serves requests through an in-memory transport.
