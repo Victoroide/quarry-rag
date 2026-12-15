@@ -352,6 +352,7 @@ func (s *resetServer) serve(conn net.Conn) {
 	}
 	backend.Send(&pgproto3.AuthenticationOk{})
 	backend.Send(&pgproto3.ParameterStatus{Name: "server_version", Value: "17.0"})
+	backend.Send(&pgproto3.ParameterStatus{Name: utf8Session.name, Value: utf8Session.value})
 	backend.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: []byte{0, 0, 0, 1}})
 	backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 	if backend.Flush() != nil {

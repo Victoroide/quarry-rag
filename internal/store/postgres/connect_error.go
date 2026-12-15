@@ -89,17 +89,14 @@ func (e *connectError) SafeToRetry() bool { return e.retry }
 // kept: its text names the user, database, host and address, and its
 // configuration holds the password. Context cancellation and deadlines stay
 // matchable with errors.Is, and each server SQLSTATE stays reachable through
-// errors.As with a *pgconn.PgError that holds no message.
+// errors.As with a *pgconn.PgError that holds no message. A refusal that a
+// connect hook reported keeps its own value-free text, with the context error
+// joined when ctx has ended.
 func connectFailure(ctx context.Context, step string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrMetadataSchema) {
-		refusal := ErrMetadataSchema
-		var schemaErr *metadataSchemaError
-		if errors.As(err, &schemaErr) {
-			refusal = schemaErr
-		}
+	if refusal := connectRefusal(err); refusal != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return errors.Join(refusal, ctxErr)
 		}
@@ -178,6 +175,24 @@ func connectFailure(ctx context.Context, step string, err error) error {
 	}
 	failure.causes = append(causes, failure.causes...)
 	return failure
+}
+
+// connectRefusal returns the value-free refusal that a connect hook reported:
+// a metadata schema refusal or a configuration error. The driver error around
+// it is dropped, because its text and configuration carry connection values.
+func connectRefusal(err error) error {
+	if errors.Is(err, ErrMetadataSchema) {
+		var schemaErr *metadataSchemaError
+		if errors.As(err, &schemaErr) {
+			return schemaErr
+		}
+		return ErrMetadataSchema
+	}
+	var configErr *configError
+	if errors.As(err, &configErr) {
+		return configErr
+	}
+	return nil
 }
 
 // ConnectionFailure returns err as a value-free error that names the failure

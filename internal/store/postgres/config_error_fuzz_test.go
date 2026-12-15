@@ -104,6 +104,7 @@ func FuzzConnectionStringSettingNames(f *testing.F) {
 	f.Add("TimeZone=UTC timezone=X")
 	f.Add("Statement_Timeout=1")
 	f.Add("SEARCH_PATH=x")
+	f.Add("CLIENT_ENCODING=LATIN1")
 
 	f.Fuzz(func(t *testing.T, dsn string) {
 		if len(dsn) > maxSettingNameFuzzInput || containsForbiddenConfigKeyword(dsn) {
@@ -167,7 +168,7 @@ func expectedSettingNameError(params map[string]string) string {
 			if _, ok := connectionKeywords[lower]; ok {
 				return wrongCaseKeywordError
 			}
-			if lower == "statement_timeout" || lower == "search_path" {
+			if lower == "statement_timeout" || lower == "client_encoding" || lower == "search_path" {
 				wrongService = true
 			}
 		}

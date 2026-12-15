@@ -349,17 +349,9 @@ func TestConnectFailureContext(t *testing.T) {
 
 func TestConnectFailureKeepsSchemaRefusal(t *testing.T) {
 	isolatePostgresEnv(t)
-	fake := newConnectFake(t, func(conn net.Conn) {
-		backend := pgproto3.NewBackend(conn, conn)
-		if _, err := backend.ReceiveStartupMessage(); err != nil {
-			return
-		}
-		backend.Send(&pgproto3.AuthenticationOk{})
-		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
-		if backend.Flush() == nil {
-			_, _ = io.Copy(io.Discard, conn)
-		}
-	})
+	fake := newConnectFake(t, authThenHandle(func(conn net.Conn, _ *pgproto3.Backend) {
+		_, _ = io.Copy(io.Discard, conn)
+	}))
 	hook := func(config *pgxpool.Config) {
 		config.ConnConfig.AfterConnect = func(context.Context, *pgconn.PgConn) error {
 			return &metadataSchemaError{detail: "the schema is not usable"}
