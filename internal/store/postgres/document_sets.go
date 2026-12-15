@@ -152,7 +152,7 @@ func (c *Client) CreateDocumentSet(ctx context.Context, req DocumentSetRequest) 
 	ctx, cancel := context.WithTimeout(ctx, DocumentSetImportTimeout)
 	defer cancel()
 	var created DocumentSet
-	err = pgx.BeginTxFunc(ctx, c.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err = withBoundedTx(ctx, c.Pool.BeginTx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, setupErr := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '55s'`); setupErr != nil {
 			return setupErr
 		}
@@ -177,7 +177,7 @@ func (c *Client) PurgeExpiredDocumentSets(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, DocumentSetImportTimeout)
 	defer cancel()
 	var removed int
-	err := pgx.BeginTxFunc(ctx, c.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err := withBoundedTx(ctx, c.Pool.BeginTx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, setupErr := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '55s'`); setupErr != nil {
 			return setupErr
 		}
