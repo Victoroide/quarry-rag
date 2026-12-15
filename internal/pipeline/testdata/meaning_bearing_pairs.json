@@ -5652,6 +5652,14 @@
       "excerpt": "위원회는 등록된 직원의 원격 근무 요청을 검토합니다. 방 의자에 앉았다.",
       "candidate_cut": false,
       "meaning_bearing": false
+    },
+    {
+      "id": "register-ja-te-hiragana-iku",
+      "category": "ja",
+      "candidate": "総務部は申請書と機器管理同意書を毎週確認します。彼はいかないで帰る。",
+      "excerpt": "総務部は申請書と機器管理同意書を毎週確認します。彼はいって帰る。",
+      "candidate_cut": false,
+      "meaning_bearing": true
     }
   ]
 }

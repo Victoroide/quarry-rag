@@ -465,6 +465,7 @@ func TestJapanesePredicateNegation(t *testing.T) {
 	t.Run("godan verbs and plain stems", func(t *testing.T) {
 		for _, tt := range []struct{ negated, plain string }{
 			{"彼は毎朝行かない。", "彼は毎朝行く。"},
+			{"彼はいかない。", "彼はいく。"},
 			{"彼は川で泳がない。", "彼は川で泳ぐ。"},
 			{"彼は何も話さない。", "彼は何も話す。"},
 			{"彼は席で待たない。", "彼は席で待つ。"},
@@ -527,6 +528,7 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		for _, tt := range []struct{ negated, plain string }{
 			{"彼は行かない。", "彼は行きます。"},
 			{"彼は行かないです。", "彼は行きます。"},
+			{"彼はいかないです。", "彼はいきます。"},
 			{"在庫がないです。", "在庫があります。"},
 			{"この設定で問題ないです。", "この設定で問題あります。"},
 			{"彼は毎日運動しないです。", "彼は毎日運動します。"},
@@ -542,7 +544,15 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		for _, tt := range []struct{ negated, plain string }{
 			{"彼は見ないで帰る。", "彼は見て帰る。"},
 			{"彼は書かないで帰る。", "彼は書いて帰る。"},
+			{"彼は聞かないで帰る。", "彼は聞いて帰る。"},
 			{"彼は行かないで帰る。", "彼は行って帰る。"},
+			{"彼はいかないで帰る。", "彼はいって帰る。"},
+			{"荷物を置いていかないで帰る。", "荷物を置いていって帰る。"},
+			{"計画がうまくいかないで終わる。", "計画がうまくいって終わる。"},
+			{"彼は逝かないで残る。", "彼は逝って残る。"},
+			{"彼は往かないで帰る。", "彼は往って帰る。"},
+			{"彼はきかないで帰る。", "彼はきいて帰る。"},
+			{"彼はゆかないで帰る。", "彼はゆいて帰る。"},
 			{"彼は泳がないで帰る。", "彼は泳いで帰る。"},
 			{"彼は話さないで帰る。", "彼は話して帰る。"},
 			{"彼は待たないで帰る。", "彼は待って帰る。"},
@@ -554,6 +564,16 @@ func TestJapanesePredicateNegation(t *testing.T) {
 			{"客は店に来ないで帰る。", "客は店に来て帰る。"},
 			{"犬は帰ってこないで待つ。", "犬は帰ってきて待つ。"},
 			{"機械に触らないでください。", "機械に触ってください。"},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("both te forms for いく, 逝く and 往く", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"彼はいかないで帰る。", "彼はいいて帰る。"},
+			{"彼は逝かないで残る。", "彼は逝いて残る。"},
+			{"彼は往かないで帰る。", "彼は往いて帰る。"},
 		} {
 			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
 		}
@@ -586,6 +606,10 @@ func TestJapanesePredicateNegation(t *testing.T) {
 	t.Run("wrong te forms", func(t *testing.T) {
 		for _, tt := range []struct{ a, b string }{
 			{"彼は書かないで帰る。", "彼は書きて帰る。"},
+			{"彼は書かないで帰る。", "彼は書って帰る。"},
+			{"彼は聞かないで帰る。", "彼は聞って帰る。"},
+			{"彼はきかないで帰る。", "彼はきって帰る。"},
+			{"彼はゆかないで帰る。", "彼はゆって帰る。"},
 			{"彼は行かないで帰る。", "彼は行いて帰る。"},
 		} {
 			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
@@ -653,6 +677,15 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		assert.False(t, difference("しない\n", "する\n", false))
 		// Punctuation ends the match.
 		assert.False(t, difference("彼は来ない、次へ", "彼は来る。次へ", false))
+		// Hiragana い at the start of the text or after a line break stays on one line.
+		assert.True(t, difference("いかないで帰る。", "いって帰る。", false))
+		assert.True(t, difference("いって帰る。", "いかないで帰る。", false))
+		assert.True(t, difference("いかないで帰る。", "いって帰る。次へ", true))
+		assert.False(t, difference("いって帰る。", "いかないで帰る。次へ", true))
+		assert.True(t, difference("前\nいかないで帰る。", "前\nいって帰る。", false))
+		assert.True(t, difference("前\nいって帰る。", "前\nいかないで帰る。", false))
+		assert.False(t, difference("前\nいかないで帰る。", "前 いって帰る。", false))
+		assert.False(t, difference("前 いかないで帰る。", "前\nいって帰る。", false))
 	})
 
 	t.Run("a negator kept in both texts is not an edit", func(t *testing.T) {
@@ -727,10 +760,17 @@ func TestJapaneseNaiRewriteCap(t *testing.T) {
 		p, po, tForms := godan(dict, masuStem, te)
 		return stemCase{stem: stem, plain: p, polite: po, te: tForms}
 	}
+	dualTeGodanCase := func(stem, dict, masuStem, irregularTe, regularTe string) stemCase {
+		p, po, _ := godan(dict, masuStem, regularTe)
+		return stemCase{stem: stem, plain: p, polite: po, te: []string{irregularTe, regularTe, "ある", "あります"}}
+	}
 
 	cases := []stemCase{
 		godanCase("書か", "く", "き", "いて"),
 		godanCase("行か", "く", "き", "って"),
+		dualTeGodanCase("いか", "く", "き", "って", "いて"),
+		dualTeGodanCase("逝か", "く", "き", "って", "いて"),
+		dualTeGodanCase("往か", "く", "き", "って", "いて"),
 		godanCase("泳が", "ぐ", "ぎ", "いで"),
 		godanCase("話さ", "す", "し", "して"),
 		godanCase("待た", "つ", "ち", "って"),
@@ -751,6 +791,7 @@ func TestJapaneseNaiRewriteCap(t *testing.T) {
 		{stem: "広く", plain: []string{"い", "ある", "あります"}, polite: []string{"い", "あります"}, te: []string{"い", "ある", "あります"}},
 		{stem: "必要", plain: []string{"る", "ます", "な", "ある", "あります"}, polite: vowelPolite, te: []string{"て", "な", "ある", "あります"}},
 		{stem: "不要", plain: []string{"る", "ます", "な", "ある", "あります"}, polite: vowelPolite, te: []string{"て", "な", "ある", "あります"}},
+		godanCase("か", "く", "き", "いて"),
 		godanCase("が", "ぐ", "ぎ", "いで"),
 		{stem: "は", plain: []string{"ある", "あります"}, polite: []string{"あります"}, te: []string{"ある", "あります"}},
 		{stem: "も", plain: []string{"ある", "あります"}, polite: []string{"あります"}, te: []string{"ある", "あります"}},
