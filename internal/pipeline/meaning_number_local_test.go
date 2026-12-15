@@ -630,6 +630,7 @@ func TestNumberAnchorWindows(t *testing.T) {
 		{"Lead text. 4.2 applies to staff today.", []window{{"4.2", " ", " applies ", false}}},
 		{"Section\n4.2 requires\nsignoff.", []window{{"4.2", "tion ", " requ", false}}},
 		{"Fee is 10. Rate is 20.", []window{{"10", "fee is ", "", true}, {"20", " rate is ", "", true}}},
+		{"Lead text. Opens on 2026/03/15 at noon.", []window{{"2026-03-15", "s on ", " at n", false}}},
 		{"Lead text. Limit is 4.", []window{{"4", " limit is ", "", true}}},
 		{"Lead text. Fee 10 a b.", []window{{"10", " fee ", " a b", true}}},
 		{"Lead text. Fees 10, 30.", []window{{"10", " fees ", ", 30", true}, {"30", " fees 10, ", "", true}}},
@@ -703,7 +704,50 @@ func TestDiverseSelectionClauseAnchors(t *testing.T) {
 	}{
 		{"short rows reordered", "Row 4.2. Row 5.1. End of list.", "Row 5.1. Row 4.2. End of list.", "other"},
 		{"semicolon rows reordered", "Fee 10; Fee 20; Tax 30; end", "Fee 20; Fee 10; Tax 30; end", "other"},
+		{"year-first date restyled", "Opens on 2026-03-15 at noon.", "Opens on 2026/03/15 at noon.", "other"},
 	} {
 		t.Run(tt.name, func(t *testing.T) { assertNormalizedNumberSelection(t, tt.a, tt.b, tt.wantSecond) })
+	}
+}
+
+// TestLocalNumberReplacementDateSeparators covers separator styles. Only a
+// year-first numeric date compares as its digit runs.
+func TestLocalNumberReplacementDateSeparators(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"year-first hyphen and slash", "Opens on 2026-03-15 at noon.", "Opens on 2026/03/15 at noon.", false},
+		{"year-first dot and hyphen", "Opens on 2026.03.15 at noon.", "Opens on 2026-03-15 at noon.", false},
+		{"day-first slash and dot", "Opens on 15/03/2026 at noon.", "Opens on 15.03.2026 at noon.", true},
+		{"year-first day changed", "Opens on 2026-03-15 at noon.", "Opens on 2026-03-16 at noon.", true},
+		{"year-first leading zero", "Opens on 2026-3-15 at noon.", "Opens on 2026-03-15 at noon.", true},
+		{"time colon and dot", "Opens at 10:30 daily.", "Opens at 10.30 daily.", true},
+		{"decimal comma and point", "Mix 1,5 liters daily.", "Mix 1.5 liters daily.", true},
+		{"grouping comma and dot", "Send 1,200 units now.", "Send 1.200 units now.", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) { assertNumberReferenceDifference(t, tt.a, tt.b, tt.want) })
+	}
+}
+
+func TestYearFirstDate(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want bool
+	}{
+		{"on 2026-03-15 x", true},
+		{"on 2026/3/15 x", true},
+		{"use 2026.1.2 x", true},
+		{"on 15-03-2026 x", false},
+		{"on 2026-03 x", false},
+		{"at 10:30 x", false},
+		{"send 1,200 x", false},
+		{"use v2026.1.2 x", false},
+	} {
+		t.Run(tt.text, func(t *testing.T) {
+			s := extractMeaningSignals(tt.text, false)
+			require.Len(t, s.tokens, 1)
+			assert.Equal(t, tt.want, s.tokens[0].yearFirstDate())
+		})
 	}
 }
