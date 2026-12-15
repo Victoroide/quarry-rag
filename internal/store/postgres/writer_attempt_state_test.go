@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/stretchr/testify/require"
@@ -23,13 +24,17 @@ type journaledAttempt struct {
 
 // fakeAttemptJournal stands in for the attempt and reply functions.
 type fakeAttemptJournal struct {
-	mu            sync.Mutex
-	attempts      []*journaledAttempt
-	registerErr   error
-	replyErr      error
-	afterRegister func()
-	inFlight      atomic.Int32
-	overlapped    atomic.Bool
+	mu              sync.Mutex
+	attempts        []*journaledAttempt
+	registerErr     error
+	registerApplied bool
+	replyErr        error
+	afterRegister   func()
+	beforeReply     func(seq int)
+	lastReplySeq    int
+	inFlight        atomic.Int32
+	overlapped      atomic.Bool
+	replies         atomic.Int32
 }
 
 // write models one journal statement on a connection that carries one at a time.
@@ -47,6 +52,9 @@ func (f *fakeAttemptJournal) state() *externalWriterState {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if f.registerErr != nil {
+				if f.registerApplied {
+					f.attempts = append(f.attempts, &journaledAttempt{seq: seq, target: target})
+				}
 				return f.registerErr
 			}
 			f.attempts = append(f.attempts, &journaledAttempt{seq: seq, target: target})
@@ -57,8 +65,16 @@ func (f *fakeAttemptJournal) state() *externalWriterState {
 		},
 		reply: func(ctx context.Context, seq int, _ string, reply domain.ExternalWriterReply) error {
 			defer f.write()()
+			f.replies.Add(1)
+			f.mu.Lock()
+			hook := f.beforeReply
+			f.mu.Unlock()
+			if hook != nil {
+				hook(seq)
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
+			f.lastReplySeq = seq
 			if f.replyErr != nil {
 				return f.replyErr
 			}
@@ -280,6 +296,8 @@ func TestWriterAttemptSequenceLimitFailsClosed(t *testing.T) {
 	require.Empty(t, journal.attempts)
 	require.Zero(t, sent)
 	require.False(t, state.close(), "the row stays and is released")
+	require.NoError(t, state.rejectUnsent(t.Context()))
+	require.Zero(t, journal.replies.Load(), "attempt limit sends no registration and needs no rejection")
 
 	// The final valid sequence number (MaxInt32) still registers; the next one refuses.
 	edge := new(fakeAttemptJournal)
@@ -293,6 +311,146 @@ func TestWriterAttemptSequenceLimitFailsClosed(t *testing.T) {
 	require.Len(t, edge.attempts, 1)
 	require.Zero(t, sent)
 	require.False(t, edgeState.close())
+	require.EqualValues(t, 1, edge.replies.Load())
+	require.NoError(t, edgeState.rejectUnsent(t.Context()))
+	require.EqualValues(t, 1, edge.replies.Load())
+}
+
+func TestWriterAttemptRejectsUnsentRegistration(t *testing.T) {
+	regErr := errors.New("registration commit reply lost")
+	journal := &fakeAttemptJournal{registerErr: regErr, registerApplied: true}
+	state := journal.state()
+	sent := 0
+	send := func(context.Context) (domain.ExternalWriterReply, error) {
+		sent++
+		return writerTestReply(true), nil
+	}
+	err := state.dispatch(t.Context(), testWriterTarget, send)
+	require.ErrorIs(t, err, regErr)
+	require.ErrorContains(t, err, "confirm writer operation dispatch")
+	require.Zero(t, sent)
+
+	// A second dispatch must not issue another registration or overwrite unsent.
+	err = state.dispatch(t.Context(), testS3Target, send)
+	require.ErrorIs(t, err, regErr)
+	require.ErrorContains(t, err, "confirm writer operation dispatch")
+	require.Zero(t, sent)
+	require.Len(t, journal.attempts, 1)
+	require.Equal(t, 1, state.unsent)
+
+	require.False(t, state.close())
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, state.rejectUnsent(canceledCtx))
+	require.EqualValues(t, 1, journal.replies.Load())
+	require.True(t, journal.attempts[0].replied)
+	require.Equal(t, 1, journal.attempts[0].seq)
+	require.Equal(t, domain.ExternalWriterNotSent, journal.attempts[0].reply.Outcome)
+	require.NoError(t, journal.attempts[0].replyCtx, "unsent rejection does not inherit caller cancellation")
+}
+
+func TestWriterAttemptRejectUnsentWithoutRow(t *testing.T) {
+	journal := &fakeAttemptJournal{registerErr: errors.New("registration aborted")}
+	state := journal.state()
+	err := state.dispatch(t.Context(), testS3Target, func(context.Context) (domain.ExternalWriterReply, error) {
+		t.Fatal("failed registration must not send")
+		return domain.ExternalWriterReply{}, nil
+	})
+	require.ErrorContains(t, err, "confirm writer operation dispatch")
+	require.False(t, state.close())
+	require.NoError(t, state.rejectUnsent(t.Context()))
+	require.EqualValues(t, 1, journal.replies.Load())
+	require.Equal(t, 1, journal.lastReplySeq)
+	require.Empty(t, journal.attempts)
+}
+
+func TestWriterAttemptRejectUnsentInMarkMode(t *testing.T) {
+	marks := 0
+	state := &externalWriterState{
+		mark: func(context.Context) error {
+			marks++
+			return errors.New("mark failed")
+		},
+	}
+	err := state.dispatch(t.Context(), testWriterTarget, func(context.Context) (domain.ExternalWriterReply, error) {
+		t.Fatal("failed mark must not send")
+		return domain.ExternalWriterReply{}, nil
+	})
+	require.ErrorContains(t, err, "confirm writer operation dispatch")
+	require.Equal(t, 1, marks)
+	require.False(t, state.close())
+	require.NoError(t, state.rejectUnsent(t.Context()))
+
+	// Even if unsent were set without a reply callback, rejectUnsent is a no-op.
+	state.unsent = 1
+	require.NoError(t, state.rejectUnsent(t.Context()))
+}
+
+func TestWriterAttemptRejectUnsentSerializesJournal(t *testing.T) {
+	journal := new(fakeAttemptJournal)
+	state := journal.state()
+	sendEntered := make(chan struct{})
+	releaseSend := make(chan struct{})
+	dispatchDone := make(chan error, 1)
+	go func() {
+		dispatchDone <- state.dispatch(t.Context(), testS3Target, func(context.Context) (domain.ExternalWriterReply, error) {
+			close(sendEntered)
+			<-releaseSend
+			return domain.ExternalWriterReply{Outcome: domain.ExternalWriterRejected}, nil
+		})
+	}()
+	<-sendEntered
+
+	journal.mu.Lock()
+	journal.registerErr = errors.New("registration commit unknown")
+	journal.registerApplied = true
+	journal.mu.Unlock()
+	require.ErrorContains(t, state.dispatch(t.Context(), testWriterTarget, replyOf(domain.ExternalWriterRejected)), "confirm writer operation dispatch")
+
+	journal.mu.Lock()
+	journal.beforeReply = func(seq int) {
+		if seq == 2 {
+			close(releaseSend)
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	journal.mu.Unlock()
+
+	require.NoError(t, state.rejectUnsent(t.Context()))
+	require.NoError(t, <-dispatchDone)
+	require.False(t, journal.overlapped.Load(), "rejectUnsent and finish must serialize journal writes")
+	require.EqualValues(t, 2, journal.replies.Load())
+	require.Zero(t, journal.pending())
+	require.Equal(t, domain.ExternalWriterNotSent, journal.attempts[1].reply.Outcome)
+}
+
+func TestWriterReleaseFailureSkipsRejection(t *testing.T) {
+	journal := &fakeAttemptJournal{
+		registerErr:     errors.New("registration commit unknown"),
+		registerApplied: true,
+	}
+	state := journal.state()
+	require.Error(t, state.dispatch(t.Context(), testS3Target, replyOf(domain.ExternalWriterRejected)))
+	require.Equal(t, 1, state.unsent)
+	require.False(t, state.close())
+
+	wantReleaseErr := errors.New("release failed")
+	releaseErr, rejectErr := state.releaseThenReject(t.Context(), func(context.Context) error {
+		return wantReleaseErr
+	})
+	require.ErrorIs(t, releaseErr, wantReleaseErr)
+	require.NoError(t, rejectErr)
+	require.Zero(t, journal.replies.Load())
+	require.Equal(t, 1, journal.pending(), "attempt stays pending when release fails")
+
+	releaseErr, rejectErr = state.releaseThenReject(t.Context(), func(context.Context) error {
+		return nil
+	})
+	require.NoError(t, releaseErr)
+	require.NoError(t, rejectErr)
+	require.EqualValues(t, 1, journal.replies.Load())
+	require.Zero(t, journal.pending())
+	require.Equal(t, domain.ExternalWriterNotSent, journal.attempts[0].reply.Outcome)
 }
 
 func TestWriterSQLUnknownKeepsReservationAndIsReported(t *testing.T) {
