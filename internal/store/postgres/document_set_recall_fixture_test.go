@@ -430,12 +430,19 @@ type recallSeed struct {
 	indexed, count int
 }
 
-const recallSeedBatchSize = 512
+const (
+	recallSeedBatchSize = 512
+	// Each UUID v5 document inserted into documents fires prevent_evaluation_fixture_reuse,
+	// which acquires one transaction-scoped advisory lock. Default PostgreSQL settings
+	// (max_connections=100, max_locks_per_transaction=64) provide ~6,400 shared lock entries,
+	// so 1,000 rows per transaction stays well below the lock-table limit.
+	recallDocumentBatchSize = 1000
+)
 
 func seedRecallCorpus(ctx context.Context, f *recallFixture, path string, expected int) (recallSeed, error) {
 	seed := recallSeed{f: f, count: expected}
 	err := pgx.BeginFunc(ctx, f.owner.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
+		if _, execErr := tx.Exec(ctx, `
 SET LOCAL statement_timeout = '30min';
 CREATE TABLE recall_input (
   ordinal INTEGER PRIMARY KEY, key_hash BYTEA NOT NULL, doc UUID NOT NULL UNIQUE,
@@ -443,32 +450,32 @@ CREATE TABLE recall_input (
 );
 CREATE TEMP TABLE recall_input_batch (
   ordinal INTEGER, key_hash BYTEA, doc UUID, incarnation UUID, chunk UUID, extra UUID, embedding TEXT
-) ON COMMIT DROP`); err != nil {
-			return err
+) ON COMMIT DROP`); execErr != nil {
+			return execErr
 		}
 		batch := make([][]any, 0, recallSeedBatchSize)
 		flush := func() error {
 			if len(batch) == 0 {
 				return nil
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"recall_input_batch"},
+			_, copyErr := tx.CopyFrom(ctx, pgx.Identifier{"recall_input_batch"},
 				[]string{"ordinal", "key_hash", "doc", "incarnation", "chunk", "extra", "embedding"},
 				pgx.CopyFromRows(batch))
-			if err != nil {
-				return err
+			if copyErr != nil {
+				return copyErr
 			}
-			_, err = tx.Exec(ctx, `
+			_, insertErr := tx.Exec(ctx, `
 INSERT INTO recall_input
 SELECT ordinal,key_hash,doc,incarnation,chunk,extra,embedding::vector FROM recall_input_batch;
 TRUNCATE recall_input_batch`)
 			clear(batch)
 			batch = batch[:0]
-			return err
+			return insertErr
 		}
 		loaded, loadErr := readRecallFile(ctx, path, expected, func(ordinal int, hash [32]byte, embedding []float32) error {
-			literal, err := vectorLiteral(embedding, recallDimensions)
-			if err != nil {
-				return err
+			literal, vecErr := vectorLiteral(embedding, recallDimensions)
+			if vecErr != nil {
+				return vecErr
 			}
 			batch = append(batch, []any{ordinal, hash[:], recallID("document", hash), recallID("incarnation", hash),
 				recallID("chunk", hash), recallID("extra-chunk", hash), literal})
@@ -481,18 +488,46 @@ TRUNCATE recall_input_batch`)
 			return loadErr
 		}
 		seed.load = loaded
-		if flushErr := flush(); flushErr != nil {
-			return flushErr
+		return flush()
+	})
+	if err != nil {
+		return seed, err
+	}
+	for start := 0; start < expected; start += recallDocumentBatchSize {
+		end := min(start+recallDocumentBatchSize, expected)
+		if batchErr := seedRecallBatch(ctx, f, start, end); batchErr != nil {
+			return seed, batchErr
+		}
+	}
+	err = pgx.BeginFunc(ctx, f.owner.Pool, func(tx pgx.Tx) error {
+		_, analyzeErr := tx.Exec(ctx, `
+SET LOCAL statement_timeout = '30min';
+ANALYZE recall_input;
+`+recallAnalyze)
+		return analyzeErr
+	})
+	if err != nil {
+		return seed, err
+	}
+	seed.indexed = expected
+	return seed, nil
+}
+
+func seedRecallBatch(ctx context.Context, f *recallFixture, start, end int) error {
+	return pgx.BeginFunc(ctx, f.owner.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '30min'"); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `
 INSERT INTO documents (id,incarnation,content,status,chunk_count,doc_type,collection)
-SELECT doc,incarnation,'fixture document','completed',1,'guide','' FROM recall_input`); err != nil {
+SELECT doc,incarnation,'fixture document','completed',1,'guide',''
+FROM recall_input WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal`, start, end); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 INSERT INTO grant_catalog_assigned_incarnations (document_id,incarnation)
-SELECT doc,incarnation FROM recall_input;
-`); err != nil {
+SELECT doc,incarnation
+FROM recall_input WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal`, start, end); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -501,22 +536,28 @@ INSERT INTO grant_catalog_document_ownership
 SELECT i.doc,i.incarnation, CASE WHEN i.ordinal%4=3 THEN $1::uuid ELSE $2::uuid END,
  CASE WHEN i.ordinal%4=3 THEN $3::uuid WHEN i.ordinal%4=2 THEN $4::uuid ELSE $5::uuid END,
  '', s.source_version, true
-FROM recall_input i JOIN grant_catalog_source_documents s ON s.document_id=i.doc AND s.incarnation=i.incarnation`,
-			f.ownership.otherTenant, f.ownership.tenant, f.ownership.outsider.ID, f.ownership.peer.ID, f.ownership.owner.ID); err != nil {
+FROM recall_input i JOIN grant_catalog_source_documents s ON s.document_id=i.doc AND s.incarnation=i.incarnation
+WHERE i.ordinal >= $6 AND i.ordinal < $7 ORDER BY i.ordinal`,
+			f.ownership.otherTenant, f.ownership.tenant, f.ownership.outsider.ID, f.ownership.peer.ID, f.ownership.owner.ID, start, end); err != nil {
 			return err
 		}
-		_, insertErr := tx.Exec(ctx, `
-UPDATE documents SET grant_catalog_assigned=true;
+		if _, err := tx.Exec(ctx, `
+UPDATE documents d SET grant_catalog_assigned=true
+FROM recall_input i WHERE d.id=i.doc AND i.ordinal >= $1 AND i.ordinal < $2`, start, end); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
 INSERT INTO chunks (id,document_id,chunk_index,text,token_count)
-SELECT chunk,doc,0,'fixture chunk',1 FROM recall_input;
+SELECT chunk,doc,0,'fixture chunk',1
+FROM recall_input WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal`, start, end); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
 INSERT INTO chunk_vectors (chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
-SELECT chunk::text,doc,0,'guide','','fixture chunk',1,embedding FROM recall_input ORDER BY ordinal;
-ANALYZE recall_input;
-`+recallAnalyze)
-		seed.indexed = expected
-		return insertErr
+SELECT chunk::text,doc,0,'guide','','fixture chunk',1,embedding
+FROM recall_input WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal`, start, end)
+		return err
 	})
-	return seed, err
 }
 
 func recallID(kind string, hash [32]byte) uuid.UUID {
