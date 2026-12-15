@@ -260,6 +260,16 @@ func (facts *loggerFacts) collect(file packageFile, packageVars map[string]bool)
 					case *ast.SelectorExpr:
 						note(facts.addField(lhs.Sel.Name))
 					}
+					// h.Logger = log.Default() also makes the struct value h a
+					// holder, as a literal that sets the embedded logger does.
+					switch owner := facts.embeddedLoggerOwner(node.Lhs[i]).(type) {
+					case *ast.Ident:
+						if packageVars[owner.Name] {
+							note(facts.addVar(owner.Name))
+						}
+					case *ast.SelectorExpr:
+						note(facts.addField(owner.Sel.Name))
+					}
 				})
 			case *ast.CompositeLit:
 				layouts := facts.structs[literalTypeName(node.Type)]
