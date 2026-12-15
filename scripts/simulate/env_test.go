@@ -36,6 +36,7 @@ type envFileValueCase struct {
 
 const (
 	keyCharError          = "a key has an unsupported character"
+	exportNoKeyError      = "export has no key"
 	spaceAfterEqualsError = "line 1: DATABASE_URL has a space after ="
 )
 
@@ -832,6 +833,118 @@ func envFileValueCases() []envFileValueCase {
 			input:     "DATABASE_URL=\r\n",
 			wantFound: true,
 		},
+		{
+			name:    "trailing_export_space",
+			input:   "DATABASE_URL=" + uri + "\nexport ",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_tab",
+			input:   "DATABASE_URL=" + uri + "\nexport\t",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_carriage_return",
+			input:   "DATABASE_URL=" + uri + "\nexport\r",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_space_carriage_return",
+			input:   "DATABASE_URL=" + uri + "\nexport \r",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_form_feed",
+			input:   "DATABASE_URL=" + uri + "\nexport\f",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_no_break_space",
+			input:   "DATABASE_URL=" + uri + "\nexport \u00a0",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_mixed",
+			input:   "DATABASE_URL=" + uri + "\nexport \t ",
+			wantErr: "line 2: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "only_export_space",
+			input:   "export ",
+			wantErr: "line 1: " + exportNoKeyError,
+		},
+		{
+			name:    "bom_only_export_space",
+			input:   byteOrderMark + "export ",
+			wantErr: "line 1: " + exportNoKeyError,
+		},
+		{
+			name:    "trailing_export_after_blank_lines",
+			input:   "DATABASE_URL=" + uri + "\n\n# c\nexport ",
+			wantErr: "line 4: " + exportNoKeyError,
+			forbid:  []string{uri},
+		},
+		{
+			name:    "trailing_export_comment",
+			input:   "DATABASE_URL=" + uri + "\nexport # c",
+			wantErr: "line 2: " + keyCharError,
+			forbid:  []string{uri},
+		},
+		{
+			name:      "trailing_export_newline",
+			input:     "DATABASE_URL=" + uri + "\nexport\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "trailing_export_space_newline",
+			input:     "DATABASE_URL=" + uri + "\nexport \n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "trailing_export_crlf",
+			input:     "DATABASE_URL=" + uri + "\nexport\r\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "trailing_export_word",
+			input:     "DATABASE_URL=" + uri + "\nexport",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "trailing_export_vertical_tab",
+			input:     "DATABASE_URL=" + uri + "\nexport\v",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "trailing_export_attached_no_break_space",
+			input:     "DATABASE_URL=" + uri + "\nexport\u00a0",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "leading_export_space_line",
+			input:     "export \nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
+		{
+			name:      "leading_export_newline",
+			input:     "export\nDATABASE_URL=" + uri + "\n",
+			wantValue: uri,
+			wantFound: true,
+		},
 	}
 }
 
@@ -875,6 +988,32 @@ func TestEnvFileValueKeyErrorForOtherKey(t *testing.T) {
 			require.False(t, found)
 			require.Empty(t, got)
 			requireKnownEnvFileErrorForKey(t, err, "DATABASE_SCHEMA")
+		})
+	}
+}
+
+// TestEnvFileValueTrailingExportForOtherKey checks that a trailing export with
+// no key fails the read regardless of which key is looked up.
+func TestEnvFileValueTrailingExportForOtherKey(t *testing.T) {
+	data := []byte("DATABASE_SCHEMA=a\nexport ")
+	for _, key := range []string{"DATABASE_SCHEMA", "DATABASE_URL"} {
+		t.Run("schema_file_"+key, func(t *testing.T) {
+			got, found, err := envFileValue(data, key)
+			require.EqualError(t, err, "line 2: "+exportNoKeyError)
+			require.False(t, found)
+			require.Empty(t, got)
+		})
+	}
+
+	for _, tc := range envFileValueCases() {
+		if !strings.HasSuffix(tc.wantErr, exportNoKeyError) {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			got, found, err := envFileValue([]byte(tc.input), "DATABASE_SCHEMA")
+			require.EqualError(t, err, tc.wantErr)
+			require.False(t, found)
+			require.Empty(t, got)
 		})
 	}
 }
@@ -961,6 +1100,7 @@ var envFileErrorPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^line [1-9]\d*: DATABASE_URL has no =$`),
 	regexp.MustCompile(`^line [1-9]\d*: a quoted value has no closing quote$`),
 	regexp.MustCompile(`^line [1-9]\d*: a key has an unsupported character$`),
+	regexp.MustCompile(`^line [1-9]\d*: export has no key$`),
 }
 
 var envErrorLinePattern = regexp.MustCompile(`line (\d+)`)
@@ -1108,6 +1248,11 @@ func FuzzEnvFileValue(f *testing.F) {
 		"DATABASE_URL= \"x\"",
 		"DATABASE_URL=\v\"a\nDATABASE_URL=evil\"",
 		"DATABASE_URL=\u00a0\"x\"",
+		"DATABASE_URL=x\nexport ",
+		"export\t",
+		"export \u00a0",
+		"DATABASE_URL=x\nexport\r",
+		"DATABASE_URL=x\nexport\n",
 	} {
 		f.Add(extra)
 	}
@@ -1137,7 +1282,7 @@ func FuzzEnvFileValue(f *testing.F) {
 			require.Equal(t, fmt.Sprint(wantErr), fmt.Sprint(gotErr))
 		}
 
-		for _, suffix := range []string{"DATABASE_URL: v", "DATABASE_URL", "export DATABASE_URL:"} {
+		for _, suffix := range []string{"DATABASE_URL: v", "DATABASE_URL", "export DATABASE_URL:", "export ", "export\t"} {
 			_, found, err := envFileValue([]byte(input+"\n"+suffix), "DATABASE_URL")
 			require.Error(t, err, suffix)
 			require.False(t, found, suffix)
@@ -1193,6 +1338,7 @@ func FuzzEnvFileValueSkipsQuotedValues(f *testing.F) {
 		{"OTHER=\"a\"b\"\nDATABASE_URL=" + uri + "\n", "x"},
 		{"DATABASE_URL=x\nabc def", "x"},
 		{byteOrderMark + byteOrderMark + "DATABASE_URL=x", "x"},
+		{"DATABASE_URL=x\nexport ", "x"},
 	} {
 		f.Add(seed[0], seed[1])
 	}
@@ -1211,7 +1357,7 @@ func FuzzEnvFileValueSkipsQuotedValues(f *testing.F) {
 			for _, quote := range []byte{'"', '\''} {
 				quoted := string(quote) + escapeQuotedEnvPayload(payload, quote) + string(quote)
 
-				if baseErr == nil || !strings.HasSuffix(baseErr.Error(), ": a quoted value has no closing quote") {
+				if baseErr == nil || (!strings.HasSuffix(baseErr.Error(), ": a quoted value has no closing quote") && !strings.HasSuffix(baseErr.Error(), ": "+exportNoKeyError)) {
 					sufVal, sufFound, sufErr := envFileValue([]byte(input+"\nOTHER="+quoted+"\n"), key)
 					require.Equal(t, baseVal, sufVal)
 					require.Equal(t, baseFound, sufFound)
@@ -1560,6 +1706,17 @@ func TestLoadDatabaseSettings(t *testing.T) {
 			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\"Secret\nOne\"\n",
 			wantErr: ".env: line 2: DATABASE_SCHEMA has an unmatched quote",
 			forbid:  []string{"Secret", "One"},
+		},
+		{
+			name:    "trailing_export_space",
+			content: "DATABASE_URL=" + uri + "\nexport ",
+			wantErr: ".env: line 2: export has no key",
+		},
+		{
+			name:    "trailing_export_after_schema_without_url",
+			content: "DATABASE_SCHEMA=\"Corpus A\"\nexport ",
+			wantErr: ".env: line 2: export has no key",
+			forbid:  []string{"Corpus A"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
