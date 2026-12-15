@@ -118,6 +118,48 @@ func TestKoreanPredicateNegation(t *testing.T) {
 		}
 	})
 
+	t.Run("casual endings by matched deletion", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"학교에 안 가.", "학교에 가."},
+			{"밥을 안 먹어.", "밥을 먹어."},
+			{"학교에 못 가.", "학교에 가."},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("attributive forms", func(t *testing.T) {
+		for _, tt := range []struct{ negated, plain string }{
+			{"수영을 못하는 사람이 있다.", "수영을 하는 사람이 있다."},
+			{"일을 안 하는 사람이 있다.", "일을 하는 사람이 있다."},
+			{"그는 못하는 게 없다.", "그는 하는 게 없다."},
+			{"수영을 못할 사람이 있다.", "수영을 할 사람이 있다."},
+			{"수영을 못한 사람이 있다.", "수영을 한 사람이 있다."},
+			{"수영을 못하던 사람이 있다.", "수영을 하던 사람이 있다."},
+			{"수영을 못했던 사람이 있다.", "수영을 했던 사람이 있다."},
+			{"일을 안 할 사람이 있다.", "일을 할 사람이 있다."},
+			{"일을 안 하던 사람이 있다.", "일을 하던 사람이 있다."},
+			{"일을 안 했던 사람이 있다.", "일을 했던 사람이 있다."},
+		} {
+			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
+		}
+	})
+
+	t.Run("numerals and nouns stay lexical", func(t *testing.T) {
+		for _, tt := range []struct{ a, b string }{
+			{"벽에 못 세 개를 박았다.", "벽에 세 개를 박았다."},
+			{"상자 안 한 개를 꺼냈다.", "상자 한 개를 꺼냈다."},
+			{"방 안 의자에 앉았다.", "방 의자에 앉았다."},
+			{"상자 안 전체를 확인했다.", "상자 전체를 확인했다."},
+		} {
+			t.Run(tt.a, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
+		}
+	})
+
+	t.Run("casual ending kept on both sides", func(t *testing.T) {
+		c.assertEquivalent(t, "학교에 안 가.", "학교에 안 가.")
+	})
+
 	t.Run("an unmatched ending keeps the overlap penalty", func(t *testing.T) {
 		for _, tt := range []struct{ a, b string }{
 			{"학교에 안 간다.", "학교에 다닌다."},
@@ -231,6 +273,53 @@ func TestKoreanPredicateNegation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestKoreanCasualEnding(t *testing.T) {
+	for _, tt := range []struct {
+		r    rune
+		want bool
+	}{
+		{'가', true},
+		{'개', true},
+		{'어', true},
+		{'여', true},
+		{'와', true},
+		{'왜', true},
+		{'워', true},
+		// 다 has medial ㅏ without a final consonant; it already counts via
+		// the existing -다 rule for multi-syllable predicates.
+		{'다', true},
+		{'세', false},
+		{'네', false},
+		{'에', false},
+		{'각', false},
+		{'a', false},
+	} {
+		t.Run(string(tt.r), func(t *testing.T) {
+			assert.Equal(t, tt.want, koreanCasualEnding(tt.r))
+		})
+	}
+}
+
+func TestKoreanHaAttributive(t *testing.T) {
+	for _, tt := range []struct {
+		word string
+		want bool
+	}{
+		{"하는", true},
+		{"할", true},
+		{"하던", true},
+		{"했던", true},
+		{"한", false},
+		{"하다", false},
+		{"하고", false},
+		{"", false},
+	} {
+		t.Run(tt.word, func(t *testing.T) {
+			assert.Equal(t, tt.want, koreanHaAttributive([]rune(tt.word)))
+		})
+	}
 }
 
 func TestJapanesePredicateNegation(t *testing.T) {
@@ -622,6 +711,22 @@ func TestDiverseSelectionDenseNegatorEvidence(t *testing.T) {
 			first:         "資料を捨てるのはもったいない。この書類は提出できる。",
 			lexical:       "資料を捨てるのは惜しい。この書類は提出できる。",
 			negated:       "資料を捨てるのはもったいない。この書類は提出できない。",
+			complementary: "鉄道便の配送には署名入りの受領書が必要です。",
+		},
+		{
+			name:          "korean casual",
+			c:             koreanPair,
+			first:         "상자 안 전체를 확인했다. 학교에 가.",
+			lexical:       "상자 내부 전체를 확인했다. 학교에 가.",
+			negated:       "상자 안 전체를 확인했다. 학교에 안 가.",
+			complementary: "철도 배송에는 서명된 수령증이 필요합니다.",
+		},
+		{
+			name:          "japanese polite",
+			c:             japanesePair,
+			first:         "資料を捨てるのはもったいないです。彼は行きます。",
+			lexical:       "資料を捨てるのは惜しいです。彼は行きます。",
+			negated:       "資料を捨てるのはもったいないです。彼は行かないです。",
 			complementary: "鉄道便の配送には署名入りの受領書が必要です。",
 		},
 	} {

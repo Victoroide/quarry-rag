@@ -146,7 +146,7 @@ func (x *meaningSignals) scanKoreanShortNegator(start, end int) {
 	case koreanPredicate(predicate),
 		runes[start] == '못' && x.followsJi(start) && isKoreanAbilityStem(predicate[0]):
 		x.addTerm(string(runes[start]))
-	case len(predicate) >= 2 && (last == '다' || last == '요') && len(x.dense.korean) < maxAlignedEdits:
+	case (len(predicate) >= 2 && (last == '다' || last == '요') || koreanCasualEnding(last) || koreanHaAttributive(predicate)) && len(x.dense.korean) < maxAlignedEdits:
 		if edit, ok := x.anchoredEdit(start, stop, string(predicate)); ok {
 			x.dense.korean = append(x.dense.korean, negatorOccurrence{edits: [maxNegatorAlternatives]negatorEdit{edit}, n: 1})
 		}
@@ -164,7 +164,43 @@ func (x *meaningSignals) scanKoreanAttachedAbility(start, end int) {
 	closed := len(word) == 2 && (word[1] == '해' || word[1] == '함')
 	if x.followsJi(start) || closed || len(word) >= 3 && koreanPredicate(word) {
 		x.addTerm("못")
+		return
 	}
+	// An attributive form such as 못하는 or 못할 counts only when the other text
+	// holds the same word without 못 between the same anchors.
+	if (len(word) == 2 && (word[1] == '한' || word[1] == '할') || koreanHaAttributive(word[1:])) && len(x.dense.korean) < maxAlignedEdits {
+		if edit, ok := x.anchoredEdit(start, start+1, ""); ok {
+			x.dense.korean = append(x.dense.korean, negatorOccurrence{edits: [maxNegatorAlternatives]negatorEdit{edit}, n: 1})
+		}
+	}
+}
+
+// koreanCasualEnding reports whether a syllable can close an informal
+// predicate in -아 or -어 without a final consonant, as in 가, 봐, 먹어 or 해.
+// Syllables in ㅔ, such as the numeral 세, are not included.
+func koreanCasualEnding(r rune) bool {
+	if r < 0xAC00 || r > 0xD7A3 {
+		return false
+	}
+	s := r - 0xAC00
+	if s%28 != 0 {
+		return false
+	}
+	switch (s / 28) % 21 {
+	case 0, 1, 4, 6, 9, 10, 14: // ㅏ ㅐ ㅓ ㅕ ㅘ ㅙ ㅝ
+		return true
+	}
+	return false
+}
+
+// koreanHaAttributive reports whether word is an attributive form of 하다 that
+// is neither a numeral nor a noun: 하는, 할, 하던 or 했던.
+func koreanHaAttributive(word []rune) bool {
+	switch string(word) {
+	case "하는", "할", "하던", "했던":
+		return true
+	}
+	return false
 }
 
 // followsJi reports whether a Hangul word ending in 지 and one space precede
