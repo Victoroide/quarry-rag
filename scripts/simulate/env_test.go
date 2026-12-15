@@ -34,7 +34,10 @@ type envFileValueCase struct {
 	forbid []string
 }
 
-const keyCharError = "a key has an unsupported character"
+const (
+	keyCharError          = "a key has an unsupported character"
+	spaceAfterEqualsError = "line 1: DATABASE_URL has a space after ="
+)
 
 func envFileValueCases() []envFileValueCase {
 	uri := fixtureURIDSN(unreachablePort, "")
@@ -757,6 +760,78 @@ func envFileValueCases() []envFileValueCase {
 			wantValue: uri,
 			wantFound: true,
 		},
+		{
+			name:    "no_break_space_before_quoted_value",
+			input:   "DATABASE_URL=\u00a0\"postgres://host/db\"\n",
+			wantErr: spaceAfterEqualsError,
+			forbid:  []string{"postgres://host/db"},
+		},
+		{
+			name:    "vertical_tab_before_quoted_value",
+			input:   "DATABASE_URL=\v\"postgres://host/db\"\n",
+			wantErr: spaceAfterEqualsError,
+			forbid:  []string{"postgres://host/db"},
+		},
+		{
+			name:    "vertical_tab_before_two_line_quoted_value",
+			input:   "DATABASE_URL=\v\"a\nDATABASE_URL=evil\"\n",
+			wantErr: spaceAfterEqualsError,
+			forbid:  []string{"evil"},
+		},
+		{
+			name:    "form_feed_before_quoted_value",
+			input:   "DATABASE_URL=\f\"postgres://host/db\"\n",
+			wantErr: spaceAfterEqualsError,
+		},
+		{
+			name:    "next_line_before_quoted_value",
+			input:   "DATABASE_URL=\u0085\"postgres://host/db\"\n",
+			wantErr: spaceAfterEqualsError,
+		},
+		{
+			name:    "carriage_return_before_quoted_value",
+			input:   "DATABASE_URL=\r\"postgres://host/db\"\n",
+			wantErr: spaceAfterEqualsError,
+		},
+		{
+			name:    "no_break_space_before_unquoted_value",
+			input:   "DATABASE_URL=\u00a0postgres://host/db\n",
+			wantErr: spaceAfterEqualsError,
+			forbid:  []string{"postgres://host/db"},
+		},
+		{
+			name:    "no_break_space_on_a_later_line",
+			input:   "OTHER=1\nexport DATABASE_URL=\u00a0\"" + uri + "\"\n",
+			wantErr: "line 2: DATABASE_URL has a space after =",
+		},
+		{
+			name:      "ideographic_space_is_kept",
+			input:     "DATABASE_URL=\u3000postgres://host/db\n",
+			wantValue: "\u3000postgres://host/db",
+			wantFound: true,
+		},
+		{
+			name:      "line_separator_is_kept",
+			input:     "DATABASE_URL=\u2028postgres://host/db\n",
+			wantValue: "\u2028postgres://host/db",
+			wantFound: true,
+		},
+		{
+			name:      "zero_width_space_is_kept",
+			input:     "DATABASE_URL=\u200bpostgres://host/db\n",
+			wantValue: "\u200bpostgres://host/db",
+			wantFound: true,
+		},
+		{
+			name:      "only_no_break_space_is_empty",
+			input:     "DATABASE_URL=\u00a0\n",
+			wantFound: true,
+		},
+		{
+			name:      "crlf_empty_value",
+			input:     "DATABASE_URL=\r\n",
+			wantFound: true,
+		},
 	}
 }
 
@@ -800,6 +875,46 @@ func TestEnvFileValueKeyErrorForOtherKey(t *testing.T) {
 			require.False(t, found)
 			require.Empty(t, got)
 			requireKnownEnvFileErrorForKey(t, err, "DATABASE_SCHEMA")
+		})
+	}
+}
+
+// composeSpaceRunes are the characters Compose skips after the separator of a
+// statement, one for each of tab, vertical tab, form feed, carriage return,
+// space, U+0085 and U+00A0.
+var composeSpaceRunes = []string{"\t", "\v", "\f", "\r", " ", "\u0085", "\u00a0"}
+
+func TestEnvFileValueSpaceAfterEquals(t *testing.T) {
+	uri := fixtureURIDSN(unreachablePort, "")
+	for _, space := range composeSpaceRunes {
+		for _, form := range []struct{ name, open, close string }{
+			{"unquoted", "", ""},
+			{"double_quoted", "\"", "\""},
+			{"single_quoted", "'", "'"},
+		} {
+			t.Run(fmt.Sprintf("%U_%s", []rune(space)[0], form.name), func(t *testing.T) {
+				input := "DATABASE_URL=" + space + form.open + uri + form.close + "\n"
+				got, found, err := envFileValue([]byte(input), "DATABASE_URL")
+				require.EqualError(t, err, spaceAfterEqualsError)
+				require.False(t, found)
+				require.Empty(t, got)
+				require.NotContains(t, err.Error(), uri)
+
+				input = "OTHER=1\nDATABASE_SCHEMA=" + space + form.open + "app" + form.close + "\n"
+				got, found, err = envFileValue([]byte(input), "DATABASE_SCHEMA")
+				require.EqualError(t, err, "line 2: DATABASE_SCHEMA has a space after =")
+				require.False(t, found)
+				require.Empty(t, got)
+				require.NotContains(t, err.Error(), "app")
+			})
+		}
+
+		t.Run(fmt.Sprintf("%U_before_another_keys_value", []rune(space)[0]), func(t *testing.T) {
+			input := "OTHER=" + space + "\"x\"\nDATABASE_URL=" + uri + "\n"
+			got, found, err := envFileValue([]byte(input), "DATABASE_URL")
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, uri, got)
 		})
 	}
 }
@@ -990,6 +1105,9 @@ func FuzzEnvFileValue(f *testing.F) {
 		"OTHER=\"a\"b\"\nDATABASE_URL=postgres://host/db",
 		"DATABASE_URL=x\nabc def",
 		byteOrderMark + byteOrderMark + "DATABASE_URL=x",
+		"DATABASE_URL= \"x\"",
+		"DATABASE_URL=\v\"a\nDATABASE_URL=evil\"",
+		"DATABASE_URL=\u00a0\"x\"",
 	} {
 		f.Add(extra)
 	}
@@ -1419,6 +1537,23 @@ func TestLoadDatabaseSettings(t *testing.T) {
 			content: "DATABASE_SCHEMA=\"Corpus A\"\nMY KEY=1\n",
 			wantErr: ".env: line 2: a key has an unsupported character",
 			forbid:  []string{"Corpus A", "MY KEY"},
+		},
+		{
+			name:    "no_break_space_before_url",
+			content: "DATABASE_URL=\u00a0\"" + uri + "\"\n",
+			wantErr: ".env: line 1: DATABASE_URL has a space after =",
+		},
+		{
+			name:    "no_break_space_before_schema",
+			content: "DATABASE_URL=" + uri + "\nDATABASE_SCHEMA=\u00a0app\n",
+			wantErr: ".env: line 2: DATABASE_SCHEMA has a space after =",
+			forbid:  []string{"app"},
+		},
+		{
+			name:    "vertical_tab_before_two_line_url",
+			content: "DATABASE_URL=\v\"a\nDATABASE_URL=evil\"\n",
+			wantErr: ".env: line 1: DATABASE_URL has a space after =",
+			forbid:  []string{"evil"},
 		},
 		{
 			name:    "multi_line_schema_rejected",
