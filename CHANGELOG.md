@@ -14,6 +14,7 @@ Notable changes are grouped by release.
 ### Added
 
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it, and pooled connections recheck the schema when acquired, which replaces the liveness ping of idle connections unless `pool_ping_timeout` is set.
+- CI builds the Docker `test` and `lint` stages, so a change to their commands runs before merge.
 - Chat token counting is checked against split boundaries and token counts recorded from tiktoken 0.14.0 for `cl100k_base` and `o200k_base`.
 - The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget.
 - Read-only PostgreSQL durability preflight for writer sessions and a designated synchronous physical standby.

@@ -253,7 +253,7 @@ Failing inputs are saved under the affected package's `testdata/fuzz/<Target>/` 
 
 | Workflow | Trigger | Checks |
 |---|---|---|
-| [CI](../.github/workflows/ci.yml) | Pushes to `main` and pull requests | Lint; Test with race detection, which passes when the module race job and two PostgreSQL store shard jobs pass, each against its own PostgreSQL and pgvector services; Build service and runtime image for both published platforms and check them; Check reachable vulnerabilities; Check vector diagrams. |
+| [CI](../.github/workflows/ci.yml) | Pushes to `main` and pull requests | Lint; Test with race detection, which passes when the module race job and two PostgreSQL store shard jobs pass, each against its own PostgreSQL and pgvector services; Build service and runtime image for both published platforms and check them; Build the Docker `test` and `lint` stages; Check reachable vulnerabilities; Check vector diagrams. |
 | [CodeQL](../.github/workflows/codeql.yml) | Pushes to `main`, pull requests targeting `main` and a daily schedule at 04:31 UTC | Analyze Go for security issues in the root module and in each nested module, such as `tools/diagrams`. A unit test fails when a nested module has no build step in the analysis. |
 | [Dependency review](../.github/workflows/dependency-review.yml) | Pull requests | Review dependency changes; reject vulnerabilities of high severity or above. |
 | [Scorecard](../.github/workflows/scorecard.yml) | Pushes to `main`, weekly, branch protection changes and manual dispatch | Publish Scorecard results, retain the SARIF artifact for five days and upload it to code scanning. |
@@ -289,7 +289,7 @@ The image job builds the `runtime` target for `linux/amd64` and `linux/arm64` wi
 
 The job compiles every root-module package, including those that `./...` skips, only for events the CodeQL analysis does not build: pull requests that target another branch and any other trigger. Pushes to `main` and pull requests targeting `main` rely on the CodeQL build, which compiles the same packages.
 
-Layers are restored from the `ci-runtime` scope of the GitHub Actions cache on every event and exported to it only by pushes to `main`. Release builds neither read nor write that scope. The `test` and `lint` Dockerfile targets are not part of CI.
+Layers are restored from the `ci-runtime` scope of the GitHub Actions cache on every event and exported to it only by pushes to `main`. Release builds neither read nor write that scope. A separate job builds the Dockerfile `test` and `lint` stages on the runner's own platform with a fresh builder and no cache, so a change to their commands runs before merge. Their layers follow `COPY . .`, so a cache would never be reused.
 
 Run the same check locally with a builder that supports multi-platform OCI exports:
 
