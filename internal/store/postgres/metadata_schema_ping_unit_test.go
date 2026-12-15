@@ -28,7 +28,7 @@ func waitIdle(t *testing.T, d time.Duration) {
 func TestBoundPoolSkipsLivenessPing(t *testing.T) {
 	isolatePostgresEnv(t)
 	ctx := t.Context()
-	server := startSchemaServer(t, "Bound Corpus")
+	server := startSchemaServer(t, "Bound Corpus", utf8Session)
 	tracer := &metadataStatementTracer{}
 	client, err := NewClientWithSchema(ctx, server.dsn()+" default_query_exec_mode=exec", "Bound Corpus", WithQueryTracer(tracer))
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestBoundPoolSkipsLivenessPing(t *testing.T) {
 func TestBoundPoolKeepsOptionShouldPing(t *testing.T) {
 	isolatePostgresEnv(t)
 	ctx := t.Context()
-	server := startSchemaServer(t, "Bound Corpus")
+	server := startSchemaServer(t, "Bound Corpus", utf8Session)
 	var optionCalls atomic.Int32
 	client, err := NewClientWithSchema(ctx, server.dsn()+" default_query_exec_mode=exec", "Bound Corpus", func(cfg *pgxpool.Config) {
 		cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool {
@@ -98,7 +98,7 @@ func TestBoundPoolKeepsOptionShouldPing(t *testing.T) {
 func TestBoundPoolKeepsPingWithPingTimeout(t *testing.T) {
 	isolatePostgresEnv(t)
 	ctx := t.Context()
-	server := startSchemaServer(t, "Bound Corpus")
+	server := startSchemaServer(t, "Bound Corpus", utf8Session)
 	dsn := server.dsn() + " default_query_exec_mode=exec pool_ping_timeout=5s"
 	client, err := NewClientWithSchema(ctx, dsn, "Bound Corpus")
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestBoundPoolKeepsPingWithPingTimeout(t *testing.T) {
 func TestUnboundPoolKeepsDefaultPing(t *testing.T) {
 	isolatePostgresEnv(t)
 	ctx := t.Context()
-	server := startSchemaServer(t, "Bound Corpus")
+	server := startSchemaServer(t, "Bound Corpus", utf8Session)
 	client, err := NewClient(ctx, server.dsn()+" default_query_exec_mode=exec")
 	require.NoError(t, err)
 	defer client.Pool.Close()

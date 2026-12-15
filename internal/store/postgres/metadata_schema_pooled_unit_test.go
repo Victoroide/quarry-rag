@@ -515,7 +515,7 @@ func TestNewCorpusClientReportsCorpusFailuresByClass(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			isolatePostgresEnv(t)
-			server := startSchemaServer(t, schema)
+			server := startSchemaServer(t, schema, utf8Session)
 			server.corpus.Store(test.mode)
 			_, port, err := net.SplitHostPort(server.listener.Addr().String())
 			require.NoError(t, err)

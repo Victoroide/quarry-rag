@@ -451,65 +451,59 @@ func TestPooledSchemaCheckCoversHijackedConnections(t *testing.T) {
 	f.requireValueFree(t, err)
 }
 
-func TestPooledSchemaCheckIgnoresSessionEncoding(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		setting string
-		want    string
-		setup   func(t *testing.T, f metadataFixture) Option
-	}{
-		{
-			name:    "standard_conforming_strings off",
-			setting: "standard_conforming_strings",
-			want:    "off",
-			setup: func(t *testing.T, f metadataFixture) Option {
-				f.exec(t, `ALTER ROLE {writer} SET standard_conforming_strings = off`)
-				return nil
-			},
-		},
-		{
-			name:    "LATIN1 client encoding",
-			setting: "client_encoding",
-			want:    "LATIN1",
-			setup: func(*testing.T, metadataFixture) Option {
-				return func(config *pgxpool.Config) {
-					config.ConnConfig.RuntimeParams["client_encoding"] = "LATIN1"
-				}
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := t.Context()
-			f := newMetadataFixture(t, "Mixed Metadata")
-			f.installCounterfeit(t, counterfeitDocuments)
-			realID := domain.DocumentID(uuid.NewString())
-			require.NoError(t, f.owner.InsertDocument(ctx, domain.Document{ID: realID, Content: "real content"}))
+func TestPooledSchemaCheckIgnoresConformingStrings(t *testing.T) {
+	ctx := t.Context()
+	f := newMetadataFixture(t, "Mixed Metadata")
+	f.installCounterfeit(t, counterfeitDocuments)
+	realID := domain.DocumentID(uuid.NewString())
+	require.NoError(t, f.owner.InsertDocument(ctx, domain.Document{ID: realID, Content: "real content"}))
+	f.exec(t, `ALTER ROLE {writer} SET standard_conforming_strings = off`)
 
-			opts := []Option{maxConnsOption(1)}
-			if opt := test.setup(t, f); opt != nil {
-				opts = append(opts, opt)
-			}
-			writer := f.login(t, "Mixed Metadata", opts...)
-			pf := pooledFixture{metadataFixture: f, realID: realID, writer: writer}
+	writer := f.login(t, "Mixed Metadata", maxConnsOption(1))
+	pf := pooledFixture{metadataFixture: f, realID: realID, writer: writer}
 
-			var got string
-			require.NoError(t, writer.Pool.QueryRow(ctx, `SELECT pg_catalog.current_setting($1)`, test.setting).Scan(&got))
-			require.Equal(t, test.want, got)
+	var got string
+	require.NoError(t, writer.Pool.QueryRow(ctx, `SELECT pg_catalog.current_setting('standard_conforming_strings')`).Scan(&got))
+	require.Equal(t, "off", got)
 
-			pid := backendPID(t, writer)
-			for range 3 {
-				doc, err := writer.GetDocument(ctx, realID)
-				require.NoError(t, err)
-				require.NotNil(t, doc)
-				require.Equal(t, "real content", doc.Content)
-				require.Equal(t, pid, backendPID(t, writer))
-			}
-
-			f.exec(t, renameSchema)
-			doc, err := writer.GetDocument(ctx, counterfeitDocumentID)
-			pf.requireValueFree(t, err)
-			require.Nil(t, doc)
-			pf.requireBackendGone(t, pid)
-		})
+	pid := backendPID(t, writer)
+	for range 3 {
+		doc, err := writer.GetDocument(ctx, realID)
+		require.NoError(t, err)
+		require.NotNil(t, doc)
+		require.Equal(t, "real content", doc.Content)
+		require.Equal(t, pid, backendPID(t, writer))
 	}
+
+	f.exec(t, renameSchema)
+	doc, err := writer.GetDocument(ctx, counterfeitDocumentID)
+	pf.requireValueFree(t, err)
+	require.Nil(t, doc)
+	pf.requireBackendGone(t, pid)
+}
+
+// A session with another client encoding never reaches the schema check: the
+// connection is refused first, even while the schema would also be refused.
+func TestPooledSchemaCheckNeverSeesAnotherClientEncoding(t *testing.T) {
+	f := newMetadataFixture(t, "Mixed Metadata")
+	login := func(config *pgxpool.Config) {
+		config.ConnConfig.User = f.writer()
+		config.ConnConfig.Password = fixtureWriterPassword
+	}
+	latin1 := func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["client_encoding"] = "LATIN1"
+	}
+	requireRefused := func(t *testing.T) {
+		t.Helper()
+		client, err := NewClientWithSchema(t.Context(), f.dsn, "Mixed Metadata",
+			login, searchPathOption(`"$user",`+quotedSchema(f.schema)+`,public`), latin1)
+		require.Nil(t, client)
+		require.EqualError(t, err, configErrorPrefix+clientEncodingDetail)
+		require.ErrorIs(t, err, ErrInvalidConfig)
+		require.NotErrorIs(t, err, ErrMetadataSchema)
+	}
+
+	t.Run("usable schema", requireRefused)
+	f.exec(t, renameSchema)
+	t.Run("renamed schema", requireRefused)
 }

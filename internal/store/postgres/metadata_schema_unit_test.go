@@ -340,13 +340,28 @@ func TestSchemaModesReportSameConnectFailure(t *testing.T) {
 
 // authThenHandle accepts a startup handshake, completes authentication, and
 // hands the authenticated backend to onReady.
+//
+// The session reports the UTF8 client encoding, which the client requires.
 func authThenHandle(onReady func(conn net.Conn, backend *pgproto3.Backend)) func(net.Conn) {
+	return authWithParams([]sessionParam{utf8Session}, onReady)
+}
+
+// utf8Session is the startup report of a session that uses the UTF8 client
+// encoding.
+var utf8Session = sessionParam{name: "client_encoding", value: "UTF8"}
+
+// authWithParams is authThenHandle for a session that reports exactly params
+// before it is ready: one ParameterStatus each, in order.
+func authWithParams(params []sessionParam, onReady func(conn net.Conn, backend *pgproto3.Backend)) func(net.Conn) {
 	return func(conn net.Conn) {
 		backend := pgproto3.NewBackend(conn, conn)
 		if _, err := backend.ReceiveStartupMessage(); err != nil {
 			return
 		}
 		backend.Send(&pgproto3.AuthenticationOk{})
+		for _, param := range params {
+			backend.Send(&pgproto3.ParameterStatus{Name: param.name, Value: param.value})
+		}
 		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 		if backend.Flush() != nil {
 			return

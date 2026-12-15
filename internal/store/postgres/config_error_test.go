@@ -562,7 +562,7 @@ func TestCheckSettingNamesRejectsWrongCaseKeywords(t *testing.T) {
 
 func TestCheckSettingNamesRejectsWrongCaseServiceSettings(t *testing.T) {
 	const secret = "fixture-secret"
-	for _, name := range []string{"Statement_Timeout", "STATEMENT_TIMEOUT", "Search_Path", "SEARCH_PATH"} {
+	for _, name := range []string{"Statement_Timeout", "STATEMENT_TIMEOUT", "Client_Encoding", "CLIENT_ENCODING", "Search_Path", "SEARCH_PATH"} {
 		t.Run(name, func(t *testing.T) {
 			err := checkSettingNames(map[string]string{name: secret})
 			require.EqualError(t, err, wrongCaseServiceError)
@@ -570,6 +570,19 @@ func TestCheckSettingNamesRejectsWrongCaseServiceSettings(t *testing.T) {
 			require.NotContains(t, err.Error(), secret)
 			require.NotContains(t, err.Error(), name)
 		})
+	}
+}
+
+// A startup parameter the service defaults but does not list would meet another
+// spelling from the connection settings only as a repeated setting.
+func TestServiceSettingsListEveryDefaultedStartupParameter(t *testing.T) {
+	isolatePostgresEnv(t)
+	config, err := poolConfig(keywordConfigDSN(""))
+	require.NoError(t, err)
+	// The connection string sets no startup parameter, so each one is a default.
+	require.NotEmpty(t, config.ConnConfig.RuntimeParams)
+	for name := range config.ConnConfig.RuntimeParams {
+		require.Contains(t, serviceSettings, name)
 	}
 }
 
@@ -602,6 +615,7 @@ func TestCheckSettingNamesAcceptsValidSpellings(t *testing.T) {
 		"options",
 		"my.custom",
 		"statement_timeout",
+		"client_encoding",
 		"search_path",
 		"ssl",
 		"HO\u017fT",

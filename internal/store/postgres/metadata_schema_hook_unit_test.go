@@ -83,7 +83,7 @@ func TestRequireCurrentSchemaRefusesMismatch(t *testing.T) {
 func TestPooledConnectHookReadFailureIsNotASchemaRefusal(t *testing.T) {
 	isolatePostgresEnv(t)
 	const schema = "Secret Schema"
-	server := startSchemaServer(t, schema)
+	server := startSchemaServer(t, schema, utf8Session)
 	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
 	defer cancel()
 
@@ -110,7 +110,7 @@ func TestPooledConnectHookReadFailureIsNotASchemaRefusal(t *testing.T) {
 func TestDedicatedConnectHookReadFailureIsNotASchemaRefusal(t *testing.T) {
 	isolatePostgresEnv(t)
 	const schema = "Secret Schema"
-	server := startSchemaServer(t, schema)
+	server := startSchemaServer(t, schema, utf8Session)
 	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
 	defer cancel()
 

@@ -112,6 +112,9 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 	// Close the socket of a lost pooled connection when the pool drops it, so
 	// its locks do not outlive the caller. An option's BeforeClose runs after.
 	config.BeforeClose = endLostPooledSession(config.BeforeClose)
+	// Every connection, pooled or dedicated, must exchange text as UTF-8. The
+	// check runs before an option's hook and before the schema binding.
+	config.ConnConfig.AfterConnect = requireUTF8Session(config.ConnConfig.AfterConnect)
 	if config.HealthCheckPeriod <= 0 {
 		return nil, &configError{detail: "pool_health_check_period must be greater than zero"}
 	}
@@ -168,6 +171,12 @@ func poolConfig(url string) (*pgxpool.Config, error) {
 		config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	}
 	config.ConnConfig.DialFunc = addressFreeDial(config.ConnConfig.DialFunc)
+	// A startup parameter overrides the client encoding of the role, the
+	// database and the server. An empty value is refused by the server, so it
+	// counts as absent.
+	if config.ConnConfig.RuntimeParams["client_encoding"] == "" {
+		config.ConnConfig.RuntimeParams["client_encoding"] = clientEncoding
+	}
 	return config, nil
 }
 

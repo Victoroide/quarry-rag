@@ -68,6 +68,7 @@ var connectionKeywords = map[string]struct{}{
 // serviceSettings lists the startup parameters that the service sets itself.
 var serviceSettings = map[string]struct{}{
 	"statement_timeout": {},
+	"client_encoding":   {},
 	"search_path":       {},
 }
 
@@ -156,10 +157,10 @@ func matchParseFailure(text, message string, static bool) bool {
 //   - a connection keyword written in another case, because pgx matches
 //     keywords case-sensitively and sends another spelling to the server as a
 //     startup parameter with its value;
-//   - a setting the service also sets (statement_timeout or search_path)
-//     written in another case, which would compete with the lowercase parameter
-//     because PostgreSQL matches setting names in any case and pgx sends
-//     parameters in map order;
+//   - a setting the service also sets (statement_timeout, client_encoding or
+//     search_path) written in another case, which would compete with the
+//     lowercase parameter because PostgreSQL matches setting names in any case
+//     and pgx sends parameters in map order;
 //   - two names that match in ASCII lowercase, for the same reason.
 //
 // The checks run in that fixed priority so the error does not depend on map

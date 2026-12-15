@@ -32,6 +32,10 @@ func TestNewClientRejectsWrongCaseKeywordsBeforeConnecting(t *testing.T) {
 		upper := strings.ToUpper(kw)
 		fmt.Fprintf(&serviceBuf, "[kw_%s]\nhost=127.0.0.1\nsslmode=disable\n%s=fixture-secret\n", kw, upper)
 	}
+	settings := slices.Sorted(maps.Keys(serviceSettings))
+	for _, setting := range settings {
+		fmt.Fprintf(&serviceBuf, "[set_%s]\nhost=127.0.0.1\nsslmode=disable\n%s=fixture-secret\n", setting, strings.ToUpper(setting))
+	}
 	require.NoError(t, os.WriteFile(serviceFile, []byte(serviceBuf.String()), 0o600))
 
 	type testCase struct {
@@ -62,15 +66,32 @@ func TestNewClientRejectsWrongCaseKeywordsBeforeConnecting(t *testing.T) {
 			want: wrongCaseKeywordError,
 		},
 		{
-			name: "wrong_case_statement_timeout",
-			dsn:  "host=127.0.0.1 user=app dbname=rag sslmode=disable Statement_Timeout=0",
+			name: "wrong_case_client_encoding",
+			dsn:  "host=127.0.0.1 user=app dbname=rag sslmode=disable CLIENT_ENCODING=LATIN1",
 			want: wrongCaseServiceError,
 		},
-		{
-			name: "wrong_case_search_path",
-			dsn:  "host=127.0.0.1 user=app dbname=rag sslmode=disable SEARCH_PATH=fixture-secret",
-			want: wrongCaseServiceError,
-		},
+	}
+
+	for _, setting := range settings {
+		title := strings.ToUpper(setting[:1]) + setting[1:]
+		upper := strings.ToUpper(setting)
+		cases = append(cases,
+			testCase{
+				name: "setting_keyword/" + setting,
+				dsn:  "host=127.0.0.1 user=app dbname=rag sslmode=disable " + upper + "=fixture-secret",
+				want: wrongCaseServiceError,
+			},
+			testCase{
+				name: "setting_uri/" + setting,
+				dsn:  "postgres://app@127.0.0.1/rag?sslmode=disable&" + title + "=fixture-secret",
+				want: wrongCaseServiceError,
+			},
+			testCase{
+				name: "setting_service/" + setting,
+				dsn:  "service=set_" + setting + " servicefile='" + serviceFile + "'",
+				want: wrongCaseServiceError,
+			},
+		)
 	}
 
 	for _, kw := range keywords {
