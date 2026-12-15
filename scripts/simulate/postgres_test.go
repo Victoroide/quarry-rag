@@ -260,6 +260,9 @@ func TestVerifyDatabaseUnquotesEnvFileValues(t *testing.T) {
 		{"export-space", "export DATABASE_URL=\"" + uri + "\"\n"},
 		{"export-tab", "export\tDATABASE_URL='" + uri + "'\n"},
 		{"crlf", "OTHER=1\r\nDATABASE_URL=\"" + uri + "\"\r\n"},
+		{"multi-line-other-value", "OTHER=\"first\nDATABASE_URL: x\"\nDATABASE_URL=\"" + uri + "\"\n"},
+		{"multi-line-other-duplicate", "OTHER=\"first\nDATABASE_URL=evil\"\nDATABASE_URL=\"" + uri + "\"\n"},
+		{"multi-line-other-bare-key", "OTHER=\"first\nDATABASE_URL\n\"\nDATABASE_URL=\"" + uri + "\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := accepted.Load()
@@ -360,6 +363,11 @@ func TestVerifyDatabaseRejectsAmbiguousEnvFileValues(t *testing.T) {
 			name:       "bare-key",
 			content:    "OTHER=1\nDATABASE_URL\n",
 			wantDetail: ".env: line 2: DATABASE_URL has no =",
+		},
+		{
+			name:       "unclosed-other-quote",
+			content:    "DATABASE_URL=" + uri + "\nOTHER=\"unclosed\n",
+			wantDetail: ".env: line 2: a quoted value has no closing quote",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
