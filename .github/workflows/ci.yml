@@ -280,6 +280,30 @@ jobs:
             --build-context "runtime-output=$RUNNER_TEMP/runtime-image" \
             --output type=cacheonly --progress plain .
 
+  docker-stages:
+    name: Build Docker ${{ matrix.stage }} stage
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stage: test
+            runner: ubuntu-latest
+          - stage: lint
+            runner: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+      - name: Build the stage
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          STAGE: ${{ matrix.stage }}
+        run: docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --progress plain .
+
   govulncheck:
     name: Check reachable vulnerabilities
     runs-on: ubuntu-latest
