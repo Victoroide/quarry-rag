@@ -61,8 +61,13 @@ const (
 	settlementWatermarkBehind      = "watermark_behind"
 )
 
-// settlementLimit is the most rows one pass examines, the database's cap.
-const settlementLimit = 1000
+// settlementPaging bounds one pass: it lists pages of up to rows rows, at
+// most pages times.
+type settlementPaging struct{ rows, pages int }
+
+// defaultSettlementPaging lists pages of 1000 rows, the most the database
+// returns at once, and stops after ten pages.
+var defaultSettlementPaging = settlementPaging{rows: 1000, pages: 10}
 
 type watermarkGroup struct {
 	target, host string
@@ -74,19 +79,88 @@ type watermarkRead struct {
 	ok    bool
 }
 
-// settleWriters runs one settlement pass. A row is settled only when the
-// database reports no blocking reason and, for each Pinecone namespace it
-// acknowledged, the pinned host reports an indexed sequence number at least as
-// high. Without apply, such rows are reported eligible and nothing changes.
-// The report is nil when the journal could not be listed; after a later
-// failure or cancellation it holds the rows decided so far.
-func settleWriters(ctx context.Context, journal settlementJournal, open openWatermarks, apply bool) (*settlementReport, error) {
-	candidates, err := journal.WriterSettlementCandidates(ctx, pgstore.WriterSettlementPosition{}, settlementLimit)
-	if err != nil {
-		return nil, err
+// pinnedWatermarks is one pinned index for the length of a pass: the
+// connection, or the result that decides its rows when none could be opened,
+// the namespaces already read and whether the host throttled.
+type pinnedWatermarks struct {
+	target, host string
+	reader       watermarkReader
+	closeReader  func()
+	failed       string
+	reads        map[string]watermarkRead
+	throttled    bool
+}
+
+// watermarkCache opens each pinned index at most once per pass, on its first
+// row, and reads each of its namespaces at most once. A host's watermark only
+// grows, so a cached one is never higher than the current one: reusing it on a
+// later page can keep a row that could settle, never settle one that must stay.
+// The database checks every condition again under the row lock.
+type watermarkCache struct {
+	open    openWatermarks
+	indexes []*pinnedWatermarks
+}
+
+func (c *watermarkCache) close() {
+	for _, index := range c.indexes {
+		if index.closeReader != nil {
+			index.closeReader()
+		}
 	}
-	rep := &settlementReport{Applied: apply, Candidates: len(candidates), More: len(candidates) == settlementLimit}
-	results := make([]string, len(candidates))
+}
+
+// settleWriters runs one settlement pass. It lists the journal in start order
+// page by page and settles each page before it lists the next, so that rows
+// kept at the head of the journal hide newer ones only past the page bound.
+// A row is settled only when the database reports no blocking reason and, for
+// each Pinecone namespace it acknowledged, the pinned host reports an indexed
+// sequence number at least as high. Without apply, such rows are reported
+// eligible and nothing changes. More reports that the page bound stopped a
+// pass whose last page was full. The report is nil when the first page could
+// not be listed; after a later failure or cancellation it holds the rows
+// decided so far.
+func settleWriters(ctx context.Context, journal settlementJournal, open openWatermarks, apply bool, paging settlementPaging) (*settlementReport, error) {
+	rep := &settlementReport{Applied: apply}
+	cache := &watermarkCache{open: open}
+	defer cache.close()
+	var candidates []pgstore.WriterSettlementCandidate
+	var results []string
+	var after pgstore.WriterSettlementPosition
+	for page := range paging.pages {
+		if page > 0 {
+			if err := ctx.Err(); err != nil {
+				return rep, err
+			}
+		}
+		rows, err := journal.WriterSettlementCandidates(ctx, after, paging.rows)
+		if err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			return rep, err
+		}
+		first := len(candidates)
+		candidates = append(candidates, rows...)
+		results = append(results, make([]string, len(rows))...)
+		rep.Candidates = len(candidates)
+		err = settlePage(ctx, journal, cache, apply, candidates[first:], results[first:], rep)
+		rep.record(candidates, results)
+		if err != nil {
+			return rep, err
+		}
+		if len(rows) == 0 || len(rows) < paging.rows {
+			return rep, nil
+		}
+		after = rows[len(rows)-1].Position()
+	}
+	rep.More = true
+	return rep, nil
+}
+
+// settlePage decides and, with apply, settles one page of rows.
+func settlePage(ctx context.Context, journal settlementJournal, cache *watermarkCache, apply bool,
+	candidates []pgstore.WriterSettlementCandidate, results []string, rep *settlementReport,
+) error {
 	watermarks := make([]map[string]uint64, len(candidates))
 	hosts := make([]string, len(candidates))
 	var groups []*watermarkGroup
@@ -110,9 +184,22 @@ func settleWriters(ctx context.Context, journal settlementJournal, open openWate
 		}
 	}
 	for _, group := range groups {
-		if err = readGroupWatermarks(ctx, open, group, candidates, results, watermarks, hosts, rep); err != nil {
-			rep.record(candidates, results)
-			return rep, err
+		index, err := cache.index(ctx, group.target, group.host, rep)
+		if err != nil {
+			return err
+		}
+		for _, i := range group.rows {
+			row := candidates[i]
+			if results[i], err = index.decide(ctx, row); err != nil {
+				return err
+			}
+			if results[i] == "" {
+				watermarks[i] = make(map[string]uint64, len(row.Namespaces))
+				for _, namespace := range row.Namespaces {
+					watermarks[i][namespace] = index.reads[namespace].value
+				}
+				hosts[i] = group.host
+			}
 		}
 	}
 	for i, row := range candidates {
@@ -123,83 +210,82 @@ func settleWriters(ctx context.Context, journal settlementJournal, open openWate
 			results[i] = settlementEligible
 			continue
 		}
-		if err = ctx.Err(); err != nil {
-			rep.record(candidates, results)
-			return rep, err
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		settled, settleErr := journal.SettleWriterOperation(ctx, row.OperationID, row.SenderID, hosts[i], watermarks[i])
-		if settleErr != nil {
-			rep.record(candidates, results)
+		settled, err := journal.SettleWriterOperation(ctx, row.OperationID, row.SenderID, hosts[i], watermarks[i])
+		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return rep, ctxErr
+				return ctxErr
 			}
-			return rep, fmt.Errorf("settle writer operation %s: %w", row.OperationID, settleErr)
+			return fmt.Errorf("settle writer operation %s: %w", row.OperationID, err)
 		}
 		results[i] = settlementRefused
 		if settled {
 			results[i] = settlementSettled
 		}
 	}
-	rep.record(candidates, results)
-	return rep, nil
+	return nil
 }
 
-// readGroupWatermarks reads each namespace of one pinned index once and
-// decides every row of the group that it cannot settle.
-func readGroupWatermarks(ctx context.Context, open openWatermarks, group *watermarkGroup, candidates []pgstore.WriterSettlementCandidate,
-	results []string, watermarks []map[string]uint64, hosts []string, rep *settlementReport,
-) error {
-	reader, closeReader, err := open(ctx, group.target, group.host)
+// index returns the pinned index that target and host name, opening it on
+// first use. An index that cannot be opened decides every row that names it
+// for the rest of the pass.
+func (c *watermarkCache) index(ctx context.Context, target, host string, rep *settlementReport) (*pinnedWatermarks, error) {
+	if at := slices.IndexFunc(c.indexes, func(p *pinnedWatermarks) bool {
+		return p.target == target && p.host == host
+	}); at >= 0 {
+		return c.indexes[at], nil
+	}
+	reader, closeReader, err := c.open(ctx, target, host)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+			return nil, ctxErr
 		}
-		result := settlementWatermarkUnavailable
+	}
+	index := &pinnedWatermarks{target: target, host: host, reader: reader, closeReader: closeReader, reads: map[string]watermarkRead{}}
+	if err != nil {
+		index.reader, index.closeReader, index.failed = nil, nil, settlementWatermarkUnavailable
 		if errors.Is(err, pgstore.ErrGenerationDrift) {
-			result = settlementHostMismatch
+			index.failed = settlementHostMismatch
 		} else if reason := "writer settlement cannot read watermarks: " + err.Error(); !slices.Contains(rep.reasons, reason) {
 			rep.reasons = append(rep.reasons, reason)
 		}
-		for _, i := range group.rows {
-			results[i] = result
-		}
-		return nil
 	}
-	defer closeReader()
-	reads := map[string]watermarkRead{}
-	throttled := false
-	for _, i := range group.rows {
-		row := candidates[i]
-		marks := make(map[string]uint64, len(row.Namespaces))
-		result := ""
-		for j, namespace := range row.Namespaces {
-			read, done := reads[namespace]
-			if !done {
-				if !throttled {
-					value, ok, readErr := reader.NamespaceWatermark(ctx, namespace)
-					if ctxErr := ctx.Err(); ctxErr != nil {
-						return ctxErr
-					}
-					// A throttled host is not asked again in this pass.
-					throttled = errors.Is(readErr, pcstore.ErrWatermarkThrottled)
-					read = watermarkRead{value: value, ok: ok && readErr == nil}
+	c.indexes = append(c.indexes, index)
+	return index, nil
+}
+
+// decide reads the namespaces of row that this pass has not read yet and
+// returns the result that keeps the row, or "" when every watermark is
+// high enough.
+func (p *pinnedWatermarks) decide(ctx context.Context, row pgstore.WriterSettlementCandidate) (string, error) {
+	if p.failed != "" {
+		return p.failed, nil
+	}
+	result := ""
+	for j, namespace := range row.Namespaces {
+		read, done := p.reads[namespace]
+		if !done {
+			if !p.throttled {
+				value, ok, err := p.reader.NamespaceWatermark(ctx, namespace)
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return "", ctxErr
 				}
-				reads[namespace] = read
+				// A throttled host is not asked again in this pass.
+				p.throttled = errors.Is(err, pcstore.ErrWatermarkThrottled)
+				read = watermarkRead{value: value, ok: ok && err == nil}
 			}
-			switch {
-			case !read.ok:
-				result = settlementWatermarkUnavailable
-			case read.value < row.RequiredLSNs[j] && result == "":
-				result = settlementWatermarkBehind
-			}
-			marks[namespace] = read.value
+			p.reads[namespace] = read
 		}
-		results[i] = result
-		if result == "" {
-			watermarks[i], hosts[i] = marks, group.host
+		switch {
+		case !read.ok:
+			result = settlementWatermarkUnavailable
+		case read.value < row.RequiredLSNs[j] && result == "":
+			result = settlementWatermarkBehind
 		}
 	}
-	return nil
+	return result, nil
 }
 
 // record lists every decided row in start order and counts the kept ones.
@@ -273,7 +359,7 @@ func (d deps) openActiveWatermarks(ctx context.Context, target, host string) (wa
 // -apply is given.
 func (d deps) settle(ctx context.Context, opts options, out io.Writer) error {
 	rep := controlReport{Action: string(actionSettle)}
-	settlement, err := settleWriters(ctx, d.pg, d.openActiveWatermarks, opts.Apply)
+	settlement, err := settleWriters(ctx, d.pg, d.openActiveWatermarks, opts.Apply, defaultSettlementPaging)
 	rep.Settlement = settlement
 	if settlement != nil {
 		rep.Applied = settlement.Applied
@@ -294,7 +380,7 @@ func (d deps) settle(ctx context.Context, opts options, out io.Writer) error {
 // freeze: a failure becomes a reason, and the freeze then refuses as before if
 // journal rows remain.
 func (d deps) settleBeforeFreeze(ctx context.Context, rep *controlReport) {
-	settlement, err := settleWriters(ctx, d.pg, d.openActiveWatermarks, true)
+	settlement, err := settleWriters(ctx, d.pg, d.openActiveWatermarks, true, defaultSettlementPaging)
 	rep.Settlement = settlement
 	if settlement != nil {
 		rep.Reasons = append(rep.Reasons, settlement.reasons...)
