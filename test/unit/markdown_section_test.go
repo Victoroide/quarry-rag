@@ -39,16 +39,23 @@ type markdownSection struct {
 // block without a label is a problem because it may hold commands, and so is an
 // indented code block outside a list and a fence inside a block quote. Blocks
 // with another label are skipped. Checklist items are list items that start
-// with [ ], [x] or [X]; a plain list item nested under one is read as an item
-// of its own. The code spans of each item, and of its continuation lines, are
-// collected in order. A block quote marker inside a list item may be indented
-// by any width, as a fence is. A thematic break or a setext underline ends a
-// paragraph, so an indented block after one is reported, and a break outside a
-// list item also closes the list. An HTML block that ends on a marker (a
-// comment, a processing instruction, a declaration, a CDATA section, or a pre,
-// script, style or textarea block) is skipped, an indented block after it is
-// reported, and a pre block is a problem. source names the document in
-// problems.
+// with [ ], [x] or [X]; a plain list item nested under any open checklist item
+// is read as an item of its own, and so is each paragraph that follows a blank
+// line inside an open item. The code spans of each item, and of its
+// continuation lines, are collected in order. A block quote marker inside a
+// list item may be indented by any width, as a fence is. A thematic break or a
+// setext underline ends a paragraph, so an indented block after one is
+// reported, and a break that leaves every open item also closes the list. An
+// HTML block that ends on a marker (a comment, a processing instruction, a
+// declaration, a CDATA section, or a pre, script, style or textarea block) is
+// skipped, wherever it opens, so that it hides the headings and fences inside
+// it. A block that opens inside a list item, in any section, also ends at the
+// first line indented less than the content of that item. An indented block
+// after an HTML block is reported, and a pre block is a problem. A line after a
+// blank line ends the list items it is indented less than the content of. Lists,
+// paragraphs and blank lines are tracked the same way in every section, so that
+// a block opens and ends at the same line whichever section is read. source
+// names the document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -85,6 +92,12 @@ type markdownItem struct {
 	text   []string
 }
 
+// markdownListLevel is an open list item: the column of its marker and the
+// column where its content starts.
+type markdownListLevel struct {
+	base, content int
+}
+
 type sectionReader struct {
 	source, heading string
 	subsections     bool
@@ -95,9 +108,15 @@ type sectionReader struct {
 	fence     *markdownFence
 	items     []*markdownItem
 	item      *markdownItem
-	list      bool
-	listBase  int
-	afterGap  bool
+	// lists holds the list items that are open, outer first, and list,
+	// listBase and listContent describe the innermost: listBase is the column
+	// of its marker and listContent the column where its content starts, so
+	// that a line indented less than listContent is not part of it.
+	lists       []markdownListLevel
+	list        bool
+	listBase    int
+	listContent int
+	afterGap    bool
 	// inParagraph is true after a line of text, a list item or a continuation
 	// line, and false after a blank line, a heading and a fence.
 	inParagraph bool
@@ -105,11 +124,18 @@ type sectionReader struct {
 	indented bool
 	// quoteFence is the fence open inside a block quote.
 	quoteFence *markdownFence
-	// checklist is the last checklist item, whose plain sub-items are read.
-	checklist *markdownItem
+	// open holds the items being read, in increasing indent: a checklist item
+	// at the bottom and the items nested under it. A plain item is read only
+	// when it is nested under an open checklist item.
+	open []*markdownItem
 	// html lists the markers that end the open HTML block, which is empty when
 	// no HTML block is open.
 	html []string
+	// htmlNested and htmlBase describe an open HTML block that opened inside a
+	// list item: the block ends at the first line indented less than htmlBase,
+	// the content column of that item or the opener's indent if that is less.
+	htmlNested bool
+	htmlBase   int
 
 	out markdownSection
 }
@@ -121,11 +147,18 @@ func (r *sectionReader) read(line string) {
 		return
 	}
 	if r.html != nil {
-		if htmlBlockCloses(line, r.html) {
+		if r.htmlNested && strings.TrimSpace(body) != "" && indent < r.htmlBase {
+			// The item the block opened in ends here, and a block has no lazy
+			// continuation, so the line is read as the first line after it.
 			r.html = nil
 			r.afterGap, r.inParagraph, r.indented = true, false, false
+		} else {
+			if htmlBlockCloses(line, r.html) {
+				r.html = nil
+				r.afterGap, r.inParagraph, r.indented = true, false, false
+			}
+			return
 		}
-		return
 	}
 	nested := r.inSection && r.list && indent > r.listBase
 	if content, quoted := blockQuoteContent(line, nested); quoted {
@@ -139,46 +172,46 @@ func (r *sectionReader) read(line string) {
 		r.fence = fence
 		r.afterGap, r.inParagraph, r.indented = true, false, false
 		if !fence.lenient {
-			r.checklist = nil
+			r.open = nil
 		}
 		return
 	}
 	if markdownHeadingLine.MatchString(line) {
-		r.inParagraph, r.indented, r.checklist = false, false, nil
+		r.inParagraph, r.indented, r.open = false, false, nil
+		r.item, r.afterGap = nil, false
+		r.leaveLists(func(markdownListLevel) bool { return false })
 		if r.inSection && r.subsections && headingLevel(line) > r.level {
-			r.item, r.list, r.afterGap = nil, false, false
 			return
 		}
 		r.inSection = strings.TrimSpace(line) == r.heading
 		r.found = r.found || r.inSection
-		r.item, r.list, r.afterGap = nil, false, false
 		return
 	}
-	if !r.inSection {
+	// An HTML block hides what is inside it wherever it opens, as a fence does,
+	// so one that opens outside the section is tracked too, and so is the list
+	// it may open in: the innermost list item left open after the block closes
+	// the items it is not indented under. Every line below is read the same way
+	// in every section, so that the list, paragraph and gap state never depends
+	// on where the section starts; only what is collected is limited to it.
+	if ends, pre, ok := htmlBlockStart(body); ok && (indent < 4 || (r.list && indent > r.lists[0].base)) {
+		r.inParagraph, r.indented, r.afterGap = false, false, true
+		r.closeItemsAt(indent)
+		htmlNested := r.list
+		if pre && r.inSection {
+			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: HTML pre block after %s; use a fenced sh or bash block", r.source, r.heading))
+		}
+		if !htmlBlockCloses(line, ends) {
+			r.html, r.htmlNested, r.htmlBase = ends, htmlNested, min(indent, r.listContent)
+		}
 		return
 	}
 	if strings.TrimSpace(body) == "" {
 		r.afterGap, r.inParagraph = true, false
 		return
 	}
-	if ends, pre, ok := htmlBlockStart(body); ok && (indent < 4 || nested) {
-		r.inParagraph, r.indented, r.afterGap = false, false, true
-		if !nested {
-			r.item, r.list, r.checklist = nil, false, nil
-		}
-		if pre {
-			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: HTML pre block after %s; use a fenced sh or bash block", r.source, r.heading))
-		}
-		if !htmlBlockCloses(line, ends) {
-			r.html = ends
-		}
-		return
-	}
 	if indent < 4 && (markdownThematicBreak.MatchString(body) || (r.inParagraph && !r.list && markdownSetextUnderline.MatchString(body))) {
 		r.inParagraph, r.indented, r.afterGap = false, false, true
-		if !nested {
-			r.item, r.list, r.checklist = nil, false, nil
-		}
+		r.closeItemsAt(indent)
 		return
 	}
 	if indent < 4 {
@@ -186,44 +219,118 @@ func (r *sectionReader) read(line string) {
 	} else if !r.inParagraph && (!r.list || indent <= r.listBase) {
 		if !r.indented {
 			r.indented = true
-			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: indented code block after %s; use a fenced sh or bash block", r.source, r.heading))
+			if r.inSection {
+				r.out.problems = append(r.out.problems, fmt.Sprintf("%s: indented code block after %s; use a fenced sh or bash block", r.source, r.heading))
+			}
 		}
-		r.item, r.checklist = nil, nil
+		r.item, r.open = nil, nil
 		return
 	}
 	r.inParagraph = true
 	if marker := markdownListMarker.FindString(body); marker != "" {
-		r.list, r.listBase = true, indent
+		r.openList(indent, marker)
 		r.item = nil
 		rest := strings.TrimLeft(body[len(marker):], " \t")
+		r.popOpen(indent)
 		switch box := markdownCheckbox.FindString(rest); {
-		case box != "":
+		case box != "" && r.inSection:
 			r.item = &markdownItem{indent: indent, text: []string{rest[len(box):]}}
 			r.items = append(r.items, r.item)
-			r.checklist = r.item
-		case r.checklist != nil && indent > r.checklist.indent:
+			r.open = append(r.open, r.item)
+		case len(r.open) > 0:
 			// A plain item nested under a checklist item is read as an item of
 			// its own, so that a code span never joins text across two items.
 			r.item = &markdownItem{indent: indent, text: []string{rest}}
 			r.items = append(r.items, r.item)
-		default:
-			r.checklist = nil
+			r.open = append(r.open, r.item)
 		}
 		r.afterGap = false
 		return
 	}
-	if r.item != nil && (!r.afterGap || indent > r.item.indent) {
+	if r.item != nil && !r.afterGap {
 		r.item.text = append(r.item.text, strings.TrimSpace(body))
-	} else {
-		r.item = nil
-		if r.checklist != nil && indent <= r.checklist.indent {
-			r.checklist = nil
-		}
-		if indent <= r.listBase {
-			r.list = false
-		}
+		return
+	}
+	// A line after a blank line starts a paragraph. It belongs to the deepest
+	// open item that it is indented under, as a unit of its own, so that a code
+	// span never joins text across two paragraphs. It closes the list items
+	// that it is indented less than the content of; a line without a blank line
+	// before it is a lazy continuation and keeps them.
+	r.popOpen(indent)
+	r.item = nil
+	if n := len(r.open); n > 0 {
+		r.item = &markdownItem{indent: r.open[n-1].indent, text: []string{strings.TrimSpace(body)}}
+		r.items = append(r.items, r.item)
+	}
+	if r.afterGap {
+		r.leaveLists(func(l markdownListLevel) bool { return indent >= l.content })
 	}
 	r.afterGap = false
+}
+
+// listContentColumn returns the column where the content of a list item
+// starts: after the marker and one to four spaces, or one column after the
+// marker when the item starts blank or with five or more spaces. indent is the
+// column of the marker, and marker is the marker with the whitespace after it.
+func listContentColumn(indent int, marker string) int {
+	w := len(strings.TrimRight(marker, " \t"))
+	start := indent + w
+	col := start
+	for _, c := range marker[w:] {
+		if c == '\t' {
+			col += 4 - col%4
+		} else {
+			col++
+		}
+	}
+	if col == start || col-start > 4 {
+		return start + 1
+	}
+	return col
+}
+
+// closeItemsAt closes the open items that a block at indent leaves, and the
+// list items that the block is not indented under the marker of.
+func (r *sectionReader) closeItemsAt(indent int) {
+	r.popOpen(indent)
+	r.leaveListsAt(indent)
+	if !r.list {
+		r.item = nil
+	}
+}
+
+// openList opens the list item whose marker is at indent, after closing the
+// list items that the marker is not indented under the marker of.
+func (r *sectionReader) openList(indent int, marker string) {
+	r.leaveListsAt(indent)
+	r.lists = append(r.lists, markdownListLevel{base: indent, content: listContentColumn(indent, marker)})
+	r.list, r.listBase, r.listContent = true, indent, r.lists[len(r.lists)-1].content
+}
+
+// leaveListsAt closes the list items that a line at indent is not indented
+// under the marker of.
+func (r *sectionReader) leaveListsAt(indent int) {
+	r.leaveLists(func(l markdownListLevel) bool { return indent > l.base })
+}
+
+// leaveLists closes list items from the innermost out while keep returns false
+// for them, and then describes the innermost item that is left.
+func (r *sectionReader) leaveLists(keep func(markdownListLevel) bool) {
+	for len(r.lists) > 0 && !keep(r.lists[len(r.lists)-1]) {
+		r.lists = r.lists[:len(r.lists)-1]
+	}
+	r.list, r.listBase, r.listContent = len(r.lists) > 0, 0, 0
+	if r.list {
+		top := r.lists[len(r.lists)-1]
+		r.listBase, r.listContent = top.base, top.content
+	}
+}
+
+// popOpen closes the open items that are indented by at least indent.
+func (r *sectionReader) popOpen(indent int) {
+	for len(r.open) > 0 && r.open[len(r.open)-1].indent >= indent {
+		r.open = r.open[:len(r.open)-1]
+	}
 }
 
 // blockQuoteContent returns the line without its block quote markers: each is a
@@ -1158,6 +1265,409 @@ func TestReadMarkdownSection(t *testing.T) {
 			name: "html block outside the section is skipped",
 			text: "<pre>\nx\n</pre>\n## Checks\n",
 		},
+		{
+			name:      "a comment inside an item ends with the item",
+			text:      "## Checks\n- [ ] a\n  <!-- x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:        "a comment inside an item does not hide a later fence",
+			text:        "## Checks\n- [ ] a\n  <!-- x\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
+			wantScripts: []string{"make lint"},
+			wantSpans:   []string{"make vet"},
+		},
+		{
+			name:      "a comment at indented-code depth inside an item ends with the item",
+			text:      "## Checks\n- [ ] a\n\n      <!-- x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "a comment under a nested item ends at the next item at its marker",
+			text:      "## Checks\n- [ ] a\n  - b\n    <!-- x\n  - [ ] c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "blank and deeper lines keep a comment inside an item open",
+			text:      "## Checks\n- [ ] a\n  <!-- x\n\n  y `no`\n  -->\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "a closed comment inside an item keeps the item",
+			text:      "## Checks\n- [ ] a\n  <!-- x -->\n  y `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "a comment that never closes inside an item hides the rest of the item",
+			text:      "## Checks\n- [ ] a\n  <!-- x\n  y `no`\n",
+			wantSpans: nil,
+		},
+		{
+			name:        "a comment that hides a subsection heading hides the guarded heading",
+			text:        "## Checks\n### S\n<!--\n## Checks\n```sh\nx\n```\n",
+			wantScripts: nil,
+		},
+		{
+			name: "a comment outside the section hides the guarded heading",
+			text: "## Checks\n- [ ] a\n## Other\n<!--\n## Checks\n```sh\nx\n```\n-->\n",
+		},
+		{
+			name:        "a closed comment outside the section hides nothing after it",
+			text:        "## Other\n<!-- x -->\n## Checks\n```sh\nx\n```\n",
+			wantScripts: []string{"x"},
+		},
+		{
+			name:      "a thematic break at a nested item keeps the checklist item",
+			text:      "## Checks\n- [ ] a\n  - b\n  ---\n  c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "a comment at a nested item keeps the checklist item",
+			text:      "## Checks\n- [ ] a\n  - b\n  <!-- x -->\n  c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "a comment between paragraphs at a nested item keeps the checklist item",
+			text:      "## Checks\n- [ ] a\n  - b\n\n  <!-- x -->\n\n  c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name: "a thematic break at the checklist item closes it",
+			text: "## Checks\n- [ ] a\n  - b\n---\n  c `make vet`\n",
+		},
+		{
+			name:      "plain item after a deeper checklist item",
+			text:      "## Checklist\n- [ ] a\n  - b\n    - [ ] c\n  - d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "plain item after a deeper plain item under a checklist item",
+			text:      "## Checklist\n- [ ] a\n  - b\n    - c `make vet`\n  - d `make lint`\n",
+			wantSpans: []string{"make vet", "make lint"},
+		},
+		{
+			name:      "plain item after two deeper checklist items",
+			text:      "## Checklist\n- [ ] a\n  - b\n    - [ ] c\n      - [ ] e\n  - d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "continuation line of a plain item after a deeper checklist item",
+			text:      "## Checklist\n- [ ] a\n  - b\n    - [ ] c\n  - d\n    `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "plain item after the next checklist item",
+			text:      "## Checklist\n- [ ] a\n  - b\n- [ ] c\n  - d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "plain item beside a nested checklist item is read under its parent",
+			text:      "## Checklist\n- [ ] a\n    - [ ] c\n    - d `make vet`\n- e `make lint`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name: "sibling plain item closes nested checklist items",
+			text: "## Checklist\n- [ ] a\n    - [ ] c\n- d `make vet`\n",
+		},
+		{
+			name:      "paragraph continuing a checklist item",
+			text:      "## Checklist\n- [ ] a\n  - b\n\n  c `go vet ./...`\n",
+			wantSpans: []string{"go vet ./..."},
+		},
+		{
+			name:      "paragraph continuing a checklist item after a nested checklist item",
+			text:      "## Checklist\n- [ ] a\n  - [ ] b\n\n  c `go vet ./...`\n",
+			wantSpans: []string{"go vet ./..."},
+		},
+		{
+			name:      "paragraph of a deeper checklist item",
+			text:      "## Checklist\n- [ ] a\n  - [ ] c\n\n    e `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "paragraph of a plain sub-item",
+			text:      "## Checklist\n- [ ] a\n  - b\n\n    c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "paragraph indented by a tab",
+			text:      "## Checklist\n- [ ] a\n  - b\n\n\tc `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:      "paragraph lines and another paragraph",
+			text:      "## Checklist\n- [ ] a\n  - b\n\n  c `go\n  vet`\n\n  d `make vet`\n",
+			wantSpans: []string{"go vet", "make vet"},
+		},
+		{
+			name:      "plain item after a paragraph of a checklist item",
+			text:      "## Checklist\n- [ ] a\n\n  c\n  - d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name: "paragraph at the margin ends every checklist item",
+			text: "## Checklist\n- [ ] a\n  - b\n\nc `make lint`\n  - d `make vet`\n",
+		},
+		{
+			name: "paragraph of a plain item that is not under a checklist item",
+			text: "## Checklist\n- a\n\n  c `make vet`\n",
+		},
+		{
+			name: "paragraph after a sibling plain item is not read",
+			text: "## Checklist\n- [ ] a\n- b\n\n  c `make vet`\n",
+		},
+		{
+			name: "spans do not cross paragraphs",
+			text: "## Checklist\n- [ ] a `x\n\n  y` z\n",
+		},
+		{
+			name:      "an open run does not hide a later paragraph",
+			text:      "## Checklist\n- [ ] a `x\n\n  y `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name: "checklist and its paragraph after a thematic break are not read",
+			text: "## Checklist\n- [ ] a\n  - b\n---\n\n  c `make vet`\n",
+		},
+		{
+			name: "heading ends the checklist stack",
+			text: "## Checklist\n- [ ] a\n  - b\n## Next\n  - c `make vet`\n",
+		},
+	}
+	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<SCRIPT src=x>"} {
+		tests = append(tests, struct {
+			name         string
+			text         string
+			wantScripts  []string
+			wantSpans    []string
+			wantProblems []string
+		}{
+			name:        "opener " + opener + " inside an item ends with the item",
+			text:        "## Checks\n- [ ] a\n  " + opener + "\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
+			wantScripts: []string{"make lint"},
+			wantSpans:   []string{"make vet"},
+		})
+	}
+	for _, rule := range []string{"---", "***", "___", "- - -", "* * *", "_ _ _"} {
+		tests = append(tests, struct {
+			name         string
+			text         string
+			wantScripts  []string
+			wantSpans    []string
+			wantProblems []string
+		}{
+			name:      "break " + rule + " at a nested item keeps the checklist item",
+			text:      "## Checks\n- [ ] a\n  - b\n  " + rule + "\n  c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		})
+	}
+	tests = append(tests, struct {
+		name         string
+		text         string
+		wantScripts  []string
+		wantSpans    []string
+		wantProblems []string
+	}{
+		name:         "pre block inside an item ends with the item",
+		text:         "## Checks\n- [ ] a\n  <pre>\n  x\n- [ ] b `make vet`\n",
+		wantSpans:    []string{"make vet"},
+		wantProblems: []string{"HTML pre block after ## Checks"},
+	})
+	type row = struct {
+		name         string
+		text         string
+		wantScripts  []string
+		wantSpans    []string
+		wantProblems []string
+	}
+	tests = append(tests,
+		row{
+			name:      "a comment in an item ends at a sibling left of the item content",
+			text:      "## Checks\n- [ ] a\n  <!-- x\n - [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:        "a comment in an item ends at a fence left of the item content",
+			text:        "## Checks\n- [ ] a\n  <!-- x\n\n ```sh\nmake lint\n```\n",
+			wantScripts: []string{"make lint"},
+		},
+		row{
+			name:      "a comment in a nested item ends at an item left of its content",
+			text:      "## Checks\n- [ ] a\n  - b\n    <!-- x\n   - [ ] c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment in a widely spaced item ends left of the item content",
+			text:      "## Checks\n-   [ ] a\n    <!-- x\n  - [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment in an ordered item ends left of the item content",
+			text:      "## Checks\n1. [ ] a\n   <!-- x\n  2. [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name: "a comment in an item that starts with five spaces runs to the item content",
+			text: "## Checks\n-     [ ] a\n   <!-- x\n  - [ ] b `make vet`\n",
+		},
+		row{
+			name:      "a comment in an item that starts blank ends left of the item content",
+			text:      "## Checks\n-\n   <!-- x\n - [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name: "a comment in an item that starts blank runs to the item content",
+			text: "## Checks\n-\n   <!-- x\n  - [ ] b `make vet`\n",
+		},
+		row{
+			name:      "a comment in an item of another section ends with the item",
+			text:      "## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment in an item between guarded sections ends with the item",
+			text:      "## Checks\n- [ ] a `make lint`\n## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make lint", "make vet"},
+		},
+		row{
+			name:         "a comment after a break that ends a list in another section hides the heading",
+			text:         "## Other\n- a\n---\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantProblems: []string{"has no ## Checks heading"},
+		},
+		row{
+			name:         "a comment after a paragraph that ends a list in another section hides the heading",
+			text:         "## Other\n- a\n\n b\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantProblems: []string{"has no ## Checks heading"},
+		},
+		row{
+			name:         "a comment after a closed comment that ends a list in another section hides the heading",
+			text:         "## Other\n- a\n<!-- c -->\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantProblems: []string{"has no ## Checks heading"},
+		},
+		row{
+			name:      "a comment after a lazy line in an item of another section ends with the item",
+			text:      "## Other\n- a\nlazy\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name: "a paragraph after a lazy line stays in its item",
+			text: "## Checks\n- a\nlazy\n\n    c\n",
+		},
+		row{
+			name:      "a comment in an item of another section after its nested list ends with the item",
+			text:      "## Other\n- a\n  - b\n\n  c\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment after a break in an item of another section ends with the item",
+			text:      "## Other\n- a\n  - b\n  ---\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment after a closed comment in an item of another section ends with the item",
+			text:      "## Other\n1. a\n   - b\n   <!-- c -->\n   <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment in an item after its nested list ends with the item",
+			text:      "## Checks\n- a\n  - b\n\n  c\n  <!-- x\n- [ ] d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:        "a fence in an item after its nested list is read",
+			text:        "## Checks\n- a\n  - b\n\n  c\n\n    ```sh\n    make lint\n    ```\n",
+			wantScripts: []string{"make lint"},
+		},
+		row{
+			name:         "a paragraph after a nested list that leaves every item ends the list",
+			text:         "## Checks\n- a\n  - b\n\nc\n\n    make lint\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		row{
+			name:         "a heading ends the list of another section before a comment",
+			text:         "## Other\n- a\n### Next\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantProblems: []string{"has no ## Checks heading"},
+		},
+		row{
+			name:         "a heading ends the list before a fence",
+			text:         "## Checks\n- a\n## Checks\n    ```sh\n    make lint\n    ```\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		row{
+			name:      "a comment at a nested marker ends with the outer item",
+			text:      "## Checks\n- [ ] a\n  - b\n  <!-- x\n- [ ] c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name: "a comment at a nested marker runs to the outer item content",
+			text: "## Checks\n- [ ] a\n  - b\n  <!-- x\n  - [ ] c `make vet`\n",
+		},
+		row{
+			name:      "a comment at a nested marker of another section ends with the outer item",
+			text:      "## Other\n- a\n  - b\n  <!-- x\n## Checks\n- [ ] c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment at a doubly nested marker of another section ends with the outer item",
+			text:      "## Other\n- a\n  - b\n    - c\n    <? x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment in a nested item of another section ends with the item",
+			text:      "## Other\n- a\n  - b\n\n        <!-- x\n## Checks\n- [ ] c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment in an item after a paragraph in another section ends with the item",
+			text:      "## Other\ntext\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:         "a paragraph indented less than the content of an open checklist item ends its list",
+			text:         "## Checks\n- [ ] a\n\n b `x`\n\n    c `y`\n",
+			wantSpans:    []string{"x"},
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+	)
+	// Each marker and the column its item content starts at.
+	for _, m := range []struct {
+		marker  string
+		content int
+	}{
+		{"- ", 2}, {"* ", 2}, {"+ ", 2}, {"-   ", 4}, {"-\t", 4}, {"1. ", 3}, {"1)  ", 4}, {"10) ", 4}, {"-      ", 2},
+	} {
+		for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>"} {
+			for indent := 0; indent < m.content && indent < 4; indent++ {
+				pad := strings.Repeat(" ", indent)
+				tests = append(tests,
+					row{
+						name:      fmt.Sprintf("opener %s in a %q item ends at an item at %d", opener, m.marker, indent),
+						text:      "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + pad + "- [ ] b `make vet`\n",
+						wantSpans: []string{"make vet"},
+					},
+					row{
+						name:        fmt.Sprintf("opener %s in a %q item ends at a fence at %d", opener, m.marker, indent),
+						text:        "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "```sh\nmake lint\n" + pad + "```\n",
+						wantScripts: []string{"make lint"},
+					},
+					row{
+						name:      fmt.Sprintf("opener %s in a %q item of another section ends at a heading after %d", opener, m.marker, indent),
+						text:      "## Other\n" + m.marker + "a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "x\n## Checks\n- [ ] b `make vet`\n",
+						wantSpans: []string{"make vet"},
+					},
+				)
+			}
+			tests = append(tests,
+				row{
+					name: fmt.Sprintf("opener %s in a %q item hides an item at its content", opener, m.marker),
+					text: "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + strings.Repeat(" ", m.content) + "- [ ] b `make vet`\n",
+				},
+				row{
+					name:         fmt.Sprintf("opener %s in a %q item of another section hides a heading at its content", opener, m.marker),
+					text:         "## Other\n" + m.marker + "a\n" + strings.Repeat(" ", m.content) + opener + "\n" + strings.Repeat(" ", m.content) + "## Checks\n" + strings.Repeat(" ", m.content) + "- [ ] b `make vet`\n",
+					wantProblems: []string{"has no ## Checks heading"},
+				},
+			)
+		}
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1175,6 +1685,18 @@ func TestReadMarkdownSection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// parityInputs end a list of a subsection, or keep it, by a line after a gap,
+// a break, a setext underline or a lazy marker, and then open a comment that
+// is inside an item only if the list is still open. The guarded heading after
+// the comment must be read, or hidden, by both readers alike.
+var parityInputs = []string{
+	"## Checks\n### S\n- a\n\n c\n\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
+	"## Checks\n### S\n- a\n\n c\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
+	"## Checks\n### S\n- a\n  - b\n   ---\n c\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
+	"## Checks\n### S\nb\n-\n <!-- x\n## Checks\n```sh\nx\n```\n",
+	"## Checks\n### S\nb\n    - c\n-\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
 }
 
 func TestReadMarkdownTree(t *testing.T) {
@@ -1215,10 +1737,117 @@ func TestReadMarkdownTree(t *testing.T) {
 		require.Equal(t, []string{"make vet"}, got.scripts)
 		require.Empty(t, got.problems)
 	})
+	t.Run("a comment in a subsection hides the guarded heading in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n<!--\n## Checks\n```sh\nx\n```\n"
+		require.Empty(t, readMarkdownTree("doc.md", text, "## Checks").scripts)
+		require.Empty(t, readMarkdownSection("doc.md", text, "## Checks").scripts)
+	})
+	t.Run("a comment in an item of a subsection hides the guarded heading in both readers", func(t *testing.T) {
+		for _, text := range []string{
+			"## Checks\n### S\n- a\n\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
+			"## Checks\n### S\n- a\n  - b\n\n      <? x\n    ## Checks\n    ```sh\n    x\n    ```\n",
+			"## Checks\n### S\n1. a\n\n    <script>\n   ## Checks\n   ```sh\n   x\n   ```\n",
+		} {
+			require.Empty(t, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Empty(t, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+		}
+	})
+	t.Run("a list that a subsection ends does not nest a comment in either reader", func(t *testing.T) {
+		for _, text := range []string{
+			"## Checks\n### S\n- a\n---\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n- a\n- - -\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n  - a\n ***\n   <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n- a\n<!-- c -->\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n- a\n<? c\n?>\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+		} {
+			require.Empty(t, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Empty(t, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+		}
+	})
+	t.Run("a lazy line keeps the list of a subsection in both readers", func(t *testing.T) {
+		for _, text := range []string{
+			"## Checks\n### S\n- a\nlazy\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n* \n0\n <!A0\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n1. a\n> b\n   <? x\n## Checks\n```sh\nx\n```\n",
+		} {
+			require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+		}
+	})
+	t.Run("a comment in an item of a subsection after its nested list ends with the item in both readers", func(t *testing.T) {
+		for _, text := range []string{
+			"## Checks\n### S\n- a\n  - b\n\n  c\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n- a\n  - b\n  ***\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n1. a\n   - b\n   <!-- c -->\n   <? x\n## Checks\n```sh\nx\n```\n",
+		} {
+			require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+		}
+	})
+	t.Run("a comment at a nested marker of a subsection ends with the outer item in both readers", func(t *testing.T) {
+		for _, text := range []string{
+			"## Checks\n### S\n- a\n  - b\n  <!-- x\n## Checks\n```sh\nx\n```\n",
+			"## Checks\n### S\n- [ ] a\n  - [ ] b\n  <script>\n## Checks\n```sh\nx\n```\n",
+		} {
+			require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+		}
+	})
+	t.Run("a comment in an item of a subsection ends with the item in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n- a\n  <!-- x\n## Checks\n```sh\nx\n```\n"
+		require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts)
+		require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts)
+	})
+	t.Run("lists, paragraphs and gaps of a subsection nest a comment the same way in both readers", func(t *testing.T) {
+		for _, text := range parityInputs {
+			tree, flat := readMarkdownTree("doc.md", text, "## Checks"), readMarkdownSection("doc.md", text, "## Checks")
+			require.Equal(t, tree.scripts, flat.scripts, "%q", text)
+		}
+	})
+	t.Run("a line after a gap that ends a list of a subsection keeps a comment out of it", func(t *testing.T) {
+		for _, text := range parityInputs[:3] {
+			require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+		}
+	})
+	t.Run("a setext underline in a subsection is not a list marker in either reader", func(t *testing.T) {
+		text := parityInputs[3]
+		require.Empty(t, readMarkdownTree("doc.md", text, "## Checks").scripts)
+		require.Empty(t, readMarkdownSection("doc.md", text, "## Checks").scripts)
+	})
 	t.Run("items after a subheading are read", func(t *testing.T) {
 		got := readMarkdownTree("doc.md", "## A\n- [ ] `make vet`\n### B\n- [x] `make lint`\n## C\n- [ ] `make test`\n", "## A")
 		require.Equal(t, []string{"make vet", "make lint"}, got.spans)
 	})
+}
+
+// TestReadMarkdownReadersAgree builds every sequence of three lines that open,
+// continue or end a list, a paragraph or a gap in a subsection, and follows it
+// with a comment opener at each indent and then with the guarded heading and a
+// script, at the margin and indented. The tree reader must read at least what
+// the section reader reads, so that no line of a subsection hides a guarded
+// heading from one reader only.
+func TestReadMarkdownReadersAgree(t *testing.T) {
+	lines := []string{"", "- a", "- [ ] a", "  - b", "  - [ ] b", "    - c", "1. a", "b", " b", "  b", "   b", "    b", "---", "  ---", "<!-- c -->", "  <!-- c -->", "> q", "-", "- ", "* a", "10) a", "\t- a", "-   a", "=", "    b `y`"}
+	var walk func(prefix string, depth int)
+	walk = func(prefix string, depth int) {
+		if depth < 3 {
+			for _, line := range lines {
+				walk(prefix+line+"\n", depth+1)
+			}
+			return
+		}
+		for indent := 0; indent <= 6; indent++ {
+			for _, pad := range []string{"", "  "} {
+				text := "## Checks\n### S\n" + prefix + strings.Repeat(" ", indent) + "<!-- x\n" + pad + "## Checks\n" + pad + "```sh\n" + pad + "x\n" + pad + "```\n"
+				tree, flat := readMarkdownTree("doc.md", text, "## Checks"), readMarkdownSection("doc.md", text, "## Checks")
+				if len(tree.scripts)+len(tree.problems) < len(flat.scripts)+len(flat.problems) {
+					t.Fatalf("the tree reader read less than the section reader in %q", text)
+				}
+			}
+		}
+	}
+	walk("", 0)
 }
 
 func FuzzReadMarkdownSection(f *testing.F) {
@@ -1243,7 +1872,20 @@ func FuzzReadMarkdownSection(f *testing.F) {
 		"## Checks\n<!-- note -->\n    go test ./...\n",
 		"## Checks\n<!--\n## Other\n-->\n```sh\nmake vet\n```\n",
 		"## Checks\n<pre>\ngo test ./...\n</pre>\n",
+		"## Checks\n- [ ] a\n  - b\n    - [ ] c\n  - d `make vet`\n",
+		"## Checks\n- [ ] a\n  - b\n\n  c `go vet ./...`\n",
+		"## Checks\n- [ ] a `x\n\n  y` z\n",
+		"## Checks\n- [ ] a\n  <!-- x\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
+		"## Checks\n### S\n<!--\n## Checks\n```sh\nx\n```\n",
+		"## Checks\n- [ ] a\n  - b\n  ---\n  c `make vet`\n",
+		"## Checks\n- [ ] a\n  <!-- x\n\n ```sh\nmake lint\n```\n",
+		"## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+		"## Checks\n### S\n- a\n\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
+		"## Checks\n### S\n- a\n---\n  <!-- x\n## Checks\n```sh\nx\n```\n",
 	} {
+		f.Add(seed)
+	}
+	for _, seed := range parityInputs {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
@@ -1259,6 +1901,9 @@ func FuzzReadMarkdownSection(f *testing.F) {
 		}
 		for _, span := range got.spans {
 			require.NotContains(t, span, "\n")
+		}
+		if !strings.Contains(text, "`") {
+			require.Empty(t, got.spans, "spans without a backtick")
 		}
 
 		tree := readMarkdownTree("fuzz.md", text, "## Checks")
