@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/google/uuid"
 )
 
@@ -38,6 +39,7 @@ type options struct {
 
 	After         string
 	PruneAfter    string
+	SettleAfter   pgstore.WriterSettlementPosition
 	MaxDocuments  int
 	MaxChunks     int
 	MaxBytes      int64
@@ -105,6 +107,17 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.BoolVar(&opts.SettleWriters, "settle-writers", false, "settle released writer journal rows that the recorded evidence proves settled; dry run unless -apply")
 	flags.StringVar(&opts.After, "after", "", "continue a staging run after this document UUID")
 	flags.StringVar(&opts.PruneAfter, "prune-after", "", "continue the frozen rollback target-key scan from this token")
+	flags.Func("settle-after", "continue a writer settlement pass after the next_settle_after position it reported", func(value string) error {
+		if opts.SettleAfter.OperationID != uuid.Nil {
+			return errors.New("may be supplied only once")
+		}
+		p, err := parseSettlementPosition(value)
+		if err != nil {
+			return err
+		}
+		opts.SettleAfter = p
+		return nil
+	})
 	flags.IntVar(&opts.MaxDocuments, "max-documents", 1000, "maximum documents staged or scanned in one run")
 	flags.IntVar(&opts.MaxChunks, "max-chunks", 100000, "maximum chunks staged or verified in one run")
 	flags.Int64Var(&opts.MaxBytes, "max-bytes", 128<<20, "maximum chunk text bytes staged or verified in one run")
@@ -149,6 +162,9 @@ func (o options) validate(positional int, declared map[string]bool) error {
 	}
 	if (o.ConfirmTargetDrained != uuid.Nil || o.PruneAfter != "") && act != actionStage {
 		return errors.New("-confirm-target-drained and -prune-after apply only to staging with -apply")
+	}
+	if o.SettleAfter.OperationID != uuid.Nil && act != actionSettle {
+		return errors.New("-settle-after applies only to -settle-writers")
 	}
 	if o.Generation != "" && !domain.ValidGenerationName(o.Generation) {
 		return errors.New("-generation must be 1 to 24 lowercase letters, digits or underscores starting with a letter")

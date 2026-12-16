@@ -131,6 +131,31 @@ func TestSettleWritersEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, report.Applied)
 	require.True(t, report.Frozen)
+
+	pg = settlementDB(t)
+	d = settlementDeps(t, pg)
+	namespace := "ns"
+	kept := journalOperation(t, pg, true,
+		journalAttempt{provider: "pinecone", namespace: &namespace, outcome: "unconfirmed"})
+	next := settleableOperation(t, pg)
+	firstRows, err := pg.WriterSettlementCandidates(t.Context(), pgstore.WriterSettlementPosition{}, 1)
+	require.NoError(t, err)
+	require.Len(t, firstRows, 1)
+	require.Equal(t, kept, firstRows[0].OperationID)
+
+	opts := settleOptions(true)
+	opts.SettleAfter = firstRows[0].Position()
+	report, err = runSettlement(t, d, opts)
+	require.NoError(t, err)
+	require.True(t, report.Applied)
+	require.Equal(t, 1, report.Settlement.Candidates)
+	require.Equal(t, 1, report.Settlement.Settled)
+	require.False(t, report.Settlement.More)
+	require.Empty(t, report.Settlement.NextSettleAfter)
+	require.Len(t, report.Settlement.Operations, 1)
+	require.Equal(t, next, report.Settlement.Operations[0].OperationID)
+	require.Equal(t, settlementSettled, report.Settlement.Operations[0].Result)
+	require.Equal(t, 1, journalCount(t, pg), "the skipped kept row stays in the journal")
 }
 
 func TestFreezeSettlesFirst(t *testing.T) {
@@ -207,6 +232,50 @@ func TestSettleWritersPagesEndToEnd(t *testing.T) {
 	require.Equal(t, append(kept, operation), results, "the pass reports the journal in start order across pages")
 	require.Equal(t, settlementSettled, rep.Operations[3].Result)
 	require.Equal(t, 3, journalCount(t, pg), "the row behind the kept head is removed")
+	var remaining int
+	require.NoError(t, pg.Pool.QueryRow(t.Context(), `SELECT count(*) FROM vector_writer_operations WHERE operation_id = ANY($1)`, kept).Scan(&remaining))
+	require.Equal(t, 3, remaining)
+}
+
+func TestSettleWritersContinuesEndToEnd(t *testing.T) {
+	pg := settlementDB(t)
+	namespace := "ns"
+	var kept []uuid.UUID
+	for range 3 {
+		kept = append(kept, journalOperation(t, pg, true,
+			journalAttempt{provider: "pinecone", namespace: &namespace, outcome: "unconfirmed"}))
+	}
+	operation := settleableOperation(t, pg)
+
+	first, err := settleWriters(t.Context(), pg, settlementDeps(t, pg).openActiveWatermarks, true, settlementPaging{rows: 1, pages: 2})
+	require.NoError(t, err)
+	require.True(t, first.More)
+	require.NotEmpty(t, first.NextSettleAfter)
+	require.Equal(t, 2, first.Candidates)
+	require.Zero(t, first.Settled)
+	require.Equal(t, map[string]int{"attempt_unconfirmed": 2}, first.Kept)
+	firstIDs := make([]uuid.UUID, 0, len(first.Operations))
+	for _, entry := range first.Operations {
+		firstIDs = append(firstIDs, entry.OperationID)
+	}
+	require.Equal(t, kept[:2], firstIDs)
+
+	after, err := parseSettlementPosition(first.NextSettleAfter)
+	require.NoError(t, err)
+	second, err := settleWriters(t.Context(), pg, settlementDeps(t, pg).openActiveWatermarks, true, settlementPaging{rows: 1, pages: 10, after: after})
+	require.NoError(t, err)
+	require.False(t, second.More)
+	require.Empty(t, second.NextSettleAfter)
+	require.Equal(t, 2, second.Candidates)
+	require.Equal(t, 1, second.Settled)
+	require.Equal(t, map[string]int{"attempt_unconfirmed": 1}, second.Kept)
+	secondIDs := make([]uuid.UUID, 0, len(second.Operations))
+	for _, entry := range second.Operations {
+		secondIDs = append(secondIDs, entry.OperationID)
+	}
+	require.Equal(t, []uuid.UUID{kept[2], operation}, secondIDs, "continuation neither repeats nor skips a row")
+	require.Equal(t, settlementSettled, second.Operations[1].Result)
+	require.Equal(t, 3, journalCount(t, pg))
 	var remaining int
 	require.NoError(t, pg.Pool.QueryRow(t.Context(), `SELECT count(*) FROM vector_writer_operations WHERE operation_id = ANY($1)`, kept).Scan(&remaining))
 	require.Equal(t, 3, remaining)
