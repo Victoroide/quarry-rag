@@ -1,0 +1,2 @@
+go test fuzz v1
+string("make -l 2.5.1 vet")
