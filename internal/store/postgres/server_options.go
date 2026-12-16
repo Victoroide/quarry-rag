@@ -1,6 +1,9 @@
 package postgres
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // serverSwitchesWithArgument lists the PostgreSQL server switches that take an
 // argument. PostgreSQL reads the options startup parameter with the option
@@ -63,24 +66,47 @@ func splitServerOptions(options string) []string {
 //
 // A name given without "=" counts as set. The server refuses that connection
 // as well, because the setting requires a value.
+//
+// The server splits options with isspace in the locale of the database, and
+// some locales also split at bytes from 0x80: UTF-8 locales on macOS split at
+// 0xA0, the second byte of "à". The setting counts as set only when no such
+// split can change how the server reads the switches before it, as
+// readServerOptions checks; otherwise it counts as not set and the client keeps
+// its default.
 func serverOptionsSet(options, name string) bool {
-	words := splitServerOptions(options)
+	set, splitProof := readServerOptions(splitServerOptions(options), name)
+	return set && splitProof
+}
+
+// readServerOptions reads words as serverOptionsSet describes and reports
+// whether they set name. splitProof reports whether every word and argument
+// read up to that switch keeps its reading when the server also splits at any
+// bytes from 0x80: no switch letter is such a byte, and every other word and
+// every argument keeps its first byte and has no "-" right after such a byte.
+// A split then only shortens a word or adds words that do not start with "-",
+// which the server refuses.
+func readServerOptions(words []string, name string) (set, splitProof bool) {
+	splitProof = true
 	for i := 0; i < len(words); i++ {
 		word := words[i]
 		if word == "--" {
-			return false
+			return false, splitProof
 		}
 		var switches string
 		switch {
 		case word == "-":
 			switches = "-"
 		case len(word) < 2 || word[0] != '-':
+			splitProof = splitProof && keepsReading(word)
 			continue
 		default:
 			switches = word[1:]
 		}
 		for k := 0; k < len(switches); k++ {
 			flag := switches[k]
+			if flag >= utf8.RuneSelf {
+				splitProof = false
+			}
 			if strings.IndexByte(serverSwitchesWithArgument, flag) < 0 {
 				continue
 			}
@@ -93,16 +119,31 @@ func serverOptionsSet(options, name string) bool {
 					found = false
 				}
 			}
+			if found {
+				splitProof = splitProof && keepsReading(argument)
+			}
 			if found && (flag == 'c' || flag == '-') {
 				setting, _, _ := strings.Cut(argument, "=")
 				if serverSettingName(setting) == name {
-					return true
+					return true, splitProof
 				}
 			}
 			break
 		}
 	}
-	return false
+	return false, splitProof
+}
+
+// keepsReading reports whether text keeps its reading when the server also
+// splits it at bytes from 0x80: its first byte is below 0x80, and no "-"
+// follows such a byte.
+func keepsReading(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf && (i == 0 || i+1 < len(text) && text[i+1] == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // serverSettingName normalizes a setting name from a server switch as the
