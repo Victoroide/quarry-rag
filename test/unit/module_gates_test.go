@@ -2010,6 +2010,30 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		}
 	})
 
+	t.Run("a make call that reads makefile text from an option is a problem", func(t *testing.T) {
+		tests := []struct {
+			script string
+			option string
+		}{
+			{script: "make --eval=MAKEFLAGS=-n vet", option: "--eval"},
+			{script: "make -E MAKEFLAGS=-n vet", option: "-E"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.option, func(t *testing.T) {
+				job := map[string]any{
+					"steps": []any{
+						map[string]any{"run": tt.script},
+					},
+				}
+				got, problems := workflowCommands(nil, job, "")
+				require.Equal(t, []string{
+					fmt.Sprintf(`workflow command %q: option %q reads makefile text the guard does not read`, tt.script, tt.option),
+				}, problems)
+				require.Empty(t, got)
+			})
+		}
+	})
+
 	t.Run("unknown directory changes fail closed for the rest of the script", func(t *testing.T) {
 		scripts := []struct {
 			name   string
