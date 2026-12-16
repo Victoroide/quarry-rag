@@ -13,6 +13,12 @@ var (
 	markdownHeadingLine = regexp.MustCompile(`^ {0,3}#{1,6}(\s|$)`)
 	markdownListMarker  = regexp.MustCompile(`^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)`)
 	markdownCheckbox    = regexp.MustCompile(`^\[[ xX]\](?:[ \t]+|$)`)
+	// markdownThematicBreak matches three or more of one of -, * and _, which
+	// may be separated by spaces or tabs, in a line without its indent.
+	markdownThematicBreak = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
+	// markdownSetextUnderline matches a line of = or - that underlines a
+	// paragraph, in a line without its indent.
+	markdownSetextUnderline = regexp.MustCompile(`^(?:=+|-+)[ \t]*$`)
 )
 
 // markdownSection is what a guarded document section quotes: the bodies of its
@@ -35,7 +41,14 @@ type markdownSection struct {
 // with another label are skipped. Checklist items are list items that start
 // with [ ], [x] or [X]; a plain list item nested under one is read as an item
 // of its own. The code spans of each item, and of its continuation lines, are
-// collected in order. source names the document in problems.
+// collected in order. A block quote marker inside a list item may be indented
+// by any width, as a fence is. A thematic break or a setext underline ends a
+// paragraph, so an indented block after one is reported, and a break outside a
+// list item also closes the list. An HTML block that ends on a marker (a
+// comment, a processing instruction, a declaration, a CDATA section, or a pre,
+// script, style or textarea block) is skipped, an indented block after it is
+// reported, and a pre block is a problem. source names the document in
+// problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -94,6 +107,9 @@ type sectionReader struct {
 	quoteFence *markdownFence
 	// checklist is the last checklist item, whose plain sub-items are read.
 	checklist *markdownItem
+	// html lists the markers that end the open HTML block, which is empty when
+	// no HTML block is open.
+	html []string
 
 	out markdownSection
 }
@@ -104,14 +120,22 @@ func (r *sectionReader) read(line string) {
 		r.readFenceLine(line, indent, body)
 		return
 	}
-	if content, quoted := blockQuoteContent(line); quoted {
+	if r.html != nil {
+		if htmlBlockCloses(line, r.html) {
+			r.html = nil
+			r.afterGap, r.inParagraph, r.indented = true, false, false
+		}
+		return
+	}
+	nested := r.inSection && r.list && indent > r.listBase
+	if content, quoted := blockQuoteContent(line, nested); quoted {
 		if r.readQuoteLine(content) {
 			return
 		}
 	} else {
 		r.quoteFence = nil
 	}
-	if fence := r.openingFence(indent, body); fence != nil {
+	if fence := r.openingFence(indent, body, nested); fence != nil {
 		r.fence = fence
 		r.afterGap, r.inParagraph, r.indented = true, false, false
 		if !fence.lenient {
@@ -135,6 +159,26 @@ func (r *sectionReader) read(line string) {
 	}
 	if strings.TrimSpace(body) == "" {
 		r.afterGap, r.inParagraph = true, false
+		return
+	}
+	if ends, pre, ok := htmlBlockStart(body); ok && (indent < 4 || nested) {
+		r.inParagraph, r.indented, r.afterGap = false, false, true
+		if !nested {
+			r.item, r.list, r.checklist = nil, false, nil
+		}
+		if pre {
+			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: HTML pre block after %s; use a fenced sh or bash block", r.source, r.heading))
+		}
+		if !htmlBlockCloses(line, ends) {
+			r.html = ends
+		}
+		return
+	}
+	if indent < 4 && (markdownThematicBreak.MatchString(body) || (r.inParagraph && !r.list && markdownSetextUnderline.MatchString(body))) {
+		r.inParagraph, r.indented, r.afterGap = false, false, true
+		if !nested {
+			r.item, r.list, r.checklist = nil, false, nil
+		}
 		return
 	}
 	if indent < 4 {
@@ -184,11 +228,13 @@ func (r *sectionReader) read(line string) {
 
 // blockQuoteContent returns the line without its block quote markers: each is a
 // ">" that is indented by at most three spaces and followed by one optional
-// space. ok is false for a line that is not block-quoted.
-func blockQuoteContent(line string) (content string, ok bool) {
+// space. The first marker may be indented by any width when lenient is true,
+// which is the case inside a list item. ok is false for a line that is not
+// block-quoted.
+func blockQuoteContent(line string, lenient bool) (content string, ok bool) {
 	for {
 		indent, body := markdownIndent(line)
-		if indent > 3 || !strings.HasPrefix(body, ">") {
+		if !strings.HasPrefix(body, ">") || (indent > 3 && (ok || !lenient)) {
 			return line, ok
 		}
 		line, ok = strings.TrimPrefix(strings.TrimPrefix(body, ">"), " "), true
@@ -223,14 +269,58 @@ func (r *sectionReader) readQuoteLine(content string) bool {
 }
 
 // openingFence recognizes the start of a fenced code block. A fence is indented
-// by at most three spaces, except inside a list item, where it is indented
-// relative to the item.
-func (r *sectionReader) openingFence(indent int, body string) *markdownFence {
-	fence := parseFence(indent, body, r.inSection && r.list && indent > r.listBase)
+// by at most three spaces, except inside a list item (nested), where it is
+// indented relative to the item.
+func (r *sectionReader) openingFence(indent int, body string, nested bool) *markdownFence {
+	fence := parseFence(indent, body, nested)
 	if fence != nil {
 		fence.inSection = r.inSection
 	}
 	return fence
+}
+
+// htmlBlockStart reports whether body, a line without its indent, opens an HTML
+// block that ends on a marker (CommonMark types 1 to 5). It returns the lower
+// case markers of which one ends the block, and whether it is a pre block.
+// Blocks of the other types end at a blank line and are read as paragraphs.
+func htmlBlockStart(body string) (ends []string, pre, ok bool) {
+	if !strings.HasPrefix(body, "<") {
+		return nil, false, false
+	}
+	lower := strings.ToLower(body)
+	for _, tag := range []string{"pre", "script", "style", "textarea"} {
+		rest, found := strings.CutPrefix(lower, "<"+tag)
+		if found && (rest == "" || strings.IndexByte(" \t>", rest[0]) >= 0) {
+			return []string{"</pre>", "</script>", "</style>", "</textarea>"}, tag == "pre", true
+		}
+	}
+	switch {
+	case strings.HasPrefix(body, "<!--"):
+		return []string{"-->"}, false, true
+	case strings.HasPrefix(body, "<?"):
+		return []string{"?>"}, false, true
+	case strings.HasPrefix(body, "<![CDATA["):
+		return []string{"]]>"}, false, true
+	case len(body) > 2 && body[1] == '!' && isASCIILetter(body[2]):
+		return []string{">"}, false, true
+	}
+	return nil, false, false
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// htmlBlockCloses reports whether line holds one of the markers that end an
+// HTML block.
+func htmlBlockCloses(line string, ends []string) bool {
+	lower := strings.ToLower(line)
+	for _, end := range ends {
+		if strings.Contains(lower, end) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseFence(indent int, body string, lenient bool) *markdownFence {
@@ -856,6 +946,218 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantScripts: []string{"go build ./... ./.github/scripts/testreport"},
 			wantSpans:   []string{"make test"},
 		},
+		{
+			name:         "block-quoted fence in a list item",
+			text:         "## Checks\n\n- [ ] a\n\n    > ```sh\n    > go test ./...\n    > ```\n",
+			wantProblems: []string{"code block inside a block quote after ## Checks; move it out of the quote"},
+		},
+		{
+			name:         "block-quoted fence under a nested item",
+			text:         "## Checks\n\n- [ ] a\n  - b\n\n      > ```sh\n      > make vet\n      > ```\n",
+			wantProblems: []string{"code block inside a block quote after ## Checks; move it out of the quote"},
+		},
+		{
+			name:         "block-quoted fence in an ordered item",
+			text:         "## Checks\n\n1. a\n\n       >```sh\n       >make vet\n       >```\n",
+			wantProblems: []string{"code block inside a block quote after ## Checks"},
+		},
+		{
+			name:         "block-quoted fence in a list item indented by a tab",
+			text:         "## Checks\n\n- [ ] a\n\n\t> ```sh\n\t> make vet\n\t> ```\n",
+			wantProblems: []string{"code block inside a block quote after ## Checks"},
+		},
+		{
+			name:         "nested quote markers in a list item",
+			text:         "## Checks\n\n- [ ] a\n\n    > > ```sh\n    > > make vet\n    > > ```\n",
+			wantProblems: []string{"code block inside a block quote after ## Checks"},
+		},
+		{
+			name:      "quoted text in a list item keeps its spans",
+			text:      "## Checklist\n- [ ] a\n\n    > run `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:         "block quote indented by four spaces outside a list is indented code",
+			text:         "## Checks\ntext\n\n    > ```sh\n    > make vet\n    > ```\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name: "block-quoted fence in a list item outside the section is skipped",
+			text: "- [ ] a\n\n    > ```sh\n    > make vet\n    > ```\n## Checks\n",
+		},
+		{
+			name:         "block-quoted fence ends at a line that is not quoted",
+			text:         "## Checks\n- [ ] a\n\n    > ```sh\n    > make vet\n  text\n    ```sh\n    make lint\n    ```\n",
+			wantScripts:  []string{"make lint"},
+			wantProblems: []string{"code block inside a block quote after ## Checks"},
+		},
+		{
+			name:         "indented block after a thematic break",
+			text:         "## Checks\ntext\n\n---\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks; use a fenced sh or bash block"},
+		},
+		{
+			name:         "indented block after asterisk and underscore breaks",
+			text:         "## Checks\n***\n    a\n\ntext\n___\n    b\n",
+			wantProblems: []string{"indented code block", "indented code block"},
+		},
+		{
+			name:         "indented block after a spaced dash break",
+			text:         "## Checks\n- - -\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a spaced asterisk break",
+			text:         "## Checks\n* * *\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after an indented break",
+			text:         "## Checks\n ---\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a break with trailing whitespace",
+			text:         "## Checks\n_ _ _ \t\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name: "a break needs three characters of one kind",
+			text: "## Checks\ntext\n-*-\n    go test ./...\n",
+		},
+		{
+			name:         "indented block after a setext underline",
+			text:         "## Checks\ntext\n===\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a setext underline of dashes",
+			text:         "## Checks\ntext\n--\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name: "an underline without a paragraph is a paragraph line",
+			text: "## Checks\n===\n    go test ./...\n",
+		},
+		{
+			name: "thematic break inside an item keeps the list",
+			text: "## Checks\n- [ ] a\n  ---\n    go test ./...\n",
+		},
+		{
+			name: "thematic break closes the checklist",
+			text: "## Checklist\n- [ ] a\n---\n  - b `make vet`\n",
+		},
+		{
+			name:         "indented block after an html comment",
+			text:         "## Checks\n<!-- note -->\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a multi-line comment",
+			text:         "## Checks\n<!--\nnote\n-->\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a processing instruction",
+			text:         "## Checks\n<?x?>\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a declaration",
+			text:         "## Checks\n<!DOCTYPE x>\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a cdata section",
+			text:         "## Checks\n<![CDATA[x]]>\n    go test ./...\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		{
+			name:         "indented block after a script and a style block",
+			text:         "## Checks\n<script>x</script>\n    a\n\n<STYLE>\ny\n</style>\n    b\n",
+			wantProblems: []string{"indented code block", "indented code block"},
+		},
+		{
+			name: "a comment that never closes hides the rest",
+			text: "## Checks\n<!--\n```sh\nmake vet\n```\n    go test ./...\n",
+		},
+		{
+			name: "commented-out item is not read",
+			text: "## Checklist\n<!--\n- [ ] `make vet`\n-->\n",
+		},
+		{
+			name: "commented-out fence is not read",
+			text: "## Checks\n<!--\n```sh\nmake vet\n```\n-->\n",
+		},
+		{
+			name: "commented-out block-quoted fence is not read",
+			text: "## Checks\n<!--\n> ```sh\n> make vet\n> ```\n-->\n",
+		},
+		{
+			name:        "heading inside a comment does not end the section",
+			text:        "## Checks\n<!--\n## Other\n-->\n```sh\nmake vet\n```\n",
+			wantScripts: []string{"make vet"},
+		},
+		{
+			name:        "text after a closed comment is read",
+			text:        "## Checks\n<!-- a\n-->\n```sh\nmake vet\n```\n",
+			wantScripts: []string{"make vet"},
+		},
+		{
+			name:         "pre block is refused",
+			text:         "## Checks\n<pre>\ngo test ./...\n</pre>\n",
+			wantProblems: []string{"HTML pre block after ## Checks; use a fenced sh or bash block"},
+		},
+		{
+			name:         "single-line upper case pre block is refused",
+			text:         "## Checks\n<PRE>go test ./...</PRE>\n",
+			wantProblems: []string{"HTML pre block after ## Checks; use a fenced sh or bash block"},
+		},
+		{
+			name:         "pre block with attributes and a blank line is refused once",
+			text:         "## Checks\n<pre class=\"x\">\na\n\nb\n</pre>\n",
+			wantProblems: []string{"HTML pre block after ## Checks"},
+		},
+		{
+			name:         "pre block closed by another raw text tag",
+			text:         "## Checks\n<pre>\na\n</script>\n    b\n",
+			wantProblems: []string{"HTML pre block after ## Checks", "indented code block after ## Checks"},
+		},
+		{
+			name: "a tag that only starts with pre is not a block",
+			text: "## Checks\n<prefix>\n    go test ./...\n",
+		},
+		{
+			name: "script and style blocks are skipped",
+			text: "## Checks\n<script>\nx\n</script>\n<style>y</style>\n",
+		},
+		{
+			name: "comment at the margin closes the list",
+			text: "## Checklist\n- [ ] a\n<!-- x -->\n  `make vet`\n",
+		},
+		{
+			name:      "comment inside an item keeps the item",
+			text:      "## Checklist\n- [ ] a\n  <!-- x -->\n  `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		{
+			name:         "pre block inside an item is refused",
+			text:         "## Checks\n- [ ] a\n  <pre>\n  go test ./...\n  </pre>\n",
+			wantProblems: []string{"HTML pre block after ## Checks"},
+		},
+		{
+			name:        "an html opener indented by four spaces outside a list is text",
+			text:        "## Checks\ntext\n    <!--\n```sh\nmake vet\n```\n",
+			wantScripts: []string{"make vet"},
+		},
+		{
+			name: "block tags keep the paragraph reading",
+			text: "## Checks\n<details>\n    go test ./...\n",
+		},
+		{
+			name: "html block outside the section is skipped",
+			text: "<pre>\nx\n</pre>\n## Checks\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -908,6 +1210,11 @@ func TestReadMarkdownTree(t *testing.T) {
 		got := readMarkdownTree("doc.md", "## A\n- [ ] x\n### B\n  - run `make vet`\n", "## A")
 		require.Empty(t, got.spans)
 	})
+	t.Run("a subheading inside a comment is not a subsection", func(t *testing.T) {
+		got := readMarkdownTree("doc.md", "## A\n<!--\n### B\n```console\n$ make lint\n```\n-->\n```sh\nmake vet\n```\n", "## A")
+		require.Equal(t, []string{"make vet"}, got.scripts)
+		require.Empty(t, got.problems)
+	})
 	t.Run("items after a subheading are read", func(t *testing.T) {
 		got := readMarkdownTree("doc.md", "## A\n- [ ] `make vet`\n### B\n- [x] `make lint`\n## C\n- [ ] `make test`\n", "## A")
 		require.Equal(t, []string{"make vet", "make lint"}, got.spans)
@@ -929,6 +1236,13 @@ func FuzzReadMarkdownSection(f *testing.F) {
 		"## Checks\n>> ```sh\n> x\ny\n```zsh\nmake vet\n```\n",
 		"## Checks\n- [ ] a\n  - `make vet`\n",
 		"## Checks\n- [ ] a `x\n  - b` y\n    `z`\n",
+		"## Checks\n- [ ] a\n\n    > ```sh\n    > go test ./...\n    > ```\n",
+		"## Checks\n---\n    go test ./...\n",
+		"## Checks\n- - -\n    go test ./...\n",
+		"## Checks\ntext\n===\n    go test ./...\n",
+		"## Checks\n<!-- note -->\n    go test ./...\n",
+		"## Checks\n<!--\n## Other\n-->\n```sh\nmake vet\n```\n",
+		"## Checks\n<pre>\ngo test ./...\n</pre>\n",
 	} {
 		f.Add(seed)
 	}
