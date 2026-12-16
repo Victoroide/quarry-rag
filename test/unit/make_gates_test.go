@@ -3,6 +3,7 @@ package unit
 import (
 	"fmt"
 	"math"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -296,6 +297,142 @@ func controlVariableProblem(name string) string {
 	return fmt.Sprintf("sets %s, which the guard does not read", name)
 }
 
+// shellPrefixWords are the keywords, and the builtin builtin, that may stand
+// before a command of the same script.
+var shellPrefixWords = []string{"!", "{", "if", "then", "elif", "else", "while", "until", "do", "in", "builtin"}
+
+// shellDeclarations are the builtins whose arguments set variables.
+var shellDeclarations = []string{"export", "declare", "typeset", "readonly", "local"}
+
+// trimShellPrefix returns words without the prefix words, function headers,
+// "name()", "name ()" or "function name", and case patterns before the command.
+// The shell reads "(" and ")" as operators, so a header or a pattern may be
+// glued to the word that follows it.
+func trimShellPrefix(words []string) []string {
+	for words = stripSubshell(words); len(words) > 0; words = stripSubshell(words) {
+		open := strings.IndexByte(words[0], '(')
+		header := strings.Index(words[0], "()")
+		pattern := casePatternEnd(words[0])
+		switch {
+		case slices.Contains(shellPrefixWords, words[0]):
+			words = words[1:]
+		case open > 0 && slices.Contains(shellPrefixWords, words[0][:open]):
+			words = cutFirstWord(words, open)
+		case header >= 0:
+			words = cutFirstWord(words, header+len("()"))
+		case words[0] == "function" && len(words) > 1:
+			words = words[2:]
+		case words[0] == "case":
+			// The first arm's pattern ends after "in"; the subject may hold
+			// a ")" of its own.
+			in := slices.Index(words, "in")
+			if in < 0 {
+				return nil
+			}
+			end := slices.IndexFunc(words[in+1:], func(word string) bool { return casePatternEnd(word) >= 0 })
+			if end < 0 {
+				return nil
+			}
+			words = words[in+1+end:]
+		case pattern >= 0:
+			words = cutFirstWord(words, pattern)
+		case len(words) > 1 && strings.HasPrefix(words[1], "()"):
+			words = cutFirstWord(words[1:], len("()"))
+		case len(words) > 1 && strings.HasPrefix(words[1], ")"):
+			words = cutFirstWord(words[1:], len(")"))
+		case len(words) > 2 && words[1] == "(" && strings.HasPrefix(words[2], ")"):
+			words = cutFirstWord(words[2:], len(")"))
+		default:
+			return words
+		}
+	}
+	return words
+}
+
+// cutFirstWord returns words without the first n bytes of the first word, and
+// without that word when nothing is left of it.
+func cutFirstWord(words []string, n int) []string {
+	if n < len(words[0]) {
+		return append([]string{words[0][n:]}, words[1:]...)
+	}
+	return words[1:]
+}
+
+// casePatternEnd returns the index after the ")" that ends a case pattern in
+// word, or -1. That ")" closes no "(" of the word, the optional one before a
+// pattern aside, so that $(MAKE) ends none.
+func casePatternEnd(word string) int {
+	depth := 0
+	for i := len(word) - len(strings.TrimPrefix(word, "(")); i < len(word); i++ {
+		switch word[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return i + 1
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+// commandControlVariables returns the variables that cmd sets and that may be
+// make control variables (mayNameMakeControlVariable), through a leading
+// assignment, an env wrapper or a declaration builtin, and reports whether cmd
+// runs make.
+func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
+	var assigned []string
+	for _, word := range cmd.assigns {
+		name, _ := makeVariableName(word)
+		assigned = append(assigned, name)
+	}
+	command, wrapped, _ := unwrapCommandAssignments(trimShellPrefix(cmd.words))
+	assigned = append(assigned, wrapped...)
+	if len(command) > 0 && slices.Contains(shellDeclarations, command[0]) {
+		for _, word := range command[1:] {
+			name, ok := makeVariableName(word)
+			if !ok {
+				name = word
+			}
+			// An option or a redirection is no variable name; an expansion
+			// may be one.
+			if isEnvAssignment(name+"=") || strings.ContainsAny(name, "$`") {
+				assigned = append(assigned, name)
+			}
+		}
+	}
+	for _, name := range assigned {
+		if mayNameMakeControlVariable(name) {
+			names = append(names, name)
+		}
+	}
+	return names, isMakeCommand(command)
+}
+
+// controlSetting is a make control variable and the first command of a script
+// that sets it.
+type controlSetting struct {
+	name, command string
+}
+
+// scriptControlVariables returns each make control variable that a command of
+// a script sets, and reports whether one of the commands runs make.
+func scriptControlVariables(cmds []shellCommand) (settings []controlSetting, runsMake bool) {
+	for _, cmd := range cmds {
+		names, runs := commandControlVariables(cmd)
+		runsMake = runsMake || runs
+		for _, name := range names {
+			if slices.ContainsFunc(settings, func(set controlSetting) bool { return set.name == name }) {
+				continue
+			}
+			command := strings.Join(append(slices.Clone(cmd.assigns), cmd.words...), " ")
+			settings = append(settings, controlSetting{name: name, command: command})
+		}
+	}
+	return settings, runsMake
+}
+
 // spelledMakeOption returns the option named name, one letter or a long name,
 // as it appears on a command line.
 func spelledMakeOption(name string) string {
@@ -546,9 +683,15 @@ func makeTakesNumberWord(word, name string) bool {
 // commands of its prerequisites that are targets of the makefile, then those
 // of its recipe, with each recursive make call replaced by the commands of the
 // targets it names. Problems report an unknown target, a target that runs
-// itself and a make call that reads another directory or makefile.
+// itself, a make call that reads another directory or makefile and a make
+// control variable set by a recipe or by the makefile. A recipe that sets one
+// has no commands, and neither has any target of a makefile that sets one.
 func makeTargetCommands(makefile, target string) (commands [][]string, problems []string) {
-	return expandMakeTarget(makefile, target, nil)
+	commands, problems = expandMakeTarget(makefile, target, nil)
+	if name, found := makefileControlAssignment(makefile); found {
+		return nil, append(problems, "the Makefile "+controlVariableProblem(name))
+	}
+	return commands, problems
 }
 
 func expandMakeTarget(makefile, target string, running []string) (commands [][]string, problems []string) {
@@ -573,8 +716,18 @@ func expandMakeTarget(makefile, target string, running []string) (commands [][]s
 			expand(prerequisite)
 		}
 	}
-	for _, written := range gatePatterns(recipe) {
-		words, problem := unwrapCommand(written)
+	recipeStart := len(commands)
+	recipeCommands := tokenizeShellCommands(recipe)
+	settings, _ := scriptControlVariables(recipeCommands)
+	for _, set := range settings {
+		problems = append(problems, fmt.Sprintf("make target %q %s", target, controlVariableProblem(set.name)))
+	}
+	for _, cmd := range recipeCommands {
+		written := cmd.words
+		if len(written) == 0 {
+			continue
+		}
+		words, _, problem := unwrapCommandAssignments(written)
 		if problem != "" {
 			// A command that runs in another directory is no command of this
 			// module, but a recursive make there cannot be followed.
@@ -597,6 +750,9 @@ func expandMakeTarget(makefile, target string, running []string) (commands [][]s
 		for _, name := range inv.targets {
 			expand(name)
 		}
+	}
+	if len(settings) > 0 {
+		commands = commands[:recipeStart]
 	}
 	return commands, problems
 }
@@ -959,7 +1115,51 @@ func makeLineAssignment(line string) (name, operator, value string, ok bool) {
 			return "", "", "", false
 		}
 	}
-	return masked[match[2]:match[3]], line[match[4]:match[5]], line[match[6]:match[7]], true
+	return line[match[2]:match[3]], line[match[4]:match[5]], line[match[6]:match[7]], true
+}
+
+// makeConditionals are the directives whose arguments are compared, not
+// assigned.
+var makeConditionals = []string{"ifeq", "ifneq", "ifdef", "ifndef", "else", "endif"}
+
+// makefileAssignedNames returns the names that a makefile line assigns, for
+// every target or for some, defines, exports or unexports.
+func makefileAssignedNames(line string) []string {
+	if define := makeDefine.FindStringSubmatch(line); define != nil {
+		return []string{strings.TrimSpace(strings.TrimRight(strings.TrimSpace(define[1]), "=:?+!"))}
+	}
+	head, _, _ := strings.Cut(line, "#")
+	words := strings.Fields(head)
+	if _, _, _, _, rule := makefileRuleParts(line); rule || len(words) == 0 || slices.Contains(makeConditionals, words[0]) {
+		return nil
+	}
+	if name, _, _, ok := makeLineAssignment(line); ok {
+		return []string{name}
+	}
+	for len(words) > 0 && (words[0] == "override" || words[0] == "private") {
+		words = words[1:]
+	}
+	if len(words) > 0 && (words[0] == "export" || words[0] == "unexport") {
+		return words[1:]
+	}
+	return nil
+}
+
+// makefileControlAssignment returns a make control variable, or a computed
+// name, that a makefile line assigns, defines or exports. Recipe lines are
+// left to expandMakeTarget, and SHELL, .SHELLFLAGS and BASH_ENV to
+// makefileShellKnown.
+func makefileControlAssignment(makefile string) (name string, found bool) {
+	for _, line := range makefileTextLines(makefile) {
+		for _, name := range makefileAssignedNames(strings.TrimLeft(line.text, " \t")) {
+			switch {
+			case name == "SHELL" || name == ".SHELLFLAGS" || name == "BASH_ENV":
+			case strings.Contains(name, "$") || isMakeControlVariable(name):
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // makefileShellKnown reports whether every SHELL the makefile assigns is sh or
@@ -1653,6 +1853,93 @@ func FuzzParseMakeArgs(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestMakeTargetCommandsRefuseControlVariables(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		makefile     string
+		wantVariable string
+	}{
+		{name: "a Makefile with appended MAKEFLAGS", makefile: "MAKEFLAGS += -n\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with overriding MAKEFLAGS", makefile: "override MAKEFLAGS := -n\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with exported GNUMAKEFLAGS", makefile: "export GNUMAKEFLAGS = -n\nvet:\n\tgo vet ./...\n", wantVariable: "GNUMAKEFLAGS"},
+		{name: "a Makefile with MFLAGS", makefile: "MFLAGS=-n\nvet:\n\tgo vet ./...\n", wantVariable: "MFLAGS"},
+		{name: "a Makefile with MAKE", makefile: "MAKE := true\nvet:\n\tgo vet ./...\n", wantVariable: "MAKE"},
+		{name: "a Makefile with MAKEOVERRIDES", makefile: "MAKEOVERRIDES := SHELL=/bin/true\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEOVERRIDES"},
+		{name: "a Makefile with recipe prefix", makefile: ".RECIPEPREFIX := >\nvet:\n\tgo vet ./...\n", wantVariable: ".RECIPEPREFIX"},
+		{name: "a Makefile with extra prerequisites", makefile: ".EXTRA_PREREQS := lint\nvet:\n\tgo vet ./...\n", wantVariable: ".EXTRA_PREREQS"},
+		{name: "a Makefile with target-specific MAKEFLAGS", makefile: "vet: MAKEFLAGS := -n\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with target-specific override", makefile: "vet: override MAKEFLAGS += -n\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with defined MAKEFLAGS", makefile: "define MAKEFLAGS\n-n\nendef\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with overriding define", makefile: "override define MAKEFLAGS =\n-n\nendef\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with continued assignment", makefile: "MAKEFLAGS \\\n+= -n\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with computed name", makefile: "$(M) += -n\nvet:\n\tgo vet ./...\n", wantVariable: "$(M)"},
+		{name: "a Makefile with exported name", makefile: "export MAKEFLAGS\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with unexported name", makefile: "unexport MAKEFILES\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFILES"},
+		{name: "a Makefile with privately exported name", makefile: "private export FOO MAKEFLAGS # why\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with computed exported name", makefile: "export $(VARS)\nvet:\n\tgo vet ./...\n", wantVariable: "$(VARS)"},
+		{name: "a Makefile with assignment in a conditional", makefile: "ifdef X\nMAKEFLAGS=-n\nendif\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a Makefile with tab assignment before any rule", makefile: "\tMAKEFLAGS := -n\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with a leading assignment", makefile: "ci:\n\tMAKEFLAGS=-n $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with a silenced assignment", makefile: "ci:\n\t@MAKEFLAGS=-n $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export", makefile: "ci:\n\texport MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export in a conditional", makefile: "ci:\n\tif true; then export MAKEFLAGS=-n; fi; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an env wrapper", makefile: "ci:\n\tenv MAKE=true $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKE"},
+		{name: "a recipe with a command-line variable", makefile: "ci:\n\t$(MAKE) MAKEFLAGS=-n vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with a computed command-line name", makefile: "ci:\n\t$(MAKE) $(V)=-n vet\nvet:\n\tgo vet ./...\n", wantVariable: "$(V)"},
+		{name: "a recipe with a computed env name", makefile: "ci:\n\tenv $(V)=-n $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "$(V)"},
+		{name: "a recipe with a computed exported name", makefile: "ci:\n\texport $(V)=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "$(V)"},
+		{name: "a recipe with an export in a case arm", makefile: "ci:\n\tcase x in x) export MAKEFLAGS=-n;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export in a bracketed case arm", makefile: "ci:\n\tcase x in (x) export MAKEFLAGS=-n;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export in a later case arm", makefile: "ci:\n\tcase x in y) true;; x) export MAKEFLAGS=-n;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export in a spaced case arm", makefile: "ci:\n\tcase x in x ) export MAKEFLAGS=-n;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export in a spaced function", makefile: "ci:\n\tf () { export MAKEFLAGS=-n; }; f; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export glued to a case pattern", makefile: "ci:\n\tcase x in x)export MAKEFLAGS=-n;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export glued to a function header", makefile: "ci:\n\tf(){ export MAKEFLAGS=-n; }; f; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a plain variable", makefile: "FUZZTIME ?= 30s\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a plain export", makefile: "export FUZZTIME\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a bare export", makefile: "export\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a conditional that compares with =", makefile: "ifneq ($(FUZZTIME),a=b)\nendif\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "shell settings", makefile: "SHELL := /bin/bash\n.SHELLFLAGS := -ec\nBASH_ENV := x\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a commented assignment", makefile: "# MAKEFLAGS=-n\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "an inline recipe", makefile: "other: ; $(GO) x=1\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a recipe with a case arm that sets nothing", makefile: "ci:\n\tcase x in x) true;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a recipe of another target", makefile: "other:\n\tMAKEFLAGS=-n $(MAKE) ci\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			target := "vet"
+			if strings.Contains(tt.makefile, "ci:\n") {
+				target = "ci"
+			}
+			commands, problems := makeTargetCommands(tt.makefile, target)
+			_, matched := extractCommandPatterns(commands, isGoVetCommand, false)
+			if tt.wantVariable == "" {
+				require.Empty(t, problems)
+				require.Equal(t, 1, matched)
+				return
+			}
+			require.Len(t, problems, 1)
+			require.Contains(t, problems[0], "sets "+tt.wantVariable+", which the guard does not read")
+			require.Zero(t, matched, "a recipe that make may not run is credited")
+		})
+	}
+}
+
+func TestMakeTargetCommandsAcceptTheRealMakefile(t *testing.T) {
+	makefile, err := os.ReadFile("../../Makefile")
+	require.NoError(t, err)
+	_, found := makefileControlAssignment(string(makefile))
+	require.False(t, found)
+	for _, rule := range makefileRuleLines(string(makefile)) {
+		for _, target := range rule.targets {
+			if target == ".PHONY" {
+				continue
+			}
+			_, problems := makeTargetCommands(string(makefile), target)
+			require.Empty(t, problems, target)
+		}
+	}
 }
 
 func TestMakeTargetCommands(t *testing.T) {
