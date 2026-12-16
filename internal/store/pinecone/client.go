@@ -366,22 +366,44 @@ func (p *Client) QueryAllNamespaces(ctx context.Context, embedding []float32, to
 	return p.Query(ctx, "", embedding, topK, docTypeFilter)
 }
 
+// writerDeletesOverHTTP reports whether a delete is guarded by the writer
+// journal and can record its request sequence number over the HTTP data plane.
+func (p *Client) writerDeletesOverHTTP(ctx context.Context) bool {
+	return p.visibility != nil && domain.HasExternalWriterDispatch(ctx)
+}
+
+// writerDeleteOverHTTP sends one journaled delete attempt over the HTTP data
+// plane.
+func (p *Client) writerDeleteOverHTTP(ctx context.Context, request visibilityDelete) error {
+	return ignoreNotFound(dispatchWriterAttempt(ctx, request.Namespace, func(ctx context.Context) (uint64, bool, error) {
+		return p.visibility.deleteForWriter(ctx, request)
+	}))
+}
+
 // Delete removes vectors by ID from the specified namespace.
 func (p *Client) Delete(ctx context.Context, namespace string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	conn, release, err := p.conn(namespace)
-	if err != nil {
-		return err
+	send := func(ctx context.Context, batch []string) error {
+		return p.writerDeleteOverHTTP(ctx, visibilityDelete{IDs: batch, Namespace: namespace})
 	}
-	defer release()
+	if !p.writerDeletesOverHTTP(ctx) {
+		conn, release, err := p.conn(namespace)
+		if err != nil {
+			return err
+		}
+		defer release()
+		send = func(ctx context.Context, batch []string) error {
+			return ignoreNotFound(DispatchWriterMutation(ctx, namespace, func(ctx context.Context) error {
+				return conn.DeleteVectorsByID(ctx, batch)
+			}))
+		}
+	}
 	for start := 0; start < len(ids); start += 1000 {
 		batch := ids[start:min(start+1000, len(ids))]
 		if err := p.mutate(ctx, true, func(attemptCtx context.Context) error {
-			return ignoreNotFound(DispatchWriterMutation(attemptCtx, namespace, func(ctx context.Context) error {
-				return conn.DeleteVectorsByID(ctx, batch)
-			}))
+			return send(attemptCtx, batch)
 		}); err != nil {
 			return fmt.Errorf("pinecone: delete %d vectors from namespace %q: %w", len(batch), namespace, err)
 		}
@@ -391,16 +413,22 @@ func (p *Client) Delete(ctx context.Context, namespace string, ids []string) err
 
 // DeleteAllVectorsInNamespace deletes all vectors from the specified namespace.
 func (p *Client) DeleteAllVectorsInNamespace(ctx context.Context, namespace string) error {
-	conn, release, err := p.conn(namespace)
-	if err != nil {
-		return err
+	send := func(ctx context.Context) error {
+		return p.writerDeleteOverHTTP(ctx, visibilityDelete{DeleteAll: true, Namespace: namespace})
 	}
-	defer release()
-	if err := p.mutate(ctx, true, func(attemptCtx context.Context) error {
-		return ignoreNotFound(DispatchWriterMutation(attemptCtx, namespace, func(ctx context.Context) error {
-			return conn.DeleteAllVectorsInNamespace(ctx)
-		}))
-	}); err != nil {
+	if !p.writerDeletesOverHTTP(ctx) {
+		conn, release, err := p.conn(namespace)
+		if err != nil {
+			return err
+		}
+		defer release()
+		send = func(ctx context.Context) error {
+			return ignoreNotFound(DispatchWriterMutation(ctx, namespace, func(ctx context.Context) error {
+				return conn.DeleteAllVectorsInNamespace(ctx)
+			}))
+		}
+	}
+	if err := p.mutate(ctx, true, send); err != nil {
 		return fmt.Errorf("pinecone: delete all vectors in namespace %q: %w", namespace, err)
 	}
 	if tracing.RedactIdentifiers(ctx) {
@@ -489,11 +517,7 @@ func (p *Client) deleteDocumentVectors(ctx context.Context, target vectorTarget)
 	}
 	acknowledged := false
 	if exact {
-		filterErr := p.mutate(ctx, true, func(ctx context.Context) error {
-			return ignoreNotFound(DispatchWriterMutation(ctx, "", func(ctx context.Context) error {
-				return p.defaultConn.DeleteVectorsByFilter(ctx, filter)
-			}))
-		})
+		filterErr := p.deleteByFilter(ctx, filter)
 		switch status.Code(filterErr) {
 		case codes.OK:
 			acknowledged = true
@@ -719,6 +743,29 @@ func deletionMatch(match *pinecone.ScoredVector, target vectorTarget) (id string
 	return v.Id, target.revision == "", nil
 }
 
+// deleteByFilter deletes the default-namespace vectors that match filter. A
+// journaled delete uses the HTTP data plane when the adapter has one.
+func (p *Client) deleteByFilter(ctx context.Context, filter *structpb.Struct) error {
+	if len(filter.GetFields()) == 0 {
+		// An empty filter would select the whole namespace.
+		return errors.New("pinecone: refuse an empty delete filter")
+	}
+	if !p.writerDeletesOverHTTP(ctx) {
+		return p.mutate(ctx, true, func(ctx context.Context) error {
+			return ignoreNotFound(DispatchWriterMutation(ctx, "", func(ctx context.Context) error {
+				return p.defaultConn.DeleteVectorsByFilter(ctx, filter)
+			}))
+		})
+	}
+	encoded, err := filter.MarshalJSON()
+	if err != nil {
+		return fmt.Errorf("pinecone: encode delete filter: %w", err)
+	}
+	return p.mutate(ctx, true, func(ctx context.Context) error {
+		return p.writerDeleteOverHTTP(ctx, visibilityDelete{Filter: encoded})
+	})
+}
+
 func ignoreNotFound(err error) error {
 	if status.Code(err) == codes.NotFound {
 		return nil
@@ -747,11 +794,7 @@ func (p *Client) DeleteByManifestRevision(ctx context.Context, docID, revisionID
 	if err != nil {
 		return fmt.Errorf("pinecone: build revision filter: %w", err)
 	}
-	err = p.mutate(ctx, true, func(attemptCtx context.Context) error {
-		return ignoreNotFound(DispatchWriterMutation(attemptCtx, "", func(ctx context.Context) error {
-			return p.defaultConn.DeleteVectorsByFilter(ctx, filter)
-		}))
-	})
+	err = p.deleteByFilter(ctx, filter)
 	switch status.Code(err) {
 	case codes.InvalidArgument, codes.Unimplemented, codes.FailedPrecondition:
 		prefix := domain.RevisionVectorPrefix(domain.DocumentID(docID), revisionID)
