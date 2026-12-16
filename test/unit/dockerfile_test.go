@@ -278,6 +278,128 @@ func dockerWords(instruction string, heredocs bool) (words []string, closed bool
 	return words, quote == 0
 }
 
+// dockerFlags splits the leading flags of an instruction's arguments from the
+// rest as BuildKit does, one byte at a time. A byte ends a word when
+// unicode.IsSpace accepts it as a rune, so the bytes 0x85 and 0xA0 inside a
+// UTF-8 character also do. A word is a flag when it starts with "--"; quotes
+// inside it group white space and are removed, a backslash keeps the next byte
+// and is removed, a final backslash is dropped, and a word that is only "--"
+// ends the flags without being one. Bytes are written as runes, as BuildKit
+// writes them. rest is trimmed of white space, and empty when the flags run to
+// the end.
+func dockerFlags(args string) (flags []string, rest string) {
+	const (
+		inSpaces = iota
+		inWord
+		inQuote
+	)
+	phase := inSpaces
+	var word strings.Builder
+	var quote byte
+	blankOK := false
+	for pos := 0; pos <= len(args); pos++ {
+		var b byte
+		if pos < len(args) {
+			b = args[pos]
+		}
+		if phase == inSpaces {
+			if pos == len(args) {
+				break
+			}
+			if unicode.IsSpace(rune(b)) {
+				continue
+			}
+			if !strings.HasPrefix(args[pos:], "--") {
+				return flags, strings.TrimSpace(args[pos:])
+			}
+			phase = inWord
+		}
+		switch {
+		case pos == len(args):
+			if w := word.String(); w != "--" && (blankOK || w != "") {
+				flags = append(flags, w)
+			}
+		case phase == inWord && unicode.IsSpace(rune(b)):
+			w := word.String()
+			if w == "--" {
+				return flags, strings.TrimSpace(args[pos:])
+			}
+			if blankOK || w != "" {
+				flags = append(flags, w)
+			}
+			word.Reset()
+			blankOK = false
+			phase = inSpaces
+		case phase == inWord && (b == '\'' || b == '"'):
+			quote, blankOK, phase = b, true, inQuote
+		case phase == inQuote && b == quote:
+			phase = inWord
+		case b == '\\':
+			if pos+1 < len(args) {
+				pos++
+				word.WriteRune(rune(args[pos]))
+			} else {
+				phase = inWord
+			}
+		default:
+			word.WriteRune(rune(b))
+		}
+	}
+	return flags, ""
+}
+
+func TestDockerFlags(t *testing.T) {
+	const mount = "--mount=type=cache,target="
+	tests := []struct {
+		name  string
+		args  string
+		flags []string
+		rest  string
+	}{
+		{name: "a vertical tab ends a flag", args: mount + "/root/.cache\vecho go vet ./...", flags: []string{mount + "/root/.cache"}, rest: "echo go vet ./..."},
+		{name: "a form feed ends a flag", args: mount + "/root/.cache\fecho go vet ./...", flags: []string{mount + "/root/.cache"}, rest: "echo go vet ./..."},
+		{name: "a byte of a non-ASCII letter ends a flag", args: mount + "/x\u00e0echo go vet ./...", flags: []string{mount + "/x\u00c3"}, rest: "echo go vet ./..."},
+		{name: "a no-break space ends a flag", args: mount + "/x\u00a0echo go vet ./...", flags: []string{mount + "/x\u00c2"}, rest: "echo go vet ./..."},
+		{name: "quotes group a flag value", args: `--mount="type=bind,target=/a b" go vet ./...`, flags: []string{"--mount=type=bind,target=/a b"}, rest: "go vet ./..."},
+		{name: "an escaped blank stays in a flag", args: mount + `/a\ echo go vet ./...`, flags: []string{mount + "/a echo"}, rest: "go vet ./..."},
+		{name: "quotes glued inside a flag", args: mount + `/a"b c"d go vet ./...`, flags: []string{mount + "/ab cd"}, rest: "go vet ./..."},
+		{name: "a lone double dash ends the flags", args: "-- go vet ./...", rest: "go vet ./..."},
+		{name: "an empty quoted pair after the dashes ends the flags", args: `--"" go vet ./...`, rest: "go vet ./..."},
+		{name: "an unclosed quote runs to the end", args: `--x="a b go vet ./...`, flags: []string{"--x=a b go vet ./..."}},
+		{name: "flags only", args: "--network=none", flags: []string{"--network=none"}},
+		{name: "a quoted flag word is no flag", args: `"--from=x" . /app`, rest: `"--from=x" . /app`},
+		{name: "two flags split by a vertical tab", args: "--link\v--from=x . /app", flags: []string{"--link", "--from=x"}, rest: ". /app"},
+		{name: "an escaped letter in a flag name", args: `--fr\om=x . /app`, flags: []string{"--from=x"}, rest: ". /app"},
+		{name: "no flags", args: "go vet ./...", rest: "go vet ./..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags, rest := dockerFlags(tt.args)
+			require.Equal(t, tt.flags, flags)
+			require.Equal(t, tt.rest, rest)
+		})
+	}
+}
+
+// FuzzDockerFlags checks what holds for any arguments: a flag starts with "--"
+// and is not only "--", and the rest is trimmed text of the arguments.
+func FuzzDockerFlags(f *testing.F) {
+	for _, seed := range []string{
+		"", "-", "--", "-- x", `--x="a b`, `--x=\`, `--x="\`, "--mount=target=/x\u00e0echo hi", "--a\v--b c",
+		`--from="x" . /app`, "go vet ./...",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, args string) {
+		flags, rest := dockerFlags(args)
+		for _, flag := range flags {
+			require.True(t, strings.HasPrefix(flag, "--") && flag != "--", "flag %q of %q", flag, args)
+		}
+		require.Equal(t, strings.TrimSpace(rest), rest)
+		require.Contains(t, args, rest)
+	})
+}
+
 func TestDockerHeredocLines(t *testing.T) {
 	tests := []struct {
 		name       string
