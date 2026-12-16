@@ -544,7 +544,8 @@ func dockerStageRootCommands(stages map[string]string, name string) [][]string {
 
 // makeTargetRootCommands returns the commands of target's recipe that run in
 // the repository root. make runs each recipe line in its own shell, which
-// starts in the root, unless the makefile declares .ONESHELL.
+// starts in the root, unless the makefile declares .ONESHELL. When make may
+// run another recipe for target, every command is in an unknown directory.
 func makeTargetRootCommands(makefile, target string) ([][]string, bool) {
 	_, scripts, ok := makefileRuleSteps(makefile, target)
 	if !ok {
@@ -554,7 +555,7 @@ func makeTargetRootCommands(makefile, target string) ([][]string, bool) {
 		scripts = []string{strings.Join(scripts, "\n")}
 	}
 	dir := "."
-	if !makefileShellKnown(makefile) {
+	if !makefileShellKnown(makefile) || makefileRuleAmbiguous(makefile, target) {
 		dir = ""
 	}
 	var commands []stepCommand
@@ -723,6 +724,9 @@ func TestGateCommandPatterns(t *testing.T) {
 
 	t.Run("makefile recipes resolve directories", func(t *testing.T) {
 		rootOnly := []string{"./..."}
+		// cdRecipe changes directory on its first line, which only a single
+		// shell for the whole recipe carries to the second.
+		const cdRecipe = "\tcd tools/diagrams\n\tgo vet ./...\n"
 		tests := []struct {
 			name        string
 			makefile    string
@@ -765,6 +769,35 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a commented shell assignment keeps the root", makefile: "# SHELL := pwsh\n.SHELLFLAGS := -ec\nSHELL = sh # default\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "an immediate expansion assignment of the target name is not a rule", makefile: "vet:::=1\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a make variable as cd target is unknown", makefile: "vet:\n\tcd $(DIR) && go vet ./...\n"},
+			{name: "a continued target list declares .ONESHELL", makefile: ".ONESHELL \\\n :\nvet:\n" + cdRecipe},
+			{name: ".ONESHELL named through a variable", makefile: "O := .ONESHELL\n$(O):\nvet:\n" + cdRecipe},
+			{name: ".ONESHELL partly named through a variable", makefile: "O := ONESHELL\n.$(O):\nvet:\n" + cdRecipe},
+			{name: ".ONESHELL declared by eval", makefile: "$(eval .ONESHELL:)\nvet:\n" + cdRecipe},
+			{name: "a continued comment hides .ONESHELL", makefile: "# note \\\n.ONESHELL:\nvet:\n" + cdRecipe, wantMatched: 1, want: rootOnly},
+			{name: "an included makefile leaves every command unknown", makefile: "include extra.mk\nvet:\n\tgo vet ./...\n"},
+			{name: "an optional include leaves every command unknown", makefile: "-include extra.mk\nvet:\n\tgo vet ./...\n"},
+			{name: "a silent include leaves every command unknown", makefile: "sinclude extra.mk\nvet:\n\tgo vet ./...\n"},
+			{name: "a shell set by eval is unknown", makefile: "${eval SHELL := /bin/zsh}\nvet:\n\tgo vet ./...\n"},
+			{name: "a continued shell assignment is unknown", makefile: "SHELL \\\n := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a computed shell name is unknown", makefile: "S := SHELL\n$(S) := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a computed define name is unknown", makefile: "S := SHELL\ndefine $(S)\n/bin/zsh\nendef\nvet:\n\tgo vet ./...\n"},
+			{name: "a shell name from a substitution reference is unknown", makefile: "S := SHELX\n$(S:X=L) := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a braced substitution reference name is unknown", makefile: "S := SHELX\n${S:X=L} = /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a target from a substitution reference sets the shell", makefile: "T := vex\n$(T:x=t): SHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "an overridden computed shell name is unknown", makefile: "S := SHELX\noverride $(S:X=L) = /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a target-specific computed shell name is unknown", makefile: "S := SHELX\nvet: $(S:X=L) := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a later rule replaces the recipe", makefile: "vet:\n\tgo vet ./...\nvet:\n\tcd tools/diagrams && go vet ./...\n"},
+			{name: "a later rule with a continued target list replaces the recipe", makefile: "vet:\n\tgo vet ./...\nx \\\n vet:\n\tcd tools/diagrams && go vet ./...\n"},
+			{name: "a later rule with a computed target replaces the recipe", makefile: "V := vet\nvet:\n\tgo vet ./...\n$(V):\n\tcd tools/diagrams && go vet ./...\n"},
+			{name: "a later rule with a substitution reference target replaces the recipe", makefile: "vet:\n\tgo vet ./...\n$(X:a=vet):\n\tcd tools/diagrams && go vet ./...\n"},
+			{name: "a substitution reference in the prerequisites is not an assignment", makefile: "vet:\n\tgo vet ./...\nvet: $(SRC:.c=.o)\n\tcd tools/diagrams && go vet ./...\n"},
+			{name: "a continued comment swallows the recipe line below it", makefile: "vet:\n# note \\\n\tgo vet ./...\n"},
+			{name: "a continued rule line is found", makefile: "vet \\\n : ; go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a recipe after a continued rule line keeps its cd", makefile: "vet \\\n : ; cd tools/diagrams && \\\n\tgo vet ./...\n"},
+			{name: "a semicolon inside a reference does not start the recipe", makefile: "vet: $(filter-out a;b,) ; go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a target-specific assignment is not the rule", makefile: "vet: X := 1\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a rule that names several targets is found", makefile: "lint vet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a rule line with prerequisites only does not hide the recipe", makefile: "vet: lint\nvet:\n\tgo vet ./...\nlint:\n\ttrue\n", wantMatched: 1, want: rootOnly},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -787,6 +820,17 @@ func TestGateCommandPatterns(t *testing.T) {
 		require.True(t, makefileOneShell("all .ONESHELL:\n"))
 		require.True(t, makefileOneShell(".ONESHELL::\n"))
 		require.True(t, makefileOneShell(" .ONESHELL : # note\n"))
+		require.True(t, makefileOneShell(".ONESHELL \\\n :\n"))
+		require.True(t, makefileOneShell("O := .ONESHELL\n$(O):\n"))
+		require.True(t, makefileOneShell("O := ONESHELL\n.$(O):\n"))
+		require.True(t, makefileOneShell("$(eval .ONESHELL:)\n"))
+		require.False(t, makefileOneShell("# note \\\n.ONESHELL:\n"))
+
+		data, err := os.ReadFile("../../Makefile")
+		require.NoError(t, err)
+		for _, target := range []string{"vet", "lint", "test", "ci"} {
+			require.False(t, makefileRuleAmbiguous(string(data), target), "target %s", target)
+		}
 	})
 
 	t.Run("dockerfile stages resolve directories", func(t *testing.T) {

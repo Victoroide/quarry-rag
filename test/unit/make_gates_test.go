@@ -523,6 +523,9 @@ func expandMakeTarget(makefile, target string, running []string) (commands [][]s
 	if !ok {
 		return nil, []string{fmt.Sprintf("unknown make target %q", target)}
 	}
+	if makefileRuleAmbiguous(makefile, target) {
+		return nil, []string{fmt.Sprintf("make target %q may run a recipe from another rule", target)}
+	}
 	running = append(slices.Clone(running), target)
 	expand := func(name string) {
 		c, p := expandMakeTarget(makefile, name, running)
@@ -574,118 +577,343 @@ func makefileRule(makefile, target string) (prerequisites []string, recipe strin
 	return prerequisites, strings.Join(steps, "\n"), ok
 }
 
-// makefileRuleSteps returns the prerequisites and the recipe lines of target.
-// The lines are the text after ";" on the rule line and the lines that start
-// with a tab. Blank lines and comment lines may sit among them, and a line that
-// ends with a backslash continues on the next line, whatever it starts with.
-func makefileRuleSteps(makefile, target string) (prerequisites, steps []string, ok bool) {
-	lines := strings.Split(strings.ReplaceAll(makefile, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		rest, ok := strings.CutPrefix(line, target)
-		if !ok {
-			continue
-		}
-		rest = strings.TrimLeft(rest, " \t")
-		if !strings.HasPrefix(rest, ":") ||
-			strings.HasPrefix(rest, ":=") ||
-			strings.HasPrefix(rest, "::=") ||
-			strings.HasPrefix(rest, ":::=") {
-			continue
-		}
-		rest = strings.TrimPrefix(rest[1:], ":")
-		steps = nil
-		semicolon, comment := strings.Index(rest, ";"), strings.Index(rest, "#")
-		switch {
-		case comment >= 0 && (semicolon < 0 || comment < semicolon):
-			rest = rest[:comment]
-		case semicolon >= 0:
-			steps = append(steps, strings.TrimLeft(strings.TrimSpace(rest[semicolon+1:]), "@-+ \t"))
-			rest = rest[:semicolon]
-		}
-		prerequisites = nil
-		if !strings.Contains(rest, "=") {
-			for _, word := range strings.Fields(rest) {
-				if word != "|" {
-					prerequisites = append(prerequisites, word)
-				}
-			}
-		}
-		continued := len(steps) > 0 && hasOddTrailingBackslashes(steps[len(steps)-1])
-		for _, next := range lines[i+1:] {
-			trimmed := strings.TrimSpace(next)
-			switch {
-			case continued:
-				steps[len(steps)-1] += "\n" + strings.TrimPrefix(next, "\t")
-			case strings.HasPrefix(next, "\t"):
-				steps = append(steps, strings.TrimLeft(strings.TrimPrefix(next, "\t"), "@-+ \t"))
-			case trimmed == "" || strings.HasPrefix(trimmed, "#"):
-				continue
-			default:
-				return prerequisites, steps, true
-			}
-			continued = hasOddTrailingBackslashes(steps[len(steps)-1])
-		}
-		return prerequisites, steps, true
-	}
-	return nil, nil, false
+// makefileLine is one logical makefile line. GNU make joins a line that ends
+// in an odd run of backslashes with the next one, replacing the backslash, the
+// newline and the next line's leading blanks with one space; first and last are
+// the physical lines it spans.
+type makefileLine struct {
+	text        string
+	first, last int
 }
 
-var (
-	// makeTargetPrefix matches the targets of a target-specific assignment.
-	makeTargetPrefix    = regexp.MustCompile(`^[^:=#]+::?[ \t]*`)
-	makeShellDefine     = regexp.MustCompile(`^(?:(?:override|export|private)[ \t]+)*define[ \t]+SHELL\b`)
-	makeShellAssignment = regexp.MustCompile(`^(?:(?:override|export|private)[ \t]+)*SHELL[ \t]*(!=|\?=|\+=|:{0,3}=)(.*)$`)
-)
+func makefilePhysicalLines(makefile string) []string {
+	return strings.Split(strings.ReplaceAll(makefile, "\r\n", "\n"), "\n")
+}
 
-// makefileOneShell reports whether make runs each whole recipe in one shell.
-func makefileOneShell(makefile string) bool {
-	for _, line := range strings.Split(strings.ReplaceAll(makefile, "\r\n", "\n"), "\n") {
-		if strings.HasPrefix(line, "\t") {
-			continue
+// makefileLines returns the logical lines of makefile, with "\r\n" read as a
+// newline.
+func makefileLines(makefile string) []makefileLine {
+	physical := makefilePhysicalLines(makefile)
+	var lines []makefileLine
+	for i := 0; i < len(physical); i++ {
+		line := makefileLine{text: physical[i], first: i}
+		for hasOddTrailingBackslashes(line.text) && i+1 < len(physical) {
+			i++
+			head := strings.TrimRight(strings.TrimSuffix(line.text, `\`), " \t")
+			line.text = head + " " + strings.TrimLeft(physical[i], " \t")
 		}
-		line = strings.TrimLeft(line, " ")
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		line, _, _ = strings.Cut(line, "#")
-		colon := strings.IndexByte(line, ':')
-		if colon < 0 {
-			continue
-		}
-		targets := line[:colon]
-		if strings.Contains(targets, "=") {
-			continue
-		}
-		rest := line[colon:]
-		if strings.HasPrefix(rest, ":=") || strings.HasPrefix(rest, "::=") || strings.HasPrefix(rest, ":::=") {
-			continue
-		}
-		if slices.Contains(strings.Fields(targets), ".ONESHELL") {
+		line.last = i
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// isMakeComment reports whether line is a comment to make. A tab-started "#"
+// line can be part of a recipe, where make still expands it.
+func isMakeComment(line string) bool {
+	return !strings.HasPrefix(line, "\t") && strings.HasPrefix(strings.TrimLeft(line, " "), "#")
+}
+
+// makefileEvaluates reports whether line calls eval, which can add any line to
+// the makefile.
+func makefileEvaluates(line string) bool {
+	return !isMakeComment(line) && (strings.Contains(line, "$(eval") || strings.Contains(line, "${eval"))
+}
+
+// makefileHidesLines reports whether makefile adds lines that the scans never
+// see, through an include directive or an eval call.
+func makefileHidesLines(makefile string) bool {
+	for _, line := range makefileLines(makefile) {
+		if makefileInclude.MatchString(line.text) || makefileEvaluates(line.text) {
 			return true
 		}
 	}
 	return false
 }
 
-// makefileShellKnown reports whether every SHELL the makefile assigns is sh or
-// bash. Tab-started lines outside a rule can also assign SHELL in GNU make, so
-// leading tabs are trimmed along with spaces (failing closed if a recipe line
-// begins with a SHELL assignment to another shell).
-func makefileShellKnown(makefile string) bool {
-	for _, line := range strings.Split(strings.ReplaceAll(makefile, "\r\n", "\n"), "\n") {
-		line = strings.TrimLeft(line, " \t")
-		if makeShellDefine.MatchString(line) {
-			return false
+// maskMakeReferences replaces what is inside each variable reference of line
+// with "_", keeping the length, so that a ":", "=", ";" or "#" of a reference
+// does not read as one of the line.
+func maskMakeReferences(line string) string {
+	masked := []byte(line)
+	var closers []byte
+	closer := func(opener byte) byte {
+		if opener == '(' {
+			return ')'
 		}
-		assignment := makeShellAssignment.FindStringSubmatch(line)
-		if assignment == nil {
-			assignment = makeShellAssignment.FindStringSubmatch(makeTargetPrefix.ReplaceAllString(line, ""))
+		return '}'
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		var next byte
+		if i+1 < len(line) {
+			next = line[i+1]
 		}
-		if assignment == nil {
+		switch {
+		case c == '$' && (next == '$' || next == '(' || next == '{'):
+			if len(closers) > 0 {
+				masked[i], masked[i+1] = '_', '_'
+			}
+			if next != '$' {
+				closers = append(closers, closer(next))
+			}
+			i++
+		case len(closers) == 0:
+		case c == closers[len(closers)-1]:
+			closers = closers[:len(closers)-1]
+			if len(closers) > 0 {
+				masked[i] = '_'
+			}
+		default:
+			if c == '(' || c == '{' {
+				closers = append(closers, closer(c))
+			}
+			masked[i] = '_'
+		}
+	}
+	return string(masked)
+}
+
+// makefileRuleColon returns the index of the colon that ends the target list of
+// a line masked by maskMakeReferences. ok is false when there is none, when it
+// starts an assignment, or when an assignment comes before it.
+func makefileRuleColon(masked string) (colon int, ok bool) {
+	head, _, _ := strings.Cut(masked, "#")
+	colon = strings.IndexByte(head, ':')
+	if colon < 0 || strings.Contains(head[:colon], "=") {
+		return 0, false
+	}
+	rest := head[colon:]
+	if strings.HasPrefix(rest, ":=") || strings.HasPrefix(rest, "::=") || strings.HasPrefix(rest, ":::=") {
+		return 0, false
+	}
+	return colon, true
+}
+
+// makefileRuleLine is a rule line: the words of its target list, its
+// prerequisites and its recipe lines.
+type makefileRuleLine struct {
+	targets       []string
+	prerequisites []string
+	steps         []string
+}
+
+// makefileRuleLines returns the rule lines of makefile. A line that assigns a
+// variable for its targets only is not one.
+func makefileRuleLines(makefile string) []makefileRuleLine {
+	physical := makefilePhysicalLines(makefile)
+	var rules []makefileRuleLine
+	for _, line := range makefileLines(makefile) {
+		if strings.HasPrefix(line.text, "\t") {
 			continue
 		}
-		operator := assignment[1]
-		value, _, _ := strings.Cut(assignment[2], "#")
+		masked := maskMakeReferences(line.text)
+		colon, ok := makefileRuleColon(masked)
+		if !ok {
+			continue
+		}
+		start := colon + 1
+		if start < len(masked) && masked[start] == ':' {
+			start++
+		}
+		end, recipe := len(masked), -1
+		semicolon, comment := strings.Index(masked[start:], ";"), strings.Index(masked[start:], "#")
+		switch {
+		case comment >= 0 && (semicolon < 0 || comment < semicolon):
+			end = start + comment
+		case semicolon >= 0:
+			end = start + semicolon
+			recipe = end
+		}
+		if strings.Contains(masked[start:end], "=") {
+			continue
+		}
+		rule := makefileRuleLine{targets: strings.Fields(line.text[:colon])}
+		for _, word := range strings.Fields(line.text[start:end]) {
+			if word != "|" {
+				rule.prerequisites = append(rule.prerequisites, word)
+			}
+		}
+		next := line.last + 1
+		if recipe >= 0 {
+			// The recipe starts on the physical line that holds this ";".
+			skip := strings.Count(line.text[:recipe], ";")
+			for i := line.first; i <= line.last; i++ {
+				parts := strings.SplitN(physical[i], ";", skip+2)
+				if len(parts) == skip+2 {
+					rule.steps = append(rule.steps, strings.TrimLeft(strings.TrimSpace(parts[skip+1]), "@-+ \t"))
+					next = i + 1
+					break
+				}
+				skip -= len(parts) - 1
+			}
+		}
+		rule.steps = appendMakeRecipe(rule.steps, physical[next:])
+		rules = append(rules, rule)
+	}
+	return rules
+}
+
+// appendMakeRecipe appends to steps the recipe lines at the start of lines.
+// Blank lines and comment lines may sit among them, a comment that ends with a
+// backslash takes the next line with it, and a recipe line that ends with a
+// backslash continues on the next line, whatever it starts with.
+func appendMakeRecipe(steps, lines []string) []string {
+	continued := len(steps) > 0 && hasOddTrailingBackslashes(steps[len(steps)-1])
+	comment := false
+	for _, next := range lines {
+		trimmed := strings.TrimSpace(next)
+		switch {
+		case comment:
+			comment = hasOddTrailingBackslashes(next)
+			continue
+		case continued:
+			steps[len(steps)-1] += "\n" + strings.TrimPrefix(next, "\t")
+		case strings.HasPrefix(next, "\t"):
+			steps = append(steps, strings.TrimLeft(strings.TrimPrefix(next, "\t"), "@-+ \t"))
+		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+			comment = trimmed != "" && hasOddTrailingBackslashes(next)
+			continue
+		default:
+			return steps
+		}
+		continued = hasOddTrailingBackslashes(steps[len(steps)-1])
+	}
+	return steps
+}
+
+// makefileRuleSteps returns the prerequisites and the recipe lines of target.
+// The prerequisites are those of every rule line that names it, in order, and
+// the recipe is that of the first one that has a recipe: the text after ";" on
+// the rule line and the lines that start with a tab.
+func makefileRuleSteps(makefile, target string) (prerequisites, steps []string, ok bool) {
+	for _, rule := range makefileRuleLines(makefile) {
+		if !slices.Contains(rule.targets, target) {
+			continue
+		}
+		ok = true
+		for _, prerequisite := range rule.prerequisites {
+			if !slices.Contains(prerequisites, prerequisite) {
+				prerequisites = append(prerequisites, prerequisite)
+			}
+		}
+		if steps == nil {
+			steps = rule.steps
+		}
+	}
+	return prerequisites, steps, ok
+}
+
+// makefileRuleAmbiguous reports whether make may run another recipe for target
+// than the one makefileRuleSteps returns: a later rule line with a recipe also
+// names target, a rule line with a recipe has a variable reference in its
+// target list, or the makefile includes other makefiles or calls eval. GNU make
+// runs the last recipe given for a target.
+func makefileRuleAmbiguous(makefile, target string) bool {
+	if makefileHidesLines(makefile) {
+		return true
+	}
+	recipes := 0
+	for _, rule := range makefileRuleLines(makefile) {
+		if rule.steps == nil {
+			continue
+		}
+		if slices.ContainsFunc(rule.targets, func(word string) bool { return strings.Contains(word, "$") }) {
+			return true
+		}
+		if slices.Contains(rule.targets, target) {
+			recipes++
+		}
+	}
+	return recipes > 1
+}
+
+var (
+	// makeTargetPrefix matches the targets of a target-specific assignment.
+	makeTargetPrefix = regexp.MustCompile(`^[^:=#]+::?[ \t]*`)
+	// makeDefine matches a define directive; group 1 is the variable name with
+	// any assignment operator.
+	makeDefine = regexp.MustCompile(`^(?:(?:override|export|private|unexport)[ \t]+)*define[ \t]+([^#]+)`)
+	// makeAssignment matches a variable assignment, with optional override,
+	// export, private or unexport words; group 1 is the variable name, group 2
+	// the operator and group 3 the value.
+	makeAssignment  = regexp.MustCompile(`^(?:(?:override|export|private|unexport)[ \t]+)*([^:#=\s][^:#=]*?)[ \t]*(!=|\?=|\+=|:{0,3}=)(.*)$`)
+	makefileInclude = regexp.MustCompile(`^[ \t]*(?:-include|sinclude|include)[ \t]`)
+)
+
+// makefileOneShell reports whether make runs each whole recipe in one shell. A
+// target list that holds a variable reference, or an eval call, counts as
+// declaring it.
+func makefileOneShell(makefile string) bool {
+	for _, line := range makefileLines(makefile) {
+		if makefileEvaluates(line.text) {
+			return true
+		}
+		if strings.HasPrefix(line.text, "\t") || isMakeComment(line.text) {
+			continue
+		}
+		text := strings.TrimLeft(line.text, " ")
+		colon, ok := makefileRuleColon(maskMakeReferences(text))
+		if !ok {
+			continue
+		}
+		targets := text[:colon]
+		if strings.Contains(targets, "$") || slices.Contains(strings.Fields(targets), ".ONESHELL") {
+			return true
+		}
+	}
+	return false
+}
+
+// makeLineAssignment returns the variable assignment on line, also a
+// target-specific one. It matches the line with its references masked, so that
+// the ":" or "=" of a reference does not end a name; a computed name keeps its
+// "$", and the operator and the value are those of line.
+func makeLineAssignment(line string) (name, operator, value string, ok bool) {
+	masked := maskMakeReferences(line)
+	match := makeAssignment.FindStringSubmatchIndex(masked)
+	if match == nil {
+		prefix := makeTargetPrefix.FindStringIndex(masked)
+		if prefix == nil {
+			return "", "", "", false
+		}
+		line, masked = line[prefix[1]:], masked[prefix[1]:]
+		if match = makeAssignment.FindStringSubmatchIndex(masked); match == nil {
+			return "", "", "", false
+		}
+	}
+	return masked[match[2]:match[3]], line[match[4]:match[5]], line[match[6]:match[7]], true
+}
+
+// makefileShellKnown reports whether every SHELL the makefile assigns is sh or
+// bash. A variable name that holds a reference could be SHELL, and included
+// makefiles and eval calls could assign it unseen. Tab-started lines outside a
+// rule can also assign SHELL in GNU make, so leading tabs are trimmed along
+// with spaces (failing closed if a recipe line begins with a SHELL assignment
+// to another shell).
+func makefileShellKnown(makefile string) bool {
+	if makefileHidesLines(makefile) {
+		return false
+	}
+	for _, logical := range makefileLines(makefile) {
+		line := strings.TrimLeft(logical.text, " \t")
+		if define := makeDefine.FindStringSubmatch(line); define != nil {
+			name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(define[1]), "=:?+!"))
+			if name == "SHELL" || strings.Contains(name, "$") {
+				return false
+			}
+		}
+		name, operator, value, ok := makeLineAssignment(line)
+		if !ok {
+			continue
+		}
+		if strings.Contains(name, "$") {
+			return false
+		}
+		if name != "SHELL" {
+			continue
+		}
+		value, _, _ = strings.Cut(value, "#")
 		if operator != "=" && operator != ":=" && operator != "::=" {
 			return false
 		}
@@ -707,6 +935,26 @@ func makefileRecipe(makefile, target string) (string, bool) {
 func hasOddTrailingBackslashes(s string) bool {
 	n := len(s) - len(strings.TrimRight(s, "\\"))
 	return n%2 == 1
+}
+
+func TestMakefileLines(t *testing.T) {
+	tests := []struct {
+		name     string
+		makefile string
+		want     []makefileLine
+	}{
+		{name: "a continued line", makefile: "a \\\n  b", want: []makefileLine{{text: "a b", first: 0, last: 1}}},
+		{name: "an even run of backslashes", makefile: "a \\\\\nb", want: []makefileLine{{text: "a \\\\", first: 0, last: 0}, {text: "b", first: 1, last: 1}}},
+		{name: "an odd run of three backslashes", makefile: "a \\\\\\\nb", want: []makefileLine{{text: "a \\\\ b", first: 0, last: 1}}},
+		{name: "three lines", makefile: "a\\\n\tb \\\nc\nd", want: []makefileLine{{text: "a b c", first: 0, last: 2}, {text: "d", first: 3, last: 3}}},
+		{name: "windows line endings", makefile: "a \\\r\nb\r\n", want: []makefileLine{{text: "a b", first: 0, last: 1}, {text: "", first: 2, last: 2}}},
+		{name: "a backslash on the last line", makefile: "a \\", want: []makefileLine{{text: "a \\", first: 0, last: 0}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, makefileLines(tt.makefile))
+		})
+	}
 }
 
 func TestParseMakeArgs(t *testing.T) {
@@ -1289,7 +1537,13 @@ func TestMakeTargetCommands(t *testing.T) {
 		},
 		{
 			name:         "target specific variable is not a prerequisite",
-			makefile:     "ci: FOO=vet\n\techo done\nvet:\n\tgo vet ./...\n",
+			makefile:     "ci: FOO=vet\nci:\n\techo done\nvet:\n\tgo vet ./...\n",
+			target:       "ci",
+			wantCommands: [][]string{words("echo done")},
+		},
+		{
+			name:         "a target specific assignment value is not a prerequisite",
+			makefile:     "ci: FOO := vet\nci:\n\techo done\nvet:\n\tgo vet ./...\n",
 			target:       "ci",
 			wantCommands: [][]string{words("echo done")},
 		},
@@ -1436,6 +1690,24 @@ func TestMakeTargetCommands(t *testing.T) {
 			makefile:     "a:\n\tgo -C tools test ./...\n\tenv -C tools go vet ./...\n\tgo vet ./...\n",
 			target:       "a",
 			wantCommands: [][]string{words("go vet ./...")},
+		},
+		{
+			name:        "a second rule with a recipe",
+			makefile:    "vet:\n\tgo vet ./...\nvet:\n\tgo vet ./x\n",
+			target:      "vet",
+			wantProblem: `make target "vet" may run a recipe from another rule`,
+		},
+		{
+			name:         "prerequisites merge across rule lines",
+			makefile:     "vet: lint\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run ./...\n",
+			target:       "vet",
+			wantCommands: [][]string{words("golangci-lint run ./..."), words("go vet ./...")},
+		},
+		{
+			name:         "a repeated prerequisite runs once",
+			makefile:     "ci: vet\nci: vet lint\n\techo done\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run\n",
+			target:       "ci",
+			wantCommands: [][]string{words("go vet ./..."), words("golangci-lint run"), words("echo done")},
 		},
 	}
 	for _, tt := range tests {
