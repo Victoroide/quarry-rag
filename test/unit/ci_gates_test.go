@@ -1568,6 +1568,20 @@ func TestCheckQuotedCommands(t *testing.T) {
 			wantGates: []string{"lint"},
 		},
 		{
+			name:        "a quoted make call that evaluates makefile text",
+			scripts:     []string{"make --eval=MAKEFLAGS=-n vet"},
+			makefile:    makefile,
+			wantProblem: `quotes "make --eval=MAKEFLAGS=-n vet": option "--eval" reads makefile text the guard does not read`,
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "a quoted make call that reads a makefile through temp-stdin",
+			scripts:     []string{"make --temp-stdin=other.mk vet"},
+			makefile:    makefile,
+			wantProblem: `quotes "make --temp-stdin=other.mk vet": option "--temp-stdin" reads makefile text the guard does not read`,
+			wantNoGates: []string{"vet"},
+		},
+		{
 			name:      "make ci covers host gates",
 			scripts:   []string{"make ci"},
 			makefile:  makefile,
