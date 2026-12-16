@@ -161,6 +161,11 @@ QUARRY_DOCUMENT_SET_RECALL_REPORT=/absolute/path/recall-report.json \
 go test ./internal/store/postgres -run '^TestDocumentSetRecallReport$' -count=1 -timeout=135m -v
 ```
 
+The evaluation ends 15 minutes before the `-timeout` deadline so that it can
+clean up and publish, and it refuses to start without one. The results for the
+reference inputs are under
+[Tune pgvector exact search](grant-catalog.md#tune-pgvector-exact-search).
+
 Use a new destination on a local filesystem that supports exclusive rename
 (Linux and macOS) or hard links (other platforms). Omit the report variable
 for a test-log summary. The JSON is published only after the evaluation

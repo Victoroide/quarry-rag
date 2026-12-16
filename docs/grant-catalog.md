@@ -632,8 +632,8 @@ Before each hosted batch, each reranker or model request, each JSON release and 
 
 ### Tune pgvector exact search
 
-Use the pgvector document-set recall evaluation in the development guide to
-decide whether to set `PGVECTOR_EXACT_SCOPE_MAX` on deployment data. A member
+Use the [pgvector document-set recall evaluation](development.md#pgvector-document-set-recall)
+to decide whether to set `PGVECTOR_EXACT_SCOPE_MAX` on deployment data. A member
 can account for multiple eligible chunks, so the cutoff uses chunk counts.
 The serving index is cosine HNSW. The comparison also measures a separate,
 fixture-only cosine IVFFlat index. Natural plans may fall back to non-ANN
