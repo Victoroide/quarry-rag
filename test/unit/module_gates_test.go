@@ -23,8 +23,10 @@ import (
 // shellCommand is one tokenized shell command together with its stripped
 // leading NAME=value assignments and the list or pipeline operators immediately
 // preceding and following it ("", "\n", ";", "&&", "||", "|", or "|&"). An
-// assignment-only command has nil words and non-empty assigns.
+// assignment-only command has nil words and non-empty assigns. unsure marks a
+// command from which on the tokenizer cannot follow the script's structure.
 type shellCommand struct {
+	unsure  bool
 	assigns []string
 	words   []string
 	prevOp  string
@@ -36,7 +38,11 @@ type shellCommand struct {
 // backslash-newline continuations outside single quotes, honors single and
 // double quotes, skips shell comments, splits commands on newline, ";", "|",
 // "|&", "&&" and "||", and moves leading NAME=value environment assignments
-// into assigns (keeping assignment-only commands with nil words).
+// into assigns (keeping assignment-only commands with nil words). Outside quotes
+// it counts parentheses, except inside "${" expansions, and backquotes, and marks
+// commands unsure once a substitution, array or "${" expansion spans a line, a
+// "case" opens inside a substitution, or a parenthesis closes that was never
+// opened.
 func tokenizeShellCommands(script string) []shellCommand {
 	s := strings.ReplaceAll(script, "\r\n", "\n")
 	var commands []shellCommand
@@ -46,16 +52,26 @@ func tokenizeShellCommands(script string) []shellCommand {
 	inSingle := false
 	inDouble := false
 	prevOp := ""
+	parens, braces := 0, 0
+	backquoted := false
+	unsure := false
 
 	flushWord := func() {
 		if inWord {
-			cmd = append(cmd, word.String())
+			text := word.String()
+			if (parens > 0 || backquoted) && text[strings.LastIndexAny(text, "(`")+1:] == "case" {
+				unsure = true
+			}
+			cmd = append(cmd, text)
 			word.Reset()
 			inWord = false
 		}
 	}
 	flushCmd := func(op string) {
 		flushWord()
+		if (op == "\n" || op == "") && (parens > 0 || braces > 0 || backquoted) {
+			unsure = true
+		}
 		hadWords := len(cmd) > 0
 		if hadWords {
 			var assigns []string
@@ -72,6 +88,7 @@ func tokenizeShellCommands(script string) []shellCommand {
 				words:   words,
 				prevOp:  prevOp,
 				nextOp:  op,
+				unsure:  unsure,
 			})
 			cmd = nil
 		}
@@ -170,7 +187,32 @@ func tokenizeShellCommands(script string) []shellCommand {
 				word.WriteByte(c)
 				inWord = true
 			}
+		case '$':
+			word.WriteByte(c)
+			inWord = true
+			// "$$" is the process ID, so a "{" after it opens no expansion.
+			if i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '$') {
+				if s[i+1] == '{' {
+					braces++
+				}
+				word.WriteByte(s[i+1])
+				i++
+			}
 		default:
+			switch {
+			case c == '(' && braces == 0:
+				parens++
+			case c == ')' && braces == 0:
+				parens--
+				if parens < 0 {
+					unsure = true
+					parens = 0
+				}
+			case c == '}' && braces > 0:
+				braces--
+			case c == '`':
+				backquoted = !backquoted
+			}
 			word.WriteByte(c)
 			inWord = true
 		}
@@ -206,6 +248,9 @@ type stepCommand struct {
 //     definition, here-document, alias, trap, mapfile/readarray callback, or
 //     command starting with "(" or "{" makes the directory unknown for the
 //     rest of the script.
+//   - A command substitution, process substitution, backquote pair, array or
+//     "${" expansion that spans lines, a "case" inside a substitution, or an
+//     unmatched ")" makes the directory unknown for the rest of the script.
 //   - go -C <dir> (or --C, -C=, --C=) directly after "go" or its subcommand
 //     applies to that command only, and its -C words are removed so command
 //     matchers see the subcommand directly.
@@ -278,6 +323,9 @@ func resolveShellCommands(
 ) (commands []stepCommand, problems []string) {
 	lastKnownCD := false
 	for i, cmd := range cmds {
+		if cmd.unsure {
+			dir = ""
+		}
 		afterKnownCD := lastKnownCD
 		lastKnownCD = false
 		if hasHeredoc(cmd.assigns) {
@@ -1704,6 +1752,23 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 				// line's newline from ending the callback's trailing comment.
 				{name: "mapfile callback", script: "mapfile -t -c 1 -C 'cd tools/diagrams #' lines <<< x\ngo vet ./...", want: "", bash: "tools/diagrams", minBash: 4},
 				{name: "readarray clustered callback", script: "readarray -tC 'cd tools/diagrams #' -c 1 lines <<< x\ngo vet ./...", want: "", bash: "tools/diagrams", minBash: 4},
+				{name: "multi-line command substitution in an assignment", script: "X=$(\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: "."},
+				{name: "multi-line command substitution as an argument", script: "echo $(\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: "."},
+				{name: "multi-line backquote substitution in an assignment", script: "X=`\ncd tools/diagrams\n`\ngo vet ./...", want: "", bash: "."},
+				{name: "multi-line backquote substitution as an argument", script: "echo `\ncd tools/diagrams\n`\ngo vet ./...", want: "", bash: "."},
+				{name: "multi-line process substitution", script: "cat <(\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: "."},
+				{name: "substitution continued after a list operator", script: "X=$(true;\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: "."},
+				{name: "comment hides a closing parenthesis", script: "X=$(echo a # )\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: "."},
+				{name: "case pattern inside a substitution", script: "X=$(case y in y) true;; esac\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "case pattern inside a one-line substitution", script: "X=$(case y in y) cd tools/diagrams;; esac); go vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "parameter expansion with a parenthesis inside a substitution", script: "x=a\nX=$(echo ${x%)}\ncd tools/diagrams\n)\ngo vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "substitution inside a parameter expansion", script: "X=${x:-$(\ncd tools/diagrams\n)}\ngo vet ./...", want: "", bash: "."},
+				{name: "multi-line parameter expansion without a substitution", script: "X=${x:-\ncd tools/diagrams\n}\ngo vet ./...", want: "", bash: "."},
+				{name: "one-line parameter expansion before cd", script: "X=${x:-y}\ncd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "arithmetic expansion before cd", script: "X=$((1+2))\ncd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "one-line array before cd", script: "A=(a b)\ncd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "assignment with a substitution before cd", script: "X=$(pwd) cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "multi-line array before cd fails closed", script: "A=(\na\n)\ncd tools/diagrams\ngo vet ./...", want: "", bash: "tools/diagrams"},
 			}
 
 			bash, bashMajor := bashForResolverCheck(t)
@@ -1919,6 +1984,19 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		require.Nil(t, gatePatterns("FOO=1"))
 	})
 
+	t.Run("tokenizeShellCommands marks commands after a substitution that spans a line", func(t *testing.T) {
+		unsure := func(script string) []bool {
+			var got []bool
+			for _, cmd := range tokenizeShellCommands(script) {
+				got = append(got, cmd.unsure)
+			}
+			return got
+		}
+		require.Equal(t, []bool{true, true, true, true}, unsure("X=$(\ncd tools/diagrams\n)\ngo vet ./..."))
+		require.Equal(t, []bool{false, false, false}, unsure("x=$(cd tools/diagrams && pwd); go vet ./..."))
+		require.Equal(t, []bool{false, false}, unsure("A=(a b)\ncd x"))
+	})
+
 	t.Run("root gate filtering keeps nested builds out of root", func(t *testing.T) {
 		rootStep := map[string]any{"run": "go build ./... ./.github/scripts/testreport"}
 		nestedStep := map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."}
@@ -2051,6 +2129,7 @@ func FuzzWorkflowCommands(f *testing.F) {
 		{".", "cd tools/diagrams && FOO=1&\nwait\ngo vet ./..."},
 		{".", "cat <<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
 		{".", "FOO=x<<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
+		{".", "X=$(\ncd tools/diagrams\n)\ngo vet ./..."},
 	} {
 		f.Add(seed.wd, seed.script)
 	}
