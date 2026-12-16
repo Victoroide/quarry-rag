@@ -698,34 +698,75 @@ type makefileRuleLine struct {
 	steps         []string
 }
 
+// makefileRuleParts reads text as a rule line: colon is the index of its
+// target colon, start and end bound its prerequisites, and recipe is the index
+// of a ";" that starts a recipe, or -1. ok is false for a tab-started line, a
+// line with no target colon, and a target-specific assignment.
+func makefileRuleParts(text string) (colon, start, end, recipe int, ok bool) {
+	if strings.HasPrefix(text, "\t") {
+		return 0, 0, 0, 0, false
+	}
+	masked := maskMakeReferences(text)
+	colon, ok = makefileRuleColon(masked)
+	if !ok {
+		return 0, 0, 0, 0, false
+	}
+	start = colon + 1
+	if start < len(masked) && masked[start] == ':' {
+		start++
+	}
+	end, recipe = len(masked), -1
+	semicolon, comment := strings.Index(masked[start:], ";"), strings.Index(masked[start:], "#")
+	switch {
+	case comment >= 0 && (semicolon < 0 || comment < semicolon):
+		end = start + comment
+	case semicolon >= 0:
+		end = start + semicolon
+		recipe = end
+	}
+	if strings.Contains(masked[start:end], "=") {
+		return 0, 0, 0, 0, false
+	}
+	return colon, start, end, recipe, true
+}
+
+// makeDirectives are the words that start a directive line, which ends a rule
+// even when it holds a colon.
+var makeDirectives = []string{"ifeq", "ifneq", "ifdef", "ifndef", "else", "endif",
+	"define", "endef", "export", "unexport", "override", "private", "undefine",
+	"vpath", "include", "-include", "sinclude", "load", "-load"}
+
+// makefileTextLines returns the logical lines that make reads as makefile
+// text, leaving out blank lines, comment lines and recipe lines. A tab-started
+// line is a recipe line when the last other line was a rule line; a directive
+// or any other line ends the rule. Make keeps a rule open across conditionals,
+// define and override lines; this reader does not, which only reads more lines
+// as text.
+func makefileTextLines(makefile string) []makefileLine {
+	var lines []makefileLine
+	inRule := false
+	for _, line := range makefileLines(makefile) {
+		tab := strings.HasPrefix(line.text, "\t")
+		switch {
+		case tab && inRule, strings.TrimSpace(line.text) == "", isMakeComment(line.text):
+			continue
+		case !tab:
+			_, _, _, _, rule := makefileRuleParts(line.text)
+			inRule = rule && !slices.Contains(makeDirectives, strings.Fields(line.text)[0])
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 // makefileRuleLines returns the rule lines of makefile. A line that assigns a
 // variable for its targets only is not one.
 func makefileRuleLines(makefile string) []makefileRuleLine {
 	physical := makefilePhysicalLines(makefile)
 	var rules []makefileRuleLine
 	for _, line := range makefileLines(makefile) {
-		if strings.HasPrefix(line.text, "\t") {
-			continue
-		}
-		masked := maskMakeReferences(line.text)
-		colon, ok := makefileRuleColon(masked)
+		colon, start, end, recipe, ok := makefileRuleParts(line.text)
 		if !ok {
-			continue
-		}
-		start := colon + 1
-		if start < len(masked) && masked[start] == ':' {
-			start++
-		}
-		end, recipe := len(masked), -1
-		semicolon, comment := strings.Index(masked[start:], ";"), strings.Index(masked[start:], "#")
-		switch {
-		case comment >= 0 && (semicolon < 0 || comment < semicolon):
-			end = start + comment
-		case semicolon >= 0:
-			end = start + semicolon
-			recipe = end
-		}
-		if strings.Contains(masked[start:end], "=") {
 			continue
 		}
 		rule := makefileRuleLine{targets: strings.Fields(line.text[:colon])}
@@ -888,15 +929,17 @@ func makeLineAssignment(line string) (name, operator, value string, ok bool) {
 // makefileShellKnown reports whether every SHELL the makefile assigns is sh or
 // bash, every .SHELLFLAGS it assigns passes only known options before -c, and it
 // never mentions BASH_ENV, which bash runs first. A variable name that holds a
-// reference could be SHELL, and included makefiles and eval calls could assign
-// it unseen. Tab-started lines outside a rule can also assign SHELL in GNU make,
-// so leading tabs are trimmed along with spaces (failing closed if a recipe
-// line begins with a SHELL assignment to another shell).
+// reference could be SHELL, included makefiles and eval calls could assign it
+// unseen, and a recipe prefix other than a tab changes which lines are recipes.
+// Only makefile text is read for assignments (makefileTextLines): a recipe line
+// that starts with a reference is not one, while a tab-started line outside a
+// rule is.
 func makefileShellKnown(makefile string) bool {
-	if makefileHidesLines(makefile) || strings.Contains(makefile, "BASH_ENV") {
+	if makefileHidesLines(makefile) || strings.Contains(makefile, "BASH_ENV") ||
+		strings.Contains(makefile, ".RECIPEPREFIX") {
 		return false
 	}
-	for _, logical := range makefileLines(makefile) {
+	for _, logical := range makefileTextLines(makefile) {
 		line := strings.TrimLeft(logical.text, " \t")
 		if define := makeDefine.FindStringSubmatch(line); define != nil {
 			name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(define[1]), "=:?+!"))
@@ -961,6 +1004,32 @@ func TestMakefileLines(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, makefileLines(tt.makefile))
+		})
+	}
+}
+
+func TestMakefileTextLines(t *testing.T) {
+	tests := []struct {
+		name     string
+		makefile string
+		want     []string
+	}{
+		{name: "recipe lines are left out", makefile: "X = 1\nvet:\n\tgo vet ./...\n", want: []string{"X = 1", "vet:"}},
+		{name: "a tab line before any rule is text", makefile: "X = 1\n\tSHELL := sh\nvet:\n", want: []string{"X = 1", "\tSHELL := sh", "vet:"}},
+		{name: "blank and comment lines keep the rule", makefile: "vet:\n\ta\n\n# c\n\tb\n", want: []string{"vet:"}},
+		{name: "an assignment ends the rule", makefile: "vet:\n\ta\nX = 1\n\tb\n", want: []string{"vet:", "X = 1", "\tb"}},
+		{name: "a directive with a colon is no rule", makefile: "ifeq (a:b,a:b)\n\tb\nendif\n", want: []string{"ifeq (a:b,a:b)", "\tb", "endif"}},
+		{name: "a continued recipe line takes the next line", makefile: "vet:\n\ta \\\nX = 1\n", want: []string{"vet:"}},
+		{name: "an empty-target rule", makefile: ": foo\n\tb\n", want: []string{": foo"}},
+		{name: "carriage returns", makefile: "vet:\r\n\ta\r\nX = 1\r\n", want: []string{"vet:", "X = 1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, line := range makefileTextLines(tt.makefile) {
+				got = append(got, line.text)
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }
