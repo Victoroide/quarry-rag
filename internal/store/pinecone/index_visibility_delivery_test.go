@@ -83,6 +83,8 @@ func TestTrackedHTTPWriteDelivery(t *testing.T) {
 		{name: "gateway timeout", firstStatus: http.StatusGatewayTimeout, code: codes.Unavailable, uncertain: true},
 		{name: "unauthorized", firstStatus: http.StatusUnauthorized, code: codes.Unauthenticated},
 		{name: "partial acknowledgment", firstStatus: http.StatusOK, code: codes.Unknown, uncertain: true},
+		{name: "not implemented", firstStatus: http.StatusNotImplemented, code: codes.Unimplemented},
+		{name: "target missing", firstStatus: http.StatusNotFound, code: codes.Unknown, uncertain: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client, received := visibilityClientWithFirstWriteFailure(t, tt.firstStatus)

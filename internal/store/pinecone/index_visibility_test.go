@@ -23,15 +23,19 @@ func TestWriteVisibilityWatermarks(t *testing.T) {
 		name, first, second, namespace string
 		watermarks                     []string
 		want                           []domain.IndexVisibility
+		queryStatus                    int
 	}{
-		{"maximum across batches", "12", "15", "archive", []string{"14", "15"}, []domain.IndexVisibility{"", domain.VisibilityWritesIndexed}},
-		{"out of order receipts", "15", "12", "archive", []string{"14", "15"}, []domain.IndexVisibility{"", domain.VisibilityWritesIndexed}},
-		{"missing first receipt", "", "15", "archive", []string{"99"}, nil},
-		{"missing second receipt", "12", "", "archive", []string{"99"}, nil},
-		{"invalid receipt", "12", "15, 16", "archive", nil, nil},
-		{"missing query watermark", "12", "15", "archive", []string{""}, []domain.IndexVisibility{domain.VisibilityUnknown}},
-		{"invalid query watermark", "12", "15", "archive", []string{"-1"}, []domain.IndexVisibility{domain.VisibilityUnknown}},
-		{"different namespace", "12", "15", "other", []string{"99"}, []domain.IndexVisibility{domain.VisibilityUnknown}},
+		{"maximum across batches", "12", "15", "archive", []string{"14", "15"}, []domain.IndexVisibility{"", domain.VisibilityWritesIndexed}, 0},
+		{"out of order receipts", "15", "12", "archive", []string{"14", "15"}, []domain.IndexVisibility{"", domain.VisibilityWritesIndexed}, 0},
+		{"missing first receipt", "", "15", "archive", []string{"99"}, nil, 0},
+		{"missing second receipt", "12", "", "archive", []string{"99"}, nil, 0},
+		{"invalid receipt", "12", "15, 16", "archive", nil, nil, 0},
+		{"missing query watermark", "12", "15", "archive", []string{""}, []domain.IndexVisibility{domain.VisibilityUnknown}, 0},
+		{"invalid query watermark", "12", "15", "archive", []string{"-1"}, []domain.IndexVisibility{domain.VisibilityUnknown}, 0},
+		{"different namespace", "12", "15", "other", []string{"99"}, []domain.IndexVisibility{domain.VisibilityUnknown}, 0},
+		{"query target missing", "12", "15", "archive", []string{"99"}, []domain.IndexVisibility{domain.VisibilityUnknown}, http.StatusNotFound},
+		{"query target gone", "12", "15", "archive", []string{"99"}, []domain.IndexVisibility{domain.VisibilityUnknown}, http.StatusGone},
+		{"query redirected", "12", "15", "archive", []string{"99"}, []domain.IndexVisibility{domain.VisibilityUnknown}, http.StatusTemporaryRedirect},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			writes, reads := 0, 0
@@ -67,6 +71,12 @@ func TestWriteVisibilityWatermarks(t *testing.T) {
 				case "/query":
 					assert.Equal(t, 1, req.TopK)
 					assert.False(t, req.IncludeMetadata)
+					if tt.queryStatus != 0 {
+						reads++
+						w.Header().Set("x-pinecone-max-indexed-lsn", tt.watermarks[0])
+						w.WriteHeader(tt.queryStatus)
+						return
+					}
 					if assert.Less(t, reads, len(tt.watermarks)) && tt.watermarks[reads] != "" {
 						w.Header().Set("x-pinecone-max-indexed-lsn", tt.watermarks[reads])
 					}
