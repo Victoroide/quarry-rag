@@ -1672,7 +1672,7 @@ func localNumberReplacement(x, y *meaningSignals) bool {
 		return false
 	}
 	mine, other := x.numberAnchors(), y.numberAnchors()
-	xEdges, yEdges := unmatchedEdgeRows(x.edgeRows, y.edgeRows)
+	xEdges, yEdges := unmatchedEdgeRows(x, y)
 	for key, values := range mine {
 		known, ok := other[key]
 		if !ok {
@@ -1703,34 +1703,173 @@ func surplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWi
 }
 
 // unmatchedEdgeRows drops, one for one, the edge rows that both texts hold
-// with the same value at compatible windows, pairing rows that continue the
-// same list first. It allocates only when both texts hold edge rows.
-func unmatchedEdgeRows(x, y map[string][]edgeWindow) (xs, ys map[string][]edgeWindow) {
-	if len(x) == 0 || len(y) == 0 {
-		return x, y
+// with the same value at compatible windows. It pairs rows in three passes:
+// rows that continue the same list; then rows of two lists that hold the same
+// values under keys where the other text holds other values or none, as when
+// two labels are swapped; and then rows whose list keys are compatible, as
+// when a label lost its leading text at a text edge. Rows of other lists stay,
+// so an item that holds a labeled value the other text moved keeps holding it.
+// The returned slices keep only rows with a count. It allocates only when both
+// texts hold edge rows.
+func unmatchedEdgeRows(x, y *meaningSignals) (xs, ys map[string][]edgeWindow) {
+	xe, ye := x.edgeRows, y.edgeRows
+	if len(xe) == 0 || len(ye) == 0 {
+		return xe, ye
 	}
-	xs, ys = maps.Clone(x), maps.Clone(y)
-	for value, xw := range x {
-		yw, ok := y[value]
-		if !ok {
+	xs, ys = maps.Clone(xe), maps.Clone(ye)
+	var lists *listDigests
+	for value, xw := range xe {
+		yw, found := ye[value]
+		if !found {
 			continue
 		}
 		xw, yw = slices.Clone(xw), slices.Clone(yw)
-		for _, sameList := range [2]bool{true, false} {
-			for i := range xw {
-				for j := range yw {
-					if xw[i].n > 0 && yw[j].n > 0 && compatibleKeys(xw[i].window(), yw[j].window()) &&
-						(!sameList || xw[i].list() == yw[j].list()) {
-						m := min(xw[i].n, yw[j].n)
-						xw[i].n -= m
-						yw[j].n -= m
-					}
-				}
+		pairSameList(xw, yw)
+		xw, yw = countedRows(xw), countedRows(yw)
+		if len(xw) > 0 && len(yw) > 0 {
+			if lists == nil {
+				lists = &listDigests{x: x.listDigests(), y: y.listDigests()}
 			}
+			pairMovedLists(xw, yw, lists)
+			xw, yw = countedRows(xw), countedRows(yw)
+			pairCompatibleLists(xw, yw)
+			xw, yw = countedRows(xw), countedRows(yw)
 		}
 		xs[value], ys[value] = xw, yw
 	}
 	return xs, ys
+}
+
+// cancelEdgeRows drops the rows that a and b both hold.
+func cancelEdgeRows(a, b *edgeWindow) {
+	m := min(a.n, b.n)
+	a.n -= m
+	b.n -= m
+}
+
+// countedRows keeps, in order and in place, the rows with a count.
+func countedRows(rows []edgeWindow) []edgeWindow {
+	kept := rows[:0]
+	for _, e := range rows {
+		if e.n > 0 {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
+// pairSameList pairs rows that continue the same list at compatible windows,
+// in slice order.
+func pairSameList(xw, yw []edgeWindow) {
+	for i := range xw {
+		for j := range yw {
+			if xw[i].n == 0 {
+				break
+			}
+			if yw[j].n > 0 && xw[i].list() == yw[j].list() && compatibleKeys(xw[i].window(), yw[j].window()) {
+				cancelEdgeRows(&xw[i], &yw[j])
+			}
+		}
+	}
+}
+
+// pairMovedLists pairs rows at compatible windows whose lists hold the same
+// values while the other text holds other values, or none, under each list's
+// own key, in slice order.
+func pairMovedLists(xw, yw []edgeWindow, lists *listDigests) {
+	for i := range xw {
+		dx, ok := movedList(xw[i].key, lists.x, lists.y)
+		if !ok {
+			continue
+		}
+		for j := range yw {
+			if xw[i].n == 0 {
+				break
+			}
+			if yw[j].n == 0 || !compatibleKeys(xw[i].window(), yw[j].window()) {
+				continue
+			}
+			if dy, ok := movedList(yw[j].key, lists.y, lists.x); ok && dy == dx {
+				cancelEdgeRows(&xw[i], &yw[j])
+			}
+		}
+	}
+}
+
+// pairCompatibleLists pairs rows at compatible windows whose list keys are
+// compatible, in slice order. A row without a list is compatible with any.
+func pairCompatibleLists(xw, yw []edgeWindow) {
+	for i := range xw {
+		for j := range yw {
+			if xw[i].n == 0 {
+				break
+			}
+			if yw[j].n > 0 && compatibleKeys(xw[i].window(), yw[j].window()) && compatibleKeys(xw[i].key, yw[j].key) {
+				cancelEdgeRows(&xw[i], &yw[j])
+			}
+		}
+	}
+}
+
+// listDigests holds, for each of two texts, an order-free digest of the
+// values of each list: the compared numbers and non-bare edge rows whose
+// window is the list's key, and the bare rows that continue it.
+type listDigests struct{ x, y map[numberAnchorKey]uint64 }
+
+// listDigests returns the digest of every list of the text.
+func (x *meaningSignals) listDigests() map[numberAnchorKey]uint64 {
+	digests := make(map[numberAnchorKey]uint64)
+	for key, values := range x.anchors {
+		for value, n := range values {
+			h := valueDigest(value)
+			for range n {
+				digests[key] += h
+			}
+		}
+	}
+	for value, rows := range x.edgeRows {
+		h := valueDigest(value)
+		for _, e := range rows {
+			if e.key == (numberAnchorKey{}) {
+				continue
+			}
+			for range e.n {
+				digests[e.key] += h
+			}
+		}
+	}
+	return digests
+}
+
+// movedList returns the digest of the list under key in own when other holds
+// other values, or no list, under that key: the list may have moved to
+// another label. A row without a list never moves.
+func movedList(key numberAnchorKey, own, other map[numberAnchorKey]uint64) (uint64, bool) {
+	if key == (numberAnchorKey{}) {
+		return 0, false
+	}
+	d, ok := own[key]
+	if !ok {
+		return 0, false
+	}
+	if o, ok := other[key]; ok && o == d {
+		return 0, false
+	}
+	return d, true
+}
+
+// valueDigest hashes a normalized value for listDigests: FNV-1a followed by
+// the SplitMix64 finalizer, so that sums over a list do not depend on order.
+func valueDigest(value string) uint64 {
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(value); i++ {
+		h ^= uint64(value[i])
+		h *= 1099511628211
+	}
+	h += 0x9e3779b97f4a7c15
+	h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
+	h = (h ^ (h >> 27)) * 0x94d049bb133111eb
+	return h ^ (h >> 31)
 }
 
 // edgeRowsSwapped reports whether x and y swap two values between their

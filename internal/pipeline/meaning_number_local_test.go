@@ -471,6 +471,12 @@ func TestLocalNumberReplacementClauses(t *testing.T) {
 		{"list item swapped with same label", "Fee 10; 20; 30; Fee 40. End.", "Fee 10; 40; 30; Fee 20. End.", false},
 		{"repeated values reordered within two lists", "Fee 10; 20; Tax 30; 20; 10. End.", "Fee 20; 10; Tax 30; 10; 20. End.", false},
 		{"repeated values reordered within longer lists", "Fee 10; 20; 30; Tax 40; 20; 10. End.", "Fee 20; 10; 30; Tax 40; 10; 20. End.", false},
+		{"lists that share values reordered", "Lead text here. Fee 30; 10; 30; 10; Tax 20; 10; 30; 20; Rent 20; 40; 10; Levy 40; 20; 20", "Lead text here. Fee 10; 10; 30; 30; Tax 30; 10; 20; 20; Rent 10; 20; 40; Levy 20; 20; 40", false},
+		{"lists whose heads trade values reordered", "Lead text here. Fee 20; 30; 10; Tax 30; 20. End.", "Lead text here. Fee 30; 10; 20; Tax 20; 30. End.", false},
+		{"two lists with the same values reordered", "Fee 10; 20; Tax 20; 10. End.", "Fee 20; 10; Tax 10; 20. End.", false},
+		{"labels swapped with their lists", "Fee 30. 10. 20. Tax 20. 40; end", "Tax 30. 10. 20. Fee 20. 40; end", true},
+		{"labels swapped with their lists and a value changed", "Fee 10; 20; 30; Tax 40; 50. End.", "Tax 10; 20; 30; Fee 40; 60. End.", true},
+		{"renamed list reordered", "Fee 10; 20; 30; Tax 40. End.", "Charge 20; 10; 30; Tax 40. End.", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertNumberReferenceDifference(t, tt.a, tt.b, tt.want)
@@ -485,6 +491,7 @@ func TestLocalNumberReplacementClauses(t *testing.T) {
 		{"start-edge tight list item swapped with another label", "Fee 10;20;30;Tax 40. End.", "Fee 10;40;30;Tax 20. End.", true},
 		{"start-edge list items reordered", "Fee 10; 20; 30;", "Fee 20; 10; 30;", false},
 		{"start-edge list items reordered with trailer", "Fee 10; 20; 30; end", "Fee 20; 10; 30; end", false},
+		{"start-edge lists whose heads trade values reordered", "Fee 20; 30; 10; Tax 30; 20. End.", "Fee 30; 10; 20; Tax 20; 30. End.", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
@@ -730,66 +737,95 @@ func TestEdgeWindowHolds(t *testing.T) {
 }
 
 // TestUnmatchedEdgeRows pins which of the edge rows that both texts hold
-// cancel: rows of one list first, then any rows at compatible windows.
+// cancel: rows of the same list first, then rows of lists that moved with
+// their values, then rows whose list keys are compatible.
 func TestUnmatchedEdgeRows(t *testing.T) {
 	fee, tax := numberAnchorKey{left: " fee "}, numberAnchorKey{left: " tax "}
 	item := func(list numberAnchorKey, n int) edgeWindow { return edgeWindow{key: list, bare: true, n: n} }
 	row := func(key numberAnchorKey, n int) edgeWindow { return edgeWindow{key: key, at: edgeStart, n: n} }
+	labeled := func(key numberAnchorKey, values ...string) map[numberAnchorKey]map[string]int {
+		counts := map[string]int{}
+		for _, v := range values {
+			counts[v]++
+		}
+		return map[numberAnchorKey]map[string]int{key: counts}
+	}
+	none := []edgeWindow{}
 	for _, tt := range []struct {
 		name               string
+		xAnchors, yAnchors map[numberAnchorKey]map[string]int
 		x, y, wantX, wantY []edgeWindow
 	}{
 		{
-			"same list before an earlier window of another list",
+			"same list before an earlier window of another list", nil, nil,
 			[]edgeWindow{item(fee, 1), item(tax, 1)}, []edgeWindow{item(tax, 1)},
-			[]edgeWindow{item(fee, 1), item(tax, 0)}, []edgeWindow{item(tax, 0)},
+			[]edgeWindow{item(fee, 1)}, none,
 		},
 		{
-			"same list with repeated rows",
+			"same list with repeated rows", nil, nil,
 			[]edgeWindow{item(fee, 1), item(tax, 2)}, []edgeWindow{item(tax, 2)},
-			[]edgeWindow{item(fee, 1), item(tax, 0)}, []edgeWindow{item(tax, 0)},
+			[]edgeWindow{item(fee, 1)}, none,
 		},
 		{
-			"rows left after their own list cancel any list",
+			"rows left after their own list cancel a list that moved", nil, nil,
 			[]edgeWindow{item(fee, 1), item(tax, 2)}, []edgeWindow{item(tax, 1), item(fee, 2)},
-			[]edgeWindow{item(fee, 0), item(tax, 0)}, []edgeWindow{item(tax, 0), item(fee, 0)},
+			none, none,
 		},
 		{
-			"items whose list head changed",
+			"items of a renamed list", nil, nil,
 			[]edgeWindow{item(fee, 1)}, []edgeWindow{item(tax, 1)},
-			[]edgeWindow{item(fee, 0)}, []edgeWindow{item(tax, 0)},
+			none, none,
 		},
 		{
-			"rows with compatible keys",
+			"items of lists that hold other values stay", labeled(fee, "30"), labeled(tax, "40"),
+			[]edgeWindow{item(fee, 1)}, []edgeWindow{item(tax, 1)},
+			[]edgeWindow{item(fee, 1)}, []edgeWindow{item(tax, 1)},
+		},
+		{
+			"a list that keeps its values under its own key does not move",
+			labeled(fee, "10"),
+			map[numberAnchorKey]map[string]int{fee: {"10": 1, "20": 1}, tax: {"10": 1}},
+			[]edgeWindow{item(fee, 1)}, []edgeWindow{item(tax, 1)},
+			[]edgeWindow{item(fee, 1)}, []edgeWindow{item(tax, 1)},
+		},
+		{
+			"items of lists whose keys agree in the part they show",
+			labeled(numberAnchorKey{left: "fee "}, "10"), labeled(fee, "30"),
+			[]edgeWindow{item(numberAnchorKey{left: "fee "}, 1)}, []edgeWindow{item(fee, 1)},
+			none, none,
+		},
+		{
+			"rows with compatible keys", nil, nil,
 			[]edgeWindow{row(numberAnchorKey{left: "fee "}, 2)}, []edgeWindow{row(fee, 1)},
-			[]edgeWindow{row(numberAnchorKey{left: "fee "}, 1)}, []edgeWindow{row(fee, 0)},
+			[]edgeWindow{row(numberAnchorKey{left: "fee "}, 1)}, none,
 		},
 		{
-			"rows with other keys",
+			"rows with other keys", nil, nil,
 			[]edgeWindow{row(fee, 1)}, []edgeWindow{row(tax, 1)},
 			[]edgeWindow{row(fee, 1)}, []edgeWindow{row(tax, 1)},
 		},
 		{
-			"same list at different edge sides",
+			"same list at different edge sides", nil, nil,
 			[]edgeWindow{{key: fee, at: edgeStart, bare: true, n: 1}}, []edgeWindow{item(tax, 1), item(fee, 1)},
-			[]edgeWindow{{key: fee, at: edgeStart, bare: true, n: 0}}, []edgeWindow{item(tax, 1), item(fee, 0)},
+			none, []edgeWindow{item(tax, 1)},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, side := range []struct {
 				name               string
+				xAnchors, yAnchors map[numberAnchorKey]map[string]int
 				x, y, wantX, wantY []edgeWindow
 			}{
-				{"forward", tt.x, tt.y, tt.wantX, tt.wantY},
-				{"reverse", tt.y, tt.x, tt.wantY, tt.wantX},
+				{"forward", tt.xAnchors, tt.yAnchors, tt.x, tt.y, tt.wantX, tt.wantY},
+				{"reverse", tt.yAnchors, tt.xAnchors, tt.y, tt.x, tt.wantY, tt.wantX},
 			} {
-				x := map[string][]edgeWindow{"20": slices.Clone(side.x)}
-				y := map[string][]edgeWindow{"20": slices.Clone(side.y)}
+				x := &meaningSignals{anchors: side.xAnchors, edgeRows: map[string][]edgeWindow{"20": slices.Clone(side.x)}}
+				y := &meaningSignals{anchors: side.yAnchors, edgeRows: map[string][]edgeWindow{"20": slices.Clone(side.y)}}
 				xs, ys := unmatchedEdgeRows(x, y)
 				assert.Equal(t, side.wantX, xs["20"], side.name)
 				assert.Equal(t, side.wantY, ys["20"], side.name)
-				assert.Equal(t, side.x, x["20"], "%s: x is not changed", side.name)
-				assert.Equal(t, side.y, y["20"], "%s: y is not changed", side.name)
+				assert.Equal(t, side.x, x.edgeRows["20"], "%s: x is not changed", side.name)
+				assert.Equal(t, side.y, y.edgeRows["20"], "%s: y is not changed", side.name)
 			}
 		})
 	}
@@ -801,7 +837,7 @@ func TestEdgeRowsSwapped(t *testing.T) {
 		x, y := extractMeaningSignals(sanitizeExcerpt(a), false), extractMeaningSignals(sanitizeExcerpt(b), false)
 		x.numberAnchors()
 		y.numberAnchors()
-		xEdges, yEdges := unmatchedEdgeRows(x.edgeRows, y.edgeRows)
+		xEdges, yEdges := unmatchedEdgeRows(&x, &y)
 		return edgeRowsSwapped(&x, &y, xEdges, yEdges)
 	}
 	for _, tt := range []struct {
