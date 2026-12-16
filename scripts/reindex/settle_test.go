@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -316,8 +317,10 @@ func requireDryRun(t *testing.T, f *settlementFixture, rep *settlementReport) {
 
 func TestSettlementReportPrivacy(t *testing.T) {
 	f := newSettlementFixture()
-	rep, err := settleWriters(t.Context(), f.journal, f.indexes.open, true, defaultSettlementPaging)
+	rep, err := settleWriters(t.Context(), f.journal, f.indexes.open, true, settlementPaging{rows: 9, pages: 2})
 	require.NoError(t, err)
+	require.True(t, rep.More)
+	require.Equal(t, formatSettlementPosition(f.journal.candidates[len(f.journal.candidates)-1].Position()), rep.NextSettleAfter)
 	data, err := json.Marshal(controlReport{Action: string(actionSettle), Settlement: rep})
 	require.NoError(t, err)
 	for _, secret := range []string{"secret", "987654321", "987654322"} {
@@ -325,10 +328,12 @@ func TestSettlementReportPrivacy(t *testing.T) {
 	}
 	var decoded struct {
 		Settlement struct {
-			Operations []map[string]any `json:"operations"`
+			NextSettleAfter string           `json:"next_settle_after"`
+			Operations      []map[string]any `json:"operations"`
 		} `json:"settlement"`
 	}
 	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Equal(t, rep.NextSettleAfter, decoded.Settlement.NextSettleAfter)
 	for _, entry := range decoded.Settlement.Operations {
 		require.Len(t, entry, 4)
 		for _, key := range []string{"operation_id", "sender_id", "kind", "result"} {
@@ -389,6 +394,11 @@ func TestSettleWritersReportsMoreRows(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, journal.listings, test.listings)
 			require.Equal(t, test.more, rep.More, "more only when the page bound stopped a full pass")
+			if test.more {
+				require.Equal(t, formatSettlementPosition(rows[test.examined-1].Position()), rep.NextSettleAfter)
+			} else {
+				require.Empty(t, rep.NextSettleAfter)
+			}
 			require.Equal(t, test.examined, rep.Candidates)
 			require.Equal(t, map[string]int{"not_released": test.examined}, rep.Kept)
 			require.Len(t, rep.Operations, test.examined)
@@ -416,8 +426,107 @@ func TestSettleWritersReachesRowsPastKeptHead(t *testing.T) {
 	require.Equal(t, 1001, rep.Candidates)
 	require.Equal(t, map[string]int{"lsn_missing": 1000}, rep.Kept)
 	require.False(t, rep.More)
+	require.Empty(t, rep.NextSettleAfter)
 	require.Equal(t, settlementSettled, resultsOf(rep)[plain.OperationID])
 	require.Equal(t, plain.OperationID, rep.Operations[1000].OperationID, "the report keeps start order across pages")
+}
+
+func TestSettleWritersStartsEachPassAtTheOldestRow(t *testing.T) {
+	rows := blockedRows(10000, "lsn_missing")
+	journal := &fakeJournal{candidates: append(rows, blockedRow(""))}
+
+	first, err := settleWriters(t.Context(), journal, nil, true, defaultSettlementPaging)
+	require.NoError(t, err)
+	require.True(t, first.More)
+	require.Zero(t, first.Settled)
+	require.Equal(t, formatSettlementPosition(rows[9999].Position()), first.NextSettleAfter)
+	require.Equal(t, pgstore.WriterSettlementPosition{}, journal.listings[0])
+
+	secondStart := len(journal.listings)
+	second, err := settleWriters(t.Context(), journal, nil, true, defaultSettlementPaging)
+	require.NoError(t, err)
+	require.True(t, second.More)
+	require.Zero(t, second.Settled)
+	require.Equal(t, first.NextSettleAfter, second.NextSettleAfter)
+	require.Equal(t, pgstore.WriterSettlementPosition{}, journal.listings[secondStart])
+	require.Empty(t, journal.calls)
+}
+
+func TestSettlementPosition(t *testing.T) {
+	const id = "7d3c4a2b-1e5f-4c8d-9a0b-3e2f1d4c5b6a"
+	loc := time.FixedZone("UTC+2", 2*3600)
+	pos := pgstore.WriterSettlementPosition{
+		StartedAt:   time.Date(2026, 12, 16, 11, 15, 2, 123456000, loc),
+		OperationID: uuid.MustParse(id),
+	}
+	token := formatSettlementPosition(pos)
+	require.Equal(t, "2026-12-16T09:15:02.123456Z/"+id, token)
+
+	parsed, err := parseSettlementPosition(token)
+	require.NoError(t, err)
+	require.True(t, parsed.StartedAt.Equal(pos.StartedAt))
+	require.Equal(t, time.UTC, parsed.StartedAt.Location())
+	require.Equal(t, pos.OperationID, parsed.OperationID)
+
+	wholeSecond := pgstore.WriterSettlementPosition{
+		StartedAt:   time.Date(2026, 12, 16, 9, 15, 2, 0, time.UTC),
+		OperationID: uuid.MustParse(id),
+	}
+	wholeToken := formatSettlementPosition(wholeSecond)
+	require.Equal(t, "2026-12-16T09:15:02.000000Z/"+id, wholeToken)
+	parsedWhole, err := parseSettlementPosition(wholeToken)
+	require.NoError(t, err)
+	require.Equal(t, wholeSecond, parsedWhole)
+
+	for name, bad := range map[string]string{
+		"zero offset":      "2026-12-16T09:15:02.123456+00:00/" + id,
+		"nonzero offset":   "2026-12-16T10:15:02.123456+01:00/" + id,
+		"three digits":     "2026-12-16T09:15:02.123Z/" + id,
+		"nine digits":      "2026-12-16T09:15:02.123456789Z/" + id,
+		"nine zero digits": "2026-12-16T09:15:02.123456000Z/" + id,
+		"no fraction":      "2026-12-16T09:15:02Z/" + id,
+		"uppercase uuid":   "2026-12-16T09:15:02.123456Z/" + strings.ToUpper(id),
+		"unhyphenated":     "2026-12-16T09:15:02.123456Z/" + strings.ReplaceAll(id, "-", ""),
+		"braced uuid":      "2026-12-16T09:15:02.123456Z/{" + id + "}",
+		"nil uuid":         "2026-12-16T09:15:02.123456Z/00000000-0000-0000-0000-000000000000",
+		"no slash":         "2026-12-16T09:15:02.123456Z" + id,
+		"two slashes":      "2026-12-16T09:15:02.123456Z/" + id + "/extra",
+		"trailing text":    "2026-12-16T09:15:02.123456Z/" + id + " ",
+		"leading space":    " 2026-12-16T09:15:02.123456Z/" + id,
+		"empty":            "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, parseErr := parseSettlementPosition(bad)
+			require.ErrorContains(t, parseErr, "next_settle_after")
+		})
+	}
+}
+
+func FuzzParseSettlementPosition(f *testing.F) {
+	const id = "7d3c4a2b-1e5f-4c8d-9a0b-3e2f1d4c5b6a"
+	for _, seed := range []string{
+		"2026-12-16T09:15:02.123456Z/" + id,
+		"2026-12-16T09:15:02.000000Z/" + id,
+		"2026-12-16T09:15:02.123456+00:00/" + id,
+		"2026-12-16T09:15:02.123Z/" + id,
+		"2026-12-16T09:15:02Z/" + id,
+		"2026-12-16T09:15:02.123456Z/00000000-0000-0000-0000-000000000000",
+		"",
+		"/",
+		"\xff",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, token string) {
+		p, err := parseSettlementPosition(token)
+		if err != nil {
+			return
+		}
+		require.NotEqual(t, uuid.Nil, p.OperationID)
+		require.Equal(t, time.UTC, p.StartedAt.Location())
+		require.Zero(t, p.StartedAt.Nanosecond()%1000)
+		require.Equal(t, token, formatSettlementPosition(p))
+	})
 }
 
 func TestSettleWritersSettlesEachPageFirst(t *testing.T) {
