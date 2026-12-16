@@ -96,11 +96,22 @@ func WithSingleWriterTransport() grpc.DialOption {
 const defaultNamespace = "__default__"
 
 // DispatchWriterMutation tracks one SDK mutation attempt in a namespace. The
-// SDK does not expose a request sequence number, so an accepted mutation is
-// acknowledged without one and stays unsettled for the sender.
+// SDK exposes no request sequence number, so an accepted mutation is
+// acknowledged without one and stays unsettled for the sender. Guarded deletes
+// over the HTTP data plane record theirs through dispatchWriterAttempt.
 func DispatchWriterMutation(ctx context.Context, namespace string, op func(context.Context) error) error {
+	return dispatchWriterAttempt(ctx, namespace, func(ctx context.Context) (uint64, bool, error) {
+		return 0, false, op(ctx)
+	})
+}
+
+// dispatchWriterAttempt tracks one provider mutation attempt in a namespace.
+// send reports the request sequence number of an accepted mutation when the
+// reply carries one; the acknowledged attempt records it.
+func dispatchWriterAttempt(ctx context.Context, namespace string, send func(context.Context) (uint64, bool, error)) error {
 	if !domain.HasExternalWriterDispatch(ctx) {
-		return op(ctx)
+		_, _, err := send(ctx)
+		return err
 	}
 	if namespace == "" {
 		namespace = defaultNamespace
@@ -110,10 +121,14 @@ func DispatchWriterMutation(ctx context.Context, namespace string, op func(conte
 		transport := new(writerTransportAttempt)
 		ctx = context.WithValue(ctx, writerTransportKey{}, transport)
 		ctx = context.WithValue(ctx, mutationDeliveryKey{}, new(atomic.Bool))
-		err := op(ctx)
+		lsn, hasLSN, err := send(ctx)
 		switch {
 		case err == nil:
-			return domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged}, nil
+			reply := domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged}
+			if hasLSN {
+				reply.RequestLSN, reply.HasLSN = lsn, true
+			}
+			return reply, nil
 		case !domain.VectorMutationUncertain(definiteRejection(err)):
 			return domain.ExternalWriterReply{Outcome: domain.ExternalWriterRejected}, err
 		default:

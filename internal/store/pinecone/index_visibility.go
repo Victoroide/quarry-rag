@@ -170,6 +170,10 @@ func (p *visibilityPlane) checkWatermark(ctx context.Context, namespace string, 
 
 var errVisibilityUnconfirmed = errors.New("pinecone: cannot confirm visibility against this endpoint")
 
+// errVisibilityTargetMissing marks a 404 or 410 reply. It remains an
+// unconfirmed visibility reply for writes and queries.
+var errVisibilityTargetMissing = fmt.Errorf("%w: target not found", errVisibilityUnconfirmed)
+
 // errDeliveryUncertain marks a failure after which the request may still be
 // applied: it reached a connection and ended without a definite rejection.
 var errDeliveryUncertain = errors.New("pinecone: request delivery is uncertain")
@@ -207,8 +211,12 @@ func (p *visibilityPlane) post(ctx context.Context, path string, body []byte, re
 		return nil, status.Error(codes.Unauthenticated, "pinecone: HTTP data-plane authentication failed")
 	case http.StatusForbidden:
 		return nil, status.Error(codes.PermissionDenied, "pinecone: HTTP data-plane request forbidden")
-	case http.StatusNotFound, http.StatusGone, http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	case http.StatusNotFound, http.StatusGone:
+		return nil, errVisibilityTargetMissing
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		return nil, errVisibilityUnconfirmed
+	case http.StatusNotImplemented:
+		return nil, status.Error(codes.Unimplemented, "pinecone: HTTP data-plane request not implemented")
 	case http.StatusTooManyRequests:
 		return nil, domain.RejectedVectorMutation(status.Error(codes.ResourceExhausted, "pinecone: HTTP data-plane request throttled"))
 	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
@@ -232,4 +240,49 @@ func (p *visibilityPlane) post(ctx context.Context, path string, body []byte, re
 		return nil, errors.New("pinecone: invalid HTTP data-plane response")
 	}
 	return resp.Header, nil
+}
+
+// visibilityDelete is one delete request of the HTTP data plane: IDs, a
+// metadata filter, or the whole namespace.
+type visibilityDelete struct {
+	IDs       []string        `json:"ids,omitempty"`
+	DeleteAll bool            `json:"deleteAll,omitempty"`
+	Namespace string          `json:"namespace"`
+	Filter    json.RawMessage `json:"filter,omitempty"`
+}
+
+// deleteForWriter sends one delete over the HTTP data plane and returns the
+// request sequence number when the reply carries a usable one: exactly one
+// positive decimal value. Any other reply is acknowledged without one.
+func (p *visibilityPlane) deleteForWriter(ctx context.Context, request visibilityDelete) (lsn uint64, hasLSN bool, err error) {
+	if request.Namespace == "" {
+		request.Namespace = defaultNamespace
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return 0, false, domain.RejectedVectorMutation(fmt.Errorf("pinecone: encode HTTP delete: %w", err))
+	}
+	var reply struct{}
+	header, err := p.post(ctx, "/vectors/delete", body, &reply)
+	if errors.Is(err, errVisibilityTargetMissing) {
+		// Treated like a gRPC NotFound: the caller ignores it, and the attempt
+		// stays unconfirmed because no 404 is documented for this endpoint.
+		return 0, false, status.Error(codes.NotFound, "pinecone: HTTP data-plane delete target not found")
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	lsn, hasLSN = writerDeleteLSN(header)
+	return lsn, hasLSN, nil
+}
+
+// writerDeleteLSN reads the request sequence number of a delete reply. Zero
+// cannot be told apart from a reply without an assigned sequence, so it counts
+// as missing.
+func writerDeleteLSN(header http.Header) (uint64, bool) {
+	lsn, ok := parseVisibilityLSN(header, "x-pinecone-request-lsn")
+	if !ok || lsn == 0 {
+		return 0, false
+	}
+	return lsn, true
 }
