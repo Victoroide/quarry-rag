@@ -307,3 +307,46 @@ func TestWriterAttemptsBarrierDisabled(t *testing.T) {
 		require.Equal(t, baseCommits+2*dispatches, gotCommits, "each provider request adds exactly two commits")
 	}
 }
+
+// TestWriterDeleteLSNReachesJournal records the replies of a guarded Pinecone
+// delete sent over the HTTP data plane and reads them back as settlement
+// evidence. A delete acknowledged without a sequence number stays blocked.
+func TestWriterDeleteLSNReachesJournal(t *testing.T) {
+	c, _ := attemptDatabase(t, true)
+	target := domain.ExternalWriterTarget{Provider: domain.ExternalWriterProviderPinecone, Namespace: "__default__"}
+	deleteWith := func(replies ...domain.ExternalWriterReply) uuid.UUID {
+		t.Helper()
+		require.NoError(t, c.RunWriterOperation(t.Context(), domain.WriterOperationDelete, "doc", func(ctx context.Context) error {
+			for _, reply := range replies {
+				// One attempt per 1,000-ID batch.
+				if err := domain.DispatchExternalWriter(ctx, target, func(context.Context) (domain.ExternalWriterReply, error) {
+					return reply, nil
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		var operation uuid.UUID
+		var released bool
+		require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT operation_id, released_at IS NOT NULL FROM vector_writer_operations
+			ORDER BY started_at DESC LIMIT 1`).Scan(&operation, &released))
+		require.True(t, released, "an acknowledged Pinecone delete releases its row for settlement")
+		return operation
+	}
+
+	operation := deleteWith(
+		domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged, RequestLSN: 41, HasLSN: true},
+		domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged, RequestLSN: 42, HasLSN: true},
+	)
+	var lsns []string
+	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT array_agg(request_lsn::text ORDER BY attempt_seq)
+		FROM vector_writer_operation_attempts WHERE operation_id=$1 AND outcome='acknowledged' AND namespace='__default__'`, operation).Scan(&lsns))
+	require.Equal(t, []string{"41", "42"}, lsns)
+	candidate := candidateOf(t, c, operation)
+	require.Nil(t, candidate.blocking)
+	require.Equal(t, []string{"__default__"}, candidate.namespaces)
+	require.Equal(t, []string{"42"}, candidate.lsns)
+
+	requireBlocking(t, c, deleteWith(domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged}), "lsn_missing")
+}
