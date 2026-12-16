@@ -15,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+	"golang.org/x/net/html"
 )
 
 var markdownHeadingLine = regexp.MustCompile(`^ {0,3}#{1,6}(\s|$)`)
@@ -57,10 +58,11 @@ type markdownSection struct {
 // blocks labeled sh, bash, shell or zsh are collected as scripts; blocks
 // labeled console or shell-session are problems because their prompts would
 // need stripping; unlabeled fenced blocks, indented code blocks, HTML pre
-// blocks and fenced code blocks inside a block quote are problems. Raw HTML,
-// in an HTML block, a heading or inline text, that ends inside an HTML comment
-// is a problem because the page hides what follows it: inside the section it
-// is reported after the heading, and earlier in the document at the heading. A
+// blocks and fenced code blocks inside a block quote are problems. Raw HTML, in
+// an HTML block, a heading or inline text, that ends inside an HTML comment, or
+// an HTML block that ends inside a tag, is a problem because the page hides
+// what follows it or reads it as part of the tag: inside the section it is
+// reported after the heading, and earlier in the document at the heading. A
 // fence without a closing fence line is reported as unclosed (and its body is
 // still collected when it has a script language). Blocks with any other label
 // are skipped. Checklist items are list items whose first block is a paragraph
@@ -85,7 +87,7 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 	doc := guardMarkdown.Parser().Parse(gmtext.NewReader(src))
 	level := headingLevel(heading)
 	var out markdownSection
-	found, inSection, hiddenAhead := false, false, false
+	found, inSection, hiddenAhead, tagAhead := false, false, false, false
 	// commentLeftOpen records raw HTML that ends inside an HTML comment. The
 	// page hides everything after it up to the next raw -->, which may be in a
 	// later block, so inside the section it is a problem, and earlier in the
@@ -95,6 +97,17 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment after %s; end it with -->", source, heading))
 		} else {
 			hiddenAhead = true
+		}
+	}
+	// tagLeftOpen records raw HTML that ends inside a tag. The page reads
+	// what follows as part of the tag, up to its next > outside a quoted
+	// value, so like a comment left open it is a problem inside the section
+	// and is reported at the next guarded heading when it comes earlier.
+	tagLeftOpen := func() {
+		if inSection {
+			out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML tag after %s; close any open quote and end it with >", source, heading))
+		} else {
+			tagAhead = true
 		}
 	}
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -111,6 +124,10 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 				if inSection && hiddenAhead {
 					out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment before %s; end it with -->", source, heading))
 					hiddenAhead = false
+				}
+				if inSection && tagAhead {
+					out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML tag before %s; close any open quote and end it with >", source, heading))
+					tagAhead = false
 				}
 			}
 			// The heading text is not walked, but its raw HTML reaches the
@@ -156,8 +173,12 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.HTMLBlock:
-			if htmlCommentLeftOpen(htmlBlockText(src, v)) {
+			raw := htmlBlockText(src, v)
+			if htmlCommentLeftOpen(raw) {
 				commentLeftOpen()
+			}
+			if htmlTagLeftOpen(raw) {
+				tagLeftOpen()
 			}
 			if inSection && v.HTMLBlockType == ast.HTMLBlockType1 && v.Lines().Len() > 0 {
 				seg := v.Lines().At(0)
@@ -208,6 +229,31 @@ func htmlCommentLeftOpen(raw []byte) bool {
 			return true
 		}
 		raw = raw[end+3:]
+	}
+}
+
+// htmlTagLeftOpen reports whether raw HTML, read by an HTML tokenizer that
+// starts outside any markup, ends inside a start or end tag: in its name,
+// between its attributes, or in an attribute name or value. The page then
+// reads what follows as part of the tag up to the next > outside a quoted
+// value, so a value left open swallows the page up to its next quote. The
+// tokenizer drops a tag that the end of its input cuts off, so its tokens then
+// cover less than raw. The content of raw text elements such as textarea,
+// whose openers GitHub's tag filter turns into text, is read for tags like any
+// other text.
+func htmlTagLeftOpen(raw []byte) bool {
+	z := html.NewTokenizer(bytes.NewReader(raw))
+	read := 0
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return read < len(raw)
+		}
+		read += len(z.Raw())
+		// The tokenizer starts raw text after a self-closed opener too.
+		if tt == html.StartTagToken || tt == html.SelfClosingTagToken {
+			z.NextIsNotRawText()
+		}
 	}
 }
 
@@ -1881,6 +1927,207 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:      "## Checks\n- [ ] ![<? x > <!-- y ?>](a.png) `make vet`\n",
 			wantSpans: []string{"make vet"},
 		},
+		// Raw HTML that leaves a tag open is refused: the page reads what
+		// follows as part of the tag.
+		row{
+			name:         "an attribute value left open in a div block is refused",
+			text:         "## Checks\n<div title=\"x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a single-quoted attribute value left open is refused",
+			text:         "## Checks\n<div title='x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "an unquoted attribute value left open is refused",
+			text:         "## Checks\n<div title=x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "an unfinished tag name is refused",
+			text:         "## Checks\n<div\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open after an attribute name is refused",
+			text:         "## Checks\n<div title\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "an end tag left open is refused",
+			text:         "## Checks\n</div title=\"x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open in a tag block is refused",
+			text:         "## Checks\n<span>\n<i title=\"x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open in an item is refused",
+			text:         "## Checks\n- [ ] a\n  <div title=\"x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open in a block quote is refused",
+			text:         "## Checks\n> <div title=\"x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open after a closed comment on its line is refused",
+			text:         "## Checks\n- [ ] a\n  <!-- a --> <i title=\"x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open after a processing instruction block is refused",
+			text:         "## Checks\n<? y ?> <i title=\"x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:      "a tag left open on the closing line of a pre block is refused with the pre block",
+			text:      "## Checks\n<pre>\n</pre> <i title=\"x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+			wantProblems: []string{
+				"unclosed HTML tag after ## Checks; close any open quote and end it with >",
+				"HTML pre block after ## Checks; use a fenced sh or bash block",
+			},
+		},
+		row{
+			name:         "a tag left open after a comment ended by --!> is refused",
+			text:         "## Checks\n<div>\n<!-- a --!> <i title=\"x -->\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open after an empty comment is refused",
+			text:         "## Checks\n<div><!--> <i title=\"x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a quoted > does not end a tag left open",
+			text:         "## Checks\n<div title=\"a > b\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a quoted value after a line break is read",
+			text:         "## Checks\n<div title=\n\"a >\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		// GitHub's tag filter shows a textarea opener as text, so the tag after
+		// it is read as a tag.
+		row{
+			name:         "a tag left open after a textarea opener is refused",
+			text:         "## Checks\n<textarea>\n<i title=\"x\n</textarea>\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		// A self-closed textarea opener still starts raw text in a tokenizer.
+		row{
+			name:         "a tag left open after a self-closed textarea opener is refused",
+			text:         "## Checks\n<div><textarea/><i title=\"x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:      "a comment opener in an attribute value left open is refused twice",
+			text:      "## Checks\n<div title=\"<!--\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+			wantProblems: []string{
+				"unclosed HTML comment after ## Checks; end it with -->",
+				"unclosed HTML tag after ## Checks; close any open quote and end it with >",
+			},
+		},
+		row{
+			name:         "a tag left open before the section is refused",
+			text:         "## Other\n<div title=\"x\n\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag before ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "two tags left open before the section are refused once",
+			text:         "## Other\n<div title=\"x\n\n<div title=\"y\n\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag before ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:      "a comment and a tag left open before the section are both refused",
+			text:      "## Other\n- <!-- a --> <!-- b\n- <? x > <i title=\"y ?>\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+			wantProblems: []string{
+				"unclosed HTML comment before ## Checks; end it with -->",
+				"unclosed HTML tag before ## Checks; close any open quote and end it with >",
+			},
+		},
+		row{
+			name:      "a tag left open after the section hides nothing guarded",
+			text:      "## Checks\n- [ ] b `make vet`\n## Other\n<div title=\"x\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a closed tag with a quoted > is not refused",
+			text:      "## Checks\n<div title=\"a > b\">\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an attribute value closed on a later line is not refused",
+			text:      "## Checks\n<div title=\"a\nb\">\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a tag inside a comment is not refused",
+			text:      "## Checks\n<div>\n<!-- a > <i title=\"x -->\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment that starts with !> is not ended by it",
+			text:      "## Checks\n<div>\n<!--!> <i title=\"x -->\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a tag inside a processing instruction block is not refused",
+			text:      "## Checks\n<? <i title=\"x ?>\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a less-than sign in text is not refused",
+			text:      "## Checks\n<div>\na < b\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an equals sign before an attribute name opens no value",
+			text:      "## Checks\n<div =\"x>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an unquoted attribute value ended by > is not refused",
+			text:      "## Checks\n<div title=x>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "attribute values without spaces between them are not refused",
+			text:      "## Checks\n<div a=\"1\"b='2'/>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an empty end tag and a bogus comment are not refused",
+			text:      "## Checks\n<div>\n</>\n<!x>\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
 	)
 	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<pre>"} {
 		var probs []string
@@ -2257,6 +2504,17 @@ func TestReadMarkdownTree(t *testing.T) {
 		require.Equal(t, []string{"make vet", "make lint"}, tree.spans)
 		require.Len(t, tree.problems, 1, "%v", tree.problems)
 		require.Contains(t, tree.problems[0], "unclosed HTML comment after ## Checks; end it with -->")
+	})
+	t.Run("a tag left open in a div block of a subsection is refused in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n<div title=\"x\n\n## Checks\n- [ ] b `make vet`\n"
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		require.Equal(t, []string{"make vet"}, flat.spans)
+		require.Equal(t, []string{"make vet"}, tree.spans)
+		require.Len(t, flat.problems, 1, "%v", flat.problems)
+		require.Contains(t, flat.problems[0], "unclosed HTML tag before ## Checks; close any open quote and end it with >")
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed HTML tag after ## Checks; close any open quote and end it with >")
 	})
 	t.Run("a fence in an item of a subsection ends with the item in both readers", func(t *testing.T) {
 		text := "## Checks\n### S\n- a\n    ```text\n## Checks\n```sh\nx\n```\n"
