@@ -520,6 +520,9 @@ type stepCommand struct {
 //     expandWorkflowMakeTarget (preserving go -C commands and raw recipe shell
 //     constructs), with each recipe command resolved through the same directory
 //     helper.
+//   - A run step that runs make and sets a make control variable, in its
+//     script or through an env or an earlier $GITHUB_ENV write, is a problem
+//     for each variable, and its make calls run no command.
 //   - Any directory containing "${{", shell expansion characters, absolute paths,
 //     or ".." escaping the repository becomes unknown ("").
 func workflowCommands(workflow, job map[string]any, makefile string) (commands []stepCommand, problems []string) {
@@ -562,16 +565,30 @@ func workflowCommands(workflow, job map[string]any, makefile string) (commands [
 			(!stepShellSet(wfDefaults, jobDefaults, step) && !jobRunsOnPOSIX(job)) {
 			dir = ""
 		}
-		if names, known := stepEnvNames(workflow, job, step, earlierRuns); !known || slices.Contains(names, "BASH_ENV") {
+		envNames, known := stepEnvNames(workflow, job, step, earlierRuns)
+		if !known || slices.Contains(envNames, "BASH_ENV") {
 			dir = ""
 		}
 		earlierRuns = append(earlierRuns, run)
+		runCommands := tokenizeShellCommands(run)
+		controlled := stepControlVariables(runCommands, envNames)
+		for _, name := range controlled {
+			label, _ := step["name"].(string)
+			if label == "" {
+				label = strings.TrimSpace(run)
+			}
+			problems = append(problems, fmt.Sprintf("workflow step %q %s", label, controlVariableProblem(name)))
+		}
 		stepCmds, stepProblems := resolveShellCommands(
 			dir,
-			tokenizeShellCommands(run),
+			runCommands,
 			true,
 			func(makeDir string, words []string) ([]stepCommand, []string) {
-				return expandWorkflowMake(makeDir, words, makefile)
+				expanded, makeProblems := expandWorkflowMake(makeDir, words, makefile)
+				if len(controlled) > 0 {
+					expanded = nil
+				}
+				return expanded, makeProblems
 			},
 		)
 		commands = append(commands, stepCmds...)
@@ -579,6 +596,26 @@ func workflowCommands(workflow, job map[string]any, makefile string) (commands [
 	}
 
 	return commands, problems
+}
+
+// stepControlVariables returns the make control variables that a run step that
+// runs make sets in its commands or gets from envNames, and none for a step
+// that runs no make.
+func stepControlVariables(cmds []shellCommand, envNames []string) []string {
+	settings, runsMake := scriptControlVariables(cmds)
+	if !runsMake {
+		return nil
+	}
+	var names []string
+	for _, set := range settings {
+		names = append(names, set.name)
+	}
+	for _, name := range envNames {
+		if mayNameMakeControlVariable(name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func resolveShellCommands(
@@ -826,6 +863,9 @@ func expandWorkflowMake(dir string, words []string, makefile string) (commands [
 		expanded, _ := resolveShellCommands(dir, shellCmds, false, nil)
 		commands = append(commands, expanded...)
 	}
+	if name, found := makefileControlAssignment(makefile); found {
+		return nil, append(problems, fmt.Sprintf("workflow command %q: the Makefile %s", quoted, controlVariableProblem(name)))
+	}
 	return commands, problems
 }
 
@@ -852,7 +892,13 @@ func expandWorkflowMakeTarget(makefile, target string, running []string) (comman
 			expand(prerequisite)
 		}
 	}
-	for _, cmd := range tokenizeShellCommands(recipe) {
+	recipeStart := len(commands)
+	recipeCommands := tokenizeShellCommands(recipe)
+	settings, _ := scriptControlVariables(recipeCommands)
+	for _, set := range settings {
+		problems = append(problems, fmt.Sprintf("make target %q %s", target, controlVariableProblem(set.name)))
+	}
+	for _, cmd := range recipeCommands {
 		if hasHeredoc(cmd.assigns) || !isMakeCommand(cmd.words) {
 			commands = append(commands, cmd)
 			continue
@@ -864,6 +910,9 @@ func expandWorkflowMakeTarget(makefile, target string, running []string) (comman
 		for _, name := range inv.targets {
 			expand(name)
 		}
+	}
+	if len(settings) > 0 {
+		commands = commands[:recipeStart]
 	}
 	return commands, problems
 }
@@ -1057,6 +1106,10 @@ func isPosixCommandStringOption(arg string) bool {
 // NAME=value or NAME<<delimiter.
 var envAssignment = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(?:=|<<)`)
 
+// dottedEnvAssignment matches a make special variable, such as .SHELLFLAGS,
+// written the same way; envAssignment reads it without its ".".
+var dottedEnvAssignment = regexp.MustCompile(`(?m)(?:^|[\s"'])(\.[A-Za-z_][A-Za-z0-9_]*)(?:=|<<)`)
+
 // stepEnvNames returns the names of the environment variables a run step may
 // get from its workflow, job, job container and step env, and from earlier run
 // steps of the job that write $GITHUB_ENV (every NAME= and NAME<< in such a
@@ -1080,8 +1133,10 @@ func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (nam
 		if !strings.Contains(script, "GITHUB_ENV") {
 			continue
 		}
-		for _, match := range envAssignment.FindAllStringSubmatch(script, -1) {
-			names = append(names, match[1])
+		for _, pattern := range []*regexp.Regexp{envAssignment, dottedEnvAssignment} {
+			for _, match := range pattern.FindAllStringSubmatch(script, -1) {
+				names = append(names, match[1])
+			}
 		}
 	}
 	return names, known
@@ -2727,6 +2782,71 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		}
 		_, cycleProblems := workflowCommands(nil, cycleJob, "a:\n\t$(MAKE) b\nb:\n\t$(MAKE) a\n")
 		require.Contains(t, strings.Join(cycleProblems, "\n"), `make target "a" runs itself`)
+	})
+
+	t.Run("a step that sets a make control variable is a problem", func(t *testing.T) {
+		const makefile = "vet:\n\tgo vet ./...\n"
+		run := func(script string) map[string]any { return map[string]any{"run": script} }
+		steps := func(steps ...any) map[string]any {
+			return map[string]any{"runs-on": "ubuntu-latest", "steps": steps}
+		}
+		env := func(name string) map[string]any { return map[string]any{name: "-n"} }
+		refused := []struct {
+			name     string
+			workflow map[string]any
+			job      map[string]any
+			makefile string
+			variable string
+		}{
+			{name: "leading assignment", job: steps(run("MAKEFLAGS=-n make vet")), variable: "MAKEFLAGS"},
+			{name: "env wrapper", job: steps(run("env MAKEFLAGS=-n make vet")), variable: "MAKEFLAGS"},
+			{name: "export earlier in the script", job: steps(run("export MAKEFLAGS=-n\nmake vet")), variable: "MAKEFLAGS"},
+			{name: "command-line variable", job: steps(run("make vet MAKEFLAGS=-n")), variable: "MAKEFLAGS"},
+			{name: "computed command-line name", job: steps(run("make $V=-n vet")), variable: "$V"},
+			{name: "computed env wrapper name", job: steps(run("env $V=-n make vet")), variable: "$V"},
+			{name: "computed step env name", job: steps(map[string]any{"run": "make vet", "env": env("${{ matrix.name }}")}), variable: "${{ matrix.name }}"},
+			{name: "step env", job: steps(map[string]any{"run": "make vet", "env": env("MAKEFLAGS")}), variable: "MAKEFLAGS"},
+			{name: "job env", job: map[string]any{"runs-on": "ubuntu-latest", "env": env("GNUMAKEFLAGS"), "steps": []any{run("make vet")}}, variable: "GNUMAKEFLAGS"},
+			{name: "workflow env", workflow: map[string]any{"env": env("MAKEFILES")}, job: steps(run("make vet")), variable: "MAKEFILES"},
+			{name: "container env", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"env": env("MAKE")}, "steps": []any{run("make vet")}}, variable: "MAKE"},
+			{name: "shell flags env", job: steps(map[string]any{"run": "make vet", "env": env(".SHELLFLAGS")}), variable: ".SHELLFLAGS"},
+			{name: "GITHUB_ENV from an earlier step", job: steps(run(`echo "MAKEFLAGS=-n" >> "$GITHUB_ENV"`), run("make vet")), variable: "MAKEFLAGS"},
+			{name: "GITHUB_ENV with a dotted name", job: steps(run(`echo ".SHELLFLAGS=-nc" >> "$GITHUB_ENV"`), run("make vet")), variable: ".SHELLFLAGS"},
+			{name: "recipe", job: steps(run("make ci")), makefile: "ci:\n\tMAKEFLAGS=-n $(MAKE) vet\nvet:\n\tgo vet ./...\n", variable: "MAKEFLAGS"},
+			{name: "Makefile", job: steps(run("make vet")), makefile: "MAKEFLAGS += -n\n" + makefile, variable: "MAKEFLAGS"},
+		}
+		for _, tt := range refused {
+			t.Run(tt.name, func(t *testing.T) {
+				mk := tt.makefile
+				if mk == "" {
+					mk = makefile
+				}
+				commands, problems := workflowCommands(tt.workflow, tt.job, mk)
+				require.Len(t, problems, 1)
+				require.Contains(t, problems[0], "sets "+tt.variable+", which the guard does not read")
+				_, matched := extractCommandPatterns(commandsInDir(commands, "."), isGoVetCommand, false)
+				require.Zero(t, matched)
+			})
+		}
+
+		for name, job := range map[string]map[string]any{
+			"a plain command-line variable":       steps(run("make vet FUZZTIME=5s")),
+			"a make variable without a make call": steps(map[string]any{"run": "go vet ./...", "env": env("MAKEFLAGS")}),
+			"a plain environment":                 steps(map[string]any{"run": "make vet", "env": env("FUZZTIME")}),
+		} {
+			t.Run(name, func(t *testing.T) {
+				commands, problems := workflowCommands(nil, job, makefile)
+				require.Empty(t, problems)
+				_, matched := extractCommandPatterns(commandsInDir(commands, "."), isGoVetCommand, false)
+				require.Equal(t, 1, matched)
+			})
+		}
+
+		t.Run("the step is named", func(t *testing.T) {
+			job := steps(map[string]any{"name": "Vet", "run": "MAKEFLAGS=-n make vet"})
+			_, problems := workflowCommands(nil, job, makefile)
+			require.Equal(t, []string{`workflow step "Vet" sets MAKEFLAGS, which the guard does not read`}, problems)
+		})
 	})
 
 	t.Run("step overrides unknown workflow default and malformed go -C fails closed", func(t *testing.T) {

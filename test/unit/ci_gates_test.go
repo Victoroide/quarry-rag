@@ -571,7 +571,8 @@ func dockerStageRootCommands(stages map[string]string, name string) [][]string {
 // makeTargetRootCommands returns the commands of target's recipe that run in
 // the repository root. make runs each recipe line in its own shell, which
 // starts in the root, unless the makefile declares .ONESHELL. When make may
-// run another recipe for target, every command is in an unknown directory.
+// run another recipe for target, or the makefile sets a make control variable,
+// every command is in an unknown directory.
 func makeTargetRootCommands(makefile, target string) ([][]string, bool) {
 	_, scripts, ok := makefileRuleSteps(makefile, target)
 	if !ok {
@@ -581,7 +582,8 @@ func makeTargetRootCommands(makefile, target string) ([][]string, bool) {
 		scripts = []string{strings.Join(scripts, "\n")}
 	}
 	dir := "."
-	if !makefileShellKnown(makefile) || makefileRuleAmbiguous(makefile, target) {
+	_, controlled := makefileControlAssignment(makefile)
+	if controlled || !makefileShellKnown(makefile) || makefileRuleAmbiguous(makefile, target) {
 		dir = ""
 	}
 	var commands []stepCommand
@@ -852,6 +854,8 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a target-specific assignment ends the rule", makefile: "lint:\n\ttrue\nlint: X = 1\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
 			{name: "an export line ends the rule", makefile: "lint:\n\ttrue\nexport X\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
 			{name: "a function call line ends the rule", makefile: "lint:\n\ttrue\n$(info hi)\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a Makefile that sets MAKEFLAGS runs no root command", makefile: "MAKEFLAGS += -n\nvet:\n\tgo vet ./...\n"},
+			{name: "a Makefile that sets a plain variable keeps the root", makefile: "FUZZTIME ?= 30s\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a define block ends the rule", makefile: "lint:\n\ttrue\ndefine X\ny\nendef\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
 		}
 		for _, tt := range tests {
@@ -1141,8 +1145,10 @@ func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile
 // for the gates of the commands its targets run, read from the Makefile recipes
 // and prerequisites. With moduleWideOnly, a raw command that does not name
 // ./... (or, for golangci-lint, any pattern) is a targeted run and is not
-// checked. Wrappers and subshells are removed with unwrapCommand first. gates
-// reports the gates the commands cover.
+// checked. Wrappers and subshells are removed with unwrapCommand first. A
+// script that runs make and sets a make control variable is a problem for each
+// variable, and its make targets cover no gate. gates reports the gates the
+// commands cover.
 func quotedCommandProblems(source string, scripts []string, makefile string, required []string, moduleWideOnly bool) (gates map[string]bool, problems []string) {
 	gates = map[string]bool{
 		"build":           false,
@@ -1168,9 +1174,21 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 	}
 
 	for _, script := range scripts {
-		for _, written := range gatePatterns(script) {
+		commands := tokenizeShellCommands(script)
+		settings, runsMake := scriptControlVariables(commands)
+		controlled := runsMake && len(settings) > 0
+		if controlled {
+			for _, set := range settings {
+				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, set.command, controlVariableProblem(set.name)))
+			}
+		}
+		for _, cmd := range commands {
+			written := cmd.words
+			if len(written) == 0 {
+				continue
+			}
 			quoted := strings.Join(written, " ")
-			words, problem := unwrapCommand(written)
+			words, _, problem := unwrapCommandAssignments(written)
 			if problem != "" {
 				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
 				continue
@@ -1186,12 +1204,15 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 			for _, problem := range inv.problems {
 				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
 			}
+			if controlled {
+				continue
+			}
 			for _, target := range inv.targets {
-				commands, targetProblems := makeTargetCommands(makefile, target)
+				targetCommands, targetProblems := makeTargetCommands(makefile, target)
 				for _, problem := range targetProblems {
 					problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, problem))
 				}
-				for _, command := range commands {
+				for _, command := range targetCommands {
 					classify("make "+target, command, true)
 				}
 			}
@@ -1653,6 +1674,76 @@ func TestCheckQuotedCommands(t *testing.T) {
 			wantProblem: `quotes "make elsewhere": make target "elsewhere" uses another directory ("tools")`,
 			wantNoGates: []string{"vet"},
 		},
+		{name: "refused MAKEFLAGS=-n make vet", scripts: []string{"MAKEFLAGS=-n make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKEFLAGS=-ovet make vet", scripts: []string{"MAKEFLAGS=-ovet make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env MAKEFLAGS=-j99999 make vet", scripts: []string{"env MAKEFLAGS=-j99999 make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env MAKEFLAGS=-n make vet", scripts: []string{"env MAKEFLAGS=-n make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env -i MAKEFLAGS=-n make vet", scripts: []string{"env -i MAKEFLAGS=-n make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused (MAKEFLAGS=-n make vet)", scripts: []string{"(MAKEFLAGS=-n make vet)"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKEFLAGS+=-n make vet", scripts: []string{"MAKEFLAGS+=-n make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make MAKEFLAGS=-n vet", scripts: []string{"make MAKEFLAGS=-n vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make vet MAKEFLAGS=-n", scripts: []string{"make vet MAKEFLAGS=-n"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused GNUMAKEFLAGS=-n make vet", scripts: []string{"GNUMAKEFLAGS=-n make vet"}, makefile: makefile, wantProblem: "sets GNUMAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKEFILES=x.mk make vet", scripts: []string{"MAKEFILES=x.mk make vet"}, makefile: makefile, wantProblem: "sets MAKEFILES, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make SHELL=/bin/true vet", scripts: []string{"make SHELL=/bin/true vet"}, makefile: makefile, wantProblem: "sets SHELL, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make .SHELLFLAGS=-nc vet", scripts: []string{"make .SHELLFLAGS=-nc vet"}, makefile: makefile, wantProblem: "sets .SHELLFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env .SHELLFLAGS=-nc make vet", scripts: []string{"env .SHELLFLAGS=-nc make vet"}, makefile: makefile, wantProblem: "sets .SHELLFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make MAKE=true ci", scripts: []string{"make MAKE=true ci"}, makefile: makefile, wantProblem: "sets MAKE, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKE=true make ci", scripts: []string{"MAKE=true make ci"}, makefile: makefile, wantProblem: "sets MAKE, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export MAKEFLAGS=-n; make vet", scripts: []string{"export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export MAKEFLAGS=-n / make vet", scripts: []string{"export MAKEFLAGS=-n\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKEFLAGS=-n; export MAKEFLAGS; make vet", scripts: []string{"MAKEFLAGS=-n; export MAKEFLAGS; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKEFLAGS=-n / make vet", scripts: []string{"MAKEFLAGS=-n\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused MAKEFLAGS+=-n / make vet", scripts: []string{"MAKEFLAGS+=-n\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env -- MAKEFLAGS=-n make vet", scripts: []string{"env -- MAKEFLAGS=-n make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export MAKEFLAGS / make vet", scripts: []string{"export MAKEFLAGS\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused declare -x MAKEFLAGS=-n; make vet", scripts: []string{"declare -x MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused typeset -x MAKEFLAGS=-n; make vet", scripts: []string{"typeset -x MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused readonly MAKEFLAGS=-n; make vet", scripts: []string{"readonly MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f() { local MAKEFLAGS=-n; make vet; }", scripts: []string{"f() { local MAKEFLAGS=-n; make vet; }"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f() { export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f() { export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused function f { export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"function f { export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused command export MAKEFLAGS=-n; make vet", scripts: []string{"command export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused builtin export MAKEFLAGS=-n; make vet", scripts: []string{"builtin export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused if true; then export MAKEFLAGS=-n; fi / make vet", scripts: []string{"if true; then export MAKEFLAGS=-n; fi\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export FOO=1 MAKEFLAGS+=-n; make vet", scripts: []string{"export FOO=1 MAKEFLAGS+=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make vet / export MAKEFLAGS=-n", scripts: []string{"make vet\nexport MAKEFLAGS=-n"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export MAKEFLAGS=-n / if true; then make vet; fi", scripts: []string{"export MAKEFLAGS=-n\nif true; then make vet; fi"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env $V=-n make vet", scripts: []string{"env $V=-n make vet"}, makefile: makefile, wantProblem: "sets $V, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused V=MAKEFLAGS; make $V=-n vet", scripts: []string{"V=MAKEFLAGS; make $V=-n vet"}, makefile: makefile, wantProblem: "sets $V, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export $V=-n; make vet", scripts: []string{"export $V=-n; make vet"}, makefile: makefile, wantProblem: "sets $V, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export $(VARS); make vet", scripts: []string{"export $(VARS); make vet"}, makefile: makefile, wantProblem: "sets $(VARS), which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in x) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in x) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in / x) export MAKEFLAGS=-n ;; / esac / make vet", scripts: []string{"case x in\nx) export MAKEFLAGS=-n ;;\nesac\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in (x) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in (x) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in y) true;; x) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in y) true;; x) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in x ) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in x ) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in ( x ) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in ( x ) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in y | x ) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in y | x ) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in \"$(echo x)\") export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in \"$(echo x)\") export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in $(echo x)) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in $(echo x)) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x / in x) export MAKEFLAGS=-n;; esac / make vet", scripts: []string{"case x\nin x) export MAKEFLAGS=-n;; esac\nmake vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in x) MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in x) MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused export MAKEFLAGS=-n; case x in x) make vet;; esac", scripts: []string{"export MAKEFLAGS=-n; case x in x) make vet;; esac"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f () { export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f () { export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f ( ) { export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f ( ) { export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in x)export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in x)export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in (x)export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in (x)export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in y) true;; x)export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in y) true;; x)export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in x)MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in x)MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in y | x )export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in y | x )export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f(){ export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f(){ export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f (){ export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f (){ export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f ( ){ export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f ( ){ export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused f()(export MAKEFLAGS; make vet); f", scripts: []string{"f()(export MAKEFLAGS; make vet); f"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused if true; then(export MAKEFLAGS=-n; make vet); fi", scripts: []string{"if true; then(export MAKEFLAGS=-n; make vet); fi"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "a plain variable before make", scripts: []string{"FOO=bar make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "an unset make variable", scripts: []string{"env -u MAKEFLAGS make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "a plain export before make", scripts: []string{"export FOO=1; unset MAKEFLAGS; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "a computed value in an env wrapper", scripts: []string{"env FOO=$BAR make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "a case arm that sets nothing", scripts: []string{"case x in x) true;; esac; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "a case on a substitution that sets nothing", scripts: []string{"case $(go env GOOS) in linux) true;; esac; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "a make variable in a script that runs no make", scripts: []string{"MAKEFLAGS=-n go vet ./... ./.github/scripts/testreport"}, makefile: makefile, wantGates: []string{"vet"}},
 	}
 	for _, quoted := range []string{
 		"make -n vet",
@@ -1749,6 +1840,13 @@ func TestCheckQuotedCommands(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a variable set before several calls is one problem", func(t *testing.T) {
+		gates, problems := quotedCommandProblems("doc.md", []string{"MAKEFLAGS=-n make vet\nMAKEFLAGS=-n make lint"}, makefile, required, false)
+		require.Equal(t, []string{`doc.md quotes "MAKEFLAGS=-n make vet": sets MAKEFLAGS, which the guard does not read`}, problems)
+		require.False(t, gates["vet"])
+		require.False(t, gates["lint"])
+	})
 
 	t.Run("second block and ticked item in a section", func(t *testing.T) {
 		text := "## Checks\n\n```sh\nmake vet\n```\n\nThen:\n\n```bash\ngo test ./...\n```\n\n- [x] `go test ./... ./.github/scripts/testreport`\n"

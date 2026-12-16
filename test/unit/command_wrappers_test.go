@@ -84,45 +84,58 @@ type wrapperOption struct {
 // there. sudo, doas, timeout and xargs are not followed, nor is MAKEFLAGS or a
 // cd before the command.
 func unwrapCommand(words []string) (command []string, problem string) {
+	command, assigned, problem := unwrapCommandAssignments(words)
+	if problem == "" {
+		if i := slices.IndexFunc(assigned, mayNameMakeControlVariable); i >= 0 {
+			problem = controlVariableProblem(assigned[i])
+		}
+	}
+	return command, problem
+}
+
+// unwrapCommandAssignments is unwrapCommand without the problem for a make
+// control variable; assigned holds the names of the assignments it removes.
+func unwrapCommandAssignments(words []string) (command, assigned []string, problem string) {
 	elsewhere := ""
+	afterEnv := false
 	for {
-		words = dropEnvAssignments(stripSubshell(words))
+		words, assigned = dropAssignments(stripSubshell(words), afterEnv, assigned)
 		if len(words) == 0 || (len(words) == 1 && words[0] == "}") {
-			return nil, ""
+			return nil, assigned, ""
 		}
 		if words[0] == "go" {
 			command, problem = unwrapGoChdir(words)
 			if problem == "" {
 				problem = elsewhere
 			}
-			return command, problem
+			return command, assigned, problem
 		}
 		name := wrapperName(words[0])
 		spec, ok := wrapperSpecs[name]
 		if !ok {
-			return slices.Clone(words), elsewhere
+			return slices.Clone(words), assigned, elsewhere
 		}
 		used, rest, problem := readWrapperOptions(spec, words[1:])
 		if problem != "" {
-			return nil, problem
+			return nil, assigned, problem
 		}
 		for _, option := range used {
 			switch {
 			case spec.options[option.name] == wrapperDescribe:
-				return nil, ""
+				return nil, assigned, ""
 			case name == "env" && (option.name == "S" || option.name == "split-string"):
-				return nil, "splits a string into the command; quote the command directly"
+				return nil, assigned, "splits a string into the command; quote the command directly"
 			case name == "env" && (option.name == "C" || option.name == "chdir"):
 				problem, readable := chdirProblem(optionSpelling(option.name), option.value)
 				if problem != "" && !readable {
-					return nil, problem
+					return nil, assigned, problem
 				}
 				if elsewhere == "" {
 					elsewhere = problem
 				}
 			}
 		}
-		words = rest
+		words, afterEnv = rest, name == "env"
 	}
 }
 
@@ -254,12 +267,26 @@ func isDigits(s string) bool {
 	return true
 }
 
-// dropEnvAssignments removes the leading NAME=value words.
-func dropEnvAssignments(words []string) []string {
-	for len(words) > 0 && isEnvAssignment(words[0]) {
+// dropAssignments removes the leading assignments of words and appends their
+// names to names. The shell reads NAME=value and NAME+=value; env, when
+// afterEnv, reads every word with "=".
+func dropAssignments(words []string, afterEnv bool, names []string) (rest, assigned []string) {
+	for len(words) > 0 {
+		name, ok := makeVariableName(words[0])
+		if !ok || (!afterEnv && !isShellAssignment(words[0])) {
+			break
+		}
+		names = append(names, name)
 		words = words[1:]
 	}
-	return words
+	return words, names
+}
+
+// isShellAssignment reports whether the shell reads word, before a command, as
+// NAME=value or NAME+=value.
+func isShellAssignment(word string) bool {
+	name, _, ok := strings.Cut(word, "=")
+	return ok && isEnvAssignment(strings.TrimSuffix(name, "+")+"=")
 }
 
 // stripSubshell removes the leading "(" characters of a command, a leading "{"
@@ -467,6 +494,44 @@ func TestUnwrapCommand(t *testing.T) {
 	}
 }
 
+func TestUnwrapCommandReportsMakeControlVariables(t *testing.T) {
+	for _, tt := range []struct {
+		line         string
+		want         string
+		wantVariable string
+	}{
+		{line: "MAKEFLAGS=-n make vet", want: "make vet", wantVariable: "MAKEFLAGS"},
+		{line: "MAKEFLAGS+=-n make vet", want: "make vet", wantVariable: "MAKEFLAGS"},
+		{line: "GNUMAKEFLAGS=-n MAKEFLAGS+=-n make vet", want: "make vet", wantVariable: "GNUMAKEFLAGS"},
+		{line: "env MAKEFLAGS=-n make vet", want: "make vet", wantVariable: "MAKEFLAGS"},
+		{line: "env MAKEFLAGS=-j99999 make vet", want: "make vet", wantVariable: "MAKEFLAGS"},
+		{line: "env -i MAKEFLAGS=-n make vet", want: "make vet", wantVariable: "MAKEFLAGS"},
+		{line: "env -- MAKEFILES=x.mk make vet", want: "make vet", wantVariable: "MAKEFILES"},
+		{line: "env FOO=1 a.b=2 MAKE=true make vet", want: "make vet", wantVariable: "MAKE"},
+		{line: "env .SHELLFLAGS=-nc make vet", want: "make vet", wantVariable: ".SHELLFLAGS"},
+		{line: "time env SHELL=/bin/true make vet", want: "make vet", wantVariable: "SHELL"},
+		{line: "(MAKEFLAGS=-n make vet)", want: "make vet", wantVariable: "MAKEFLAGS"},
+		{line: "env $V=-n make vet", want: "make vet", wantVariable: "$V"},
+		{line: "env ${V}=-n make vet", want: "make vet", wantVariable: "${V}"},
+		{line: "FOO=bar make vet", want: "make vet", wantVariable: ""},
+		{line: "FOO+=x make vet", want: "make vet", wantVariable: ""},
+		{line: "env a.b=1 make vet", want: "make vet", wantVariable: ""},
+		{line: "env -u MAKEFLAGS make vet", want: "make vet", wantVariable: ""},
+		{line: "make vet MAKEFLAGS=-n", want: "make vet MAKEFLAGS=-n", wantVariable: ""},
+	} {
+		t.Run(tt.line, func(t *testing.T) {
+			// The words keep the leading assignments that the tokenizer moves out.
+			got, problem := unwrapCommand(strings.Fields(tt.line))
+			require.Equal(t, strings.Fields(tt.want), got)
+			if tt.wantVariable == "" {
+				require.Empty(t, problem)
+				return
+			}
+			require.Equal(t, "sets "+tt.wantVariable+", which the guard does not read", problem)
+		})
+	}
+}
+
 func TestUnwrapCommandDoesNotChangeItsInput(t *testing.T) {
 	words := []string{"(", "time", "env", "-C", ".", "go", "-C", ".", "test", "./...", ")"}
 	before := append([]string(nil), words...)
@@ -530,6 +595,11 @@ func FuzzUnwrapCommand(f *testing.F) {
 		"go vet $(go list ./...))",
 		"sudo go test ./...",
 		"timeout 10m go test ./...",
+		"env MAKEFLAGS=-n make vet",
+		"(MAKEFLAGS=-n make vet)",
+		"env .SHELLFLAGS=-nc a.b=1 make vet",
+		"MAKEFLAGS+=-n make vet",
+		"env $V=-n make vet",
 	} {
 		f.Add(seed)
 	}
