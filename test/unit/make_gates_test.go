@@ -97,12 +97,26 @@ const makeNoRecipeShortOptions = "nqtvh"
 const makeShortFlags = "bdehikmnpqrstvwBLRS"
 
 // makeShortOptions maps the short options that take an argument. The numeric
-// ones take the next word only when it is a number; -O takes only an attached
-// type.
+// ones take the next word according to makeTakesNumberWord; -O takes only an
+// attached type.
 var makeShortOptions = map[byte]makeOptionKind{
 	'C': makeValue, 'f': makeValue, 'I': makeValue, 'o': makeValue, 'W': makeValue, 'E': makeValue,
 	'j': makeNumber, 'l': makeNumber,
 	'O': makeAttached,
+}
+
+// makeShortLongNames maps each value-taking short option to its long name so
+// option value rules are defined once per long name.
+var makeShortLongNames = map[byte]string{
+	'C': "directory",
+	'f': "file",
+	'I': "include-dir",
+	'o': "old-file",
+	'W': "what-if",
+	'E': "eval",
+	'j': "jobs",
+	'l': "load-average",
+	'O': "output-sync",
 }
 
 // parseMakeArgs reads the arguments that follow make on a command line and
@@ -147,8 +161,11 @@ func readMakeArgs(args []string) makeInvocation {
 			inv.targets = append(inv.targets, word)
 		}
 	}
+	problem := func(msg string) {
+		inv.problems = append(inv.problems, msg)
+	}
 	missing := func(name string) {
-		inv.problems = append(inv.problems, fmt.Sprintf("option %q needs a value", name))
+		problem(fmt.Sprintf("option %q needs a value", name))
 	}
 	runsNothing := func(option string) {
 		if inv.noRecipe == "" {
@@ -156,7 +173,7 @@ func readMakeArgs(args []string) makeInvocation {
 		}
 	}
 	unknown := func(option string) {
-		inv.problems = append(inv.problems, fmt.Sprintf("option %q is unknown", option))
+		problem(fmt.Sprintf("option %q is unknown", option))
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -172,7 +189,7 @@ func readMakeArgs(args []string) makeInvocation {
 			full, ambiguous := resolveMakeLongName(name)
 			if full == "" {
 				if ambiguous {
-					inv.problems = append(inv.problems, fmt.Sprintf("option %q is ambiguous", "--"+name))
+					problem(fmt.Sprintf("option %q is ambiguous", "--"+name))
 				} else {
 					unknown("--" + name)
 				}
@@ -184,19 +201,37 @@ func readMakeArgs(args []string) makeInvocation {
 			if slices.Contains(makeNoRecipeLongOptions, name) {
 				runsNothing("--" + spelled)
 			}
+			checkValue := func(val string) bool {
+				if p := makeValueProblem("--"+name, name, val); p != "" {
+					problem(p)
+					return false
+				}
+				return true
+			}
 			switch {
+			case kind == makeFlag && hasValue:
+				problem(fmt.Sprintf("option %q takes no value", "--"+name))
 			case kind == makeValue && hasValue:
-				takeOption(name, value)
+				if checkValue(value) {
+					takeOption(name, value)
+				}
 			case kind == makeValue && i+1 < len(args):
 				i++
-				takeOption(name, args[i])
+				if checkValue(args[i]) {
+					takeOption(name, args[i])
+				}
 			case kind == makeValue:
 				missing("--" + name)
-			case kind == makeNumber && !hasValue && i+1 < len(args) && isMakeNumber(args[i+1], name == "jobs"):
+			case kind == makeNumber && hasValue:
+				checkValue(value)
+			case kind == makeNumber && i+1 < len(args) && makeTakesNumberWord(args[i+1], name):
 				i++
+				checkValue(args[i])
+			case kind == makeAttached && hasValue:
+				checkValue(value)
 			}
 		case len(arg) > 1 && arg[0] == '-':
-			i = parseMakeShortOptions(args, i, takeOption, missing, runsNothing, unknown)
+			i = parseMakeShortOptions(args, i, takeOption, problem, runsNothing, unknown)
 		default:
 			addTarget(arg)
 		}
@@ -207,7 +242,7 @@ func readMakeArgs(args []string) makeInvocation {
 // parseMakeShortOptions reads the grouped short options of args[i] and returns
 // the index of the last word it consumed. A value option ends the group, so in
 // -Cn the n is the directory.
-func parseMakeShortOptions(args []string, i int, takeOption func(name, value string), missing func(name string), runsNothing, unknown func(option string)) int {
+func parseMakeShortOptions(args []string, i int, takeOption func(name, value string), problem, runsNothing, unknown func(string)) int {
 	arg := args[i]
 	for k := 1; k < len(arg); k++ {
 		if strings.IndexByte(makeNoRecipeShortOptions, arg[k]) >= 0 {
@@ -222,26 +257,156 @@ func parseMakeShortOptions(args []string, i int, takeOption func(name, value str
 			continue
 		}
 		name := string(arg[k])
+		longName := makeShortLongNames[arg[k]]
+		spelled := "-" + name
 		rest := arg[k+1:]
+		checkValue := func(val string) bool {
+			if p := makeValueProblem(spelled, longName, val); p != "" {
+				problem(p)
+				return false
+			}
+			return true
+		}
 		switch kind {
 		case makeValue:
 			switch {
 			case rest != "":
-				takeOption(name, rest)
+				if checkValue(rest) {
+					takeOption(name, rest)
+				}
 			case i+1 < len(args):
 				i++
-				takeOption(name, args[i])
+				if checkValue(args[i]) {
+					takeOption(name, args[i])
+				}
 			default:
-				missing("-" + name)
+				problem(fmt.Sprintf("option %q needs a value", spelled))
 			}
 		case makeNumber:
-			if rest == "" && i+1 < len(args) && isMakeNumber(args[i+1], name == "j") {
+			switch {
+			case rest != "":
+				checkValue(rest)
+			case i+1 < len(args) && makeTakesNumberWord(args[i+1], longName):
 				i++
+				checkValue(args[i])
+			}
+		case makeAttached:
+			if rest != "" {
+				checkValue(rest)
 			}
 		}
 		return i
 	}
 	return i
+}
+
+// makeValueProblem returns the problem GNU Make 4.4.1 reports for value
+// given to the option with the long name, spelled as written, or "".
+func makeValueProblem(spelled, name, value string) string {
+	switch name {
+	case "jobs":
+		if !isMakeJobs(value) {
+			return fmt.Sprintf("option %q needs a positive whole number", spelled)
+		}
+		return ""
+	case "load-average", "max-load":
+		return ""
+	case "output-sync":
+		if value == "" {
+			return fmt.Sprintf("option %q needs a non-empty value", spelled)
+		}
+		switch value {
+		case "none", "line", "target", "recurse":
+			return ""
+		default:
+			return fmt.Sprintf("option %q has an unknown type %q", spelled, value)
+		}
+	case "debug":
+		if value == "" {
+			return fmt.Sprintf("option %q needs a non-empty value", spelled)
+		}
+		if rejected := makeDebugProblem(value); rejected != "" {
+			return fmt.Sprintf("option %q has an unknown level %q", spelled, rejected)
+		}
+		return ""
+	case "shuffle":
+		if value == "" {
+			return fmt.Sprintf("option %q needs a non-empty value", spelled)
+		}
+		if !isMakeShuffle(value) {
+			return fmt.Sprintf("option %q has an unknown mode %q", spelled, value)
+		}
+		return ""
+	default:
+		if value == "" {
+			return fmt.Sprintf("option %q needs a non-empty value", spelled)
+		}
+		return ""
+	}
+}
+
+// isMakeJobs reports whether value is an accepted GNU Make 4.4.1 job count:
+// an optional leading "+" followed by one or more ASCII digits with at least
+// one non-zero digit. Negative values are rejected because make either hangs
+// or wraps them to an unsigned integer.
+func isMakeJobs(value string) bool {
+	s := strings.TrimPrefix(value, "+")
+	if s == "" {
+		return false
+	}
+	nonZero := false
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		if s[i] != '0' {
+			nonZero = true
+		}
+	}
+	return nonZero
+}
+
+// makeDebugProblem checks a non-empty --debug value against GNU Make 4.4.1's
+// comma- or space-separated level list and returns the suffix starting at the
+// first rejected item, or "".
+func makeDebugProblem(value string) string {
+	for rest := value; rest != ""; {
+		first := rest[0]
+		if first >= 'A' && first <= 'Z' {
+			first += 'a' - 'A'
+		}
+		if strings.IndexByte("abijmnpvw", first) < 0 {
+			return rest
+		}
+		sep := strings.IndexAny(rest, ", ")
+		if sep < 0 {
+			return ""
+		}
+		rest = rest[sep+1:]
+	}
+	return ""
+}
+
+// isMakeShuffle reports whether value is an accepted GNU Make 4.4.1 --shuffle
+// mode: random, reverse, none, identity (any case) or a signed whole number.
+func isMakeShuffle(value string) bool {
+	switch strings.ToLower(value) {
+	case "random", "reverse", "none", "identity":
+		return true
+	}
+	s := value
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveMakeLongName resolves a GNU make long option name or unique prefix.
@@ -267,21 +432,22 @@ func resolveMakeLongName(name string) (full string, ambiguous bool) {
 	return match, false
 }
 
-// isMakeNumber reports whether make reads word as the number of -j (digits) or
-// of -l (digits with at most one dot).
-func isMakeNumber(word string, integer bool) bool {
-	digits, dots := 0, 0
-	for i := 0; i < len(word); i++ {
-		switch {
-		case word[i] >= '0' && word[i] <= '9':
-			digits++
-		case word[i] == '.' && !integer:
-			dots++
-		default:
-			return false
+// makeTakesNumberWord reports whether GNU Make 4.4.1 consumes word as the
+// separate argument of the numeric option named name. Measured against GNU
+// Make 4.4.1: "jobs" takes the next word when every byte is an ASCII digit
+// (including an empty word, which make then rejects as non-positive);
+// "load-average" and "max-load" take the next word when it starts with an
+// ASCII digit or ".".
+func makeTakesNumberWord(word, name string) bool {
+	if name == "jobs" {
+		for i := 0; i < len(word); i++ {
+			if word[i] < '0' || word[i] > '9' {
+				return false
+			}
 		}
+		return true
 	}
-	return digits > 0 && dots <= 1
+	return word != "" && (word[0] == '.' || (word[0] >= '0' && word[0] <= '9'))
 }
 
 // makeTargetCommands returns the commands make runs for target in makefile: the
@@ -525,7 +691,7 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "load average", line: "make -l 2.5 lint", wantTargets: []string{"lint"}},
 		{name: "load average without number", line: "make -l lint", wantTargets: []string{"lint"}},
 		{name: "load average long", line: "make --max-load 2 lint", wantTargets: []string{"lint"}},
-		{name: "load average with two dots", line: "make -l 2.5.1 lint", wantTargets: []string{"2.5.1", "lint"}},
+		{name: "load average with two dots", line: "make -l 2.5.1 lint", wantTargets: []string{"lint"}},
 		{name: "eval", line: "make -E 'x:=1' vet", wantTargets: []string{"vet"}},
 		{name: "eval long", line: "make --eval=x vet", wantTargets: []string{"vet"}},
 		{name: "jobserver style", line: "make --jobserver-style=fifo vet", wantTargets: []string{"vet"}},
@@ -590,6 +756,112 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "silent still runs recipes", line: "make -s vet", wantTargets: []string{"vet"}},
 		{name: "directory without value", line: "make -C", wantProblem: "needs a value"},
 		{name: "long option without value", line: "make --file", wantProblem: "needs a value"},
+		{name: "valueless long option silent with value", line: "make --silent=1 vet", wantProblem: `option "--silent" takes no value`},
+		{name: "valueless long option keep-going with value", line: "make --keep-going=x vet", wantProblem: `option "--keep-going" takes no value`},
+		{name: "valueless long option keep-going with empty value", line: "make --keep-going= vet", wantProblem: `option "--keep-going" takes no value`},
+		{name: "valueless long option abbreviation with value", line: "make --sil=1 vet", wantProblem: `option "--silent" takes no value`},
+		{name: "valueless long option keep abbreviation with value", line: "make --keep=x vet", wantProblem: `option "--keep-going" takes no value`},
+		{name: "valueless no-recipe long option dry-run with value", line: "make --dry-run=1 vet", wantProblem: `option "--dry-run" takes no value`},
+		{name: "valueless no-recipe long option version with value", line: "make --version=1 vet", wantProblem: `option "--version" takes no value`},
+		{name: "jobs attached non-number", line: "make -jX vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached trailing garbage", line: "make -j4X vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached zero", line: "make -j0 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached double zero", line: "make -j00 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached negative zero", line: "make -j-0 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached positive zero", line: "make -j+0 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached decimal", line: "make -j4.5 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached negative one", line: "make -j-1 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs attached negative five", line: "make -j-5 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs long non-number", line: "make --jobs=abc vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs long trailing garbage", line: "make --jobs=4X vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs long empty value", line: "make --jobs= vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs long zero", line: "make --jobs=0 vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs long double zero", line: "make --jobs=00 vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs grouped attached trailing garbage", line: "make -sj4X vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs separate zero", line: "make -j 0 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs separate double zero", line: "make -j 00 vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs separate empty word", line: "make -j '' vet", wantProblem: `option "-j" needs a positive whole number`},
+		{name: "jobs long separate zero", line: "make --jobs 0 vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs long separate empty word", line: "make --jobs '' vet", wantProblem: `option "--jobs" needs a positive whole number`},
+		{name: "jobs attached leading zero", line: "make -j04 vet", wantTargets: []string{"vet"}},
+		{name: "jobs attached plus sign", line: "make -j+4 vet", wantTargets: []string{"vet"}},
+		{name: "jobs long plus sign", line: "make --jobs=+4 vet", wantTargets: []string{"vet"}},
+		{name: "jobs separate leading zero", line: "make -j 04 vet", wantTargets: []string{"vet"}},
+		{name: "jobs separate uppercase non-number target", line: "make -j 4X vet", wantTargets: []string{"4X", "vet"}},
+		{name: "jobs separate signed number is a target", line: "make -j +4 vet", wantTargets: []string{"+4", "vet"}},
+		{name: "jobs separate decimal is a target", line: "make -j 4.5 vet", wantTargets: []string{"4.5", "vet"}},
+		{name: "jobs long separate non-number target", line: "make --jobs abc vet", wantTargets: []string{"abc", "vet"}},
+		{name: "load average attached non-number", line: "make -lX vet", wantTargets: []string{"vet"}},
+		{name: "load average attached trailing garbage", line: "make -l1.5X vet", wantTargets: []string{"vet"}},
+		{name: "load average attached negative", line: "make -l-1 vet", wantTargets: []string{"vet"}},
+		{name: "load average long non-number", line: "make --load-average=abc vet", wantTargets: []string{"vet"}},
+		{name: "load average long empty", line: "make --load-average= vet", wantTargets: []string{"vet"}},
+		{name: "max load long trailing garbage", line: "make --max-load=1.5x vet", wantTargets: []string{"vet"}},
+		{name: "load average separate trailing garbage", line: "make -l 1.5X vet", wantTargets: []string{"vet"}},
+		{name: "load average separate leading dot", line: "make -l .5 vet", wantTargets: []string{"vet"}},
+		{name: "load average separate lone dot", line: "make -l . vet", wantTargets: []string{"vet"}},
+		{name: "load average separate exponent", line: "make -l 1e3 vet", wantTargets: []string{"vet"}},
+		{name: "load average separate non-number target", line: "make -l X1 vet", wantTargets: []string{"X1", "vet"}},
+		{name: "load average separate signed number is a target", line: "make -l +1 vet", wantTargets: []string{"+1", "vet"}},
+		{name: "output sync unknown attached type", line: "make -Ofoo vet", wantProblem: `option "-O" has an unknown type "foo"`},
+		{name: "output sync uppercase attached type", line: "make -OLINE vet", wantProblem: `option "-O" has an unknown type "LINE"`},
+		{name: "output sync attached trailing comma", line: "make -Oline, vet", wantProblem: `option "-O" has an unknown type "line,"`},
+		{name: "output sync attached comma list", line: "make -Ofoo,line vet", wantProblem: `option "-O" has an unknown type "foo,line"`},
+		{name: "output sync grouped unknown type", line: "make -kOfoo vet", wantProblem: `option "-O" has an unknown type "foo"`},
+		{name: "output sync long unknown type", line: "make --output-sync=foo vet", wantProblem: `option "--output-sync" has an unknown type "foo"`},
+		{name: "output sync long mixed case type", line: "make --output-sync=Line vet", wantProblem: `option "--output-sync" has an unknown type "Line"`},
+		{name: "output sync long abbreviation unknown type", line: "make --out=foo vet", wantProblem: `option "--output-sync" has an unknown type "foo"`},
+		{name: "output sync long empty value", line: "make --output-sync= vet", wantProblem: `option "--output-sync" needs a non-empty value`},
+		{name: "output sync none", line: "make -Onone vet", wantTargets: []string{"vet"}},
+		{name: "output sync line", line: "make -Oline vet", wantTargets: []string{"vet"}},
+		{name: "output sync recurse", line: "make -Orecurse vet", wantTargets: []string{"vet"}},
+		{name: "output sync long target", line: "make --output-sync=target vet", wantTargets: []string{"vet"}},
+		{name: "debug unknown single letter", line: "make --debug=z vet", wantProblem: `option "--debug" has an unknown level "z"`},
+		{name: "debug unknown word", line: "make --debug=x1 vet", wantProblem: `option "--debug" has an unknown level "x1"`},
+		{name: "debug leading comma", line: "make --debug=,b vet", wantProblem: `option "--debug" has an unknown level ",b"`},
+		{name: "debug double comma", line: "make --debug=b,,v vet", wantProblem: `option "--debug" has an unknown level ",v"`},
+		{name: "debug second item unknown", line: "make --debug=b,z vet", wantProblem: `option "--debug" has an unknown level "z"`},
+		{name: "debug space separated unknown", line: "make --debug='b z' vet", wantProblem: `option "--debug" has an unknown level "z"`},
+		{name: "debug abbreviation unknown level", line: "make --deb=z vet", wantProblem: `option "--debug" has an unknown level "z"`},
+		{name: "debug empty value", line: "make --debug= vet", wantProblem: `option "--debug" needs a non-empty value`},
+		{name: "debug without value", line: "make --debug vet", wantTargets: []string{"vet"}},
+		{name: "debug bogus starts with b", line: "make --debug=bogus vet", wantTargets: []string{"vet"}},
+		{name: "debug uppercase letter", line: "make --debug=B vet", wantTargets: []string{"vet"}},
+		{name: "debug trailing comma", line: "make --debug=b, vet", wantTargets: []string{"vet"}},
+		{name: "debug comma list", line: "make --debug=b,v vet", wantTargets: []string{"vet"}},
+		{name: "debug why", line: "make --debug=why vet", wantTargets: []string{"vet"}},
+		{name: "shuffle unknown mode", line: "make --shuffle=bad vet", wantProblem: `option "--shuffle" has an unknown mode "bad"`},
+		{name: "shuffle trailing garbage", line: "make --shuffle=1x vet", wantProblem: `option "--shuffle" has an unknown mode "1x"`},
+		{name: "shuffle prefix rand", line: "make --shuffle=rand vet", wantProblem: `option "--shuffle" has an unknown mode "rand"`},
+		{name: "shuffle hex number", line: "make --shuffle=0x10 vet", wantProblem: `option "--shuffle" has an unknown mode "0x10"`},
+		{name: "shuffle abbreviation unknown mode", line: "make --sh=bad vet", wantProblem: `option "--shuffle" has an unknown mode "bad"`},
+		{name: "shuffle empty value", line: "make --shuffle= vet", wantProblem: `option "--shuffle" needs a non-empty value`},
+		{name: "shuffle uppercase random", line: "make --shuffle=RANDOM vet", wantTargets: []string{"vet"}},
+		{name: "shuffle reverse", line: "make --shuffle=reverse vet", wantTargets: []string{"vet"}},
+		{name: "shuffle none", line: "make --shuffle=none vet", wantTargets: []string{"vet"}},
+		{name: "shuffle identity", line: "make --shuffle=identity vet", wantTargets: []string{"vet"}},
+		{name: "shuffle seed", line: "make --shuffle=12345 vet", wantTargets: []string{"vet"}},
+		{name: "shuffle negative seed", line: "make --shuffle=-1 vet", wantTargets: []string{"vet"}},
+		{name: "shuffle positive signed seed", line: "make --shuffle=+5 vet", wantTargets: []string{"vet"}},
+		{name: "shuffle without value", line: "make --shuffle vet", wantTargets: []string{"vet"}},
+		{name: "empty short directory", line: "make -C '' vet", wantProblem: `option "-C" needs a non-empty value`},
+		{name: "empty long directory attached", line: "make --directory= vet", wantProblem: `option "--directory" needs a non-empty value`},
+		{name: "empty long directory separate", line: "make --directory '' vet", wantProblem: `option "--directory" needs a non-empty value`},
+		{name: "empty directory abbreviation", line: "make --dir= vet", wantProblem: `option "--directory" needs a non-empty value`},
+		{name: "empty second directory", line: "make -C . -C '' vet", wantProblem: `option "-C" needs a non-empty value`},
+		{name: "empty short file", line: "make -f '' vet", wantProblem: `option "-f" needs a non-empty value`},
+		{name: "empty long file", line: "make --file= vet", wantProblem: `option "--file" needs a non-empty value`},
+		{name: "empty short include-dir", line: "make -I '' vet", wantProblem: `option "-I" needs a non-empty value`},
+		{name: "empty long old-file", line: "make --old-file= vet", wantProblem: `option "--old-file" needs a non-empty value`},
+		{name: "empty short what-if", line: "make -W '' vet", wantProblem: `option "-W" needs a non-empty value`},
+		{name: "empty long eval separate", line: "make --eval '' vet", wantProblem: `option "--eval" needs a non-empty value`},
+		{name: "empty jobserver-style", line: "make --jobserver-style= vet", wantProblem: `option "--jobserver-style" needs a non-empty value`},
+		{name: "empty jobserver-auth", line: "make --jobserver-auth= vet", wantProblem: `option "--jobserver-auth" needs a non-empty value`},
+		{name: "empty sync-mutex", line: "make --sync-mutex= vet", wantProblem: `option "--sync-mutex" needs a non-empty value`},
+		{name: "empty temp-stdin", line: "make --temp-stdin= vet", wantProblem: `option "--temp-stdin" needs a non-empty value`},
+		{name: "jobserver-style unknown still runs", line: "make --jobserver-style=bad vet", wantTargets: []string{"vet"}},
+		{name: "what-if another file", line: "make --what-if=x vet", wantTargets: []string{"vet"}},
+		{name: "old-file another file", line: "make -o x vet", wantTargets: []string{"vet"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -626,6 +898,159 @@ func TestMakeOptionTables(t *testing.T) {
 		_, ok := makeLongOptions[name]
 		require.True(t, ok, "no-recipe long option %q is missing from makeLongOptions", name)
 	}
+	for b, shortKind := range makeShortOptions {
+		longName, ok := makeShortLongNames[b]
+		require.True(t, ok, "short option -%c is missing from makeShortLongNames", b)
+		longKind, ok := makeLongOptions[longName]
+		require.True(t, ok, "long name %q for -%c is missing from makeLongOptions", longName, b)
+		require.Equal(t, shortKind, longKind, "short option -%c and --%s disagree on option kind", b, longName)
+	}
+	for b := range makeShortLongNames {
+		_, ok := makeShortOptions[b]
+		require.True(t, ok, "extra short option -%c in makeShortLongNames is not in makeShortOptions", b)
+	}
+}
+
+func TestMakeValueProblem(t *testing.T) {
+	t.Run("isMakeJobs", func(t *testing.T) {
+		tests := []struct {
+			value string
+			want  bool
+		}{
+			{value: "4", want: true},
+			{value: "04", want: true},
+			{value: "+4", want: true},
+			{value: "+04", want: true},
+			{value: "", want: false},
+			{value: "X", want: false},
+			{value: "4X", want: false},
+			{value: "0", want: false},
+			{value: "00", want: false},
+			{value: "-0", want: false},
+			{value: "+0", want: false},
+			{value: "4.5", want: false},
+			{value: "1x", want: false},
+			{value: "-", want: false},
+			{value: "+", want: false},
+			{value: "--1", want: false},
+			{value: "++1", want: false},
+			{value: "-1", want: false},
+			{value: "-5", want: false},
+			{value: "-x", want: false},
+			{value: "abc", want: false},
+		}
+		for _, tt := range tests {
+			require.Equal(t, tt.want, isMakeJobs(tt.value), "isMakeJobs(%q)", tt.value)
+		}
+	})
+
+	t.Run("makeDebugProblem", func(t *testing.T) {
+		tests := []struct {
+			value string
+			want  string
+		}{
+			{value: "b", want: ""},
+			{value: "B", want: ""},
+			{value: "a", want: ""},
+			{value: "basic", want: ""},
+			{value: "bogus", want: ""},
+			{value: "b,", want: ""},
+			{value: "b,v", want: ""},
+			{value: "V", want: ""},
+			{value: "i", want: ""},
+			{value: "j", want: ""},
+			{value: "m", want: ""},
+			{value: "n", want: ""},
+			{value: "p", want: ""},
+			{value: "w", want: ""},
+			{value: "why", want: ""},
+			{value: "none", want: ""},
+			{value: "all", want: ""},
+			{value: "z", want: "z"},
+			{value: "Z", want: "Z"},
+			{value: "x1", want: "x1"},
+			{value: "-b", want: "-b"},
+			{value: ",b", want: ",b"},
+			{value: "b,,v", want: ",v"},
+			{value: "b,z", want: "z"},
+			{value: "b z", want: "z"},
+			{value: "n,z", want: "z"},
+			{value: "b,,", want: ","},
+		}
+		for _, tt := range tests {
+			require.Equal(t, tt.want, makeDebugProblem(tt.value), "makeDebugProblem(%q)", tt.value)
+		}
+	})
+
+	t.Run("makeValueProblem", func(t *testing.T) {
+		tests := []struct {
+			spelled string
+			name    string
+			value   string
+			want    string
+		}{
+			{spelled: "-j", name: "jobs", value: "4", want: ""},
+			{spelled: "-j", name: "jobs", value: "04", want: ""},
+			{spelled: "--jobs", name: "jobs", value: "+4", want: ""},
+			{spelled: "-j", name: "jobs", value: "0", want: `option "-j" needs a positive whole number`},
+			{spelled: "--jobs", name: "jobs", value: "", want: `option "--jobs" needs a positive whole number`},
+			{spelled: "--jobs", name: "jobs", value: "abc", want: `option "--jobs" needs a positive whole number`},
+			{spelled: "-l", name: "load-average", value: "", want: ""},
+			{spelled: "-l", name: "load-average", value: "X", want: ""},
+			{spelled: "--max-load", name: "max-load", value: "1.5x", want: ""},
+			{spelled: "-O", name: "output-sync", value: "none", want: ""},
+			{spelled: "-O", name: "output-sync", value: "line", want: ""},
+			{spelled: "-O", name: "output-sync", value: "target", want: ""},
+			{spelled: "-O", name: "output-sync", value: "recurse", want: ""},
+			{spelled: "-O", name: "output-sync", value: "foo", want: `option "-O" has an unknown type "foo"`},
+			{spelled: "-O", name: "output-sync", value: "LINE", want: `option "-O" has an unknown type "LINE"`},
+			{spelled: "-O", name: "output-sync", value: "l", want: `option "-O" has an unknown type "l"`},
+			{spelled: "-O", name: "output-sync", value: "t", want: `option "-O" has an unknown type "t"`},
+			{spelled: "-O", name: "output-sync", value: "r", want: `option "-O" has an unknown type "r"`},
+			{spelled: "-O", name: "output-sync", value: "n", want: `option "-O" has an unknown type "n"`},
+			{spelled: "-O", name: "output-sync", value: "-", want: `option "-O" has an unknown type "-"`},
+			{spelled: "-O", name: "output-sync", value: "line,", want: `option "-O" has an unknown type "line,"`},
+			{spelled: "-O", name: "output-sync", value: "foo,line", want: `option "-O" has an unknown type "foo,line"`},
+			{spelled: "--output-sync", name: "output-sync", value: "Line", want: `option "--output-sync" has an unknown type "Line"`},
+			{spelled: "--output-sync", name: "output-sync", value: "", want: `option "--output-sync" needs a non-empty value`},
+			{spelled: "--debug", name: "debug", value: "b,v", want: ""},
+			{spelled: "--debug", name: "debug", value: "b,,v", want: `option "--debug" has an unknown level ",v"`},
+			{spelled: "--debug", name: "debug", value: "z", want: `option "--debug" has an unknown level "z"`},
+			{spelled: "--debug", name: "debug", value: "", want: `option "--debug" needs a non-empty value`},
+			{spelled: "--shuffle", name: "shuffle", value: "random", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "RANDOM", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "reverse", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "Reverse", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "none", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "NONE", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "identity", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "12345", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "0", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "+5", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "-1", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "99999999999999999999", want: ""},
+			{spelled: "--shuffle", name: "shuffle", value: "bad", want: `option "--shuffle" has an unknown mode "bad"`},
+			{spelled: "--shuffle", name: "shuffle", value: "1x", want: `option "--shuffle" has an unknown mode "1x"`},
+			{spelled: "--shuffle", name: "shuffle", value: "0x10", want: `option "--shuffle" has an unknown mode "0x10"`},
+			{spelled: "--shuffle", name: "shuffle", value: "-x", want: `option "--shuffle" has an unknown mode "-x"`},
+			{spelled: "--shuffle", name: "shuffle", value: "r", want: `option "--shuffle" has an unknown mode "r"`},
+			{spelled: "--shuffle", name: "shuffle", value: "rand", want: `option "--shuffle" has an unknown mode "rand"`},
+			{spelled: "--shuffle", name: "shuffle", value: "-", want: `option "--shuffle" has an unknown mode "-"`},
+			{spelled: "--shuffle", name: "shuffle", value: "+", want: `option "--shuffle" has an unknown mode "+"`},
+			{spelled: "--shuffle", name: "shuffle", value: "", want: `option "--shuffle" needs a non-empty value`},
+		}
+		for _, tt := range tests {
+			require.Equal(t, tt.want, makeValueProblem(tt.spelled, tt.name, tt.value), "makeValueProblem(%q, %q, %q)", tt.spelled, tt.name, tt.value)
+		}
+		for name, kind := range makeLongOptions {
+			if kind != makeValue {
+				continue
+			}
+			spelled := "--" + name
+			require.Equal(t, fmt.Sprintf("option %q needs a non-empty value", spelled), makeValueProblem(spelled, name, ""), "empty %s", name)
+			require.Empty(t, makeValueProblem(spelled, name, "x"), "non-empty %s", name)
+		}
+	})
 }
 
 func FuzzParseMakeArgs(f *testing.F) {
@@ -645,6 +1070,13 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make --nonsense=1 vet",
 		"make -kX vet",
 		"make --=x",
+		"make --silent=1 vet",
+		"make -j0 vet",
+		"make -Ofoo vet",
+		"make --debug=b,,v vet",
+		"make --shuffle=1x vet",
+		"make -C '' vet",
+		"make -l 2.5.1 vet",
 	} {
 		f.Add(seed)
 	}
