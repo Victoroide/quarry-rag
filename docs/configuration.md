@@ -372,6 +372,7 @@ When `sslcert` and `sslkey` point to files, keep both files readable after start
 | `050_vector_writer_attempts.sql` | Adds the per-request attempt journal of the maintenance writer barrier and the release state of its reservations. See [attempt evidence](deployment.md#attempt-evidence). |
 | `052_grant_catalog_access_per_document.sql` | Replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the member check of document-set creation in place so each document's access is checked on its own, without listing every readable document first. Rows, columns, results, owner and privileges are unchanged, restricted logins need no new grant, and older binaries read both views unchanged. |
 | `053_grant_catalog_principal_indexes.sql` | Adds indexes on grant catalog ownership and read grants by principal. Writes to both tables wait while it builds. When it is applied together with migration 052, authorized searches wait as well. |
+| `054_vector_writer_settlement_pages.sql` | Lets a writer settlement pass list the journal after a start position, so it reaches rows past the oldest 1,000. See [settle released operations](deployment.md#settle-released-operations). |
 
 The service can roll back to the previous binary with migration 010 and its
 checksum still recorded. After applying migration 019, 020, 023, 024, 025, 026,
