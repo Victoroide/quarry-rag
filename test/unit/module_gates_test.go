@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -488,6 +490,10 @@ type stepCommand struct {
 //     command of that step to unknown ("").
 //   - A run step with no shell at any level, in a job whose runs-on is not an
 //     Ubuntu or macOS label, runs in an unknown directory.
+//   - A run step whose environment may set BASH_ENV (an env at any level, or an
+//     earlier step writing $GITHUB_ENV), or whose shell template passes options
+//     other than those posixShellOptionsKnown allows, resolves every command to
+//     unknown.
 //   - A plain list-member "cd <path>" with a safe relative path (preceded by
 //     start of script, newline, ";", or "&&" directly after another resolved
 //     cd, followed by end of script, newline, ";", "&&", or "|| exit"/
@@ -527,6 +533,7 @@ func workflowCommands(workflow, job map[string]any, makefile string) (commands [
 
 	wfDefaults := defaultsRun(workflow)
 	jobDefaults := defaultsRun(job)
+	var earlierRuns []string
 
 	for _, item := range rawSteps {
 		step, ok := item.(map[string]any)
@@ -555,6 +562,10 @@ func workflowCommands(workflow, job map[string]any, makefile string) (commands [
 			(!stepShellSet(wfDefaults, jobDefaults, step) && !jobRunsOnPOSIX(job)) {
 			dir = ""
 		}
+		if names, known := stepEnvNames(workflow, job, step, earlierRuns); !known || slices.Contains(names, "BASH_ENV") {
+			dir = ""
+		}
+		earlierRuns = append(earlierRuns, run)
 		stepCmds, stepProblems := resolveShellCommands(
 			dir,
 			tokenizeShellCommands(run),
@@ -981,6 +992,8 @@ func jobRunsOnPOSIX(job map[string]any) bool {
 	return strings.HasPrefix(label, "ubuntu-") || strings.HasPrefix(label, "macos-")
 }
 
+// isSupportedPosixShell reports whether a shell value is bash or sh, or a
+// command template that passes it only known options before the script.
 func isSupportedPosixShell(shell string) bool {
 	if strings.Contains(shell, "${{") {
 		return false
@@ -997,16 +1010,81 @@ func isSupportedPosixShell(shell string) bool {
 	if len(fields) == 1 {
 		return true
 	}
-	hasPlaceholder := false
-	for _, arg := range fields[1:] {
-		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'c') {
+	return fields[len(fields)-1] == "{0}" && posixShellOptionsKnown(fields[1:len(fields)-1])
+}
+
+// posixShellOptionsKnown reports whether args, the options a sh or bash command
+// line passes before its script or command string, leave the shell running only
+// that script: each is --noprofile, --norc, or a cluster of the letters e, u,
+// x, v and o behind "-" or "+", where each o takes the next argument as
+// errexit, nounset, xtrace, verbose or pipefail. Login and interactive shells
+// read startup files, and -n or -o noexec runs nothing.
+func posixShellOptionsKnown(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--noprofile" || arg == "--norc" {
+			continue
+		}
+		if len(arg) < 2 || (arg[0] != '-' && arg[0] != '+') {
 			return false
 		}
-		if arg == "{0}" {
-			hasPlaceholder = true
+		for _, letter := range arg[1:] {
+			switch letter {
+			case 'e', 'u', 'x', 'v':
+			case 'o':
+				i++
+				if i >= len(args) || !slices.Contains([]string{"errexit", "nounset", "xtrace", "verbose", "pipefail"}, args[i]) {
+					return false
+				}
+			default:
+				return false
+			}
 		}
 	}
-	return hasPlaceholder
+	return true
+}
+
+// isPosixCommandStringOption reports whether arg is a cluster of e, u, x and v
+// ending in c, such as -c or -ec, after which sh or bash reads its command
+// string.
+func isPosixCommandStringOption(arg string) bool {
+	letters, dashed := strings.CutPrefix(arg, "-")
+	letters, command := strings.CutSuffix(letters, "c")
+	return dashed && command && strings.Trim(letters, "euxv") == ""
+}
+
+// envAssignment matches the names a script may write to $GITHUB_ENV, as
+// NAME=value or NAME<<delimiter.
+var envAssignment = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(?:=|<<)`)
+
+// stepEnvNames returns the names of the environment variables a run step may
+// get from its workflow, job, job container and step env, and from earlier run
+// steps of the job that write $GITHUB_ENV (every NAME= and NAME<< in such a
+// script). known is false when one of those env fields is not a map.
+func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (names []string, known bool) {
+	container, _ := job["container"].(map[string]any)
+	known = true
+	for _, level := range []map[string]any{workflow, job, container, step} {
+		raw, set := level["env"]
+		if !set || raw == nil {
+			continue
+		}
+		env, ok := raw.(map[string]any)
+		if !ok {
+			known = false
+			continue
+		}
+		names = append(names, slices.Sorted(maps.Keys(env))...)
+	}
+	for _, script := range earlierRuns {
+		if !strings.Contains(script, "GITHUB_ENV") {
+			continue
+		}
+		for _, match := range envAssignment.FindAllStringSubmatch(script, -1) {
+			names = append(names, match[1])
+		}
+	}
+	return names, known
 }
 
 func resolveCDDir(dir string, args []string) string {
@@ -1586,6 +1664,28 @@ func TestHiddenModulePackages(t *testing.T) {
 	})
 }
 
+func TestPosixShellOptionsKnown(t *testing.T) {
+	for _, options := range []string{
+		"", "-e", "+e", "-euxv", "-o pipefail", "-eo pipefail", "+o errexit",
+		"-o errexit -o nounset -o xtrace -o verbose", "-oo errexit nounset",
+		"--noprofile --norc -eo pipefail",
+	} {
+		require.True(t, posixShellOptionsKnown(strings.Fields(options)), "%q", options)
+	}
+	for _, options := range []string{
+		"-l", "--login", "-i", "--rcfile x", "-n", "-c", "-ec", "-o", "-eo", "-o noexec",
+		"-x -l", "--norc --login", "--posix", "-", "--", "script.sh", "pipefail",
+	} {
+		require.False(t, posixShellOptionsKnown(strings.Fields(options)), "%q", options)
+	}
+	for _, arg := range []string{"-c", "-ec", "-euxvc"} {
+		require.True(t, isPosixCommandStringOption(arg), "%q", arg)
+	}
+	for _, arg := range []string{"c", "+c", "-", "-e", "-lc", "-nc", "-oc", "--c", "-cx"} {
+		require.False(t, isPosixCommandStringOption(arg), "%q", arg)
+	}
+}
+
 func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 	t.Run("step and default working directories", func(t *testing.T) {
 		tests := []struct {
@@ -1740,6 +1840,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 						map[string]any{"shell": "bash -e {0}", "working-directory": "tools/diagrams", "run": "govulncheck ./..."},
 						map[string]any{"shell": "bash --noprofile --norc -eo pipefail {0}", "run": "go build ./..."},
 						map[string]any{"shell": "/bin/sh -e {0}", "run": "go vet ./..."},
+						map[string]any{"shell": "bash -euxo pipefail {0}", "run": "go test ./..."},
 						map[string]any{
 							"uses": "golangci/golangci-lint-action@v9",
 							"with": map[string]any{"working-directory": "tools/diagrams"},
@@ -1752,6 +1853,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 					{dir: "tools/diagrams", words: []string{"govulncheck", "./..."}},
 					{dir: ".", words: []string{"go", "build", "./..."}},
 					{dir: ".", words: []string{"go", "vet", "./..."}},
+					{dir: ".", words: []string{"go", "test", "./..."}},
 					{dir: "tools/diagrams", words: []string{"golangci-lint", "run"}},
 				},
 			},
@@ -2230,6 +2332,25 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 					},
 				},
 			}
+			for _, shell := range []string{
+				"bash -l {0}",
+				"bash --login {0}",
+				"bash -i {0}",
+				"bash --rcfile x {0}",
+				"bash -n {0}",
+				"bash -o noexec {0}",
+				"bash -o pipefail",
+				"bash {0} -x",
+			} {
+				cases = append(cases, struct {
+					name     string
+					workflow map[string]any
+					job      map[string]any
+				}{
+					name: "step shell " + shell,
+					job:  map[string]any{"steps": []any{map[string]any{"shell": shell, "run": "go vet ./..."}}},
+				})
+			}
 			for _, tt := range cases {
 				t.Run(tt.name, func(t *testing.T) {
 					got, problems := workflowCommands(tt.workflow, tt.job, "")
@@ -2240,6 +2361,101 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 					for _, cmd := range got {
 						require.Empty(t, cmd.dir, "expected unknown directory for %v", cmd.words)
 					}
+				})
+			}
+		})
+
+		t.Run("a step whose environment may set BASH_ENV is unknown", func(t *testing.T) {
+			benv := map[string]any{"BASH_ENV": "./benv"}
+			vet := map[string]any{"run": "go vet ./..."}
+			writeEnv := func(line string) map[string]any {
+				return map[string]any{"run": line}
+			}
+			vetUnknown := stepCommand{words: []string{"go", "vet", "./..."}}
+			vetRoot := stepCommand{dir: ".", words: []string{"go", "vet", "./..."}}
+			tests := []struct {
+				name     string
+				workflow map[string]any
+				job      map[string]any
+				want     []stepCommand
+			}{
+				{
+					name:     "workflow env",
+					workflow: map[string]any{"env": benv},
+					job:      map[string]any{"steps": []any{vet}},
+					want:     []stepCommand{vetUnknown},
+				},
+				{
+					name: "job env",
+					job:  map[string]any{"env": benv, "steps": []any{vet}},
+					want: []stepCommand{vetUnknown},
+				},
+				{
+					name: "job container env",
+					job:  map[string]any{"container": map[string]any{"image": "golang", "env": benv}, "steps": []any{vet}},
+					want: []stepCommand{vetUnknown},
+				},
+				{
+					name: "step env applies to that step only",
+					job: map[string]any{"steps": []any{
+						map[string]any{"env": benv, "run": "go vet ./..."},
+						vet,
+					}},
+					want: []stepCommand{vetUnknown, vetRoot},
+				},
+				{
+					name: "an env expression",
+					job: map[string]any{"steps": []any{
+						map[string]any{"env": "${{ fromJSON(vars.E) }}", "run": "go vet ./..."},
+					}},
+					want: []stepCommand{vetUnknown},
+				},
+				{
+					name: "an earlier step writes GITHUB_ENV",
+					job: map[string]any{"steps": []any{
+						writeEnv(`echo "BASH_ENV=./benv" >> "$GITHUB_ENV"`),
+						vet,
+					}},
+					want: []stepCommand{
+						{dir: ".", words: []string{"echo", "BASH_ENV=./benv", ">>", "$GITHUB_ENV"}},
+						vetUnknown,
+					},
+				},
+				{
+					name: "an earlier step writes a multiline value to GITHUB_ENV",
+					job: map[string]any{"steps": []any{
+						writeEnv(`printf 'BASH_ENV<<EOF\n./benv\nEOF\n' >> "${GITHUB_ENV}"`),
+						vet,
+					}},
+					want: []stepCommand{
+						// The quoted "<<" reads as a here-document in its own step.
+						{words: []string{"printf", `BASH_ENV<<EOF\n./benv\nEOF\n`, ">>", "${GITHUB_ENV}"}},
+						vetUnknown,
+					},
+				},
+				{
+					name: "an earlier step writes another name to GITHUB_ENV",
+					job: map[string]any{"steps": []any{
+						writeEnv(`echo "GOCACHE=$RUNNER_TEMP/go-build-race" >> "$GITHUB_ENV"`),
+						vet,
+					}},
+					want: []stepCommand{
+						{dir: ".", words: []string{"echo", "GOCACHE=$RUNNER_TEMP/go-build-race", ">>", "$GITHUB_ENV"}},
+						vetRoot,
+					},
+				},
+				{
+					name:     "an env with other names",
+					workflow: map[string]any{"env": map[string]any{"GOFLAGS": "-mod=readonly"}},
+					job:      map[string]any{"env": map[string]any{"CGO_ENABLED": "1"}, "steps": []any{vet}},
+					want:     []stepCommand{vetRoot},
+				},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					got, problems := workflowCommands(tt.workflow, tt.job, "")
+					require.Empty(t, problems)
+					require.Equal(t, tt.want, got)
 				})
 			}
 		})

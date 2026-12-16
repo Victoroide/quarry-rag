@@ -886,20 +886,21 @@ func makeLineAssignment(line string) (name, operator, value string, ok bool) {
 }
 
 // makefileShellKnown reports whether every SHELL the makefile assigns is sh or
-// bash. A variable name that holds a reference could be SHELL, and included
-// makefiles and eval calls could assign it unseen. Tab-started lines outside a
-// rule can also assign SHELL in GNU make, so leading tabs are trimmed along
-// with spaces (failing closed if a recipe line begins with a SHELL assignment
-// to another shell).
+// bash, every .SHELLFLAGS it assigns passes only known options before -c, and it
+// never mentions BASH_ENV, which bash runs first. A variable name that holds a
+// reference could be SHELL, and included makefiles and eval calls could assign
+// it unseen. Tab-started lines outside a rule can also assign SHELL in GNU make,
+// so leading tabs are trimmed along with spaces (failing closed if a recipe
+// line begins with a SHELL assignment to another shell).
 func makefileShellKnown(makefile string) bool {
-	if makefileHidesLines(makefile) {
+	if makefileHidesLines(makefile) || strings.Contains(makefile, "BASH_ENV") {
 		return false
 	}
 	for _, logical := range makefileLines(makefile) {
 		line := strings.TrimLeft(logical.text, " \t")
 		if define := makeDefine.FindStringSubmatch(line); define != nil {
 			name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(define[1]), "=:?+!"))
-			if name == "SHELL" || strings.Contains(name, "$") {
+			if name == "SHELL" || name == ".SHELLFLAGS" || strings.Contains(name, "$") {
 				return false
 			}
 		}
@@ -910,12 +911,19 @@ func makefileShellKnown(makefile string) bool {
 		if strings.Contains(name, "$") {
 			return false
 		}
-		if name != "SHELL" {
+		if name != "SHELL" && name != ".SHELLFLAGS" {
 			continue
 		}
 		value, _, _ = strings.Cut(value, "#")
 		if operator != "=" && operator != ":=" && operator != "::=" {
 			return false
+		}
+		if name == ".SHELLFLAGS" {
+			flags := strings.Fields(value)
+			if len(flags) == 0 || !isPosixCommandStringOption(flags[len(flags)-1]) || !posixShellOptionsKnown(flags[:len(flags)-1]) {
+				return false
+			}
+			continue
 		}
 		switch strings.TrimSpace(value) {
 		case "/bin/sh", "sh", "/bin/bash", "bash":
