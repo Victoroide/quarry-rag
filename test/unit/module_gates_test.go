@@ -239,6 +239,8 @@ type stepCommand struct {
 //     else workflow defaults.run.shell) is set to anything other than bash or sh
 //     (or a bash/sh command template such as "bash -e {0}") resolves every
 //     command of that step to unknown ("").
+//   - A run step with no shell at any level, in a job whose runs-on is not an
+//     Ubuntu or macOS label, runs in an unknown directory.
 //   - A plain list-member "cd <path>" with a safe relative path (preceded by
 //     start of script, newline, ";", or "&&" directly after another resolved
 //     cd, followed by end of script, newline, ";", "&&", or "|| exit"/
@@ -297,7 +299,8 @@ func workflowCommands(workflow, job map[string]any, makefile string) (commands [
 		}
 
 		dir := resolveStepRunWorkingDir(wfDefaults, jobDefaults, step)
-		if !resolveStepRunShellSupported(wfDefaults, jobDefaults, step) {
+		if !resolveStepRunShellSupported(wfDefaults, jobDefaults, step) ||
+			(!stepShellSet(wfDefaults, jobDefaults, step) && !jobRunsOnPOSIX(job)) {
 			dir = ""
 		}
 		stepCmds, stepProblems := resolveShellCommands(
@@ -689,6 +692,27 @@ func resolveStepRunShellSupported(wfDefaults, jobDefaults runDefaults, step map[
 		return true
 	}
 	return isSupportedPosixShell(raw)
+}
+
+// stepShellSet reports whether a shell is set for step at any level.
+func stepShellSet(wfDefaults, jobDefaults runDefaults, step map[string]any) bool {
+	_, set, _ := readStringField(step, "shell")
+	return set || wfDefaults.shellSet || jobDefaults.shellSet
+}
+
+// jobRunsOnPOSIX reports whether the job's runner uses bash or sh when a step
+// sets no shell. Every real job sets runs-on, so a missing one models Linux.
+func jobRunsOnPOSIX(job map[string]any) bool {
+	raw, set := job["runs-on"]
+	if !set {
+		return true
+	}
+	label, ok := raw.(string)
+	if !ok || strings.Contains(label, "${{") {
+		return false
+	}
+	label = strings.ToLower(label)
+	return strings.HasPrefix(label, "ubuntu-") || strings.HasPrefix(label, "macos-")
 }
 
 func isSupportedPosixShell(shell string) bool {
@@ -1965,6 +1989,66 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 				})
 			}
 		})
+	})
+
+	t.Run("a run step without a shell on a runner whose default shell is not bash is unknown", func(t *testing.T) {
+		bashDefaults := map[string]any{"run": map[string]any{"shell": "bash"}}
+		tests := []struct {
+			name      string
+			runsOn    any
+			shell     string
+			jobShell  bool
+			flowShell bool
+			want      string
+		}{
+			{name: "windows", runsOn: "windows-latest"},
+			{name: "windows with a step shell", runsOn: "windows-latest", shell: "bash", want: "tools/diagrams"},
+			{name: "windows with a job default shell", runsOn: "windows-latest", jobShell: true, want: "tools/diagrams"},
+			{name: "windows with a workflow default shell", runsOn: "windows-latest", flowShell: true, want: "tools/diagrams"},
+			{name: "expression", runsOn: "${{ matrix.os }}"},
+			{name: "expression after a posix prefix", runsOn: "ubuntu-${{ matrix.version }}"},
+			{name: "label list", runsOn: []any{"self-hosted", "linux"}},
+			{name: "runner group", runsOn: map[string]any{"group": "x"}},
+			{name: "self-hosted label", runsOn: "self-hosted"},
+			{name: "ubuntu", runsOn: "ubuntu-latest", want: "tools/diagrams"},
+			{name: "macos", runsOn: "macos-14", want: "tools/diagrams"},
+			{name: "upper case label", runsOn: "Ubuntu-Latest", want: "tools/diagrams"},
+			{name: "no runs-on", want: "tools/diagrams"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				step := map[string]any{"run": "cd tools/diagrams\ngo vet ./..."}
+				if tt.shell != "" {
+					step["shell"] = tt.shell
+				}
+				job := map[string]any{"steps": []any{step}}
+				if tt.runsOn != nil {
+					job["runs-on"] = tt.runsOn
+				}
+				if tt.jobShell {
+					job["defaults"] = bashDefaults
+				}
+				var workflow map[string]any
+				if tt.flowShell {
+					workflow = map[string]any{"defaults": bashDefaults}
+				}
+				got, problems := workflowCommands(workflow, job, "")
+				require.Empty(t, problems)
+				require.Equal(t, tt.want, lastGoCommandDir(t, got))
+			})
+		}
+
+		for _, name := range []string{"ci.yml", "codeql.yml"} {
+			jobs, ok := readWorkflowFile(t, name)["jobs"].(map[string]any)
+			require.True(t, ok, "%s has no jobs", name)
+			for id, raw := range jobs {
+				job, ok := raw.(map[string]any)
+				require.True(t, ok, "%s job %s is not a map", name, id)
+				if _, hasSteps := job["steps"]; hasSteps {
+					require.Contains(t, job, "runs-on", "%s job %s must name its runner", name, id)
+				}
+			}
+		}
 	})
 
 	t.Run("tokenizeShellCommands preserves surrounding operators", func(t *testing.T) {
