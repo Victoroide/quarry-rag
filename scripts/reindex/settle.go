@@ -16,7 +16,7 @@ import (
 
 // settlementJournal lists and settles released writer journal rows.
 type settlementJournal interface {
-	WriterSettlementCandidates(ctx context.Context, limit int) ([]pgstore.WriterSettlementCandidate, error)
+	WriterSettlementCandidates(ctx context.Context, after pgstore.WriterSettlementPosition, limit int) ([]pgstore.WriterSettlementCandidate, error)
 	SettleWriterOperation(ctx context.Context, op, sender uuid.UUID, host string, watermarks map[string]uint64) (bool, error)
 }
 
@@ -81,7 +81,7 @@ type watermarkRead struct {
 // The report is nil when the journal could not be listed; after a later
 // failure or cancellation it holds the rows decided so far.
 func settleWriters(ctx context.Context, journal settlementJournal, open openWatermarks, apply bool) (*settlementReport, error) {
-	candidates, err := journal.WriterSettlementCandidates(ctx, settlementLimit)
+	candidates, err := journal.WriterSettlementCandidates(ctx, pgstore.WriterSettlementPosition{}, settlementLimit)
 	if err != nil {
 		return nil, err
 	}

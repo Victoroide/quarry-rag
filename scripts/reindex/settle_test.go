@@ -28,7 +28,7 @@ type fakeJournal struct {
 	calls      []settleCall
 }
 
-func (j *fakeJournal) WriterSettlementCandidates(_ context.Context, limit int) ([]pgstore.WriterSettlementCandidate, error) {
+func (j *fakeJournal) WriterSettlementCandidates(_ context.Context, _ pgstore.WriterSettlementPosition, limit int) ([]pgstore.WriterSettlementCandidate, error) {
 	if limit != settlementLimit {
 		return nil, fmt.Errorf("unexpected limit %d", limit)
 	}
