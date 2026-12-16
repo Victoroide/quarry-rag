@@ -1271,7 +1271,7 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:         "## Checks\n- [ ] a\n\n b `x`\n\n    c `y`\n",
 			wantProblems: []string{"indented code block after ## Checks"},
 		},
-		// #672: list item content columns and block-quoted checklist items.
+		// List item content columns and block-quoted checklist items.
 		row{
 			name:      "a paragraph of an item after a list nested four columns deep is read",
 			text:      "## Checks\n- [ ] a\n    - b\n\n    c `make vet`\n",
@@ -1320,7 +1320,7 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:      "## Checks\n> - [ ] a `x`\n",
 			wantSpans: []string{"x"},
 		},
-		// #675: indented markers after a paragraph stay paragraph text.
+		// Indented markers after a paragraph stay paragraph text.
 		row{
 			name:         "an indented marker after a paragraph opens no list before a setext underline",
 			text:         "## Checks\nb\n    - c\n-\n    d `y`\n",
@@ -1351,7 +1351,110 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantScripts:  []string{"x"},
 			wantProblems: []string{"indented code block after ## Checks"},
 		},
+		// HTML blocks that open on a list marker line and inline raw HTML.
+		row{
+			name:      "a comment on a marker line ends with its item",
+			text:      "## Checks\n- [ ] a\n  - <!-- x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name: "a comment on a nested marker line hides the lines until its end marker",
+			text: "## Checks\n- [ ] a\n  - <!-- x\n    `make vet`\n    -->\n",
+		},
+		row{
+			name:      "a comment on an ordered marker line ends at the next item",
+			text:      "## Checks\n1. <!-- x\n   `make vet`\n2. [ ] b `make lint`\n",
+			wantSpans: []string{"make lint"},
+		},
+		row{
+			name:      "a comment on a marker line in another section ends before the heading",
+			text:      "## Other\n- <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:        "a comment on a marker line ends before a fence at the margin",
+			text:        "## Checks\n- <!-- x\n```sh\nmake lint\n```\n",
+			wantScripts: []string{"make lint"},
+		},
+		row{
+			name: "inline html after a checkbox hides its code span",
+			text: "## Checks\n- [ ] a <!-- `make vet` -->\n",
+		},
+		row{
+			name: "inline html across lines after a checkbox hides its code span",
+			text: "## Checks\n- [ ] <!-- x\n  `make vet`\n  -->\n",
+		},
+		row{
+			name: "a type 6 html block without blank lines holds no checks",
+			text: "## Checks\n<div>\n- [ ] a `x`\n```sh\nmake vet\n```\n</div>\n",
+		},
+		row{
+			name:      "a type 6 html block with blank lines lets an item through",
+			text:      "## Checks\n<div>\n\n- [ ] a `x`\n\n</div>\n",
+			wantSpans: []string{"x"},
+		},
+		// Fenced code blocks inside list items end with the item.
+		row{
+			name:         "a fence in an item ends with the item",
+			text:         "## Checks\n- [ ] a\n  ```sh\n  make vet\nb\n```\n",
+			wantScripts:  []string{"make vet"},
+			wantProblems: []string{"unclosed code block after ## Checks", "unclosed code block after ## Checks"},
+		},
+		row{
+			name:         "a text fence in an item is unclosed when its item ends",
+			text:         "## Checks\n- a\n    ```text\n## Next\n```sh\nx\n```\n",
+			wantProblems: []string{"unclosed code block after ## Checks"},
+		},
+		row{
+			name:        "a fence in an item of another section ends before the guarded heading",
+			text:        "## Other\n- a\n  ```text\n## Checks\n```sh\nx\n```\n",
+			wantScripts: []string{"x"},
+		},
+		row{
+			name:        "a closed fence in an item",
+			text:        "## Checks\n- [ ] a\n  ```sh\n  make vet\n  ```\n",
+			wantScripts: []string{"make vet"},
+		},
+		row{
+			name:        "a closed fence in an item after a gap",
+			text:        "## Checks\n- [ ] a\n\n    ```sh\n    make vet\n    ```\n",
+			wantScripts: []string{"make vet"},
+		},
+		row{
+			name:        "a text fence in an item of a subsection ends before the next guarded heading",
+			text:        "## Checks\n### S\n- a\n    ```text\n## Checks\n```sh\nx\n```\n",
+			wantScripts: []string{"x"},
+		},
+		row{
+			name:         "an unlabeled fence in an item of a subsection ends before the next guarded heading",
+			text:         "## Checks\n###\n*\n    ```\n## Checks\n```sh",
+			wantScripts:  []string{""},
+			wantProblems: []string{"unclosed code block after ## Checks"},
+		},
 	)
+	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<pre>"} {
+		var probs []string
+		if opener == "<pre>" {
+			probs = []string{"HTML pre block after ## Checks"}
+		}
+		tests = append(tests,
+			row{
+				name:         fmt.Sprintf("opener %s on a nested marker line hides the next line", opener),
+				text:         "## Checks\n- [ ] a\n  - " + opener + "\n    `make vet`\n",
+				wantProblems: probs,
+			},
+			row{
+				name:         fmt.Sprintf("opener %s on a marker nested in a plain item hides the next line", opener),
+				text:         "## Checks\n- [ ] a\n  - b\n    - " + opener + "\n      `make vet`\n",
+				wantProblems: probs,
+			},
+			row{
+				name:         fmt.Sprintf("opener %s on an ordered marker hides the next line", opener),
+				text:         "## Checks\n- [ ] a\n  1. " + opener + "\n     `make vet`\n",
+				wantProblems: probs,
+			},
+		)
+	}
 	for _, tc := range lazyMarkerAfterParagraphCases() {
 		tests = append(tests, row{
 			name:         tc.name,
@@ -1637,6 +1740,37 @@ func TestReadMarkdownTree(t *testing.T) {
 		text := "## Checks\n### S\n- a\n  <!-- x\n## Checks\n```sh\nx\n```\n"
 		require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts)
 		require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts)
+	})
+	t.Run("a comment on a marker line in a subsection ends with its item in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n- a\n  - <!-- x\n## Checks\n```sh\nx\n```\n"
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		require.Equal(t, []string{"x"}, tree.scripts)
+		require.Equal(t, []string{"x"}, flat.scripts)
+		require.Empty(t, tree.problems)
+		require.Empty(t, flat.problems)
+	})
+	t.Run("a fence in an item of a subsection ends with the item in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n- a\n    ```text\n## Checks\n```sh\nx\n```\n"
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		require.Equal(t, []string{"x"}, tree.scripts)
+		require.Equal(t, []string{"x"}, flat.scripts)
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed code block after ## Checks")
+		require.Empty(t, flat.problems)
+
+		fuzzInput := "## Checks\n###\n*\n    ```\n## Checks\n```sh"
+		tree = readMarkdownTree("doc.md", fuzzInput, "## Checks")
+		flat = readMarkdownSection("doc.md", fuzzInput, "## Checks")
+		require.Equal(t, []string{""}, flat.scripts)
+		require.Len(t, flat.problems, 1, "%v", flat.problems)
+		require.Contains(t, flat.problems[0], "unclosed code block after ## Checks")
+		require.Equal(t, []string{""}, tree.scripts)
+		require.Len(t, tree.problems, 2, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed code block after ## Checks")
+		require.Contains(t, tree.problems[1], "unclosed code block after ## Checks")
+		require.GreaterOrEqual(t, len(tree.scripts)+len(tree.problems), len(flat.scripts)+len(flat.problems))
 	})
 	t.Run("lists, paragraphs and gaps of a subsection nest a comment the same way in both readers", func(t *testing.T) {
 		for _, text := range parityInputs {
