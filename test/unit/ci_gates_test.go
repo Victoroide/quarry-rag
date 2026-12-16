@@ -1,19 +1,14 @@
 package unit
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/Victoroide/quarry-rag/internal/testutil"
 )
 
 const reporterGatePattern = "./.github/scripts/testreport"
@@ -34,33 +29,39 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 		name        string
 		source      string
 		commandDesc string
-		scripts     func(t *testing.T) []string
+		commands    func(t *testing.T) [][]string
 		match       func([]string) bool
 		defaultAll  bool
 	}
 
-	makeTargetScripts := func(target string) func(t *testing.T) []string {
-		return func(t *testing.T) []string {
+	makeTargetScriptCommands := func(target string) func(t *testing.T) [][]string {
+		return func(t *testing.T) [][]string {
 			t.Helper()
 			recipe, ok := makefileRecipe(makefile, target)
 			require.True(t, ok, "Makefile target %q not found", target)
-			return []string{recipe}
+			return gatePatterns(recipe)
 		}
 	}
 
-	workflowRunScripts := func(source map[string]any, jobName string) func(t *testing.T) []string {
-		return func(t *testing.T) []string {
+	workflowRootCommands := func(source map[string]any, jobName string) func(t *testing.T) [][]string {
+		return func(t *testing.T) [][]string {
 			t.Helper()
-			return rootRunScripts(workflowSteps(t, workflowJob(t, source, jobName)))
+			cmds, problems := workflowCommands(source, workflowJob(t, source, jobName), makefile)
+			require.Empty(t, problems)
+			return commandsInDir(cmds, ".")
 		}
 	}
 
-	dockerStageScripts := func(stageName string) func(t *testing.T) []string {
-		return func(t *testing.T) []string {
+	dockerStageCommands := func(stageName string) func(t *testing.T) [][]string {
+		return func(t *testing.T) [][]string {
 			t.Helper()
 			stage, ok := stages[stageName]
 			require.True(t, ok, "Dockerfile stage %q not found", stageName)
-			return dockerfileRunScripts(stage)
+			var commands [][]string
+			for _, script := range dockerfileRunScripts(stage) {
+				commands = append(commands, gatePatterns(script)...)
+			}
+			return commands
 		}
 	}
 
@@ -69,14 +70,14 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 			name:        "make vet",
 			source:      "Makefile target vet",
 			commandDesc: "`go vet`",
-			scripts:     makeTargetScripts("vet"),
+			commands:    makeTargetScriptCommands("vet"),
 			match:       isGoVetCommand,
 		},
 		{
 			name:        "make lint",
 			source:      "Makefile target lint",
 			commandDesc: "`golangci-lint run`",
-			scripts:     makeTargetScripts("lint"),
+			commands:    makeTargetScriptCommands("lint"),
 			match:       isGolangciLintRunCommand,
 			defaultAll:  true,
 		},
@@ -84,71 +85,64 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 			name:        "make test",
 			source:      "Makefile target test",
 			commandDesc: "`go test -race`",
-			scripts:     makeTargetScripts("test"),
+			commands:    makeTargetScriptCommands("test"),
 			match:       isGoTestRaceCommand,
 		},
 		{
 			name:        "ci lint",
 			source:      "job lint golangci-lint-action args",
 			commandDesc: "`golangci-lint-action` args",
-			scripts: func(t *testing.T) []string {
-				t.Helper()
-				steps := workflowSteps(t, workflowJob(t, workflow, "lint"))
-				inputs := stepInputs(t, stepUsing(t, steps, "golangci/golangci-lint-action"))
-				args, _ := inputs["args"].(string)
-				args = strings.ReplaceAll(strings.ReplaceAll(args, "\r\n", " "), "\n", " ")
-				return []string{"golangci-lint run " + args}
-			},
-			match:      isGolangciLintRunCommand,
-			defaultAll: true,
+			commands:    workflowRootCommands(workflow, "lint"),
+			match:       isGolangciLintRunCommand,
+			defaultAll:  true,
 		},
 		{
 			name:        "ci race",
 			source:      "job test",
 			commandDesc: "`go test -race`",
-			scripts:     workflowRunScripts(workflow, "test"),
+			commands:    workflowRootCommands(workflow, "test"),
 			match:       isGoTestRaceCountOneCommand,
 		},
 		{
 			name:        "ci vulnerabilities",
 			source:      "job govulncheck",
 			commandDesc: "`govulncheck`",
-			scripts:     workflowRunScripts(workflow, "govulncheck"),
+			commands:    workflowRootCommands(workflow, "govulncheck"),
 			match:       isGovulncheckCommand,
 		},
 		{
 			name:        "ci build",
 			source:      "job build",
 			commandDesc: "`go build`",
-			scripts:     workflowRunScripts(workflow, "build"),
+			commands:    workflowRootCommands(workflow, "build"),
 			match:       isGoBuildCommand,
 		},
 		{
 			name:        "codeql build",
 			source:      "CodeQL job analyze",
 			commandDesc: "`go build`",
-			scripts:     workflowRunScripts(codeql, "analyze"),
+			commands:    workflowRootCommands(codeql, "analyze"),
 			match:       isGoBuildCommand,
 		},
 		{
 			name:        "docker test vet",
 			source:      "Dockerfile stage test",
 			commandDesc: "`go vet`",
-			scripts:     dockerStageScripts("test"),
+			commands:    dockerStageCommands("test"),
 			match:       isGoVetCommand,
 		},
 		{
 			name:        "docker test suite",
 			source:      "Dockerfile stage test",
 			commandDesc: "`go test -race`",
-			scripts:     dockerStageScripts("test"),
+			commands:    dockerStageCommands("test"),
 			match:       isGoTestRaceCommand,
 		},
 		{
 			name:        "docker lint",
 			source:      "Dockerfile stage lint",
 			commandDesc: "`golangci-lint run`",
-			scripts:     dockerStageScripts("lint"),
+			commands:    dockerStageCommands("lint"),
 			match:       isGolangciLintRunCommand,
 			defaultAll:  true,
 		},
@@ -156,7 +150,7 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 
 	for _, gate := range gates {
 		t.Run(gate.name, func(t *testing.T) {
-			patterns, matched := extractGatePatterns(gate.scripts(t), gate.match, gate.defaultAll)
+			patterns, matched := extractCommandPatterns(gate.commands(t), gate.match, gate.defaultAll)
 			require.Positive(t, matched, "no %s command in %s", gate.commandDesc, gate.source)
 			var missing []string
 			for _, want := range required {
@@ -169,48 +163,6 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 	}
 }
 
-// rootRunScripts returns the run scripts of steps that execute in the
-// repository root. A step with another working-directory builds a nested module,
-// so its ./... must not satisfy a root-module gate.
-func rootRunScripts(steps []map[string]any) []string {
-	var scripts []string
-	for _, step := range steps {
-		workingDirectory, _ := step["working-directory"].(string)
-		if workingDirectory = strings.TrimSpace(workingDirectory); workingDirectory != "" && path.Clean(workingDirectory) != "." {
-			continue
-		}
-		if run, ok := step["run"].(string); ok && strings.TrimSpace(run) != "" {
-			scripts = append(scripts, run)
-		}
-	}
-	return scripts
-}
-
-func TestRootRunScriptsSkipNestedWorkingDirectories(t *testing.T) {
-	rootStep := map[string]any{"run": "go build ./... ./.github/scripts/testreport"}
-	nestedStep := map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."}
-	dotStep := map[string]any{"working-directory": "./.", "run": "go vet ./..."}
-	emptyStep := map[string]any{"run": "  "}
-	usesStep := map[string]any{"uses": "actions/checkout@v1"}
-
-	scripts := rootRunScripts([]map[string]any{usesStep, rootStep, nestedStep, dotStep, emptyStep})
-	require.Equal(t, []string{"go build ./... ./.github/scripts/testreport", "go vet ./..."}, scripts)
-
-	patterns, matched := extractGatePatterns(scripts, isGoBuildCommand, false)
-	require.Equal(t, 1, matched)
-	require.Contains(t, patterns, "./...")
-
-	missingRoot := map[string]any{"run": "go build ./cmd/..."}
-	scripts = rootRunScripts([]map[string]any{missingRoot, nestedStep})
-	patterns, matched = extractGatePatterns(scripts, isGoBuildCommand, false)
-	require.Equal(t, 1, matched)
-	require.NotContains(t, patterns, "./...", "the nested module's ./... must not count for the root")
-
-	scripts = rootRunScripts([]map[string]any{{"run": "go -C tools/diagrams build ./..."}})
-	_, matched = extractGatePatterns(scripts, isGoBuildCommand, false)
-	require.Zero(t, matched, "go -C is not a package build gate")
-}
-
 // hiddenRootPackages returns sorted ./-prefixed root-module packages skipped by
 // Go's ./... pattern (directories whose path includes a leading "." or "_").
 // Both build.Default.MatchFile and go list evaluate build constraints for the
@@ -218,69 +170,10 @@ func TestRootRunScriptsSkipNestedWorkingDirectories(t *testing.T) {
 // on the current host is omitted from both sets.
 func hiddenRootPackages(t *testing.T) []string {
 	t.Helper()
-	t.Setenv("GOFLAGS", "")
-	t.Setenv("GOWORK", "off")
-
-	root, err := filepath.Abs("../..")
-	require.NoError(t, err)
-	root, err = filepath.EvalSymlinks(root)
-	require.NoError(t, err)
-
-	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	require.NoError(t, err)
-	require.False(t, testutil.HasGoModIgnoreDirective(goMod),
-		"go.mod contains an ignore directive; update this walk to model ignored directories")
-
-	walked, err := walkRootModulePackages(root)
-	require.NoError(t, err)
-
-	listed := listRootModulePackages(t, root)
-
-	hidden, err := diffHiddenPackages(walked, listed)
-	require.NoError(t, err)
+	hidden := hiddenModulePackages(t, ".")
 	require.Contains(t, hidden, reporterGatePattern,
 		"module walk must see hidden package %s", reporterGatePattern)
 	return hidden
-}
-
-func walkRootModulePackages(root string) (map[string]struct{}, error) {
-	files, err := testutil.ModuleGoFiles(root, func(string) bool { return true })
-	if err != nil {
-		return nil, err
-	}
-	walked := make(map[string]struct{}, len(files))
-	for dir := range files {
-		rel, relErr := relativePackagePattern(root, dir)
-		if relErr != nil {
-			return nil, relErr
-		}
-		walked[rel] = struct{}{}
-	}
-	return walked, nil
-}
-
-func listRootModulePackages(t *testing.T, root string) map[string]struct{} {
-	t.Helper()
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-e", "-f", "{{.Dir}}", "./...")
-	cmd.Dir = root
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Run(), "go list failed: %s", stderr.String())
-
-	listed := make(map[string]struct{})
-	for line := range strings.SplitSeq(strings.TrimSpace(stdout.String()), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(line)
-		require.NoError(t, err)
-		pattern, err := relativePackagePattern(root, resolved)
-		require.NoError(t, err)
-		listed[pattern] = struct{}{}
-	}
-	return listed
 }
 
 func relativePackagePattern(root, dir string) (string, error) {
@@ -323,117 +216,16 @@ func diffHiddenPackages(walked, listed map[string]struct{}) ([]string, error) {
 // gatePatterns tokenizes a shell script into commands and their words. It joins
 // backslash-newline continuations outside single quotes, honors single and
 // double quotes, skips shell comments, splits commands on newline, ";", "|",
-// "&&" and "||", and drops leading NAME=value environment assignments.
+// "|&", "&&" and "||", and drops leading NAME=value environment assignments.
 func gatePatterns(script string) [][]string {
-	s := strings.ReplaceAll(script, "\r\n", "\n")
+	tokenized := tokenizeShellCommands(script)
 	var commands [][]string
-	var cmd []string
-	var word strings.Builder
-	inWord := false
-	inSingle := false
-	inDouble := false
-
-	flushWord := func() {
-		if inWord {
-			cmd = append(cmd, word.String())
-			word.Reset()
-			inWord = false
-		}
-	}
-	flushCmd := func() {
-		flushWord()
-		for len(cmd) > 0 && isEnvAssignment(cmd[0]) {
-			cmd = cmd[1:]
-		}
-		if len(cmd) > 0 {
-			commands = append(commands, cmd)
-			cmd = nil
-		}
-	}
-
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inSingle {
-			if c == '\'' {
-				inSingle = false
-			} else {
-				word.WriteByte(c)
-			}
+	for _, cmd := range tokenized {
+		if len(cmd.words) == 0 {
 			continue
 		}
-		if inDouble {
-			if c == '\\' && i+1 < len(s) {
-				next := s[i+1]
-				if next == '\n' {
-					i++
-					continue
-				}
-				if next == '"' || next == '\\' || next == '$' || next == '`' {
-					word.WriteByte(next)
-					i++
-					continue
-				}
-			}
-			if c == '"' {
-				inDouble = false
-			} else {
-				word.WriteByte(c)
-			}
-			continue
-		}
-
-		switch c {
-		case '\\':
-			if i+1 < len(s) {
-				next := s[i+1]
-				if next == '\n' {
-					i++
-					continue
-				}
-				word.WriteByte(next)
-				inWord = true
-				i++
-			} else {
-				word.WriteByte(c)
-				inWord = true
-			}
-		case '\'':
-			inSingle = true
-			inWord = true
-		case '"':
-			inDouble = true
-			inWord = true
-		case ' ', '\t':
-			flushWord()
-		case '#':
-			if !inWord {
-				for i+1 < len(s) && s[i+1] != '\n' {
-					i++
-				}
-			} else {
-				word.WriteByte(c)
-			}
-		case '\n', ';':
-			flushCmd()
-		case '|':
-			flushCmd()
-			if i+1 < len(s) && (s[i+1] == '|' || s[i+1] == '&') {
-				i++
-			}
-		case '&':
-			if i+1 < len(s) && s[i+1] == '&' {
-				flushCmd()
-				i++
-			} else {
-				word.WriteByte(c)
-				inWord = true
-			}
-		default:
-			word.WriteByte(c)
-			inWord = true
-		}
+		commands = append(commands, cmd.words)
 	}
-	flushCmd()
 	return commands
 }
 
@@ -488,18 +280,24 @@ func packagePatterns(words []string) []string {
 }
 
 func extractGatePatterns(scripts []string, match func([]string) bool, defaultAll bool) (patterns []string, matched int) {
+	var commands [][]string
 	for _, script := range scripts {
-		for _, words := range gatePatterns(script) {
-			if !match(words) {
-				continue
-			}
-			matched++
-			pats := packagePatterns(words)
-			if len(pats) == 0 && defaultAll {
-				pats = []string{"./..."}
-			}
-			patterns = append(patterns, pats...)
+		commands = append(commands, gatePatterns(script)...)
+	}
+	return extractCommandPatterns(commands, match, defaultAll)
+}
+
+func extractCommandPatterns(commands [][]string, match func([]string) bool, defaultAll bool) (patterns []string, matched int) {
+	for _, words := range commands {
+		if !match(words) {
+			continue
 		}
+		matched++
+		pats := packagePatterns(words)
+		if len(pats) == 0 && defaultAll {
+			pats = []string{"./..."}
+		}
+		patterns = append(patterns, pats...)
 	}
 	slices.Sort(patterns)
 	return slices.Compact(patterns), matched

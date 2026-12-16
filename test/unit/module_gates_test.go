@@ -1,0 +1,1744 @@
+package unit
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Victoroide/quarry-rag/internal/testutil"
+)
+
+// shellCommand is one tokenized shell command together with its stripped
+// leading NAME=value assignments and the list or pipeline operators immediately
+// preceding and following it ("", "\n", ";", "&&", "||", "|", or "|&"). An
+// assignment-only command has nil words and non-empty assigns.
+type shellCommand struct {
+	assigns []string
+	words   []string
+	prevOp  string
+	nextOp  string
+}
+
+// tokenizeShellCommands tokenizes a shell script into commands with their words,
+// leading NAME=value assignments, and surrounding operators. It joins
+// backslash-newline continuations outside single quotes, honors single and
+// double quotes, skips shell comments, splits commands on newline, ";", "|",
+// "|&", "&&" and "||", and moves leading NAME=value environment assignments
+// into assigns (keeping assignment-only commands with nil words).
+func tokenizeShellCommands(script string) []shellCommand {
+	s := strings.ReplaceAll(script, "\r\n", "\n")
+	var commands []shellCommand
+	var cmd []string
+	var word strings.Builder
+	inWord := false
+	inSingle := false
+	inDouble := false
+	prevOp := ""
+
+	flushWord := func() {
+		if inWord {
+			cmd = append(cmd, word.String())
+			word.Reset()
+			inWord = false
+		}
+	}
+	flushCmd := func(op string) {
+		flushWord()
+		hadWords := len(cmd) > 0
+		if hadWords {
+			var assigns []string
+			for len(cmd) > 0 && isEnvAssignment(cmd[0]) {
+				assigns = append(assigns, cmd[0])
+				cmd = cmd[1:]
+			}
+			var words []string
+			if len(cmd) > 0 {
+				words = cmd
+			}
+			commands = append(commands, shellCommand{
+				assigns: assigns,
+				words:   words,
+				prevOp:  prevOp,
+				nextOp:  op,
+			})
+			cmd = nil
+		}
+		if hadWords {
+			prevOp = op
+		} else if op != "\n" || prevOp == "" {
+			// A newline immediately after an operator (such as "|\n" or "||\n")
+			// continues the same operator; blank lines before the first command
+			// or after a non-newline operator record op.
+			prevOp = op
+		}
+	}
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				word.WriteByte(c)
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(s) {
+				next := s[i+1]
+				if next == '\n' {
+					i++
+					continue
+				}
+				if next == '"' || next == '\\' || next == '$' || next == '`' {
+					word.WriteByte(next)
+					i++
+					continue
+				}
+			}
+			if c == '"' {
+				inDouble = false
+			} else {
+				word.WriteByte(c)
+			}
+			continue
+		}
+
+		switch c {
+		case '\\':
+			if i+1 < len(s) {
+				next := s[i+1]
+				if next == '\n' {
+					i++
+					continue
+				}
+				word.WriteByte(next)
+				inWord = true
+				i++
+			} else {
+				word.WriteByte(c)
+				inWord = true
+			}
+		case '\'':
+			inSingle = true
+			inWord = true
+		case '"':
+			inDouble = true
+			inWord = true
+		case ' ', '\t':
+			flushWord()
+		case '#':
+			if !inWord {
+				for i+1 < len(s) && s[i+1] != '\n' {
+					i++
+				}
+			} else {
+				word.WriteByte(c)
+			}
+		case '\n':
+			flushCmd("\n")
+		case ';':
+			flushCmd(";")
+		case '|':
+			switch {
+			case i+1 < len(s) && s[i+1] == '|':
+				flushCmd("||")
+				i++
+			case i+1 < len(s) && s[i+1] == '&':
+				flushCmd("|&")
+				i++
+			default:
+				flushCmd("|")
+			}
+		case '&':
+			if i+1 < len(s) && s[i+1] == '&' {
+				flushCmd("&&")
+				i++
+			} else {
+				word.WriteByte(c)
+				inWord = true
+			}
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	flushCmd("")
+	return commands
+}
+
+// stepCommand is one shell command of a workflow step and the directory it runs in,
+// relative to the repository root. An empty dir means the directory is unknown.
+type stepCommand struct {
+	dir   string
+	words []string
+}
+
+// workflowCommands resolves the commands of every step of job together with the
+// repository-relative directory each command runs in.
+//
+// Resolution rules:
+//   - For run steps, the starting directory comes from workflow
+//     defaults.run.working-directory, overridden by the job's, overridden by the
+//     step's working-directory (defaults.run applies to run steps only).
+//   - A run step whose effective shell (step shell, else job defaults.run.shell,
+//     else workflow defaults.run.shell) is set to anything other than bash or sh
+//     (or a bash/sh command template such as "bash -e {0}") resolves every
+//     command of that step to unknown ("").
+//   - A plain list-member "cd <path>" with a safe relative path (preceded by
+//     start of script, newline, ";", or "&&" directly after another resolved
+//     cd, followed by end of script, newline, ";", "&&", or "|| exit"/
+//     "|| return", in an and-or list that is not backgrounded with "&") updates
+//     the directory for the rest of the script; any other cd placement, pushd,
+//     popd, non-first-word cd/pushd/popd, shell keyword/wrapper, function
+//     definition, here-document, alias, trap, mapfile/readarray callback, or
+//     command starting with "(" or "{" makes the directory unknown for the
+//     rest of the script.
+//   - go -C <dir> (or --C, -C=, --C=) directly after "go" or its subcommand
+//     applies to that command only, and its -C words are removed so command
+//     matchers see the subcommand directly.
+//   - golangci/golangci-lint-action steps become `golangci-lint run <args>` in
+//     the directory given by inputs["working-directory"] (defaulting to ".").
+//   - make <targets> in the repository root is expanded via
+//     expandWorkflowMakeTarget (preserving go -C commands and raw recipe shell
+//     constructs), with each recipe command resolved through the same directory
+//     helper.
+//   - Any directory containing "${{", shell expansion characters, absolute paths,
+//     or ".." escaping the repository becomes unknown ("").
+func workflowCommands(workflow, job map[string]any, makefile string) (commands []stepCommand, problems []string) {
+	if job == nil {
+		return nil, nil
+	}
+	rawSteps, ok := job["steps"].([]any)
+	if !ok {
+		return nil, nil
+	}
+
+	wfDefaults := defaultsRun(workflow)
+	jobDefaults := defaultsRun(job)
+
+	for _, item := range rawSteps {
+		step, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		if uses, _ := step["uses"].(string); strings.HasPrefix(uses, "golangci/golangci-lint-action@") {
+			inputs, _ := step["with"].(map[string]any)
+			dir := resolveActionWorkingDir(inputs)
+			args, _ := inputs["args"].(string)
+			args = strings.ReplaceAll(strings.ReplaceAll(args, "\r\n", " "), "\n", " ")
+			for _, words := range gatePatterns("golangci-lint run " + args) {
+				commands = append(commands, stepCommand{dir: dir, words: words})
+			}
+			continue
+		}
+
+		run, ok := step["run"].(string)
+		if !ok || strings.TrimSpace(run) == "" {
+			continue
+		}
+
+		dir := resolveStepRunWorkingDir(wfDefaults, jobDefaults, step)
+		if !resolveStepRunShellSupported(wfDefaults, jobDefaults, step) {
+			dir = ""
+		}
+		stepCmds, stepProblems := resolveShellCommands(
+			dir,
+			tokenizeShellCommands(run),
+			true,
+			func(makeDir string, words []string) ([]stepCommand, []string) {
+				return expandWorkflowMake(makeDir, words, makefile)
+			},
+		)
+		commands = append(commands, stepCmds...)
+		problems = append(problems, stepProblems...)
+	}
+
+	return commands, problems
+}
+
+func resolveShellCommands(
+	dir string,
+	cmds []shellCommand,
+	allowCD bool,
+	expandMake func(dir string, words []string) ([]stepCommand, []string),
+) (commands []stepCommand, problems []string) {
+	lastKnownCD := false
+	for i, cmd := range cmds {
+		afterKnownCD := lastKnownCD
+		lastKnownCD = false
+		if hasHeredoc(cmd.assigns) {
+			dir = ""
+		}
+		words := cmd.words
+		if len(words) == 0 {
+			continue
+		}
+		if words[0] == "cd" {
+			if allowCD && !hasUnknownDirArg(words[1:]) && isPlainCDPlacement(cmds, i, afterKnownCD) {
+				dir = resolveCDDir(dir, words[1:])
+				lastKnownCD = dir != ""
+			} else {
+				dir = ""
+			}
+			continue
+		}
+		if words[0] == "pushd" || words[0] == "popd" {
+			dir = ""
+			continue
+		}
+		if makesDirUnknown(words) {
+			dir = ""
+			commands = append(commands, stepCommand{dir: "", words: words})
+			continue
+		}
+		if expandMake != nil && words[0] == "make" && dir == "." {
+			expanded, makeProblems := expandMake(dir, words)
+			commands = append(commands, expanded...)
+			problems = append(problems, makeProblems...)
+			continue
+		}
+		cmdDir, cmdWords := resolveGoChdir(dir, words)
+		commands = append(commands, stepCommand{dir: cmdDir, words: cmdWords})
+	}
+	return commands, problems
+}
+
+// isPlainCDPlacement reports whether the cd at cmds[idx] runs in the script's
+// own shell whenever the commands after it run. It must start its and-or list
+// or follow "&&" directly after another cd that resolved to a known directory
+// (any other command before "&&" may skip it), must not be a pipeline member,
+// may be followed only by "&&" or by "|| exit"/"|| return", and its and-or list
+// must not be backgrounded with "&", which runs the whole list in a subshell.
+func isPlainCDPlacement(cmds []shellCommand, idx int, afterKnownCD bool) bool {
+	cmd := cmds[idx]
+	switch cmd.prevOp {
+	case "", "\n", ";":
+	case "&&":
+		if !afterKnownCD {
+			return false
+		}
+	default:
+		return false
+	}
+	if andOrListBackgrounded(cmds, idx) {
+		return false
+	}
+	switch cmd.nextOp {
+	case "", "\n", ";", "&&":
+		return true
+	case "||":
+		if idx+1 >= len(cmds) {
+			return false
+		}
+		next := cmds[idx+1]
+		if next.prevOp != "||" || len(next.words) == 0 {
+			return false
+		}
+		if next.words[0] != "exit" && next.words[0] != "return" {
+			return false
+		}
+		switch next.nextOp {
+		case "", "\n", ";", "&&":
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+// andOrListBackgrounded reports whether the and-or list containing cmds[idx]
+// runs in the background. The tokenizer keeps a lone "&" inside the words and
+// leading assignments, so any control-operator "&" from cmds[idx] to the end
+// of its list counts.
+func andOrListBackgrounded(cmds []shellCommand, idx int) bool {
+	for j := idx; j < len(cmds); j++ {
+		for _, assign := range cmds[j].assigns {
+			if hasControlAmpersand(assign) {
+				return true
+			}
+		}
+		for _, word := range cmds[j].words {
+			if hasControlAmpersand(word) {
+				return true
+			}
+		}
+		switch cmds[j].nextOp {
+		case "&&", "||", "|", "|&":
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// hasControlAmpersand reports whether word contains an "&" that may act as a
+// background control operator. Redirections "&>"/"&>>" and ">&N"/"<&N"/">&-"/
+// "<&-" (where N is an ASCII digit) are ignored; a bare ">&" or ">&file" still
+// counts conservatively.
+func hasControlAmpersand(word string) bool {
+	for i := range len(word) {
+		if word[i] != '&' {
+			continue
+		}
+		if i+1 < len(word) && word[i+1] == '>' {
+			continue
+		}
+		if i > 0 && (word[i-1] == '>' || word[i-1] == '<') &&
+			i+1 < len(word) && (word[i+1] == '-' || (word[i+1] >= '0' && word[i+1] <= '9')) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// hasHeredoc reports whether any word starts a here-document ("<<", "<<-",
+// "cat<<EOF"). The tokenizer splits a here-document body into commands, so
+// nothing after it can be resolved. A run of exactly three "<" is a
+// here-string, which carries no body; longer runs fail closed.
+func hasHeredoc(words []string) bool {
+	for _, word := range words {
+		run := 0
+		for i := 0; i <= len(word); i++ {
+			if i < len(word) && word[i] == '<' {
+				run++
+				continue
+			}
+			if run >= 2 && run != 3 {
+				return true
+			}
+			run = 0
+		}
+	}
+	return false
+}
+
+// runsCodeArgs reports whether the command takes shell code as an argument that
+// later runs in the script's own shell: an alias, a trap action, or a mapfile
+// or readarray callback (-C).
+func runsCodeArgs(words []string) bool {
+	switch words[0] {
+	case "alias", "trap":
+		return true
+	case "mapfile", "readarray":
+		for _, word := range words[1:] {
+			if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "--") && strings.Contains(word, "C") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasUnknownDirArg(args []string) bool {
+	for _, word := range args {
+		switch word {
+		case "cd", "pushd", "popd":
+			return true
+		}
+	}
+	return false
+}
+
+func makesDirUnknown(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	first := words[0]
+	if strings.HasPrefix(first, "(") || strings.HasPrefix(first, "{") || isFunctionDef(words) ||
+		hasHeredoc(words) || runsCodeArgs(words) {
+		return true
+	}
+	switch first {
+	case "if", "then", "elif", "else", "while", "until", "for", "do", "case",
+		"!", "command", "builtin", "eval", "source", ".", "exec", "function":
+		return true
+	}
+	return hasUnknownDirArg(words[1:])
+}
+
+func isFunctionDef(words []string) bool {
+	first := words[0]
+	if strings.HasSuffix(first, "()") || strings.HasSuffix(first, "(){") || strings.HasSuffix(first, "()(") {
+		return true
+	}
+	return len(words) >= 2 && (words[1] == "()" || strings.HasPrefix(words[1], "()"))
+}
+
+func expandWorkflowMake(dir string, words []string, makefile string) (commands []stepCommand, problems []string) {
+	quoted := strings.Join(words, " ")
+	inv := parseMakeArgs(words[1:])
+	for _, problem := range inv.problems {
+		problems = append(problems, fmt.Sprintf("workflow command %q: %s", quoted, problem))
+	}
+	for _, target := range inv.targets {
+		shellCmds, targetProblems := expandWorkflowMakeTarget(makefile, target, nil)
+		for _, problem := range targetProblems {
+			problems = append(problems, fmt.Sprintf("workflow command %q: %s", quoted, problem))
+		}
+		// expandWorkflowMakeTarget flattens separate recipe lines and
+		// prerequisites, so any cd inside a recipe fails closed (allowCD=false)
+		// while keeping the same unknown-directory rules as workflowCommands.
+		expanded, _ := resolveShellCommands(dir, shellCmds, false, nil)
+		commands = append(commands, expanded...)
+	}
+	return commands, problems
+}
+
+// expandWorkflowMakeTarget returns the raw tokenized shell commands make runs
+// for target in makefile (prerequisites that are targets, then recipe commands,
+// expanding recursive make calls) without stripping go -C or shell wrappers so
+// resolveShellCommands can track nested-module directories and fail closed.
+func expandWorkflowMakeTarget(makefile, target string, running []string) (commands []shellCommand, problems []string) {
+	if slices.Contains(running, target) {
+		return nil, []string{fmt.Sprintf("make target %q runs itself", target)}
+	}
+	prerequisites, recipe, ok := makefileRule(makefile, target)
+	if !ok {
+		return nil, []string{fmt.Sprintf("unknown make target %q", target)}
+	}
+	running = append(slices.Clone(running), target)
+	expand := func(name string) {
+		c, p := expandWorkflowMakeTarget(makefile, name, running)
+		commands = append(commands, c...)
+		problems = append(problems, p...)
+	}
+	for _, prerequisite := range prerequisites {
+		if _, _, isTarget := makefileRule(makefile, prerequisite); isTarget {
+			expand(prerequisite)
+		}
+	}
+	for _, cmd := range tokenizeShellCommands(recipe) {
+		if hasHeredoc(cmd.assigns) || !isMakeCommand(cmd.words) {
+			commands = append(commands, cmd)
+			continue
+		}
+		inv := parseMakeArgs(cmd.words[1:])
+		for _, problem := range inv.problems {
+			problems = append(problems, fmt.Sprintf("make target %q %s", target, problem))
+		}
+		for _, name := range inv.targets {
+			expand(name)
+		}
+	}
+	return commands, problems
+}
+
+type runDefaults struct {
+	workingDir string
+	wdSet      bool
+	wdInvalid  bool
+	shell      string
+	shellSet   bool
+	shellBad   bool
+}
+
+func defaultsRun(container map[string]any) runDefaults {
+	if container == nil {
+		return runDefaults{}
+	}
+	defaults, ok := container["defaults"].(map[string]any)
+	if !ok {
+		return runDefaults{}
+	}
+	run, ok := defaults["run"].(map[string]any)
+	if !ok {
+		return runDefaults{}
+	}
+	wd, wdSet, wdBad := readStringField(run, "working-directory")
+	sh, shSet, shBad := readStringField(run, "shell")
+	return runDefaults{
+		workingDir: wd,
+		wdSet:      wdSet,
+		wdInvalid:  wdBad,
+		shell:      sh,
+		shellSet:   shSet,
+		shellBad:   shBad,
+	}
+}
+
+func readStringField(m map[string]any, key string) (raw string, set, invalid bool) {
+	if m == nil {
+		return "", false, false
+	}
+	val, exists := m[key]
+	if !exists || val == nil {
+		return "", false, false
+	}
+	s, ok := val.(string)
+	if !ok {
+		return "", true, true
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", false, false
+	}
+	return s, true, false
+}
+
+func resolveActionWorkingDir(inputs map[string]any) string {
+	raw, set, invalid := readStringField(inputs, "working-directory")
+	if invalid {
+		return ""
+	}
+	if !set {
+		return "."
+	}
+	return resolveRelativeDir(".", raw)
+}
+
+func resolveStepRunWorkingDir(wfDefaults, jobDefaults runDefaults, step map[string]any) string {
+	raw, invalid := "", false
+	if wfDefaults.wdSet {
+		raw, invalid = wfDefaults.workingDir, wfDefaults.wdInvalid
+	}
+	if jobDefaults.wdSet {
+		raw, invalid = jobDefaults.workingDir, jobDefaults.wdInvalid
+	}
+	if stepRaw, stepSet, stepInvalid := readStringField(step, "working-directory"); stepSet {
+		raw, invalid = stepRaw, stepInvalid
+	}
+	if invalid {
+		return ""
+	}
+	if raw == "" {
+		return "."
+	}
+	return resolveRelativeDir(".", raw)
+}
+
+func resolveStepRunShellSupported(wfDefaults, jobDefaults runDefaults, step map[string]any) bool {
+	raw, invalid := "", false
+	if wfDefaults.shellSet {
+		raw, invalid = wfDefaults.shell, wfDefaults.shellBad
+	}
+	if jobDefaults.shellSet {
+		raw, invalid = jobDefaults.shell, jobDefaults.shellBad
+	}
+	if stepRaw, stepSet, stepInvalid := readStringField(step, "shell"); stepSet {
+		raw, invalid = stepRaw, stepInvalid
+	}
+	if invalid {
+		return false
+	}
+	if raw == "" {
+		return true
+	}
+	return isSupportedPosixShell(raw)
+}
+
+func isSupportedPosixShell(shell string) bool {
+	if strings.Contains(shell, "${{") {
+		return false
+	}
+	fields := strings.Fields(shell)
+	if len(fields) == 0 {
+		return true
+	}
+	switch fields[0] {
+	case "bash", "sh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "/usr/bin/sh":
+	default:
+		return false
+	}
+	if len(fields) == 1 {
+		return true
+	}
+	hasPlaceholder := false
+	for _, arg := range fields[1:] {
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'c') {
+			return false
+		}
+		if arg == "{0}" {
+			hasPlaceholder = true
+		}
+	}
+	return hasPlaceholder
+}
+
+func resolveCDDir(dir string, args []string) string {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], "&><(){}") {
+		return ""
+	}
+	return resolveRelativeDir(dir, args[0])
+}
+
+func resolveRelativeDir(base, target string) string {
+	if base == "" || target == "" {
+		return ""
+	}
+	// Reject absolute paths, Windows drive-letter paths (any second-character
+	// ":" such as "C:" fails closed), expressions, and shell expansions.
+	if strings.HasPrefix(target, "/") ||
+		strings.HasPrefix(target, "\\") ||
+		(len(target) >= 2 && target[1] == ':') ||
+		strings.Contains(target, "${{") ||
+		strings.ContainsAny(target, "$~`") {
+		return ""
+	}
+	joined := path.Clean(path.Join(base, strings.ReplaceAll(target, "\\", "/")))
+	if joined == ".." || strings.HasPrefix(joined, "../") {
+		return ""
+	}
+	return joined
+}
+
+// resolveGoChdir resolves a go -C flag in either position Go accepts (right
+// after "go" or right after the subcommand), applying it only to this command
+// and removing the -C words so gate matchers see the subcommand directly.
+func resolveGoChdir(dir string, words []string) (resolvedDir string, resolvedWords []string) {
+	if len(words) < 2 || words[0] != "go" {
+		return dir, words
+	}
+	if chdir, rest, ok := cutGoChdirFlag(words[1:]); ok {
+		out := make([]string, 0, len(rest)+1)
+		out = append(out, "go")
+		out = append(out, rest...)
+		return resolveRelativeDir(dir, chdir), out
+	}
+	if !strings.HasPrefix(words[1], "-") && len(words) >= 3 {
+		if chdir, rest, ok := cutGoChdirFlag(words[2:]); ok {
+			out := make([]string, 0, len(rest)+2)
+			out = append(out, "go", words[1])
+			out = append(out, rest...)
+			return resolveRelativeDir(dir, chdir), out
+		}
+	}
+	return dir, words
+}
+
+func cutGoChdirFlag(args []string) (dir string, rest []string, ok bool) {
+	if len(args) == 0 {
+		return "", nil, false
+	}
+	first := args[0]
+	switch {
+	case first == "-C" || first == "--C":
+		if len(args) < 2 {
+			return "", nil, true
+		}
+		return args[1], args[2:], true
+	case strings.HasPrefix(first, "-C="):
+		return strings.TrimPrefix(first, "-C="), args[1:], true
+	case strings.HasPrefix(first, "--C="):
+		return strings.TrimPrefix(first, "--C="), args[1:], true
+	default:
+		return "", nil, false
+	}
+}
+
+func commandsInDir(commands []stepCommand, dir string) [][]string {
+	if dir == "" {
+		return nil
+	}
+	clean := path.Clean(dir)
+	var matched [][]string
+	for _, cmd := range commands {
+		if cmd.dir == clean {
+			matched = append(matched, cmd.words)
+		}
+	}
+	return matched
+}
+
+// lastGoCommandDir returns the resolved directory of the last go command.
+func lastGoCommandDir(t *testing.T, commands []stepCommand) string {
+	t.Helper()
+	for i := len(commands) - 1; i >= 0; i-- {
+		if commands[i].words[0] == "go" {
+			return commands[i].dir
+		}
+	}
+	require.Fail(t, "no go command resolved")
+	return ""
+}
+
+// bashForResolverCheck returns the bash on PATH and its major version, or ""
+// where the resolver cannot be checked against bash (Windows, or no bash).
+func bashForResolverCheck(t *testing.T) (bash string, major int) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Log("not checking resolved directories against bash on Windows")
+		return "", 0
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Log("not checking resolved directories against bash: bash is not on PATH")
+		return "", 0
+	}
+	out, err := exec.CommandContext(t.Context(), bash, "-c", `echo "${BASH_VERSINFO[0]}"`).Output()
+	require.NoError(t, err)
+	major, err = strconv.Atoi(strings.TrimSpace(string(out)))
+	require.NoError(t, err)
+	return bash, major
+}
+
+// bashLastGoDir runs script as step.sh with bash -e, as a workflow run step
+// does, from a scratch repository root holding tools/diagrams and an env.sh
+// that changes into it, and returns the root-relative directory of the last go
+// invocation. BASH_ENV defines go as a function that records the directory of
+// each invocation, including in subshells and child bash processes.
+func bashLastGoDir(t *testing.T, bash, script string) string {
+	t.Helper()
+	work := t.TempDir()
+	scratch, err := os.OpenRoot(work)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = scratch.Close() })
+	require.NoError(t, scratch.MkdirAll("repo/tools/diagrams", 0o750))
+	require.NoError(t, scratch.WriteFile("repo/env.sh", []byte("cd tools/diagrams\n"), 0o600))
+	require.NoError(t, scratch.WriteFile("repo/step.sh", []byte(script+"\n"), 0o600))
+	require.NoError(t, scratch.WriteFile("go-dirs.sh", []byte("go() { pwd -P >> \"$GO_DIR_LOG\"; }\n"), 0o600))
+
+	root := filepath.Join(work, "repo")
+	cmd := exec.CommandContext(t.Context(), bash, "-e", "step.sh")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(),
+		"BASH_ENV="+filepath.Join(work, "go-dirs.sh"),
+		"GO_DIR_LOG="+filepath.Join(work, "dirs.log"),
+		"CDPATH=",
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "bash output:\n%s", out)
+
+	data, err := scratch.ReadFile("dirs.log")
+	require.NoError(t, err, "go did not run; bash output:\n%s", out)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	realRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	rel, err := filepath.Rel(realRoot, lines[len(lines)-1])
+	require.NoError(t, err)
+	return filepath.ToSlash(rel)
+}
+
+// hiddenModulePackages returns the ./-prefixed packages of the module rooted at
+// dir (relative to the repository root) that the module's ./... skips.
+func hiddenModulePackages(t *testing.T, dir string) []string {
+	t.Helper()
+	moduleRoot, err := filepath.Abs(filepath.Join("..", "..", filepath.FromSlash(dir)))
+	require.NoError(t, err)
+	hidden, err := hiddenPackagesInDir(t.Context(), moduleRoot)
+	require.NoError(t, err)
+	return hidden
+}
+
+func hiddenPackagesInDir(ctx context.Context, dir string) ([]string, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+
+	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	if testutil.HasGoModIgnoreDirective(goMod) {
+		return nil, errors.New("go.mod contains an ignore directive; update this walk to model ignored directories")
+	}
+
+	walked, err := walkModulePackages(root)
+	if err != nil {
+		return nil, err
+	}
+
+	listed, err := listModulePackages(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+
+	return diffHiddenPackages(walked, listed)
+}
+
+func walkModulePackages(root string) (map[string]struct{}, error) {
+	files, err := testutil.ModuleGoFiles(root, func(string) bool { return true })
+	if err != nil {
+		return nil, err
+	}
+	walked := make(map[string]struct{}, len(files))
+	for dir := range files {
+		rel, relErr := relativePackagePattern(root, dir)
+		if relErr != nil {
+			return nil, relErr
+		}
+		walked[rel] = struct{}{}
+	}
+	return walked, nil
+}
+
+func listModulePackages(ctx context.Context, root string) (map[string]struct{}, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-f", "{{.Dir}}", "./...")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("go list failed in %s: %w: %s", root, err, stderr.String())
+	}
+
+	listed := make(map[string]struct{})
+	for line := range strings.SplitSeq(strings.TrimSpace(stdout.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(line)
+		if err != nil {
+			return nil, err
+		}
+		pattern, err := relativePackagePattern(root, resolved)
+		if err != nil {
+			return nil, err
+		}
+		listed[pattern] = struct{}{}
+	}
+	return listed, nil
+}
+
+func TestWorkflowCommandsResolveDirectories(t *testing.T) {
+	t.Run("step and default working directories", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			workflow map[string]any
+			job      map[string]any
+			makefile string
+			want     []stepCommand
+		}{
+			{
+				name: "root step without working-directory and dot working-directory",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"uses": "actions/checkout@v1"},
+						map[string]any{"run": "go build ./... ./.github/scripts/testreport"},
+						map[string]any{"working-directory": "./.", "run": "go vet ./..."},
+						map[string]any{"run": "  "},
+					},
+				},
+				want: []stepCommand{
+					{dir: ".", words: []string{"go", "build", "./...", "./.github/scripts/testreport"}},
+					{dir: ".", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "step working-directory",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"go", "build", "./..."}},
+				},
+			},
+			{
+				name: "job defaults.run.working-directory applies when step omits one",
+				job: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"working-directory": "tools/diagrams"},
+					},
+					"steps": []any{
+						map[string]any{"run": "go vet ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "workflow default overridden by job default overridden by step",
+				workflow: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"working-directory": "a"},
+					},
+				},
+				job: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"working-directory": "b"},
+					},
+					"steps": []any{
+						map[string]any{"working-directory": "c", "run": "go vet ./..."},
+						map[string]any{"run": "go test ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "c", words: []string{"go", "vet", "./..."}},
+					{dir: "b", words: []string{"go", "test", "./..."}},
+				},
+			},
+			{
+				name: "workflow default with expression is unknown",
+				workflow: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"working-directory": "${{ matrix.dir }}"},
+					},
+				},
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "go vet ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "cd relative path",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "cd tools/diagrams && govulncheck ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"govulncheck", "./..."}},
+				},
+			},
+			{
+				name: "chained cd commands",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "cd tools && cd diagrams; go vet ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "cd back to repository root",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "cd tools/diagrams && cd ../.. && go vet ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: ".", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "cd with || exit and || return keeps resolved directory",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "cd tools/diagrams || exit 1; go vet ./..."},
+						map[string]any{"run": "cd tools/diagrams || return 1; go test ./..."},
+						map[string]any{"run": "cd tools/diagrams ||\n  exit 1\ngovulncheck ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"exit", "1"}},
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"return", "1"}},
+					{dir: "tools/diagrams", words: []string{"go", "test", "./..."}},
+					{dir: "tools/diagrams", words: []string{"exit", "1"}},
+					{dir: "tools/diagrams", words: []string{"govulncheck", "./..."}},
+				},
+			},
+			{
+				name: "bash and sh shells and templates resolve normally and override defaults.run.shell",
+				workflow: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"shell": "pwsh"},
+					},
+				},
+				job: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"shell": "python"},
+					},
+					"steps": []any{
+						map[string]any{"shell": "bash", "run": "cd tools/diagrams && go vet ./..."},
+						map[string]any{"shell": "sh", "run": "go -C tools/diagrams test ./..."},
+						map[string]any{"shell": "bash -e {0}", "working-directory": "tools/diagrams", "run": "govulncheck ./..."},
+						map[string]any{"shell": "bash --noprofile --norc -eo pipefail {0}", "run": "go build ./..."},
+						map[string]any{"shell": "/bin/sh -e {0}", "run": "go vet ./..."},
+						map[string]any{
+							"uses": "golangci/golangci-lint-action@v9",
+							"with": map[string]any{"working-directory": "tools/diagrams"},
+						},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "test", "./..."}},
+					{dir: "tools/diagrams", words: []string{"govulncheck", "./..."}},
+					{dir: ".", words: []string{"go", "build", "./..."}},
+					{dir: ".", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"golangci-lint", "run"}},
+				},
+			},
+			{
+				name: "cd escaping repository is unknown",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "cd ../x && go vet ./..."},
+					},
+				},
+				want: []stepCommand{
+					{dir: "", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "go -C forms in both accepted positions apply only to that command",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{
+							"run": strings.Join([]string{
+								"go -C tools/diagrams vet ./...",
+								"go --C tools/diagrams vet ./...",
+								"go -C=tools/diagrams vet ./...",
+								"go --C=tools/diagrams vet ./...",
+								"go vet -C tools/diagrams ./...",
+								"go vet --C=tools/diagrams ./...",
+								"go vet ./...",
+							}, "\n"),
+						},
+					},
+				},
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+					{dir: ".", words: []string{"go", "vet", "./..."}},
+				},
+			},
+			{
+				name: "golangci-lint-action resolves its working-directory input and ignores defaults.run",
+				job: map[string]any{
+					"defaults": map[string]any{
+						"run": map[string]any{"working-directory": "ignored/by/uses"},
+					},
+					"steps": []any{
+						map[string]any{
+							"uses": "golangci/golangci-lint-action@v9",
+							"with": map[string]any{
+								"working-directory": "tools/diagrams",
+								"args":              "--config=../../.golangci.yml ./... ./_x",
+							},
+						},
+					},
+				},
+				want: []stepCommand{
+					{
+						dir:   "tools/diagrams",
+						words: []string{"golangci-lint", "run", "--config=../../.golangci.yml", "./...", "./_x"},
+					},
+				},
+			},
+			{
+				name: "make diagrams-check expands recipe commands with go -C",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "make diagrams-check"},
+					},
+				},
+				makefile: "diagrams-check:\n\tgo -C tools/diagrams test ./...\n\tgo -C tools/diagrams run . -check\n",
+				want: []stepCommand{
+					{dir: "tools/diagrams", words: []string{"go", "test", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "run", ".", "-check"}},
+				},
+			},
+			{
+				name: "make target expands prerequisites and recursive make with go -C",
+				job: map[string]any{
+					"steps": []any{
+						map[string]any{"run": "make ci"},
+					},
+				},
+				makefile: "ci: vet\n\t$(MAKE) diagrams-check\nvet:\n\tgo vet ./...\ndiagrams-check:\n\tgo -C tools/diagrams test ./...\n",
+				want: []stepCommand{
+					{dir: ".", words: []string{"go", "vet", "./..."}},
+					{dir: "tools/diagrams", words: []string{"go", "test", "./..."}},
+				},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got, problems := workflowCommands(tt.workflow, tt.job, tt.makefile)
+				require.Empty(t, problems)
+				require.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("unknown directory changes fail closed for the rest of the script", func(t *testing.T) {
+		scripts := []struct {
+			name   string
+			script string
+		}{
+			{name: "cd variable", script: `cd "$DIR" && go vet ./...`},
+			{name: "cd tilde", script: "cd ~/x && go vet ./..."},
+			{name: "cd absolute", script: "cd /abs && go vet ./..."},
+			{name: "cd previous", script: "cd - && go vet ./..."},
+			{name: "cd bare", script: "cd && go vet ./..."},
+			{name: "cd with flag", script: "cd -P tools/diagrams && go vet ./..."},
+			{name: "cd backquote", script: "cd `pwd` && go vet ./..."},
+			{name: "cd backgrounded", script: "cd tools/diagrams&\ngo vet ./..."},
+			{name: "pushd", script: "pushd tools/diagrams && go vet ./..."},
+			{name: "popd", script: "popd && go vet ./..."},
+			{name: "subshell", script: "(cd tools/diagrams && go vet ./...)"},
+			{name: "brace group", script: "{ cd tools/diagrams; go vet ./...; }"},
+			{name: "relative cd after unknown stays unknown", script: `cd "$DIR" && cd tools/diagrams && go vet ./...`},
+			{name: "if conditional cd", script: "if true; then cd tools/diagrams; fi; go vet ./..."},
+			{name: "command wrapper cd", script: "command cd tools/diagrams && go vet ./..."},
+			{name: "builtin wrapper cd", script: "builtin cd tools/diagrams && go vet ./..."},
+			{name: "for loop cd", script: "for d in tools/diagrams; do cd $d; done; go vet ./..."},
+			{name: "while loop cd", script: "while false; do cd tools/diagrams; done; go vet ./..."},
+			{name: "until loop cd", script: "until true; do cd tools/diagrams; done; go vet ./..."},
+			{name: "case cd", script: "case x in x) cd tools/diagrams;; esac; go vet ./..."},
+			{name: "negated cd", script: "! cd tools/diagrams; go vet ./..."},
+			{name: "eval cd", script: "eval cd tools/diagrams; go vet ./..."},
+			{name: "source script", script: "source ./env.sh && go vet ./..."},
+			{name: "dot script", script: ". ./env.sh && go vet ./..."},
+			{name: "exec wrapper", script: "exec sh -c 'cd tools/diagrams'; go vet ./..."},
+			{name: "function keyword", script: "function f { cd tools/diagrams; }; f; go vet ./..."},
+			{name: "function definition", script: "f() { cd tools/diagrams; }; f; go vet ./..."},
+			{name: "function definition spaced parens", script: "f () { cd tools/diagrams; }; f; go vet ./..."},
+			{name: "function definition compact brace", script: "f(){ cd tools/diagrams; }; f; go vet ./..."},
+			{name: "cd outside first position", script: "time cd tools/diagrams; go vet ./..."},
+			{name: "pushd outside first position", script: "time pushd tools/diagrams; go vet ./..."},
+			{name: "popd outside first position", script: "time popd; go vet ./..."},
+			{name: "cd piped to true", script: "cd tools/diagrams | true; go vet ./..."},
+			{name: "cd piped stderr to true", script: "cd tools/diagrams |& true; go vet ./..."},
+			{name: "cd or-list to another cd", script: "cd tools/diagrams || cd x; go vet ./..."},
+			{name: "cd or-list to piped exit", script: "cd tools/diagrams || exit 1 | cat; go vet ./..."},
+			{name: "cd or-list to env assignment before exit", script: "cd tools/diagrams || FOO=1; exit 1; go vet ./..."},
+		}
+		for _, tt := range scripts {
+			t.Run(tt.name, func(t *testing.T) {
+				job := map[string]any{
+					"steps": []any{
+						map[string]any{"run": tt.script},
+					},
+				}
+				got, problems := workflowCommands(nil, job, "")
+				require.Empty(t, problems)
+				require.Empty(t, commandsInDir(got, "."))
+				require.Empty(t, commandsInDir(got, "tools/diagrams"))
+				for _, cmd := range got {
+					require.Empty(t, cmd.dir, "expected unknown directory for %v", cmd.words)
+				}
+			})
+		}
+
+		t.Run("cd preceded by pipeline or or-list fails closed for following commands", func(t *testing.T) {
+			cases := []struct {
+				name   string
+				script string
+			}{
+				{name: "pipe into cd", script: "true | cd tools/diagrams; go vet ./..."},
+				{name: "pipe stderr into cd", script: "true |& cd tools/diagrams; go vet ./..."},
+				{name: "multiline pipe into cd", script: "true |\n  cd tools/diagrams; go vet ./..."},
+				{name: "or-list into cd", script: "false || cd tools/diagrams; go vet ./..."},
+			}
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					job := map[string]any{
+						"steps": []any{
+							map[string]any{"run": tt.script},
+						},
+					}
+					got, problems := workflowCommands(nil, job, "")
+					require.Empty(t, problems)
+					_, matchedRoot := extractCommandPatterns(commandsInDir(got, "."), isGoVetCommand, false)
+					require.Zero(t, matchedRoot, "go vet after non-plain cd must not count for root")
+					_, matchedNested := extractCommandPatterns(commandsInDir(got, "tools/diagrams"), isGoVetCommand, false)
+					require.Zero(t, matchedNested, "go vet after non-plain cd must not count for nested module")
+					var sawVet bool
+					for _, cmd := range got {
+						if isGoVetCommand(cmd.words) {
+							sawVet = true
+							require.Empty(t, cmd.dir)
+						}
+					}
+					require.True(t, sawVet)
+				})
+			}
+		})
+
+		t.Run("every construct that can hold a cd resolves the last go command as bash runs it or unknown", func(t *testing.T) {
+			// want is the resolved directory of the script's last go command ("" is
+			// unknown); bash is the directory bash -e actually runs it in, checked
+			// below where bash is available. minBash is the bash major version the
+			// script needs.
+			cases := []struct {
+				name    string
+				script  string
+				want    string
+				bash    string
+				minBash int
+			}{
+				{name: "plain cd line", script: "cd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd and-list with stderr redirect", script: "cd tools/diagrams && go vet ./... 2>&1", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd and-list closing stderr fd", script: "cd tools/diagrams && go vet ./... 2>&-", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd and-list with input fd dup", script: "cd tools/diagrams && go vet ./... <&0", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd and-list redirecting both streams", script: "cd tools/diagrams && go vet ./... &>/dev/null", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd and-list appending both streams", script: "cd tools/diagrams && go vet ./... &>>/dev/null", want: "tools/diagrams", bash: "tools/diagrams", minBash: 4},
+				{name: "cd and-list with leading assignment", script: "cd tools/diagrams && FOO=1 go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "plain assignment between cd lines", script: "cd tools\nX=1\ncd diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd chain", script: "cd tools && cd diagrams && go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd or exit", script: "cd tools/diagrams || exit 1\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "here-string before cd", script: "read -r -a x <<< \"$Y\"; cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "background job before cd", script: "sleep 0 &\ncd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "background go after plain cd", script: "cd tools/diagrams; go vet ./... &\nwait", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "command substitution", script: "x=$(cd tools/diagrams && pwd); go vet ./...", want: ".", bash: "."},
+				{name: "quoted command substitution", script: "echo \"$(cd tools/diagrams && pwd)\"; go vet ./...", want: ".", bash: "."},
+				{name: "backquote substitution", script: "echo `cd tools/diagrams`; go vet ./...", want: ".", bash: "."},
+				{name: "process substitution", script: "cat <(cd tools/diagrams && pwd); go vet ./...", want: ".", bash: "."},
+				{name: "child shell", script: "bash -c 'cd tools/diagrams'; go vet ./...", want: ".", bash: "."},
+				{name: "and-or list ending in background", script: "cd tools/diagrams && go vet ./... &\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "and-or list ending in background on a continued line", script: "cd tools/diagrams &&\n  go vet ./... &\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "background in the middle of a line", script: "cd tools/diagrams && go vet ./... & go test ./...\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "background operator glued to next word", script: "cd tools/diagrams && go vet ./... &wait\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "background operator glued on both sides", script: "cd tools/diagrams && go vet ./...&true\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "backgrounded assignment-only member", script: "cd tools/diagrams && FOO=1&\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "backgrounded multiple assignments", script: "cd tools/diagrams && FOO=1 BAR=2&\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "backgrounded assignment glued to next word", script: "cd tools/diagrams && FOO=1&true\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "backgrounded leading assignment before command", script: "cd tools/diagrams && FOO=1& go vet ./...\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "fd redirect followed by background operator", script: "cd tools/diagrams && go vet ./... 2>&1&\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "cd or exit in background", script: "cd tools/diagrams || exit 1 &\ngo vet ./...", want: "", bash: "."},
+				{name: "cd chain in background", script: "cd tools && cd diagrams &\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "background brace group", script: "{ cd tools/diagrams; } &\nwait\ngo vet ./...", want: "", bash: "."},
+				{name: "both-stream redirect fails closed", script: "cd tools/diagrams && go vet ./... >& /dev/null", want: "", bash: "tools/diagrams"},
+				{name: "both-stream redirect with file fails closed", script: "cd tools/diagrams && go vet ./... >&/dev/null", want: "", bash: "tools/diagrams"},
+				{name: "heredoc body", script: "cat <<EOF\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "tab-stripped heredoc body", script: "cat <<-EOF\n\tcd tools/diagrams\n\tEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "quoted heredoc body", script: "cat <<'EOF'\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "unspaced heredoc body", script: "cat<<EOF\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "heredoc attached to assignment-only command", script: "FOO=x<<EOF\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "heredoc attached to leading assignment", script: "FOO=x<<EOF cat\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "heredoc after a resolved cd", script: "cd tools && cat <<EOF\ncd diagrams\nEOF\ngo vet ./...", want: "", bash: "tools"},
+				{name: "heredoc run by a child shell", script: "bash <<EOF\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "."},
+				{name: "heredoc sourced into this shell", script: "source /dev/stdin <<EOF\ncd tools/diagrams\nEOF\ngo vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "failed test guards cd", script: "test -d nope && cd tools/diagrams; go vet ./...", want: "", bash: "."},
+				{name: "assignment with command substitution guards cd", script: "cd tools\nX=$(false) && cd diagrams\ngo vet ./...", want: "", bash: "tools"},
+				{name: "passed test guards cd", script: "test -d tools && cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "true guards cd", script: "true && cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "or-list into cd", script: "false || cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "subshell", script: "(cd tools/diagrams && go vet ./...); go vet ./...", want: "", bash: "."},
+				{name: "spaced subshell", script: "( cd tools/diagrams ); go vet ./...", want: "", bash: "."},
+				{name: "brace group", script: "{ cd tools/diagrams; }; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "function", script: "f() { cd tools/diagrams; }; f; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "function keyword", script: "function f { cd tools/diagrams; }; f; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "function with subshell body", script: "f() ( cd tools/diagrams ); f; go vet ./...", want: "", bash: "."},
+				{name: "function shadowing cd", script: "cd() { :; }; cd tools/diagrams; go vet ./...", want: "", bash: "."},
+				{name: "case arm", script: "case x in x) cd tools/diagrams;; esac; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "if branch taken", script: "if true; then cd tools/diagrams; fi; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "if branch skipped", script: "if false; then cd tools/diagrams; fi; go vet ./...", want: "", bash: "."},
+				{name: "multiline if", script: "if true; then\n  cd tools/diagrams\nfi\ngo vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "for loop", script: "for d in tools/diagrams; do cd $d; done; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "while loop", script: "while false; do cd tools/diagrams; done; go vet ./...", want: "", bash: "."},
+				{name: "until loop", script: "until true; do cd tools/diagrams; done; go vet ./...", want: "", bash: "."},
+				{name: "select loop", script: "select x in a; do cd tools/diagrams; break; done <<< 1\ngo vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "cd piped", script: "cd tools/diagrams | true; go vet ./...", want: "", bash: "."},
+				{name: "pipe into cd", script: "true | cd tools/diagrams; go vet ./...", want: "", bash: "."},
+				{name: "multiline pipe into cd", script: "true |\n  cd tools/diagrams\ngo vet ./...", want: "", bash: "."},
+				{name: "cd piped with stderr", script: "cd tools/diagrams |& true; go vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "lastpipe runs the last member here", script: "shopt -s lastpipe\ntrue | cd tools/diagrams\ngo vet ./...", want: "", bash: "tools/diagrams", minBash: 5},
+				{name: "coproc", script: "coproc cd tools/diagrams\ngo vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "time", script: "time cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "negation", script: "! cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "command wrapper", script: "command cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "builtin wrapper", script: "builtin cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "eval", script: "eval cd tools/diagrams; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "quoted eval", script: "eval \"cd tools/diagrams\"; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "source", script: "source ./env.sh; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "dot", script: ". ./env.sh; go vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "alias", script: "shopt -s expand_aliases\nalias c='cd tools/diagrams'\nc\ngo vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "debug trap", script: "trap 'cd tools/diagrams' DEBUG\ngo vet ./...", want: "", bash: "tools/diagrams"},
+				// bash appends the index and the line to a callback; -t keeps the
+				// line's newline from ending the callback's trailing comment.
+				{name: "mapfile callback", script: "mapfile -t -c 1 -C 'cd tools/diagrams #' lines <<< x\ngo vet ./...", want: "", bash: "tools/diagrams", minBash: 4},
+				{name: "readarray clustered callback", script: "readarray -tC 'cd tools/diagrams #' -c 1 lines <<< x\ngo vet ./...", want: "", bash: "tools/diagrams", minBash: 4},
+			}
+
+			bash, bashMajor := bashForResolverCheck(t)
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					require.True(t, tt.want == "" || tt.want == tt.bash,
+						"a resolved directory must be the one bash uses")
+					job := map[string]any{
+						"steps": []any{
+							map[string]any{"run": tt.script},
+						},
+					}
+					got, problems := workflowCommands(nil, job, "")
+					require.Empty(t, problems)
+					require.Equal(t, tt.want, lastGoCommandDir(t, got))
+
+					if bash == "" || bashMajor < max(tt.minBash, 3) {
+						return
+					}
+					require.Equal(t, tt.bash, bashLastGoDir(t, bash, tt.script))
+				})
+			}
+		})
+
+		t.Run("non-bash or non-sh shell resolves every command to unknown", func(t *testing.T) {
+			cases := []struct {
+				name     string
+				workflow map[string]any
+				job      map[string]any
+			}{
+				{
+					name: "step shell pwsh",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell": "pwsh",
+								"run":   "Set-Location tools/diagrams; go vet ./...",
+							},
+						},
+					},
+				},
+				{
+					name: "step shell powershell with working-directory and go -C",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell":             "powershell",
+								"working-directory": "tools/diagrams",
+								"run":               "sl tools/diagrams; go -C tools/diagrams vet ./...",
+							},
+						},
+					},
+				},
+				{
+					name: "step shell cmd",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell": "cmd",
+								"run":   "chdir tools/diagrams && go vet ./...",
+							},
+						},
+					},
+				},
+				{
+					name: "step shell python",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell": "python",
+								"run":   "import os; os.chdir('tools/diagrams')",
+							},
+						},
+					},
+				},
+				{
+					name: "step shell expression",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell": "${{ matrix.shell }}",
+								"run":   "go vet ./...",
+							},
+						},
+					},
+				},
+				{
+					name: "step shell bash -c template",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell": "bash -c 'python {0}'",
+								"run":   "go vet ./...",
+							},
+						},
+					},
+				},
+				{
+					name: "step shell non-string",
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{
+								"shell": 123,
+								"run":   "go vet ./...",
+							},
+						},
+					},
+				},
+				{
+					name: "workflow defaults.run.shell pwsh",
+					workflow: map[string]any{
+						"defaults": map[string]any{
+							"run": map[string]any{"shell": "pwsh"},
+						},
+					},
+					job: map[string]any{
+						"steps": []any{
+							map[string]any{"run": "Set-Location tools/diagrams; go vet ./..."},
+						},
+					},
+				},
+				{
+					name: "job defaults.run.shell python overrides workflow bash",
+					workflow: map[string]any{
+						"defaults": map[string]any{
+							"run": map[string]any{"shell": "bash"},
+						},
+					},
+					job: map[string]any{
+						"defaults": map[string]any{
+							"run": map[string]any{"shell": "python"},
+						},
+						"steps": []any{
+							map[string]any{"run": "go vet ./..."},
+						},
+					},
+				},
+			}
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					got, problems := workflowCommands(tt.workflow, tt.job, "")
+					require.Empty(t, problems)
+					require.NotEmpty(t, got)
+					require.Empty(t, commandsInDir(got, "."))
+					require.Empty(t, commandsInDir(got, "tools/diagrams"))
+					for _, cmd := range got {
+						require.Empty(t, cmd.dir, "expected unknown directory for %v", cmd.words)
+					}
+				})
+			}
+		})
+
+		t.Run("expandWorkflowMake fails closed on shell keywords and wrappers in recipes", func(t *testing.T) {
+			cases := []struct {
+				name     string
+				makefile string
+			}{
+				{
+					name:     "if conditional cd in recipe",
+					makefile: "check:\n\tif true; then cd tools/diagrams; fi; go vet ./...\n",
+				},
+				{
+					name:     "command wrapper cd in recipe",
+					makefile: "check:\n\tcommand cd tools/diagrams && go vet ./...\n",
+				},
+				{
+					name:     "subshell in recipe",
+					makefile: "check:\n\t(cd tools/diagrams; go vet ./...)\n\tgo vet ./...\n",
+				},
+				{
+					name:     "assignment heredoc in recipe",
+					makefile: "check:\n\tFOO=x<<EOF\n\tcd tools/diagrams\n\tEOF\n\tgo vet ./...\n",
+				},
+			}
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					job := map[string]any{
+						"steps": []any{
+							map[string]any{"run": "make check"},
+						},
+					}
+					got, problems := workflowCommands(nil, job, tt.makefile)
+					require.Empty(t, problems)
+					require.Empty(t, commandsInDir(got, "."))
+					require.Empty(t, commandsInDir(got, "tools/diagrams"))
+					var sawVet bool
+					for _, cmd := range got {
+						require.Empty(t, cmd.dir, "expected unknown directory for %v", cmd.words)
+						if isGoVetCommand(cmd.words) {
+							sawVet = true
+						}
+					}
+					require.True(t, sawVet)
+				})
+			}
+		})
+	})
+
+	t.Run("tokenizeShellCommands preserves surrounding operators", func(t *testing.T) {
+		script := "a && b | c |& d ||\n  e; FOO=1\nf"
+		got := tokenizeShellCommands(script)
+		want := []shellCommand{
+			{words: []string{"a"}, prevOp: "", nextOp: "&&"},
+			{words: []string{"b"}, prevOp: "&&", nextOp: "|"},
+			{words: []string{"c"}, prevOp: "|", nextOp: "|&"},
+			{words: []string{"d"}, prevOp: "|&", nextOp: "||"},
+			{words: []string{"e"}, prevOp: "||", nextOp: ";"},
+			{assigns: []string{"FOO=1"}, prevOp: ";", nextOp: "\n"},
+			{words: []string{"f"}, prevOp: "\n", nextOp: ""},
+		}
+		require.Equal(t, want, got)
+		require.Equal(t, [][]string{{"a"}, {"b"}, {"c"}, {"d"}, {"e"}, {"f"}}, gatePatterns(script))
+		require.Nil(t, gatePatterns("FOO=1"))
+	})
+
+	t.Run("root gate filtering keeps nested builds out of root", func(t *testing.T) {
+		rootStep := map[string]any{"run": "go build ./... ./.github/scripts/testreport"}
+		nestedStep := map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."}
+		dotStep := map[string]any{"working-directory": "./.", "run": "go vet ./..."}
+		emptyStep := map[string]any{"run": "  "}
+		usesStep := map[string]any{"uses": "actions/checkout@v1"}
+
+		cmds, problems := workflowCommands(nil, map[string]any{
+			"steps": []any{usesStep, rootStep, nestedStep, dotStep, emptyStep},
+		}, "")
+		require.Empty(t, problems)
+		rootCmds := commandsInDir(cmds, ".")
+		patterns, matched := extractCommandPatterns(rootCmds, isGoBuildCommand, false)
+		require.Equal(t, 1, matched)
+		require.Equal(t, []string{"./...", reporterGatePattern}, patterns)
+
+		missingRoot := map[string]any{"run": "go build ./cmd/..."}
+		cmds, problems = workflowCommands(nil, map[string]any{
+			"steps": []any{missingRoot, nestedStep},
+		}, "")
+		require.Empty(t, problems)
+		patterns, matched = extractCommandPatterns(commandsInDir(cmds, "."), isGoBuildCommand, false)
+		require.Equal(t, 1, matched)
+		require.NotContains(t, patterns, "./...", "the nested module's ./... must not count for the root")
+
+		cmds, problems = workflowCommands(nil, map[string]any{
+			"steps": []any{map[string]any{"run": "go -C tools/diagrams build ./..."}},
+		}, "")
+		require.Empty(t, problems)
+		_, matched = extractCommandPatterns(commandsInDir(cmds, "."), isGoBuildCommand, false)
+		require.Zero(t, matched, "go -C into a nested module is not a root build gate")
+		nestedPatterns, nestedMatched := extractCommandPatterns(commandsInDir(cmds, "tools/diagrams"), isGoBuildCommand, false)
+		require.Equal(t, 1, nestedMatched)
+		require.Equal(t, []string{"./..."}, nestedPatterns)
+	})
+
+	t.Run("golangci-lint-action patterns in nested module", func(t *testing.T) {
+		job := map[string]any{
+			"steps": []any{
+				map[string]any{
+					"uses": "golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a",
+					"with": map[string]any{
+						"working-directory": "tools/diagrams",
+						"args":              "--config=../../.golangci.yml ./... ./_x",
+					},
+				},
+			},
+		}
+		cmds, problems := workflowCommands(nil, job, "")
+		require.Empty(t, problems)
+		patterns, matched := extractCommandPatterns(commandsInDir(cmds, "tools/diagrams"), isGolangciLintRunCommand, true)
+		require.Equal(t, 1, matched)
+		require.Equal(t, []string{"./...", "./_x"}, patterns)
+	})
+
+	t.Run("missing make target surfaces a problem", func(t *testing.T) {
+		job := map[string]any{
+			"steps": []any{
+				map[string]any{"run": "make missing-target"},
+			},
+		}
+		_, problems := workflowCommands(nil, job, "vet:\n\tgo vet ./...\n")
+		require.NotEmpty(t, problems)
+		require.Contains(t, strings.Join(problems, "\n"), `unknown make target "missing-target"`)
+	})
+
+	t.Run("dry-run make and recursive make cycle surface problems", func(t *testing.T) {
+		dryRunJob := map[string]any{
+			"steps": []any{
+				map[string]any{"run": "make -n diagrams-check"},
+			},
+		}
+		cmds, problems := workflowCommands(nil, dryRunJob, "diagrams-check:\n\tgo -C tools/diagrams test ./...\n")
+		require.Empty(t, cmds)
+		require.Contains(t, strings.Join(problems, "\n"), "runs no recipe")
+
+		cycleJob := map[string]any{
+			"steps": []any{
+				map[string]any{"run": "make a"},
+			},
+		}
+		_, cycleProblems := workflowCommands(nil, cycleJob, "a:\n\t$(MAKE) b\nb:\n\t$(MAKE) a\n")
+		require.Contains(t, strings.Join(cycleProblems, "\n"), `make target "a" runs itself`)
+	})
+
+	t.Run("step overrides unknown workflow default and malformed go -C fails closed", func(t *testing.T) {
+		workflow := map[string]any{
+			"defaults": map[string]any{
+				"run": map[string]any{"working-directory": "${{ matrix.dir }}"},
+			},
+		}
+		job := map[string]any{
+			"steps": []any{
+				map[string]any{
+					"working-directory": "tools/diagrams",
+					"run":               "go vet ./...\ngo -C\ngo vet -C ../other ./...\ngo vet -C ../../../outside ./...",
+				},
+			},
+		}
+		cmds, problems := workflowCommands(workflow, job, "")
+		require.Empty(t, problems)
+		require.Equal(t, []stepCommand{
+			{dir: "tools/diagrams", words: []string{"go", "vet", "./..."}},
+			{dir: "", words: []string{"go"}},
+			{dir: "tools/other", words: []string{"go", "vet", "./..."}},
+			{dir: "", words: []string{"go", "vet", "./..."}},
+		}, cmds)
+	})
+}
+
+func FuzzWorkflowCommands(f *testing.F) {
+	for _, seed := range []struct {
+		wd     string
+		script string
+	}{
+		{"", "go vet ./..."},
+		{"tools/diagrams", "go build ./..."},
+		{"${{ matrix.dir }}", "cd tools && go vet ./..."},
+		{".", "cd tools/diagrams && govulncheck ./..."},
+		{".", "(cd tools/diagrams && go vet ./...)"},
+		{".", "go -C tools/diagrams vet ./..."},
+		{".", "go vet -C=tools/diagrams ./..."},
+		{".", "cd ../x && go -C tools/diagrams test ./..."},
+		{".", "if true; then cd tools/diagrams; fi; go vet ./..."},
+		{".", "cd tools/diagrams | true; go vet ./..."},
+		{".", "cd tools/diagrams || exit 1; go vet ./..."},
+		{".", "f() { cd tools/diagrams; }; f; go vet ./..."},
+		{".", "cd tools/diagrams && go vet ./... &\nwait\ngo vet ./..."},
+		{".", "cd tools/diagrams && go vet ./... &wait\nwait\ngo vet ./..."},
+		{".", "cd tools/diagrams && FOO=1&\nwait\ngo vet ./..."},
+		{".", "cat <<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
+		{".", "FOO=x<<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
+	} {
+		f.Add(seed.wd, seed.script)
+	}
+	f.Fuzz(func(t *testing.T, wd, script string) {
+		job := map[string]any{
+			"steps": []any{
+				map[string]any{"working-directory": wd, "run": script},
+			},
+		}
+		got, problems := workflowCommands(nil, job, "")
+		again, problemsAgain := workflowCommands(nil, job, "")
+		require.Equal(t, got, again, "resolver is not deterministic")
+		require.Equal(t, problems, problemsAgain, "resolver problems are not deterministic")
+		require.Empty(t, commandsInDir(got, ""))
+		for _, cmd := range got {
+			require.NotEmpty(t, cmd.words)
+			if cmd.dir == "" {
+				continue
+			}
+			require.Equal(t, path.Clean(cmd.dir), cmd.dir)
+			require.False(t, strings.HasPrefix(cmd.dir, "/"))
+			require.NotEqual(t, "..", cmd.dir)
+			require.False(t, strings.HasPrefix(cmd.dir, "../"))
+		}
+	})
+}
