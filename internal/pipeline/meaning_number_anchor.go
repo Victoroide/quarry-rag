@@ -14,6 +14,14 @@ const (
 	anchorEdge
 )
 
+// edgeSide tells which text edges a number's window reaches.
+type edgeSide uint8
+
+const (
+	edgeStart edgeSide = 1 << iota
+	edgeEnd
+)
+
 // boundNumberAnchors sets the anchor windows of the eligible numbers while
 // line separators are still in place. Each window holds up to
 // numberAnchorWidth runes of the number's own clause. A left window that
@@ -43,9 +51,16 @@ func (x *meaningSignals) boundNumberAnchors() {
 			}
 			t.right, right = anchorEnd(x.runes, t.end, 2*numberAnchorWidth-(t.valueStart()-t.left)-space)
 		case left == anchorEdge && right == anchorFull:
-			t.right, _ = anchorEnd(x.runes, t.end, 2*numberAnchorWidth)
+			t.right, right = anchorEnd(x.runes, t.end, 2*numberAnchorWidth)
 		case left == anchorFull && right == anchorEdge:
-			t.left, _ = anchorStart(x.runes, t.valueStart(), 2*numberAnchorWidth)
+			t.left, left = anchorStart(x.runes, t.valueStart(), 2*numberAnchorWidth)
+		}
+		t.edgeAt = 0
+		if left == anchorEdge {
+			t.edgeAt |= edgeStart
+		}
+		if right == anchorEdge {
+			t.edgeAt |= edgeEnd
 		}
 		t.edge = left == anchorEdge || right == anchorEdge
 		t.clauseSpace = left == anchorClause && tightClauseStart(x.runes, t.left)

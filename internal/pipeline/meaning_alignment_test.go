@@ -150,6 +150,7 @@ func FuzzMeaningBearingDifference(f *testing.F) {
 	f.Add("Lead text. Store at -5 degrees.", "Lead text. Store at 5 degrees.", false)
 	f.Add("3. The vendor shall deliver the goods. 4. The buyer shall pay within 30 days of delivery.", "4. The buyer shall pay within 30 days of delivery. The agent countersigns the receipt under clause 3 ok.", false)
 	f.Add("Lead text here. Fee 77;Fee 96,Fee 31; Done.", "Lead text here. Fee 96;Fee 77,Fee 31; Done.", false)
+	f.Add("fee: 18. tax: 45.", "fee: 45. tax: 18.", false)
 	f.Fuzz(func(t *testing.T, a, b string, cut bool) {
 		if len(a)+len(b) > 16<<10 {
 			t.Skip()
