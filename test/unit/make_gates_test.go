@@ -93,6 +93,12 @@ var makeNoRecipeLongOptions = []string{"dry-run", "just-print", "recon", "questi
 // -n, -q, -t, -v and -h.
 const makeNoRecipeShortOptions = "nqtvh"
 
+// makeFileMarkOptions are the long options that mark a file as old or new.
+// GNU Make 4.4.1 then runs no recipe for a file marked old or for its
+// prerequisites, and none for a file marked new that has no prerequisites, so
+// a call that uses one may skip a gate. -o and -W are their short forms.
+var makeFileMarkOptions = []string{"old-file", "assume-old", "what-if", "new-file", "assume-new"}
+
 // makeShortFlags are the short options of GNU Make 4.4.1 that take no value.
 const makeShortFlags = "bdehikmnpqrstvwBLRS"
 
@@ -147,6 +153,14 @@ func parseMakeArgs(args []string) makeInvocation {
 func readMakeArgs(args []string) makeInvocation {
 	var inv makeInvocation
 	takeOption := func(name, value string) {
+		long := name
+		if len(name) == 1 {
+			long = makeShortLongNames[name[0]]
+		}
+		if slices.Contains(makeFileMarkOptions, long) {
+			inv.problems = append(inv.problems, fmt.Sprintf("option %q marks %q old or new, so make may skip recipes", spelledMakeOption(name), value))
+			return
+		}
 		switch name {
 		case "C", "directory":
 			if path.Clean(value) != "." {
@@ -239,6 +253,15 @@ func readMakeArgs(args []string) makeInvocation {
 		}
 	}
 	return inv
+}
+
+// spelledMakeOption returns the option named name, one letter or a long name,
+// as it appears on a command line.
+func spelledMakeOption(name string) string {
+	if len(name) == 1 {
+		return "-" + name
+	}
+	return "--" + name
 }
 
 // parseMakeShortOptions reads the grouped short options of args[i] and returns
@@ -678,8 +701,12 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "another makefile", line: "make -f other.mk lint", wantProblem: "another makefile"},
 		{name: "makefile from standard input", line: "make -f - lint", wantProblem: "another makefile"},
 		{name: "second makefile", line: "make -f Makefile -f other.mk lint", wantProblem: "another makefile"},
-		{name: "include old new and what-if files", line: "make -I dir -o file -W file test", wantTargets: []string{"test"}},
-		{name: "long forms of file options", line: "make --include-dir dir --old-file=a --assume-old b --what-if c --new-file d --assume-new=e test", wantTargets: []string{"test"}},
+		{name: "include old new and what-if files", line: "make -I dir -o file -W file test", wantProblem: `option "-o" marks "file" old or new, so make may skip recipes`},
+		{name: "long forms of file options", line: "make --include-dir dir --old-file=a --assume-old b --what-if c --new-file d --assume-new=e test", wantProblem: `option "--old-file" marks "a" old or new`},
+		{name: "include dir", line: "make -I dir test", wantTargets: []string{"test"}},
+		{name: "include dir long", line: "make --include-dir dir test", wantTargets: []string{"test"}},
+		{name: "include dir whose value looks like a mark", line: "make -I -o vet", wantTargets: []string{"vet"}},
+		{name: "mark letter after end of options is a target", line: "make -- -o vet", wantTargets: []string{"-o", "vet"}},
 		{name: "grouped flags then directory", line: "make -sC . test", wantTargets: []string{"test"}},
 		{name: "grouped flags with attached directory", line: "make -skC. test", wantTargets: []string{"test"}},
 		{name: "grouped flags with another directory", line: "make -sCtools test", wantProblem: "another directory"},
@@ -862,8 +889,28 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "empty sync-mutex", line: "make --sync-mutex= vet", wantProblem: `option "--sync-mutex" needs a non-empty value`},
 		{name: "empty temp-stdin", line: "make --temp-stdin= vet", wantProblem: `option "--temp-stdin" needs a non-empty value`},
 		{name: "jobserver-style unknown still runs", line: "make --jobserver-style=bad vet", wantTargets: []string{"vet"}},
-		{name: "what-if another file", line: "make --what-if=x vet", wantTargets: []string{"vet"}},
-		{name: "old-file another file", line: "make -o x vet", wantTargets: []string{"vet"}},
+		{name: "what-if another file", line: "make --what-if=x vet", wantProblem: `option "--what-if" marks "x" old or new`},
+		{name: "old-file another file", line: "make -o x vet", wantProblem: `option "-o" marks "x" old or new`},
+		{name: "old short separate", line: "make -o vet vet", wantProblem: `option "-o" marks "vet" old or new`},
+		{name: "old short attached", line: "make -ovet vet", wantProblem: `option "-o" marks "vet" old or new`},
+		{name: "old short grouped", line: "make -so vet vet", wantProblem: `option "-o" marks "vet" old or new`},
+		{name: "old short dot slash", line: "make -o ./vet vet", wantProblem: `option "-o" marks "./vet" old or new`},
+		{name: "old mark after the target", line: "make vet -o vet", wantProblem: `option "-o" marks "vet" old or new`},
+		{name: "old long equals", line: "make --old-file=vet vet", wantProblem: `option "--old-file" marks "vet" old or new`},
+		{name: "old long abbreviation", line: "make --old=vet vet", wantProblem: `option "--old-file" marks "vet" old or new`},
+		{name: "assume-old long equals", line: "make --assume-old=vet vet", wantProblem: `option "--assume-old" marks "vet" old or new`},
+		{name: "assume-old abbreviation separate", line: "make --assume-o vet vet", wantProblem: `option "--assume-old" marks "vet" old or new`},
+		{name: "what-if short separate", line: "make -W vet vet", wantProblem: `option "-W" marks "vet" old or new`},
+		{name: "what-if short grouped attached", line: "make -sWvet vet", wantProblem: `option "-W" marks "vet" old or new`},
+		{name: "what-if short another file", line: "make -W x vet", wantProblem: `option "-W" marks "x" old or new`},
+		{name: "what-if long equals", line: "make --what-if=vet vet", wantProblem: `option "--what-if" marks "vet" old or new`},
+		{name: "what-if abbreviation separate", line: "make --what vet vet", wantProblem: `option "--what-if" marks "vet" old or new`},
+		{name: "new-file long equals", line: "make --new-file=vet vet", wantProblem: `option "--new-file" marks "vet" old or new`},
+		{name: "new-file abbreviation", line: "make --new=vet vet", wantProblem: `option "--new-file" marks "vet" old or new`},
+		{name: "assume-new long equals", line: "make --assume-new=vet vet", wantProblem: `option "--assume-new" marks "vet" old or new`},
+		{name: "marked goal clears every goal", line: "make -o vet vet lint", wantProblem: `option "-o" marks "vet" old or new`},
+		{name: "marked prerequisite", line: "make -o lint ci", wantProblem: `option "-o" marks "lint" old or new`},
+		{name: "several marks", line: "make -o x -W vet vet", wantProblem: "option \"-o\" marks \"x\" old or new, so make may skip recipes\noption \"-W\" marks \"vet\" old or new"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -878,7 +925,11 @@ func TestParseMakeArgs(t *testing.T) {
 				require.Empty(t, got.problems)
 				return
 			}
-			require.Contains(t, strings.Join(got.problems, "\n"), tt.wantProblem)
+			problems := strings.Join(got.problems, "\n")
+			require.Contains(t, problems, tt.wantProblem)
+			if strings.Contains(tt.wantProblem, "non-empty value") {
+				require.NotContains(t, problems, "old or new", "a rejected value gets one problem")
+			}
 		})
 	}
 }
@@ -910,6 +961,12 @@ func TestMakeOptionTables(t *testing.T) {
 	for b := range makeShortLongNames {
 		_, ok := makeShortOptions[b]
 		require.True(t, ok, "extra short option -%c in makeShortLongNames is not in makeShortOptions", b)
+	}
+	for _, name := range makeFileMarkOptions {
+		require.Equal(t, makeValue, makeLongOptions[name], "file mark option %q is not a value option in makeLongOptions", name)
+	}
+	for _, b := range []byte("oW") {
+		require.Contains(t, makeFileMarkOptions, makeShortLongNames[b], "short option -%c is not a file mark option", b)
 	}
 }
 
@@ -1079,6 +1136,9 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make --shuffle=1x vet",
 		"make -C '' vet",
 		"make -l 2.5.1 vet",
+		"make -o vet vet",
+		"make --assume-new=vet vet",
+		"make -sWvet vet",
 	} {
 		f.Add(seed)
 	}
