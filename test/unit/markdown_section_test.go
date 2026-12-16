@@ -57,15 +57,17 @@ type markdownSection struct {
 // blocks labeled sh, bash, shell or zsh are collected as scripts; blocks
 // labeled console or shell-session are problems because their prompts would
 // need stripping; unlabeled fenced blocks, indented code blocks, HTML pre
-// blocks, fenced code blocks inside a block quote and HTML comment blocks
-// without --> are problems; a fence
-// without a closing fence line is reported as unclosed (and its body is still
-// collected when it has a script language). Blocks with any other label are
-// skipped. Checklist items are list items whose first block is a paragraph
-// starting with [ ], [x] or [X] followed by a space, a tab or the line end;
-// every inline code span inside a checklist item (including its nested items
-// and later paragraphs, excluding image alternative text) is collected in
-// order. source names the document in problems.
+// blocks and fenced code blocks inside a block quote are problems. An HTML
+// block whose raw text ends inside an HTML comment is a problem because the
+// page hides what follows it: inside the section it is reported after the
+// heading, and earlier in the document at the heading. A fence without a
+// closing fence line is reported as unclosed (and its body is still collected
+// when it has a script language). Blocks with any other label are skipped.
+// Checklist items are list items whose first block is a paragraph starting with
+// [ ], [x] or [X] followed by a space, a tab or the line end; every inline code
+// span inside a checklist item (including its nested items and later
+// paragraphs, excluding image alternative text) is collected in order. source
+// names the document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -84,6 +86,17 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 	level := headingLevel(heading)
 	var out markdownSection
 	found, inSection, hiddenAhead := false, false, false
+	// commentLeftOpen records raw HTML that ends inside an HTML comment. The
+	// page hides everything after it up to the next raw -->, which may be in a
+	// later block, so inside the section it is a problem, and earlier in the
+	// document it is reported at the next guarded heading.
+	commentLeftOpen := func() {
+		if inSection {
+			out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment after %s; end it with -->", source, heading))
+		} else {
+			hiddenAhead = true
+		}
+	}
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -142,14 +155,8 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.HTMLBlock:
-			if v.HTMLBlockType == ast.HTMLBlockType2 && !htmlCommentClosed(src, v) {
-				// The page hides everything after the comment up to the next
-				// raw -->, which may be in a later block.
-				if inSection {
-					out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment after %s; end it with -->", source, heading))
-				} else {
-					hiddenAhead = true
-				}
+			if htmlCommentLeftOpen(htmlBlockText(src, v)) {
+				commentLeftOpen()
 			}
 			if inSection && v.HTMLBlockType == ast.HTMLBlockType1 && v.Lines().Len() > 0 {
 				seg := v.Lines().At(0)
@@ -177,10 +184,32 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 	return out
 }
 
-// htmlCommentClosed reports whether an HTML block that opens with <!-- holds
-// the --> that ends the comment, on its own lines or its closing line. The
-// block ends at the end of its list item or block quote even without one.
-func htmlCommentClosed(src []byte, block *ast.HTMLBlock) bool {
+// htmlCommentLeftOpen reports whether raw HTML ends inside an HTML comment. A
+// comment opens at <!-- and ends at the next -->, so <!--> and <!---> end at
+// once. A <!-- that a browser reads as part of a tag, a processing
+// instruction or a declaration also counts, and --!> does not end a comment
+// here, so the check can refuse raw HTML that hides nothing but never passes
+// raw HTML that leaves a comment open.
+func htmlCommentLeftOpen(raw []byte) bool {
+	for {
+		open := bytes.Index(raw, []byte("<!--"))
+		if open < 0 {
+			return false
+		}
+		raw = raw[open+2:]
+		end := bytes.Index(raw, []byte("-->"))
+		if end < 0 {
+			return true
+		}
+		raw = raw[end+3:]
+	}
+}
+
+// htmlBlockText returns the raw text that the page receives for an HTML block:
+// its lines and its closing line. The block ends at its end condition, at a
+// blank line or at the end of its list item or block quote, even inside a
+// comment.
+func htmlBlockText(src []byte, block *ast.HTMLBlock) []byte {
 	var text []byte
 	lines := block.Lines()
 	for i := range lines.Len() {
@@ -190,8 +219,7 @@ func htmlCommentClosed(src []byte, block *ast.HTMLBlock) bool {
 	if block.HasClosure() {
 		text = append(text, block.ClosureLine.Value(src)...)
 	}
-	open := bytes.Index(text, []byte("<!--"))
-	return open >= 0 && bytes.Contains(text[open+2:], []byte("-->"))
+	return text
 }
 
 func markdownLineAt(src []byte, offset int) string {
@@ -1571,10 +1599,9 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:      "## Checks\n- [ ] a `make vet`\n## Other\n<!-- x\n",
 			wantSpans: []string{"make vet"},
 		},
-		// Conservative refusal: a comment closed only in a later block is still
-		// reported as unclosed.
+		// Paragraph text --> is escaped on the page and ends no comment.
 		row{
-			name:         "a comment closed only in a later block is refused",
+			name:         "a comment followed by --> in paragraph text is refused",
 			text:         "## Checks\n- <!-- x\n\ntext -->\n- [ ] b `make vet`\n",
 			wantSpans:    []string{"make vet"},
 			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
@@ -1597,6 +1624,159 @@ func TestReadMarkdownSection(t *testing.T) {
 		row{
 			name:      "an unclosed comment inside a paragraph is text",
 			text:      "## Checks\n- [ ] a <!-- x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		// Raw HTML that leaves a comment open is refused, whatever its block type.
+		row{
+			name:         "a comment reopened after its end on the opener line is refused",
+			text:         "## Checks\n- [ ] a\n  <!-- a --> <!-- b\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment reopened on the closing line is refused",
+			text:         "## Checks\n- [ ] a\n  <!-- a\n  --> <!-- b\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open in a div block is refused",
+			text:         "## Checks\n<div>\n<!-- x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open after a processing instruction block is refused",
+			text:         "## Checks\n- [ ] a\n  <? y ?> <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open after a declaration block is refused",
+			text:         "## Checks\n<!X y> <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open after a cdata block is refused",
+			text:         "## Checks\n<![CDATA[ y ]]> <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open on the closing line of a script block is refused",
+			text:         "## Checks\n<script>\n</script> <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:      "a comment left open on the closing line of a pre block is refused with the pre block",
+			text:      "## Checks\n<pre>\n</pre> <!-- x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+			wantProblems: []string{
+				"unclosed HTML comment after ## Checks; end it with -->",
+				"HTML pre block after ## Checks; use a fenced sh or bash block",
+			},
+		},
+		row{
+			name:         "a comment left open in a tag block is refused",
+			text:         "## Checks\n<span>\n<!-- x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open in a div block in a block quote is refused",
+			text:         "## Checks\n> <div>\n> <!-- x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment split by a line break is not closed",
+			text:         "## Checks\n<div>\n<!-- a --\n> b\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment reopened before the section is refused",
+			text:         "## Other\n- <!-- a --> <!-- b\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open in a div block before the section is refused",
+			text:         "## Other\n<div>\n<!-- x\n\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
+		},
+		row{
+			name:      "a comment left open in a div block after the section hides nothing guarded",
+			text:      "## Checks\n- [ ] b `make vet`\n## Other\n<div>\n<!-- x\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:         "a comment opener in an attribute value is refused",
+			text:         "## Checks\n<div title=\"<!--\">\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment opener inside a processing instruction is refused",
+			text:         "## Checks\n<? <!-- ?>\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment ended by --!> is refused",
+			text:         "## Checks\n<div>\n<!-- a --!>\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		// Conservative refusal: a raw --> in a later HTML block ends the comment
+		// on the page, but the block that left it open is still refused.
+		row{
+			name:         "a comment closed only in a later html block is refused",
+			text:         "## Checks\n<div>\n<!-- x\n\n<div>\n-->\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:      "a closed comment before text in an item is not refused",
+			text:      "## Checks\n- [ ] a\n  <!-- a --> b\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a closed comment in a div block is not refused",
+			text:      "## Checks\n<div><!-- a --></div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "two closed comments on one line of a div block are not refused",
+			text:      "## Checks\n<div>\n<!-- a --> <!-- b -->\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a second opener inside a comment ends with the comment",
+			text:      "## Checks\n<div>\n<!-- a <!-- b -->\n</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an empty comment in a div block is closed",
+			text:      "## Checks\n<div><!--> x</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment of one dash in a div block is closed",
+			text:      "## Checks\n<div><!---> x</div>\n\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a second comment closed on the opener line is not refused",
+			text:      "## Checks\n- [ ] a\n  <!-- a --> <!-- b -->\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment reopened and closed on the closing line is not refused",
+			text:      "## Checks\n- [ ] a\n  <!-- a\n  --> b <!-- c -->\n- [ ] b `make vet`\n",
 			wantSpans: []string{"make vet"},
 		},
 	)
@@ -1943,6 +2123,17 @@ func TestReadMarkdownTree(t *testing.T) {
 		require.Equal(t, []string{"make vet", "make lint", "make test"}, gotThird.spans)
 		require.Len(t, gotThird.problems, 1, "%v", gotThird.problems)
 		require.Contains(t, gotThird.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
+	})
+	t.Run("a comment left open in a div block of a subsection is refused in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n<div>\n<!-- x\n\n## Checks\n- [ ] b `make vet`\n"
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		require.Equal(t, []string{"make vet"}, flat.spans)
+		require.Equal(t, []string{"make vet"}, tree.spans)
+		require.Len(t, flat.problems, 1, "%v", flat.problems)
+		require.Contains(t, flat.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed HTML comment after ## Checks; end it with -->")
 	})
 	t.Run("a fence in an item of a subsection ends with the item in both readers", func(t *testing.T) {
 		text := "## Checks\n### S\n- a\n    ```text\n## Checks\n```sh\nx\n```\n"
