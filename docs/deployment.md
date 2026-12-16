@@ -412,7 +412,7 @@ Record the topology, settings and measured latency with the release evidence.
 ### Pinecone Vector Index
 
 - Set `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` for the hosted index.
-- **API Version**: The v5 Go SDK uses Pinecone API version `2025-10`. With `INDEX_VISIBILITY_MODE=lsn`, ingestion upserts, visibility probes and the guarded deletes described in [Attempt evidence](#attempt-evidence) use the `2026-07` HTTP data plane. Both pin the unique index host and use the SDK's `__default__` namespace for ingestion.
+- **API Version**: The v5 Go SDK uses Pinecone API version `2025-10`. With `INDEX_VISIBILITY_MODE=lsn`, ingestion upserts, visibility probes, the guarded deletes described in [Attempt evidence](#attempt-evidence) and the watermark queries of [settlement](#settle-released-operations) use the `2026-07` HTTP data plane. Both pin the unique index host and use the SDK's `__default__` namespace for ingestion.
 - **Startup Requirements**: The index dimension must equal [`EMBEDDING_DIMENSIONS`](configuration.md#environment-variables), the metric must be `cosine`, and the index must be ready. Startup fails if any requirement is unmet.
 - **Request Limits**: Upserts use at most [`PINECONE_UPSERT_BATCH_SIZE`](configuration.md#environment-variables) records per batch. The 1.5 MiB batch limit uses an estimate for SDK requests and the serialized size for HTTP requests. `PINECONE_TIMEOUT` bounds each attempt. Each tracked worker mutation uses one RPC deadline for its durable claim and transport attempt. Explicit authentication and permission rejections are recorded as definite outcomes. Untracked writes and deletes use up to `PINECONE_MAX_ATTEMPTS` attempts, and queries use at most three. Retries use full-jitter exponential backoff from 200 ms to a cap of 5 seconds and stop on parent cancellation.
 - **Deletion**: Before document cleanup, the adapter checks which ownership fields the default namespace indexes. If discovery fails, the next cleanup retries within `PINECONE_TIMEOUT`. On a selective index, it queries an indexed `doc_id` and every usable ownership predicate with bounded metadata pages, then deletes only verified physical IDs. Tagged cleanup can verify the exact prefix using listing. An unverified document predicate without exact prefix listing, remaining matches or an obscured full page leave cleanup pending for retry.
@@ -1549,7 +1549,8 @@ SQL replies are confirmed deletes its row and attempts, as before. Any other
 operation releases its row: it sets `released_at`, which declares that the
 sender sends no further request for it, and sets `sql_unconfirmed` if an SQL
 reply was lost. A released row keeps blocking freeze and grants activation
-until it is resolved with the procedure below. An operation whose finish write
+until [settlement](#settle-released-operations) removes it or it is resolved
+with the [manual procedure](#resolve-an-abandoned-operation). An operation whose finish write
 fails also releases its row; if the finish did commit, nothing is left to
 release. When the commit of an attempt row fails, the sender sends nothing more
 for the operation, releases its row and then records that attempt as
@@ -1561,6 +1562,68 @@ Binaries from before migration 050 keep using the dispatch mark. Their
 completion deletes the row and its attempts, and a row they leave behind has
 `pending_provider` set and no attempts. During a rollback, resolve such rows
 by checking the whole pinned target.
+
+### Settle released operations
+
+A settlement pass removes a released row only when all of the following hold:
+
+- no SQL reply of the operation was lost;
+- every attempt is a rejection, an acknowledged S3 delete, or an acknowledged
+  Pinecone mutation with a request sequence number;
+- the row belongs to the active generation;
+- for a row with Pinecone sequence numbers, its pinned index host is the one
+  the active generation records and `DescribeIndex` returns;
+- for each acknowledged Pinecone mutation, a query in the same namespace on
+  that host reports an `x-pinecone-max-indexed-lsn` watermark at least as high.
+  Pinecone documents that such a query reflects every write with a lower or
+  equal sequence number in that namespace.
+
+The database checks every condition again under the row lock before it deletes
+the row. Run a pass as the metadata owner:
+
+```sh
+make reindex ARGS="-settle-writers"
+make reindex ARGS="-settle-writers -apply"
+```
+
+Without `-apply`, the pass only lists. `-freeze -apply` runs one applied pass
+before freezing. A failed pass adds a `writer settlement skipped` reason to the
+freeze report and never fails the freeze by itself. The freeze still refuses
+while rows remain; run `-settle-writers` to see why each one was kept. Each pass examines up
+to 1000 rows in start order and reports `more` when further rows may exist.
+
+The report lists each examined row by operation ID, sender ID, kind and
+result, and counts kept rows by result:
+
+| Result | Meaning |
+|---|---|
+| `settled` | The row and its attempts were removed. |
+| `eligible` | Without `-apply`: the evidence is complete, and an applied pass would try to settle the row. |
+| `settle_refused` | Under the row lock, the database found that a condition no longer held, for example because the active generation changed after listing. |
+| `not_released` | The sender may still send requests for the operation. |
+| `generation_changed` | The row belongs to a generation that is no longer active. |
+| `sql_unconfirmed` | An SQL reply of the operation was lost. |
+| `attempts_unrecorded` | The row was dispatched by a binary from before migration 050 and has no attempts. |
+| `attempt_pending` | An attempt has no recorded reply. |
+| `attempt_unconfirmed` | An attempt's reply was lost or ambiguous. |
+| `lsn_missing` | A Pinecone acknowledgement has no request sequence number. |
+| `host_mismatch` | The row's store, index or host is not the active pinned Pinecone target, or the index host changed. |
+| `watermark_unavailable` | The watermark could not be read: the reindex environment lacks `INDEX_VISIBILITY_MODE=lsn`, the index could not be opened, or the query failed, was throttled, or returned no single decimal watermark for the namespace. |
+| `watermark_behind` | The host has not yet indexed a recorded sequence number. Run the pass again later. |
+
+Rows without Pinecone sequence numbers settle without opening the index.
+Rows with them need `INDEX_VISIBILITY_MODE=lsn` and the Pinecone credentials in
+the reindex environment, and an unchanged pinned index host. The pass opens the
+active index once and sends one `topK` 1 query per namespace it needs, which
+uses Pinecone read units. After a throttled query it sends no further query to
+that index during the pass. Rows the pass keeps stay for the manual procedure
+below or a later pass.
+
+The settlement functions are owner-only. A login without `EXECUTE` gets a
+`writer settlement is unavailable` error naming the function instead of a
+permission failure. Granting `EXECUTE` on `vector_writer_operation_settle` to
+another login trusts it with the watermark values it supplies, so run
+settlement as the metadata owner.
 
 ### Resolve an abandoned operation
 
@@ -1584,7 +1647,10 @@ only after completing every step below as the metadata owner:
    started at `process_started_at` on `process_host` with `process_id` has
    stopped and cannot resume. `process_started_at` is recorded at process
    initialization, milliseconds after the executable starts. `process_host` is
-   empty when the hostname is unavailable or not printable.
+   empty when the hostname is unavailable or not printable. Once its database
+   sessions have also ended, `SELECT public.vector_writer_operation_release_sender($1)`
+   with the sender UUID releases every unreleased row of that sender and
+   returns their count, so that a settlement pass can examine them.
 3. Confirm that the operation's effect is visible on the pinned target. For
    `delete`, `held_release`, and `legacy_hosted_release`, the vectors and
    stored objects of the `target_reference` document must be absent. For

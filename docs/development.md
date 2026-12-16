@@ -673,6 +673,7 @@ The story masks sum the selected story values. For DOC, footnotes, endnotes, hea
 | `-thaw` | Resume writers. |
 | `-activate` | Make a verified generation the one every replica must serve. |
 | `-attest-source` | Record the profile the operator states for the legacy target. |
+| `-settle-writers` | Settle released writer journal rows that their recorded evidence proves settled; see [Settle released operations](deployment.md#settle-released-operations). Lists only, unless `-apply`. |
 
 At most one of the mode flags can be given, and each write needs `-apply`.
 
