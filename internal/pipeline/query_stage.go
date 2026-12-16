@@ -1147,7 +1147,8 @@ type meaningSignals struct {
 	anchorsDone bool
 	// edgeRows maps the normalized value of each nonincidental number whose
 	// window does not show where it sits, because it reaches a text edge or
-	// holds no text on either side, to the windows it has. It is built with
+	// holds no text on either side, to the windows it has and, for a row
+	// without text, the key of the list it continues. It is built with
 	// anchors.
 	edgeRows map[string][]edgeWindow
 }
@@ -1157,11 +1158,38 @@ type meaningSignals struct {
 type numberAnchorKey struct{ left, right string }
 
 // edgeWindow is the part of a window that an edge row shows, which text edges
-// it reached, and how many rows of one value have it.
+// it reached, how many rows of one value have it, and, for a row without text,
+// the key of the list it continues.
 type edgeWindow struct {
-	key numberAnchorKey
-	at  edgeSide
-	n   int
+	// key is the row's own window, or, for a bare row, the key of the list it
+	// continues (empty when no number with text precedes it).
+	key  numberAnchorKey
+	at   edgeSide
+	bare bool
+	n    int
+}
+
+// window is the part of a window the row itself shows: empty for a bare row.
+func (e edgeWindow) window() numberAnchorKey {
+	if e.bare {
+		return numberAnchorKey{}
+	}
+	return e.key
+}
+
+// list is the key of the list a bare row continues, and empty otherwise.
+func (e edgeWindow) list() numberAnchorKey {
+	if e.bare {
+		return e.key
+	}
+	return numberAnchorKey{}
+}
+
+// holds reports whether a row with this window counts as held at key. A bare
+// row is held only where its list is, or at any key when no number with text
+// precedes it.
+func (e edgeWindow) holds(key numberAnchorKey) bool {
+	return compatibleKeys(key, e.key)
 }
 
 type numberToken struct {
@@ -1634,9 +1662,11 @@ func numberEdited(x, y *meaningSignals) bool {
 // text edge, including the end of a cut body, or that has no text on either
 // side, is not compared at its own window, because the window does not show
 // where the number sits in its source. Its value still counts as held at any
-// anchor pair that agrees with the part of its window it shows. Edge rows are
-// compared in one case: two texts that swap the values of their first and last
-// rows, at matching windows on each edge, count as a replacement.
+// anchor pair that agrees with the part of its window it shows; a number with
+// no text on either side counts as held only where the list it continues is,
+// the nearest earlier number with text, or anywhere when there is none. Edge
+// rows are compared in one case: two texts that swap the values of their first
+// and last rows, at matching windows on each edge, count as a replacement.
 func localNumberReplacement(x, y *meaningSignals) bool {
 	if !x.hasEligibleNumber() || !y.hasEligibleNumber() {
 		return false
@@ -1656,13 +1686,12 @@ func localNumberReplacement(x, y *meaningSignals) bool {
 }
 
 // surplus reports whether a holds some value at key more often than b, where
-// an edge row with that value and a window compatible with key also counts
-// for b.
+// an edge row with that value that holds at key also counts for b.
 func surplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWindow) bool {
 	for value, n := range a {
 		held := b[value]
 		for _, e := range edges[value] {
-			if compatibleKeys(key, e.key) {
+			if e.holds(key) {
 				held += e.n
 			}
 		}
@@ -1674,9 +1703,8 @@ func surplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWi
 }
 
 // unmatchedEdgeRows drops, one for one, the edge rows that both texts hold
-// with the same value at compatible windows. It allocates only when both
-// texts hold edge rows. Rows of one value share at most one window that does
-// not reach a text edge, so each value has few windows to pair.
+// with the same value at compatible windows, pairing rows that continue the
+// same list first. It allocates only when both texts hold edge rows.
 func unmatchedEdgeRows(x, y map[string][]edgeWindow) (xs, ys map[string][]edgeWindow) {
 	if len(x) == 0 || len(y) == 0 {
 		return x, y
@@ -1688,12 +1716,15 @@ func unmatchedEdgeRows(x, y map[string][]edgeWindow) (xs, ys map[string][]edgeWi
 			continue
 		}
 		xw, yw = slices.Clone(xw), slices.Clone(yw)
-		for i := range xw {
-			for j := range yw {
-				if xw[i].n > 0 && yw[j].n > 0 && compatibleKeys(xw[i].key, yw[j].key) {
-					m := min(xw[i].n, yw[j].n)
-					xw[i].n -= m
-					yw[j].n -= m
+		for _, sameList := range [2]bool{true, false} {
+			for i := range xw {
+				for j := range yw {
+					if xw[i].n > 0 && yw[j].n > 0 && compatibleKeys(xw[i].window(), yw[j].window()) &&
+						(!sameList || xw[i].list() == yw[j].list()) {
+						m := min(xw[i].n, yw[j].n)
+						xw[i].n -= m
+						yw[j].n -= m
+					}
 				}
 			}
 		}
@@ -1723,10 +1754,10 @@ func edgeRowsSwapped(x, y *meaningSignals, xEdges, yEdges map[string][]edgeWindo
 					continue
 				}
 				if w.at&edgeStart != 0 {
-					starts = append(starts, edgeRow{value: value, key: w.key})
+					starts = append(starts, edgeRow{value: value, key: w.window()})
 				}
 				if w.at&edgeEnd != 0 {
-					ends = append(ends, edgeRow{value: value, key: w.key})
+					ends = append(ends, edgeRow{value: value, key: w.window()})
 				}
 			}
 		}
@@ -1772,7 +1803,7 @@ func holdsAt(s *meaningSignals, value string, key numberAnchorKey) bool {
 		}
 	}
 	for _, e := range s.edgeRows[value] {
-		if compatibleKeys(e.key, key) {
+		if e.holds(key) {
 			return true
 		}
 	}
@@ -1801,6 +1832,7 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 	x.anchorsDone = true
 	x.edgeRows = nil
 	var value []rune
+	var head numberAnchorKey
 	for _, token := range x.tokens {
 		if token.class.incidental() || token.start >= token.end {
 			continue
@@ -1814,8 +1846,14 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 			key = numberAnchorKey{}
 		}
 		value = token.appendValue(value[:0], x.runes)
+		var list numberAnchorKey
+		if key == (numberAnchorKey{}) {
+			list = head
+		} else {
+			head = key
+		}
 		if token.edge || key == (numberAnchorKey{}) {
-			x.addEdgeRow(string(value), key, token.edgeAt)
+			x.addEdgeRow(string(value), key, token.edgeAt, list)
 			continue
 		}
 		if x.anchors == nil {
@@ -1831,19 +1869,24 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 	return x.anchors
 }
 
-// addEdgeRow counts one edge row of value with the window key and edge sides.
-func (x *meaningSignals) addEdgeRow(value string, key numberAnchorKey, at edgeSide) {
+// addEdgeRow counts one edge row of value with the window key, edge sides and
+// list head.
+func (x *meaningSignals) addEdgeRow(value string, key numberAnchorKey, at edgeSide, list numberAnchorKey) {
 	if x.edgeRows == nil {
 		x.edgeRows = make(map[string][]edgeWindow)
 	}
+	w := edgeWindow{key: key, at: at, n: 1}
+	if key == (numberAnchorKey{}) {
+		w.key, w.bare = list, true
+	}
 	windows := x.edgeRows[value]
 	for i := range windows {
-		if windows[i].key == key && windows[i].at == at {
+		if windows[i].key == w.key && windows[i].at == at && windows[i].bare == w.bare {
 			windows[i].n++
 			return
 		}
 	}
-	x.edgeRows[value] = append(windows, edgeWindow{key: key, at: at, n: 1})
+	x.edgeRows[value] = append(windows, w)
 }
 
 func (t numberToken) hasNewRun(numbers map[string]struct{}) bool {
