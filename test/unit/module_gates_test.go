@@ -47,7 +47,12 @@ type shellCommand struct {
 // "case" opens inside a substitution, or a parenthesis closes that was never
 // opened. It also marks a command nested when its first non-assignment word
 // starts inside an open substitution, process substitution, backquote pair,
-// array or "${" expansion.
+// array or "${" expansion. Inside double quotes it reads each "$(", "${" and
+// backquote expansion to its end with the quoting bash uses inside it and keeps
+// it in the word, and it reads $'...' as one quoted string; an expansion that
+// never ends, a "case" or comment inside a "$(" within double quotes, or a
+// bash 5.3 current-shell "${ ...; }" / "${| ...; }" expansion within double
+// quotes marks the rest unsure.
 func tokenizeShellCommands(script string) []shellCommand {
 	s := strings.ReplaceAll(script, "\r\n", "\n")
 	var commands []shellCommand
@@ -141,6 +146,18 @@ func tokenizeShellCommands(script string) []shellCommand {
 					continue
 				}
 			}
+			if (c == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{')) || c == '`' {
+				end, scanUnsure, ok := skipShellExpansion(s, i)
+				if !ok {
+					end = len(s)
+					unsure = true
+				} else if scanUnsure {
+					unsure = true
+				}
+				word.WriteString(s[i:end])
+				i = end - 1
+				continue
+			}
 			if c == '"' {
 				inDouble = false
 			} else {
@@ -204,6 +221,27 @@ func tokenizeShellCommands(script string) []shellCommand {
 				inWord = true
 			}
 		case '$':
+			if i+1 < len(s) && s[i+1] == '\'' {
+				inWord = true
+				closed := false
+				for i += 2; i < len(s); i++ {
+					if s[i] == '\\' && i+1 < len(s) {
+						word.WriteByte(s[i])
+						word.WriteByte(s[i+1])
+						i++
+						continue
+					}
+					if s[i] == '\'' {
+						closed = true
+						break
+					}
+					word.WriteByte(s[i])
+				}
+				if !closed {
+					unsure = true
+				}
+				continue
+			}
 			word.WriteByte(c)
 			inWord = true
 			// "$$" is the process ID, so a "{" after it opens no expansion.
@@ -235,6 +273,199 @@ func tokenizeShellCommands(script string) []shellCommand {
 	}
 	flushCmd("")
 	return commands
+}
+
+// skipShellExpansion returns the index just past the expansion that starts at
+// s[i] inside double quotes: a command substitution or arithmetic expansion
+// ("$("), a parameter expansion ("${") or a backquote substitution. Inside
+// "$(" and "${" quoting starts afresh: single and double quotes, ANSI-C
+// quotes, backslash escapes and further expansions nest; "$(" counts
+// parentheses and reads "#" at the start of a word as a comment, while "${"
+// ends at the first unquoted "}" (nested "${" expansions recurse). A backquote
+// substitution ends at the next unescaped backquote. unsure reports a case word
+// or a comment inside a "$(", or a bash 5.3 current-shell "${ ...; }" /
+// "${| ...; }" expansion; ok is false when the expansion never ends.
+func skipShellExpansion(s string, i int) (end int, unsure, ok bool) {
+	if i >= len(s) {
+		return len(s), false, false
+	}
+	if s[i] == '`' {
+		for j := i + 1; j < len(s); j++ {
+			if s[j] == '\\' {
+				if j+1 >= len(s) {
+					return len(s), false, false
+				}
+				j++
+				continue
+			}
+			if s[j] == '`' {
+				return j + 1, false, true
+			}
+		}
+		return len(s), false, false
+	}
+	if s[i] != '$' || i+1 >= len(s) || (s[i+1] != '(' && s[i+1] != '{') {
+		return i, false, false
+	}
+	cmdSub := s[i+1] == '('
+	contentStart := i + 2
+	j := contentStart
+	if !cmdSub && j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '|') {
+		// bash 5.3 "${ command; }" and "${| command; }" run in the current shell.
+		unsure = true
+	}
+	depth := 1
+	for j < len(s) {
+		c := s[j]
+		switch c {
+		case '\\':
+			if j+1 >= len(s) {
+				return len(s), unsure, false
+			}
+			j += 2
+		case '\'':
+			q := strings.IndexByte(s[j+1:], '\'')
+			if q < 0 {
+				return len(s), unsure, false
+			}
+			j += q + 2
+		case '"':
+			subEnd, subUnsure, subOK := skipDoubleQuote(s, j)
+			if subUnsure {
+				unsure = true
+			}
+			if !subOK {
+				return len(s), true, false
+			}
+			j = subEnd
+		case '`':
+			subEnd, subUnsure, subOK := skipShellExpansion(s, j)
+			if subUnsure {
+				unsure = true
+			}
+			if !subOK {
+				return len(s), true, false
+			}
+			j = subEnd
+		case '$':
+			if j+1 < len(s) {
+				switch s[j+1] {
+				case '(', '{':
+					subEnd, subUnsure, subOK := skipShellExpansion(s, j)
+					if subUnsure {
+						unsure = true
+					}
+					if !subOK {
+						return len(s), true, false
+					}
+					j = subEnd
+					continue
+				case '\'':
+					subEnd, subOK := skipANSICQuote(s, j)
+					if !subOK {
+						return len(s), true, false
+					}
+					j = subEnd
+					continue
+				case '$':
+					j += 2
+					continue
+				}
+			}
+			j++
+		case '#':
+			if cmdSub && (j == contentStart || isShellBoundary(s[j-1])) {
+				unsure = true
+				nl := strings.IndexByte(s[j:], '\n')
+				if nl < 0 {
+					return len(s), true, false
+				}
+				j += nl + 1
+				continue
+			}
+			j++
+		case '(':
+			if cmdSub {
+				depth++
+			}
+			j++
+		case ')':
+			if cmdSub {
+				depth--
+				if depth == 0 {
+					return j + 1, unsure, true
+				}
+			}
+			j++
+		case '}':
+			if !cmdSub {
+				return j + 1, unsure, true
+			}
+			j++
+		default:
+			if cmdSub && c == 'c' && (j == contentStart || isShellBoundary(s[j-1])) &&
+				strings.HasPrefix(s[j:], "case") &&
+				(j+4 == len(s) || isShellBoundary(s[j+4])) {
+				unsure = true
+				j += 4
+				continue
+			}
+			j++
+		}
+	}
+	return len(s), unsure, false
+}
+
+func skipDoubleQuote(s string, start int) (end int, unsure, ok bool) {
+	for j := start + 1; j < len(s); j++ {
+		c := s[j]
+		if c == '\\' && j+1 < len(s) {
+			next := s[j+1]
+			if next == '\n' || next == '"' || next == '\\' || next == '$' || next == '`' {
+				j++
+				continue
+			}
+		}
+		if (c == '$' && j+1 < len(s) && (s[j+1] == '(' || s[j+1] == '{')) || c == '`' {
+			subEnd, subUnsure, subOK := skipShellExpansion(s, j)
+			if subUnsure {
+				unsure = true
+			}
+			if !subOK {
+				return len(s), true, false
+			}
+			j = subEnd - 1
+			continue
+		}
+		if c == '"' {
+			return j + 1, unsure, true
+		}
+	}
+	return len(s), unsure, false
+}
+
+func skipANSICQuote(s string, start int) (end int, ok bool) {
+	for j := start + 2; j < len(s); j++ {
+		if s[j] == '\\' {
+			if j+1 >= len(s) {
+				return len(s), false
+			}
+			j++
+			continue
+		}
+		if s[j] == '\'' {
+			return j + 1, true
+		}
+	}
+	return len(s), false
+}
+
+func isShellBoundary(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', ';', '&', '|', '(', ')':
+		return true
+	}
+	return false
 }
 
 // stepCommand is one shell command of a workflow step and the directory it runs in,
@@ -271,8 +502,9 @@ type stepCommand struct {
 //     unknown directory, and a cd, pushd or popd there makes the directory
 //     unknown for the rest of the script; a command substitution, process
 //     substitution, backquote pair, array or "${" expansion that spans lines,
-//     a "case" inside a substitution, or an unmatched ")" makes the directory
-//     unknown for the rest of the script.
+//     a "case" inside a substitution, an unmatched ")", or a "case", comment,
+//     or unclosed expansion inside a double-quoted substitution makes the
+//     directory unknown for the rest of the script.
 //   - go -C <dir> (or --C, -C=, --C=) directly after "go" or its subcommand
 //     applies to that command only, and its -C words are removed so command
 //     matchers see the subcommand directly.
@@ -1664,6 +1896,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			{name: "cd or-list to piped exit", script: "cd tools/diagrams || exit 1 | cat; go vet ./..."},
 			{name: "cd or-list to env assignment before exit", script: "cd tools/diagrams || FOO=1; exit 1; go vet ./..."},
 			{name: "cd in a current-shell substitution", script: "X=${ cd tools/diagrams; }; go vet ./..."},
+			{name: "cd in a double-quoted current-shell substitution", script: "X=\"${ cd tools/diagrams; }\"; go vet ./..."},
 		}
 		for _, tt := range scripts {
 			t.Run(tt.name, func(t *testing.T) {
@@ -1841,6 +2074,24 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 				{name: "assigned cd inside a one-line substitution", script: "X=$(FOO=1 cd tools/diagrams && pwd); go vet ./...", want: "", bash: "."},
 				{name: "arithmetic expansion closes before a cd (guard)", script: "X=$(( 1 )); cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
 				{name: "spaced array words are not a cd (guard)", script: "dirs=( cd tools/diagrams ); go vet ./...", want: "", bash: "."},
+				{name: "quotes nested in a double-quoted substitution", script: "X=\"$(echo \"; cd tools/diagrams; \")\"; go vet ./...", want: ".", bash: "."},
+				{name: "quotes nested in a double-quoted substitution across lines", script: "X=\"$(\necho \"\ncd tools/diagrams\n\")\"\ngo vet ./...", want: ".", bash: "."},
+				{name: "quotes inside a backquote substitution in double quotes", script: "X=\"`echo \"; cd tools/diagrams; \"`\"; go vet ./...", want: ".", bash: "."},
+				{name: "escaped quotes inside a backquote substitution in double quotes", script: "X=\"`echo \\\"; cd tools/diagrams; \\\"`\"; go vet ./...", want: ".", bash: "."},
+				{name: "quotes nested in a double-quoted parameter expansion", script: "X=\"${x:-\"; cd tools/diagrams; \"}\"; go vet ./...", want: ".", bash: "."},
+				{name: "substitution in a double-quoted parameter expansion", script: "X=\"${x:-$(echo \"; cd tools/diagrams; \")}\"; go vet ./...", want: ".", bash: "."},
+				{name: "quoted parenthesis in a double-quoted substitution", script: "X=\"$(echo \")\")\"; go vet ./...", want: ".", bash: "."},
+				{name: "braces counted in a double-quoted parameter expansion", script: "X=\"${x:-{a}}\"; cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "plain brace in a double-quoted parameter expansion does not hide cd", script: "X=\"${x:-{a}\"; cd tools/diagrams; echo \"}\"; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "nested parameter expansion in double quotes", script: "X=\"${x:-${y:-\"; cd tools/diagrams; \"}}\"; go vet ./...", want: ".", bash: "."},
+				{name: "double-quoted brace in a double-quoted parameter expansion", script: "X=\"${x:-\"}\"}\"; cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "single-quoted brace in a double-quoted parameter expansion", script: "X=\"${x:-'a}b'}\"; cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "comment in a double-quoted substitution", script: "X=\"$(echo x # \")\n)\"; go vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "case in a double-quoted substitution", script: "X=\"$(case a in a) echo \"; cd tools/diagrams; \";; esac)\"; go vet ./...", want: "", bash: ".", minBash: 4},
+				{name: "ANSI-C string with an escaped quote", script: "X=$'a\\'b'; go vet ./...", want: ".", bash: "."},
+				{name: "ANSI-C string ending in an escaped backslash", script: "X=$'a\\\\'; cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "double-quoted substitution with a glued cd (guard)", script: "X=\"$(cd tools/diagrams && pwd)\"; go vet ./...", want: ".", bash: "."},
+				{name: "twice nested quotes (guard)", script: "X=\"$(echo \"$(echo \"; cd tools/diagrams; \")\")\"; go vet ./...", want: ".", bash: "."},
 			}
 
 			bash, bashMajor := bashForResolverCheck(t)
@@ -2148,6 +2399,35 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		require.Equal(t, []bool{false, true, false}, nested("echo $(cd a && pwd); b"))
 	})
 
+	t.Run("a quote the tokenizer used to misread does not hide a cd or invent a go command", func(t *testing.T) {
+		job := map[string]any{
+			"steps": []any{
+				map[string]any{"run": `X=$'\''; cd tools/diagrams; Y='; go vet ./...; Z='`},
+			},
+		}
+		got, problems := workflowCommands(nil, job, "")
+		require.Empty(t, problems)
+		for _, cmd := range got {
+			require.NotEqual(t, "go", cmd.words[0], "misread ANSI-C quote invented a go command: %v", cmd)
+		}
+
+		for _, unclosed := range []string{
+			"X=\"$(echo \"; go vet ./...",
+			"X=\"`echo \"; go vet ./...",
+			"X=\"${x:-\"; go vet ./...",
+			"X=$'a; go vet ./...",
+		} {
+			cmds := tokenizeShellCommands(unclosed)
+			require.NotEmpty(t, cmds, "input %q", unclosed)
+			for _, cmd := range cmds {
+				require.True(t, cmd.unsure, "unclosed input %q must be unsure: %+v", unclosed, cmd)
+				if len(cmd.words) > 0 {
+					require.NotEqual(t, "go", cmd.words[0], "unclosed input %q invented a go command: %+v", unclosed, cmd)
+				}
+			}
+		}
+	})
+
 	t.Run("root gate filtering keeps nested builds out of root", func(t *testing.T) {
 		rootStep := map[string]any{"run": "go build ./... ./.github/scripts/testreport"}
 		nestedStep := map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."}
@@ -2293,6 +2573,27 @@ func FuzzWorkflowCommands(f *testing.F) {
 		{".", "X=$(FOO=1 cd tools/diagrams && pwd); go vet ./..."},
 		{".", "X=$(( 1 )); cd tools/diagrams; go vet ./..."},
 		{".", "dirs=( cd tools/diagrams ); go vet ./..."},
+		{".", "X=\"$(echo \"; cd tools/diagrams; \")\"; go vet ./..."},
+		{".", "X=\"$(\necho \"\ncd tools/diagrams\n\")\"\ngo vet ./..."},
+		{".", "X=\"`echo \"; cd tools/diagrams; \"`\"; go vet ./..."},
+		{".", "X=\"`echo \\\"; cd tools/diagrams; \\\"`\"; go vet ./..."},
+		{".", "X=\"${x:-\"; cd tools/diagrams; \"}\"; go vet ./..."},
+		{".", "X=\"${x:-$(echo \"; cd tools/diagrams; \")}\"; go vet ./..."},
+		{".", "X=\"$(echo \")\")\"; go vet ./..."},
+		{".", "X=\"${x:-{a}}\"; cd tools/diagrams; go vet ./..."},
+		{".", "X=\"${x:-{a}\"; cd tools/diagrams; echo \"}\"; go vet ./..."},
+		{".", "X=\"${x:-${y:-\"; cd tools/diagrams; \"}}\"; go vet ./..."},
+		{".", "X=\"${x:-\"}\"}\"; cd tools/diagrams; go vet ./..."},
+		{".", "X=\"${x:-'a}b'}\"; cd tools/diagrams; go vet ./..."},
+		{".", "X=\"$(echo x # \")\n)\"; go vet ./..."},
+		{".", "X=\"$(case a in a) echo \"; cd tools/diagrams; \";; esac)\"; go vet ./..."},
+		{".", "X=$'a\\'b'; go vet ./..."},
+		{".", "X=$'a\\\\'; cd tools/diagrams; go vet ./..."},
+		{".", `X=$'\''; cd tools/diagrams; Y='; go vet ./...; Z='`},
+		{".", "X=\"$(cd tools/diagrams && pwd)\"; go vet ./..."},
+		{".", "X=\"$(echo \"$(echo \"; cd tools/diagrams; \")\")\"; go vet ./..."},
+		{".", "X=\"${ cd tools/diagrams; }\"; go vet ./..."},
+		{".", "X=\"$(echo \"; go vet ./..."},
 	} {
 		f.Add(seed.wd, seed.script)
 	}
