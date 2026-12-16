@@ -108,7 +108,9 @@ func TestDocumentSetRecallReport(t *testing.T) {
 		return evaluateRecallReport(ctx, t, started, seed, selections, embeddings[1:], report)
 	})
 	require.NoError(t, err)
-	t.Logf("recommended exact-scope threshold: %d eligible chunks", report.Recommendation)
+	t.Logf("recommended exact-scope threshold: %d eligible chunks (%s: %d candidate cells, %d with a verified HNSW baseline, "+
+		"%d fully verified, %d of %d baseline samples verified)", report.Cutoff, report.Reason, report.Candidates,
+		report.VerifiedBaselines, report.FullBaselines, report.VerifiedBaselineSamples, report.BaselineSamples)
 }
 
 func TestDocumentSetRecallSeedBatches(t *testing.T) {
@@ -214,7 +216,7 @@ func completeRecallReport(ctx context.Context, path string, report *recallReport
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	report.Recommendation = recommendRecallThreshold(report.thresholdEvidence())
+	report.recallRecommendation = recommendRecallThreshold(report.thresholdEvidence())
 	return publishRecallReport(ctx, path, *report)
 }
 
@@ -255,14 +257,14 @@ func logRecallSample(t *testing.T, layout string, index recallIndexReport) {
 }
 
 type recallReport struct {
-	Version        int            `json:"version"`
-	Corpus         recallInput    `json:"corpus"`
-	Queries        recallInput    `json:"queries"`
-	Environment    recallRunInfo  `json:"environment"`
-	K              []int          `json:"k"`
-	Thresholds     []int          `json:"configured_thresholds"`
-	Layouts        []recallLayout `json:"layouts"`
-	Recommendation int            `json:"recommended_exact_scope_max"`
+	Version     int            `json:"version"`
+	Corpus      recallInput    `json:"corpus"`
+	Queries     recallInput    `json:"queries"`
+	Environment recallRunInfo  `json:"environment"`
+	K           []int          `json:"k"`
+	Thresholds  []int          `json:"configured_thresholds"`
+	Layouts     []recallLayout `json:"layouts"`
+	recallRecommendation
 }
 
 type recallLayout struct {
@@ -513,22 +515,28 @@ func (r recallReport) thresholdEvidence() []recallThresholdEvidence {
 			sample string
 			size   int
 		}
-		baseline := make(map[setKey]*float64)
+		type baselineCell struct {
+			strict            *float64
+			samples, verified int
+		}
+		baseline := make(map[setKey]baselineCell)
 		for _, index := range layout.Indexes {
 			for _, cell := range index.Cells {
 				if cell.K == 50 && cell.Threshold != nil && *cell.Threshold == 0 {
-					baseline[setKey{cell.Set.Label, cell.Set.Members}] = cell.meanStrict("hnsw")
+					baseline[setKey{cell.Set.Label, cell.Set.Members}] = baselineCell{
+						cell.meanStrict("hnsw"), len(cell.Observations), cell.verifiedSamples("hnsw")}
 				}
 			}
 			for _, cell := range index.Cells {
 				if cell.K != 50 || cell.Threshold == nil || *cell.Threshold == 0 {
 					continue
 				}
+				base := baseline[setKey{cell.Set.Label, cell.Set.Members}]
 				evidence = append(evidence, recallThresholdEvidence{
 					Threshold: *cell.Threshold, K: cell.K, Eligible: cell.Set.Eligible,
 					Samples: len(cell.Observations), Exact: cell.Paths[string(SearchStrategyExact)], TimedOut: cell.timeouts(),
 					P95: cell.P95, MeanExact: cell.meanStrict(string(SearchStrategyExact)),
-					DefaultStrict: baseline[setKey{cell.Set.Label, cell.Set.Members}],
+					DefaultStrict: base.strict, BaselineSamples: base.samples, BaselineVerified: base.verified,
 				})
 			}
 		}
