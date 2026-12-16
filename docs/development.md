@@ -111,7 +111,7 @@ go test -race -count=1 ./cmd/quarry-mcp -run "^TestMCPStdioGrantsThroughPostgres
 
 The opt-in evaluation uses precomputed embeddings and an empty, isolated
 pgvector test database. It makes no embedding or retrieval-provider calls.
-Allow up to two hours, several gigabytes of scratch storage, and enough
+Allow up to three hours, several gigabytes of scratch storage, and enough
 database memory for a serial index build with a 1 GiB maintenance budget.
 Use a disposable fixture or the test services described above. The fixture
 owner loads data and builds the indexes. A restricted serving role runs
@@ -158,7 +158,7 @@ QUARRY_DOCUMENT_SET_RECALL=1 \
 QUARRY_DOCUMENT_SET_RECALL_CORPUS=/absolute/path/corpus.jsonl \
 QUARRY_DOCUMENT_SET_RECALL_QUERIES=/absolute/path/queries.jsonl \
 QUARRY_DOCUMENT_SET_RECALL_REPORT=/absolute/path/recall-report.json \
-go test ./internal/store/postgres -run '^TestDocumentSetRecallReport$' -count=1 -timeout=135m -v
+go test ./internal/store/postgres -run '^TestDocumentSetRecallReport$' -count=1 -timeout=195m -v
 ```
 
 The evaluation ends 15 minutes before the `-timeout` deadline so that it can
@@ -192,6 +192,28 @@ Tie-aware recall credits interchangeable chunks only in slots at the raw
 cutoff distance. Both use the smaller of k and the eligible chunk count as
 the denominator. Empty scopes have null recall. The report records returned
 counts, fill rates, query status, timeouts and the observed access path.
+Each cell also gets a plan class from its completed samples: `ann` when
+every one used the index under evaluation, `exact` when every one ran exact
+search, through the configured exact strategy or a plan without the index,
+`unavailable` when no forced sample had an index plan, `mixed` when any two
+of these occur, and `unmeasured` when every sample timed out. A timed-out
+sample has no plan and does not change the class, so read the class with
+the cell's timeout count. A sample on a plan without the index must have
+tie-aware recall 1, because production breaks distance ties at rank k
+arbitrarily, and configured exact search must have strict recall 1.
+Otherwise the evaluation fails, and its error names the held-out query, the
+cell's k and ANN settings or configured threshold, the observed path and the
+recall values. Recall in an `exact` cell describes exact
+search, not the index, so quote ANN recall only from the index path and with
+its verified sample count. Before it measures the sets of an index, the
+evaluation runs `EXPLAIN` on the production search statement without scope
+predicates, with sequential scans and sorts disabled, and fails unless the
+plan uses that index. Each index then reports `verified_ann_samples`, the
+samples on the index path with a recall, and an `ann_plan_status` that does
+not fail the evaluation: `verified` with at least one such sample,
+`not_chosen` with none and no timed-out sample outside configured exact
+search, and `undetermined` otherwise. `not_chosen` means that no set-scoped
+sample with eligible chunks used a working index. It does not show why.
 An unavailable forced path or timed-out sample has no metric. Each held-out
 query has five minutes of cumulative time to prepare or reopen its shared
 exhaustive snapshot, with one retry per preparation. If preparation times
