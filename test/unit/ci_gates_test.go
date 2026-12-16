@@ -1,8 +1,11 @@
 package unit
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,9 +40,9 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 	makeTargetScriptCommands := func(target string) func(t *testing.T) [][]string {
 		return func(t *testing.T) [][]string {
 			t.Helper()
-			recipe, ok := makefileRecipe(makefile, target)
+			commands, ok := makeTargetRootCommands(makefile, target)
 			require.True(t, ok, "Makefile target %q not found", target)
-			return gatePatterns(recipe)
+			return commands
 		}
 	}
 
@@ -55,13 +58,8 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 	dockerStageCommands := func(stageName string) func(t *testing.T) [][]string {
 		return func(t *testing.T) [][]string {
 			t.Helper()
-			stage, ok := stages[stageName]
-			require.True(t, ok, "Dockerfile stage %q not found", stageName)
-			var commands [][]string
-			for _, script := range dockerfileRunScripts(stage) {
-				commands = append(commands, gatePatterns(script)...)
-			}
-			return commands
+			require.Contains(t, stages, stageName, "Dockerfile stage %q not found", stageName)
+			return dockerStageRootCommands(stages, stageName)
 		}
 	}
 
@@ -380,11 +378,18 @@ func hasGoValueFlag(args []string, name, want string) bool {
 	return found && got == want
 }
 
-func dockerfileRunScripts(stage string) []string {
+// dockerInstruction is one Dockerfile instruction with its continuation lines
+// joined; keyword is in upper case.
+type dockerInstruction struct {
+	keyword string
+	args    string
+}
+
+func dockerfileInstructions(stage string) []dockerInstruction {
 	text := strings.ReplaceAll(stage, "\r\n", "\n")
 	rawLines := strings.Split(text, "\n")
 
-	var instructions []string
+	var joined []string
 	var cur strings.Builder
 	continuing := false
 	for _, line := range rawLines {
@@ -405,35 +410,187 @@ func dockerfileRunScripts(stage string) []string {
 			continue
 		}
 		cur.WriteString(line)
-		instructions = append(instructions, cur.String())
+		joined = append(joined, cur.String())
 		cur.Reset()
 		continuing = false
 	}
 	if cur.Len() > 0 {
-		instructions = append(instructions, cur.String())
+		joined = append(joined, cur.String())
 	}
 
-	var scripts []string
-	for _, instr := range instructions {
+	var instructions []dockerInstruction
+	for _, instr := range joined {
 		trimmed := strings.TrimSpace(instr)
 		fields := strings.Fields(trimmed)
-		if len(fields) < 2 || !strings.EqualFold(fields[0], "RUN") {
+		if len(fields) == 0 {
 			continue
 		}
-		rest := strings.TrimSpace(trimmed[len(fields[0]):])
-		for strings.HasPrefix(rest, "--") {
-			idx := strings.IndexAny(rest, " \t")
-			if idx < 0 {
-				rest = ""
-				break
-			}
-			rest = strings.TrimSpace(rest[idx+1:])
+		instructions = append(instructions, dockerInstruction{
+			keyword: strings.ToUpper(fields[0]),
+			args:    strings.TrimSpace(trimmed[len(fields[0]):]),
+		})
+	}
+	return instructions
+}
+
+// cutDockerFlags splits the leading "--" flags of an instruction from the rest.
+func cutDockerFlags(args string) (flags []string, rest string) {
+	rest = args
+	for strings.HasPrefix(rest, "--") {
+		idx := strings.IndexAny(rest, " \t")
+		if idx < 0 {
+			return append(flags, rest), ""
 		}
-		if rest != "" {
-			scripts = append(scripts, rest)
+		flags = append(flags, rest[:idx])
+		rest = strings.TrimSpace(rest[idx+1:])
+	}
+	return flags, rest
+}
+
+func dockerfileRunScripts(stage string) []string {
+	var scripts []string
+	for _, instr := range dockerfileInstructions(stage) {
+		if instr.keyword != "RUN" {
+			continue
+		}
+		if _, script := cutDockerFlags(instr.args); script != "" {
+			scripts = append(scripts, script)
 		}
 	}
 	return scripts
+}
+
+// dockerStageState is what a stage knows while its instructions run: the
+// working directory and the directory the build context was copied to, both
+// absolute and empty when unknown, and whether RUN uses sh or bash.
+type dockerStageState struct {
+	workdir    string
+	root       string
+	shellKnown bool
+}
+
+// dir returns the working directory relative to the copied build context, or
+// "" when a RUN command cannot be placed in the repository.
+func (s dockerStageState) dir() string {
+	switch {
+	case !s.shellKnown || s.workdir == "" || s.root == "":
+		return ""
+	case s.workdir == s.root:
+		return "."
+	}
+	rel, below := strings.CutPrefix(s.workdir, strings.TrimSuffix(s.root, "/")+"/")
+	if !below {
+		return ""
+	}
+	return rel
+}
+
+// dockerPath resolves a WORKDIR or COPY destination against workdir.
+func dockerPath(workdir, target string) string {
+	switch {
+	case strings.Contains(target, "$"):
+		return ""
+	case path.IsAbs(target):
+		return path.Clean(target)
+	case workdir == "":
+		return ""
+	}
+	return path.Join(workdir, target)
+}
+
+// resolveDockerStage runs the instructions of stage name, starting from the
+// final state of the stage its FROM names, and returns the state after them
+// with the commands of its own shell-form RUN instructions.
+func resolveDockerStage(stages map[string]string, name string, resolving []string) (dockerStageState, []stepCommand) {
+	var state dockerStageState
+	if slices.Contains(resolving, name) {
+		return state, nil
+	}
+	resolving = append(resolving, name)
+
+	var commands []stepCommand
+	for i, instr := range dockerfileInstructions(stages[name]) {
+		flags, args := cutDockerFlags(instr.args)
+		fields := strings.Fields(args)
+		switch instr.keyword {
+		case "FROM":
+			// A later FROM opens a stage that dockerStages does not name.
+			if i > 0 {
+				return state, commands
+			}
+			state = dockerStageState{shellKnown: true}
+			if len(fields) == 0 {
+				continue
+			}
+			if parent, ok := dockerStageName(stages, fields[0]); ok {
+				state, _ = resolveDockerStage(stages, parent, resolving)
+			}
+		case "WORKDIR":
+			state.workdir = dockerPath(state.workdir, instr.args)
+		case "COPY", "ADD":
+			fromStage := slices.ContainsFunc(flags, func(flag string) bool {
+				return strings.HasPrefix(flag, "--from=")
+			})
+			if !fromStage && len(fields) == 2 && (fields[0] == "." || fields[0] == "./") {
+				state.root = dockerPath(state.workdir, fields[1])
+			}
+		case "SHELL":
+			var shell []string
+			state.shellKnown = json.Unmarshal([]byte(instr.args), &shell) == nil && len(shell) > 0 &&
+				slices.Contains([]string{"/bin/sh", "sh", "/bin/bash", "bash"}, shell[0])
+		case "RUN":
+			if args == "" || strings.HasPrefix(args, "[") {
+				continue
+			}
+			resolved, _ := resolveShellCommands(state.dir(), tokenizeShellCommands(args), true, nil)
+			commands = append(commands, resolved...)
+		}
+	}
+	return state, commands
+}
+
+// dockerStageName returns the stage that image refers to, preferring an exact
+// name over one that differs only in case.
+func dockerStageName(stages map[string]string, image string) (string, bool) {
+	if _, ok := stages[image]; ok {
+		return image, true
+	}
+	for _, name := range slices.Sorted(maps.Keys(stages)) {
+		if strings.EqualFold(name, image) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// dockerStageRootCommands returns the commands of the stage's RUN instructions
+// that run in the directory the build context was copied to.
+func dockerStageRootCommands(stages map[string]string, name string) [][]string {
+	_, commands := resolveDockerStage(stages, name, nil)
+	return commandsInDir(commands, ".")
+}
+
+// makeTargetRootCommands returns the commands of target's recipe that run in
+// the repository root. make runs each recipe line in its own shell, which
+// starts in the root, unless the makefile declares .ONESHELL.
+func makeTargetRootCommands(makefile, target string) ([][]string, bool) {
+	_, scripts, ok := makefileRuleSteps(makefile, target)
+	if !ok {
+		return nil, false
+	}
+	if makefileOneShell(makefile) {
+		scripts = []string{strings.Join(scripts, "\n")}
+	}
+	dir := "."
+	if !makefileShellKnown(makefile) {
+		dir = ""
+	}
+	var commands []stepCommand
+	for _, script := range scripts {
+		resolved, _ := resolveShellCommands(dir, tokenizeShellCommands(script), true, nil)
+		commands = append(commands, resolved...)
+	}
+	return commandsInDir(commands, "."), true
 }
 
 func TestGateCommandPatterns(t *testing.T) {
@@ -591,6 +748,126 @@ func TestGateCommandPatterns(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+
+	t.Run("makefile recipes resolve directories", func(t *testing.T) {
+		rootOnly := []string{"./..."}
+		tests := []struct {
+			name        string
+			makefile    string
+			wantMatched int
+			want        []string
+		}{
+			{
+				name: "a recipe line that changes directory does not count for the root",
+				makefile: "vet:\n\tcd tools/diagrams && go vet ./...\n" +
+					"\tgo vet ./... ./.github/scripts/testreport\n",
+				wantMatched: 1,
+				want:        []string{"./...", reporterGatePattern},
+			},
+			{name: "a cd on one recipe line does not move the next", makefile: "vet:\n\tcd tools/diagrams\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "go -C in a recipe does not count for the root", makefile: "vet:\n\tgo -C tools/diagrams vet ./...\n"},
+			{name: "a continued recipe line keeps its cd", makefile: "vet:\n\tcd tools/diagrams && \\\n\t  go vet ./...\n"},
+			{name: "recipe prefixes with blanks before cd", makefile: "vet:\n\t- @cd tools/diagrams && go vet ./...\n"},
+			{name: "recipe prefixes reversed with blanks before cd", makefile: "vet:\n\t@ -cd tools/diagrams && go vet ./...\n"},
+			{name: "rule-line recipe prefix before cd", makefile: "vet: ; @cd tools/diagrams && go vet ./...\n"},
+			{name: "rule-line recipe prefixes with blanks before cd", makefile: "vet: ; - @cd tools/diagrams && go vet ./...\n"},
+			{name: "continued rule-line recipe keeps its cd", makefile: "vet: ; @cd tools/diagrams && \\\n\tgo vet ./...\n"},
+			{name: "recipe prefixes with blanks keep the root", makefile: "vet:\n\t- @go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "rule-line recipe prefix keeps the root", makefile: "vet: ; @go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: ".ONESHELL carries a cd to later lines", makefile: ".ONESHELL:\nvet:\n\tcd tools/diagrams\n\tgo vet ./...\n"},
+			{name: ".ONESHELL with a space before the colon", makefile: ".ONESHELL :\nvet:\n\tcd tools/diagrams\n\tgo vet ./...\n"},
+			{name: "indented .ONESHELL carries a cd to later lines", makefile: " .ONESHELL:\nvet:\n\tcd tools/diagrams\n\tgo vet ./...\n"},
+			{name: "multi-target .ONESHELL carries a cd to later lines", makefile: "all .ONESHELL:\nvet:\n\tcd tools/diagrams\n\tgo vet ./...\n"},
+			{name: "assignment with colon and .PHONY do not trigger .ONESHELL", makefile: "X := a:b\n.PHONY: vet\nvet:\n\tcd tools/diagrams\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a shell other than sh or bash leaves every command unknown", makefile: "SHELL := pwsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a tab-indented shell assignment outside a rule is unknown", makefile: "X := 1\n\tSHELL := pwsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a tab-indented target-specific shell assignment is unknown", makefile: "X := 1\n\tvet: SHELL := pwsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a tab-indented shell define is unknown", makefile: "X := 1\n\tdefine SHELL\npwsh\nendef\nvet:\n\tgo vet ./...\n"},
+			{name: "a tab-indented bash shell assignment keeps the root", makefile: "X := 1\n\tSHELL := /bin/bash\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a shell set with an immediate expansion assignment is unknown", makefile: "SHELL :::= bash\nvet:\n\tgo vet ./...\n"},
+			{name: "a conditional shell assignment is unknown", makefile: "SHELL ?= bash\nvet:\n\tgo vet ./...\n"},
+			{name: "an exported shell override is unknown", makefile: "override export SHELL = pwsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a target-specific shell is unknown", makefile: "vet:\n\tgo vet ./...\nvet: SHELL := pwsh\n"},
+			{name: "a shell defined over several lines is unknown", makefile: "define SHELL\npwsh\nendef\nvet:\n\tgo vet ./...\n"},
+			{name: "an explicit bash shell keeps the root", makefile: "SHELL := /bin/bash\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a commented shell assignment keeps the root", makefile: "# SHELL := pwsh\n.SHELLFLAGS := -ec\nSHELL = sh # default\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "an immediate expansion assignment of the target name is not a rule", makefile: "vet:::=1\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a make variable as cd target is unknown", makefile: "vet:\n\tcd $(DIR) && go vet ./...\n"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				commands, ok := makeTargetRootCommands(tt.makefile, "vet")
+				require.True(t, ok)
+				patterns, matched := extractCommandPatterns(commands, isGoVetCommand, false)
+				require.Equal(t, tt.wantMatched, matched)
+				require.Equal(t, tt.want, patterns)
+			})
+		}
+
+		_, ok := makeTargetRootCommands("vet:\n\tgo vet ./...\n", "lint")
+		require.False(t, ok, "a missing target is reported")
+
+		require.False(t, makefileOneShell("X := a:b\n.PHONY: vet\n"))
+		require.False(t, makefileOneShell("X = .ONESHELL:b\n"))
+		require.False(t, makefileOneShell(".ONESHELL:=1\n.ONESHELL::=1\n.ONESHELL:::=1\n"))
+		require.False(t, makefileOneShell("# .ONESHELL:\n\t.ONESHELL:\n"))
+		require.True(t, makefileOneShell(" .ONESHELL:\n"))
+		require.True(t, makefileOneShell("all .ONESHELL:\n"))
+		require.True(t, makefileOneShell(".ONESHELL::\n"))
+		require.True(t, makefileOneShell(" .ONESHELL : # note\n"))
+	})
+
+	t.Run("dockerfile stages resolve directories", func(t *testing.T) {
+		rootOnly := []string{"./..."}
+		tests := []struct {
+			name        string
+			dockerfile  string
+			wantMatched int
+			want        []string
+		}{
+			{
+				name: "a stage inherits workdir and copies the context to it",
+				dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY go.mod ./\n" +
+					"FROM base AS test\nCOPY . .\nRUN go vet ./...\n",
+				wantMatched: 1,
+				want:        rootOnly,
+			},
+			{name: "a run before the context is copied is unknown", dockerfile: "FROM golang AS test\nWORKDIR /app\nRUN go vet ./...\nCOPY . .\n"},
+			{name: "a workdir inside a nested module is not the root", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nWORKDIR /app/tools/diagrams\nRUN go vet ./...\n"},
+			{name: "a relative workdir is joined", dockerfile: "FROM golang AS test\nWORKDIR /src\nCOPY . .\nWORKDIR tools\nRUN go vet ./...\n"},
+			{name: "a relative workdir back to the root", dockerfile: "FROM golang AS test\nWORKDIR /src\nCOPY . .\nWORKDIR tools\nWORKDIR ..\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a workdir with a variable is unknown", dockerfile: "FROM golang AS test\nARG D=/app\nWORKDIR $D\nCOPY . .\nRUN go vet ./...\n"},
+			{
+				name: "cd and go -C inside run",
+				dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nRUN cd tools/diagrams && go vet ./...\n" +
+					"RUN go -C tools/diagrams vet ./...\nRUN go vet ./...\n",
+				wantMatched: 1,
+				want:        rootOnly,
+			},
+			{name: "a copy from another stage does not set the root", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY --from=build . .\nRUN go vet ./...\n"},
+			{
+				name: "a copy of the context to another directory",
+				dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . /src\nRUN go vet ./...\n" +
+					"WORKDIR /src\nRUN go vet ./... ./x\n",
+				wantMatched: 1,
+				want:        []string{"./...", "./x"},
+			},
+			{name: "a copy with flags to the filesystem root", dockerfile: "FROM golang AS test\nWORKDIR /\nCOPY --chown=1:1 ./ ./\nRUN --network=none go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a shell other than sh makes run commands unknown", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nSHELL [\"pwsh\", \"-Command\"]\nRUN go vet ./...\n"},
+			{name: "an inherited bash shell keeps the root", dockerfile: "FROM golang AS base\nSHELL [\"/bin/bash\", \"-c\"]\nWORKDIR /app\nFROM Base AS test\nCOPY . .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "an external image without workdir is unknown", dockerfile: "FROM golang AS test\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "stages that name each other are unknown", dockerfile: "FROM other AS test\nCOPY . .\nRUN go vet ./...\nFROM test AS other\n"},
+			{name: "a later unnamed stage does not count", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nFROM golang\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				commands := dockerStageRootCommands(splitDockerStages(tt.dockerfile), "test")
+				patterns, matched := extractCommandPatterns(commands, isGoVetCommand, false)
+				require.Equal(t, tt.wantMatched, matched)
+				require.Equal(t, tt.want, patterns)
+			})
+		}
+	})
 
 	t.Run("makefile recipe parsing", func(t *testing.T) {
 		mk := strings.Join([]string{

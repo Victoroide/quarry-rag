@@ -15,9 +15,15 @@ func dockerStages(t *testing.T) map[string]string {
 	t.Helper()
 	data, err := os.ReadFile("../../Dockerfile")
 	require.NoError(t, err)
-	text := string(data)
+	stages := splitDockerStages(string(data))
+	require.NotEmpty(t, stages)
+	return stages
+}
+
+// splitDockerStages maps each named stage of a Dockerfile to its text, from its
+// FROM line to the next named stage.
+func splitDockerStages(text string) map[string]string {
 	matches := dockerStage.FindAllStringSubmatchIndex(text, -1)
-	require.NotEmpty(t, matches)
 	stages := map[string]string{}
 	for index, match := range matches {
 		end := len(text)
