@@ -24,7 +24,7 @@ func (p Previews) DocumentPreviews(ctx context.Context, ids []string) (map[strin
 	if len(ids) == 0 {
 		return previews, nil
 	}
-	join, args := readableJoin(p.Subject, p.DocumentSetID, []any{ids, p.Collection, p.DocType})
+	join, args := readableJoin(p.Subject, p.DocumentSetID, []any{ids, p.Collection, p.DocType}, 1)
 	rows, err := p.Pool.Query(ctx, `
 SELECT d.id::text, d.content_preview FROM documents d`+join+`
 WHERE d.id = ANY($1::uuid[]) AND d.status='completed' AND d.content_preview IS NOT NULL
