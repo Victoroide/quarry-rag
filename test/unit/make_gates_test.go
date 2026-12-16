@@ -134,11 +134,12 @@ var makeShortLongNames = map[byte]string{
 // its word or else the next word, long options may be abbreviated, and a word
 // with "=" is a variable assignment. -C must name the repository root and -f
 // the root Makefile, because the guard reads no other makefile; a call that
-// the root Makefile, because the guard reads no other makefile, and a dry run,
-// a question, a touch, the version and the help (-n, -q, -t, -v, -h and their
-// long forms) run no recipe; a call that marks a file old or new (-o, -W and
-// their long forms) may skip recipes, so it is refused whatever file it names;
-// a job count above makeMaxJobs may never start, so it is refused although
+// reads makefile text from an option (--eval, -E or the internal --temp-stdin)
+// is refused, because the guard reads no makefile but the root Makefile; a dry
+// run, a question, a touch, the version and the help (-n, -q, -t, -v, -h and
+// their long forms) run no recipe; a call that marks a file old or new (-o, -W
+// and their long forms) may skip recipes, so it is refused whatever file it
+// names; a job count above makeMaxJobs may never start, so it is refused although
 // make may accept it; a command line that does any of these or uses an option
 // or a value make rejects (an unknown name or letter, an ambiguous
 // abbreviation, a value given to an option that takes none, an empty value, a
