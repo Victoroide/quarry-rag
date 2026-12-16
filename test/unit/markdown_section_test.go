@@ -60,10 +60,11 @@ type markdownSection struct {
 // blocks and fenced code blocks inside a block quote are problems; a fence
 // without a closing fence line is reported as unclosed (and its body is still
 // collected when it has a script language). Blocks with any other label are
-// skipped. Checklist items are list items whose first block starts with [ ],
-// [x] or [X] followed by a space, a tab or the line end; every inline code span
-// inside a checklist item (including its nested items and later paragraphs) is
-// collected in order. source names the document in problems.
+// skipped. Checklist items are list items whose first block is a paragraph
+// starting with [ ], [x] or [X] followed by a space, a tab or the line end;
+// every inline code span inside a checklist item (including its nested items
+// and later paragraphs, excluding image alternative text) is collected in
+// order. source names the document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -144,6 +145,10 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 				}
 			}
 			return ast.WalkSkipChildren, nil
+		case *ast.Image:
+			// Image text is the image's alternative text, not a code span on
+			// the page.
+			return ast.WalkSkipChildren, nil
 		case *ast.CodeSpan:
 			if inSection && hasAncestor(n, func(p ast.Node) bool { return isChecklistItem(src, p) }) {
 				out.spans = append(out.spans, codeSpanText(src, v))
@@ -213,6 +218,13 @@ func isBlockquote(n ast.Node) bool {
 func isChecklistItem(src []byte, n ast.Node) bool {
 	item, ok := n.(*ast.ListItem)
 	if !ok || item.FirstChild() == nil {
+		return false
+	}
+	// The page shows a checkbox only for an item whose first block is a
+	// paragraph; a heading keeps the brackets as text.
+	switch item.FirstChild().(type) {
+	case *ast.Paragraph, *ast.TextBlock:
+	default:
 		return false
 	}
 	if _, ok := item.FirstChild().FirstChild().(*extast.TaskCheckBox); !ok {
@@ -1430,6 +1442,47 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:         "## Checks\n###\n*\n    ```\n## Checks\n```sh",
 			wantScripts:  []string{""},
 			wantProblems: []string{"unclosed code block after ## Checks"},
+		},
+		// Checklist items require a paragraph first block and skip image alternative text.
+		row{
+			name: "a checkbox above a setext underline is heading text",
+			text: "## Checks\n- [ ] a\n  ---\n\n  later `x`\n",
+		},
+		row{
+			name: "a checkbox above an equals underline is heading text",
+			text: "## Checks\n- [x] a\n  ===\n  `make vet`\n",
+		},
+		row{
+			name: "an ordered checkbox above a setext underline is heading text",
+			text: "## Checks\n1. [ ] a\n   ---\n   `make vet`\n",
+		},
+		row{
+			name: "an empty checkbox above a setext underline is heading text",
+			text: "## Checks\n- [ ]\n  ---\n  `make vet`\n",
+		},
+		row{
+			name:      "a thematic break after a blank line keeps the checklist item",
+			text:      "## Checks\n- [ ] a\n\n  ---\n  `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name: "a code span in image text is not read",
+			text: "## Checks\n- [ ] ![`make vet`](x.png)\n",
+		},
+		row{
+			name:      "an image beside a code span keeps only the span",
+			text:      "## Checks\n- [ ] a ![`no`](x.png) `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an image paragraph in an item keeps the later span",
+			text:      "## Checks\n- [ ] a\n\n  ![`no`](x.png)\n  `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a code span in link text is read",
+			text:      "## Checks\n- [ ] [`make vet`](x)\n",
+			wantSpans: []string{"make vet"},
 		},
 	)
 	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<pre>"} {
