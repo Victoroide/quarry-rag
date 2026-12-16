@@ -134,7 +134,7 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
 			if heredoc == nil {
 				continue
 			}
-			delimiter := dockerHeredocName(heredoc[2])
+			delimiter := dockerLexWord(heredoc[2])
 			if delimiter == "" {
 				continue
 			}
@@ -198,14 +198,14 @@ func dockerDefaultEscape(lines []string) bool {
 	return true
 }
 
-// dockerHeredocName reads the delimiter that follows "<<" as BuildKit does:
-// quotes are removed; outside them a backslash keeps the next character and a
-// final one is dropped; single quotes keep everything; inside double quotes a
-// backslash is removed only before `"`, "$" or another backslash. A byte order
-// mark at the start of the delimiter is dropped, because BuildKit lexes the
-// delimiter as an input of its own and its lexer skips a byte order mark at the
-// start of an input.
-func dockerHeredocName(raw string) string {
+// dockerLexWord reads raw as BuildKit's shell lexer reads one word that holds
+// no expansion: a byte order mark at its start is dropped, quotes are removed,
+// outside them a backslash keeps the next character and a final one is dropped,
+// single quotes keep everything, and inside double quotes a backslash is
+// removed only before `"`, "$" or another backslash. BuildKit reads a heredoc
+// delimiter, a WORKDIR path and each COPY or ADD source and destination this
+// way; the lexer skips a byte order mark at the start of each input it reads.
+func dockerLexWord(raw string) string {
 	raw = strings.TrimPrefix(raw, "\ufeff")
 	var name strings.Builder
 	var quote rune
@@ -485,6 +485,32 @@ func TestDockerHeredocLines(t *testing.T) {
 				require.NotContains(t, got, strings.Count(tt.dockerfile, "\n")+1)
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestDockerLexWord(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{raw: `"/tmp/x"`, want: "/tmp/x"},
+		{raw: `'/tmp/x'`, want: "/tmp/x"},
+		{raw: `\/tmp/x`, want: "/tmp/x"},
+		{raw: "\ufeff/tmp", want: "/tmp"},
+		{raw: "\ufeff\ufeff/tmp", want: "\ufeff/tmp"},
+		{raw: "\"\ufeff/tmp\"", want: "\ufeff/tmp"},
+		{raw: "/a b", want: "/a b"},
+		{raw: `"/a b"`, want: "/a b"},
+		{raw: `/a\\b`, want: `/a\b`},
+		{raw: "~/x", want: "~/x"},
+		{raw: `/a"b"c`, want: "/abc"},
+		{raw: `/a'b'c`, want: "/abc"},
+		{raw: `a\ b`, want: "a b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.raw, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerLexWord(tt.raw))
 		})
 	}
 }
