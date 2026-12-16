@@ -46,6 +46,7 @@ Notable changes are grouped by release.
   retries with a matching finalized receipt.
 - Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
 - Authorized pgvector retrieval and document-set creation check grant catalog access per document: document-set queries start from the set's members, set creation from the requested documents, and hit visibility checks, previews and document allowlists from the documents they name, instead of listing every document the principal may read; unrestricted reads no longer sort and group them. PostgreSQL migration `052_grant_catalog_access_per_document.sql` replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the set creation function in place, with identical rows, results and privileges.
+- The check for an empty readable scope no longer sorts the principal's documents. Migration `053_grant_catalog_principal_indexes.sql` adds two grant catalog indexes; writes to those tables wait while it builds, and so do authorized searches when it is applied together with migration 052.
 
 ### Fixed
 
