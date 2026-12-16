@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -461,9 +462,36 @@ func TestLocalNumberReplacementClauses(t *testing.T) {
 		{"tight semicolon rows swapped", "Fee 77;Tax 96;Fee 31; Done.", "Fee 96;Tax 77;Fee 31; Done.", true},
 		{"tight comma rows swapped", "Fee 77,Tax 96,Fee 31, Done.", "Fee 96,Tax 77,Fee 31, Done.", true},
 		{"space before semicolon rows swapped", "Fee 77 ; Tax 96; Fee 31 ; Done.", "Fee 96 ; Tax 77; Fee 31 ; Done.", true},
+		{"list item swapped with another label", "Fee 10; 20; 30; Tax 40. End.", "Fee 10; 40; 30; Tax 20. End.", true},
+		{"tight list item swapped with another label", "Fee 10;20;30;Tax 40. End.", "Fee 10;40;30;Tax 20. End.", true},
+		{"sentence list item swapped with another label", "Fee 10. 20. 30. Tax 40. End.", "Fee 10. 40. 30. Tax 20. End.", true},
+		{"items swapped between two lists", "Fee 10; 20; Tax 30; 40. End.", "Fee 10; 40; Tax 30; 20. End.", false},
+		{"labeled lists with items reordered", "Fee 10; 20; Tax 30; 40. End.", "Tax 30; 40; Fee 10; 20. End.", false},
+		{"unheaded list item swapped with a label", "Lead text here. 20; 30; Tax 40. End.", "Lead text here. 40; 30; Tax 20. End.", false},
+		{"list item swapped with same label", "Fee 10; 20; 30; Fee 40. End.", "Fee 10; 40; 30; Fee 20. End.", false},
+		{"repeated values reordered within two lists", "Fee 10; 20; Tax 30; 20; 10. End.", "Fee 20; 10; Tax 30; 10; 20. End.", false},
+		{"repeated values reordered within longer lists", "Fee 10; 20; 30; Tax 40; 20; 10. End.", "Fee 20; 10; 30; Tax 40; 10; 20. End.", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertNumberReferenceDifference(t, tt.a, tt.b, tt.want)
+		})
+	}
+	const tail = " Keep this copy with the files in the records office."
+	for _, tt := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"start-edge list item swapped with another label", "Fee 10; 20; 30; Tax 40. End.", "Fee 10; 40; 30; Tax 20. End.", true},
+		{"start-edge tight list item swapped with another label", "Fee 10;20;30;Tax 40. End.", "Fee 10;40;30;Tax 20. End.", true},
+		{"start-edge list items reordered", "Fee 10; 20; 30;", "Fee 20; 10; 30;", false},
+		{"start-edge list items reordered with trailer", "Fee 10; 20; 30; end", "Fee 20; 10; 30; end", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+			assert.Equal(t, tt.want, meaningBearingDifference(a, b, false), "uncut")
+			assert.Equal(t, tt.want, meaningBearingDifference(b, a, false), "uncut reversed")
+			assert.Equal(t, tt.want, meaningBearingDifference(a, b+tail, true), "cut")
+			assert.Equal(t, tt.want, meaningBearingDifference(b, a+tail, true), "cut reversed")
 		})
 	}
 }
@@ -677,6 +705,96 @@ func TestCompatibleAnchorKeys(t *testing.T) {
 	}
 }
 
+// TestEdgeWindowHolds pins where an edge row counts as held.
+func TestEdgeWindowHolds(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		row  edgeWindow
+		key  numberAnchorKey
+		want bool
+	}{
+		{"empty key with list at same key", edgeWindow{key: numberAnchorKey{left: " fee "}, bare: true}, numberAnchorKey{left: " fee "}, true},
+		{"empty key with list at compatible key", edgeWindow{key: numberAnchorKey{left: " fee "}, bare: true}, numberAnchorKey{left: "a fee "}, true},
+		{"empty key with list at other key", edgeWindow{key: numberAnchorKey{left: " fee "}, bare: true}, numberAnchorKey{left: " tax "}, false},
+		{"empty key with no list at fee", edgeWindow{}, numberAnchorKey{left: " fee "}, true},
+		{"empty key with no list at tax", edgeWindow{}, numberAnchorKey{left: " tax "}, true},
+		{"empty key with no list at empty key", edgeWindow{}, numberAnchorKey{}, true},
+		{"non-empty key at compatible key", edgeWindow{key: numberAnchorKey{left: "fee "}}, numberAnchorKey{left: " fee "}, true},
+		{"non-empty key at extended key", edgeWindow{key: numberAnchorKey{left: "fee "}}, numberAnchorKey{left: "a fee "}, true},
+		{"non-empty key at other key", edgeWindow{key: numberAnchorKey{left: "fee "}}, numberAnchorKey{left: " tax "}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.row.holds(tt.key))
+		})
+	}
+}
+
+// TestUnmatchedEdgeRows pins which of the edge rows that both texts hold
+// cancel: rows of one list first, then any rows at compatible windows.
+func TestUnmatchedEdgeRows(t *testing.T) {
+	fee, tax := numberAnchorKey{left: " fee "}, numberAnchorKey{left: " tax "}
+	item := func(list numberAnchorKey, n int) edgeWindow { return edgeWindow{key: list, bare: true, n: n} }
+	row := func(key numberAnchorKey, n int) edgeWindow { return edgeWindow{key: key, at: edgeStart, n: n} }
+	for _, tt := range []struct {
+		name               string
+		x, y, wantX, wantY []edgeWindow
+	}{
+		{
+			"same list before an earlier window of another list",
+			[]edgeWindow{item(fee, 1), item(tax, 1)}, []edgeWindow{item(tax, 1)},
+			[]edgeWindow{item(fee, 1), item(tax, 0)}, []edgeWindow{item(tax, 0)},
+		},
+		{
+			"same list with repeated rows",
+			[]edgeWindow{item(fee, 1), item(tax, 2)}, []edgeWindow{item(tax, 2)},
+			[]edgeWindow{item(fee, 1), item(tax, 0)}, []edgeWindow{item(tax, 0)},
+		},
+		{
+			"rows left after their own list cancel any list",
+			[]edgeWindow{item(fee, 1), item(tax, 2)}, []edgeWindow{item(tax, 1), item(fee, 2)},
+			[]edgeWindow{item(fee, 0), item(tax, 0)}, []edgeWindow{item(tax, 0), item(fee, 0)},
+		},
+		{
+			"items whose list head changed",
+			[]edgeWindow{item(fee, 1)}, []edgeWindow{item(tax, 1)},
+			[]edgeWindow{item(fee, 0)}, []edgeWindow{item(tax, 0)},
+		},
+		{
+			"rows with compatible keys",
+			[]edgeWindow{row(numberAnchorKey{left: "fee "}, 2)}, []edgeWindow{row(fee, 1)},
+			[]edgeWindow{row(numberAnchorKey{left: "fee "}, 1)}, []edgeWindow{row(fee, 0)},
+		},
+		{
+			"rows with other keys",
+			[]edgeWindow{row(fee, 1)}, []edgeWindow{row(tax, 1)},
+			[]edgeWindow{row(fee, 1)}, []edgeWindow{row(tax, 1)},
+		},
+		{
+			"same list at different edge sides",
+			[]edgeWindow{{key: fee, at: edgeStart, bare: true, n: 1}}, []edgeWindow{item(tax, 1), item(fee, 1)},
+			[]edgeWindow{{key: fee, at: edgeStart, bare: true, n: 0}}, []edgeWindow{item(tax, 1), item(fee, 0)},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, side := range []struct {
+				name               string
+				x, y, wantX, wantY []edgeWindow
+			}{
+				{"forward", tt.x, tt.y, tt.wantX, tt.wantY},
+				{"reverse", tt.y, tt.x, tt.wantY, tt.wantX},
+			} {
+				x := map[string][]edgeWindow{"20": slices.Clone(side.x)}
+				y := map[string][]edgeWindow{"20": slices.Clone(side.y)}
+				xs, ys := unmatchedEdgeRows(x, y)
+				assert.Equal(t, side.wantX, xs["20"], side.name)
+				assert.Equal(t, side.wantY, ys["20"], side.name)
+				assert.Equal(t, side.x, x["20"], "%s: x is not changed", side.name)
+				assert.Equal(t, side.y, y["20"], "%s: y is not changed", side.name)
+			}
+		})
+	}
+}
+
 // TestEdgeRowsSwapped directly tests the edge-row swap rule and its branches.
 func TestEdgeRowsSwapped(t *testing.T) {
 	run := func(a, b string) bool {
@@ -783,7 +901,26 @@ func TestNumberAnchorWindows(t *testing.T) {
 	}
 	s := extractMeaningSignals("Lead text. Fee 10; 20; end", false)
 	s.numberAnchors()
-	assert.Equal(t, []edgeWindow{{key: numberAnchorKey{}, at: 0, n: 1}}, s.edgeRows["20"])
+	assert.Equal(t, []edgeWindow{{key: numberAnchorKey{left: " fee "}, at: 0, bare: true, n: 1}}, s.edgeRows["20"])
+
+	for _, tt := range []struct {
+		name, text string
+		want       []edgeWindow
+	}{
+		{"no earlier number with text", "Lead text. 20; Fee 30; end", []edgeWindow{{key: numberAnchorKey{}, at: 0, bare: true, n: 1}}},
+		{"head is a start-edge row", "Fee 10; 20; end", []edgeWindow{{key: numberAnchorKey{left: "fee "}, at: 0, bare: true, n: 1}}},
+		{"incidental number does not change head", "Lead text. Fee 10; Page 5. 20; end", []edgeWindow{{key: numberAnchorKey{left: " fee "}, at: 0, bare: true, n: 1}}},
+		{"aggregated by list head", "Lead text. Fee 10; 20; 20; Tax 30; 20; end", []edgeWindow{
+			{key: numberAnchorKey{left: " fee "}, at: 0, bare: true, n: 2},
+			{key: numberAnchorKey{left: " tax "}, at: 0, bare: true, n: 1},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := extractMeaningSignals(tt.text, false)
+			s.numberAnchors()
+			assert.Equal(t, tt.want, s.edgeRows["20"])
+		})
+	}
 }
 
 func TestEndsClause(t *testing.T) {
