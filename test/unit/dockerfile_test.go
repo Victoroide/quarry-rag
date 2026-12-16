@@ -79,6 +79,21 @@ func dockerStageList(text string) []dockerNamedStage {
 	return stages
 }
 
+// dockerParentStage returns the index of the stage that the FROM of
+// stages[index] names, as BuildKit looks it up: the latest stage declared before
+// it with that name. Any other name, the stage's own and that of a later stage
+// included, refers to an image. Names are compared without case; BuildKit
+// lowercases declared names and refuses a FROM name in capitals that matches
+// none, so the two differ only for a Dockerfile that does not build.
+func dockerParentStage(stages []dockerNamedStage, index int, image string) (int, bool) {
+	for parent := index - 1; parent >= 0; parent-- {
+		if strings.EqualFold(stages[parent].name, image) {
+			return parent, true
+		}
+	}
+	return 0, false
+}
+
 // dockerLines splits a Dockerfile into its lines without their line endings or
 // a leading byte order mark.
 func dockerLines(text string) []string {
@@ -609,6 +624,38 @@ func TestDockerStageList(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, dockerStageList(tt.dockerfile))
+		})
+	}
+}
+
+func TestDockerParentStage(t *testing.T) {
+	tests := []struct {
+		name   string
+		stages []string
+		index  int
+		image  string
+		want   int
+		wantOK bool
+	}{
+		{name: "an earlier stage", stages: []string{"base", "test"}, index: 1, image: "base", want: 0, wantOK: true},
+		{name: "an image", stages: []string{"base", "test"}, index: 1, image: "golang"},
+		{name: "the stage itself is an image", stages: []string{"test"}, image: "test"},
+		{name: "a later stage is an image", stages: []string{"test", "golang"}, image: "golang"},
+		{name: "the latest earlier stage of a repeated name", stages: []string{"x", "x", "test"}, index: 2, image: "x", want: 1, wantOK: true},
+		{name: "a declared name in capitals", stages: []string{"Base", "test"}, index: 1, image: "base", want: 0, wantOK: true},
+		{name: "a from name in capitals", stages: []string{"base", "test"}, index: 1, image: "Base", want: 0, wantOK: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stages []dockerNamedStage
+			for _, name := range tt.stages {
+				stages = append(stages, dockerNamedStage{name: name})
+			}
+
+			parent, ok := dockerParentStage(stages, tt.index, tt.image)
+
+			require.Equal(t, tt.wantOK, ok)
+			require.Equal(t, tt.want, parent)
 		})
 	}
 }
