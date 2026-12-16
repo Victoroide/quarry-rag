@@ -32,8 +32,9 @@ const (
 	makeAttached
 )
 
-// makeLongOptions are the long options of GNU Make 4.4 (make --help). Options
-// with a different spelling in older releases resolve the same way.
+// makeLongOptions are the long options GNU Make 4.4.1 accepts: those of
+// make --help and the internal sync-mutex and temp-stdin, which take part in
+// abbreviation.
 var makeLongOptions = map[string]makeOptionKind{
 	"always-make":              makeFlag,
 	"assume-new":               makeValue,
@@ -73,6 +74,8 @@ var makeLongOptions = map[string]makeOptionKind{
 	"shuffle":                  makeAttached,
 	"silent":                   makeFlag,
 	"stop":                     makeFlag,
+	"sync-mutex":               makeValue,
+	"temp-stdin":               makeValue,
 	"touch":                    makeFlag,
 	"trace":                    makeFlag,
 	"version":                  makeFlag,
@@ -106,9 +109,10 @@ var makeShortOptions = map[byte]makeOptionKind{
 // is a variable assignment. -C must name the repository root and -f the root
 // Makefile, because the guard reads no other makefile, and a dry run, a
 // question, a touch, the version and the help (-n, -q, -t, -v, -h and their
-// long forms) run no recipe; a command line that does any of these is a problem
-// and has no targets. -p and --print-data-base still run recipes. MAKEFLAGS in
-// the environment or in a command-line variable is not read.
+// long forms) run no recipe; a command line that does any of these or uses an
+// ambiguous long abbreviation is a problem and has no targets. -p and
+// --print-data-base still run recipes. MAKEFLAGS in the environment or in a
+// command-line variable is not read.
 func parseMakeArgs(args []string) makeInvocation {
 	inv := readMakeArgs(args)
 	if inv.noRecipe != "" {
@@ -158,10 +162,16 @@ func readMakeArgs(args []string) makeInvocation {
 			return inv
 		case strings.HasPrefix(arg, "--"):
 			name, value, hasValue := strings.Cut(arg[2:], "=")
-			kind := resolveMakeLongOption(name)
+			full, ambiguous := resolveMakeLongName(name)
+			if ambiguous {
+				inv.problems = append(inv.problems, fmt.Sprintf("option %q is ambiguous", "--"+name))
+				continue
+			}
+			kind := makeFlag
 			spelled := name
-			if full := resolveMakeLongName(name); full != "" {
+			if full != "" {
 				name = full
+				kind = makeLongOptions[full]
 			}
 			if slices.Contains(makeNoRecipeLongOptions, name) {
 				runsNothing("--" + spelled)
@@ -223,21 +233,15 @@ func parseMakeShortOptions(args []string, i int, takeOption func(name, value str
 	return i
 }
 
-// resolveMakeLongOption returns the kind of the long option name, which may be
-// an unambiguous abbreviation. An unknown or ambiguous name is a flag.
-func resolveMakeLongOption(name string) makeOptionKind {
-	if full := resolveMakeLongName(name); full != "" {
-		return makeLongOptions[full]
-	}
-	return makeFlag
-}
-
-func resolveMakeLongName(name string) string {
+// resolveMakeLongName resolves a GNU make long option name or unique prefix.
+// Exact matches win over prefix matches; two or more prefix matches return
+// ("", true) and no match (including an empty name) returns ("", false).
+func resolveMakeLongName(name string) (full string, ambiguous bool) {
 	if name == "" {
-		return ""
+		return "", false
 	}
 	if _, ok := makeLongOptions[name]; ok {
-		return name
+		return name, false
 	}
 	match := ""
 	for option := range makeLongOptions {
@@ -245,11 +249,11 @@ func resolveMakeLongName(name string) string {
 			continue
 		}
 		if match != "" {
-			return ""
+			return "", true
 		}
 		match = option
 	}
-	return match
+	return match, false
 }
 
 // isMakeNumber reports whether make reads word as the number of -j (digits) or
@@ -524,7 +528,19 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "end of options", line: "make -- vet", wantTargets: []string{"vet"}},
 		{name: "dash words after end of options", line: "make -- -x vet FOO=1", wantTargets: []string{"-x", "vet"}},
 		{name: "lone dash is a target", line: "make -", wantTargets: []string{"-"}},
-		{name: "ambiguous long option is a flag", line: "make --j vet", wantTargets: []string{"vet"}},
+		{name: "ambiguous long option", line: "make --j vet", wantProblem: `option "--j" is ambiguous`},
+		{name: "question or quiet", line: "make --q vet", wantProblem: `option "--q" is ambiguous`},
+		{name: "touch, trace or temp-stdin", line: "make --t vet", wantProblem: `option "--t" is ambiguous`},
+		{name: "no-* or new-file", line: "make --n vet", wantProblem: `option "--n" is ambiguous`},
+		{name: "jobs or jobserver", line: "make --job 4 vet", wantProblem: `option "--job" is ambiguous`},
+		{name: "ambiguous with a value", line: "make --q=1 vet", wantProblem: `option "--q" is ambiguous`},
+		{name: "several ambiguous options", line: "make --q --t vet", wantProblem: "option \"--q\" is ambiguous\noption \"--t\" is ambiguous"},
+		{name: "unique prefix of an internal option", line: "make --sy=x vet", wantTargets: []string{"vet"}},
+		{name: "unique prefix of temp-stdin takes value", line: "make --te vet"},
+		{name: "exact name that prefixes others", line: "make --jobs 4 vet", wantTargets: []string{"vet"}},
+		{name: "unique abbreviation of quiet", line: "make --qui vet", wantTargets: []string{"vet"}},
+		{name: "unique abbreviation of no-print-directory", line: "make --no-p vet", wantTargets: []string{"vet"}},
+		{name: "unique abbreviation of file with value", line: "make --fi=Makefile vet", wantTargets: []string{"vet"}},
 		{name: "unknown long option is a flag", line: "make --nonsense vet", wantTargets: []string{"vet"}},
 		{name: "several targets", line: "make vet lint test", wantTargets: []string{"vet", "lint", "test"}},
 		{name: "no target", line: "make"},
@@ -573,6 +589,18 @@ func TestParseMakeArgs(t *testing.T) {
 	}
 }
 
+func TestMakeOptionTables(t *testing.T) {
+	for _, name := range makeNoRecipeLongOptions {
+		_, ok := makeLongOptions[name]
+		require.True(t, ok, "no-recipe long option %q is missing from makeLongOptions", name)
+	}
+	for i := 0; i < len(makeNoRecipeShortOptions); i++ {
+		b := makeNoRecipeShortOptions[i]
+		_, ok := makeShortOptions[b]
+		require.False(t, ok, "no-recipe short option -%c is also in makeShortOptions", b)
+	}
+}
+
 func FuzzParseMakeArgs(f *testing.F) {
 	for _, seed := range []string{
 		"make",
@@ -586,6 +614,7 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make -kn vet",
 		"make --dry vet",
 		"make -p vet",
+		"make --q vet",
 	} {
 		f.Add(seed)
 	}
@@ -598,6 +627,9 @@ func FuzzParseMakeArgs(f *testing.F) {
 			got := parseMakeArgs(args)
 			again := parseMakeArgs(args)
 			require.Equal(t, got, again, "parser is not deterministic")
+			if len(got.problems) > 0 {
+				require.Empty(t, got.targets, "a call with problems credits no target")
+			}
 			for _, target := range got.targets {
 				require.NotContains(t, target, "=", "assignment parsed as a target")
 				require.Contains(t, args, target, "target is not an argument")
