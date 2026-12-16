@@ -36,10 +36,27 @@ func dockerStages(t *testing.T) map[string]string {
 	return stages
 }
 
-// splitDockerStages maps each named stage of a Dockerfile to its text, from its
-// FROM line to the next named stage. A FROM line inside a heredoc body does not
-// start a stage.
+// dockerNamedStage is a named stage of a Dockerfile: its name as written after
+// AS and its text, from its FROM line to the next named stage.
+type dockerNamedStage struct {
+	name string
+	text string
+}
+
+// splitDockerStages maps each named stage of a Dockerfile to its text, as
+// dockerStageList reads them. A later stage of the same name replaces an
+// earlier one.
 func splitDockerStages(text string) map[string]string {
+	stages := map[string]string{}
+	for _, stage := range dockerStageList(text) {
+		stages[stage.name] = stage.text
+	}
+	return stages
+}
+
+// dockerStageList returns the named stages of a Dockerfile in file order. A
+// FROM line inside a heredoc body does not start a stage.
+func dockerStageList(text string) []dockerNamedStage {
 	var lineStarts []int
 	offset := 0
 	for _, line := range strings.SplitAfter(text, "\n") {
@@ -51,13 +68,13 @@ func splitDockerStages(text string) map[string]string {
 		line, found := slices.BinarySearch(lineStarts, match[0])
 		return found && inHeredoc[line]
 	})
-	stages := map[string]string{}
+	var stages []dockerNamedStage
 	for index, match := range matches {
 		end := len(text)
 		if index+1 < len(matches) {
 			end = matches[index+1][0]
 		}
-		stages[text[match[4]:match[5]]] = text[match[0]:end]
+		stages = append(stages, dockerNamedStage{name: text[match[4]:match[5]], text: text[match[0]:end]})
 	}
 	return stages
 }
@@ -558,6 +575,40 @@ func TestDockerOnbuildTriggers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, dockerOnbuildTriggers(tt.stage))
+		})
+	}
+}
+
+func TestDockerStageList(t *testing.T) {
+	tests := []struct {
+		name       string
+		dockerfile string
+		want       []dockerNamedStage
+	}{
+		{name: "no named stage", dockerfile: "FROM golang\nRUN true\n"},
+		{
+			name:       "stages in file order",
+			dockerfile: "FROM golang AS b\nRUN true\nFROM b AS a\n",
+			want:       []dockerNamedStage{{name: "b", text: "FROM golang AS b\nRUN true\n"}, {name: "a", text: "FROM b AS a\n"}},
+		},
+		{
+			name:       "a repeated name keeps both stages",
+			dockerfile: "FROM golang AS x\nFROM x AS test\nFROM alpine AS x\n",
+			want: []dockerNamedStage{
+				{name: "x", text: "FROM golang AS x\n"},
+				{name: "test", text: "FROM x AS test\n"},
+				{name: "x", text: "FROM alpine AS x\n"},
+			},
+		},
+		{
+			name:       "an unnamed stage stays with the stage before it",
+			dockerfile: "FROM golang AS base\nFROM golang\nRUN true\nFROM base AS test\n",
+			want:       []dockerNamedStage{{name: "base", text: "FROM golang AS base\nFROM golang\nRUN true\n"}, {name: "test", text: "FROM base AS test\n"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerStageList(tt.dockerfile))
 		})
 	}
 }

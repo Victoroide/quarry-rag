@@ -26,7 +26,9 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 
 	workflow := readWorkflowFile(t, "ci.yml")
 	codeql := readWorkflowFile(t, "codeql.yml")
-	stages := dockerStages(t)
+	dockerfileBytes, err := os.ReadFile("../../Dockerfile")
+	require.NoError(t, err)
+	dockerfile := string(dockerfileBytes)
 
 	type gateCheck struct {
 		name        string
@@ -58,8 +60,9 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 	dockerStageCommands := func(stageName string) func(t *testing.T) [][]string {
 		return func(t *testing.T) [][]string {
 			t.Helper()
-			require.Contains(t, stages, stageName, "Dockerfile stage %q not found", stageName)
-			return dockerStageRootCommands(stages, stageName)
+			commands, ok := dockerStageRootCommands(dockerfile, stageName)
+			require.True(t, ok, "Dockerfile stage %q not found", stageName)
+			return commands
 		}
 	}
 
@@ -583,11 +586,16 @@ func dockerStageName(stages map[string]string, image string) (string, bool) {
 	return "", false
 }
 
-// dockerStageRootCommands returns the commands of the stage's RUN instructions
-// that run in the directory the build context was copied to.
-func dockerStageRootCommands(stages map[string]string, name string) [][]string {
+// dockerStageRootCommands returns the commands of the RUN instructions of the
+// Dockerfile's stage name that run in the directory the build context was copied
+// to. ok is false when no stage has that name.
+func dockerStageRootCommands(dockerfile, name string) ([][]string, bool) {
+	stages := splitDockerStages(dockerfile)
+	if _, ok := stages[name]; !ok {
+		return nil, false
+	}
 	_, commands := resolveDockerStage(stages, name, nil)
-	return commandsInDir(commands, ".")
+	return commandsInDir(commands, "."), true
 }
 
 // makeTargetRootCommands returns the commands of target's recipe that run in
@@ -1058,7 +1066,8 @@ func TestGateCommandPatterns(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				commands := dockerStageRootCommands(splitDockerStages(tt.dockerfile), "test")
+				// A file without a readable test stage runs no command there.
+				commands, _ := dockerStageRootCommands(tt.dockerfile, "test")
 				patterns, matched := extractCommandPatterns(commands, isGoVetCommand, false)
 				require.Equal(t, tt.wantMatched, matched)
 				require.Equal(t, tt.want, patterns)
