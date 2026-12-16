@@ -1589,8 +1589,13 @@ make reindex ARGS="-settle-writers -apply"
 Without `-apply`, the pass only lists. `-freeze -apply` runs one applied pass
 before freezing. A failed pass adds a `writer settlement skipped` reason to the
 freeze report and never fails the freeze by itself. The freeze still refuses
-while rows remain; run `-settle-writers` to see why each one was kept. Each pass examines up
-to 1000 rows in start order and reports `more` when further rows may exist.
+while rows remain; run `-settle-writers` to see why each one was kept. Each
+pass lists the journal in start order in pages of 1,000 rows, settles each page
+before it lists the next, and stops after 10,000 rows; it reports `more` when
+the last page was full. Every pass starts again at the oldest row, so up to
+10,000 rows kept at the head of the journal no longer hide newer rows that can
+settle. When a pass reports `more` and settles nothing, a later pass examines
+the same rows; clear kept rows with the manual procedure below first.
 
 The report lists each examined row by operation ID, sender ID, kind and
 result, and counts kept rows by result:
@@ -1619,9 +1624,10 @@ uses Pinecone read units. After a throttled query it sends no further query to
 that index during the pass. Rows the pass keeps stay for the manual procedure
 below or a later pass.
 
-The settlement functions are owner-only. A login without `EXECUTE` gets a
-`writer settlement is unavailable` error naming the function instead of a
-permission failure. Granting `EXECUTE` on `vector_writer_operation_settle` to
+The settlement functions are owner-only. Settlement needs migration 054. A
+login without `EXECUTE` gets a `writer settlement is unavailable` error naming
+the function instead of a permission failure. Granting `EXECUTE` on
+`vector_writer_operation_settle` to
 another login trusts it with the watermark values it supplies, so run
 settlement as the metadata owner.
 
