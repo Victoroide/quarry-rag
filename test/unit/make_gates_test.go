@@ -134,8 +134,11 @@ var makeShortLongNames = map[byte]string{
 // with "=" is a variable assignment. -C must name the repository root and -f
 // the root Makefile, because the guard reads no other makefile, and a dry run,
 // a question, a touch, the version and the help (-n, -q, -t, -v, -h and their
-// long forms) run no recipe; a command line that does any of these or uses an
-// option or a value make rejects (an unknown name or letter, an ambiguous
+// long forms) run no recipe; a call that marks a file old or new (-o, -W and
+// their long forms) may skip recipes, so it is refused whatever file it names;
+// a job count above makeMaxJobs may never start, so it is refused although
+// make may accept it; a command line that does any of these or uses an option
+// or a value make rejects (an unknown name or letter, an ambiguous
 // abbreviation, a value given to an option that takes none, an empty value, a
 // job count that is not a positive whole number, or an unknown output-sync
 // type, debug level or shuffle mode) is a problem and the line has no targets.
@@ -400,7 +403,8 @@ func makeJobsAbove(value string, limit int) bool {
 // isMakeJobs reports whether value is an accepted GNU Make 4.4.1 job count:
 // an optional leading "+" followed by one or more ASCII digits with at least
 // one non-zero digit. Negative values are rejected because make either hangs
-// or wraps them to an unsigned integer.
+// or wraps them to an unsigned integer. Accepted counts above makeMaxJobs are
+// refused by makeValueProblem.
 func isMakeJobs(value string) bool {
 	s := strings.TrimPrefix(value, "+")
 	if s == "" {
