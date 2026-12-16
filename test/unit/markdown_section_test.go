@@ -1271,7 +1271,96 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:         "## Checks\n- [ ] a\n\n b `x`\n\n    c `y`\n",
 			wantProblems: []string{"indented code block after ## Checks"},
 		},
+		// #672: list item content columns and block-quoted checklist items.
+		row{
+			name:      "a paragraph of an item after a list nested four columns deep is read",
+			text:      "## Checks\n- [ ] a\n    - b\n\n    c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a paragraph of an item after a closed comment in its nested list is read",
+			text:      "## Checks\n- [ ] a\n    - b\n      <!-- x -->\n    c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a paragraph of an item after a gap and a closed comment in its nested list is read",
+			text:      "## Checks\n- [ ] a\n    - b\n\n      <!-- x -->\n    c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an ordered item with a wide marker keeps its paragraph after a nested list",
+			text:      "## Checks\n1.  [ ] a\n    - b\n\n    c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "wide marker spacing keeps a paragraph after a nested list",
+			text:      "## Checks\n-   [ ] a\n      - b\n\n      c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:         "a line four columns past the item content is indented code",
+			text:         "## Checks\n- [ ] a\n\n      c `x`\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		row{
+			name: "a marker indented less than the item content is a sibling",
+			text: "## Checks\n- [ ] a\n - b `x`\n",
+		},
+		row{
+			name: "a plain item after a paragraph that ended the checklist is not read",
+			text: "## Checks\n- [ ] a\n\n b\n\n  - c `x`\n",
+		},
+		row{
+			name:      "a paragraph at the outer content after a nested list is read",
+			text:      "## Checks\n- [ ] a\n  - b\n\n   c `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a checklist item inside a block quote is read",
+			text:      "## Checks\n> - [ ] a `x`\n",
+			wantSpans: []string{"x"},
+		},
+		// #675: indented markers after a paragraph stay paragraph text.
+		row{
+			name:         "an indented marker after a paragraph opens no list before a setext underline",
+			text:         "## Checks\nb\n    - c\n-\n    d `y`\n",
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
+		row{
+			name: "an indented checklist marker after a paragraph is paragraph text",
+			text: "## Checks\nb\n    - [ ] c `x`\n",
+		},
+		row{
+			name:        "an indented marker after a paragraph in another section hides no heading",
+			text:        "## Other\nb\n    - c\n-\n    <!-- x\n  ## Checks\n  ```sh\n  x\n  ```\n",
+			wantScripts: []string{"x"},
+		},
+		row{
+			name:      "an indented ordered marker after a paragraph lets a checklist item interrupt it",
+			text:      "## Checks\nb\n    10) c `x`\n- [ ] e `z`\n",
+			wantSpans: []string{"z"},
+		},
+		row{
+			name:      "an indented star marker before an equals underline",
+			text:      "## Checks\nb\n    * c `x`\n=\n- [ ] e `z`\n",
+			wantSpans: []string{"z"},
+		},
+		row{
+			name:         "a tab-indented checklist marker after a paragraph is paragraph text",
+			text:         "## Checks\nb\n\t- [ ] c `x`\n-\n\t<!-- y\n## Checks\n```sh\nx\n```\n",
+			wantScripts:  []string{"x"},
+			wantProblems: []string{"indented code block after ## Checks"},
+		},
 	)
+	for _, tc := range lazyMarkerAfterParagraphCases() {
+		tests = append(tests, row{
+			name:         tc.name,
+			text:         tc.text,
+			wantScripts:  tc.section.scripts,
+			wantSpans:    tc.section.spans,
+			wantProblems: tc.section.problems,
+		})
+	}
 	// Each marker and the column its item content starts at. A marker followed
 	// by five or more spaces starts its item with an indented code block.
 	for _, m := range []struct {
@@ -1338,6 +1427,100 @@ func TestReadMarkdownSection(t *testing.T) {
 			}
 		})
 	}
+}
+
+type lazyMarkerCase struct {
+	name    string
+	text    string
+	section markdownSection
+	tree    markdownSection
+}
+
+func lazyMarkerAfterParagraphCases() []lazyMarkerCase {
+	placements := []struct {
+		name   string
+		prefix string
+	}{
+		{"section", "## Checks\n"},
+		{"subsection", "## Checks\n### S\n"},
+		{"other", "## Other\n"},
+	}
+	indents := []struct {
+		name string
+		pad  string
+	}{
+		{"4sp", "    "},
+		{"5sp", "     "},
+		{"6sp", "      "},
+		{"tab", "\t"},
+		{"sp+tab", " \t"},
+	}
+	markers := []string{
+		"- c `x`",
+		"* c `x`",
+		"+ c `x`",
+		"1. c `x`",
+		"10) c `x`",
+		"- [ ] c `x`",
+	}
+	followers := []struct {
+		name string
+		body string
+	}{
+		{"dash+code", "-\n    d `y`\n"},
+		{"eq+code", "=\n    d `y`\n"},
+		{"dash+comment+heading", "-\n    <!-- y\n  ## Checks\n  ```sh\n  z\n  ```\n"},
+		{"checklist", "- [ ] e `z`\n"},
+	}
+	indentedProblem := []string{"indented code block after ## Checks"}
+	missingProblem := []string{"has no ## Checks heading"}
+
+	cases := make([]lazyMarkerCase, 0, len(placements)*len(indents)*len(markers)*len(followers))
+	for _, p := range placements {
+		for _, ind := range indents {
+			for _, m := range markers {
+				for _, f := range followers {
+					var sec, tree markdownSection
+					switch p.name {
+					case "section":
+						switch f.name {
+						case "dash+code", "eq+code":
+							sec.problems, tree.problems = indentedProblem, indentedProblem
+						case "dash+comment+heading":
+							sec.scripts, tree.scripts = []string{"z"}, []string{"z"}
+							sec.problems, tree.problems = indentedProblem, indentedProblem
+						case "checklist":
+							sec.spans, tree.spans = []string{"z"}, []string{"z"}
+						}
+					case "subsection":
+						switch f.name {
+						case "dash+code", "eq+code":
+							tree.problems = indentedProblem
+						case "dash+comment+heading":
+							sec.scripts, tree.scripts = []string{"z"}, []string{"z"}
+							tree.problems = indentedProblem
+						case "checklist":
+							tree.spans = []string{"z"}
+						}
+					case "other":
+						switch f.name {
+						case "dash+code", "eq+code", "checklist":
+							sec.problems, tree.problems = missingProblem, missingProblem
+						case "dash+comment+heading":
+							sec.scripts, tree.scripts = []string{"z"}, []string{"z"}
+						}
+					}
+					cases = append(cases, lazyMarkerCase{
+						name:    fmt.Sprintf("lazy marker %q at %s in %s before %s", m, ind.name, p.name, f.name),
+						text:    p.prefix + "b\n" + ind.pad + m + "\n" + f.body,
+						section: sec,
+						tree:    tree,
+					})
+				}
+			}
+		}
+	}
+	return cases
 }
 
 // parityInputs end a list of a subsection, or keep it, by a line after a gap,
@@ -1471,6 +1654,28 @@ func TestReadMarkdownTree(t *testing.T) {
 		text := parityInputs[3]
 		require.Empty(t, readMarkdownTree("doc.md", text, "## Checks").scripts)
 		require.Empty(t, readMarkdownSection("doc.md", text, "## Checks").scripts)
+	})
+	t.Run("an indented marker after a paragraph in a subsection opens no list in either reader", func(t *testing.T) {
+		text := parityInputs[4]
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		require.Equal(t, []string{"x"}, tree.scripts)
+		require.Equal(t, []string{"x"}, flat.scripts)
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "indented code block after ## Checks")
+		require.Empty(t, flat.problems)
+	})
+	t.Run("an indented marker after a paragraph is paragraph text in the tree reader", func(t *testing.T) {
+		for _, tc := range lazyMarkerAfterParagraphCases() {
+			got := readMarkdownTree("doc.md", tc.text, "## Checks")
+			require.Equal(t, tc.tree.scripts, got.scripts, "%s", tc.name)
+			require.Equal(t, tc.tree.spans, got.spans, "%s", tc.name)
+			require.Len(t, got.problems, len(tc.tree.problems), "%s: %v", tc.name, got.problems)
+			for i, want := range tc.tree.problems {
+				require.Contains(t, got.problems[i], want, "%s", tc.name)
+				require.Contains(t, got.problems[i], "doc.md", "%s", tc.name)
+			}
+		}
 	})
 	t.Run("items after a subheading are read", func(t *testing.T) {
 		got := readMarkdownTree("doc.md", "## A\n- [ ] `make vet`\n### B\n- [x] `make lint`\n## C\n- [ ] `make test`\n", "## A")
