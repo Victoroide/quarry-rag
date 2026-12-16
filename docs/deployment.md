@@ -1537,7 +1537,7 @@ reply, the sender records one outcome in a second commit:
 | Outcome | Meaning |
 |---|---|
 | `rejected` | The provider refused the request, or no connection carried it. |
-| `acknowledged` | The provider accepted the request. An S3 acknowledgement records the `x-amz-request-id` header when it has 1 to 64 ASCII letters and digits. With `INDEX_VISIBILITY_MODE=lsn`, a guarded Pinecone delete, other than one from `make reconcile`, is sent over the HTTP data plane and records its `x-pinecone-request-lsn` header in `request_lsn` when the reply carries exactly one positive decimal value. Deletes from `make reconcile`, other Pinecone mutations, and deletes without that mode leave `request_lsn` empty. |
+| `acknowledged` | The provider accepted the request. An S3 acknowledgement records the `x-amz-request-id` header when it has 1 to 64 ASCII letters and digits. With `INDEX_VISIBILITY_MODE=lsn`, a guarded Pinecone delete, including one from `make reconcile`, is sent over the HTTP data plane and records its `x-pinecone-request-lsn` header in `request_lsn` when the reply carries exactly one positive decimal value. Other Pinecone mutations, and deletes without that mode, leave `request_lsn` empty. |
 | `unconfirmed` | The reply was lost or ambiguous, so the request may have been applied. |
 
 An attempt whose reply cannot be recorded stays `pending`. With the barrier
