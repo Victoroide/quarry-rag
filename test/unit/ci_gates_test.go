@@ -474,8 +474,10 @@ func isDockerContextRoot(source string) bool {
 }
 
 // resolveDockerStage runs the instructions of stage name, starting from the
-// final state of the stage its FROM names, and returns the state after them
-// with the commands of its own shell-form RUN instructions.
+// final state of the stage its FROM names, after the ONBUILD instructions of that
+// stage, and returns the state after them with the commands of its shell-form RUN
+// instructions, a trigger's included. A FROM that names the stage itself, or one
+// that is being resolved, refers to an image, so no trigger runs.
 func resolveDockerStage(stages map[string]string, name string, resolving []string) (dockerStageState, []stepCommand) {
 	var state dockerStageState
 	if slices.Contains(resolving, name) {
@@ -485,45 +487,64 @@ func resolveDockerStage(stages map[string]string, name string, resolving []strin
 
 	var commands []stepCommand
 	for i, instr := range dockerfileInstructions(stages[name]) {
-		flags, args := dockerFlags(instr.args)
+		if instr.keyword != "FROM" {
+			commands = append(commands, state.apply(instr)...)
+			continue
+		}
+		// A later FROM opens a stage that dockerStages does not name.
+		if i > 0 {
+			return state, commands
+		}
+		state = dockerStageState{shellKnown: true}
+		_, args := dockerFlags(instr.args)
 		fields := strings.Fields(args)
-		switch instr.keyword {
-		case "FROM":
-			// A later FROM opens a stage that dockerStages does not name.
-			if i > 0 {
-				return state, commands
-			}
-			state = dockerStageState{shellKnown: true}
-			if len(fields) == 0 {
-				continue
-			}
-			if parent, ok := dockerStageName(stages, fields[0]); ok {
-				state, _ = resolveDockerStage(stages, parent, resolving)
-			}
-		case "WORKDIR":
-			state.workdir = dockerPath(state.workdir, instr.args)
-		case "COPY", "ADD":
-			fromStage := slices.ContainsFunc(flags, func(flag string) bool {
-				return strings.HasPrefix(flag, "--from=")
-			})
-			if !fromStage && len(fields) == 2 && isDockerContextRoot(fields[0]) {
-				state.root = dockerPath(state.workdir, fields[1])
-			}
-		case "SHELL":
-			var shell []string
-			state.shellKnown = json.Unmarshal([]byte(instr.args), &shell) == nil && isDockerPosixShell(shell)
-		case "ENV", "ARG":
-			state.bashEnv = state.bashEnv || strings.Contains(instr.args, "BASH_ENV") ||
-				dockerKeyRewritten(instr.keyword, instr.args)
-		case "RUN":
-			if args == "" || strings.HasPrefix(args, "[") {
-				continue
-			}
-			resolved, _ := resolveShellCommands(state.dir(), tokenizeShellCommands(args), true, nil)
-			commands = append(commands, resolved...)
+		if len(fields) == 0 {
+			continue
+		}
+		parent, ok := dockerStageName(stages, fields[0])
+		if !ok {
+			continue
+		}
+		state, _ = resolveDockerStage(stages, parent, resolving)
+		if slices.Contains(resolving, parent) {
+			continue
+		}
+		for _, trigger := range dockerOnbuildTriggers(stages[parent]) {
+			commands = append(commands, state.apply(trigger)...)
 		}
 	}
 	return state, commands
+}
+
+// apply runs instr on the stage state as BuildKit does and returns the commands
+// of a shell-form RUN.
+func (s *dockerStageState) apply(instr dockerInstruction) []stepCommand {
+	flags, args := dockerFlags(instr.args)
+	fields := strings.Fields(args)
+	switch instr.keyword {
+	case "WORKDIR":
+		s.workdir = dockerPath(s.workdir, instr.args)
+	case "COPY", "ADD":
+		fromStage := slices.ContainsFunc(flags, func(flag string) bool {
+			return strings.HasPrefix(flag, "--from=")
+		})
+		if !fromStage && len(fields) == 2 && isDockerContextRoot(fields[0]) {
+			s.root = dockerPath(s.workdir, fields[1])
+		}
+	case "SHELL":
+		var shell []string
+		s.shellKnown = json.Unmarshal([]byte(instr.args), &shell) == nil && isDockerPosixShell(shell)
+	case "ENV", "ARG":
+		s.bashEnv = s.bashEnv || strings.Contains(instr.args, "BASH_ENV") ||
+			dockerKeyRewritten(instr.keyword, instr.args)
+	case "RUN":
+		if args == "" || strings.HasPrefix(args, "[") {
+			return nil
+		}
+		resolved, _ := resolveShellCommands(s.dir(), tokenizeShellCommands(args), true, nil)
+		return resolved
+	}
+	return nil
 }
 
 // dockerKeyRewritten reports whether BuildKit may set an ENV or ARG name other
@@ -1016,6 +1037,24 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a quoted copy destination is absolute", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . \"/x\"\nWORKDIR /app/\"/x\"\nRUN go vet ./...\n"},
 			{name: "a quoted workdir back to the copied context", dockerfile: rootCopy + "WORKDIR '/app'\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a quoted copy source is the context", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY \".\" .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a parent onbuild workdir moves the child", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD WORKDIR /app/tools/diagrams\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n"},
+			{name: "a parent onbuild bash env is unknown", dockerfile: "FROM golang AS base\nWORKDIR /app\nSHELL [\"/bin/bash\", \"-c\"]\nONBUILD ENV BASH_ENV=/benv\nFROM base AS test\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a parent onbuild bash env set by arg is unknown", dockerfile: "FROM golang AS base\nWORKDIR /app\nSHELL [\"/bin/bash\", \"-c\"]\nONBUILD ARG BASH_ENV\nFROM base AS test\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a parent onbuild shell is unknown", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD SHELL [\"/bin/zsh\", \"-c\"]\nFROM base AS test\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a grandparent onbuild reaches the child through its parent", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD WORKDIR /app/tools/diagrams\nFROM base AS mid\nFROM mid AS test\nCOPY . /app\nRUN go vet ./...\n"},
+			{name: "a grandparent onbuild run does not count for the child", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN go vet ./...\nFROM base AS mid\nFROM mid AS test\n"},
+			{name: "a lowercase onbuild trigger applies", dockerfile: "FROM golang AS base\nWORKDIR /app\nonbuild workdir /app/tools/diagrams\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n"},
+			{name: "a quoted onbuild workdir is expanded", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD WORKDIR \"/app/tools/diagrams\"\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n"},
+			{name: "a stage named after its image runs none of its own triggers", dockerfile: "FROM test AS test\nONBUILD WORKDIR /app\nONBUILD COPY . .\nSHELL [\"/bin/sh\", \"-c\"]\nRUN go vet ./...\n"},
+			{name: "a parent onbuild copy of the context sets the root", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD COPY . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a parent onbuild add of the context sets the root", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD ADD . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a parent onbuild run counts for the child", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN go vet ./...\nFROM base AS test\n", wantMatched: 1, want: rootOnly},
+			{name: "a stage's own onbuild leaves it unchanged", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nONBUILD WORKDIR /x\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "the child's own workdir follows the trigger", dockerfile: "FROM golang AS base\nONBUILD WORKDIR /x\nFROM base AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a copy from a stage runs no trigger", dockerfile: "FROM golang AS base\nONBUILD WORKDIR /x\nFROM golang AS test\nWORKDIR /app\nCOPY . .\nCOPY --from=base /a /b\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "an unnamed stage's onbuild stays with it", dockerfile: "FROM golang AS base\nWORKDIR /app\nFROM golang\nONBUILD WORKDIR /x\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "an onbuild heredoc body is no instruction", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN <<EOF\nWORKDIR /x\nEOF\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a flagged from starts from its parent stage", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nFROM --platform=$BUILDPLATFORM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

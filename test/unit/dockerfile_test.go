@@ -234,6 +234,28 @@ func dockerLexWord(raw string) string {
 	return name.String()
 }
 
+// dockerOnbuildTriggers returns the instructions that the ONBUILD instructions
+// of stage wrap, in order, read as BuildKit reads a trigger: as a Dockerfile of
+// its own. stage ends at its next FROM; a FROM, ONBUILD or MAINTAINER trigger,
+// which BuildKit rejects, is left out.
+func dockerOnbuildTriggers(stage string) []dockerInstruction {
+	var triggers []dockerInstruction
+	for i, instr := range dockerfileInstructions(stage) {
+		if i > 0 && instr.keyword == "FROM" {
+			break
+		}
+		if instr.keyword != "ONBUILD" {
+			continue
+		}
+		for _, trigger := range dockerfileInstructions(instr.args) {
+			if !slices.Contains([]string{"FROM", "ONBUILD", "MAINTAINER"}, trigger.keyword) {
+				triggers = append(triggers, trigger)
+			}
+		}
+	}
+	return triggers
+}
+
 // dockerWords splits an instruction into words as BuildKit does: white space
 // outside quotes separates words, quotes stay in the word, and a backslash
 // outside single quotes keeps the next character in it. With heredocs, the
@@ -511,6 +533,31 @@ func TestDockerLexWord(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.raw, func(t *testing.T) {
 			require.Equal(t, tt.want, dockerLexWord(tt.raw))
+		})
+	}
+}
+
+func TestDockerOnbuildTriggers(t *testing.T) {
+	tests := []struct {
+		name  string
+		stage string
+		want  []dockerInstruction
+	}{
+		{name: "no onbuild", stage: "FROM golang AS base\nWORKDIR /app\n"},
+		{
+			name:  "two triggers in order",
+			stage: "FROM golang AS base\nONBUILD WORKDIR /a\nRUN true\nONBUILD ENV A=1\n",
+			want:  []dockerInstruction{{keyword: "WORKDIR", args: "/a"}, {keyword: "ENV", args: "A=1"}},
+		},
+		{name: "a lowercase trigger", stage: "FROM golang AS base\nonbuild workdir /x\n", want: []dockerInstruction{{keyword: "WORKDIR", args: "/x"}}},
+		{name: "a continued trigger", stage: "FROM golang AS base\nONBUILD WORKDIR \\\n  /cont\n", want: []dockerInstruction{{keyword: "WORKDIR", args: "/cont"}}},
+		{name: "a later unnamed stage is not this stage", stage: "FROM golang AS base\nFROM golang\nONBUILD WORKDIR /x\n"},
+		{name: "rejected triggers are left out", stage: "FROM golang AS base\nONBUILD FROM x\nONBUILD ONBUILD RUN a\nONBUILD MAINTAINER m\n"},
+		{name: "a heredoc trigger keeps its command", stage: "FROM golang AS base\nONBUILD RUN <<EOF\nWORKDIR /x\nEOF\n", want: []dockerInstruction{{keyword: "RUN", args: "<<EOF"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerOnbuildTriggers(tt.stage))
 		})
 	}
 }
