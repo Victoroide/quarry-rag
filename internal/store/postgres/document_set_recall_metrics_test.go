@@ -42,15 +42,61 @@ func TestScopedRecallMetrics(t *testing.T) {
 		P95: recallQuantile([]time.Duration{50 * time.Millisecond}, 95), MeanExact: new(1.0), DefaultStrict: new(.94)}
 	bad := good
 	bad.Threshold, bad.TimedOut = 1000, 1
-	require.Equal(t, 100, recommendRecallThreshold([]recallThresholdEvidence{bad, good}))
-	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{bad}))
-	require.Zero(t, recommendRecallThreshold(nil))
+	require.Equal(t, 100, recommendRecallThreshold([]recallThresholdEvidence{bad, good}).Cutoff)
+	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{bad}).Cutoff)
+	require.Zero(t, recommendRecallThreshold(nil).Cutoff)
 	good.DefaultStrict = new(.95)
-	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{good}))
+	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{good}).Cutoff)
 	good.DefaultStrict, good.Eligible = new(.94), 0
-	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{good}))
+	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{good}).Cutoff)
 	good.Eligible = 101
-	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{good}))
+	require.Zero(t, recommendRecallThreshold([]recallThresholdEvidence{good}).Cutoff)
+}
+
+func TestRecallRecommendationReason(t *testing.T) {
+	passing := recallThresholdEvidence{Threshold: 100, Eligible: 100, K: 50, Samples: recallMeasurements, Exact: recallMeasurements,
+		P95: new(50 * time.Millisecond), MeanExact: new(1.0), DefaultStrict: new(.94),
+		BaselineSamples: recallMeasurements, BaselineVerified: recallMeasurements}
+	with := func(change func(*recallThresholdEvidence)) recallThresholdEvidence {
+		row := passing
+		change(&row)
+		return row
+	}
+	// The reference run: the threshold-0 baseline cell ran only exact plans.
+	reference := with(func(row *recallThresholdEvidence) { row.DefaultStrict, row.BaselineVerified = nil, 0 })
+	sufficient := with(func(row *recallThresholdEvidence) { row.DefaultStrict = new(.95) })
+	partial := with(func(row *recallThresholdEvidence) { row.DefaultStrict, row.BaselineVerified = new(.99), 2 })
+	timedOut := with(func(row *recallThresholdEvidence) { row.TimedOut = 1 })
+	excluded := with(func(row *recallThresholdEvidence) { row.Eligible = 101 })
+	for _, test := range []struct {
+		name string
+		rows []recallThresholdEvidence
+		want recallRecommendation
+	}{
+		{"no included cell", []recallThresholdEvidence{excluded, with(func(row *recallThresholdEvidence) { row.Eligible = 0 })},
+			recallRecommendation{Reason: recallReasonNoCandidates}},
+		{"passing cutoff", []recallThresholdEvidence{passing},
+			recallRecommendation{Cutoff: 100, Reason: recallReasonPasses, Candidates: 1, VerifiedBaselines: 1, FullBaselines: 1,
+				BaselineSamples: recallMeasurements, VerifiedBaselineSamples: recallMeasurements}},
+		{"baseline ran exact plans only", []recallThresholdEvidence{reference},
+			recallRecommendation{Reason: recallReasonNoBaseline, Candidates: 1, BaselineSamples: recallMeasurements}},
+		{"verified HNSW recall is sufficient", []recallThresholdEvidence{sufficient, excluded},
+			recallRecommendation{Reason: recallReasonSufficient, Candidates: 1, VerifiedBaselines: 1, FullBaselines: 1,
+				BaselineSamples: recallMeasurements, VerifiedBaselineSamples: recallMeasurements}},
+		{"partly verified baseline", []recallThresholdEvidence{partial},
+			recallRecommendation{Reason: recallReasonPartial, Candidates: 1, VerifiedBaselines: 1,
+				BaselineSamples: recallMeasurements, VerifiedBaselineSamples: 2}},
+		{"one included cell without a verified baseline", []recallThresholdEvidence{sufficient, reference},
+			recallRecommendation{Reason: recallReasonPartial, Candidates: 2, VerifiedBaselines: 1, FullBaselines: 1,
+				BaselineSamples: 2 * recallMeasurements, VerifiedBaselineSamples: recallMeasurements}},
+		{"exact search misses a requirement", []recallThresholdEvidence{timedOut},
+			recallRecommendation{Reason: recallReasonExactFails, Candidates: 1, VerifiedBaselines: 1, FullBaselines: 1,
+				BaselineSamples: recallMeasurements, VerifiedBaselineSamples: recallMeasurements}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, recommendRecallThreshold(test.rows))
+		})
+	}
 }
 
 type recallHit struct {
@@ -135,14 +181,50 @@ type recallThresholdEvidence struct {
 	P95           *time.Duration
 	MeanExact     *float64
 	DefaultStrict *float64
+	// Samples of the set's threshold-0 baseline cell, and how many of them
+	// are verified HNSW samples.
+	BaselineSamples  int
+	BaselineVerified int
 }
 
-func recommendRecallThreshold(rows []recallThresholdEvidence) int {
+// Reasons for the recommended cutoff, checked in this order.
+const (
+	recallReasonNoCandidates = "no_candidate_cells"
+	recallReasonPasses       = "cutoff_passes"
+	recallReasonNoBaseline   = "no_verified_hnsw_baseline"
+	recallReasonSufficient   = "verified_hnsw_recall_sufficient"
+	recallReasonPartial      = "partial_verified_hnsw_baseline"
+	recallReasonExactFails   = "exact_requirements_not_met"
+)
+
+// recallRecommendation is the cutoff with the evidence behind it. Counts are
+// over the candidate cells, the rows the threshold rule includes.
+type recallRecommendation struct {
+	Cutoff                  int    `json:"recommended_exact_scope_max"`
+	Reason                  string `json:"recommendation_reason"`
+	Candidates              int    `json:"recommendation_candidate_cells"`
+	VerifiedBaselines       int    `json:"recommendation_verified_baselines"`
+	FullBaselines           int    `json:"recommendation_fully_verified_baselines"`
+	BaselineSamples         int    `json:"recommendation_baseline_samples"`
+	VerifiedBaselineSamples int    `json:"recommendation_verified_baseline_samples"`
+}
+
+func recommendRecallThreshold(rows []recallThresholdEvidence) recallRecommendation {
+	var out recallRecommendation
 	type verdict struct{ failed, reason bool }
 	verdicts := make(map[int]verdict)
 	for _, row := range rows {
 		if row.Threshold <= 0 || row.K != 50 || row.Eligible == 0 || row.Eligible > row.Threshold {
 			continue
+		}
+		out.Candidates++
+		out.BaselineSamples += row.BaselineSamples
+		out.VerifiedBaselineSamples += row.BaselineVerified
+		if row.DefaultStrict != nil {
+			out.VerifiedBaselines++
+		}
+		if row.BaselineSamples > 0 && row.BaselineVerified == row.BaselineSamples {
+			out.FullBaselines++
 		}
 		v := verdicts[row.Threshold]
 		v.failed = v.failed || row.Samples != recallQueryRows-1 || row.Exact != row.Samples || row.TimedOut != 0 ||
@@ -151,10 +233,28 @@ func recommendRecallThreshold(rows []recallThresholdEvidence) int {
 		verdicts[row.Threshold] = v
 	}
 	largest := 0
+	anyReason := false
 	for threshold, v := range verdicts {
 		if !v.failed && v.reason {
 			largest = max(largest, threshold)
 		}
+		anyReason = anyReason || v.reason
 	}
-	return largest
+	out.Cutoff = largest
+	switch {
+	case out.Candidates == 0:
+		out.Reason = recallReasonNoCandidates
+	case out.Cutoff > 0:
+		out.Reason = recallReasonPasses
+	case out.VerifiedBaselines == 0:
+		out.Reason = recallReasonNoBaseline
+	case !anyReason && out.FullBaselines == out.Candidates:
+		out.Reason = recallReasonSufficient
+	case !anyReason:
+		// Unverified baseline samples could hide recall below 0.95.
+		out.Reason = recallReasonPartial
+	default:
+		out.Reason = recallReasonExactFails
+	}
+	return out
 }
