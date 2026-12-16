@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,13 +25,28 @@ type WriterSettlementCandidate struct {
 	VectorStore  string
 	VectorTarget string
 	VectorHost   string
+	// StartedAt is the journal start time; with OperationID it is the
+	// position of the next page.
+	StartedAt    time.Time
 	Namespaces   []string
 	RequiredLSNs []uint64
 	Blocking     string
 }
 
-// ErrWriterSettlementUnavailable reports a schema without migration 050 or a
-// login without EXECUTE on the settlement functions.
+// Position returns the position that lists the rows after this one.
+func (c WriterSettlementCandidate) Position() WriterSettlementPosition {
+	return WriterSettlementPosition{StartedAt: c.StartedAt, OperationID: c.OperationID}
+}
+
+// WriterSettlementPosition is a place in the journal's start order, the
+// last row of a page. The zero value is before the oldest row.
+type WriterSettlementPosition struct {
+	StartedAt   time.Time
+	OperationID uuid.UUID
+}
+
+// ErrWriterSettlementUnavailable reports a schema without migrations 050 and
+// 054 or a login without EXECUTE on the settlement functions.
 var ErrWriterSettlementUnavailable = errors.New("postgres: writer settlement is unavailable")
 
 // writerSettlementLimit is the most rows the candidates function returns.
@@ -59,7 +75,7 @@ func (c *Client) beginWriterSettlement(ctx context.Context) (pgx.Tx, string, err
 			COALESCE(has_function_privilege(c::oid, 'EXECUTE'), FALSE),
 			COALESCE(has_function_privilege(s::oid, 'EXECUTE'), FALSE)
 		FROM to_regprocedure($1) AS c, to_regprocedure($2) AS s`,
-		schema+candidates+"(integer)", schema+settle+"(uuid,uuid,text,text[],numeric[])").
+		schema+candidates+"(timestamp with time zone,uuid,integer)", schema+settle+"(uuid,uuid,text,text[],numeric[])").
 		Scan(&candidatesFound, &settleFound, &candidatesAllowed, &settleAllowed); err != nil {
 		rollbackFencedWriterTx(ctx, tx)
 		return nil, "", err
@@ -67,7 +83,7 @@ func (c *Client) beginWriterSettlement(ctx context.Context) (pgx.Tx, string, err
 	var unavailable error
 	switch {
 	case !candidatesFound:
-		unavailable = fmt.Errorf("%w: %s is missing; apply migration 050", ErrWriterSettlementUnavailable, candidates)
+		unavailable = fmt.Errorf("%w: %s is missing; apply migration 054", ErrWriterSettlementUnavailable, candidates)
 	case !settleFound:
 		unavailable = fmt.Errorf("%w: %s is missing; apply migration 050", ErrWriterSettlementUnavailable, settle)
 	case !candidatesAllowed:
@@ -82,19 +98,26 @@ func (c *Client) beginWriterSettlement(ctx context.Context) (pgx.Tx, string, err
 	return tx, schema, nil
 }
 
-// WriterSettlementCandidates lists at most limit journal rows, and never more
-// than 1000, in start order with their blocking reason and, for rows without
-// one, the sequence numbers the pinned host must have indexed.
-func (c *Client) WriterSettlementCandidates(ctx context.Context, limit int) ([]WriterSettlementCandidate, error) {
+// WriterSettlementCandidates lists at most limit journal rows after the
+// position, and never more than 1000, in start order with their blocking
+// reason and, for rows without one, the sequence numbers the pinned host must
+// have indexed. The zero position lists from the oldest row; the last row's
+// Position lists the next page.
+func (c *Client) WriterSettlementCandidates(ctx context.Context, after WriterSettlementPosition, limit int) ([]WriterSettlementCandidate, error) {
 	tx, schema, err := c.beginWriterSettlement(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 	limit = min(max(limit, 0), writerSettlementLimit)
+	var afterStarted *time.Time
+	var afterOperation *uuid.UUID
+	if !after.StartedAt.IsZero() || after.OperationID != uuid.Nil {
+		afterStarted, afterOperation = &after.StartedAt, &after.OperationID
+	}
 	rows, err := tx.Query(ctx, `SELECT operation_id, sender_id, kind, vector_store, vector_target, COALESCE(vector_host, ''),
-		namespaces, namespace_lsns::text[], COALESCE(blocking, '')
-		FROM `+schema+`vector_writer_operation_settlement_candidates($1)`, limit)
+		started_at, namespaces, namespace_lsns::text[], COALESCE(blocking, '')
+		FROM `+schema+`vector_writer_operation_settlement_candidates($1::timestamptz, $2::uuid, $3)`, afterStarted, afterOperation, limit)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list writer settlement candidates: %w", err)
 	}
@@ -104,7 +127,7 @@ func (c *Client) WriterSettlementCandidates(ctx context.Context, limit int) ([]W
 		var candidate WriterSettlementCandidate
 		var lsns []string
 		if err = rows.Scan(&candidate.OperationID, &candidate.SenderID, &candidate.Kind, &candidate.VectorStore,
-			&candidate.VectorTarget, &candidate.VectorHost, &candidate.Namespaces, &lsns, &candidate.Blocking); err != nil {
+			&candidate.VectorTarget, &candidate.VectorHost, &candidate.StartedAt, &candidate.Namespaces, &lsns, &candidate.Blocking); err != nil {
 			return nil, fmt.Errorf("postgres: read writer settlement candidate: %w", err)
 		}
 		if len(lsns) != len(candidate.Namespaces) {

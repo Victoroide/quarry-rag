@@ -176,7 +176,7 @@ func TestWriterFinishFailureWithoutAttemptJournal(t *testing.T) {
 	dsn := startTestDatabase(t)
 	tracer := &recordingTracer{}
 	c := migrationTestClient(t, dsn, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
-	applyMigrationsExcept(t, c, 50)
+	applyMigrationsExcept(t, c, 50, settlementPagesMigration)
 	grantExec(t, c, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
 	ctx := t.Context()
 	workErr := errors.New("receipt checkpoint failed")

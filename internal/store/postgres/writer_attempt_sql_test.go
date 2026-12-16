@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,10 @@ import (
 const (
 	attemptFixtureHost  = "pinecone-fixture-host"
 	attemptFixtureIndex = "fixture-index"
+	// settlementPagesMigration lists the journal after a position. It needs
+	// the tables of migrations 045 and 050, so a schema without them lacks it
+	// too.
+	settlementPagesMigration = 54
 )
 
 func attemptStrPtr(value string) *string { return &value }
@@ -107,7 +112,7 @@ func TestWriterAttemptMigration(t *testing.T) {
 	ctx := t.Context()
 	dsn := startTestDatabase(t)
 	c := migrationTestClient(t, dsn)
-	applyMigrationsExcept(t, c, 50)
+	applyMigrationsExcept(t, c, 50, settlementPagesMigration)
 	roles := newGrantRoles(t, dsn, "reader")
 	grantExec(t, c, roles.sql(`CREATE ROLE {reader} LOGIN PASSWORD 'fixture-password';
 		ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO {reader};
@@ -139,6 +144,135 @@ func TestWriterAttemptMigration(t *testing.T) {
 	enrollAttemptOperation(t, c)
 	_, drainErr := c.Pool.Exec(ctx, `UPDATE vector_state SET writer_operations_enabled=FALSE`)
 	requireSQLState(t, drainErr, "23514")
+}
+
+func TestWriterSettlementPageMigration(t *testing.T) {
+	ctx := t.Context()
+	dsn := startTestDatabase(t)
+	c := migrationTestClient(t, dsn)
+	applyMigrationsExcept(t, c, settlementPagesMigration)
+	roles := newGrantRoles(t, dsn, "reader")
+	grantExec(t, c, roles.sql(`CREATE ROLE {reader} LOGIN PASSWORD 'fixture-password';
+		ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO {reader};
+		GRANT EXECUTE ON FUNCTION vector_writer_operation_settlement_candidates(integer) TO {reader}, PUBLIC`))
+	require.NoError(t, c.RunMigrations(ctx))
+	requireRecordedMigrations(t, c)
+
+	for _, routine := range []string{
+		"vector_writer_operation_settlement_candidates(integer)",
+		"vector_writer_operation_settlement_candidates(timestamp with time zone,uuid,integer)",
+	} {
+		require.True(t, attemptSQLBool(t, c, `SELECT to_regprocedure($1) IS NOT NULL`, routine), routine)
+		require.False(t, attemptSQLBool(t, c, roles.sql(`SELECT has_function_privilege('{reader}', $1::regprocedure, 'EXECUTE')`), routine),
+			"grants made before the migration must be revoked: %s", routine)
+		require.False(t, attemptSQLBool(t, c, `SELECT has_function_privilege('public', $1::regprocedure, 'EXECUTE')`, routine), routine)
+		var definer bool
+		var volatility string
+		var config []string
+		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT prosecdef, provolatile::text, proconfig FROM pg_proc WHERE oid = $1::regprocedure`, routine).
+			Scan(&definer, &volatility, &config))
+		require.True(t, definer, routine)
+		require.Equal(t, "s", volatility, routine)
+		require.Equal(t, []string{"search_path=pg_catalog, pg_temp"}, config, routine)
+	}
+}
+
+// settlementPageRow is one row of a candidates listing: its position and
+// every other column as text.
+type settlementPageRow struct {
+	operation uuid.UUID
+	started   time.Time
+	evidence  string
+}
+
+const settlementPageColumns = `operation_id, concat_ws('|', sender_id, kind, vector_store, vector_target, COALESCE(vector_host, '<null>'),
+	namespaces::text, namespace_lsns::text, COALESCE(blocking, '<null>'))`
+
+func settlementPage(t *testing.T, c *Client, afterStarted *time.Time, afterOperation *uuid.UUID, limit *int) []settlementPageRow {
+	t.Helper()
+	rows, err := c.Pool.Query(t.Context(), `SELECT `+settlementPageColumns+`, started_at
+		FROM vector_writer_operation_settlement_candidates($1::timestamptz, $2::uuid, $3::integer)`, afterStarted, afterOperation, limit)
+	require.NoError(t, err)
+	page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (settlementPageRow, error) {
+		var r settlementPageRow
+		return r, row.Scan(&r.operation, &r.evidence, &r.started)
+	})
+	require.NoError(t, err)
+	return page
+}
+
+func TestWriterSettlementCandidatePages(t *testing.T) {
+	c, _ := attemptDatabase(t, true)
+	released := func() uuid.UUID {
+		operation, sender := enrollAttemptOperation(t, c)
+		require.True(t, attemptSQLBool(t, c, `SELECT vector_writer_operation_release($1,$2,false)`, operation, sender))
+		return operation
+	}
+	plain := released()
+	indexed, indexedSender := enrollAttemptOperation(t, c)
+	require.True(t, registerAttempt(t, c, indexed, indexedSender, 1, "pinecone", attemptStrPtr("ns")))
+	require.True(t, replyAttempt(t, c, indexed, indexedSender, 1, "acknowledged", attemptStrPtr("7"), nil))
+	require.True(t, attemptSQLBool(t, c, `SELECT vector_writer_operation_release($1,$2,false)`, indexed, indexedSender))
+	running, _ := enrollAttemptOperation(t, c)
+	unconfirmed, unconfirmedSender := enrollAttemptOperation(t, c)
+	require.True(t, registerAttempt(t, c, unconfirmed, unconfirmedSender, 1, "pinecone", attemptStrPtr("ns")))
+	require.True(t, replyAttempt(t, c, unconfirmed, unconfirmedSender, 1, "unconfirmed", nil, nil))
+	require.True(t, attemptSQLBool(t, c, `SELECT vector_writer_operation_release($1,$2,false)`, unconfirmed, unconfirmedSender))
+	last := released()
+	// Two rows that started at the same instant are ordered by operation.
+	grantExec(t, c, `UPDATE vector_writer_operations SET started_at=(SELECT started_at FROM vector_writer_operations WHERE operation_id=$1)
+		WHERE operation_id=$2`, indexed, running)
+
+	limit := func(n int) *int { return &n }
+	all := settlementPage(t, c, nil, nil, limit(1000))
+	require.Len(t, all, 5)
+	tied := []uuid.UUID{indexed, running}
+	slices.SortFunc(tied, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	require.Equal(t, []uuid.UUID{plain, tied[0], tied[1], unconfirmed, last}, []uuid.UUID{
+		all[0].operation, all[1].operation, all[2].operation, all[3].operation, all[4].operation,
+	}, "start order, then operation order")
+	require.True(t, all[1].started.Equal(all[2].started))
+
+	var paged []settlementPageRow
+	var afterStarted *time.Time
+	var afterOperation *uuid.UUID
+	for range 4 {
+		page := settlementPage(t, c, afterStarted, afterOperation, limit(2))
+		if len(page) == 0 {
+			break
+		}
+		require.LessOrEqual(t, len(page), 2)
+		paged = append(paged, page...)
+		afterStarted, afterOperation = &page[len(page)-1].started, &page[len(page)-1].operation
+	}
+	require.Equal(t, all, paged, "every row once, in the same order and with the same evidence")
+
+	first := settlementPage(t, c, nil, nil, limit(2))
+	require.Equal(t, all[:2], first)
+	wrapper, err := c.Pool.Query(t.Context(), `SELECT `+settlementPageColumns+` FROM vector_writer_operation_settlement_candidates(2)`)
+	require.NoError(t, err)
+	singlePage, err := pgx.CollectRows(wrapper, func(row pgx.CollectableRow) (settlementPageRow, error) {
+		var r settlementPageRow
+		return r, row.Scan(&r.operation, &r.evidence)
+	})
+	require.NoError(t, err)
+	for i := range singlePage {
+		singlePage[i].started = first[i].started
+	}
+	require.Equal(t, first, singlePage, "the function of migration 050 returns the first page")
+
+	// A row removed between two pages does not shift the next page.
+	grantExec(t, c, `DELETE FROM vector_writer_operations WHERE operation_id=$1`, first[1].operation)
+	require.Equal(t, all[2:4], settlementPage(t, c, &first[1].started, &first[1].operation, limit(2)))
+
+	require.Equal(t, all[3:], settlementPage(t, c, &all[2].started, nil, limit(10)),
+		"a position without an operation lists the rows that started later")
+	for _, test := range []struct {
+		limit *int
+		want  int
+	}{{limit(0), 0}, {limit(-5), 0}, {nil, 0}, {limit(5000), 4}} {
+		require.Len(t, settlementPage(t, c, nil, nil, test.limit), test.want)
+	}
 }
 
 func TestWriterAttemptConstraints(t *testing.T) {

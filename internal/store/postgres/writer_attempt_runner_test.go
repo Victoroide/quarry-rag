@@ -19,7 +19,7 @@ func TestWriterAttemptsMixedVersions(t *testing.T) {
 	t.Run("database without the migration keeps the dispatch mark", func(t *testing.T) {
 		dsn := startTestDatabase(t)
 		c := migrationTestClient(t, dsn)
-		applyMigrationsExcept(t, c, 50)
+		applyMigrationsExcept(t, c, 50, settlementPagesMigration)
 		grantExec(t, c, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
 		var marked bool
 		require.NoError(t, c.RunWriterOperation(t.Context(), domain.WriterOperationReconcile, "scoped", func(ctx context.Context) error {

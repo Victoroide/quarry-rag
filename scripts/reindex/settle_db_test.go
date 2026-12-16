@@ -186,12 +186,13 @@ func TestFreezeSettlesFirst(t *testing.T) {
 
 func TestSettleWritersUnavailableIsACommandError(t *testing.T) {
 	pg := settlementDB(t)
-	_, err := pg.Pool.Exec(t.Context(), `DROP FUNCTION vector_writer_operation_settlement_candidates(integer)`)
+	// The single-page function of migration 050 depends on it and goes too.
+	_, err := pg.Pool.Exec(t.Context(), `DROP FUNCTION vector_writer_operation_settlement_candidates(timestamptz,uuid,integer) CASCADE`)
 	require.NoError(t, err)
 	report, err := runSettlement(t, settlementDeps(t, pg), settleOptions(true))
 	require.ErrorIs(t, err, pgstore.ErrWriterSettlementUnavailable)
 	require.Nil(t, report.Settlement)
-	require.Equal(t, []string{"writer settlement stopped: postgres: writer settlement is unavailable: vector_writer_operation_settlement_candidates is missing; apply migration 050"},
+	require.Equal(t, []string{"writer settlement stopped: postgres: writer settlement is unavailable: vector_writer_operation_settlement_candidates is missing; apply migration 054"},
 		report.Reasons)
 }
 
