@@ -143,8 +143,9 @@ var makeShortLongNames = map[byte]string{
 // abbreviation, a value given to an option that takes none, an empty value, a
 // job count that is not a positive whole number, or an unknown output-sync
 // type, debug level or shuffle mode) is a problem and the line has no targets.
-// -p and --print-data-base still run recipes. MAKEFLAGS in the environment or
-// in a command-line variable is not read.
+// -p and --print-data-base still run recipes. A command-line variable that may
+// be a make control variable (mayNameMakeControlVariable), also one whose name
+// holds an expansion, is a problem; other variables are ignored.
 func parseMakeArgs(args []string) makeInvocation {
 	inv := readMakeArgs(args)
 	if inv.noRecipe != "" {
