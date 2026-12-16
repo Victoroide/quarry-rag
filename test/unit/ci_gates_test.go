@@ -445,17 +445,32 @@ func (s dockerStageState) dir() string {
 	return rel
 }
 
-// dockerPath resolves a WORKDIR or COPY destination against workdir.
+// dockerPath resolves a WORKDIR path or a COPY or ADD destination against
+// workdir after reading it as BuildKit's lexer does (dockerLexWord). A value
+// that holds "$" is unknown.
 func dockerPath(workdir, target string) string {
-	switch {
-	case strings.Contains(target, "$"):
+	if strings.Contains(target, "$") {
 		return ""
+	}
+	target = dockerLexWord(target)
+	switch {
 	case path.IsAbs(target):
 		return path.Clean(target)
 	case workdir == "":
 		return ""
 	}
 	return path.Join(workdir, target)
+}
+
+// isDockerContextRoot reports whether a COPY or ADD source is the whole build
+// context, "." or "./", as BuildKit's lexer reads it. A source that holds "$"
+// is unknown.
+func isDockerContextRoot(source string) bool {
+	if strings.Contains(source, "$") {
+		return false
+	}
+	word := dockerLexWord(source)
+	return word == "." || word == "./"
 }
 
 // resolveDockerStage runs the instructions of stage name, starting from the
@@ -491,7 +506,7 @@ func resolveDockerStage(stages map[string]string, name string, resolving []strin
 			fromStage := slices.ContainsFunc(flags, func(flag string) bool {
 				return strings.HasPrefix(flag, "--from=")
 			})
-			if !fromStage && len(fields) == 2 && (fields[0] == "." || fields[0] == "./") {
+			if !fromStage && len(fields) == 2 && isDockerContextRoot(fields[0]) {
 				state.root = dockerPath(state.workdir, fields[1])
 			}
 		case "SHELL":
@@ -994,6 +1009,13 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a from flag after a non-ASCII letter copies another stage", dockerfile: "FROM golang AS x\nFROM golang AS test\nWORKDIR /app\nCOPY --chown=r\u00e0--from=x . /app\nRUN go vet ./...\n"},
 			{name: "a quoted run flag value keeps the script", dockerfile: rootCopy + "RUN --mount=\"type=bind,target=/a b\" go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "an escaped blank stays in a run flag", dockerfile: rootCopy + "RUN --mount=type=cache,target=/a\\ echo go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a double-quoted workdir is absolute", dockerfile: rootCopy + "WORKDIR \"/tmp/x\"\nWORKDIR ../../..\nRUN go vet ./...\n"},
+			{name: "a single-quoted workdir is absolute", dockerfile: rootCopy + "WORKDIR '/tmp/x'\nWORKDIR ../../..\nRUN go vet ./...\n"},
+			{name: "an escaped slash starts an absolute workdir", dockerfile: rootCopy + "WORKDIR \\/tmp/x\nWORKDIR ../../..\nRUN go vet ./...\n"},
+			{name: "a byte order mark before a workdir is dropped", dockerfile: rootCopy + "WORKDIR \ufeff/tmp\nWORKDIR ../..\nRUN go vet ./...\n"},
+			{name: "a quoted copy destination is absolute", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . \"/x\"\nWORKDIR /app/\"/x\"\nRUN go vet ./...\n"},
+			{name: "a quoted workdir back to the copied context", dockerfile: rootCopy + "WORKDIR '/app'\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a quoted copy source is the context", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY \".\" .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
