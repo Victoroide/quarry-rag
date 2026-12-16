@@ -57,14 +57,7 @@ func (g GrantReader) DeriveReadScope(ctx context.Context, principal domain.Princ
 		relation, setPredicate = "grant_catalog_document_set_readable", " AND g.set_id=$7::uuid"
 		args = append(args, set.ID)
 	}
-	rows, err := tx.Query(ctx, `
-SELECT g.document_id::text, g.incarnation::text
-FROM `+relation+` g
-WHERE g.tenant_id=$1::uuid AND g.principal_id=$2::uuid`+setPredicate+`
-  AND ($3::uuid[] IS NULL OR g.document_id=ANY($3::uuid[]))
-  AND ($4='' OR g.collection=$4) AND ($5='' OR g.doc_type=$5)
-ORDER BY g.document_id
-LIMIT $6`, args...)
+	rows, err := tx.Query(ctx, readScopeSQL(relation, setPredicate, req.Membership > 0), args...)
 	if err != nil {
 		return domain.ReadScope{}, fmt.Errorf("postgres: derive read scope: %w", err)
 	}
@@ -87,6 +80,23 @@ LIMIT $6`, args...)
 		scope.Exceeded, scope.Documents = true, nil
 	}
 	return scope, nil
+}
+
+// readScopeSQL lists readable documents up to the limit in $6. Only a listing
+// the caller keeps is ordered, which makes it deterministic; an emptiness check
+// discards its row, and ordering it would read every readable document first.
+func readScopeSQL(relation, setPredicate string, ordered bool) string {
+	order := ""
+	if ordered {
+		order = "\nORDER BY g.document_id"
+	}
+	return `
+SELECT g.document_id::text, g.incarnation::text
+FROM ` + relation + ` g
+WHERE g.tenant_id=$1::uuid AND g.principal_id=$2::uuid` + setPredicate + `
+  AND ($3::uuid[] IS NULL OR g.document_id=ANY($3::uuid[]))
+  AND ($4='' OR g.collection=$4) AND ($5='' OR g.doc_type=$5)` + order + `
+LIMIT $6`
 }
 
 // ReadState reports whether the principal is still active and the policy revision.
