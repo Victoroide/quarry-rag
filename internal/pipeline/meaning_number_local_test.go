@@ -510,7 +510,6 @@ func TestLocalNumberReplacementTextEdges(t *testing.T) {
 		{"right context only", "4.2 staff only", "2.4 staff only"},
 		{"end value with its digits elsewhere", "Lead text here. We stock 20 crates. The fee is 10.", "Lead text here. We ship 10 boxes. The fee is 20."},
 		{"start value with its digits elsewhere", "10 units ship today. We stock 20 crates here.", "20 units ship today. We ship 10 boxes here."},
-		{"borrowed window reaches the start", "Fee is 10. Rate is 20.", "Fee is 20. Rate is 10."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
@@ -520,6 +519,56 @@ func TestLocalNumberReplacementTextEdges(t *testing.T) {
 			assert.False(t, meaningBearingDifference(b, a, true), "cut reversed")
 		})
 	}
+	// First and last rows that swap values at matching windows on each edge
+	// count as a local replacement.
+	t.Run("first and last rows swapped", func(t *testing.T) {
+		t.Run("borrowed window reaches the start", func(t *testing.T) {
+			a, b := sanitizeExcerpt("Fee is 10. Rate is 20."), sanitizeExcerpt("Fee is 20. Rate is 10.")
+			assert.True(t, meaningBearingDifference(a, b, false), "uncut")
+			assert.True(t, meaningBearingDifference(b, a, false), "uncut reversed")
+			assert.True(t, meaningBearingDifference(a, b, true), "cut")
+			assert.True(t, meaningBearingDifference(b, a, true), "cut reversed")
+			x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
+			assert.True(t, localNumberReplacement(&x, &y), "local")
+			assert.True(t, localNumberReplacement(&y, &x), "local reversed")
+		})
+		for _, tt := range []struct{ name, a, b string }{
+			{"sentences swapped at edges", "fee 92 a b. tax 91 a b. rate 18 a b.", "fee 18 a b. tax 91 a b. rate 92 a b."},
+			{"colon rows swapped at edges", "fee: 18. tax: 45.", "fee: 45. tax: 18."},
+			{"line rows swapped at edges", "fee 39\ntax 34", "fee 34\ntax 39"},
+			{"paired rows swapped at edges", "Fees 10, 20. Taxes 30, 40.", "Fees 30, 20. Taxes 10, 40."},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+				assert.True(t, meaningBearingDifference(a, b, false), "uncut")
+				assert.True(t, meaningBearingDifference(b, a, false), "uncut reversed")
+				x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
+				assert.True(t, localNumberReplacement(&x, &y), "local")
+				assert.True(t, localNumberReplacement(&y, &x), "local reversed")
+			})
+		}
+	})
+	// Reordered rows and non-swaps at text edges keep the overlap penalty.
+	t.Run("edge rows kept", func(t *testing.T) {
+		const tail = " Keep this copy with the files in the records office."
+		for _, tt := range []struct{ name, a, b string }{
+			{"same label swapped at edges", "Fee 10. Tax 5. Fee 20.", "Fee 20. Tax 5. Fee 10."},
+			{"same label semicolon rows reordered at edges", "Fee 10; Tax 5; Fee 20;", "Fee 20; Tax 5; Fee 10;"},
+			{"paired rows reordered at edges", "Fees 10, 20. Taxes 30, 40.", "Fees 30, 40. Taxes 10, 20."},
+			{"borrowed rows reordered at edges", "Fee is 10. Rate is 20.", "Rate is 20. Fee is 10."},
+			{"edge to middle swap", "4.2 applies here. Rule 5.1 applies there.", "5.1 applies here. Rule 4.2 applies there."},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				a, b := sanitizeExcerpt(tt.a), sanitizeExcerpt(tt.b)
+				assert.False(t, meaningBearingDifference(a, b, false), "uncut")
+				assert.False(t, meaningBearingDifference(b, a, false), "uncut reversed")
+				assert.False(t, meaningBearingDifference(a, b+tail, true), "cut")
+				assert.False(t, meaningBearingDifference(b, a+tail, true), "cut reversed")
+				assert.False(t, meaningBearingDifference(a, b, true), "cut same")
+				assert.False(t, meaningBearingDifference(b, a, true), "cut same reversed")
+			})
+		}
+	})
 	// The same swaps after a lead and before a following clause are inside
 	// the text and still count.
 	for _, tt := range []struct{ name, a, b string }{
@@ -628,39 +677,91 @@ func TestCompatibleAnchorKeys(t *testing.T) {
 	}
 }
 
+// TestEdgeRowsSwapped directly tests the edge-row swap rule and its branches.
+func TestEdgeRowsSwapped(t *testing.T) {
+	run := func(a, b string) bool {
+		x, y := extractMeaningSignals(sanitizeExcerpt(a), false), extractMeaningSignals(sanitizeExcerpt(b), false)
+		x.numberAnchors()
+		y.numberAnchors()
+		xEdges, yEdges := unmatchedEdgeRows(x.edgeRows, y.edgeRows)
+		return edgeRowsSwapped(&x, &y, xEdges, yEdges)
+	}
+	for _, tt := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"first and last rows swapped", "Fee is 10. Rate is 20.", "Fee is 20. Rate is 10.", true},
+		{"target value also held at compatible middle row", "Fee is 10. Fee is 10. Rate is 20.", "Fee is 20. Fee is 10. Rate is 10.", false},
+		{"only start edge rows", "Fee is 10. Rate is 20. Done.", "Fee is 20. Rate is 10. Done.", false},
+		{"only one text has both edges", "Fee is 10. Rate is 20.", "Fee is 20. Rate is 10. Done.", false},
+		{"single row spanning both edges", "Fee 10", "Fee 20", false},
+		{"two rows each at both edges reordered", "Fees 10, 20.", "Fees 20, 10.", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, run(tt.a, tt.b), "forward")
+			assert.Equal(t, tt.want, run(tt.b, tt.a), "reverse")
+		})
+	}
+	// A row that reaches both edges is collected once per side without
+	// matching itself, and can participate as a start or end row against a
+	// distinct value at the opposite edge.
+	x := extractMeaningSignals("Fee 10", false)
+	y := extractMeaningSignals("Fee 20", false)
+	x.numberAnchors()
+	y.numberAnchors()
+	assert.Equal(t, []edgeWindow{{key: numberAnchorKey{left: "fee ", right: ""}, at: edgeStart | edgeEnd, n: 1}}, x.edgeRows["10"])
+	assert.False(t, edgeRowsSwapped(&x, &y, x.edgeRows, y.edgeRows))
+	xBoth := map[string][]edgeWindow{
+		"10": {{key: numberAnchorKey{left: "fee ", right: ""}, at: edgeStart | edgeEnd, n: 1}},
+		"20": {{key: numberAnchorKey{left: " tax ", right: ""}, at: edgeEnd, n: 1}},
+	}
+	yBoth := map[string][]edgeWindow{
+		"20": {{key: numberAnchorKey{left: "fee ", right: ""}, at: edgeStart | edgeEnd, n: 1}},
+		"10": {{key: numberAnchorKey{left: " tax ", right: ""}, at: edgeEnd, n: 1}},
+	}
+	sx := meaningSignals{edgeRows: xBoth}
+	sy := meaningSignals{edgeRows: yBoth}
+	assert.True(t, edgeRowsSwapped(&sx, &sy, xBoth, yBoth))
+	assert.True(t, edgeRowsSwapped(&sy, &sx, yBoth, xBoth))
+}
+
 // TestNumberAnchorWindows pins the anchor windows and values of every number
 // that is not incidental.
 func TestNumberAnchorWindows(t *testing.T) {
 	type window struct {
 		value, left, right string
 		edge               bool
+		side               edgeSide
 	}
 	for _, tt := range []struct {
 		text string
 		want []window
 	}{
-		{"Lead text. Fee 10; Fee 20; Tax 30; end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}, {"30", " tax ", "", false}}},
-		{"Lead text.\nFee 10\nFee 20\nTax 30\nEnd", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}, {"30", " tax ", "", false}}},
-		{"Lead text. Row 4.2. Row 5.1. End of list.", []window{{"4.2", " row ", "", false}, {"5.1", " row ", "", false}}},
-		{"Lead text. The fee is 10. The rate is 20. Done.", []window{{"10", "he fee is ", "", false}, {"20", "e rate is ", "", false}}},
-		{"Lead text. 4.2 applies to staff today.", []window{{"4.2", " ", " applies ", false}}},
-		{"Section\n4.2 requires\nsignoff.", []window{{"4.2", "tion ", " requ", false}}},
-		{"Fee is 10. Rate is 20.", []window{{"10", "fee is ", "", true}, {"20", " rate is ", "", true}}},
-		{"Lead text. Store at -5 degrees.", []window{{"-5", "e at ", " degr", false}}},
-		{"Lead text. Refund $-5 today.", []window{{"-5", "und $", " toda", false}}},
-		{"Lead text. Opens on 2026/03/15 at noon.", []window{{"2026-03-15", "s on ", " at n", false}}},
-		{"Lead text. Limit is 4.", []window{{"4", " limit is ", "", true}}},
-		{"Lead text. Fee 10 a b.", []window{{"10", " fee ", " a b", true}}},
-		{"Lead text. Fees 10, 30.", []window{{"10", " fees ", ", 30", true}, {"30", " fees 10, ", "", true}}},
-		{"Lead text. Fee 10 a b,", []window{{"10", " fee ", " a b", true}}},
-		{"Lead text. See sections 4, 5 and 6 first.", []window{{"4", "ions ", ", 5 a", false}, {"5", "s 4, ", " and ", false}, {"6", " and ", " firs", false}}},
-		{"4 applies to the staff here.", []window{{"4", "", " applies t", true}}},
-		{"価格は10円。税は20円。以上。", []window{{"10", "価格は", "円", true}, {"20", " 税は", "円", false}}},
-		{"Lead text. Fee 10;Fee 20;Tax 30; end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}, {"30", " tax ", "", false}}},
-		{"Lead text. Fee 10,Fee 20, end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}}},
-		{"Lead text. Fee 10 ;Fee 20; end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}}},
-		{"Lead text. Fee 10; 20; end", []window{{"10", " fee ", "", false}, {"20", " ", "", false}}},
-		{"Lead text. Rate 10;Rate 20; end", []window{{"10", " rate ", "", false}, {"20", " rate ", "", false}}},
+		{"Lead text. Fee 10; Fee 20; Tax 30; end", []window{{"10", " fee ", "", false, 0}, {"20", " fee ", "", false, 0}, {"30", " tax ", "", false, 0}}},
+		{"Lead text.\nFee 10\nFee 20\nTax 30\nEnd", []window{{"10", " fee ", "", false, 0}, {"20", " fee ", "", false, 0}, {"30", " tax ", "", false, 0}}},
+		{"Lead text. Row 4.2. Row 5.1. End of list.", []window{{"4.2", " row ", "", false, 0}, {"5.1", " row ", "", false, 0}}},
+		{"Lead text. The fee is 10. The rate is 20. Done.", []window{{"10", "he fee is ", "", false, 0}, {"20", "e rate is ", "", false, 0}}},
+		{"Lead text. 4.2 applies to staff today.", []window{{"4.2", " ", " applies ", false, 0}}},
+		{"Section\n4.2 requires\nsignoff.", []window{{"4.2", "tion ", " requ", false, 0}}},
+		{"Fee is 10. Rate is 20.", []window{{"10", "fee is ", "", true, edgeStart}, {"20", " rate is ", "", true, edgeEnd}}},
+		{"Lead text. Store at -5 degrees.", []window{{"-5", "e at ", " degr", false, 0}}},
+		{"Lead text. Refund $-5 today.", []window{{"-5", "und $", " toda", false, 0}}},
+		{"Lead text. Opens on 2026/03/15 at noon.", []window{{"2026-03-15", "s on ", " at n", false, 0}}},
+		{"Lead text. Limit is 4.", []window{{"4", " limit is ", "", true, edgeEnd}}},
+		{"Lead text. Fee 10 a b.", []window{{"10", " fee ", " a b", true, edgeEnd}}},
+		{"Lead text. Fees 10, 30.", []window{{"10", " fees ", ", 30", true, edgeEnd}, {"30", " fees 10, ", "", true, edgeEnd}}},
+		{"Lead text. Fee 10 a b,", []window{{"10", " fee ", " a b", true, edgeEnd}}},
+		{"Lead text. See sections 4, 5 and 6 first.", []window{{"4", "ions ", ", 5 a", false, 0}, {"5", "s 4, ", " and ", false, 0}, {"6", " and ", " firs", false, 0}}},
+		{"4 applies to the staff here.", []window{{"4", "", " applies t", true, edgeStart}}},
+		{"価格は10円。税は20円。以上。", []window{{"10", "価格は", "円", true, edgeStart}, {"20", " 税は", "円", false, 0}}},
+		{"Lead text. Fee 10;Fee 20;Tax 30; end", []window{{"10", " fee ", "", false, 0}, {"20", " fee ", "", false, 0}, {"30", " tax ", "", false, 0}}},
+		{"Lead text. Fee 10,Fee 20, end", []window{{"10", " fee ", "", false, 0}, {"20", " fee ", "", false, 0}}},
+		{"Lead text. Fee 10 ;Fee 20; end", []window{{"10", " fee ", "", false, 0}, {"20", " fee ", "", false, 0}}},
+		{"Lead text. Fee 10; 20; end", []window{{"10", " fee ", "", false, 0}, {"20", " ", "", false, 0}}},
+		{"Lead text. Rate 10;Rate 20; end", []window{{"10", " rate ", "", false, 0}, {"20", " rate ", "", false, 0}}},
+		{"Fees 10, 20. End.", []window{{"10", "fees ", ", 20", true, edgeStart}, {"20", "fees 10, ", "", true, edgeStart}}},
+		{"Fees 10, 20.", []window{{"10", "fees ", ", 20", true, edgeStart | edgeEnd}, {"20", "fees 10, ", "", true, edgeStart | edgeEnd}}},
+		{"Fee 10", []window{{"10", "fee ", "", true, edgeStart | edgeEnd}}},
 	} {
 		t.Run(tt.text, func(t *testing.T) {
 			s := extractMeaningSignals(tt.text, false)
@@ -674,6 +775,7 @@ func TestNumberAnchorWindows(t *testing.T) {
 					left:  token.leftWindow(s.runes),
 					right: string(s.runes[token.end:token.right]),
 					edge:  token.edge,
+					side:  token.edgeAt,
 				})
 			}
 			assert.Equal(t, tt.want, got)
@@ -681,7 +783,7 @@ func TestNumberAnchorWindows(t *testing.T) {
 	}
 	s := extractMeaningSignals("Lead text. Fee 10; 20; end", false)
 	s.numberAnchors()
-	assert.Equal(t, []edgeWindow{{key: numberAnchorKey{}, n: 1}}, s.edgeRows["20"])
+	assert.Equal(t, []edgeWindow{{key: numberAnchorKey{}, at: 0, n: 1}}, s.edgeRows["20"])
 }
 
 func TestEndsClause(t *testing.T) {
