@@ -81,8 +81,10 @@ type wrapperOption struct {
 // for a wrapper the guard cannot follow: env -S, or an option without its
 // value, which come with no command, and a directory other than the
 // repository root (env -C, go -C), which comes with the command that runs
-// there. sudo, doas, timeout and xargs are not followed, nor is MAKEFLAGS or a
-// cd before the command.
+// there. sudo, doas, timeout and xargs are not followed, nor is a cd before the
+// command. An assignment that may set a make control variable
+// (mayNameMakeControlVariable), also one whose name holds an expansion, is a
+// problem that comes with the command, unless there is another one.
 func unwrapCommand(words []string) (command []string, problem string) {
 	command, assigned, problem := unwrapCommandAssignments(words)
 	if problem == "" {
