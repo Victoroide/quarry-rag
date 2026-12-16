@@ -1175,6 +1175,10 @@ type numberToken struct {
 	// after the number. edge reports that a window reached a text edge.
 	left, right int
 	edge        bool
+	// clauseSpace reports that the left window starts at a clause mark with
+	// no space after it. Its key adds the one space that follows the mark in
+	// spaced text.
+	clauseSpace bool
 }
 
 // Anchor windows map to their start offsets in ascending order.
@@ -1720,8 +1724,12 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 			continue
 		}
 		key := numberAnchorKey{
-			left:  string(x.runes[token.left:token.valueStart()]),
+			left:  token.leftWindow(x.runes),
 			right: string(x.runes[token.end:token.right]),
+		}
+		// A window that holds only the space after a clause mark holds no text.
+		if strings.Trim(key.left, " ") == "" && strings.Trim(key.right, " ") == "" {
+			key = numberAnchorKey{}
 		}
 		value = token.appendValue(value[:0], x.runes)
 		if token.edge || key == (numberAnchorKey{}) {
