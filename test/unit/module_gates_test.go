@@ -913,6 +913,341 @@ func listModulePackages(ctx context.Context, root string) (map[string]struct{}, 
 	return listed, nil
 }
 
+// nestedModuleGateProblems returns the problems of one nested module's gates.
+func nestedModuleGateProblems(module string, hidden []string, ciCommands, codeqlBuild []stepCommand) []string {
+	required := append([]string{"./..."}, hidden...)
+	ciInModule := commandsInDir(ciCommands, module)
+	codeqlInModule := commandsInDir(codeqlBuild, module)
+
+	gates := []struct {
+		name       string
+		commands   [][]string
+		match      func([]string) bool
+		defaultAll bool
+	}{
+		{name: "vet", commands: ciInModule, match: isGoVetCommand},
+		{name: "lint", commands: ciInModule, match: isGolangciLintRunCommand, defaultAll: true},
+		{name: "test", commands: ciInModule, match: isGoTestCommand},
+		{name: "vulnerability scan", commands: ciInModule, match: isGovulncheckCommand},
+		{name: "CodeQL build", commands: codeqlInModule, match: isGoBuildCommand},
+	}
+
+	var problems []string
+	for _, gate := range gates {
+		patterns, matched := extractCommandPatterns(gate.commands, gate.match, gate.defaultAll)
+		if matched == 0 {
+			problems = append(problems, fmt.Sprintf("no %s command runs in %s", gate.name, module))
+			continue
+		}
+		var missing []string
+		for _, want := range required {
+			if !slices.Contains(patterns, want) {
+				missing = append(missing, want)
+			}
+		}
+		if len(missing) > 0 {
+			problems = append(problems, fmt.Sprintf("%s commands in %s are missing package patterns %v (found %v)", gate.name, module, missing, patterns))
+		}
+	}
+	return problems
+}
+
+func TestNestedModuleGatesNameHiddenPackages(t *testing.T) {
+	root, err := os.OpenRoot(filepath.Join("..", ".."))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	dirs, err := nestedModuleDirs(root.FS())
+	require.NoError(t, err)
+	require.Contains(t, dirs, nestedModuleExample, "the walk must see the diagrams module")
+
+	makefileBytes, err := os.ReadFile("../../Makefile")
+	require.NoError(t, err)
+	makefile := string(makefileBytes)
+
+	ciWorkflow := readWorkflowFile(t, "ci.yml")
+	jobs, ok := ciWorkflow["jobs"].(map[string]any)
+	require.True(t, ok, "expected jobs in ci.yml")
+	jobNames := make([]string, 0, len(jobs))
+	for name := range jobs {
+		jobNames = append(jobNames, name)
+	}
+	slices.Sort(jobNames)
+
+	var ciCommands []stepCommand
+	for _, name := range jobNames {
+		job, ok := jobs[name].(map[string]any)
+		require.True(t, ok, "expected job %s in ci.yml", name)
+		cmds, problems := workflowCommands(ciWorkflow, job, makefile)
+		require.Empty(t, problems, "ci.yml job %s", name)
+		ciCommands = append(ciCommands, cmds...)
+	}
+
+	codeqlWorkflow := readWorkflowFile(t, "codeql.yml")
+	codeqlBuild, codeqlProblems := workflowCommands(codeqlWorkflow, workflowJob(t, codeqlWorkflow, "analyze"), makefile)
+	require.Empty(t, codeqlProblems, "codeql.yml job analyze")
+
+	for _, module := range dirs {
+		t.Run(module, func(t *testing.T) {
+			hidden := hiddenModulePackages(t, module)
+			problems := nestedModuleGateProblems(module, hidden, ciCommands, codeqlBuild)
+			require.Empty(t, problems)
+		})
+	}
+}
+
+func TestNestedModuleGateProblems(t *testing.T) {
+	const module = nestedModuleExample
+
+	cmd := func(dir, script string) stepCommand {
+		words := gatePatterns(script)
+		require.Len(t, words, 1)
+		return stepCommand{dir: dir, words: words[0]}
+	}
+
+	fullCI := func(extra string) []stepCommand {
+		suffix := ""
+		if extra != "" {
+			suffix = " " + extra
+		}
+		return []stepCommand{
+			cmd(module, "go vet ./..."+suffix),
+			cmd(module, "golangci-lint run --config=../../.golangci.yml ./..."+suffix),
+			cmd(module, "go test ./..."+suffix),
+			cmd(module, "govulncheck -show verbose ./..."+suffix),
+		}
+	}
+
+	fullCodeQL := func(extra string) []stepCommand {
+		suffix := ""
+		if extra != "" {
+			suffix = " " + extra
+		}
+		return []stepCommand{
+			cmd(module, "go build ./..."+suffix),
+		}
+	}
+
+	tests := []struct {
+		name        string
+		hidden      []string
+		ciCommands  []stepCommand
+		codeqlBuild []stepCommand
+		want        []string
+	}{
+		{
+			name:        "no hidden package and all gates name ./...",
+			hidden:      nil,
+			ciCommands:  fullCI(""),
+			codeqlBuild: fullCodeQL(""),
+		},
+		{
+			name:        "hidden package named in every gate",
+			hidden:      []string{"./_layout"},
+			ciCommands:  fullCI("./_layout"),
+			codeqlBuild: fullCodeQL("./_layout"),
+		},
+		{
+			name:   "hidden package missing from vet",
+			hidden: []string{"./_layout"},
+			ciCommands: []stepCommand{
+				cmd(module, "go vet ./..."),
+				cmd(module, "golangci-lint run ./..."+" ./_layout"),
+				cmd(module, "go test ./... ./_layout"),
+				cmd(module, "govulncheck ./... ./_layout"),
+			},
+			codeqlBuild: fullCodeQL("./_layout"),
+			want:        []string{"vet commands in tools/diagrams are missing package patterns [./_layout]"},
+		},
+		{
+			name:   "hidden package missing from lint",
+			hidden: []string{"./_layout"},
+			ciCommands: []stepCommand{
+				cmd(module, "go vet ./... ./_layout"),
+				cmd(module, "golangci-lint run ./..."),
+				cmd(module, "go test ./... ./_layout"),
+				cmd(module, "govulncheck ./... ./_layout"),
+			},
+			codeqlBuild: fullCodeQL("./_layout"),
+			want:        []string{"lint commands in tools/diagrams are missing package patterns [./_layout]"},
+		},
+		{
+			name:   "hidden package missing from test",
+			hidden: []string{"./_layout"},
+			ciCommands: []stepCommand{
+				cmd(module, "go vet ./... ./_layout"),
+				cmd(module, "golangci-lint run ./... ./_layout"),
+				cmd(module, "go test ./..."),
+				cmd(module, "govulncheck ./... ./_layout"),
+			},
+			codeqlBuild: fullCodeQL("./_layout"),
+			want:        []string{"test commands in tools/diagrams are missing package patterns [./_layout]"},
+		},
+		{
+			name:   "hidden package missing from vulnerability scan",
+			hidden: []string{"./_layout"},
+			ciCommands: []stepCommand{
+				cmd(module, "go vet ./... ./_layout"),
+				cmd(module, "golangci-lint run ./... ./_layout"),
+				cmd(module, "go test ./... ./_layout"),
+				cmd(module, "govulncheck ./..."),
+			},
+			codeqlBuild: fullCodeQL("./_layout"),
+			want:        []string{"vulnerability scan commands in tools/diagrams are missing package patterns [./_layout]"},
+		},
+		{
+			name:        "hidden package missing from CodeQL build",
+			hidden:      []string{"./_layout"},
+			ciCommands:  fullCI("./_layout"),
+			codeqlBuild: fullCodeQL(""),
+			want:        []string{"CodeQL build commands in tools/diagrams are missing package patterns [./_layout]"},
+		},
+		{
+			name:   "lint with no patterns defaults to ./... only and misses hidden package",
+			hidden: []string{"./_layout"},
+			ciCommands: []stepCommand{
+				cmd(module, "go vet ./... ./_layout"),
+				cmd(module, "golangci-lint run --config=../../.golangci.yml"),
+				cmd(module, "go test ./... ./_layout"),
+				cmd(module, "govulncheck ./... ./_layout"),
+			},
+			codeqlBuild: fullCodeQL("./_layout"),
+			want:        []string{"lint commands in tools/diagrams are missing package patterns [./_layout]"},
+		},
+		{
+			name:   "no test command for the module",
+			hidden: nil,
+			ciCommands: []stepCommand{
+				cmd(module, "go vet ./..."),
+				cmd(module, "golangci-lint run --config=../../.golangci.yml"),
+				cmd(module, "govulncheck ./..."),
+			},
+			codeqlBuild: fullCodeQL(""),
+			want:        []string{"no test command runs in tools/diagrams"},
+		},
+		{
+			name:   "gate command resolved to another module does not count",
+			hidden: nil,
+			ciCommands: []stepCommand{
+				cmd("tools/other", "go vet ./..."),
+				cmd(module, "golangci-lint run --config=../../.golangci.yml"),
+				cmd(module, "go test ./..."),
+				cmd(module, "govulncheck ./..."),
+			},
+			codeqlBuild: fullCodeQL(""),
+			want:        []string{"no vet command runs in tools/diagrams"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			problems := nestedModuleGateProblems(module, tt.hidden, tt.ciCommands, tt.codeqlBuild)
+			if len(tt.want) == 0 {
+				require.Empty(t, problems)
+				return
+			}
+			require.Len(t, problems, len(tt.want), "problems: %v", problems)
+			for i, want := range tt.want {
+				require.Contains(t, problems[i], want)
+			}
+		})
+	}
+
+	t.Run("gate behind an unknown cd does not count", func(t *testing.T) {
+		job := map[string]any{
+			"steps": []any{
+				map[string]any{"run": "go -C tools/diagrams vet ./..."},
+				map[string]any{
+					"uses": "golangci/golangci-lint-action@v9",
+					"with": map[string]any{"working-directory": "tools/diagrams"},
+				},
+				map[string]any{"run": "go -C tools/diagrams test ./..."},
+				map[string]any{"run": `cd "$DIR" && govulncheck ./...`},
+			},
+		}
+		ciCmds, wfProblems := workflowCommands(nil, job, "")
+		require.Empty(t, wfProblems)
+		problems := nestedModuleGateProblems(module, nil, ciCmds, fullCodeQL(""))
+		require.Equal(t, []string{"no vulnerability scan command runs in tools/diagrams"}, problems)
+	})
+}
+
+func TestHiddenModulePackages(t *testing.T) {
+	writeFiles := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, content := range files {
+			full := filepath.Join(root, filepath.FromSlash(rel))
+			require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+			require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+		}
+	}
+
+	const baseMod = "module example.com/nested\n\ngo 1.24\n"
+
+	t.Run("discovers top-level and deep hidden packages and excludes nested modules testdata and ignored files", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod":                baseMod,
+			"main.go":               "package main\n",
+			"_layout/a.go":          "package layout\n",
+			".fonts/b.go":           "package fonts\n",
+			"x/_y/c.go":             "package y\n",
+			"_submod/go.mod":        "module example.com/nested/submod\n\ngo 1.24\n",
+			"_submod/s.go":          "package submod\n",
+			"testdata/d.go":         "package testdata\n",
+			"_ignored/e.go":         "//go:build ignore\n\npackage ignored\n",
+			".hidden_ignored/f.go":  "//go:build ignore\n\npackage hiddenignored\n",
+			"visible/v.go":          "package visible\n",
+			"visible/testdata/t.go": "package testdata\n",
+		})
+
+		got, err := hiddenPackagesInDir(t.Context(), dir)
+		require.NoError(t, err)
+		require.Equal(t, []string{"./.fonts", "./_layout", "./x/_y"}, got)
+	})
+
+	t.Run("go.mod ignore directive fails with update message", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod":  baseMod + "\nignore ./_ignored\n",
+			"main.go": "package main\n",
+		})
+
+		_, err := hiddenPackagesInDir(t.Context(), dir)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "update this walk")
+	})
+
+	t.Run("no network listing succeeds with GOPROXY=off", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod":       baseMod + "\nrequire example.com/absent v0.1.0\n",
+			"main.go":      "package main\n\nimport _ \"example.com/absent\"\n",
+			"_layout/a.go": "package layout\n",
+		})
+
+		t.Run("fixture with empty module cache", func(t *testing.T) {
+			t.Setenv("GOPROXY", "off")
+			t.Setenv("GOTOOLCHAIN", "local")
+			t.Setenv("GOMODCACHE", t.TempDir())
+			got, err := hiddenPackagesInDir(t.Context(), dir)
+			require.NoError(t, err)
+			require.Equal(t, []string{"./_layout"}, got)
+		})
+
+		t.Run("real diagrams module", func(t *testing.T) {
+			moduleRoot, err := filepath.Abs(filepath.Join("..", "..", filepath.FromSlash(nestedModuleExample)))
+			require.NoError(t, err)
+			baseline, err := hiddenPackagesInDir(t.Context(), moduleRoot)
+			require.NoError(t, err)
+
+			t.Setenv("GOPROXY", "off")
+			got, err := hiddenPackagesInDir(t.Context(), moduleRoot)
+			require.NoError(t, err)
+			require.Equal(t, baseline, got)
+		})
+	})
+}
+
 func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 	t.Run("step and default working directories", func(t *testing.T) {
 		tests := []struct {

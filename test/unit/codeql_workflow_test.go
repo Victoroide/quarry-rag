@@ -136,5 +136,8 @@ func TestCodeQLBuildsEveryNestedModule(t *testing.T) {
 		patterns, matched := extractGatePatterns([]string{run}, isGoBuildCommand, false)
 		require.Positive(t, matched, "the step in %s must run go build", dir)
 		require.Contains(t, patterns, "./...", "the build of %s must build ./...", dir)
+		for _, hidden := range hiddenModulePackages(t, dir) {
+			require.Contains(t, patterns, hidden, "the build of %s must build hidden package %s", dir, hidden)
+		}
 	}
 }
