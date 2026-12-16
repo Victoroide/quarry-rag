@@ -121,7 +121,7 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
 		if !slices.Contains([]string{"RUN", "COPY", "ADD"}, dockerHeredocInstruction(text)) {
 			continue
 		}
-		words, closed := dockerWords(text)
+		words, closed := dockerWords(text, true)
 		if strings.Contains(text, "<<") && strings.Count(text, "${") != len(dockerPlainExpansion.FindAllString(text, -1)) {
 			markAll(inHeredoc[i+1:])
 			return inHeredoc, instructions
@@ -234,12 +234,12 @@ func dockerHeredocName(raw string) string {
 	return name.String()
 }
 
-// dockerWords splits an instruction into words as BuildKit does when it looks
-// for heredocs: white space outside quotes separates words, quotes stay in the
-// word, a backslash outside single quotes keeps the next character in it, and
-// the blanks after an unquoted "<<" stay in its word. closed is false when the
-// instruction ends inside a quote.
-func dockerWords(instruction string) (words []string, closed bool) {
+// dockerWords splits an instruction into words as BuildKit does: white space
+// outside quotes separates words, quotes stay in the word, and a backslash
+// outside single quotes keeps the next character in it. With heredocs, the
+// blanks after an unquoted "<<" also stay in its word, as when BuildKit looks
+// for heredocs. closed is false when the instruction ends inside a quote.
+func dockerWords(instruction string, heredocs bool) (words []string, closed bool) {
 	var word strings.Builder
 	var quote rune
 	escaped := false
@@ -257,7 +257,7 @@ func dockerWords(instruction string) (words []string, closed bool) {
 			}
 		case r == '\'' || r == '"':
 			quote = r
-		case r == '<' && i+1 < len(runes) && runes[i+1] == '<':
+		case heredocs && r == '<' && i+1 < len(runes) && runes[i+1] == '<':
 			word.WriteString("<<")
 			for i++; i+1 < len(runes) && strings.ContainsRune(" \t\r", runes[i+1]); i++ {
 				word.WriteRune(runes[i+1])

@@ -434,18 +434,20 @@ func dockerfileRunScripts(stage string) []string {
 
 // dockerStageState is what a stage knows while its instructions run: the
 // working directory and the directory the build context was copied to, both
-// absolute and empty when unknown, and whether RUN uses sh or bash.
+// absolute and empty when unknown, whether RUN uses sh or bash with only known
+// options, and whether ENV or ARG may set BASH_ENV, which bash runs first.
 type dockerStageState struct {
 	workdir    string
 	root       string
 	shellKnown bool
+	bashEnv    bool
 }
 
 // dir returns the working directory relative to the copied build context, or
 // "" when a RUN command cannot be placed in the repository.
 func (s dockerStageState) dir() string {
 	switch {
-	case !s.shellKnown || s.workdir == "" || s.root == "":
+	case !s.shellKnown || s.bashEnv || s.workdir == "" || s.root == "":
 		return ""
 	case s.workdir == s.root:
 		return "."
@@ -508,8 +510,10 @@ func resolveDockerStage(stages map[string]string, name string, resolving []strin
 			}
 		case "SHELL":
 			var shell []string
-			state.shellKnown = json.Unmarshal([]byte(instr.args), &shell) == nil && len(shell) > 0 &&
-				slices.Contains([]string{"/bin/sh", "sh", "/bin/bash", "bash"}, shell[0])
+			state.shellKnown = json.Unmarshal([]byte(instr.args), &shell) == nil && isDockerPosixShell(shell)
+		case "ENV", "ARG":
+			state.bashEnv = state.bashEnv || strings.Contains(instr.args, "BASH_ENV") ||
+				dockerKeyRewritten(instr.keyword, instr.args)
 		case "RUN":
 			if args == "" || strings.HasPrefix(args, "[") {
 				continue
@@ -519,6 +523,28 @@ func resolveDockerStage(stages map[string]string, name string, resolving []strin
 		}
 	}
 	return state, commands
+}
+
+// dockerKeyRewritten reports whether BuildKit may set an ENV or ARG name other
+// than the one written, because it expands references and removes quotes and
+// backslashes in names. The legacy "ENV name value" form has one name.
+func dockerKeyRewritten(keyword, args string) bool {
+	words, _ := dockerWords(args, false)
+	if keyword == "ENV" && len(words) > 0 && !strings.Contains(words[0], "=") {
+		words = words[:1]
+	}
+	return slices.ContainsFunc(words, func(word string) bool {
+		name, _, _ := strings.Cut(word, "=")
+		return strings.ContainsAny(name, `$"'\`)
+	})
+}
+
+// isDockerPosixShell reports whether a SHELL array is sh or bash with known
+// options that ends by reading its command string, so that it runs only the
+// text of a shell-form RUN.
+func isDockerPosixShell(shell []string) bool {
+	return len(shell) >= 2 && slices.Contains([]string{"/bin/sh", "sh", "/bin/bash", "bash"}, shell[0]) &&
+		isPosixCommandStringOption(shell[len(shell)-1]) && posixShellOptionsKnown(shell[1:len(shell)-1])
 }
 
 // dockerStageName returns the stage that image refers to, preferring an exact
@@ -769,6 +795,16 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a commented shell assignment keeps the root", makefile: "# SHELL := pwsh\n.SHELLFLAGS := -ec\nSHELL = sh # default\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "an immediate expansion assignment of the target name is not a rule", makefile: "vet:::=1\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a make variable as cd target is unknown", makefile: "vet:\n\tcd $(DIR) && go vet ./...\n"},
+			{name: "an exported BASH_ENV is unknown", makefile: "SHELL := /bin/bash\nexport BASH_ENV := benv\nvet:\n\tgo vet ./...\n"},
+			{name: "BASH_ENV with every variable exported is unknown", makefile: "SHELL := /bin/bash\n.EXPORT_ALL_VARIABLES:\nBASH_ENV := benv\nvet:\n\tgo vet ./...\n"},
+			{name: "BASH_ENV after a bare export is unknown", makefile: "SHELL := /bin/bash\nexport\nBASH_ENV := benv\nvet:\n\tgo vet ./...\n"},
+			{name: "a target-specific BASH_ENV is unknown", makefile: "vet: export BASH_ENV := benv\nvet:\n\tgo vet ./...\n"},
+			{name: "shell flags that run nothing are unknown", makefile: ".SHELLFLAGS := -nc\nvet:\n\tgo vet ./...\n"},
+			{name: "shell flags that run code first are unknown", makefile: ".SHELLFLAGS := -c 'cd tools/diagrams; eval \"$$0\"'\nvet:\n\tgo vet ./...\n"},
+			{name: "appended shell flags are unknown", makefile: ".SHELLFLAGS += -x\nvet:\n\tgo vet ./...\n"},
+			{name: "defined shell flags are unknown", makefile: "define .SHELLFLAGS\n-ec\nendef\nvet:\n\tgo vet ./...\n"},
+			{name: "target-specific login shell flags are unknown", makefile: "vet: .SHELLFLAGS := -l -c\nvet:\n\tgo vet ./...\n"},
+			{name: "pipefail shell flags keep the root", makefile: ".SHELLFLAGS := -o pipefail -c\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a continued target list declares .ONESHELL", makefile: ".ONESHELL \\\n :\nvet:\n" + cdRecipe},
 			{name: ".ONESHELL named through a variable", makefile: "O := .ONESHELL\n$(O):\nvet:\n" + cdRecipe},
 			{name: ".ONESHELL partly named through a variable", makefile: "O := ONESHELL\n.$(O):\nvet:\n" + cdRecipe},
@@ -786,6 +822,8 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a target from a substitution reference sets the shell", makefile: "T := vex\n$(T:x=t): SHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
 			{name: "an overridden computed shell name is unknown", makefile: "S := SHELX\noverride $(S:X=L) = /bin/zsh\nvet:\n\tgo vet ./...\n"},
 			{name: "a target-specific computed shell name is unknown", makefile: "S := SHELX\nvet: $(S:X=L) := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "shell flags from a substitution reference are unknown", makefile: "F := .SHELLFLAGX\n$(F:X=S) := -nc\nvet:\n\tgo vet ./...\n"},
+			{name: "BASH_ENV exported through a substitution reference is unknown", makefile: "SHELL := /bin/bash\nB := BASH_ENX\nexport $(B:X=V) := benv\nvet:\n\tgo vet ./...\n"},
 			{name: "a later rule replaces the recipe", makefile: "vet:\n\tgo vet ./...\nvet:\n\tcd tools/diagrams && go vet ./...\n"},
 			{name: "a later rule with a continued target list replaces the recipe", makefile: "vet:\n\tgo vet ./...\nx \\\n vet:\n\tcd tools/diagrams && go vet ./...\n"},
 			{name: "a later rule with a computed target replaces the recipe", makefile: "V := vet\nvet:\n\tgo vet ./...\n$(V):\n\tcd tools/diagrams && go vet ./...\n"},
@@ -837,8 +875,10 @@ func TestGateCommandPatterns(t *testing.T) {
 		rootOnly := []string{"./..."}
 		// moduleCopy runs in the tools/diagrams directory of the copied context.
 		const moduleCopy = "FROM golang AS test\nWORKDIR /app/tools/diagrams\nCOPY . /app\n"
-		// rootCopy copies the context to the working directory.
+		// rootCopy and rootVet put lines between a copy of the context and a
+		// vet in the copied directory.
 		const rootCopy = "FROM golang AS test\nWORKDIR /app\nCOPY . .\n"
+		const rootVet = "\nRUN go vet ./...\n"
 		tests := []struct {
 			name        string
 			dockerfile  string
@@ -913,6 +953,32 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a continuation joins a workdir without a blank", dockerfile: moduleCopy + "WORKDIR /a\\\npp\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a byte order mark alone opens no heredoc", dockerfile: rootCopy + "RUN cat <<\ufeff\nWORKDIR /app/tools/diagrams\nRUN cat <<X\n\ufeff\nX\nRUN go vet ./...\n"},
 			{name: "a byte order mark before a delimiter is dropped", dockerfile: rootCopy + "RUN cat <<\ufeffEOF\na\nEOF\nWORKDIR /app/tools/diagrams\nRUN cat <<X\n\ufeffEOF\nX\nRUN go vet ./...\n"},
+			{name: "a shell array that continues after -c is unknown", dockerfile: rootCopy + `SHELL ["/bin/sh", "-c", "cd tools/diagrams && eval \"$0\""]` + rootVet},
+			{name: "a login shell is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-l", "-c"]` + rootVet},
+			{name: "a shell that runs nothing is unknown", dockerfile: rootCopy + `SHELL ["/bin/sh", "-nc"]` + rootVet},
+			{name: "a noexec shell runs nothing", dockerfile: rootCopy + `SHELL ["/bin/sh", "-o", "noexec", "-c"]` + rootVet},
+			{name: "a shell without -c is unknown", dockerfile: rootCopy + `SHELL ["/bin/sh"]` + rootVet},
+			{name: "BASH_ENV set by ENV is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nENV BASH_ENV=/benv" + rootVet},
+			{name: "BASH_ENV set by ARG is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG BASH_ENV" + rootVet},
+			{name: "BASH_ENV among several ENV pairs is unknown", dockerfile: rootCopy + "ENV A=1 BASH_ENV=/benv" + rootVet},
+			{name: "BASH_ENV in the legacy ENV form is unknown", dockerfile: rootCopy + "env BASH_ENV /benv" + rootVet},
+			{name: "a computed ENV key is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG A=BASH\nENV ${A}_ENV=/benv" + rootVet},
+			{name: "a computed legacy ENV key is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG A=BASH_EN\nENV ${A}V /benv" + rootVet},
+			{name: "a partly quoted ENV key is unknown", dockerfile: rootCopy + `ENV "BASH"_ENV=/benv` + rootVet},
+			{name: "an escaped ENV key is unknown", dockerfile: rootCopy + `ENV A=1 BASH\_ENV=/benv` + rootVet},
+			{name: "a partly quoted legacy ENV key is unknown", dockerfile: rootCopy + "ENV BASH_'ENV' /benv" + rootVet},
+			{name: "a partly quoted ARG key is unknown", dockerfile: rootCopy + "ARG A 'BASH'_ENV=/benv" + rootVet},
+			{name: "a computed ENV key after a heredoc marker value", dockerfile: rootCopy + "ARG N=BASH\nENV A=<< ${N}_ENV=/benv" + rootVet},
+			{name: "quotes and references in ENV values keep the root", dockerfile: rootCopy + "ENV A=\"x y\" B=${C}\nENV D \"$E\"/f\nARG F='g'" + rootVet, wantMatched: 1, want: rootOnly},
+			{
+				name: "BASH_ENV inherited from the parent stage is unknown",
+				dockerfile: "FROM golang AS base\nWORKDIR /app\nENV BASH_ENV=/benv\n" +
+					"FROM base AS test\nCOPY . .\nRUN go vet ./...\n",
+			},
+			{name: "a pipefail bash keeps the root", dockerfile: rootCopy + `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` + rootVet, wantMatched: 1, want: rootOnly},
+			{name: "an errexit sh keeps the root", dockerfile: rootCopy + `SHELL ["/bin/sh", "-ec"]` + rootVet, wantMatched: 1, want: rootOnly},
+			{name: "a traced pipefail bash keeps the root", dockerfile: rootCopy + `SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]` + rootVet, wantMatched: 1, want: rootOnly},
+			{name: "ENV for sh is not a startup file", dockerfile: rootCopy + "ENV ENV=/envf" + rootVet, wantMatched: 1, want: rootOnly},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
