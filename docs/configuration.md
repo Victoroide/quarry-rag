@@ -370,6 +370,7 @@ When `sslcert` and `sslkey` point to files, keep both files readable after start
 | `044_hosted_backfill_snapshot.sql` | Adds operator entry points for hosted scoped backfill. See “Upgrade hosted scoped backfill” in the grant catalog guide. |
 | `045_vector_writer_operations.sql` | Adds the maintenance writer journal and per-database `vector_state.writer_operations_enabled` switch, which defaults to false. See [activation and recovery](deployment.md#durable-maintenance-writer-barrier). |
 | `050_vector_writer_attempts.sql` | Adds the per-request attempt journal of the maintenance writer barrier and the release state of its reservations. See [attempt evidence](deployment.md#attempt-evidence). |
+| `052_grant_catalog_access_per_document.sql` | Replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the member check of document-set creation in place so each document's access is checked on its own, without listing every readable document first. Rows, columns, results, owner and privileges are unchanged, restricted logins need no new grant, and older binaries read both views unchanged. |
 
 The service can roll back to the previous binary with migration 010 and its
 checksum still recorded. After applying migration 019, 020, 023, 024, 025, 026,
