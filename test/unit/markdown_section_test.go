@@ -57,7 +57,8 @@ type markdownSection struct {
 // blocks labeled sh, bash, shell or zsh are collected as scripts; blocks
 // labeled console or shell-session are problems because their prompts would
 // need stripping; unlabeled fenced blocks, indented code blocks, HTML pre
-// blocks and fenced code blocks inside a block quote are problems; a fence
+// blocks, fenced code blocks inside a block quote and HTML comment blocks
+// without --> are problems; a fence
 // without a closing fence line is reported as unclosed (and its body is still
 // collected when it has a script language). Blocks with any other label are
 // skipped. Checklist items are list items whose first block is a paragraph
@@ -82,7 +83,7 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 	doc := guardMarkdown.Parser().Parse(gmtext.NewReader(src))
 	level := headingLevel(heading)
 	var out markdownSection
-	found, inSection := false, false
+	found, inSection, hiddenAhead := false, false, false
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -99,6 +100,10 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			}
 			inSection = strings.TrimSpace(line) == heading
 			found = found || inSection
+			if inSection && hiddenAhead {
+				out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment before %s; end it with -->", source, heading))
+				hiddenAhead = false
+			}
 			return ast.WalkSkipChildren, nil
 		case *ast.FencedCodeBlock:
 			if !inSection {
@@ -137,6 +142,15 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.HTMLBlock:
+			if v.HTMLBlockType == ast.HTMLBlockType2 && !htmlCommentClosed(src, v) {
+				// The page hides everything after the comment up to the next
+				// raw -->, which may be in a later block.
+				if inSection {
+					out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment after %s; end it with -->", source, heading))
+				} else {
+					hiddenAhead = true
+				}
+			}
 			if inSection && v.HTMLBlockType == ast.HTMLBlockType1 && v.Lines().Len() > 0 {
 				seg := v.Lines().At(0)
 				first := strings.ToLower(strings.TrimLeft(string(seg.Value(src)), " \t"))
@@ -161,6 +175,23 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 		out.problems = append(out.problems, fmt.Sprintf("%s has no %s heading", source, heading))
 	}
 	return out
+}
+
+// htmlCommentClosed reports whether an HTML block that opens with <!-- holds
+// the --> that ends the comment, on its own lines or its closing line. The
+// block ends at the end of its list item or block quote even without one.
+func htmlCommentClosed(src []byte, block *ast.HTMLBlock) bool {
+	var text []byte
+	lines := block.Lines()
+	for i := range lines.Len() {
+		seg := lines.At(i)
+		text = append(text, src[seg.Start:seg.Stop]...)
+	}
+	if block.HasClosure() {
+		text = append(text, block.ClosureLine.Value(src)...)
+	}
+	open := bytes.Index(text, []byte("<!--"))
+	return open >= 0 && bytes.Contains(text[open+2:], []byte("-->"))
 }
 
 func markdownLineAt(src []byte, offset int) string {
@@ -840,8 +871,9 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantProblems: []string{"indented code block", "indented code block"},
 		},
 		{
-			name: "a comment that never closes hides the rest",
-			text: "## Checks\n<!--\n```sh\nmake vet\n```\n    go test ./...\n",
+			name:         "a comment that never closes hides the rest",
+			text:         "## Checks\n<!--\n```sh\nmake vet\n```\n    go test ./...\n",
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		{
 			name: "commented-out item is not read",
@@ -921,15 +953,17 @@ func TestReadMarkdownSection(t *testing.T) {
 			text: "<pre>\nx\n</pre>\n## Checks\n",
 		},
 		{
-			name:      "a comment inside an item ends with the item",
-			text:      "## Checks\n- [ ] a\n  <!-- x\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment inside an item ends with the item",
+			text:         "## Checks\n- [ ] a\n  <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		{
-			name:        "a comment inside an item does not hide a later fence",
-			text:        "## Checks\n- [ ] a\n  <!-- x\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
-			wantScripts: []string{"make lint"},
-			wantSpans:   []string{"make vet"},
+			name:         "a comment that never closes inside an item is refused before a later fence",
+			text:         "## Checks\n- [ ] a\n  <!-- x\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
+			wantScripts:  []string{"make lint"},
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		{
 			name:         "a comment at indented-code depth inside an item is indented code",
@@ -938,9 +972,10 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantProblems: []string{"indented code block after ## Checks"},
 		},
 		{
-			name:      "a comment under a nested item ends at the next item at its marker",
-			text:      "## Checks\n- [ ] a\n  - b\n    <!-- x\n  - [ ] c `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment under a nested item ends at the next item at its marker",
+			text:         "## Checks\n- [ ] a\n  - b\n    <!-- x\n  - [ ] c `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		{
 			name:      "blank and deeper lines keep a comment inside an item open",
@@ -953,9 +988,10 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantSpans: []string{"make vet"},
 		},
 		{
-			name:      "a comment that never closes inside an item hides the rest of the item",
-			text:      "## Checks\n- [ ] a\n  <!-- x\n  y `no`\n",
-			wantSpans: nil,
+			name:         "a comment that never closes inside an item hides the rest of the item",
+			text:         "## Checks\n- [ ] a\n  <!-- x\n  y `no`\n",
+			wantSpans:    nil,
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		{
 			name:        "a comment that hides a subsection heading hides the guarded heading",
@@ -1090,6 +1126,10 @@ func TestReadMarkdownSection(t *testing.T) {
 		},
 	}
 	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<SCRIPT src=x>"} {
+		var probs []string
+		if opener == "<!-- x" {
+			probs = []string{"unclosed HTML comment after ## Checks; end it with -->"}
+		}
 		tests = append(tests, struct {
 			name         string
 			text         string
@@ -1097,10 +1137,11 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantSpans    []string
 			wantProblems []string
 		}{
-			name:        "opener " + opener + " inside an item ends with the item",
-			text:        "## Checks\n- [ ] a\n  " + opener + "\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
-			wantScripts: []string{"make lint"},
-			wantSpans:   []string{"make vet"},
+			name:         "opener " + opener + " inside an item ends with the item",
+			text:         "## Checks\n- [ ] a\n  " + opener + "\n\n- [ ] b `make vet`\n```sh\nmake lint\n```\n",
+			wantScripts:  []string{"make lint"},
+			wantSpans:    []string{"make vet"},
+			wantProblems: probs,
 		})
 	}
 	for _, rule := range []string{"---", "***", "___", "- - -", "* * *", "_ _ _"} {
@@ -1137,53 +1178,62 @@ func TestReadMarkdownSection(t *testing.T) {
 	}
 	tests = append(tests,
 		row{
-			name:      "a comment in an item ends at a sibling left of the item content",
-			text:      "## Checks\n- [ ] a\n  <!-- x\n - [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an item ends at a sibling left of the item content",
+			text:         "## Checks\n- [ ] a\n  <!-- x\n - [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:        "a comment in an item ends at a fence left of the item content",
-			text:        "## Checks\n- [ ] a\n  <!-- x\n\n ```sh\nmake lint\n```\n",
-			wantScripts: []string{"make lint"},
+			name:         "a comment in an item ends at a fence left of the item content",
+			text:         "## Checks\n- [ ] a\n  <!-- x\n\n ```sh\nmake lint\n```\n",
+			wantScripts:  []string{"make lint"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in a nested item ends at an item left of its content",
-			text:      "## Checks\n- [ ] a\n  - b\n    <!-- x\n   - [ ] c `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in a nested item ends at an item left of its content",
+			text:         "## Checks\n- [ ] a\n  - b\n    <!-- x\n   - [ ] c `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in a widely spaced item ends left of the item content",
-			text:      "## Checks\n-   [ ] a\n    <!-- x\n  - [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in a widely spaced item ends left of the item content",
+			text:         "## Checks\n-   [ ] a\n    <!-- x\n  - [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in an ordered item ends left of the item content",
-			text:      "## Checks\n1. [ ] a\n   <!-- x\n  2. [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an ordered item ends left of the item content",
+			text:         "## Checks\n1. [ ] a\n   <!-- x\n  2. [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
 			name:         "an item whose marker is followed by five spaces starts with indented code",
 			text:         "## Checks\n-     [ ] a\n   <!-- x\n  - [ ] b `make vet`\n",
-			wantProblems: []string{"indented code block after ## Checks"},
+			wantProblems: []string{"indented code block after ## Checks", "unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in an item that starts blank ends left of the item content",
-			text:      "## Checks\n-\n   <!-- x\n - [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an item that starts blank ends left of the item content",
+			text:         "## Checks\n-\n   <!-- x\n - [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name: "a comment in an item that starts blank runs to the item content",
-			text: "## Checks\n-\n   <!-- x\n  - [ ] b `make vet`\n",
+			name:         "a comment in an item that starts blank runs to the item content",
+			text:         "## Checks\n-\n   <!-- x\n  - [ ] b `make vet`\n",
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in an item of another section ends with the item",
-			text:      "## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an item of another section ends with the item",
+			text:         "## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in an item between guarded sections ends with the item",
-			text:      "## Checks\n- [ ] a `make lint`\n## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make lint", "make vet"},
+			name:         "a comment in an item between guarded sections ends with the item",
+			text:         "## Checks\n- [ ] a `make lint`\n## Other\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make lint", "make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
 			name:         "a comment after a break that ends a list in another section hides the heading",
@@ -1201,33 +1251,38 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantProblems: []string{"has no ## Checks heading"},
 		},
 		row{
-			name:      "a comment after a lazy line in an item of another section ends with the item",
-			text:      "## Other\n- a\nlazy\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment after a lazy line in an item of another section ends with the item",
+			text:         "## Other\n- a\nlazy\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
 			name: "a paragraph after a lazy line stays in its item",
 			text: "## Checks\n- a\nlazy\n\n    c\n",
 		},
 		row{
-			name:      "a comment in an item of another section after its nested list ends with the item",
-			text:      "## Other\n- a\n  - b\n\n  c\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an item of another section after its nested list ends with the item",
+			text:         "## Other\n- a\n  - b\n\n  c\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment after a break in an item of another section ends with the item",
-			text:      "## Other\n- a\n  - b\n  ---\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment after a break in an item of another section ends with the item",
+			text:         "## Other\n- a\n  - b\n  ---\n  <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment after a closed comment in an item of another section ends with the item",
-			text:      "## Other\n1. a\n   - b\n   <!-- c -->\n   <!-- x\n## Checks\n- [ ] d `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment after a closed comment in an item of another section ends with the item",
+			text:         "## Other\n1. a\n   - b\n   <!-- c -->\n   <!-- x\n## Checks\n- [ ] d `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment in an item after its nested list ends with the item",
-			text:      "## Checks\n- a\n  - b\n\n  c\n  <!-- x\n- [ ] d `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an item after its nested list ends with the item",
+			text:         "## Checks\n- a\n  - b\n\n  c\n  <!-- x\n- [ ] d `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
 			name:        "a fence in an item after its nested list is read",
@@ -1250,18 +1305,21 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantProblems: []string{"indented code block after ## Checks"},
 		},
 		row{
-			name:      "a comment at a nested marker ends with the outer item",
-			text:      "## Checks\n- [ ] a\n  - b\n  <!-- x\n- [ ] c `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment at a nested marker ends with the outer item",
+			text:         "## Checks\n- [ ] a\n  - b\n  <!-- x\n- [ ] c `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name: "a comment at a nested marker runs to the outer item content",
-			text: "## Checks\n- [ ] a\n  - b\n  <!-- x\n  - [ ] c `make vet`\n",
+			name:         "a comment at a nested marker runs to the outer item content",
+			text:         "## Checks\n- [ ] a\n  - b\n  <!-- x\n  - [ ] c `make vet`\n",
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment at a nested marker of another section ends with the outer item",
-			text:      "## Other\n- a\n  - b\n  <!-- x\n## Checks\n- [ ] c `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment at a nested marker of another section ends with the outer item",
+			text:         "## Other\n- a\n  - b\n  <!-- x\n## Checks\n- [ ] c `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
 			name:      "a comment at a doubly nested marker of another section ends with the outer item",
@@ -1274,9 +1332,10 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantSpans: []string{"make vet"},
 		},
 		row{
-			name:      "a comment in an item after a paragraph in another section ends with the item",
-			text:      "## Other\ntext\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment in an item after a paragraph in another section ends with the item",
+			text:         "## Other\ntext\n- a\n  <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
 			name:         "a paragraph indented less than the content of an open checklist item ends its list",
@@ -1365,28 +1424,32 @@ func TestReadMarkdownSection(t *testing.T) {
 		},
 		// HTML blocks that open on a list marker line and inline raw HTML.
 		row{
-			name:      "a comment on a marker line ends with its item",
-			text:      "## Checks\n- [ ] a\n  - <!-- x\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment on a marker line ends with its item",
+			text:         "## Checks\n- [ ] a\n  - <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
 			name: "a comment on a nested marker line hides the lines until its end marker",
 			text: "## Checks\n- [ ] a\n  - <!-- x\n    `make vet`\n    -->\n",
 		},
 		row{
-			name:      "a comment on an ordered marker line ends at the next item",
-			text:      "## Checks\n1. <!-- x\n   `make vet`\n2. [ ] b `make lint`\n",
-			wantSpans: []string{"make lint"},
+			name:         "a comment on an ordered marker line ends at the next item",
+			text:         "## Checks\n1. <!-- x\n   `make vet`\n2. [ ] b `make lint`\n",
+			wantSpans:    []string{"make lint"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
-			name:      "a comment on a marker line in another section ends before the heading",
-			text:      "## Other\n- <!-- x\n## Checks\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment on a marker line in another section ends before the heading",
+			text:         "## Other\n- <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
 		},
 		row{
-			name:        "a comment on a marker line ends before a fence at the margin",
-			text:        "## Checks\n- <!-- x\n```sh\nmake lint\n```\n",
-			wantScripts: []string{"make lint"},
+			name:         "a comment on a marker line ends before a fence at the margin",
+			text:         "## Checks\n- <!-- x\n```sh\nmake lint\n```\n",
+			wantScripts:  []string{"make lint"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
 		},
 		row{
 			name: "inline html after a checkbox hides its code span",
@@ -1484,11 +1547,66 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:      "## Checks\n- [ ] [`make vet`](x)\n",
 			wantSpans: []string{"make vet"},
 		},
+		// Unclosed HTML comment blocks are refused.
+		row{
+			name:         "a comment that never closes inside an item is refused",
+			text:         "## Checks\n- [ ] a\n  - <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment that never closes in a block quote is refused",
+			text:         "## Checks\n> <!-- x\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment that never closes before the section is refused",
+			text:         "## Other\n- <!-- x\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
+		},
+		row{
+			name:      "a comment that never closes after the section hides nothing guarded",
+			text:      "## Checks\n- [ ] a `make vet`\n## Other\n<!-- x\n",
+			wantSpans: []string{"make vet"},
+		},
+		// Conservative refusal: a comment closed only in a later block is still
+		// reported as unclosed.
+		row{
+			name:         "a comment closed only in a later block is refused",
+			text:         "## Checks\n- <!-- x\n\ntext -->\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:      "an empty comment is closed",
+			text:      "## Checks\n<!-->\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment of one dash is closed",
+			text:      "## Checks\n<!--->\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "a comment closed on a later line inside an item is closed",
+			text:      "## Checks\n- [ ] a\n  <!-- x\n  -->\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an unclosed comment inside a paragraph is text",
+			text:      "## Checks\n- [ ] a <!-- x\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
 	)
 	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<pre>"} {
 		var probs []string
-		if opener == "<pre>" {
+		switch opener {
+		case "<pre>":
 			probs = []string{"HTML pre block after ## Checks"}
+		case "<!-- x":
+			probs = []string{"unclosed HTML comment after ## Checks; end it with -->"}
 		}
 		tests = append(tests,
 			row{
@@ -1531,6 +1649,12 @@ func TestReadMarkdownSection(t *testing.T) {
 			indented = []string{"indented code block after ## Checks"}
 		}
 		for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>"} {
+			afterProblems := indented
+			var beforeProblems []string
+			if opener == "<!-- x" {
+				afterProblems = append(append([]string(nil), indented...), "unclosed HTML comment after ## Checks; end it with -->")
+				beforeProblems = []string{"unclosed HTML comment before ## Checks; end it with -->"}
+			}
 			for indent := 0; indent < m.content && indent < 4; indent++ {
 				pad := strings.Repeat(" ", indent)
 				tests = append(tests,
@@ -1538,18 +1662,19 @@ func TestReadMarkdownSection(t *testing.T) {
 						name:         fmt.Sprintf("opener %s in a %q item ends at an item at %d", opener, m.marker, indent),
 						text:         "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + pad + "- [ ] b `make vet`\n",
 						wantSpans:    []string{"make vet"},
-						wantProblems: indented,
+						wantProblems: afterProblems,
 					},
 					row{
 						name:         fmt.Sprintf("opener %s in a %q item ends at a fence at %d", opener, m.marker, indent),
 						text:         "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "```sh\nmake lint\n" + pad + "```\n",
 						wantScripts:  []string{"make lint"},
-						wantProblems: indented,
+						wantProblems: afterProblems,
 					},
 					row{
-						name:      fmt.Sprintf("opener %s in a %q item of another section ends at a heading after %d", opener, m.marker, indent),
-						text:      "## Other\n" + m.marker + "a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "x\n## Checks\n- [ ] b `make vet`\n",
-						wantSpans: []string{"make vet"},
+						name:         fmt.Sprintf("opener %s in a %q item of another section ends at a heading after %d", opener, m.marker, indent),
+						text:         "## Other\n" + m.marker + "a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "x\n## Checks\n- [ ] b `make vet`\n",
+						wantSpans:    []string{"make vet"},
+						wantProblems: beforeProblems,
 					},
 				)
 			}
@@ -1557,7 +1682,7 @@ func TestReadMarkdownSection(t *testing.T) {
 				row{
 					name:         fmt.Sprintf("opener %s in a %q item hides an item at its content", opener, m.marker),
 					text:         "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + strings.Repeat(" ", m.content) + "- [ ] b `make vet`\n",
-					wantProblems: indented,
+					wantProblems: afterProblems,
 				},
 				row{
 					name:         fmt.Sprintf("opener %s in a %q item of another section hides a heading at its content", opener, m.marker),
@@ -1800,8 +1925,24 @@ func TestReadMarkdownTree(t *testing.T) {
 		flat := readMarkdownSection("doc.md", text, "## Checks")
 		require.Equal(t, []string{"x"}, tree.scripts)
 		require.Equal(t, []string{"x"}, flat.scripts)
-		require.Empty(t, tree.problems)
-		require.Empty(t, flat.problems)
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed HTML comment after ## Checks; end it with -->")
+		require.Len(t, flat.problems, 1, "%v", flat.problems)
+		require.Contains(t, flat.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
+	})
+	t.Run("a comment that never closes between two guarded sections is refused once", func(t *testing.T) {
+		text := "## Checks\n- [ ] a `make vet`\n## Other\n- <!-- x\n## Checks\n- [ ] b `make lint`\n"
+		got := readMarkdownTree("doc.md", text, "## Checks")
+		require.Equal(t, []string{"make vet", "make lint"}, got.spans)
+		require.Len(t, got.problems, 1, "%v", got.problems)
+		require.Contains(t, got.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
+		require.Contains(t, got.problems[0], "doc.md")
+
+		withThird := text + "## Other\n## Checks\n- [ ] c `make test`\n"
+		gotThird := readMarkdownTree("doc.md", withThird, "## Checks")
+		require.Equal(t, []string{"make vet", "make lint", "make test"}, gotThird.spans)
+		require.Len(t, gotThird.problems, 1, "%v", gotThird.problems)
+		require.Contains(t, gotThird.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
 	})
 	t.Run("a fence in an item of a subsection ends with the item in both readers", func(t *testing.T) {
 		text := "## Checks\n### S\n- a\n    ```text\n## Checks\n```sh\nx\n```\n"
