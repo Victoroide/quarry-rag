@@ -502,3 +502,204 @@ func FuzzWriterDeleteLSN(f *testing.F) {
 		}
 	})
 }
+
+// writerDeletePlane is the exported plane of a maintenance command served by
+// reply, counting requests from zero.
+func writerDeletePlane(t *testing.T, reply func(w http.ResponseWriter, n int, request writerDeleteRequest)) (*WriterDeletePlane, *writerDeleteServer) {
+	t.Helper()
+	c, server := writerDeleteClient(t, reply)
+	return &WriterDeletePlane{plane: c.visibility}, server
+}
+
+// writerPlaneDeletes are the two delete forms of the exported plane.
+var writerPlaneDeletes = []struct {
+	name string
+	run  func(context.Context, *WriterDeletePlane) error
+}{
+	{"by IDs", func(ctx context.Context, p *WriterDeletePlane) error { return p.DeleteIDs(ctx, "ns", []string{"v1"}) }},
+	{"namespace", func(ctx context.Context, p *WriterDeletePlane) error { return p.DeleteAll(ctx, "ns") }},
+}
+
+func TestNewWriterDeletePlane(t *testing.T) {
+	serverless := &pinecone.IndexSpec{Serverless: &pinecone.ServerlessSpec{}}
+	plane, err := NewWriterDeletePlane(&pinecone.Index{Host: "index.example", Spec: serverless}, "test-key")
+	require.NoError(t, err)
+	require.Equal(t, "https://index.example", plane.plane.endpoint.String())
+	require.Equal(t, "test-key", plane.plane.apiKey)
+	for name, index := range map[string]*pinecone.Index{
+		"pod index": {Host: "index.example", Spec: &pinecone.IndexSpec{Pod: &pinecone.PodSpec{}}},
+		"no spec":   {Host: "index.example"},
+		"no host":   {Spec: serverless},
+		"with path": {Host: "index.example/path", Spec: serverless},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plane, err := NewWriterDeletePlane(index, "test-key")
+			require.Error(t, err)
+			require.Nil(t, plane)
+		})
+	}
+}
+
+func TestWriterDeletePlane(t *testing.T) {
+	t.Run("IDs in batches of 1000 record their sequence numbers", func(t *testing.T) {
+		p, server := writerDeletePlane(t, func(w http.ResponseWriter, n int, _ writerDeleteRequest) {
+			w.Header().Set("x-pinecone-request-lsn", fmt.Sprint(42+n))
+			_, _ = io.WriteString(w, `{}`)
+		})
+		ids := make([]string, 2500)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("v%d", i)
+		}
+		var records []writerAttemptRecord
+		require.NoError(t, p.DeleteIDs(recordWriterAttempts(t.Context(), &records), "", ids))
+		require.Len(t, server.requests, 3)
+		for i, size := range []int{1000, 1000, 500} {
+			require.Equal(t, "/vectors/delete", server.requests[i].Path)
+			require.Equal(t, size, server.requests[i].IDs)
+			require.Equal(t, defaultNamespace, server.requests[i].Body["namespace"])
+			require.Equal(t, domain.ExternalWriterTarget{Provider: domain.ExternalWriterProviderPinecone, Namespace: defaultNamespace}, records[i].Target)
+			require.Equal(t, domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged, RequestLSN: uint64(42 + i), HasLSN: true}, records[i].Reply)
+		}
+	})
+
+	t.Run("no IDs send nothing", func(t *testing.T) {
+		p, server := writerDeletePlane(t, acknowledgeDelete("1"))
+		var records []writerAttemptRecord
+		require.NoError(t, p.DeleteIDs(recordWriterAttempts(t.Context(), &records), "ns", nil))
+		require.Empty(t, records)
+		require.Zero(t, server.count())
+	})
+
+	t.Run("namespace delete", func(t *testing.T) {
+		p, server := writerDeletePlane(t, acknowledgeDelete("9"))
+		var records []writerAttemptRecord
+		require.NoError(t, p.DeleteAll(recordWriterAttempts(t.Context(), &records), "ns"))
+		require.Equal(t, map[string]any{"deleteAll": true, "namespace": "ns"}, server.requests[0].Body)
+		require.Len(t, records, 1)
+		require.Equal(t, domain.ExternalWriterReply{Outcome: domain.ExternalWriterAcknowledged, RequestLSN: 9, HasLSN: true}, records[0].Reply)
+	})
+
+	t.Run("a failed batch stops the later batches", func(t *testing.T) {
+		p, server := writerDeletePlane(t, func(w http.ResponseWriter, n int, _ writerDeleteRequest) {
+			if n == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("x-pinecone-request-lsn", "5")
+			_, _ = io.WriteString(w, `{}`)
+		})
+		var records []writerAttemptRecord
+		err := p.DeleteIDs(recordWriterAttempts(t.Context(), &records), "ns", make([]string, 2500))
+		require.ErrorIs(t, err, errDeliveryUncertain)
+		require.Equal(t, 2, server.count())
+		require.Equal(t, []domain.ExternalWriterOutcome{domain.ExternalWriterAcknowledged, domain.ExternalWriterUnconfirmed}, outcomesOf(records))
+	})
+}
+
+func TestWriterDeletePlaneOutcomes(t *testing.T) {
+	unconfirmed, rejected, acknowledged := domain.ExternalWriterUnconfirmed, domain.ExternalWriterRejected, domain.ExternalWriterAcknowledged
+	for _, tt := range []struct {
+		name    string
+		status  int
+		headers []string
+		body    string
+		code    codes.Code // codes.OK means the call succeeds
+		want    domain.ExternalWriterReply
+	}{
+		{"sequence number", http.StatusOK, []string{"3"}, `{}`, codes.OK, domain.ExternalWriterReply{Outcome: acknowledged, RequestLSN: 3, HasLSN: true}},
+		{"no sequence number", http.StatusOK, nil, `{}`, codes.OK, domain.ExternalWriterReply{Outcome: acknowledged}},
+		{"two sequence numbers", http.StatusOK, []string{"3", "4"}, `{}`, codes.OK, domain.ExternalWriterReply{Outcome: acknowledged}},
+		{"zero", http.StatusOK, []string{"0"}, `{}`, codes.OK, domain.ExternalWriterReply{Outcome: acknowledged}},
+		{"empty body", http.StatusOK, []string{"3"}, ``, codes.Unknown, domain.ExternalWriterReply{Outcome: unconfirmed}},
+		{"bad request", http.StatusBadRequest, nil, ``, codes.InvalidArgument, domain.ExternalWriterReply{Outcome: rejected}},
+		{"unauthorized", http.StatusUnauthorized, nil, ``, codes.Unauthenticated, domain.ExternalWriterReply{Outcome: rejected}},
+		{"forbidden", http.StatusForbidden, nil, ``, codes.PermissionDenied, domain.ExternalWriterReply{Outcome: rejected}},
+		{"not found", http.StatusNotFound, nil, ``, codes.OK, domain.ExternalWriterReply{Outcome: unconfirmed}},
+		{"gone", http.StatusGone, nil, ``, codes.OK, domain.ExternalWriterReply{Outcome: unconfirmed}},
+		{"redirect", http.StatusTemporaryRedirect, nil, ``, codes.Unknown, domain.ExternalWriterReply{Outcome: unconfirmed}},
+		{"throttled", http.StatusTooManyRequests, nil, ``, codes.ResourceExhausted, domain.ExternalWriterReply{Outcome: rejected}},
+		{"internal error", http.StatusInternalServerError, nil, ``, codes.Unavailable, domain.ExternalWriterReply{Outcome: unconfirmed}},
+		{"unavailable", http.StatusServiceUnavailable, nil, ``, codes.Unavailable, domain.ExternalWriterReply{Outcome: unconfirmed}},
+		{"not implemented", http.StatusNotImplemented, nil, ``, codes.Unimplemented, domain.ExternalWriterReply{Outcome: rejected}},
+	} {
+		for _, form := range writerPlaneDeletes {
+			t.Run(tt.name+" "+form.name, func(t *testing.T) {
+				p, server := writerDeletePlane(t, func(w http.ResponseWriter, _ int, _ writerDeleteRequest) {
+					for _, value := range tt.headers {
+						w.Header().Add("x-pinecone-request-lsn", value)
+					}
+					w.WriteHeader(tt.status)
+					_, _ = io.WriteString(w, tt.body)
+				})
+				var records []writerAttemptRecord
+				err := form.run(recordWriterAttempts(t.Context(), &records), p)
+				require.Equal(t, 1, server.count(), "every delete is a single attempt")
+				require.Len(t, records, 1)
+				require.Equal(t, tt.want, records[0].Reply)
+				if tt.code == codes.OK {
+					require.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				require.Equal(t, tt.code, status.Code(err))
+			})
+		}
+	}
+}
+
+func TestWriterDeletePlaneTransportFailures(t *testing.T) {
+	for _, form := range writerPlaneDeletes {
+		t.Run("refused dial "+form.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("a closed listener received a request")
+			}))
+			p := &WriterDeletePlane{plane: visibilityClient(t, server).visibility}
+			server.Close()
+			var records []writerAttemptRecord
+			err := form.run(recordWriterAttempts(t.Context(), &records), p)
+			require.Equal(t, codes.Unavailable, status.Code(err))
+			require.Equal(t, []domain.ExternalWriterOutcome{domain.ExternalWriterRejected}, outcomesOf(records))
+		})
+
+		t.Run("closed without a reply "+form.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if assert.NoError(t, err) {
+					_ = conn.Close()
+				}
+			}))
+			t.Cleanup(server.Close)
+			p := &WriterDeletePlane{plane: visibilityClient(t, server).visibility}
+			var records []writerAttemptRecord
+			err := form.run(recordWriterAttempts(t.Context(), &records), p)
+			require.ErrorIs(t, err, errDeliveryUncertain)
+			require.Equal(t, []domain.ExternalWriterOutcome{domain.ExternalWriterUnconfirmed}, outcomesOf(records))
+		})
+
+		t.Run("canceled before the call "+form.name, func(t *testing.T) {
+			p, server := writerDeletePlane(t, acknowledgeDelete("1"))
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			var records []writerAttemptRecord
+			require.ErrorIs(t, form.run(recordWriterAttempts(ctx, &records), p), context.Canceled)
+			require.Empty(t, records)
+			require.Zero(t, server.count())
+		})
+
+		t.Run("canceled after the attempt was registered "+form.name, func(t *testing.T) {
+			p, server := writerDeletePlane(t, acknowledgeDelete("1"))
+			var records []writerAttemptRecord
+			ctx := domain.WithExternalWriterDispatch(t.Context(), func(ctx context.Context, target domain.ExternalWriterTarget, attempt domain.ExternalWriterAttempt) error {
+				attemptCtx, cancel := context.WithCancel(ctx)
+				cancel()
+				reply, err := attempt(attemptCtx)
+				records = append(records, writerAttemptRecord{Target: target, Reply: reply, Err: err})
+				return err
+			})
+			require.ErrorIs(t, form.run(ctx, p), context.Canceled)
+			require.Zero(t, server.count())
+			require.Equal(t, []domain.ExternalWriterOutcome{domain.ExternalWriterRejected}, outcomesOf(records))
+		})
+	}
+}

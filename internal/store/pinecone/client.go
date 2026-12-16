@@ -375,9 +375,7 @@ func (p *Client) writerDeletesOverHTTP(ctx context.Context) bool {
 // writerDeleteOverHTTP sends one journaled delete attempt over the HTTP data
 // plane.
 func (p *Client) writerDeleteOverHTTP(ctx context.Context, request visibilityDelete) error {
-	return ignoreNotFound(dispatchWriterAttempt(ctx, request.Namespace, func(ctx context.Context) (uint64, bool, error) {
-		return p.visibility.deleteForWriter(ctx, request)
-	}))
+	return dispatchPlaneDelete(ctx, p.visibility, request)
 }
 
 // Delete removes vectors by ID from the specified namespace.

@@ -378,9 +378,27 @@ func reconcileConfigured(ctx context.Context, cfg *config.Config, pg *pgstore.Cl
 		result, runErr := runSuperseded(ctx, cfg, conn.WithNamespace(defaultVectorNamespace), pg, idx.Host, opts, os.Stderr)
 		return errors.Join(runErr, json.NewEncoder(os.Stdout).Encode(result))
 	}
+	writers, err := reconcileWriterDeletes(cfg, idx, opts)
+	if err != nil {
+		return err
+	}
 	return pinAndRunMaintenance(ctx, startupCtx, cfg, pg, idx.Host, opts, func(ctx context.Context) error {
-		return reconcileIndex(ctx, cfg, conn, pg, collectionDocuments, documentIDs, opts)
+		return reconcileIndex(ctx, cfg, conn, writers, pg, collectionDocuments, documentIDs, opts)
 	})
+}
+
+// reconcileWriterDeletes returns the HTTP delete path of an applied orphan
+// pass in lsn mode, the only reconcile action that deletes under the writer
+// journal. It is nil for every other run, which keeps the SDK path.
+func reconcileWriterDeletes(cfg *config.Config, idx *pinecone.Index, opts options) (writerDeletes, error) {
+	if cfg.IndexVisibilityMode != "lsn" || !opts.Apply || opts.SupersededUnrevisioned || maintenanceAction(opts) != "orphans" {
+		return nil, nil
+	}
+	plane, err := pcstore.NewWriterDeletePlane(idx, cfg.PineconeAPIKey)
+	if err != nil {
+		return nil, fmt.Errorf("prepare journaled deletes: %w", err)
+	}
+	return plane, nil
 }
 
 func reconcileIndexDialOptions(opts options) []grpc.DialOption {
@@ -390,7 +408,7 @@ func reconcileIndexDialOptions(opts options) []grpc.DialOption {
 	return nil
 }
 
-func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.IndexConnection, pg *pgstore.Client, collectionDocuments []collectionDocument, documentIDs []string, opts options) error {
+func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.IndexConnection, writers writerDeletes, pg *pgstore.Client, collectionDocuments []collectionDocument, documentIDs []string, opts options) error {
 	if opts.CanonicalDocumentIDs {
 		result, canonicalErr := canonicalizeDocumentKeys(ctx, conn, documentIDs, opts)
 		if canonicalErr != nil {
@@ -416,12 +434,10 @@ func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.Inde
 	lookup := func(lookupCtx context.Context, ids []string) (map[string]documentState, error) {
 		return lookupDocuments(lookupCtx, pg, ids)
 	}
-	deleteNamespace := func(deleteCtx context.Context, name string) error {
-		return pcstore.DispatchWriterMutation(deleteCtx, name, func(ctx context.Context) error {
-			return conn.WithNamespace(name).DeleteAllVectorsInNamespace(ctx)
-		})
-	}
-	result, err := reconcileRevisions(ctx, pg, &indexChecker{conn: conn}, conn, deleteNamespace, lookup, opts,
+	deleteNamespace := namespaceDeleter(writers, func(ctx context.Context, name string) error {
+		return conn.WithNamespace(name).DeleteAllVectorsInNamespace(ctx)
+	})
+	result, err := reconcileRevisions(ctx, pg, &indexChecker{conn: conn, writers: writers}, conn, writers, deleteNamespace, lookup, opts,
 		sweepSettings{DrainDelay: cfg.HostedVectorDrainDelay, WriteFence: cfg.IndexVisibilityMode == "lsn"}, os.Stderr)
 	if err != nil {
 		return err
@@ -477,7 +493,8 @@ func updateReconcileMetadata(ctx context.Context, idx collectionIndex, request *
 }
 
 type indexChecker struct {
-	conn *pinecone.IndexConnection
+	conn    *pinecone.IndexConnection
+	writers writerDeletes
 }
 
 var _ domain.VectorPresenceChecker = (*indexChecker)(nil)
@@ -493,7 +510,7 @@ func (c *indexChecker) DeleteVectorIDs(ctx context.Context, namespace string, id
 	if len(ids) == 0 {
 		return nil
 	}
-	err := deleteReconcileVectorIDs(ctx, c.nsConn(namespace), namespace, ids)
+	err := deleteReconcileVectorIDs(ctx, c.nsConn(namespace), c.writers, namespace, ids)
 	if status.Code(err) == codes.NotFound {
 		return nil
 	}
