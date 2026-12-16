@@ -27,6 +27,7 @@ type controlReport struct {
 	Reasons          []string         `json:"reasons,omitempty"`
 
 	HostedManifestCutover *pgstore.HostedManifestCutoverCounts `json:"hosted_manifest_cutover,omitempty"`
+	Settlement            *settlementReport                    `json:"settlement,omitempty"`
 }
 
 var (
@@ -98,6 +99,7 @@ func (d deps) state(ctx context.Context, rep *controlReport) error {
 func (d deps) freeze(ctx context.Context, opts options, out io.Writer, poll time.Duration) error {
 	rep := controlReport{Action: string(actionFreeze), Generation: opts.Generation}
 	if opts.Apply {
+		d.settleBeforeFreeze(ctx, &rep)
 		if err := d.pg.FreezeWriters(ctx, opts.Generation); err != nil {
 			return err
 		}
