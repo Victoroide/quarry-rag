@@ -836,6 +836,23 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a target-specific assignment is not the rule", makefile: "vet: X := 1\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a rule that names several targets is found", makefile: "lint vet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a rule line with prerequisites only does not hide the recipe", makefile: "vet: lint\nvet:\n\tgo vet ./...\nlint:\n\ttrue\n", wantMatched: 1, want: rootOnly},
+			{name: "a recipe line that starts with a reference keeps the root", makefile: "vet:\n\t$(GO) test -count=1 ./x\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a cd to a variable in another rule keeps the root", makefile: "test:\n\tcd $(DIR) && go test -count=1 ./...\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a recipe line after blank and comment lines stays a recipe line", makefile: "vet:\n\tgo vet ./...\n\n# note\n\t$(GO) x=1\n", wantMatched: 1, want: rootOnly},
+			{name: "a recipe line that sets SHELL for one command keeps the root", makefile: "vet:\n\tSHELL=/bin/zsh true\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a recipe line that starts with define keeps the root", makefile: "lint:\n\tdefine SHELL\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "an empty-target rule takes the tab lines after it", makefile: ": foo\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a continued comment keeps the rule open", makefile: "lint:\n\ttrue\n# c \\\nX = 1\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a continued recipe line takes the next line", makefile: "lint:\n\techo a \\\nSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a recipe prefix other than a tab is unknown", makefile: ".RECIPEPREFIX := >\nvet:\n\tgo vet ./...\n"},
+			{name: "a comment that names the recipe prefix is unknown", makefile: "# .RECIPEPREFIX\nvet:\n\tgo vet ./...\n"},
+			{name: "a tab line after a conditional with a colon is makefile text", makefile: "ifeq (a:b,a:b)\n\tSHELL := /bin/zsh\nendif\nvet:\n\tgo vet ./...\n"},
+			{name: "a tab line after vpath with a colon is makefile text", makefile: "vpath %.c a:b\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "an assignment ends the rule", makefile: "lint:\n\ttrue\nX = 1\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a target-specific assignment ends the rule", makefile: "lint:\n\ttrue\nlint: X = 1\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "an export line ends the rule", makefile: "lint:\n\ttrue\nexport X\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a function call line ends the rule", makefile: "lint:\n\ttrue\n$(info hi)\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
+			{name: "a define block ends the rule", makefile: "lint:\n\ttrue\ndefine X\ny\nendef\n\tSHELL := /bin/zsh\nvet:\n\tgo vet ./...\n"},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
