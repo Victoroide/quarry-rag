@@ -412,7 +412,7 @@ Record the topology, settings and measured latency with the release evidence.
 ### Pinecone Vector Index
 
 - Set `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` for the hosted index.
-- **API Version**: The v5 Go SDK uses Pinecone API version `2025-10`. With `INDEX_VISIBILITY_MODE=lsn`, ingestion upserts and visibility probes use the `2026-07` HTTP data plane. Both pin the unique index host and use the SDK's `__default__` namespace for ingestion.
+- **API Version**: The v5 Go SDK uses Pinecone API version `2025-10`. With `INDEX_VISIBILITY_MODE=lsn`, ingestion upserts, visibility probes and the guarded deletes described in [Attempt evidence](#attempt-evidence) use the `2026-07` HTTP data plane. Both pin the unique index host and use the SDK's `__default__` namespace for ingestion.
 - **Startup Requirements**: The index dimension must equal [`EMBEDDING_DIMENSIONS`](configuration.md#environment-variables), the metric must be `cosine`, and the index must be ready. Startup fails if any requirement is unmet.
 - **Request Limits**: Upserts use at most [`PINECONE_UPSERT_BATCH_SIZE`](configuration.md#environment-variables) records per batch. The 1.5 MiB batch limit uses an estimate for SDK requests and the serialized size for HTTP requests. `PINECONE_TIMEOUT` bounds each attempt. Each tracked worker mutation uses one RPC deadline for its durable claim and transport attempt. Explicit authentication and permission rejections are recorded as definite outcomes. Untracked writes and deletes use up to `PINECONE_MAX_ATTEMPTS` attempts, and queries use at most three. Retries use full-jitter exponential backoff from 200 ms to a cap of 5 seconds and stop on parent cancellation.
 - **Deletion**: Before document cleanup, the adapter checks which ownership fields the default namespace indexes. If discovery fails, the next cleanup retries within `PINECONE_TIMEOUT`. On a selective index, it queries an indexed `doc_id` and every usable ownership predicate with bounded metadata pages, then deletes only verified physical IDs. Tagged cleanup can verify the exact prefix using listing. An unverified document predicate without exact prefix listing, remaining matches or an obscured full page leave cleanup pending for retry.
@@ -1537,7 +1537,7 @@ reply, the sender records one outcome in a second commit:
 | Outcome | Meaning |
 |---|---|
 | `rejected` | The provider refused the request, or no connection carried it. |
-| `acknowledged` | The provider accepted the request. An S3 acknowledgement records the `x-amz-request-id` header when it has 1 to 64 ASCII letters and digits. The Pinecone gRPC client exposes no request sequence number, so `request_lsn` stays empty. |
+| `acknowledged` | The provider accepted the request. An S3 acknowledgement records the `x-amz-request-id` header when it has 1 to 64 ASCII letters and digits. With `INDEX_VISIBILITY_MODE=lsn`, a guarded Pinecone delete, other than one from `make reconcile`, is sent over the HTTP data plane and records its `x-pinecone-request-lsn` header in `request_lsn` when the reply carries exactly one positive decimal value. Deletes from `make reconcile`, other Pinecone mutations, and deletes without that mode leave `request_lsn` empty. |
 | `unconfirmed` | The reply was lost or ambiguous, so the request may have been applied. |
 
 An attempt whose reply cannot be recorded stays `pending`. With the barrier
