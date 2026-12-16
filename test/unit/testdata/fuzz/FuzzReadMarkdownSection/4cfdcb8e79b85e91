@@ -1,0 +1,2 @@
+go test fuzz v1
+string("## Checks\n1.  [ ] a\n    - b\n\n    c `make vet`\n")
