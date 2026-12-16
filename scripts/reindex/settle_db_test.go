@@ -184,6 +184,34 @@ func TestFreezeSettlesFirst(t *testing.T) {
 	})
 }
 
+func TestSettleWritersPagesEndToEnd(t *testing.T) {
+	pg := settlementDB(t)
+	namespace := "ns"
+	var kept []uuid.UUID
+	for range 3 {
+		kept = append(kept, journalOperation(t, pg, true,
+			journalAttempt{provider: "pinecone", namespace: &namespace, outcome: "unconfirmed"}))
+	}
+	operation := settleableOperation(t, pg)
+
+	rep, err := settleWriters(t.Context(), pg, settlementDeps(t, pg).openActiveWatermarks, true, settlementPaging{rows: 2, pages: 10})
+	require.NoError(t, err)
+	require.False(t, rep.More)
+	require.Equal(t, 4, rep.Candidates)
+	require.Equal(t, 1, rep.Settled)
+	require.Equal(t, map[string]int{"attempt_unconfirmed": 3}, rep.Kept)
+	results := make([]uuid.UUID, 0, len(rep.Operations))
+	for _, entry := range rep.Operations {
+		results = append(results, entry.OperationID)
+	}
+	require.Equal(t, append(kept, operation), results, "the pass reports the journal in start order across pages")
+	require.Equal(t, settlementSettled, rep.Operations[3].Result)
+	require.Equal(t, 3, journalCount(t, pg), "the row behind the kept head is removed")
+	var remaining int
+	require.NoError(t, pg.Pool.QueryRow(t.Context(), `SELECT count(*) FROM vector_writer_operations WHERE operation_id = ANY($1)`, kept).Scan(&remaining))
+	require.Equal(t, 3, remaining)
+}
+
 func TestSettleWritersUnavailableIsACommandError(t *testing.T) {
 	pg := settlementDB(t)
 	// The single-page function of migration 050 depends on it and goes too.
