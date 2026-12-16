@@ -3,7 +3,6 @@ package unit
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -476,25 +475,19 @@ func isDockerContextRoot(source string) bool {
 	return word == "." || word == "./"
 }
 
-// resolveDockerStage runs the instructions of stage name, starting from the
-// final state of the stage its FROM names, after the ONBUILD instructions of that
-// stage, and returns the state after them with the commands of its shell-form RUN
-// instructions, a trigger's included. A FROM that names the stage itself, or one
-// that is being resolved, refers to an image, so no trigger runs.
-func resolveDockerStage(stages map[string]string, name string, resolving []string) (dockerStageState, []stepCommand) {
+// resolveDockerStage runs the instructions of stages[index], starting from the
+// final state of the stage its FROM names (dockerParentStage), after the ONBUILD
+// instructions of that stage, and returns the state after them with the commands
+// of its shell-form RUN instructions, a trigger's included.
+func resolveDockerStage(stages []dockerNamedStage, index int) (dockerStageState, []stepCommand) {
 	var state dockerStageState
-	if slices.Contains(resolving, name) {
-		return state, nil
-	}
-	resolving = append(resolving, name)
-
 	var commands []stepCommand
-	for i, instr := range dockerfileInstructions(stages[name]) {
+	for i, instr := range dockerfileInstructions(stages[index].text) {
 		if instr.keyword != "FROM" {
 			commands = append(commands, state.apply(instr)...)
 			continue
 		}
-		// A later FROM opens a stage that dockerStages does not name.
+		// A later FROM opens a stage that dockerStageList does not name.
 		if i > 0 {
 			return state, commands
 		}
@@ -504,15 +497,12 @@ func resolveDockerStage(stages map[string]string, name string, resolving []strin
 		if len(fields) == 0 {
 			continue
 		}
-		parent, ok := dockerStageName(stages, fields[0])
+		parent, ok := dockerParentStage(stages, index, fields[0])
 		if !ok {
 			continue
 		}
-		state, _ = resolveDockerStage(stages, parent, resolving)
-		if slices.Contains(resolving, parent) {
-			continue
-		}
-		for _, trigger := range dockerOnbuildTriggers(stages[parent]) {
+		state, _ = resolveDockerStage(stages, parent)
+		for _, trigger := range dockerOnbuildTriggers(stages[parent].text) {
 			commands = append(commands, state.apply(trigger)...)
 		}
 	}
@@ -572,30 +562,19 @@ func isDockerPosixShell(shell []string) bool {
 		isPosixCommandStringOption(shell[len(shell)-1]) && posixShellOptionsKnown(shell[1:len(shell)-1])
 }
 
-// dockerStageName returns the stage that image refers to, preferring an exact
-// name over one that differs only in case.
-func dockerStageName(stages map[string]string, image string) (string, bool) {
-	if _, ok := stages[image]; ok {
-		return image, true
-	}
-	for _, name := range slices.Sorted(maps.Keys(stages)) {
-		if strings.EqualFold(name, image) {
-			return name, true
-		}
-	}
-	return "", false
-}
-
 // dockerStageRootCommands returns the commands of the RUN instructions of the
 // Dockerfile's stage name that run in the directory the build context was copied
-// to. ok is false when no stage has that name.
+// to. As BuildKit does for a target, it builds the last stage of that name,
+// compared without case. ok is false when no stage has that name.
 func dockerStageRootCommands(dockerfile, name string) ([][]string, bool) {
-	stages := splitDockerStages(dockerfile)
-	if _, ok := stages[name]; !ok {
-		return nil, false
+	stages := dockerStageList(dockerfile)
+	for index := len(stages) - 1; index >= 0; index-- {
+		if strings.EqualFold(stages[index].name, name) {
+			_, commands := resolveDockerStage(stages, index)
+			return commandsInDir(commands, "."), true
+		}
 	}
-	_, commands := resolveDockerStage(stages, name, nil)
-	return commandsInDir(commands, "."), true
+	return nil, false
 }
 
 // makeTargetRootCommands returns the commands of target's recipe that run in
@@ -1054,6 +1033,20 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a lowercase onbuild trigger applies", dockerfile: "FROM golang AS base\nWORKDIR /app\nonbuild workdir /app/tools/diagrams\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n"},
 			{name: "a quoted onbuild workdir is expanded", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD WORKDIR \"/app/tools/diagrams\"\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n"},
 			{name: "a stage named after its image runs none of its own triggers", dockerfile: "FROM test AS test\nONBUILD WORKDIR /app\nONBUILD COPY . .\nSHELL [\"/bin/sh\", \"-c\"]\nRUN go vet ./...\n"},
+			{name: "a later stage named like the image is not the parent", dockerfile: "FROM golang AS test\nRUN go vet ./...\nFROM golang:1.27 AS golang\nWORKDIR /app\nCOPY . .\n"},
+			{name: "a later stage's onbuild does not run for an image of its name", dockerfile: "FROM golang AS test\nRUN go vet ./...\nFROM golang:1.27 AS golang\nWORKDIR /app\nONBUILD COPY . .\n"},
+			{name: "a later stage of a repeated name is not the parent", dockerfile: "FROM golang AS x\nFROM x AS test\nRUN go vet ./... || true\nFROM golang AS x\nWORKDIR /app\nCOPY . .\n"},
+			{
+				name: "a later base of the same name does not replace the parent",
+				dockerfile: "FROM golang AS base\nSHELL [\"/bin/sh\", \"-n\", \"-c\"]\nWORKDIR /app\n" +
+					"FROM base AS test\nCOPY . .\nRUN go vet ./...\nFROM alpine AS base\nWORKDIR /app\n",
+			},
+			{name: "the latest earlier stage of a repeated name is the parent", dockerfile: "FROM golang AS x\nWORKDIR /app\nCOPY . .\nFROM golang AS x\nFROM x AS test\nRUN go vet ./...\n"},
+			{name: "the last stage of the target name is built", dockerfile: rootCopy + "RUN go vet ./...\nFROM golang AS test\nRUN true\n"},
+			{name: "a stage named after its image starts from that image", dockerfile: "FROM test AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a forward reference does not read the later stage", dockerfile: "FROM later AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\nFROM golang AS later\nSHELL [\"/bin/zsh\", \"-c\"]\n", wantMatched: 1, want: rootOnly},
+			{name: "an earlier stage of a repeated name is the parent", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nFROM base AS test\nRUN go vet ./...\nFROM golang AS base\n", wantMatched: 1, want: rootOnly},
+			{name: "a stage name in capitals is found in lower case", dockerfile: "FROM golang AS Base\nWORKDIR /app\nCOPY . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a parent onbuild copy of the context sets the root", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD COPY . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a parent onbuild add of the context sets the root", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD ADD . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a parent onbuild run counts for the child", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN go vet ./...\nFROM base AS test\n", wantMatched: 1, want: rootOnly},
