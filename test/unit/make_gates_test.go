@@ -133,6 +133,7 @@ var makeShortLongNames = map[byte]string{
 // before "--", short options group, a value-taking option takes the rest of
 // its word or else the next word, long options may be abbreviated, and a word
 // with "=" is a variable assignment. -C must name the repository root and -f
+// the root Makefile, because the guard reads no other makefile; a call that
 // the root Makefile, because the guard reads no other makefile, and a dry run,
 // a question, a touch, the version and the help (-n, -q, -t, -v, -h and their
 // long forms) run no recipe; a call that marks a file old or new (-o, -W and
@@ -163,6 +164,10 @@ func readMakeArgs(args []string) makeInvocation {
 		long := name
 		if len(name) == 1 {
 			long = makeShortLongNames[name[0]]
+		}
+		if long == "eval" || long == "temp-stdin" {
+			inv.problems = append(inv.problems, fmt.Sprintf("option %q reads makefile text the guard does not read", spelledMakeOption(name)))
+			return
 		}
 		if slices.Contains(makeFileMarkOptions, long) {
 			inv.problems = append(inv.problems, fmt.Sprintf("option %q marks %q old or new, so make may skip recipes", spelledMakeOption(name), value))
@@ -1314,8 +1319,18 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "load average without number", line: "make -l lint", wantTargets: []string{"lint"}},
 		{name: "load average long", line: "make --max-load 2 lint", wantTargets: []string{"lint"}},
 		{name: "load average with two dots", line: "make -l 2.5.1 lint", wantTargets: []string{"lint"}},
-		{name: "eval", line: "make -E 'x:=1' vet", wantTargets: []string{"vet"}},
-		{name: "eval long", line: "make --eval=x vet", wantTargets: []string{"vet"}},
+		{name: "eval", line: "make -E 'x:=1' vet", wantProblem: `option "-E" reads makefile text the guard does not read`},
+		{name: "eval long", line: "make --eval=x vet", wantProblem: `option "--eval" reads makefile text the guard does not read`},
+		{name: "eval sets MAKEFLAGS", line: "make --eval=MAKEFLAGS=-n vet", wantProblem: `option "--eval" reads makefile text the guard does not read`},
+		{name: "eval separate value", line: "make --eval MAKEFLAGS=-n vet", wantProblem: `option "--eval" reads makefile text the guard does not read`},
+		{name: "eval abbreviation", line: "make --ev=MAKEFLAGS=-n vet", wantProblem: `option "--eval" reads makefile text the guard does not read`},
+		{name: "eval short separate", line: "make -E MAKEFLAGS=-n vet", wantProblem: `option "-E" reads makefile text the guard does not read`},
+		{name: "eval short attached", line: "make -EMAKEFLAGS=-n vet", wantProblem: `option "-E" reads makefile text the guard does not read`},
+		{name: "eval grouped", line: "make -sE MAKEFLAGS=-n vet", wantProblem: `option "-E" reads makefile text the guard does not read`},
+		{name: "eval grouped attached", line: "make -sEMAKEFLAGS=-n vet", wantProblem: `option "-E" reads makefile text the guard does not read`},
+		{name: "eval adds a prerequisite", line: "make --eval 'vet: lint' vet", wantProblem: `option "--eval" reads makefile text the guard does not read`},
+		{name: "temp-stdin", line: "make --temp-stdin=other.mk vet", wantProblem: `option "--temp-stdin" reads makefile text the guard does not read`},
+		{name: "temp-stdin names the Makefile", line: "make --temp-stdin=Makefile vet", wantProblem: `option "--temp-stdin" reads makefile text the guard does not read`},
 		{name: "jobserver style", line: "make --jobserver-style=fifo vet", wantTargets: []string{"vet"}},
 		{name: "output sync is attached only", line: "make -O vet", wantTargets: []string{"vet"}},
 		{name: "output sync with type", line: "make -Otarget vet", wantTargets: []string{"vet"}},
@@ -1364,7 +1379,7 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "ambiguous with a value", line: "make --q=1 vet", wantProblem: `option "--q" is ambiguous`},
 		{name: "several ambiguous options", line: "make --q --t vet", wantProblem: "option \"--q\" is ambiguous\noption \"--t\" is ambiguous"},
 		{name: "unique prefix of an internal option", line: "make --sy=x vet", wantTargets: []string{"vet"}},
-		{name: "unique prefix of temp-stdin takes value", line: "make --te vet"},
+		{name: "unique prefix of temp-stdin takes value", line: "make --te vet", wantProblem: `option "--temp-stdin" reads makefile text the guard does not read`},
 		{name: "exact name that prefixes others", line: "make --jobs 4 vet", wantTargets: []string{"vet"}},
 		{name: "unique abbreviation of quiet", line: "make --qui vet", wantTargets: []string{"vet"}},
 		{name: "unique abbreviation of no-print-directory", line: "make --no-p vet", wantTargets: []string{"vet"}},
@@ -1827,6 +1842,9 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make --assume-new=vet vet",
 		"make -sWvet vet",
 		"make -j1025 vet",
+		"make --eval=MAKEFLAGS=-n vet",
+		"make -sEMAKEFLAGS=-n vet",
+		"make --te x.mk vet",
 		"make --jobs=99999999999999999999 vet",
 		"make MAKEFLAGS=-n vet",
 		"make vet MAKEFLAGS+=-n",
@@ -2125,6 +2143,12 @@ func TestMakeTargetCommands(t *testing.T) {
 			makefile:    "a:\n\tenv $(MAKE) --question vet\nvet:\n\tgo vet ./...\n",
 			target:      "a",
 			wantProblem: `make target "a" uses --question, which runs no recipe`,
+		},
+		{
+			name:        "a recursive make with --eval is a problem",
+			makefile:    "ci:\n\t$(MAKE) -E MAKEFLAGS=-n vet\nvet:\n\tgo vet ./...\n",
+			target:      "ci",
+			wantProblem: `make target "ci" option "-E" reads makefile text the guard does not read`,
 		},
 		{
 			name:         "recipe make call that prints the database",
