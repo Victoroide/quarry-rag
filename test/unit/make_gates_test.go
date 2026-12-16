@@ -178,8 +178,12 @@ func readMakeArgs(args []string) makeInvocation {
 		}
 	}
 	addTarget := func(word string) {
-		if !strings.Contains(word, "=") {
+		name, assigns := makeVariableName(word)
+		switch {
+		case !assigns:
 			inv.targets = append(inv.targets, word)
+		case mayNameMakeControlVariable(name):
+			inv.problems = append(inv.problems, controlVariableProblem(name))
 		}
 	}
 	problem := func(msg string) {
@@ -258,6 +262,38 @@ func readMakeArgs(args []string) makeInvocation {
 		}
 	}
 	return inv
+}
+
+// makeVariableName returns the name a word assigns: the text before its first
+// "=" without the characters of the operator. ok is false for a word without
+// "=".
+func makeVariableName(word string) (name string, ok bool) {
+	name, _, ok = strings.Cut(word, "=")
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(name), ":+?!")), true
+}
+
+// isMakeControlVariable reports whether name is a variable GNU make reads to
+// choose its options, makefiles, shell or recursive make command: MAKEFLAGS,
+// GNUMAKEFLAGS, MFLAGS, MAKEFILES, MAKE, MAKEOVERRIDES and every other name
+// starting with MAKE, SHELL, BASH_ENV, and the special variables starting with
+// ".", such as .SHELLFLAGS and .RECIPEPREFIX.
+func isMakeControlVariable(name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "MAKE") ||
+		name == "MFLAGS" || name == "GNUMAKEFLAGS" || name == "SHELL" || name == "BASH_ENV"
+}
+
+// mayNameMakeControlVariable reports whether an assigned name is a make control
+// variable or may become one: it holds an expansion, or the ")" or "}" that
+// ends one the words split.
+func mayNameMakeControlVariable(name string) bool {
+	return isMakeControlVariable(name) || strings.ContainsAny(name, "$`)}")
+}
+
+func controlVariableProblem(name string) string {
+	return fmt.Sprintf("sets %s, which the guard does not read", name)
 }
 
 // spelledMakeOption returns the option named name, one letter or a long name,
@@ -1086,6 +1122,35 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "flags without values", line: "make -s -k --no-print-directory --debug=b vet", wantTargets: []string{"vet"}},
 		{name: "assignments", line: "make FOO=1 A:=b vet", wantTargets: []string{"vet"}},
 		{name: "assignment with spaces", line: "make 'FOO=a b' vet", wantTargets: []string{"vet"}},
+		{name: "MAKEFLAGS before the target", line: "make MAKEFLAGS=-n vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "MAKEFLAGS after the target", line: "make vet MAKEFLAGS=-n", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "appended MAKEFLAGS", line: "make MAKEFLAGS+=-n vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "simply expanded MAKEFLAGS", line: "make MAKEFLAGS:=-n vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "POSIX simply expanded MAKEFLAGS", line: "make MAKEFLAGS::=-n vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "conditional MAKEFLAGS", line: "make MAKEFLAGS?=-n vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "shell assignment to MAKEFLAGS", line: "make 'MAKEFLAGS!=echo -n' vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "MAKEFLAGS with blanks around its name", line: "make ' MAKEFLAGS :=-n' vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "GNUMAKEFLAGS", line: "make GNUMAKEFLAGS=-n vet", wantProblem: "sets GNUMAKEFLAGS, which the guard does not read"},
+		{name: "MFLAGS", line: "make MFLAGS=-n vet", wantProblem: "sets MFLAGS, which the guard does not read"},
+		{name: "MAKEFILES", line: "make MAKEFILES=x.mk vet", wantProblem: "sets MAKEFILES, which the guard does not read"},
+		{name: "MAKE", line: "make MAKE=true ci", wantProblem: "sets MAKE, which the guard does not read"},
+		{name: "MAKEOVERRIDES", line: "make MAKEOVERRIDES=SHELL=/bin/true ci", wantProblem: "sets MAKEOVERRIDES, which the guard does not read"},
+		{name: "SHELL", line: "make SHELL=/bin/true vet", wantProblem: "sets SHELL, which the guard does not read"},
+		{name: "shell flags", line: "make .SHELLFLAGS=-nc vet", wantProblem: "sets .SHELLFLAGS, which the guard does not read"},
+		{name: "recipe prefix", line: "make .RECIPEPREFIX=x vet", wantProblem: "sets .RECIPEPREFIX, which the guard does not read"},
+		{name: "BASH_ENV", line: "make BASH_ENV=x vet", wantProblem: "sets BASH_ENV, which the guard does not read"},
+		{name: "a name under the MAKE prefix", line: "make MAKE_TERMOUT=1 vet", wantProblem: "sets MAKE_TERMOUT, which the guard does not read"},
+		{name: "MAKEFLAGS after end of options", line: "make -- MAKEFLAGS=-n vet", wantProblem: "sets MAKEFLAGS, which the guard does not read"},
+		{name: "a computed name", line: "make $V=-n vet", wantProblem: "sets $V, which the guard does not read"},
+		{name: "a computed name reference", line: "make $(V)=-n vet", wantProblem: "sets $(V), which the guard does not read"},
+		{name: "a computed name after end of options", line: "make -- ${V}=-n vet", wantProblem: "sets ${V}, which the guard does not read"},
+		{name: "a name a substitution ends", line: "make $(echo SHELL)=x vet", wantProblem: "sets SHELL), which the guard does not read"},
+		{name: "a name a parameter expansion ends", line: "make ${V:-a b}=-n vet", wantProblem: "sets b}, which the guard does not read"},
+		{name: "a backquoted name", line: "make `echo GNUMAKEFLAGS`=-n vet", wantProblem: "sets GNUMAKEFLAGS`, which the guard does not read"},
+		{name: "a computed value", line: "make vet FUZZTIME=$(T)", wantTargets: []string{"vet"}},
+		{name: "a plain variable for a fuzz run", line: "make fuzz FUZZTIME=2m", wantTargets: []string{"fuzz"}},
+		{name: "a plain variable", line: "make FOO=bar vet", wantTargets: []string{"vet"}},
+		{name: "a name that only holds MAKEFLAGS", line: "make vet XMAKEFLAGS=-n", wantTargets: []string{"vet"}},
 		{name: "options after targets", line: "make vet -j 4 lint", wantTargets: []string{"vet", "lint"}},
 		{name: "end of options", line: "make -- vet", wantTargets: []string{"vet"}},
 		{name: "dash words after end of options", line: "make -- -x vet FOO=1", wantTargets: []string{"-x", "vet"}},
@@ -1304,6 +1369,18 @@ func TestParseMakeArgs(t *testing.T) {
 				require.NotContains(t, problems, "old or new", "a rejected value gets one problem")
 			}
 		})
+	}
+}
+
+func TestIsMakeControlVariable(t *testing.T) {
+	for _, name := range []string{
+		"MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES", "MAKE", "MAKEOVERRIDES", "MAKELEVEL", "MAKE_TERMOUT",
+		"SHELL", "BASH_ENV", ".SHELLFLAGS", ".RECIPEPREFIX", ".EXTRA_PREREQS", ".DEFAULT_GOAL",
+	} {
+		require.True(t, isMakeControlVariable(name), name)
+	}
+	for _, name := range []string{"", "FUZZTIME", "IDS", "ARGS", "FOO", "GOFLAGS", "SHELLCHECK", "XMAKEFLAGS", "makeflags"} {
+		require.False(t, isMakeControlVariable(name), name)
 	}
 }
 
@@ -1550,6 +1627,11 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make -sWvet vet",
 		"make -j1025 vet",
 		"make --jobs=99999999999999999999 vet",
+		"make MAKEFLAGS=-n vet",
+		"make vet MAKEFLAGS+=-n",
+		"make -- .SHELLFLAGS:=-nc vet",
+		"make MAKEOVERRIDES=SHELL=/bin/true ci",
+		"make $V=-n vet",
 	} {
 		f.Add(seed)
 	}
