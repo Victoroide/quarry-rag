@@ -1,24 +1,42 @@
 package unit
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/parser"
+	gmtext "github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
-var (
-	markdownHeadingLine = regexp.MustCompile(`^ {0,3}#{1,6}(\s|$)`)
-	markdownListMarker  = regexp.MustCompile(`^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)`)
-	markdownCheckbox    = regexp.MustCompile(`^\[[ xX]\](?:[ \t]+|$)`)
-	// markdownThematicBreak matches three or more of one of -, * and _, which
-	// may be separated by spaces or tabs, in a line without its indent.
-	markdownThematicBreak = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
-	// markdownSetextUnderline matches a line of = or - that underlines a
-	// paragraph, in a line without its indent.
-	markdownSetextUnderline = regexp.MustCompile(`^(?:=+|-+)[ \t]*$`)
+var markdownHeadingLine = regexp.MustCompile(`^ {0,3}#{1,6}(\s|$)`)
+
+// closingFenceParser wraps goldmark's fenced code block parser to mark blocks
+// that end at a closing fence line rather than at the end of their container or
+// document.
+type closingFenceParser struct{ parser.BlockParser }
+
+func (p closingFenceParser) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
+	state := p.BlockParser.Continue(node, reader, pc)
+	if state == parser.Close {
+		node.SetAttributeString("closed", true)
+	}
+	return state
+}
+
+var guardMarkdown = goldmark.New(
+	goldmark.WithExtensions(extension.GFM),
+	goldmark.WithParserOptions(parser.WithBlockParsers(
+		util.Prioritized(closingFenceParser{parser.NewFencedCodeBlockParser()}, 699),
+	)),
 )
 
 // markdownSection is what a guarded document section quotes: the bodies of its
@@ -30,32 +48,22 @@ type markdownSection struct {
 	problems []string
 }
 
-// readMarkdownSection reads every section of text whose ATX heading line equals
-// heading. A section ends at the next ATX heading outside a code block. Code
-// blocks follow CommonMark fences: three or more backticks or tildes, closed by
-// the same character at least as many times with nothing after it. Blocks
-// labeled sh, bash, shell or zsh are scripts, and blocks labeled console or
-// shell-session are problems because their prompts would need stripping. A
-// block without a label is a problem because it may hold commands, and so is an
-// indented code block outside a list and a fence inside a block quote. Blocks
-// with another label are skipped. Checklist items are list items that start
-// with [ ], [x] or [X]; a plain list item nested under any open checklist item
-// is read as an item of its own, and so is each paragraph that follows a blank
-// line inside an open item. The code spans of each item, and of its
-// continuation lines, are collected in order. A block quote marker inside a
-// list item may be indented by any width, as a fence is. A thematic break or a
-// setext underline ends a paragraph, so an indented block after one is
-// reported, and a break that leaves every open item also closes the list. An
-// HTML block that ends on a marker (a comment, a processing instruction, a
-// declaration, a CDATA section, or a pre, script, style or textarea block) is
-// skipped, wherever it opens, so that it hides the headings and fences inside
-// it. A block that opens inside a list item, in any section, also ends at the
-// first line indented less than the content of that item. An indented block
-// after an HTML block is reported, and a pre block is a problem. A line after a
-// blank line ends the list items it is indented less than the content of. Lists,
-// paragraphs and blank lines are tracked the same way in every section, so that
-// a block opens and ends at the same line whichever section is read. source
-// names the document in problems.
+// readMarkdownSection parses text as GitHub-flavored Markdown with goldmark and
+// reads every section whose ATX heading line equals heading. Because the
+// document is parsed as a whole, lists, block quotes, fences, paragraphs and
+// HTML blocks open and end, and HTML blocks hide what they hold, as the
+// document renders. A section ends at the next ATX heading line outside a block
+// that hides it; setext headings do not start or end a section. Fenced code
+// blocks labeled sh, bash, shell or zsh are collected as scripts; blocks
+// labeled console or shell-session are problems because their prompts would
+// need stripping; unlabeled fenced blocks, indented code blocks, HTML pre
+// blocks and fenced code blocks inside a block quote are problems; a fence
+// without a closing fence line is reported as unclosed (and its body is still
+// collected when it has a script language). Blocks with any other label are
+// skipped. Checklist items are list items whose first block starts with [ ],
+// [x] or [X] followed by a space, a tab or the line end; every inline code span
+// inside a checklist item (including its nested items and later paragraphs) is
+// collected in order. source names the document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -69,438 +77,159 @@ func readMarkdownTree(source, text, heading string) markdownSection {
 
 func readMarkdown(source, text, heading string, subsections bool) markdownSection {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	text = strings.TrimSuffix(text, "\n")
-	r := &sectionReader{source: source, heading: heading, subsections: subsections, level: headingLevel(heading)}
-	for line := range strings.SplitSeq(text, "\n") {
-		r.read(line)
-	}
-	return r.finish()
-}
-
-type markdownFence struct {
-	char      byte
-	length    int
-	indent    int
-	lenient   bool
-	language  string
-	inSection bool
-	body      []string
-}
-
-type markdownItem struct {
-	indent int
-	text   []string
-}
-
-// markdownListLevel is an open list item: the column of its marker and the
-// column where its content starts.
-type markdownListLevel struct {
-	base, content int
-}
-
-type sectionReader struct {
-	source, heading string
-	subsections     bool
-	level           int
-
-	found     bool
-	inSection bool
-	fence     *markdownFence
-	items     []*markdownItem
-	item      *markdownItem
-	// lists holds the list items that are open, outer first, and list,
-	// listBase and listContent describe the innermost: listBase is the column
-	// of its marker and listContent the column where its content starts, so
-	// that a line indented less than listContent is not part of it.
-	lists       []markdownListLevel
-	list        bool
-	listBase    int
-	listContent int
-	afterGap    bool
-	// inParagraph is true after a line of text, a list item or a continuation
-	// line, and false after a blank line, a heading and a fence.
-	inParagraph bool
-	// indented is true while an indented code block that was reported is open.
-	indented bool
-	// quoteFence is the fence open inside a block quote.
-	quoteFence *markdownFence
-	// open holds the items being read, in increasing indent: a checklist item
-	// at the bottom and the items nested under it. A plain item is read only
-	// when it is nested under an open checklist item.
-	open []*markdownItem
-	// html lists the markers that end the open HTML block, which is empty when
-	// no HTML block is open.
-	html []string
-	// htmlNested and htmlBase describe an open HTML block that opened inside a
-	// list item: the block ends at the first line indented less than htmlBase,
-	// the content column of that item or the opener's indent if that is less.
-	htmlNested bool
-	htmlBase   int
-
-	out markdownSection
-}
-
-func (r *sectionReader) read(line string) {
-	indent, body := markdownIndent(line)
-	if r.fence != nil {
-		r.readFenceLine(line, indent, body)
-		return
-	}
-	if r.html != nil {
-		if r.htmlNested && strings.TrimSpace(body) != "" && indent < r.htmlBase {
-			// The item the block opened in ends here, and a block has no lazy
-			// continuation, so the line is read as the first line after it.
-			r.html = nil
-			r.afterGap, r.inParagraph, r.indented = true, false, false
-		} else {
-			if htmlBlockCloses(line, r.html) {
-				r.html = nil
-				r.afterGap, r.inParagraph, r.indented = true, false, false
+	src := []byte(text)
+	doc := guardMarkdown.Parser().Parse(gmtext.NewReader(src))
+	level := headingLevel(heading)
+	var out markdownSection
+	found, inSection := false, false
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch v := n.(type) {
+		case *ast.Heading:
+			// Only ATX headings start or end sections.
+			line := markdownLineAt(src, v.Pos())
+			if !markdownHeadingLine.MatchString(line) {
+				return ast.WalkSkipChildren, nil
 			}
-			return
-		}
-	}
-	nested := r.inSection && r.list && indent > r.listBase
-	if content, quoted := blockQuoteContent(line, nested); quoted {
-		if r.readQuoteLine(content) {
-			return
-		}
-	} else {
-		r.quoteFence = nil
-	}
-	if fence := r.openingFence(indent, body, nested); fence != nil {
-		r.fence = fence
-		r.afterGap, r.inParagraph, r.indented = true, false, false
-		if !fence.lenient {
-			r.open = nil
-		}
-		return
-	}
-	if markdownHeadingLine.MatchString(line) {
-		r.inParagraph, r.indented, r.open = false, false, nil
-		r.item, r.afterGap = nil, false
-		r.leaveLists(func(markdownListLevel) bool { return false })
-		if r.inSection && r.subsections && headingLevel(line) > r.level {
-			return
-		}
-		r.inSection = strings.TrimSpace(line) == r.heading
-		r.found = r.found || r.inSection
-		return
-	}
-	// An HTML block hides what is inside it wherever it opens, as a fence does,
-	// so one that opens outside the section is tracked too, and so is the list
-	// it may open in: the innermost list item left open after the block closes
-	// the items it is not indented under. Every line below is read the same way
-	// in every section, so that the list, paragraph and gap state never depends
-	// on where the section starts; only what is collected is limited to it.
-	if ends, pre, ok := htmlBlockStart(body); ok && (indent < 4 || (r.list && indent > r.lists[0].base)) {
-		r.inParagraph, r.indented, r.afterGap = false, false, true
-		r.closeItemsAt(indent)
-		htmlNested := r.list
-		if pre && r.inSection {
-			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: HTML pre block after %s; use a fenced sh or bash block", r.source, r.heading))
-		}
-		if !htmlBlockCloses(line, ends) {
-			r.html, r.htmlNested, r.htmlBase = ends, htmlNested, min(indent, r.listContent)
-		}
-		return
-	}
-	if strings.TrimSpace(body) == "" {
-		r.afterGap, r.inParagraph = true, false
-		return
-	}
-	if indent < 4 && (markdownThematicBreak.MatchString(body) || (r.inParagraph && !r.list && markdownSetextUnderline.MatchString(body))) {
-		r.inParagraph, r.indented, r.afterGap = false, false, true
-		r.closeItemsAt(indent)
-		return
-	}
-	if indent < 4 {
-		r.indented = false
-	} else if !r.inParagraph && (!r.list || indent <= r.listBase) {
-		if !r.indented {
-			r.indented = true
-			if r.inSection {
-				r.out.problems = append(r.out.problems, fmt.Sprintf("%s: indented code block after %s; use a fenced sh or bash block", r.source, r.heading))
+			if inSection && subsections && v.Level > level {
+				return ast.WalkSkipChildren, nil
 			}
-		}
-		r.item, r.open = nil, nil
-		return
-	}
-	r.inParagraph = true
-	if marker := markdownListMarker.FindString(body); marker != "" {
-		r.openList(indent, marker)
-		r.item = nil
-		rest := strings.TrimLeft(body[len(marker):], " \t")
-		r.popOpen(indent)
-		switch box := markdownCheckbox.FindString(rest); {
-		case box != "" && r.inSection:
-			r.item = &markdownItem{indent: indent, text: []string{rest[len(box):]}}
-			r.items = append(r.items, r.item)
-			r.open = append(r.open, r.item)
-		case len(r.open) > 0:
-			// A plain item nested under a checklist item is read as an item of
-			// its own, so that a code span never joins text across two items.
-			r.item = &markdownItem{indent: indent, text: []string{rest}}
-			r.items = append(r.items, r.item)
-			r.open = append(r.open, r.item)
-		}
-		r.afterGap = false
-		return
-	}
-	if r.item != nil && !r.afterGap {
-		r.item.text = append(r.item.text, strings.TrimSpace(body))
-		return
-	}
-	// A line after a blank line starts a paragraph. It belongs to the deepest
-	// open item that it is indented under, as a unit of its own, so that a code
-	// span never joins text across two paragraphs. It closes the list items
-	// that it is indented less than the content of; a line without a blank line
-	// before it is a lazy continuation and keeps them.
-	r.popOpen(indent)
-	r.item = nil
-	if n := len(r.open); n > 0 {
-		r.item = &markdownItem{indent: r.open[n-1].indent, text: []string{strings.TrimSpace(body)}}
-		r.items = append(r.items, r.item)
-	}
-	if r.afterGap {
-		r.leaveLists(func(l markdownListLevel) bool { return indent >= l.content })
-	}
-	r.afterGap = false
-}
-
-// listContentColumn returns the column where the content of a list item
-// starts: after the marker and one to four spaces, or one column after the
-// marker when the item starts blank or with five or more spaces. indent is the
-// column of the marker, and marker is the marker with the whitespace after it.
-func listContentColumn(indent int, marker string) int {
-	w := len(strings.TrimRight(marker, " \t"))
-	start := indent + w
-	col := start
-	for _, c := range marker[w:] {
-		if c == '\t' {
-			col += 4 - col%4
-		} else {
-			col++
-		}
-	}
-	if col == start || col-start > 4 {
-		return start + 1
-	}
-	return col
-}
-
-// closeItemsAt closes the open items that a block at indent leaves, and the
-// list items that the block is not indented under the marker of.
-func (r *sectionReader) closeItemsAt(indent int) {
-	r.popOpen(indent)
-	r.leaveListsAt(indent)
-	if !r.list {
-		r.item = nil
-	}
-}
-
-// openList opens the list item whose marker is at indent, after closing the
-// list items that the marker is not indented under the marker of.
-func (r *sectionReader) openList(indent int, marker string) {
-	r.leaveListsAt(indent)
-	r.lists = append(r.lists, markdownListLevel{base: indent, content: listContentColumn(indent, marker)})
-	r.list, r.listBase, r.listContent = true, indent, r.lists[len(r.lists)-1].content
-}
-
-// leaveListsAt closes the list items that a line at indent is not indented
-// under the marker of.
-func (r *sectionReader) leaveListsAt(indent int) {
-	r.leaveLists(func(l markdownListLevel) bool { return indent > l.base })
-}
-
-// leaveLists closes list items from the innermost out while keep returns false
-// for them, and then describes the innermost item that is left.
-func (r *sectionReader) leaveLists(keep func(markdownListLevel) bool) {
-	for len(r.lists) > 0 && !keep(r.lists[len(r.lists)-1]) {
-		r.lists = r.lists[:len(r.lists)-1]
-	}
-	r.list, r.listBase, r.listContent = len(r.lists) > 0, 0, 0
-	if r.list {
-		top := r.lists[len(r.lists)-1]
-		r.listBase, r.listContent = top.base, top.content
-	}
-}
-
-// popOpen closes the open items that are indented by at least indent.
-func (r *sectionReader) popOpen(indent int) {
-	for len(r.open) > 0 && r.open[len(r.open)-1].indent >= indent {
-		r.open = r.open[:len(r.open)-1]
-	}
-}
-
-// blockQuoteContent returns the line without its block quote markers: each is a
-// ">" that is indented by at most three spaces and followed by one optional
-// space. The first marker may be indented by any width when lenient is true,
-// which is the case inside a list item. ok is false for a line that is not
-// block-quoted.
-func blockQuoteContent(line string, lenient bool) (content string, ok bool) {
-	for {
-		indent, body := markdownIndent(line)
-		if !strings.HasPrefix(body, ">") || (indent > 3 && (ok || !lenient)) {
-			return line, ok
-		}
-		line, ok = strings.TrimPrefix(strings.TrimPrefix(body, ">"), " "), true
-	}
-}
-
-// readQuoteLine reads a block-quoted line: it closes or skips the fence open in
-// the quote, and reports a fence that opens in it. It returns false for a line
-// that holds no fence, which is read as plain text.
-func (r *sectionReader) readQuoteLine(content string) bool {
-	indent, body := markdownIndent(content)
-	if f := r.quoteFence; f != nil {
-		if indent <= 3 {
-			run := len(body) - len(strings.TrimLeft(body, string(f.char)))
-			if run >= f.length && strings.TrimSpace(body[run:]) == "" {
-				r.quoteFence = nil
+			inSection = strings.TrimSpace(line) == heading
+			found = found || inSection
+			return ast.WalkSkipChildren, nil
+		case *ast.FencedCodeBlock:
+			if !inSection {
+				return ast.WalkSkipChildren, nil
 			}
+			lang := ""
+			if v.Info != nil {
+				if f := strings.Fields(string(v.Info.Segment.Value(src))); len(f) > 0 {
+					lang = strings.ToLower(f[0])
+				}
+			}
+			if hasAncestor(n, isBlockquote) {
+				out.problems = append(out.problems, fmt.Sprintf("%s: code block inside a block quote after %s; move it out of the quote", source, heading))
+				return ast.WalkSkipChildren, nil
+			}
+			body := fencedCodeBody(src, v.Lines())
+			if _, closed := v.AttributeString("closed"); !closed {
+				out.problems = append(out.problems, fmt.Sprintf("%s: unclosed code block after %s", source, heading))
+				if scriptLanguage(lang) {
+					out.scripts = append(out.scripts, body)
+				}
+				return ast.WalkSkipChildren, nil
+			}
+			switch {
+			case scriptLanguage(lang):
+				out.scripts = append(out.scripts, body)
+			case promptLanguage(lang):
+				out.problems = append(out.problems, fmt.Sprintf("%s: %s code block after %s holds shell prompts; quote the commands in an sh or bash block", source, lang, heading))
+			case lang == "":
+				out.problems = append(out.problems, fmt.Sprintf("%s: unlabeled code block after %s; label it sh or bash", source, heading))
+			}
+			return ast.WalkSkipChildren, nil
+		case *ast.CodeBlock:
+			if inSection {
+				out.problems = append(out.problems, fmt.Sprintf("%s: indented code block after %s; use a fenced sh or bash block", source, heading))
+			}
+			return ast.WalkSkipChildren, nil
+		case *ast.HTMLBlock:
+			if inSection && v.HTMLBlockType == ast.HTMLBlockType1 && v.Lines().Len() > 0 {
+				seg := v.Lines().At(0)
+				first := strings.ToLower(strings.TrimLeft(string(seg.Value(src)), " \t"))
+				if strings.HasPrefix(first, "<pre") {
+					out.problems = append(out.problems, fmt.Sprintf("%s: HTML pre block after %s; use a fenced sh or bash block", source, heading))
+				}
+			}
+			return ast.WalkSkipChildren, nil
+		case *ast.CodeSpan:
+			if inSection && hasAncestor(n, func(p ast.Node) bool { return isChecklistItem(src, p) }) {
+				out.spans = append(out.spans, codeSpanText(src, v))
+			}
+			return ast.WalkSkipChildren, nil
 		}
-		return true
+		return ast.WalkContinue, nil
+	})
+	if !found {
+		out.problems = append(out.problems, fmt.Sprintf("%s has no %s heading", source, heading))
 	}
-	fence := parseFence(indent, body, false)
-	if fence == nil {
-		return false
-	}
-	fence.inSection = r.inSection
-	r.quoteFence = fence
-	r.afterGap, r.inParagraph, r.indented = true, false, false
-	if r.inSection {
-		r.out.problems = append(r.out.problems, fmt.Sprintf("%s: code block inside a block quote after %s; move it out of the quote", r.source, r.heading))
-	}
-	return true
+	return out
 }
 
-// openingFence recognizes the start of a fenced code block. A fence is indented
-// by at most three spaces, except inside a list item (nested), where it is
-// indented relative to the item.
-func (r *sectionReader) openingFence(indent int, body string, nested bool) *markdownFence {
-	fence := parseFence(indent, body, nested)
-	if fence != nil {
-		fence.inSection = r.inSection
+func markdownLineAt(src []byte, offset int) string {
+	if offset < 0 || offset > len(src) {
+		return ""
 	}
-	return fence
+	start := bytes.LastIndexByte(src[:offset], '\n') + 1
+	end := bytes.IndexByte(src[offset:], '\n')
+	if end < 0 {
+		return string(src[start:])
+	}
+	return string(src[start : offset+end])
 }
 
-// htmlBlockStart reports whether body, a line without its indent, opens an HTML
-// block that ends on a marker (CommonMark types 1 to 5). It returns the lower
-// case markers of which one ends the block, and whether it is a pre block.
-// Blocks of the other types end at a blank line and are read as paragraphs.
-func htmlBlockStart(body string) (ends []string, pre, ok bool) {
-	if !strings.HasPrefix(body, "<") {
-		return nil, false, false
+func fencedCodeBody(src []byte, lines *gmtext.Segments) string {
+	n := lines.Len()
+	if n == 0 {
+		return ""
 	}
-	lower := strings.ToLower(body)
-	for _, tag := range []string{"pre", "script", "style", "textarea"} {
-		rest, found := strings.CutPrefix(lower, "<"+tag)
-		if found && (rest == "" || strings.IndexByte(" \t>", rest[0]) >= 0) {
-			return []string{"</pre>", "</script>", "</style>", "</textarea>"}, tag == "pre", true
+	parts := make([]string, n)
+	for i := range n {
+		seg := lines.At(i)
+		parts[i] = strings.TrimSuffix(string(src[seg.Start:seg.Stop]), "\n")
+	}
+	return strings.Join(parts, "\n")
+}
+
+func codeSpanText(src []byte, span *ast.CodeSpan) string {
+	var b strings.Builder
+	for c := span.FirstChild(); c != nil; c = c.NextSibling() {
+		switch t := c.(type) {
+		case *ast.Text:
+			b.Write(t.Segment.Value(src))
+		case *ast.String:
+			b.Write(t.Value)
 		}
 	}
-	switch {
-	case strings.HasPrefix(body, "<!--"):
-		return []string{"-->"}, false, true
-	case strings.HasPrefix(body, "<?"):
-		return []string{"?>"}, false, true
-	case strings.HasPrefix(body, "<![CDATA["):
-		return []string{"]]>"}, false, true
-	case len(body) > 2 && body[1] == '!' && isASCIILetter(body[2]):
-		return []string{">"}, false, true
-	}
-	return nil, false, false
+	return strings.ReplaceAll(b.String(), "\n", " ")
 }
 
-func isASCIILetter(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-// htmlBlockCloses reports whether line holds one of the markers that end an
-// HTML block.
-func htmlBlockCloses(line string, ends []string) bool {
-	lower := strings.ToLower(line)
-	for _, end := range ends {
-		if strings.Contains(lower, end) {
+func hasAncestor(n ast.Node, match func(ast.Node) bool) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if match(p) {
 			return true
 		}
 	}
 	return false
 }
 
-func parseFence(indent int, body string, lenient bool) *markdownFence {
-	if indent > 3 && !lenient {
-		return nil
-	}
-	if body == "" || (body[0] != '`' && body[0] != '~') {
-		return nil
-	}
-	char := body[0]
-	length := len(body) - len(strings.TrimLeft(body, string(char)))
-	if length < 3 {
-		return nil
-	}
-	info := strings.TrimSpace(body[length:])
-	if char == '`' && strings.Contains(info, "`") {
-		return nil
-	}
-	language := ""
-	if fields := strings.Fields(info); len(fields) > 0 {
-		language = strings.ToLower(fields[0])
-	}
-	return &markdownFence{char: char, length: length, indent: indent, lenient: lenient, language: language}
+func isBlockquote(n ast.Node) bool {
+	_, ok := n.(*ast.Blockquote)
+	return ok
 }
 
-func (r *sectionReader) readFenceLine(line string, indent int, body string) {
-	f := r.fence
-	if indent <= 3 || f.lenient {
-		run := len(body) - len(strings.TrimLeft(body, string(f.char)))
-		if run >= f.length && strings.TrimSpace(body[run:]) == "" {
-			r.closeFence()
-			return
-		}
+func isChecklistItem(src []byte, n ast.Node) bool {
+	item, ok := n.(*ast.ListItem)
+	if !ok || item.FirstChild() == nil {
+		return false
 	}
-	f.body = append(f.body, stripMarkdownIndent(line, f.indent))
-}
-
-// stripMarkdownIndent removes up to columns columns of leading whitespace from
-// line, counting tabs as markdownIndent does and never splitting a tab.
-func stripMarkdownIndent(line string, columns int) string {
-	width := 0
-	for i := 0; i < len(line); i++ {
-		next := width + 1
-		switch line[i] {
-		case ' ':
-		case '\t':
-			next = width + 4 - width%4
-		default:
-			return line[i:]
-		}
-		if next > columns {
-			return line[i:]
-		}
-		width = next
+	if _, ok := item.FirstChild().FirstChild().(*extast.TaskCheckBox); !ok {
+		return false
 	}
-	return ""
-}
-
-func (r *sectionReader) closeFence() {
-	f := r.fence
-	r.fence = nil
-	r.afterGap = true
-	if !f.inSection {
-		return
+	lines := item.FirstChild().Lines()
+	if lines.Len() == 0 {
+		return false
 	}
-	switch {
-	case scriptLanguage(f.language):
-		r.out.scripts = append(r.out.scripts, strings.Join(f.body, "\n"))
-	case promptLanguage(f.language):
-		r.out.problems = append(r.out.problems, fmt.Sprintf("%s: %s code block after %s holds shell prompts; quote the commands in an sh or bash block", r.source, f.language, r.heading))
-	case f.language == "":
-		r.out.problems = append(r.out.problems, fmt.Sprintf("%s: unlabeled code block after %s; label it sh or bash", r.source, r.heading))
+	start := lines.At(0).Start
+	if start < 0 || start+3 > len(src) {
+		return false
 	}
+	if src[start] != '[' || strings.IndexByte(" xX", src[start+1]) < 0 || src[start+2] != ']' {
+		return false
+	}
+	return start+3 == len(src) || strings.IndexByte(" \t\n", src[start+3]) >= 0
 }
 
 // scriptLanguage reports whether a fence label marks shell code to read.
@@ -518,96 +247,10 @@ func promptLanguage(language string) bool {
 	return language == "console" || language == "shell-session"
 }
 
-func (r *sectionReader) finish() markdownSection {
-	if r.fence != nil {
-		f := r.fence
-		if f.inSection {
-			r.out.problems = append(r.out.problems, fmt.Sprintf("%s: unclosed code block after %s", r.source, r.heading))
-			if scriptLanguage(f.language) {
-				r.out.scripts = append(r.out.scripts, strings.Join(f.body, "\n"))
-			}
-		}
-	}
-	if !r.found {
-		r.out.problems = append(r.out.problems, fmt.Sprintf("%s has no %s heading", r.source, r.heading))
-	}
-	for _, item := range r.items {
-		r.out.spans = append(r.out.spans, markdownCodeSpans(strings.Join(item.text, " "))...)
-	}
-	return r.out
-}
-
 // headingLevel returns the number of # characters that open an ATX heading line.
 func headingLevel(line string) int {
 	trimmed := strings.TrimLeft(line, " ")
 	return len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
-}
-
-// markdownIndent returns the width of the leading whitespace of line, with tabs
-// counted to the next multiple of four, and the rest of the line.
-func markdownIndent(line string) (width int, rest string) {
-	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case ' ':
-			width++
-		case '\t':
-			width += 4 - width%4
-		default:
-			return width, line[i:]
-		}
-	}
-	return width, ""
-}
-
-// markdownCodeSpans returns the inline code spans of text as CommonMark reads
-// them: an opening run of N backticks closes at the next run of exactly N
-// backticks, one leading and one trailing space are removed when both are
-// present and the content is not all spaces, and a run without a closing run is
-// literal text. A backslash escapes the character after it.
-func markdownCodeSpans(text string) []string {
-	var spans []string
-	for i := 0; i < len(text); {
-		switch {
-		case text[i] == '\\' && i+1 < len(text) && strings.IndexByte("\\`", text[i+1]) >= 0:
-			i += 2
-		case text[i] != '`':
-			i++
-		default:
-			n := backtickRun(text, i)
-			end := -1
-			for j := i + n; j < len(text); {
-				if text[j] != '`' {
-					j++
-					continue
-				}
-				m := backtickRun(text, j)
-				if m == n {
-					end = j
-					break
-				}
-				j += m
-			}
-			if end < 0 {
-				i += n
-				continue
-			}
-			content := strings.ReplaceAll(text[i+n:end], "\n", " ")
-			if len(content) >= 2 && content[0] == ' ' && content[len(content)-1] == ' ' && strings.Trim(content, " ") != "" {
-				content = content[1 : len(content)-1]
-			}
-			spans = append(spans, content)
-			i = end + n
-		}
-	}
-	return spans
-}
-
-func backtickRun(text string, start int) int {
-	n := 0
-	for start+n < len(text) && text[start+n] == '`' {
-		n++
-	}
-	return n
 }
 
 func TestReadMarkdownSection(t *testing.T) {
@@ -1064,9 +707,9 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantProblems: []string{"code block inside a block quote after ## Checks; move it out of the quote"},
 		},
 		{
-			name:         "block-quoted fence in an ordered item",
+			name:         "quote four columns past an ordered item content is indented code",
 			text:         "## Checks\n\n1. a\n\n       >```sh\n       >make vet\n       >```\n",
-			wantProblems: []string{"code block inside a block quote after ## Checks"},
+			wantProblems: []string{"indented code block after ## Checks"},
 		},
 		{
 			name:         "block-quoted fence in a list item indented by a tab",
@@ -1277,9 +920,10 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantSpans:   []string{"make vet"},
 		},
 		{
-			name:      "a comment at indented-code depth inside an item ends with the item",
-			text:      "## Checks\n- [ ] a\n\n      <!-- x\n- [ ] b `make vet`\n",
-			wantSpans: []string{"make vet"},
+			name:         "a comment at indented-code depth inside an item is indented code",
+			text:         "## Checks\n- [ ] a\n\n      <!-- x\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"indented code block after ## Checks"},
 		},
 		{
 			name:      "a comment under a nested item ends at the next item at its marker",
@@ -1506,8 +1150,9 @@ func TestReadMarkdownSection(t *testing.T) {
 			wantSpans: []string{"make vet"},
 		},
 		row{
-			name: "a comment in an item that starts with five spaces runs to the item content",
-			text: "## Checks\n-     [ ] a\n   <!-- x\n  - [ ] b `make vet`\n",
+			name:         "an item whose marker is followed by five spaces starts with indented code",
+			text:         "## Checks\n-     [ ] a\n   <!-- x\n  - [ ] b `make vet`\n",
+			wantProblems: []string{"indented code block after ## Checks"},
 		},
 		row{
 			name:      "a comment in an item that starts blank ends left of the item content",
@@ -1624,30 +1269,37 @@ func TestReadMarkdownSection(t *testing.T) {
 		row{
 			name:         "a paragraph indented less than the content of an open checklist item ends its list",
 			text:         "## Checks\n- [ ] a\n\n b `x`\n\n    c `y`\n",
-			wantSpans:    []string{"x"},
 			wantProblems: []string{"indented code block after ## Checks"},
 		},
 	)
-	// Each marker and the column its item content starts at.
+	// Each marker and the column its item content starts at. A marker followed
+	// by five or more spaces starts its item with an indented code block.
 	for _, m := range []struct {
-		marker  string
-		content int
+		marker   string
+		content  int
+		indented bool
 	}{
-		{"- ", 2}, {"* ", 2}, {"+ ", 2}, {"-   ", 4}, {"-\t", 4}, {"1. ", 3}, {"1)  ", 4}, {"10) ", 4}, {"-      ", 2},
+		{"- ", 2, false}, {"* ", 2, false}, {"+ ", 2, false}, {"-   ", 4, false}, {"-\t", 4, false}, {"1. ", 3, false}, {"1)  ", 4, false}, {"10) ", 4, false}, {"-      ", 2, true},
 	} {
+		var indented []string
+		if m.indented {
+			indented = []string{"indented code block after ## Checks"}
+		}
 		for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>"} {
 			for indent := 0; indent < m.content && indent < 4; indent++ {
 				pad := strings.Repeat(" ", indent)
 				tests = append(tests,
 					row{
-						name:      fmt.Sprintf("opener %s in a %q item ends at an item at %d", opener, m.marker, indent),
-						text:      "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + pad + "- [ ] b `make vet`\n",
-						wantSpans: []string{"make vet"},
+						name:         fmt.Sprintf("opener %s in a %q item ends at an item at %d", opener, m.marker, indent),
+						text:         "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + pad + "- [ ] b `make vet`\n",
+						wantSpans:    []string{"make vet"},
+						wantProblems: indented,
 					},
 					row{
-						name:        fmt.Sprintf("opener %s in a %q item ends at a fence at %d", opener, m.marker, indent),
-						text:        "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "```sh\nmake lint\n" + pad + "```\n",
-						wantScripts: []string{"make lint"},
+						name:         fmt.Sprintf("opener %s in a %q item ends at a fence at %d", opener, m.marker, indent),
+						text:         "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n" + pad + "```sh\nmake lint\n" + pad + "```\n",
+						wantScripts:  []string{"make lint"},
+						wantProblems: indented,
 					},
 					row{
 						name:      fmt.Sprintf("opener %s in a %q item of another section ends at a heading after %d", opener, m.marker, indent),
@@ -1658,8 +1310,9 @@ func TestReadMarkdownSection(t *testing.T) {
 			}
 			tests = append(tests,
 				row{
-					name: fmt.Sprintf("opener %s in a %q item hides an item at its content", opener, m.marker),
-					text: "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + strings.Repeat(" ", m.content) + "- [ ] b `make vet`\n",
+					name:         fmt.Sprintf("opener %s in a %q item hides an item at its content", opener, m.marker),
+					text:         "## Checks\n" + m.marker + "[ ] a\n" + strings.Repeat(" ", m.content) + opener + "\n\n" + strings.Repeat(" ", m.content) + "- [ ] b `make vet`\n",
+					wantProblems: indented,
 				},
 				row{
 					name:         fmt.Sprintf("opener %s in a %q item of another section hides a heading at its content", opener, m.marker),
@@ -1765,13 +1418,17 @@ func TestReadMarkdownTree(t *testing.T) {
 		}
 	})
 	t.Run("a lazy line keeps the list of a subsection in both readers", func(t *testing.T) {
+		text := "## Checks\n### S\n- a\nlazy\n  <!-- x\n## Checks\n```sh\nx\n```\n"
+		require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts)
+		require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts)
+	})
+	t.Run("an HTML block that interrupts a paragraph hides the guarded heading in both readers", func(t *testing.T) {
 		for _, text := range []string{
-			"## Checks\n### S\n- a\nlazy\n  <!-- x\n## Checks\n```sh\nx\n```\n",
 			"## Checks\n### S\n* \n0\n <!A0\n## Checks\n```sh\nx\n```\n",
 			"## Checks\n### S\n1. a\n> b\n   <? x\n## Checks\n```sh\nx\n```\n",
 		} {
-			require.Equal(t, []string{"x"}, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
-			require.Equal(t, []string{"x"}, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Empty(t, readMarkdownTree("doc.md", text, "## Checks").scripts, "%q", text)
+			require.Empty(t, readMarkdownSection("doc.md", text, "## Checks").scripts, "%q", text)
 		}
 	})
 	t.Run("a comment in an item of a subsection after its nested list ends with the item in both readers", func(t *testing.T) {
