@@ -33,14 +33,32 @@ type changelogSection struct {
 	name        string
 	headings    map[string]int
 	bullets     map[string]int
+	openings    map[string]int // changelogOpeningWords openings of the subsection, by first line
 	highestRank int
 	highestName string
 }
 
+// changelogOpeningWords is how many leading words two entries of one
+// subsection may not share. A rebase can leave an older entry next to its
+// longer rewrite, and both start with the same words.
+const changelogOpeningWords = 8
+
+// changelogOpening returns the first changelogOpeningWords words of an entry,
+// or an empty string when the entry is shorter.
+func changelogOpening(entry string) string {
+	words := strings.Fields(strings.TrimPrefix(entry, "- "))
+	if len(words) < changelogOpeningWords {
+		return ""
+	}
+	return strings.Join(words[:changelogOpeningWords], " ")
+}
+
 // changelogHeadingErrors checks every ## section of a changelog: each ###
-// heading must be accepted, appear once and follow the required order, and no
-// bullet may repeat within a section. It ignores lines inside fenced code
-// blocks and joins wrapped bullet lines. Errors are returned in file order.
+// heading must be accepted, appear once and follow the required order, no
+// bullet may repeat within a section, and no two bullets in one subsection may
+// start with the same changelogOpeningWords words. It ignores lines inside
+// fenced code blocks and joins wrapped bullet lines. Errors are returned in
+// file order.
 func changelogHeadingErrors(text string) []string {
 	var errs []string
 	var section *changelogSection
@@ -54,10 +72,17 @@ func changelogHeadingErrors(text string) []string {
 		}
 		key := strings.Join(bullet, " ")
 		if section != nil {
+			opening := changelogOpening(key)
 			if first, ok := section.bullets[key]; ok {
 				errs = append(errs, fmt.Sprintf("line %d: section %s: entry repeats line %d", bulletLine, section.name, first))
-			} else {
+			} else if first, ok := section.openings[opening]; ok && opening != "" {
+				errs = append(errs, fmt.Sprintf("line %d: section %s: entry starts with the same %d words as line %d", bulletLine, section.name, changelogOpeningWords, first))
+			}
+			if _, ok := section.bullets[key]; !ok {
 				section.bullets[key] = bulletLine
+			}
+			if _, ok := section.openings[opening]; !ok && opening != "" {
+				section.openings[opening] = bulletLine
 			}
 		}
 		bullet, bulletLine = nil, 0
@@ -87,6 +112,7 @@ func changelogHeadingErrors(text string) []string {
 				name:     strings.TrimSpace(strings.TrimPrefix(raw, "## ")),
 				headings: map[string]int{},
 				bullets:  map[string]int{},
+				openings: map[string]int{},
 			}
 		case strings.HasPrefix(raw, "### "):
 			flush()
@@ -95,6 +121,7 @@ func changelogHeadingErrors(text string) []string {
 				errs = append(errs, fmt.Sprintf("line %d: subsection %q before any section", number, name))
 				continue
 			}
+			section.openings = map[string]int{}
 			rank := changelogRank(name)
 			if rank < 0 {
 				errs = append(errs, fmt.Sprintf("line %d: section %s: unknown subsection %q", number, section.name, name))
@@ -234,6 +261,45 @@ func TestChangelogHeadingErrors(t *testing.T) {
 			name: "duplicate bullet across subsections",
 			text: "## [Unreleased]\n### Added\n- One.\n### Fixed\n- One.\n",
 			want: []string{"line 5: section [Unreleased]: entry repeats line 3"},
+		},
+		{
+			name: "entry extending an earlier one",
+			text: "## [Unreleased]\n### Fixed\n- A b c d e f g h one.\n- Other.\n- A b c d e f g h one, and two.\n",
+			want: []string{"line 5: section [Unreleased]: entry starts with the same 8 words as line 3"},
+		},
+		{
+			name: "three entries with one opening",
+			text: "## [Unreleased]\n### Fixed\n- A b c d e f g h one.\n- A b c d e f g h two.\n- A b c d e f g h three.\n",
+			want: []string{
+				"line 4: section [Unreleased]: entry starts with the same 8 words as line 3",
+				"line 5: section [Unreleased]: entry starts with the same 8 words as line 3",
+			},
+		},
+		{
+			name: "wrapped opening",
+			text: "## [Unreleased]\n### Fixed\n- A b c d\n  e f g h one.\n- A b c d e f g h two.\n",
+			want: []string{"line 5: section [Unreleased]: entry starts with the same 8 words as line 3"},
+		},
+		{
+			name: "seven shared words allowed",
+			text: "## [Unreleased]\n### Fixed\n- A b c d e f g one.\n- A b c d e f g two.\n",
+		},
+		{
+			name: "same opening in another subsection allowed",
+			text: "## [Unreleased]\n### Added\n- A b c d e f g h one.\n### Fixed\n- A b c d e f g h two.\n",
+		},
+		{
+			name: "same opening in another section allowed",
+			text: "## [Unreleased]\n### Fixed\n- A b c d e f g h one.\n\n## [0.2.0]\n### Fixed\n- A b c d e f g h two.\n",
+		},
+		{
+			name: "short entries compare whole",
+			text: "## [Unreleased]\n### Fixed\n- A b c.\n- A b c d.\n",
+		},
+		{
+			name: "exact repeat reported once",
+			text: "## [Unreleased]\n### Fixed\n- A b c d e f g h one.\n- A b c d e f g h one.\n",
+			want: []string{"line 4: section [Unreleased]: entry repeats line 3"},
 		},
 		{
 			name: "same bullet other section allowed",

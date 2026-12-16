@@ -94,9 +94,11 @@ change corrects behavior that has not been released, update that entry instead
 of adding one. A rebase can merge an edited entry next to its older form without
 a conflict, so after a rebase check that the CHANGELOG.md diff holds only the
 entries the branch changes. A unit test rejects repeated, unknown or misordered
-subsections. Use relative links; the only URLs allowed are the README badge
-lines and the private reporting link in SECURITY.md. Changes that add behavior
-include tests that fail without the change.
+subsections, an entry repeated within a release, and an entry whose first eight
+words match an earlier entry of its subsection. Use relative links; the only
+URLs allowed are the README badge lines and the private reporting link in
+SECURITY.md. Changes that add behavior include tests that fail without the
+change.
 From a full checkout, run
 `QUARRY_REQUIRE_MARKDOWN_LINKS=1 go test -count=1 ./test/unit -run '^TestRelativeMarkdownLinks$'`
 to verify relative file links and anchors written as Markdown links or as the
