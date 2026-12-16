@@ -25,8 +25,11 @@ import (
 // preceding and following it ("", "\n", ";", "&&", "||", "|", or "|&"). An
 // assignment-only command has nil words and non-empty assigns. unsure marks a
 // command from which on the tokenizer cannot follow the script's structure.
+// nested reports that the command's first word starts inside a command
+// substitution, process substitution, backquote pair, array or "${" expansion.
 type shellCommand struct {
 	unsure  bool
+	nested  bool
 	assigns []string
 	words   []string
 	prevOp  string
@@ -42,15 +45,19 @@ type shellCommand struct {
 // it counts parentheses, except inside "${" expansions, and backquotes, and marks
 // commands unsure once a substitution, array or "${" expansion spans a line, a
 // "case" opens inside a substitution, or a parenthesis closes that was never
-// opened.
+// opened. It also marks a command nested when its first non-assignment word
+// starts inside an open substitution, process substitution, backquote pair,
+// array or "${" expansion.
 func tokenizeShellCommands(script string) []shellCommand {
 	s := strings.ReplaceAll(script, "\r\n", "\n")
 	var commands []shellCommand
 	var cmd []string
+	var cmdNested []bool
 	var word strings.Builder
 	inWord := false
 	inSingle := false
 	inDouble := false
+	startNested := false
 	prevOp := ""
 	parens, braces := 0, 0
 	backquoted := false
@@ -63,6 +70,7 @@ func tokenizeShellCommands(script string) []shellCommand {
 				unsure = true
 			}
 			cmd = append(cmd, text)
+			cmdNested = append(cmdNested, startNested)
 			word.Reset()
 			inWord = false
 		}
@@ -78,10 +86,13 @@ func tokenizeShellCommands(script string) []shellCommand {
 			for len(cmd) > 0 && isEnvAssignment(cmd[0]) {
 				assigns = append(assigns, cmd[0])
 				cmd = cmd[1:]
+				cmdNested = cmdNested[1:]
 			}
 			var words []string
+			nested := false
 			if len(cmd) > 0 {
 				words = cmd
+				nested = cmdNested[0]
 			}
 			commands = append(commands, shellCommand{
 				assigns: assigns,
@@ -89,8 +100,10 @@ func tokenizeShellCommands(script string) []shellCommand {
 				prevOp:  prevOp,
 				nextOp:  op,
 				unsure:  unsure,
+				nested:  nested,
 			})
 			cmd = nil
+			cmdNested = nil
 		}
 		if hadWords {
 			prevOp = op
@@ -103,6 +116,9 @@ func tokenizeShellCommands(script string) []shellCommand {
 	}
 
 	for i := 0; i < len(s); i++ {
+		if !inWord && !inSingle && !inDouble {
+			startNested = parens > 0 || braces > 0 || backquoted
+		}
 		c := s[i]
 		if inSingle {
 			if c == '\'' {
@@ -250,9 +266,13 @@ type stepCommand struct {
 //     definition, here-document, alias, trap, mapfile/readarray callback, or
 //     command starting with "(" or "{" makes the directory unknown for the
 //     rest of the script.
-//   - A command substitution, process substitution, backquote pair, array or
-//     "${" expansion that spans lines, a "case" inside a substitution, or an
-//     unmatched ")" makes the directory unknown for the rest of the script.
+//   - A command that starts inside a command substitution, process
+//     substitution, backquote pair, array or "${" expansion runs in an
+//     unknown directory, and a cd, pushd or popd there makes the directory
+//     unknown for the rest of the script; a command substitution, process
+//     substitution, backquote pair, array or "${" expansion that spans lines,
+//     a "case" inside a substitution, or an unmatched ")" makes the directory
+//     unknown for the rest of the script.
 //   - go -C <dir> (or --C, -C=, --C=) directly after "go" or its subcommand
 //     applies to that command only, and its -C words are removed so command
 //     matchers see the subcommand directly.
@@ -336,6 +356,20 @@ func resolveShellCommands(
 		}
 		words := cmd.words
 		if len(words) == 0 {
+			continue
+		}
+		if cmd.nested {
+			// A command inside a substitution or expansion runs in a subshell, or in
+			// this shell for bash 5.3's "${ ...; }", so its directory is unknown and a
+			// directory change in it leaves the rest of the script unknown.
+			switch {
+			case words[0] == "cd" || words[0] == "pushd" || words[0] == "popd":
+				dir = ""
+				continue
+			case makesDirUnknown(words):
+				dir = ""
+			}
+			commands = append(commands, stepCommand{dir: "", words: words})
 			continue
 		}
 		if words[0] == "cd" {
@@ -1629,6 +1663,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			{name: "cd or-list to another cd", script: "cd tools/diagrams || cd x; go vet ./..."},
 			{name: "cd or-list to piped exit", script: "cd tools/diagrams || exit 1 | cat; go vet ./..."},
 			{name: "cd or-list to env assignment before exit", script: "cd tools/diagrams || FOO=1; exit 1; go vet ./..."},
+			{name: "cd in a current-shell substitution", script: "X=${ cd tools/diagrams; }; go vet ./..."},
 		}
 		for _, tt := range scripts {
 			t.Run(tt.name, func(t *testing.T) {
@@ -1793,6 +1828,19 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 				{name: "one-line array before cd", script: "A=(a b)\ncd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
 				{name: "assignment with a substitution before cd", script: "X=$(pwd) cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
 				{name: "multi-line array before cd fails closed", script: "A=(\na\n)\ncd tools/diagrams\ngo vet ./...", want: "", bash: "tools/diagrams"},
+				{name: "cd between commands of a one-line substitution", script: "X=$(true; cd tools/diagrams; true); go vet ./...", want: "", bash: "."},
+				{name: "cd between commands of a one-line backquote substitution", script: "X=`true; cd tools/diagrams; true`; go vet ./...", want: "", bash: "."},
+				{name: "spaced cd in a one-line substitution", script: "X=$( cd tools/diagrams && true ); go vet ./...", want: "", bash: "."},
+				{name: "cd in a substitution inside a parameter expansion", script: "X=${x:-$(true; cd tools/diagrams; true)}; go vet ./...", want: "", bash: "."},
+				{name: "cd in a one-line process substitution", script: "cat <(true; cd tools/diagrams; true) >/dev/null; go vet ./...", want: "", bash: "."},
+				{name: "list text inside a parameter expansion", script: "X=${x:-; cd tools/diagrams; }; go vet ./...", want: "", bash: "."},
+				{name: "pushd in a one-line substitution", script: "X=$(true; pushd tools/diagrams >/dev/null; true); go vet ./...", want: "", bash: "."},
+				{name: "go after a glued cd in a substitution", script: "X=$(cd tools/diagrams; go vet ./... ); true", want: "", bash: "tools/diagrams"},
+				{name: "go after a cd in a substitution", script: "X=$(true; cd tools/diagrams; go vet ./... )", want: "", bash: "tools/diagrams"},
+				{name: "go after a glued cd in backquotes", script: "X=`cd tools/diagrams; go vet ./...`", want: "", bash: "tools/diagrams"},
+				{name: "assigned cd inside a one-line substitution", script: "X=$(FOO=1 cd tools/diagrams && pwd); go vet ./...", want: "", bash: "."},
+				{name: "arithmetic expansion closes before a cd (guard)", script: "X=$(( 1 )); cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "spaced array words are not a cd (guard)", script: "dirs=( cd tools/diagrams ); go vet ./...", want: "", bash: "."},
 			}
 
 			bash, bashMajor := bashForResolverCheck(t)
@@ -2081,6 +2129,25 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		require.Equal(t, []bool{false, false}, unsure("A=(a b)\ncd x"))
 	})
 
+	t.Run("tokenizeShellCommands marks commands that start inside a substitution", func(t *testing.T) {
+		nested := func(script string) []bool {
+			var got []bool
+			for _, cmd := range tokenizeShellCommands(script) {
+				got = append(got, cmd.nested)
+			}
+			return got
+		}
+		require.Equal(t, []bool{false, true, true, false}, nested("X=$(true; cd a; true); b"))
+		require.Equal(t, []bool{false, true, false}, nested("X=`true; cd a`; b"))
+		require.Equal(t, []bool{false, true, false}, nested("X=${x:-$(true; cd a)}; b"))
+		require.Equal(t, []bool{false, true, false}, nested("cat <(true; cd a); b"))
+		// X=$(cd is stripped as a leading assignment, leaving "a" (which starts
+		// inside the substitution) as the first word; without a leading
+		// assignment, the first word stays outside.
+		require.Equal(t, []bool{true, true, false}, nested("X=$(cd a && pwd); b"))
+		require.Equal(t, []bool{false, true, false}, nested("echo $(cd a && pwd); b"))
+	})
+
 	t.Run("root gate filtering keeps nested builds out of root", func(t *testing.T) {
 		rootStep := map[string]any{"run": "go build ./... ./.github/scripts/testreport"}
 		nestedStep := map[string]any{"working-directory": "tools/diagrams", "run": "go build ./..."}
@@ -2214,6 +2281,18 @@ func FuzzWorkflowCommands(f *testing.F) {
 		{".", "cat <<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
 		{".", "FOO=x<<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
 		{".", "X=$(\ncd tools/diagrams\n)\ngo vet ./..."},
+		{".", "X=$(true; cd tools/diagrams; true); go vet ./..."},
+		{".", "X=`true; cd tools/diagrams; true`; go vet ./..."},
+		{".", "X=$( cd tools/diagrams && true ); go vet ./..."},
+		{".", "X=${x:-$(true; cd tools/diagrams; true)}; go vet ./..."},
+		{".", "cat <(true; cd tools/diagrams; true) >/dev/null; go vet ./..."},
+		{".", "X=${x:-; cd tools/diagrams; }; go vet ./..."},
+		{".", "X=${ cd tools/diagrams; }; go vet ./..."},
+		{".", "X=$(cd tools/diagrams; go vet ./... ); true"},
+		{".", "X=`cd tools/diagrams; go vet ./...`"},
+		{".", "X=$(FOO=1 cd tools/diagrams && pwd); go vet ./..."},
+		{".", "X=$(( 1 )); cd tools/diagrams; go vet ./..."},
+		{".", "dirs=( cd tools/diagrams ); go vet ./..."},
 	} {
 		f.Add(seed.wd, seed.script)
 	}
