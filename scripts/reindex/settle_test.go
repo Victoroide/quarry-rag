@@ -452,6 +452,50 @@ func TestSettleWritersStartsEachPassAtTheOldestRow(t *testing.T) {
 	require.Empty(t, journal.calls)
 }
 
+func TestSettleWritersContinuesAfterReportedPosition(t *testing.T) {
+	rows := blockedRows(10000, "lsn_missing")
+	plain := blockedRow("")
+	journal := &fakeJournal{candidates: append(rows, plain)}
+
+	first, err := settleWriters(t.Context(), journal, nil, true, defaultSettlementPaging)
+	require.NoError(t, err)
+	require.True(t, first.More)
+	require.Zero(t, first.Settled)
+	require.Equal(t, 10000, first.Candidates)
+	require.Equal(t, map[string]int{"lsn_missing": 10000}, first.Kept)
+	require.Equal(t, formatSettlementPosition(rows[9999].Position()), first.NextSettleAfter)
+
+	after, err := parseSettlementPosition(first.NextSettleAfter)
+	require.NoError(t, err)
+	paging := defaultSettlementPaging
+	paging.after = after
+
+	dryStart := len(journal.listings)
+	dry, err := settleWriters(t.Context(), journal, nil, false, paging)
+	require.NoError(t, err)
+	require.False(t, dry.Applied)
+	require.False(t, dry.More)
+	require.Empty(t, dry.NextSettleAfter)
+	require.Equal(t, 1, dry.Candidates)
+	require.Zero(t, dry.Settled)
+	require.Equal(t, map[uuid.UUID]string{plain.OperationID: settlementEligible}, resultsOf(dry))
+	require.Equal(t, []pgstore.WriterSettlementPosition{rows[9999].Position()}, journal.listings[dryStart:])
+	require.Empty(t, journal.calls)
+
+	applyStart := len(journal.listings)
+	second, err := settleWriters(t.Context(), journal, nil, true, paging)
+	require.NoError(t, err)
+	require.True(t, second.Applied)
+	require.False(t, second.More)
+	require.Empty(t, second.NextSettleAfter)
+	require.Equal(t, 1, second.Candidates)
+	require.Equal(t, 1, second.Settled)
+	require.Empty(t, second.Kept)
+	require.Equal(t, map[uuid.UUID]string{plain.OperationID: settlementSettled}, resultsOf(second))
+	require.Equal(t, []settleCall{{operation: plain.OperationID}}, journal.calls)
+	require.Equal(t, []pgstore.WriterSettlementPosition{rows[9999].Position()}, journal.listings[applyStart:])
+}
+
 func TestSettlementPosition(t *testing.T) {
 	const id = "7d3c4a2b-1e5f-4c8d-9a0b-3e2f1d4c5b6a"
 	loc := time.FixedZone("UTC+2", 2*3600)
@@ -736,4 +780,40 @@ func TestSettleWritersOptions(t *testing.T) {
 	}
 	_, err = parse(t, "-settle-writers", "-query-fixtures", "q.json")
 	require.ErrorContains(t, err, "-query-fixtures applies only to -verify")
+
+	pos := pgstore.WriterSettlementPosition{
+		StartedAt:   time.Date(2026, 12, 16, 9, 15, 2, 123456000, time.UTC),
+		OperationID: uuid.MustParse("7d3c4a2b-1e5f-4c8d-9a0b-3e2f1d4c5b6a"),
+	}
+	token := formatSettlementPosition(pos)
+	opts, err = parse(t, "-settle-writers", "-settle-after", token)
+	require.NoError(t, err)
+	require.Equal(t, actionSettle, opts.action())
+	require.False(t, opts.Apply)
+	require.Equal(t, pos, opts.SettleAfter)
+
+	opts, err = parse(t, "-settle-writers", "-apply", "-settle-after", token)
+	require.NoError(t, err)
+	require.Equal(t, actionSettle, opts.action())
+	require.True(t, opts.Apply)
+	require.Equal(t, pos, opts.SettleAfter)
+
+	for _, args := range [][]string{
+		{"-settle-after", token},
+		{"-generation", "g2", "-profile", "p.json", "-settle-after", token},
+		{"-generation", "g2", "-profile", "p.json", "-apply", "-settle-after", token},
+		{"-freeze", "-generation", "g2", "-settle-after", token},
+		{"-freeze", "-apply", "-generation", "g2", "-settle-after", token},
+		{"-thaw", "-settle-after", token},
+		{"-verify", "-generation", "g2", "-sample-size", "1", "-min-recall", "0.5", "-max-p95", "1s", "-settle-after", token},
+		{"-activate", "-generation", "g2", "-settle-after", token},
+		{"-attest-source", "-profile", "p.json", "-settle-after", token},
+	} {
+		_, err = parse(t, args...)
+		require.ErrorContains(t, err, "-settle-after applies only to -settle-writers", args)
+	}
+	_, err = parse(t, "-settle-writers", "-settle-after", token, "-settle-after", token)
+	require.ErrorContains(t, err, "may be supplied only once")
+	_, err = parse(t, "-settle-writers", "-settle-after", "not-a-position")
+	require.ErrorContains(t, err, "next_settle_after")
 }

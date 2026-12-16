@@ -394,7 +394,9 @@ func (d deps) openActiveWatermarks(ctx context.Context, target, host string) (wa
 // -apply is given.
 func (d deps) settle(ctx context.Context, opts options, out io.Writer) error {
 	rep := controlReport{Action: string(actionSettle)}
-	settlement, err := settleWriters(ctx, d.pg, d.openActiveWatermarks, opts.Apply, defaultSettlementPaging)
+	paging := defaultSettlementPaging
+	paging.after = opts.SettleAfter
+	settlement, err := settleWriters(ctx, d.pg, d.openActiveWatermarks, opts.Apply, paging)
 	rep.Settlement = settlement
 	if settlement != nil {
 		rep.Applied = settlement.Applied
