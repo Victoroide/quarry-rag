@@ -2,9 +2,11 @@ package unit
 
 import (
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -333,6 +335,9 @@ func makeValueProblem(spelled, name, value string) string {
 		if !isMakeJobs(value) {
 			return fmt.Sprintf("option %q needs a positive whole number", spelled)
 		}
+		if makeJobsAbove(value, makeMaxJobs) {
+			return fmt.Sprintf("option %q asks for more than %d jobs", spelled, makeMaxJobs)
+		}
 		return ""
 	case "load-average", "max-load":
 		return ""
@@ -368,6 +373,28 @@ func makeValueProblem(spelled, name, value string) string {
 		}
 		return ""
 	}
+}
+
+// makeMaxJobs is the largest job count the guard credits. GNU Make 4.4.1
+// writes a job server token for each extra job into a pipe before it runs a
+// recipe and blocks when the pipe is full, so counts above the pipe capacity
+// plus one never start (65,537 with a 64 KiB pipe, 8,193 when the kernel
+// shrinks new pipes for a user with many open). Counts past 32 bits wrap.
+// The bound stays below those limits and above any count a gate needs.
+const makeMaxJobs = 1024
+
+// makeJobsAbove reports whether an accepted job count (see isMakeJobs) is
+// larger than limit. It compares digits, so counts of any length are safe.
+func makeJobsAbove(value string, limit int) bool {
+	digits := strings.TrimLeft(strings.TrimPrefix(value, "+"), "0")
+	if len(digits) > len(strconv.Itoa(limit)) {
+		return true
+	}
+	if digits == "" {
+		return false
+	}
+	count, err := strconv.Atoi(digits)
+	return err != nil || count > limit
 }
 
 // isMakeJobs reports whether value is an accepted GNU Make 4.4.1 job count:
@@ -820,6 +847,23 @@ func TestParseMakeArgs(t *testing.T) {
 		{name: "jobs separate signed number is a target", line: "make -j +4 vet", wantTargets: []string{"+4", "vet"}},
 		{name: "jobs separate decimal is a target", line: "make -j 4.5 vet", wantTargets: []string{"4.5", "vet"}},
 		{name: "jobs long separate non-number target", line: "make --jobs abc vet", wantTargets: []string{"abc", "vet"}},
+		{name: "jobs at the limit", line: "make -j1024 vet", wantTargets: []string{"vet"}},
+		{name: "jobs at the limit with leading zeros", line: "make -j0001024 vet", wantTargets: []string{"vet"}},
+		{name: "jobs at the limit long plus sign", line: "make --jobs=+1024 vet", wantTargets: []string{"vet"}},
+		{name: "jobs at the limit separate", line: "make -j 1024 vet", wantTargets: []string{"vet"}},
+		{name: "jobs above the limit", line: "make -j1025 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs above the limit with a leading zero", line: "make -j01025 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs above the limit separate", line: "make -j 1025 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs above the limit grouped", line: "make -sj2048 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs above the limit after a low count", line: "make -j4 -j1025 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs above the limit long", line: "make --jobs=1025 vet", wantProblem: `option "--jobs" asks for more than 1024 jobs`},
+		{name: "jobs above the limit long separate", line: "make --jobs 2048 vet", wantProblem: `option "--jobs" asks for more than 1024 jobs`},
+		{name: "jobs above the limit long plus sign", line: "make --jobs=+1025 vet", wantProblem: `option "--jobs" asks for more than 1024 jobs`},
+		{name: "jobs above the pipe capacity", line: "make -j65538 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs that block make", line: "make -j999999999999 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs past the signed range", line: "make -j2147483648 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs at the unsigned maximum", line: "make -j4294967295 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
+		{name: "jobs above 64 bits", line: "make -j99999999999999999999 vet", wantProblem: `option "-j" asks for more than 1024 jobs`},
 		{name: "load average attached non-number", line: "make -lX vet", wantTargets: []string{"vet"}},
 		{name: "load average attached trailing garbage", line: "make -l1.5X vet", wantTargets: []string{"vet"}},
 		{name: "load average attached negative", line: "make -l-1 vet", wantTargets: []string{"vet"}},
@@ -1003,6 +1047,33 @@ func TestMakeValueProblem(t *testing.T) {
 		}
 	})
 
+	t.Run("makeJobsAbove", func(t *testing.T) {
+		maxInt := strconv.Itoa(math.MaxInt)
+		tests := []struct {
+			value string
+			limit int
+			want  bool
+		}{
+			{value: "1", limit: 1024, want: false},
+			{value: "999", limit: 1024, want: false},
+			{value: "1023", limit: 1024, want: false},
+			{value: "1024", limit: 1024, want: false},
+			{value: "+1024", limit: 1024, want: false},
+			{value: "0001024", limit: 1024, want: false},
+			{value: "+0000000000001", limit: 1024, want: false},
+			{value: "1025", limit: 1024, want: true},
+			{value: "+01025", limit: 1024, want: true},
+			{value: "9999", limit: 1024, want: true},
+			{value: "10000", limit: 1024, want: true},
+			{value: "123456789012345678901234567890", limit: 1024, want: true},
+			{value: maxInt, limit: math.MaxInt, want: false},
+			{value: maxInt + "0", limit: math.MaxInt, want: true},
+		}
+		for _, tt := range tests {
+			require.Equal(t, tt.want, makeJobsAbove(tt.value, tt.limit), "makeJobsAbove(%q, %d)", tt.value, tt.limit)
+		}
+	})
+
 	t.Run("makeDebugProblem", func(t *testing.T) {
 		tests := []struct {
 			value string
@@ -1054,6 +1125,15 @@ func TestMakeValueProblem(t *testing.T) {
 			{spelled: "-j", name: "jobs", value: "0", want: `option "-j" needs a positive whole number`},
 			{spelled: "--jobs", name: "jobs", value: "", want: `option "--jobs" needs a positive whole number`},
 			{spelled: "--jobs", name: "jobs", value: "abc", want: `option "--jobs" needs a positive whole number`},
+			{spelled: "-j", name: "jobs", value: "1024", want: ""},
+			{spelled: "--jobs", name: "jobs", value: "+1024", want: ""},
+			{spelled: "-j", name: "jobs", value: "0001024", want: ""},
+			{spelled: "-j", name: "jobs", value: "1025", want: `option "-j" asks for more than 1024 jobs`},
+			{spelled: "-j", name: "jobs", value: "01025", want: `option "-j" asks for more than 1024 jobs`},
+			{spelled: "--jobs", name: "jobs", value: "65538", want: `option "--jobs" asks for more than 1024 jobs`},
+			{spelled: "-j", name: "jobs", value: "4294967296", want: `option "-j" asks for more than 1024 jobs`},
+			{spelled: "-j", name: "jobs", value: "99999999999999999999", want: `option "-j" asks for more than 1024 jobs`},
+			{spelled: "-j", name: "jobs", value: "-1", want: `option "-j" needs a positive whole number`},
 			{spelled: "-l", name: "load-average", value: "", want: ""},
 			{spelled: "-l", name: "load-average", value: "X", want: ""},
 			{spelled: "--max-load", name: "max-load", value: "1.5x", want: ""},
@@ -1139,6 +1219,8 @@ func FuzzParseMakeArgs(f *testing.F) {
 		"make -o vet vet",
 		"make --assume-new=vet vet",
 		"make -sWvet vet",
+		"make -j1025 vet",
+		"make --jobs=99999999999999999999 vet",
 	} {
 		f.Add(seed)
 	}
