@@ -384,6 +384,99 @@ func TestAccessViewMigrationReplacesViewsInReaderLockOrder(t *testing.T) {
 	requireRecordedMigrations(t, c)
 }
 
+// principalIndexes lists the per-principal grant catalog indexes that exist.
+func principalIndexes(ctx context.Context, t *testing.T, c *Client) []string {
+	t.Helper()
+	rows, err := c.Pool.Query(ctx, `SELECT indexname FROM pg_indexes
+WHERE indexname IN ('grant_catalog_document_ownership_principal', 'grant_catalog_document_grants_principal')
+ORDER BY indexname`)
+	require.NoError(t, err)
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return names
+}
+
+func TestPrincipalIndexMigrationRetriesAfterLockTimeout(t *testing.T) {
+	for _, table := range []string{"grant_catalog_document_ownership", "grant_catalog_document_grants"} {
+		t.Run(table, func(t *testing.T) {
+			c := migrationTestClient(t, startTestDatabase(t))
+			applyMigrationPrefix(t, c, 52)
+			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+			defer cancel()
+			tx, err := c.Pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			// A running catalog write holds this lock until it commits.
+			_, err = tx.Exec(ctx, `LOCK TABLE `+table+` IN ROW EXCLUSIVE MODE`)
+			require.NoError(t, err)
+			start := time.Now()
+			err = c.RunMigrations(ctx)
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, sqlStateLockNotAvailable, pgErr.Code)
+			require.ErrorContains(t, err, "apply migration 053: "+contentionAdvice)
+			require.Less(t, time.Since(start), 20*time.Second)
+			var indexHistory int
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 53`).Scan(&indexHistory))
+			require.Zero(t, indexHistory)
+			require.Empty(t, principalIndexes(ctx, t, c), "a failed migration leaves neither index")
+			require.NoError(t, tx.Rollback(ctx))
+			require.NoError(t, c.RunMigrations(ctx))
+			requireRecordedMigrations(t, c)
+			require.Equal(t, []string{"grant_catalog_document_grants_principal", "grant_catalog_document_ownership_principal"},
+				principalIndexes(ctx, t, c))
+		})
+	}
+}
+
+// A catalog import writes ownership and then grants in one transaction. The
+// holder stands for an import that has written ownership: the migration waits
+// for it at ownership without having locked grants, so the import can still
+// write grants and commit, and the migration then finishes.
+func TestPrincipalIndexMigrationLocksInImportOrder(t *testing.T) {
+	c := migrationTestClient(t, startTestDatabase(t))
+	applyMigrationPrefix(t, c, 52)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	tx, err := c.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, `LOCK TABLE grant_catalog_document_ownership IN ROW EXCLUSIVE MODE`)
+	require.NoError(t, err)
+
+	var migrateErr error
+	migrated := make(chan struct{})
+	go func() {
+		defer close(migrated)
+		migrateErr = c.RunMigrations(ctx)
+	}()
+	defer func() {
+		_ = tx.Rollback(context.Background())
+		cancel()
+		<-migrated
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		lockErr := c.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE NOT granted
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			  AND relation = 'grant_catalog_document_ownership'::regclass)`).Scan(&waiting)
+		return lockErr == nil && waiting
+	}, 10*time.Second, 20*time.Millisecond)
+
+	_, err = tx.Exec(ctx, `LOCK TABLE grant_catalog_document_grants IN ROW EXCLUSIVE MODE`)
+	require.NoError(t, err, "the waiting migration holds no lock on grants")
+	require.NoError(t, tx.Commit(ctx))
+	select {
+	case <-migrated:
+		require.NoError(t, migrateErr)
+	case <-ctx.Done():
+		t.Fatal("migration did not finish after the holder ended")
+	}
+	requireRecordedMigrations(t, c)
+	require.Len(t, principalIndexes(ctx, t, c), 2)
+}
+
 func TestLegacyPreparationRetriesAfterLockTimeout(t *testing.T) {
 	parallelDatabaseTest(t)
 	for _, tc := range []struct {
