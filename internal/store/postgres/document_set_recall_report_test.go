@@ -448,17 +448,19 @@ func TestRecallOptInAndPublication(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	const name = "complete.json"
 	path := filepath.Join(dir, name)
-	want := recallReport{Version: 1}
+	want := recallReport{Version: 2, recallRecommendation: recallRecommendation{Reason: recallReasonNoBaseline, Candidates: 1}}
 	require.NoError(t, absentRecallDestination(path))
 	require.NoError(t, publishRecallReport(ctx, path, want))
 	before, err := root.ReadFile(name)
 	require.NoError(t, err)
+	require.Contains(t, string(before), `"recommendation_reason": "no_verified_hnsw_baseline"`)
+	require.Contains(t, string(before), `"recommended_exact_scope_max": 0`)
 	var actual recallReport
 	require.NoError(t, json.Unmarshal(before, &actual))
 	require.Equal(t, want, actual)
 
 	require.Error(t, absentRecallDestination(path))
-	require.Error(t, publishRecallReport(ctx, path, recallReport{Version: 2}))
+	require.Error(t, publishRecallReport(ctx, path, recallReport{Version: 3}))
 	after, err := root.ReadFile(name)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
@@ -514,12 +516,12 @@ func TestRecallMatrixAndThresholdGrouping(t *testing.T) {
 	}
 	exact.summarize()
 	report := recallReport{Layouts: []recallLayout{{Indexes: []recallIndexReport{{Cells: []recallCell{baseline, exact}}}}}}
-	require.Equal(t, 100, recommendRecallThreshold(report.thresholdEvidence()))
+	require.Equal(t, 100, recommendRecallThreshold(report.thresholdEvidence()).Cutoff)
 	exact.Observations = append(exact.Observations[:recallMeasurements-1], recallTimeoutObservation())
 	exact.summarize()
 	exact.Set.Label = "correlated"
 	report.Layouts = append(report.Layouts, recallLayout{Indexes: []recallIndexReport{{Cells: []recallCell{exact}}}})
-	require.Zero(t, recommendRecallThreshold(report.thresholdEvidence()), "a timeout in another layout disqualifies the threshold")
+	require.Zero(t, recommendRecallThreshold(report.thresholdEvidence()).Cutoff, "a timeout in another layout disqualifies the threshold")
 }
 
 func TestRecallPlanClass(t *testing.T) {
@@ -607,6 +609,44 @@ func TestRecallIndexWithoutVerifiedANN(t *testing.T) {
 		})
 	}
 }
+
+// The threshold reason reads only the default-threshold baseline at k=50 of
+// each included set, so it says nothing about the set's other cells: here the
+// forced cell and the k=5 baseline run on the index, which is verified, while
+// the k=50 baseline runs exact plans and the cutoff is 0 for lack of a
+// verified baseline.
+func TestRecallBaselineReasonIgnoresOtherCells(t *testing.T) {
+	set := recallSelection{Label: "hash", Members: 200, Eligible: 200}
+	cell := func(k int, ann *recallANN, threshold *int, row recallObservation) recallCell {
+		c := recallCell{Set: set, K: k, ANN: ann, Threshold: threshold}
+		for range recallMeasurements {
+			c.Observations = append(c.Observations, row)
+		}
+		c.summarize()
+		return c
+	}
+	onIndex := recallObservation{Path: "hnsw", Status: SearchStatusOK, Latency: new(time.Millisecond),
+		Score: &recallScore{Strict: new(.9), TieAware: new(.9)}}
+	nonANN := recallObservation{Path: recallNonANN, Status: SearchStatusOK, Latency: new(time.Millisecond),
+		Score: &recallScore{Strict: new(1.0), TieAware: new(1.0)}}
+	configured := recallObservation{Path: string(SearchStrategyExact), Status: SearchStatusOK, Latency: new(time.Millisecond),
+		Score: &recallScore{Strict: new(1.0)}}
+	index := recallIndexReport{Method: "hnsw", Cells: []recallCell{
+		cell(50, &recallANN{Method: "hnsw", Search: 200, Iteration: "strict_order"}, nil, onIndex),
+		cell(5, nil, new(0), onIndex),
+		cell(50, nil, new(0), nonANN),
+		cell(50, nil, new(1000), configured),
+	}}
+	finishRecallIndex(&index)
+	require.Equal(t, recallANNVerified, index.ANNStatus)
+	require.Equal(t, 2*recallMeasurements, index.VerifiedANN)
+	require.Equal(t, map[string]int{recallPlanANN: 2, recallPlanExact: 2}, index.PlanClasses)
+
+	report := recallReport{Layouts: []recallLayout{{Indexes: []recallIndexReport{index}}}}
+	require.Equal(t, recallRecommendation{Reason: recallReasonNoBaseline, Candidates: 1, BaselineSamples: recallMeasurements},
+		recommendRecallThreshold(report.thresholdEvidence()))
+}
+
 func TestRecallExactPlanMatchesOracle(t *testing.T) {
 	score := func(strict, tieAware float64) *recallScore {
 		return &recallScore{Strict: new(strict), TieAware: new(tieAware)}
