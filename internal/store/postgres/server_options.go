@@ -54,9 +54,12 @@ func splitServerOptions(options string) []string {
 // serverOptionsSet reports whether the options startup parameter sets the
 // setting name with -c or --, read as the server reads its switches: grouped
 // switches, an argument attached to its switch or in the next word, and
-// setting names compared in ASCII lowercase with "-" read as "_". Words after
-// "--" are not read, and a word that does not start with "-" is skipped; the
-// server refuses the connection in both cases.
+// setting names compared in ASCII lowercase with "-" read as "_". A word that
+// is only "-" is the "-" switch, whose argument is the next word, as servers
+// built with BSD getopt or PostgreSQL's own getopt (macOS, FreeBSD, Windows)
+// read it; servers built with glibc or musl refuse the connection instead.
+// Words after "--" are not read, and any other word that does not start with
+// "-" is skipped; the server refuses the connection in both cases.
 //
 // A name given without "=" counts as set. The server refuses that connection
 // as well, because the setting requires a value.
@@ -67,15 +70,21 @@ func serverOptionsSet(options, name string) bool {
 		if word == "--" {
 			return false
 		}
-		if len(word) < 2 || word[0] != '-' {
+		var switches string
+		switch {
+		case word == "-":
+			switches = "-"
+		case len(word) < 2 || word[0] != '-':
 			continue
+		default:
+			switches = word[1:]
 		}
-		for k := 1; k < len(word); k++ {
-			flag := word[k]
+		for k := 0; k < len(switches); k++ {
+			flag := switches[k]
 			if strings.IndexByte(serverSwitchesWithArgument, flag) < 0 {
 				continue
 			}
-			argument, found := word[k+1:], true
+			argument, found := switches[k+1:], true
 			if argument == "" {
 				if i+1 < len(words) {
 					i++

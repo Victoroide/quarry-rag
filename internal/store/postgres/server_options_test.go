@@ -12,7 +12,9 @@ const statementTimeoutSetting = "statement_timeout"
 
 // serverOptionsCases records how PostgreSQL 14 and 16 read the options startup
 // parameter. Each comment says whether the server applies the timeout, ignores
-// it or refuses the connection.
+// it or refuses the connection. Rows with a word that is only "-" give the
+// outcome on servers built with BSD getopt or PostgreSQL's own getopt (macOS,
+// FreeBSD, Windows); servers built with glibc or musl refuse those rows.
 var serverOptionsCases = []struct {
 	options string
 	want    bool
@@ -55,7 +57,13 @@ var serverOptionsCases = []struct {
 	{"-c xstatement_timeout=1", false},                        // refused: unrecognized setting
 	{"-c -- -c statement_timeout=1", true},                    // refused: -c consumes "--" as its argument
 	{"-ce statement_timeout=1", false},                        // refused: -c consumes "e", which has no value
-	{"- -c statement_timeout=1", true},                        // refused: "-" is an argument, not a switch
+	{"- -c statement_timeout=1", false},                       // refused: BSD reads "-c" as the setting of "-", without a value; glibc and musl read "-" as an argument
+	{"- statement_timeout=0", true},                           // applied; glibc and musl: refused
+	{"- -x.cstatement_timeout=7", false},                      // applied to the placeholder _x.cstatement_timeout; glibc and musl: refused
+	{"-e - statement_timeout=3s", true},                       // applied after a grouped switch; glibc and musl: refused
+	{"- --statement-timeout=1", false},                        // refused: __statement_timeout is unrecognized; glibc and musl: refused
+	{"- -- -c statement_timeout=1", true},                     // refused: "-" consumes "--", which has no value; glibc and musl: refused
+	{"-", false},                                              // refused: "-" requires an argument; glibc and musl: refused
 	{"-c statement_timeout=", true},                           // refused: an empty value is invalid
 }
 
@@ -106,6 +114,13 @@ func FuzzServerOptionsSet(f *testing.F) {
 		}
 		if prefixed := serverOptionsSet("-c work_mem=1MB "+options, statementTimeoutSetting); prefixed != set {
 			t.Fatalf("a preceding switch changed serverOptionsSet(%q) from %t to %t", options, set, prefixed)
+		}
+		if options != "" && !isCSpace(options[0]) && !strings.Contains(options, `\`) {
+			// A word that is only "-" reads as "--" joined to the next word.
+			lone := serverOptionsSet("- "+options, statementTimeoutSetting)
+			if joined := serverOptionsSet("--"+options, statementTimeoutSetting); lone != joined {
+				t.Fatalf("serverOptionsSet(%q) = %t, but serverOptionsSet(%q) = %t", "- "+options, lone, "--"+options, joined)
+			}
 		}
 		if !strings.Contains(options, `\`) {
 			words := splitServerOptions(options)
