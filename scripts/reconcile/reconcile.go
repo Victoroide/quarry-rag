@@ -20,6 +20,14 @@ type vectorRef struct {
 	RevisionID string
 }
 
+// writerDeletes sends journaled deletes whose replies carry the provider's
+// request sequence number. It is nil unless the deployment confirms writes by
+// sequence number.
+type writerDeletes interface {
+	DeleteIDs(ctx context.Context, namespace string, ids []string) error
+	DeleteAll(ctx context.Context, namespace string) error
+}
+
 type documentState struct {
 	Status           string
 	HasJob           bool
@@ -105,7 +113,7 @@ func selectOrphanNamespaces(counts map[string]uint32, states map[string]document
 	return selected
 }
 
-func reconcile(ctx context.Context, idx vectorIndex, deleteNamespace func(context.Context, string) error, lookup documentLookup, opts options, warnings io.Writer) (report, error) {
+func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, opts options, warnings io.Writer) (report, error) {
 	result := report{Sample: []string{}}
 	if opts.Limit <= 0 {
 		return result, nil
@@ -149,7 +157,7 @@ func reconcile(ctx context.Context, idx vectorIndex, deleteNamespace func(contex
 		return result, nil
 	}
 	for start := 0; start < len(ids); start += 1000 {
-		if err := deleteReconcileVectorIDs(ctx, idx, "", ids[start:min(start+1000, len(ids))]); err != nil {
+		if err := deleteReconcileVectorIDs(ctx, idx, writers, "", ids[start:min(start+1000, len(ids))]); err != nil {
 			return result, fmt.Errorf("delete orphaned vectors: %w", err)
 		}
 	}
@@ -161,10 +169,28 @@ func reconcile(ctx context.Context, idx vectorIndex, deleteNamespace func(contex
 	return result, nil
 }
 
-func deleteReconcileVectorIDs(ctx context.Context, idx vectorIndex, namespace string, ids []string) error {
+// deleteReconcileVectorIDs sends a delete the writer journal guards over the
+// HTTP data plane when one is configured, and every other delete over the SDK.
+func deleteReconcileVectorIDs(ctx context.Context, idx vectorIndex, writers writerDeletes, namespace string, ids []string) error {
+	if writers != nil && domain.HasExternalWriterDispatch(ctx) {
+		return writers.DeleteIDs(ctx, namespace, ids)
+	}
 	return pcstore.DispatchWriterMutation(ctx, namespace, func(ctx context.Context) error {
 		return idx.DeleteVectorsById(ctx, ids)
 	})
+}
+
+// namespaceDeleter removes a whole namespace, choosing the path as
+// deleteReconcileVectorIDs does.
+func namespaceDeleter(writers writerDeletes, sdkDelete func(context.Context, string) error) func(context.Context, string) error {
+	return func(ctx context.Context, namespace string) error {
+		if writers != nil && domain.HasExternalWriterDispatch(ctx) {
+			return writers.DeleteAll(ctx, namespace)
+		}
+		return pcstore.DispatchWriterMutation(ctx, namespace, func(ctx context.Context) error {
+			return sdkDelete(ctx, namespace)
+		})
+	}
 }
 
 func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, opts options, warnings io.Writer) ([]string, error) {
@@ -263,7 +289,7 @@ type sweepSettings struct {
 // outcomes of the sweep and appear in the report. Only a failure that aborts the
 // sweep, such as a claim or database error, stops the run.
 func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker domain.VectorPresenceChecker, idx vectorIndex,
-	deleteNamespace func(context.Context, string) error, lookup documentLookup, opts options, settings sweepSettings, warnings io.Writer) (report, error) {
+	writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, opts options, settings sweepSettings, warnings io.Writer) (report, error) {
 	var swept worker.SweepReport
 	if opts.Apply {
 		sweeper := worker.NewSweeper(store, checker, worker.SweepOptions{
@@ -285,7 +311,7 @@ func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker
 	if opts.Apply {
 		scanOpts.Limit = max(opts.Limit-swept.VectorsDeleted, 0)
 	}
-	result, err := reconcile(ctx, idx, deleteNamespace, lookup, scanOpts, warnings)
+	result, err := reconcile(ctx, idx, writers, deleteNamespace, lookup, scanOpts, warnings)
 	if err != nil {
 		return result, err
 	}

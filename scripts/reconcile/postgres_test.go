@@ -6,13 +6,18 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -336,7 +342,7 @@ func TestRevisionSweepApplyPinsGenerationAndHoldsWriterBarrier(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- pinAndRunMaintenance(ctx, ctx, cfg, pg, "quarry-g1-host", opts, func(ctx context.Context) error {
-			_, runErr := reconcileRevisions(ctx, pg, blocker, idx, idx.deleteNamespace, noDocuments, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
+			_, runErr := reconcileRevisions(ctx, pg, blocker, idx, nil, idx.deleteNamespace, noDocuments, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
 			return runErr
 		})
 	}()
@@ -373,7 +379,7 @@ func TestRevisionSweepApplyPinsGenerationAndHoldsWriterBarrier(t *testing.T) {
 		var rep report
 		var sweepErr error
 		sweepErr = pinAndRunMaintenance(ctx, ctx, cfg, pg, cfg.PineconeIndexName+"-host", opts, func(ctx context.Context) error {
-			rep, sweepErr = reconcileRevisions(ctx, pg, &blockingSweepVectors{}, idx, idx.deleteNamespace, noDocuments, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
+			rep, sweepErr = reconcileRevisions(ctx, pg, &blockingSweepVectors{}, idx, nil, idx.deleteNamespace, noDocuments, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
 			return sweepErr
 		})
 		return rep, sweepErr
@@ -781,10 +787,10 @@ func TestHostedOrphanReconcileRetainsUnsettledOperations(t *testing.T) {
 			err := runMaintenance(ctx, owner, opts, func(ctx context.Context) error {
 				if name == "earlier lost reply followed by acknowledgment" {
 					index.deleteErr = lost
-					require.ErrorIs(t, deleteReconcileVectorIDs(ctx, index, "", []string{"earlier-orphan"}), lost)
+					require.ErrorIs(t, deleteReconcileVectorIDs(ctx, index, nil, "", []string{"earlier-orphan"}), lost)
 					index.deleteErr = nil
 				}
-				_, reconcileErr := reconcile(ctx, index, index.deleteNamespace, noDocuments, opts, &bytes.Buffer{})
+				_, reconcileErr := reconcile(ctx, index, nil, index.deleteNamespace, noDocuments, opts, &bytes.Buffer{})
 				return reconcileErr
 			})
 			if name == "lost reply" {
@@ -804,4 +810,57 @@ func TestHostedOrphanReconcileRetainsUnsettledOperations(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// The applied orphan pass of a guarded reconcile in lsn mode journals the
+// sequence number of each delete, so settlement can judge the released row.
+func TestHostedOrphanReconcileJournalsSequenceNumbers(t *testing.T) {
+	ctx := t.Context()
+	owner, err := pgstore.NewClient(ctx, pgtest.Start(t))
+	require.NoError(t, err)
+	t.Cleanup(owner.Pool.Close)
+	require.NoError(t, owner.RunMigrations(ctx))
+	_, err = owner.Pool.Exec(ctx, `UPDATE vector_state SET writer_operations_enabled=TRUE`)
+	require.NoError(t, err)
+
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/vectors/delete", r.URL.Path)
+		w.Header().Set("x-pinecone-request-lsn", strconv.Itoa(40+int(requests.Add(1))))
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+	// The delete plane uses the default transport.
+	transport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	http.DefaultTransport = server.Client().Transport
+
+	opts := options{Apply: true, Limit: 10, Page: 10}
+	writers, err := reconcileWriterDeletes(&config.Config{IndexVisibilityMode: "lsn", PineconeAPIKey: "test-key"},
+		&pinecone.Index{Host: strings.TrimPrefix(server.URL, "https://"), Spec: &pinecone.IndexSpec{Serverless: &pinecone.ServerlessSpec{}}}, opts)
+	require.NoError(t, err)
+	index := orphanNamespaceIndex()
+	require.NoError(t, runMaintenance(ctx, owner, opts, func(ctx context.Context) error {
+		_, reconcileErr := reconcile(ctx, index, writers, namespaceDeleter(writers, index.deleteNamespace), noDocumentStates, opts, &bytes.Buffer{})
+		return reconcileErr
+	}))
+	require.Empty(t, index.deleted)
+	require.Empty(t, index.namespaces)
+
+	rows, err := owner.Pool.Query(ctx, `SELECT a.namespace, a.outcome, a.request_lsn::text, o.released_at IS NOT NULL
+		FROM vector_writer_operation_attempts a JOIN vector_writer_operations o USING (operation_id) ORDER BY a.attempt_seq`)
+	require.NoError(t, err)
+	type attempt struct {
+		Namespace, Outcome, LSN string
+		Released                bool
+	}
+	attempts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[attempt])
+	require.NoError(t, err)
+	require.Equal(t, []attempt{
+		{"__default__", "acknowledged", "41", true},
+		{"00000000-0000-0000-0000-000000000001", "acknowledged", "42", true},
+	}, attempts)
+	var blocking *string
+	require.NoError(t, owner.Pool.QueryRow(ctx, `SELECT blocking FROM vector_writer_operation_settlement_candidates(10)`).Scan(&blocking))
+	require.Nil(t, blocking, "a released row with every sequence number awaits only its watermarks")
 }
