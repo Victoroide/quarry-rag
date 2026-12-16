@@ -262,7 +262,7 @@ type recallObservation struct {
 }
 
 func compareRecallANN(ctx context.Context, tx pgx.Tx, store *VectorStore, ground recallGround, index string, settings recallANN, k int) (recallObservation, error) {
-	row := recallObservation{Status: SearchStatusOK, Path: recallNonANN}
+	var row recallObservation
 	if settingsErr := settings.apply(ctx, tx); settingsErr != nil {
 		return row, settingsErr
 	}
@@ -274,17 +274,21 @@ func compareRecallANN(ctx context.Context, tx pgx.Tx, store *VectorStore, ground
 	if err != nil {
 		return row, err
 	}
+	row.Status = SearchStatusOK
 	switch {
 	case uses:
 		row.Path = settings.Method
 	case settings.Forced:
 		row.Path = recallUnavailable
 		return row, nil
+	default:
+		row.Path = recallNonANN
 	}
 	start := time.Now()
 	chunks, err := scanScoredChunks(ctx, tx, query, args...)
 	elapsed := time.Since(start)
 	if err != nil {
+		row.Status = SearchStatusError
 		return row, err
 	}
 	if len(chunks) < k {
@@ -292,7 +296,51 @@ func compareRecallANN(ctx context.Context, tx pgx.Tx, store *VectorStore, ground
 	}
 	row.Latency = &elapsed
 	row.Score, err = compareRecallHits(ctx, tx, store.table, ground, chunks, k)
+	if err == nil {
+		err = checkRecallExactPlan(row)
+	}
 	return row, err
+}
+
+// checkRecallExactPlan requires a plan without the index to return the
+// exhaustive top k. Production orders by distance alone inside its LIMIT, so a
+// chunk tied with the oracle's chunk at rank k is equally correct: the check
+// uses tie-aware recall, which still requires every strictly closer chunk.
+func checkRecallExactPlan(row recallObservation) error {
+	if row.Path == recallNonANN && row.Score != nil && row.Score.TieAware != nil && *row.Score.TieAware != 1 {
+		return errors.New("non-ANN plan disagrees with the exhaustive oracle")
+	}
+	return nil
+}
+
+// verifyRecallControl proves that an index can serve production's distance
+// ordering and that the plan classifier recognizes it on this server. It runs
+// the production statement without scope predicates, with sequential scans and
+// sorts disabled because it tests whether the index is usable, not its cost.
+// The statement is never timed or scored.
+func verifyRecallControl(ctx context.Context, seed recallSeed, index recallIndexReport, settings recallANN, vector []float32) error {
+	literal, err := vectorLiteral(vector, seed.f.store.dimensions)
+	if err != nil {
+		return err
+	}
+	query, args, matches := searchSQL(seed.f.store.table, literal, 50, domain.VectorFilter{}, true)
+	if !matches {
+		return errors.New("control statement has no scope")
+	}
+	settings.Forced = false
+	return inRecallSnapshot(ctx, seed.f.serving, func(tx pgx.Tx) error {
+		if err := settings.apply(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off"); err != nil {
+			return err
+		}
+		uses, err := explainRecall(ctx, tx, seed.f.store.table, index.Name, query, args)
+		if err == nil && !uses {
+			err = fmt.Errorf("control statement does not use the %s index %s", index.Method, index.Name)
+		}
+		return err
+	})
 }
 
 func compareRecallHits(ctx context.Context, tx pgx.Tx, table string, ground recallGround, chunks []domain.ScoredChunk, k int) (*recallScore, error) {

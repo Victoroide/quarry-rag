@@ -102,13 +102,15 @@ func TestDocumentSetRecallReport(t *testing.T) {
 	withRecallSetupDeadline(ctx, func(setup context.Context) {
 		selections = seed.makeSelections(setup, t, embeddings[0])
 	})
-	report := recallReport{Version: 1, Corpus: seed.load, Queries: queries, Environment: info,
+	report := recallReport{Version: 2, Corpus: seed.load, Queries: queries, Environment: info,
 		K: slices.Clone(recallKs), Thresholds: slices.Clone(recallThresholds)}
 	err = completeRecallReport(ctx, paths.report, &report, func(report *recallReport) error {
 		return evaluateRecallReport(ctx, t, started, seed, selections, embeddings[1:], report)
 	})
 	require.NoError(t, err)
-	t.Logf("recommended exact-scope threshold: %d eligible chunks", report.Recommendation)
+	t.Logf("recommended exact-scope threshold: %d eligible chunks (%s: %d candidate cells, %d with a verified HNSW baseline, "+
+		"%d fully verified, %d of %d baseline samples verified)", report.Cutoff, report.Reason, report.Candidates,
+		report.VerifiedBaselines, report.FullBaselines, report.VerifiedBaselineSamples, report.BaselineSamples)
 }
 
 func TestDocumentSetRecallSeedBatches(t *testing.T) {
@@ -198,8 +200,9 @@ func evaluateRecallReport(ctx context.Context, t *testing.T, started time.Time, 
 		}
 		report.Layouts = append(report.Layouts, layout)
 		for _, index := range layout.Indexes {
-			t.Logf("%s %s: %d indexed chunks, %d cells, %d verified ANN observations, %s build, %d bytes",
-				label, index.Method, layout.Indexed, len(index.Cells), index.verifiedANN(), index.BuildTime, index.Bytes)
+			t.Logf("%s %s: %d indexed chunks, %d cells, %d verified ANN observations, %s build, %d bytes, plan classes %v, ANN status %s",
+				label, index.Method, layout.Indexed, len(index.Cells), index.VerifiedANN, index.BuildTime, index.Bytes,
+				index.PlanClasses, index.ANNStatus)
 			logRecallSample(t, label, index)
 		}
 	}
@@ -213,7 +216,7 @@ func completeRecallReport(ctx context.Context, path string, report *recallReport
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	report.Recommendation = recommendRecallThreshold(report.thresholdEvidence())
+	report.recallRecommendation = recommendRecallThreshold(report.thresholdEvidence())
 	return publishRecallReport(ctx, path, *report)
 }
 
@@ -234,28 +237,34 @@ func logRecallSample(t *testing.T, layout string, index recallIndexReport) {
 			if count == 0 {
 				continue
 			}
-			strict, p95 := "unavailable", "unavailable"
-			if mean := cell.meanStrict(path); mean != nil {
-				strict = fmt.Sprintf("%.3f", *mean)
-			}
+			p95 := "unavailable"
 			if latency := cell.ByPath[path].P95; latency != nil {
 				p95 = latency.Round(time.Microsecond).String()
 			}
-			t.Logf("%s %s %s forced=%t path=%s members=%d eligible=%d samples=%d strict_recall@50=%s p95=%s",
-				layout, index.Method, cell.Set.Label, cell.ANN.Forced, path, cell.Set.Members, cell.Set.Eligible, count, strict, p95)
+			line := fmt.Sprintf("%s %s %s forced=%t class=%s path=%s members=%d eligible=%d samples=%d p95=%s",
+				layout, index.Method, cell.Set.Label, cell.ANN.Forced, cell.PlanClass, path, cell.Set.Members, cell.Set.Eligible, count, p95)
+			// Recall is ANN recall only on the index path.
+			if path == index.Method {
+				strict := "unavailable"
+				if mean := cell.meanStrict(path); mean != nil {
+					strict = fmt.Sprintf("%.3f", *mean)
+				}
+				line += " strict_recall@50=" + strict
+			}
+			t.Log(line)
 		}
 	}
 }
 
 type recallReport struct {
-	Version        int            `json:"version"`
-	Corpus         recallInput    `json:"corpus"`
-	Queries        recallInput    `json:"queries"`
-	Environment    recallRunInfo  `json:"environment"`
-	K              []int          `json:"k"`
-	Thresholds     []int          `json:"configured_thresholds"`
-	Layouts        []recallLayout `json:"layouts"`
-	Recommendation int            `json:"recommended_exact_scope_max"`
+	Version     int            `json:"version"`
+	Corpus      recallInput    `json:"corpus"`
+	Queries     recallInput    `json:"queries"`
+	Environment recallRunInfo  `json:"environment"`
+	K           []int          `json:"k"`
+	Thresholds  []int          `json:"configured_thresholds"`
+	Layouts     []recallLayout `json:"layouts"`
+	recallRecommendation
 }
 
 type recallLayout struct {
@@ -265,24 +274,106 @@ type recallLayout struct {
 }
 
 type recallIndexReport struct {
-	Method    string         `json:"method"`
-	Name      string         `json:"index_name"`
-	BuildTime time.Duration  `json:"build_time_ns"`
-	Bytes     int64          `json:"index_bytes"`
-	Options   map[string]int `json:"index_options"`
-	Cells     []recallCell   `json:"cells"`
+	Method       string         `json:"method"`
+	Name         string         `json:"index_name"`
+	BuildTime    time.Duration  `json:"build_time_ns"`
+	Bytes        int64          `json:"index_bytes"`
+	Options      map[string]int `json:"index_options"`
+	VerifiedANN  int            `json:"verified_ann_samples"`
+	PlanTimeouts int            `json:"plan_timeout_samples"`
+	PlanClasses  map[string]int `json:"plan_class_counts"`
+	ANNStatus    string         `json:"ann_plan_status"`
+	Cells        []recallCell   `json:"cells"`
 }
 
-func (r recallIndexReport) verifiedANN() int {
-	verified := 0
-	for _, cell := range r.Cells {
-		for _, sample := range cell.Observations {
-			if sample.Path == r.Method && sample.Score != nil {
-				verified++
-			}
+// Plan classes describe the plans of a cell's completed samples. Timed-out
+// samples have no observed plan and do not change the class.
+const (
+	recallPlanANN         = "ann"
+	recallPlanExact       = "exact"
+	recallPlanMixed       = "mixed"
+	recallPlanUnavailable = "unavailable"
+	recallPlanUnmeasured  = "unmeasured"
+)
+
+// ANN plan statuses of an index. A sample verifies the index only when it ran
+// on the index and has a recall, so an empty scope verifies nothing.
+const (
+	recallANNVerified     = "verified"
+	recallANNNotChosen    = "not_chosen"
+	recallANNUndetermined = "undetermined"
+)
+
+func recallPlanClass(paths map[string]int) string {
+	var ann, exact, unavailable bool
+	for path, count := range paths {
+		if count == 0 {
+			continue
+		}
+		switch path {
+		case "hnsw", "ivfflat":
+			ann = true
+		case recallNonANN, string(SearchStrategyExact):
+			exact = true
+		case recallUnavailable:
+			unavailable = true
 		}
 	}
-	return verified
+	kinds := 0
+	for _, seen := range []bool{ann, exact, unavailable} {
+		if seen {
+			kinds++
+		}
+	}
+	switch {
+	case kinds > 1:
+		return recallPlanMixed
+	case ann:
+		return recallPlanANN
+	case exact:
+		return recallPlanExact
+	case unavailable:
+		return recallPlanUnavailable
+	}
+	return recallPlanUnmeasured
+}
+
+// finishRecallIndex records whether any sample verified the index. A timeout
+// outside configured exact search may have hidden an index plan, so without a
+// verified sample it leaves the outcome undetermined rather than not chosen.
+func finishRecallIndex(index *recallIndexReport) {
+	index.VerifiedANN, index.PlanTimeouts = 0, 0
+	index.PlanClasses = make(map[string]int)
+	for _, cell := range index.Cells {
+		index.PlanClasses[cell.PlanClass]++
+		index.VerifiedANN += cell.verifiedSamples(index.Method)
+		if !cell.configuredExact() {
+			index.PlanTimeouts += cell.Statuses[SearchStatusTimeout]
+		}
+	}
+	switch {
+	case index.VerifiedANN > 0:
+		index.ANNStatus = recallANNVerified
+	case index.PlanTimeouts > 0:
+		index.ANNStatus = recallANNUndetermined
+	default:
+		index.ANNStatus = recallANNNotChosen
+	}
+}
+
+// recallANNStatusNote describes an index without a verified sample. It covers
+// only samples with eligible chunks, because an index plan on an empty scope
+// has no recall and verifies nothing, and it reports timed-out samples as
+// having no known plan rather than as evidence that the index went unused.
+func recallANNStatusNote(index recallIndexReport) string {
+	switch index.ANNStatus {
+	case recallANNNotChosen:
+		return fmt.Sprintf("no set-scoped sample with eligible chunks used the index in %d cells", len(index.Cells))
+	case recallANNUndetermined:
+		return fmt.Sprintf("no completed sample with eligible chunks used the index in %d cells, and %d samples timed out before their plan was known",
+			len(index.Cells), index.PlanTimeouts)
+	}
+	return ""
 }
 
 type recallCell struct {
@@ -298,6 +389,7 @@ type recallCell struct {
 	P50            *time.Duration               `json:"p50_ns"`
 	P95            *time.Duration               `json:"p95_ns"`
 	ByPath         map[string]recallPathLatency `json:"latency_by_path"`
+	PlanClass      string                       `json:"plan_class"`
 	WarmupTimedOut bool                         `json:"warmup_timed_out,omitempty"`
 	elapsed        time.Duration
 }
@@ -327,6 +419,70 @@ func (c *recallCell) summarize() {
 	}
 	c.P50 = recallQuantile(latencies, 50)
 	c.P95 = recallQuantile(latencies, 95)
+	c.PlanClass = recallPlanClass(c.Paths)
+}
+
+// configuredExact reports whether the configured strategy must choose exact
+// search for this cell, so none of its samples could use the index.
+func (c recallCell) configuredExact() bool {
+	return c.Threshold != nil && *c.Threshold > 0 && c.Set.Eligible <= *c.Threshold
+}
+
+// label names the cell in failure messages: k and the ANN settings, or the
+// configured threshold.
+func (c recallCell) label() string {
+	label := "k " + strconv.Itoa(c.K)
+	if c.Threshold != nil {
+		return label + ", configured threshold " + strconv.Itoa(*c.Threshold)
+	}
+	if c.ANN == nil {
+		return label
+	}
+	switch c.ANN.Method {
+	case "hnsw":
+		label += fmt.Sprintf(", hnsw ef_search %d, iterative_scan %s, max_scan_tuples %d, scan_mem_multiplier %d",
+			c.ANN.Search, c.ANN.Iteration, c.ANN.MaxScan, c.ANN.MemoryMultiplier)
+	case "ivfflat":
+		label += fmt.Sprintf(", ivfflat probes %d, iterative_scan %s, max_probes %d",
+			c.ANN.Search, c.ANN.Iteration, c.ANN.MaxScan)
+	}
+	if c.ANN.Forced {
+		label += ", sequential scans off"
+	}
+	return label
+}
+
+// recallCellError adds the held-out query, the cell and the sample it
+// produced to a failed comparison, so the log alone identifies the failure.
+func recallCellError(queryIndex int, cell *recallCell, row recallObservation, err error) error {
+	sample := ""
+	if row.Path != "" {
+		sample = fmt.Sprintf(", path %s, status %s", row.Path, row.Status)
+	}
+	if row.Score != nil {
+		sample += fmt.Sprintf(", strict recall %s, tie-aware recall %s, returned %d of %d eligible",
+			formatRecall(row.Score.Strict), formatRecall(row.Score.TieAware), row.Score.Returned, cell.Set.Eligible)
+	}
+	return fmt.Errorf("held-out query %d, %s%s: %w", queryIndex, cell.label(), sample, err)
+}
+
+// formatRecall prints a recall as the report does, where an empty scope is null.
+func formatRecall(value *float64) string {
+	if value == nil {
+		return "null"
+	}
+	return strconv.FormatFloat(*value, 'f', -1, 64)
+}
+
+// verifiedSamples counts samples on the path that have a recall.
+func (c recallCell) verifiedSamples(path string) int {
+	count := 0
+	for _, row := range c.Observations {
+		if row.Path == path && row.Score != nil && row.Score.Strict != nil {
+			count++
+		}
+	}
+	return count
 }
 
 func (c recallCell) timeouts() int {
@@ -359,22 +515,28 @@ func (r recallReport) thresholdEvidence() []recallThresholdEvidence {
 			sample string
 			size   int
 		}
-		baseline := make(map[setKey]*float64)
+		type baselineCell struct {
+			strict            *float64
+			samples, verified int
+		}
+		baseline := make(map[setKey]baselineCell)
 		for _, index := range layout.Indexes {
 			for _, cell := range index.Cells {
 				if cell.K == 50 && cell.Threshold != nil && *cell.Threshold == 0 {
-					baseline[setKey{cell.Set.Label, cell.Set.Members}] = cell.meanStrict("hnsw")
+					baseline[setKey{cell.Set.Label, cell.Set.Members}] = baselineCell{
+						cell.meanStrict("hnsw"), len(cell.Observations), cell.verifiedSamples("hnsw")}
 				}
 			}
 			for _, cell := range index.Cells {
 				if cell.K != 50 || cell.Threshold == nil || *cell.Threshold == 0 {
 					continue
 				}
+				base := baseline[setKey{cell.Set.Label, cell.Set.Members}]
 				evidence = append(evidence, recallThresholdEvidence{
 					Threshold: *cell.Threshold, K: cell.K, Eligible: cell.Set.Eligible,
 					Samples: len(cell.Observations), Exact: cell.Paths[string(SearchStrategyExact)], TimedOut: cell.timeouts(),
 					P95: cell.P95, MeanExact: cell.meanStrict(string(SearchStrategyExact)),
-					DefaultStrict: baseline[setKey{cell.Set.Label, cell.Set.Members}],
+					DefaultStrict: base.strict, BaselineSamples: base.samples, BaselineVerified: base.verified,
 				})
 			}
 		}
@@ -400,6 +562,9 @@ SELECT count(*) FROM chunk_vectors v JOIN documents d ON d.id=v.document_id AND 
 			return layout, err
 		}
 		logf("%s %s index built in %s, %s since start", label, method, index.BuildTime, time.Since(started))
+		if err := verifyRecallControl(ctx, seed, index, variants[0], queries[0]); err != nil {
+			return layout, err
+		}
 		for _, set := range sets {
 			setStarted := time.Now()
 			selection, err := recallEligibility(ctx, seed, set, label)
@@ -413,8 +578,9 @@ SELECT count(*) FROM chunk_vectors v JOIN documents d ON d.id=v.document_id AND 
 			index.Cells = append(index.Cells, cells...)
 			logf("%s %s set %s/%d done in %s, %s since start", label, method, set.Label, set.Members, time.Since(setStarted), time.Since(started))
 		}
-		if index.verifiedANN() == 0 {
-			return layout, fmt.Errorf("no %s access path verified by EXPLAIN", method)
+		finishRecallIndex(&index)
+		if note := recallANNStatusNote(index); note != "" {
+			logf("%s %s: %s", label, method, note)
 		}
 		if _, err := seed.f.owner.Pool.Exec(ctx, "DROP INDEX "+pgx.Identifier{index.Name}.Sanitize()); err != nil {
 			return layout, err
@@ -555,7 +721,10 @@ func evaluateRecallCells(ctx context.Context, seed recallSeed, index recallIndex
 		cancel()
 		cell.elapsed = time.Since(start)
 		if err != nil && !cell.WarmupTimedOut {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			return fmt.Errorf("warm-up, %s: %w", cell.label(), err)
 		}
 	}
 	for queryIndex, vector := range vectors {
@@ -580,7 +749,7 @@ func evaluateRecallCells(ctx context.Context, seed recallSeed, index recallIndex
 	}
 	for i := range cells {
 		if len(cells[i].Observations) != len(vectors) {
-			return errors.New("incomplete recall cell")
+			return fmt.Errorf("%s: incomplete recall cell", cells[i].label())
 		}
 		cells[i].summarize()
 	}
@@ -672,7 +841,7 @@ func runRecallQuery(ctx context.Context, cells []recallCell, queryIndex int, ora
 				}
 				if openErr != nil {
 					if !recallTimedOut(openErr) {
-						return openErr
+						return fmt.Errorf("held-out query %d: prepare the exhaustive oracle: %w", queryIndex, openErr)
 					}
 					oracleUnavailable = true
 				}
@@ -686,7 +855,7 @@ func runRecallQuery(ctx context.Context, cells []recallCell, queryIndex int, ora
 				case err == nil:
 					row = observation
 				case !recallTimedOut(err):
-					return err
+					return recallCellError(queryIndex, cell, observation, err)
 				case rollbackFailed || snapshot.Conn().IsClosed() || snapshot.Conn().PgConn().TxStatus() != 'T':
 					// A timeout broke the snapshot. The immutable fixture lets us
 					// reopen it for the remaining cells within the query's budget.
@@ -768,6 +937,9 @@ func compareRecallConfigured(ctx context.Context, tx pgx.Tx, seed recallSeed, in
 	row.Score, err = compareRecallHits(ctx, tx, store.table, ground, chunks, k)
 	if err == nil && wantExact && row.Score.Strict != nil && *row.Score.Strict != 1 {
 		err = errors.New("configured exact ranking disagrees with the exhaustive oracle")
+	}
+	if err == nil {
+		err = checkRecallExactPlan(row)
 	}
 	return row, err
 }

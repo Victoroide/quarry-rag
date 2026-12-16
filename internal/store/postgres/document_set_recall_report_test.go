@@ -10,11 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/moby/moby/api/types/container"
@@ -179,6 +181,247 @@ func (tx *recallOracleTestTx) Rollback(context.Context) error {
 	return nil
 }
 
+// recallMeasureTestTx serves as a snapshot and as the savepoints inside it.
+type recallMeasureTestTx struct{ recallOracleTestTx }
+
+func (tx *recallMeasureTestTx) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+
+func (tx *recallMeasureTestTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+type recallTestRow struct {
+	plan []byte
+	err  error
+}
+
+func (r recallTestRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	if len(dest) != 1 {
+		return errors.New("unexpected scan destination count")
+	}
+	target, ok := dest[0].(*[]byte)
+	if !ok {
+		return errors.New("unexpected scan destination type")
+	}
+	*target = slices.Clone(r.plan)
+	return nil
+}
+
+type recallANNTestTx struct {
+	recallMeasureTestTx
+	execErr    error
+	explainRow recallTestRow
+	queryErr   error
+}
+
+func (tx *recallANNTestTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, tx.execErr
+}
+
+func (tx *recallANNTestTx) QueryRow(context.Context, string, ...any) pgx.Row {
+	return tx.explainRow
+}
+
+func (tx *recallANNTestTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	if tx.queryErr != nil {
+		return nil, tx.queryErr
+	}
+	return nil, errors.New("unexpected query")
+}
+
+func TestCompareRecallANNReportsOnlyObservedPath(t *testing.T) {
+	const index = "idx_chunk_vectors_recall_hnsw"
+	store := &VectorStore{table: "chunk_vectors"}
+	hnsw := recallANN{Method: "hnsw", Search: 40, Iteration: "strict_order", MaxScan: 20_000, MemoryMultiplier: 1}
+	cell := recallCell{K: 5, ANN: &hnsw}
+	resolved := recallGround{literal: "[1,0]"}
+	indexPlan := []byte(`[{"Plan":{"Node Type":"Index Scan","Relation Name":"chunk_vectors","Index Name":"` + index + `"}}]`)
+	seqPlan := []byte(`[{"Plan":{"Node Type":"Seq Scan","Relation Name":"chunk_vectors"}}]`)
+
+	t.Run("unknown method", func(t *testing.T) {
+		unknown := recallCell{K: 5, ANN: &recallANN{Method: "diskann", Search: 1, Iteration: "off"}}
+		row, err := compareRecallANN(t.Context(), nil, nil, recallGround{}, "", *unknown.ANN, 5)
+		require.Error(t, err)
+		require.Zero(t, row)
+		require.EqualError(t, recallCellError(2, &unknown, row, err), "held-out query 2, k 5: unknown pgvector recall method")
+	})
+
+	t.Run("set_config error", func(t *testing.T) {
+		applyErr := &pgconn.PgError{Code: "42704", Message: "unrecognized configuration parameter"}
+		tx := &recallANNTestTx{execErr: applyErr}
+		row, err := compareRecallANN(t.Context(), tx, store, resolved, index, hnsw, 5)
+		require.ErrorIs(t, err, applyErr)
+		require.Zero(t, row)
+		require.EqualError(t, recallCellError(2, &cell, row, err),
+			"held-out query 2, "+cell.label()+": "+applyErr.Error())
+	})
+
+	t.Run("unresolved filter", func(t *testing.T) {
+		tx := &recallANNTestTx{}
+		unresolved := recallGround{literal: "[1,0]", filter: domain.VectorFilter{DocumentIDs: []string{}}}
+		row, err := compareRecallANN(t.Context(), tx, store, unresolved, index, hnsw, 5)
+		require.Error(t, err)
+		require.Zero(t, row)
+		require.EqualError(t, recallCellError(2, &cell, row, err),
+			"held-out query 2, "+cell.label()+": ANN comparison requires a resolved filter")
+	})
+
+	t.Run("explain error", func(t *testing.T) {
+		explainErr := errors.New("explain failed")
+		tx := &recallANNTestTx{explainRow: recallTestRow{err: explainErr}}
+		row, err := compareRecallANN(t.Context(), tx, store, resolved, index, hnsw, 5)
+		require.ErrorIs(t, err, explainErr)
+		require.Zero(t, row)
+		require.EqualError(t, recallCellError(2, &cell, row, err),
+			"held-out query 2, "+cell.label()+": explain failed")
+	})
+
+	t.Run("invalid explain JSON", func(t *testing.T) {
+		tx := &recallANNTestTx{explainRow: recallTestRow{plan: []byte(`[{}]`)}}
+		row, err := compareRecallANN(t.Context(), tx, store, resolved, index, hnsw, 5)
+		require.Error(t, err)
+		require.Zero(t, row)
+		require.EqualError(t, recallCellError(2, &cell, row, err),
+			"held-out query 2, "+cell.label()+": invalid PostgreSQL EXPLAIN JSON")
+	})
+
+	t.Run("scan error on index path", func(t *testing.T) {
+		scanErr := errors.New("scan failed")
+		tx := &recallANNTestTx{explainRow: recallTestRow{plan: indexPlan}, queryErr: scanErr}
+		row, err := compareRecallANN(t.Context(), tx, store, resolved, index, hnsw, 5)
+		require.ErrorIs(t, err, scanErr)
+		require.Equal(t, recallObservation{Path: "hnsw", Status: SearchStatusError}, row)
+		require.EqualError(t, recallCellError(2, &cell, row, err),
+			"held-out query 2, "+cell.label()+", path hnsw, status error: scan failed")
+	})
+
+	t.Run("scan error on non-ANN path", func(t *testing.T) {
+		scanErr := errors.New("scan failed")
+		tx := &recallANNTestTx{explainRow: recallTestRow{plan: seqPlan}, queryErr: scanErr}
+		row, err := compareRecallANN(t.Context(), tx, store, resolved, index, hnsw, 5)
+		require.ErrorIs(t, err, scanErr)
+		require.Equal(t, recallObservation{Path: recallNonANN, Status: SearchStatusError}, row)
+		require.EqualError(t, recallCellError(2, &cell, row, err),
+			"held-out query 2, "+cell.label()+", path exact/non-ann, status error: scan failed")
+	})
+
+	t.Run("forced unavailable skips scan", func(t *testing.T) {
+		forced := hnsw
+		forced.Forced = true
+		tx := &recallANNTestTx{explainRow: recallTestRow{plan: seqPlan}, queryErr: errors.New("scan must not run")}
+		row, err := compareRecallANN(t.Context(), tx, store, resolved, index, forced, 5)
+		require.NoError(t, err)
+		require.Equal(t, recallObservation{Path: recallUnavailable, Status: SearchStatusOK}, row)
+	})
+}
+
+func TestRecallCellErrorNamesTheCell(t *testing.T) {
+	high, low, lower := 0.98, 0.5, 1.0/3
+	configured := recallCell{Set: recallSelection{Eligible: 200}, K: 50, Threshold: new(1000)}
+	forced := recallCell{Set: recallSelection{Eligible: 30_000}, K: 50,
+		ANN: &recallANN{Method: "hnsw", Search: 200, Iteration: "strict_order", MaxScan: 20_000, MemoryMultiplier: 1, Forced: true}}
+	probes := recallCell{Set: recallSelection{Eligible: 3}, K: 5,
+		ANN: &recallANN{Method: "ivfflat", Search: 10, Iteration: "relaxed_order", MaxScan: 100}}
+	const forcedLabel = "k 50, hnsw ef_search 200, iterative_scan strict_order, max_scan_tuples 20000, " +
+		"scan_mem_multiplier 1, sequential scans off"
+	const probesLabel = "k 5, ivfflat probes 10, iterative_scan relaxed_order, max_probes 100"
+	for _, test := range []struct {
+		name string
+		cell recallCell
+		row  recallObservation
+		want string
+	}{
+		{"configured threshold", configured,
+			recallObservation{Status: SearchStatusOK, Path: "exact", Score: &recallScore{Returned: 50, Strict: &high, TieAware: &high}},
+			"k 50, configured threshold 1000, path exact, status ok, strict recall 0.98, tie-aware recall 0.98, returned 50 of 200 eligible"},
+		{"forced HNSW without the index", forced,
+			recallObservation{Status: SearchStatusPartial, Path: recallNonANN, Score: &recallScore{Returned: 49, Strict: &low, TieAware: &lower}},
+			forcedLabel + ", path exact/non-ann, status partial, strict recall 0.5, tie-aware recall 0.3333333333333333, returned 49 of 30000 eligible"},
+		{"IVFFlat without a score", probes, recallObservation{Status: SearchStatusOK, Path: "ivfflat"},
+			probesLabel + ", path ivfflat, status ok"},
+		{"empty scope", recallCell{K: 50, Threshold: new(0)},
+			recallObservation{Status: SearchStatusOK, Path: "hnsw", Score: &recallScore{}},
+			"k 50, configured threshold 0, path hnsw, status ok, strict recall null, tie-aware recall null, returned 0 of 0 eligible"},
+		{"no observed path", probes, recallObservation{Status: SearchStatusError}, probesLabel},
+		{"cell without settings", recallCell{K: 5}, recallObservation{}, "k 5"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failure := errors.New("check failed")
+			err := recallCellError(7, &test.cell, test.row, failure)
+			require.ErrorIs(t, err, failure)
+			require.EqualError(t, err, "held-out query 7, "+test.want+": check failed")
+		})
+	}
+}
+
+func TestRunRecallQueryNamesFailingCell(t *testing.T) {
+	t.Run("comparison", func(t *testing.T) {
+		cells := []recallCell{
+			{Set: recallSelection{Eligible: 200}, K: 50, Threshold: new(1000)},
+			{Set: recallSelection{Eligible: 200}, K: 10, ANN: &recallANN{Method: "hnsw", Search: 40, Iteration: "off", MaxScan: 20_000, MemoryMultiplier: 1}},
+		}
+		failure := errors.New("configured exact ranking disagrees with the exhaustive oracle")
+		value := 0.98
+		err := runRecallQuery(t.Context(), cells, 3, recallOracleBudget, func(context.Context) (pgx.Tx, error) {
+			return &recallMeasureTestTx{}, nil
+		}, func(_ context.Context, _ pgx.Tx, cell *recallCell) (recallObservation, error) {
+			if cell.ANN != nil {
+				return recallObservation{Status: SearchStatusOK}, nil
+			}
+			return recallObservation{Status: SearchStatusOK, Path: "exact",
+				Score: &recallScore{Returned: 50, Strict: &value, TieAware: &value}}, failure
+		})
+		require.ErrorIs(t, err, failure)
+		require.EqualError(t, err, "held-out query 3, k 50, configured threshold 1000, path exact, status ok, "+
+			"strict recall 0.98, tie-aware recall 0.98, returned 50 of 200 eligible: "+failure.Error())
+		require.Equal(t, []recallObservation{{Status: SearchStatusOK}}, cells[1].Observations)
+		require.Empty(t, cells[0].Observations)
+	})
+
+	t.Run("oracle preparation", func(t *testing.T) {
+		err := runRecallQuery(t.Context(), []recallCell{{K: 5}}, 3, recallOracleBudget, func(context.Context) (pgx.Tx, error) {
+			return nil, &pgconn.PgError{Code: "42P01"}
+		}, func(context.Context, pgx.Tx, *recallCell) (recallObservation, error) {
+			t.Fatal("comparison ran without a prepared oracle")
+			return recallObservation{}, nil
+		})
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		require.ErrorContains(t, err, "held-out query 3: prepare the exhaustive oracle: ")
+	})
+}
+
+func TestEvaluateRecallCellsNamesFailingCell(t *testing.T) {
+	seed := recallSeed{f: &recallFixture{store: &VectorStore{table: "chunk_vectors"}}}
+	vectors := make([][]float32, recallMeasurements)
+	// The store rejects a top k above its limit before it reaches a connection.
+	rejected := func() []recallCell { return []recallCell{{K: 10_001, Threshold: new(0)}} }
+
+	t.Run("warm-up", func(t *testing.T) {
+		err := evaluateRecallCells(t.Context(), seed, recallIndexReport{}, vectors, rejected())
+		require.EqualError(t, err, "warm-up, k 10001, configured threshold 0: postgres: topK must not exceed 10000")
+	})
+
+	t.Run("canceled warm-up stays bare", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := evaluateRecallCells(ctx, seed, recallIndexReport{}, vectors, rejected())
+		require.EqualError(t, err, "postgres: topK must not exceed 10000")
+	})
+
+	t.Run("incomplete cell", func(t *testing.T) {
+		// A cell without budget left records a timeout for every query, so one
+		// earlier sample leaves it with more samples than queries.
+		cells := []recallCell{{K: 50, ANN: &recallANN{Method: "ivfflat", Search: 10, Iteration: "off", MaxScan: 100},
+			Observations: []recallObservation{recallTimeoutObservation()}, elapsed: recallCellBudget}}
+		err := evaluateRecallCells(t.Context(), seed, recallIndexReport{}, vectors, cells)
+		require.EqualError(t, err, "k 50, ivfflat probes 10, iterative_scan off, max_probes 100: incomplete recall cell")
+	})
+}
+
 func TestRecallOptInAndPublication(t *testing.T) {
 	for _, value := range []string{"", "0", "true", "2"} {
 		paths, enabled, err := getRecallPaths(func(key string) string {
@@ -205,17 +448,19 @@ func TestRecallOptInAndPublication(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	const name = "complete.json"
 	path := filepath.Join(dir, name)
-	want := recallReport{Version: 1}
+	want := recallReport{Version: 2, recallRecommendation: recallRecommendation{Reason: recallReasonNoBaseline, Candidates: 1}}
 	require.NoError(t, absentRecallDestination(path))
 	require.NoError(t, publishRecallReport(ctx, path, want))
 	before, err := root.ReadFile(name)
 	require.NoError(t, err)
+	require.Contains(t, string(before), `"recommendation_reason": "no_verified_hnsw_baseline"`)
+	require.Contains(t, string(before), `"recommended_exact_scope_max": 0`)
 	var actual recallReport
 	require.NoError(t, json.Unmarshal(before, &actual))
 	require.Equal(t, want, actual)
 
 	require.Error(t, absentRecallDestination(path))
-	require.Error(t, publishRecallReport(ctx, path, recallReport{Version: 2}))
+	require.Error(t, publishRecallReport(ctx, path, recallReport{Version: 3}))
 	after, err := root.ReadFile(name)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
@@ -271,12 +516,149 @@ func TestRecallMatrixAndThresholdGrouping(t *testing.T) {
 	}
 	exact.summarize()
 	report := recallReport{Layouts: []recallLayout{{Indexes: []recallIndexReport{{Cells: []recallCell{baseline, exact}}}}}}
-	require.Equal(t, 100, recommendRecallThreshold(report.thresholdEvidence()))
+	require.Equal(t, 100, recommendRecallThreshold(report.thresholdEvidence()).Cutoff)
 	exact.Observations = append(exact.Observations[:recallMeasurements-1], recallTimeoutObservation())
 	exact.summarize()
 	exact.Set.Label = "correlated"
 	report.Layouts = append(report.Layouts, recallLayout{Indexes: []recallIndexReport{{Cells: []recallCell{exact}}}})
-	require.Zero(t, recommendRecallThreshold(report.thresholdEvidence()), "a timeout in another layout disqualifies the threshold")
+	require.Zero(t, recommendRecallThreshold(report.thresholdEvidence()).Cutoff, "a timeout in another layout disqualifies the threshold")
+}
+
+func TestRecallPlanClass(t *testing.T) {
+	for _, test := range []struct {
+		paths map[string]int
+		want  string
+	}{
+		{map[string]int{"hnsw": 30}, recallPlanANN},
+		{map[string]int{"ivfflat": 5, "unknown": 25}, recallPlanANN},
+		{map[string]int{recallNonANN: 30}, recallPlanExact},
+		{map[string]int{string(SearchStrategyExact): 30}, recallPlanExact},
+		{map[string]int{string(SearchStrategyExact): 10, recallNonANN: 20}, recallPlanExact},
+		{map[string]int{"hnsw": 2, recallNonANN: 28}, recallPlanMixed},
+		{map[string]int{"hnsw": 1, recallUnavailable: 29}, recallPlanMixed},
+		{map[string]int{recallNonANN: 1, recallUnavailable: 29}, recallPlanMixed},
+		{map[string]int{"hnsw": 0, recallNonANN: 30}, recallPlanExact},
+		{map[string]int{recallUnavailable: 30}, recallPlanUnavailable},
+		{map[string]int{recallUnavailable: 1, "unknown": 29}, recallPlanUnavailable},
+		{map[string]int{"unknown": 30}, recallPlanUnmeasured},
+		{map[string]int{}, recallPlanUnmeasured},
+		{nil, recallPlanUnmeasured},
+	} {
+		require.Equal(t, test.want, recallPlanClass(test.paths), "%v", test.paths)
+	}
+
+	cell := recallCell{Observations: []recallObservation{
+		{Path: "hnsw", Score: &recallScore{Strict: new(.9)}}, recallTimeoutObservation(),
+	}}
+	cell.summarize()
+	require.Equal(t, recallPlanANN, cell.PlanClass, "a timeout does not change the class")
+}
+
+func TestRecallIndexWithoutVerifiedANN(t *testing.T) {
+	exactCell := func(threshold *int, eligible int, rows ...recallObservation) recallCell {
+		cell := recallCell{Set: recallSelection{Eligible: eligible}, K: 50, Threshold: threshold, Observations: rows}
+		if threshold == nil {
+			cell.ANN = &recallANN{Method: "hnsw"}
+		}
+		cell.summarize()
+		return cell
+	}
+	nonANN := recallObservation{Path: recallNonANN, Status: SearchStatusOK, Score: &recallScore{Strict: new(1.0), TieAware: new(1.0)}}
+	configured := recallObservation{Path: string(SearchStrategyExact), Status: SearchStatusOK, Score: &recallScore{Strict: new(1.0)}}
+	verified := recallObservation{Path: "hnsw", Status: SearchStatusOK, Score: &recallScore{Strict: new(.8), TieAware: new(.8)}}
+	emptyScope := recallObservation{Path: "hnsw", Status: SearchStatusOK, Score: &recallScore{}}
+
+	for _, test := range []struct {
+		name     string
+		cells    []recallCell
+		status   string
+		verified int
+		timeouts int
+		classes  map[string]int
+	}{
+		{"every sample on an exact plan", []recallCell{exactCell(nil, 10, nonANN, nonANN), exactCell(new(0), 10, nonANN, nonANN)},
+			recallANNNotChosen, 0, 0, map[string]int{recallPlanExact: 2}},
+		{"one verified sample", []recallCell{exactCell(nil, 10, nonANN, verified), exactCell(nil, 10, nonANN)},
+			recallANNVerified, 1, 0, map[string]int{recallPlanMixed: 1, recallPlanExact: 1}},
+		{"an index plan on an empty scope verifies nothing", []recallCell{exactCell(nil, 0, emptyScope), exactCell(nil, 10, nonANN)},
+			recallANNNotChosen, 0, 0, map[string]int{recallPlanANN: 1, recallPlanExact: 1}},
+		{"a timed-out ANN sample leaves the plan undetermined", []recallCell{exactCell(nil, 10, nonANN, recallTimeoutObservation())},
+			recallANNUndetermined, 0, 1, map[string]int{recallPlanExact: 1}},
+		{"a timeout in configured exact search is no plan choice", []recallCell{
+			exactCell(new(100), 100, configured, recallTimeoutObservation()), exactCell(nil, 100, nonANN)},
+			recallANNNotChosen, 0, 0, map[string]int{recallPlanExact: 2}},
+		{"a timeout in configured HNSW search may hide the index", []recallCell{
+			exactCell(new(100), 101, nonANN, recallTimeoutObservation()), exactCell(new(0), 100, recallTimeoutObservation())},
+			recallANNUndetermined, 0, 2, map[string]int{recallPlanExact: 1, recallPlanUnmeasured: 1}},
+		{"a verified sample settles the status despite timeouts", []recallCell{exactCell(nil, 10, verified, recallTimeoutObservation())},
+			recallANNVerified, 1, 1, map[string]int{recallPlanANN: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			index := recallIndexReport{Method: "hnsw", Cells: test.cells}
+			finishRecallIndex(&index)
+			require.Equal(t, test.status, index.ANNStatus)
+			require.Equal(t, test.verified, index.VerifiedANN)
+			require.Equal(t, test.timeouts, index.PlanTimeouts)
+			require.Equal(t, test.classes, index.PlanClasses)
+			note := recallANNStatusNote(index)
+			if test.status == recallANNVerified {
+				require.Empty(t, note)
+			} else {
+				require.Contains(t, note, " sample with eligible chunks used the index", "an empty scope verifies nothing")
+			}
+		})
+	}
+}
+
+// The threshold reason reads only the default-threshold baseline at k=50 of
+// each included set, so it says nothing about the set's other cells: here the
+// forced cell and the k=5 baseline run on the index, which is verified, while
+// the k=50 baseline runs exact plans and the cutoff is 0 for lack of a
+// verified baseline.
+func TestRecallBaselineReasonIgnoresOtherCells(t *testing.T) {
+	set := recallSelection{Label: "hash", Members: 200, Eligible: 200}
+	cell := func(k int, ann *recallANN, threshold *int, row recallObservation) recallCell {
+		c := recallCell{Set: set, K: k, ANN: ann, Threshold: threshold}
+		for range recallMeasurements {
+			c.Observations = append(c.Observations, row)
+		}
+		c.summarize()
+		return c
+	}
+	onIndex := recallObservation{Path: "hnsw", Status: SearchStatusOK, Latency: new(time.Millisecond),
+		Score: &recallScore{Strict: new(.9), TieAware: new(.9)}}
+	nonANN := recallObservation{Path: recallNonANN, Status: SearchStatusOK, Latency: new(time.Millisecond),
+		Score: &recallScore{Strict: new(1.0), TieAware: new(1.0)}}
+	configured := recallObservation{Path: string(SearchStrategyExact), Status: SearchStatusOK, Latency: new(time.Millisecond),
+		Score: &recallScore{Strict: new(1.0)}}
+	index := recallIndexReport{Method: "hnsw", Cells: []recallCell{
+		cell(50, &recallANN{Method: "hnsw", Search: 200, Iteration: "strict_order"}, nil, onIndex),
+		cell(5, nil, new(0), onIndex),
+		cell(50, nil, new(0), nonANN),
+		cell(50, nil, new(1000), configured),
+	}}
+	finishRecallIndex(&index)
+	require.Equal(t, recallANNVerified, index.ANNStatus)
+	require.Equal(t, 2*recallMeasurements, index.VerifiedANN)
+	require.Equal(t, map[string]int{recallPlanANN: 2, recallPlanExact: 2}, index.PlanClasses)
+
+	report := recallReport{Layouts: []recallLayout{{Indexes: []recallIndexReport{index}}}}
+	require.Equal(t, recallRecommendation{Reason: recallReasonNoBaseline, Candidates: 1, BaselineSamples: recallMeasurements},
+		recommendRecallThreshold(report.thresholdEvidence()))
+}
+
+func TestRecallExactPlanMatchesOracle(t *testing.T) {
+	score := func(strict, tieAware float64) *recallScore {
+		return &recallScore{Strict: new(strict), TieAware: new(tieAware)}
+	}
+	require.NoError(t, checkRecallExactPlan(recallObservation{Path: recallNonANN, Score: score(1, 1)}))
+	require.NoError(t, checkRecallExactPlan(recallObservation{Path: recallNonANN, Score: score(.98, 1)}),
+		"a chunk tied across rank k is a correct exact result")
+	require.ErrorContains(t, checkRecallExactPlan(recallObservation{Path: recallNonANN, Score: score(.98, .98)}),
+		"non-ANN plan disagrees with the exhaustive oracle")
+	require.NoError(t, checkRecallExactPlan(recallObservation{Path: recallNonANN, Score: &recallScore{}}), "empty scope")
+	require.NoError(t, checkRecallExactPlan(recallObservation{Path: "hnsw", Score: score(.8, .8)}))
+	require.NoError(t, checkRecallExactPlan(recallObservation{Path: recallUnavailable}))
 }
 
 type recallContainerInfo struct {

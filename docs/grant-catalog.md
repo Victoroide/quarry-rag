@@ -647,23 +647,35 @@ must select exact search, have perfect strict recall, have zero timeouts, and
 meet a p95 full-query latency of 50 ms or less. At least one of those cells
 must have mean strict recall below 0.95 on verified HNSW plans at the default
 threshold. The evaluation reports the largest passing cutoff, or 0 when
-none passes. The 50 ms budget is a reference for the fixture. Profile the
-same rule with deployment data and its latency budget.
+none passes. It also reports the reason, with the cell and sample counts
+behind it: no included cell, a passing cutoff, no verified HNSW plan at the
+default threshold for any included cell, verified HNSW recall of at least
+0.95 at the default threshold for every included cell, default-threshold
+baselines only partly from verified HNSW plans, or exact search that misses
+a requirement. A cutoff of 0 for lack of verified HNSW plans means that no
+completed default-threshold sample at k=50 of those sets ran on the index,
+because the planner chose another plan or the samples timed out. It does not
+show that HNSW recall is sufficient. The 50 ms budget is a reference for the
+fixture. Profile the same rule with deployment data and its latency budget.
 
 The default is 0. The reference evaluation, on 200,000 documents of
-Qdrant-FineWeb-10B with one chunk per document, publishes no cutoff. The
-planner runs an exact plan for the production search statement with the
-200-member and 100,000-member sets, even with `enable_seqscan` off. It starts
-from the members of the document set, reads their chunks through the document
-index and sorts by distance, so it never uses the HNSW index. No cell of the
-15 sets had a verified HNSW plan. The evaluation requires at least one
-verified ANN plan per index and fails without one, so it reports no recall
-for set-scoped searches. Loading the corpus, creating the sets and building
-the HNSW index took about four minutes. All 15 sets of that layout then
-completed at 31 queries per cell, from 8 seconds for the empty set to 11
-minutes for a 100,000-member set, and the evaluation stopped 38 minutes
-after it started. The failure stopped the evaluation before the IVFFlat index
-and the second layout.
+Qdrant-FineWeb-10B, publishes a cutoff of 0 with the reason
+`no_verified_hnsw_baseline`: none of the 1,922 default-threshold baseline
+samples of its 62 included cells ran on the HNSW index. The planner runs an
+exact plan for the production search statement with the 200-member and
+100,000-member sets, even with `enable_seqscan` off. It starts from the
+members of the document set, reads their chunks through the document index
+and sorts by distance, so it never uses the HNSW index. In both layouts, every
+natural and configured cell is `exact` and every forced cell is
+`unavailable`: 405 and 180 of the 585 HNSW cells, 180 and 180 of the 360
+IVFFlat cells. Both indexes report `not_chosen` in both layouts, and no
+sample timed out. At k=50 and the default threshold, the exact plans had a
+p50 of 7 to 8 ms and a p95 of 7 to 19 ms with 200 members, 158 to 197 ms and
+191 to 346 ms with 20,000 members, and 614 to 828 ms and 707 to 1,140 ms with
+100,000 members, across both layouts, both sample types and two runs. From
+20,000 members they exceed the 50 ms reference. Each run took just under two
+hours, of which loading the corpus, creating the sets and building the first
+HNSW index took about four minutes.
 
 ## Assign historical documents
 

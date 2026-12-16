@@ -121,6 +121,18 @@ SELECT id::text,document_id,chunk_index,'guide',text,token_count,'[1,0,0]'::vect
 	_, err = f.serving.Pool.Exec(t.Context(), "SELECT 1 FROM grant_catalog_document_set_members")
 	requireSQLState(t, err, "42501")
 
+	control := recallANN{Method: "hnsw", Search: 40, Iteration: "off", MaxScan: 20_000, MemoryMultiplier: 1}
+	t.Run("control statement uses the ANN index", func(t *testing.T) {
+		seed := recallSeed{f: f, indexed: indexed}
+		index := recallIndexReport{Name: f.hnswName(), Method: "hnsw"}
+		require.NoError(t, verifyRecallControl(t.Context(), seed, index, control, retrievalQuery))
+	})
+	t.Run("control statement without the index fails", func(t *testing.T) {
+		seed := recallSeed{f: f, indexed: indexed}
+		index := recallIndexReport{Name: f.hnswName() + "_missing", Method: "hnsw"}
+		require.ErrorContains(t, verifyRecallControl(t.Context(), seed, index, control, retrievalQuery),
+			"control statement does not use the hnsw index "+index.Name)
+	})
 	t.Run("configured evaluation with one connection in the DSN", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -169,6 +181,56 @@ SELECT id::text,document_id,chunk_index,'guide',text,token_count,'[1,0,0]'::vect
 		eligible, err := probeRecall(ctx, tx, f.store.table, indexed, filter)
 		require.NoError(t, err)
 		require.Zero(t, eligible)
+		return nil
+	}))
+
+	t.Run("exact plan with a tie across rank k", func(t *testing.T) {
+		testRecallExactPlanTie(t, p, f)
+	})
+}
+
+// Two members share an embedding at rank k, so either is a correct exact
+// result. The oracle keeps the smaller chunk ID; production need not.
+func testRecallExactPlanTie(t *testing.T, p *retrievalFixture, f *recallFixture) {
+	ctx := t.Context()
+	nearest, _ := p.complete(t, p.owner, "tie nearest", []float32{1, 0, 0})
+	tiedFirst, _ := p.complete(t, p.owner, "tie first", []float32{.6, .8, 0})
+	tiedSecond, _ := p.complete(t, p.owner, "tie second", []float32{.6, .8, 0})
+	farther, _ := p.complete(t, p.owner, "tie farther", []float32{0, 1, 0})
+	set := p.createSet(t, p.owner, "", nearest, tiedFirst, tiedSecond, farther)
+	filter := recallFilter(p.owner, p.setRef(set))
+	var indexed int
+	require.NoError(t, f.owner.Pool.QueryRow(ctx, "SELECT count(*) FROM chunk_vectors").Scan(&indexed))
+	require.NoError(t, inRecallSnapshot(ctx, f.serving, func(tx pgx.Tx) error {
+		ground, err := buildRecallGround(ctx, tx, f.store, retrievalQuery, indexed, filter)
+		require.NoError(t, err)
+		require.Len(t, ground.chunks, 4)
+		require.Equal(t, []string{nearest}, documentIDs(ground.chunks[:1]))
+		require.ElementsMatch(t, []string{tiedFirst, tiedSecond}, documentIDs(ground.chunks[1:3]))
+		const k = 2
+		for _, test := range []struct {
+			name    string
+			chunks  []domain.ScoredChunk
+			strict  float64
+			matches bool
+		}{
+			{"oracle order", ground.chunks[:2], 1, true},
+			{"other tied chunk", []domain.ScoredChunk{ground.chunks[0], ground.chunks[2]}, .5, true},
+			{"farther chunk", []domain.ScoredChunk{ground.chunks[0], ground.chunks[3]}, .5, false},
+		} {
+			score, scoreErr := compareRecallHits(ctx, tx, f.store.table, ground, test.chunks, k)
+			require.NoError(t, scoreErr, test.name)
+			require.Equal(t, test.strict, *score.Strict, test.name)
+			checkErr := checkRecallExactPlan(recallObservation{Path: recallNonANN, Score: score})
+			if test.matches {
+				require.NoError(t, checkErr, test.name)
+			} else {
+				require.ErrorContains(t, checkErr, "non-ANN plan disagrees with the exhaustive oracle", test.name)
+			}
+		}
+		settings := recallANN{Method: "hnsw", Search: 40, Iteration: "off", MaxScan: 20_000, MemoryMultiplier: 1}
+		_, err = compareRecallANN(ctx, tx, f.store, ground, f.hnswName(), settings, k)
+		require.NoError(t, err, "a natural plan at the tie passes the exactness check")
 		return nil
 	}))
 }
