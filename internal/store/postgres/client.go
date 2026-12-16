@@ -167,8 +167,17 @@ func poolConfig(url string) (*pgxpool.Config, error) {
 	if _, ok := connection.RuntimeParams["pool_max_conns"]; !ok {
 		config.MaxConns = 16
 	}
-	if config.ConnConfig.RuntimeParams["statement_timeout"] == "" {
-		config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
+	// A statement_timeout connection setting wins over options and the default,
+	// because PostgreSQL applies it after the options switches. A timeout set only
+	// in options (or PGOPTIONS) replaces the default. An empty value counts as
+	// absent.
+	params := config.ConnConfig.RuntimeParams
+	switch {
+	case params["statement_timeout"] != "":
+	case serverOptionsSet(params["options"], "statement_timeout"):
+		delete(params, "statement_timeout")
+	default:
+		params["statement_timeout"] = "30000"
 	}
 	config.ConnConfig.DialFunc = addressFreeDial(config.ConnConfig.DialFunc)
 	// A startup parameter overrides the client encoding of the role, the
