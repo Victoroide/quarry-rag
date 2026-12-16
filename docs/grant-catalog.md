@@ -650,7 +650,20 @@ threshold. The evaluation reports the largest passing cutoff, or 0 when
 none passes. The 50 ms budget is a reference for the fixture. Profile the
 same rule with deployment data and its latency budget.
 
-The default is 0. Reference corpus measurements are pending.
+The default is 0. The reference evaluation, on 200,000 documents of
+Qdrant-FineWeb-10B with one chunk per document, publishes no cutoff. The
+planner runs an exact plan for the production search statement with the
+200-member and 100,000-member sets, even with `enable_seqscan` off. It starts
+from the members of the document set, reads their chunks through the document
+index and sorts by distance, so it never uses the HNSW index. No cell of the
+15 sets had a verified HNSW plan. The evaluation requires at least one
+verified ANN plan per index and fails without one, so it reports no recall
+for set-scoped searches. Loading the corpus, creating the sets and building
+the HNSW index took about four minutes. All 15 sets of that layout then
+completed at 31 queries per cell, from 8 seconds for the empty set to 11
+minutes for a 100,000-member set, and the evaluation stopped 38 minutes
+after it started. The failure stopped the evaluation before the IVFFlat index
+and the second layout.
 
 ## Assign historical documents
 
