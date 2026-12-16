@@ -59,17 +59,17 @@ type markdownSection struct {
 // labeled console or shell-session are problems because their prompts would
 // need stripping; unlabeled fenced blocks, indented code blocks, HTML pre
 // blocks and fenced code blocks inside a block quote are problems. Raw HTML, in
-// an HTML block, a heading or inline text, that ends inside an HTML comment, or
-// an HTML block that ends inside a tag, is a problem because the page hides
-// what follows it or reads it as part of the tag: inside the section it is
-// reported after the heading, and earlier in the document at the heading. A
-// fence without a closing fence line is reported as unclosed (and its body is
-// still collected when it has a script language). Blocks with any other label
-// are skipped. Checklist items are list items whose first block is a paragraph
-// starting with [ ], [x] or [X] followed by a space, a tab or the line end;
-// every inline code span inside a checklist item (including its nested items
-// and later paragraphs, excluding image alternative text) is collected in
-// order. source names the document in problems.
+// an HTML block, a heading or inline text, that ends inside an HTML comment or
+// a tag is a problem because the page hides what follows it or reads it as part
+// of the tag: inside the section it is reported after the heading, and earlier
+// in the document at the heading. A fence without a closing fence line is
+// reported as unclosed (and its body is still collected when it has a script
+// language). Blocks with any other label are skipped. Checklist items are list
+// items whose first block is a paragraph starting with [ ], [x] or [X] followed
+// by a space, a tab or the line end; every inline code span inside a checklist
+// item (including its nested items and later paragraphs, excluding image
+// alternative text) is collected in order. source names the document in
+// problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -132,8 +132,11 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			}
 			// The heading text is not walked, but its raw HTML reaches the
 			// page like raw HTML anywhere else.
-			if inlineHTMLLeftOpen(src, v) {
+			if inlineHTMLLeftOpen(src, v, htmlCommentLeftOpen) {
 				commentLeftOpen()
+			}
+			if inlineHTMLLeftOpen(src, v, htmlTagLeftOpen) {
+				tagLeftOpen()
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.FencedCodeBlock:
@@ -189,8 +192,12 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.RawHTML:
-			if htmlCommentLeftOpen(rawHTMLText(src, v)) {
+			raw := rawHTMLText(src, v)
+			if htmlCommentLeftOpen(raw) {
 				commentLeftOpen()
+			}
+			if htmlTagLeftOpen(raw) {
+				tagLeftOpen()
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.Image:
@@ -285,9 +292,9 @@ func rawHTMLText(src []byte, raw *ast.RawHTML) []byte {
 	return text
 }
 
-// inlineHTMLLeftOpen reports whether inline raw HTML under n, outside image
-// text, ends inside an HTML comment.
-func inlineHTMLLeftOpen(src []byte, n ast.Node) bool {
+// inlineHTMLLeftOpen reports whether leftOpen holds for any inline raw HTML
+// under n outside image text.
+func inlineHTMLLeftOpen(src []byte, n ast.Node, leftOpen func([]byte) bool) bool {
 	open := false
 	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -297,7 +304,7 @@ func inlineHTMLLeftOpen(src []byte, n ast.Node) bool {
 		case *ast.Image:
 			return ast.WalkSkipChildren, nil
 		case *ast.RawHTML:
-			if htmlCommentLeftOpen(rawHTMLText(src, v)) {
+			if leftOpen(rawHTMLText(src, v)) {
 				open = true
 				return ast.WalkStop, nil
 			}
@@ -2128,6 +2135,64 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:      "## Checks\n<div>\n</>\n<!x>\n</div>\n\n- [ ] b `make vet`\n",
 			wantSpans: []string{"make vet"},
 		},
+		row{
+			name:         "a tag left open by an inline processing instruction is refused",
+			text:         "## Checks\n- [ ] a <? x > <i title=\"y ?>\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open by an inline cdata section is refused",
+			text:         "## Checks\n- [ ] a <![CDATA[ x > <i title=\"y ]]>\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open by an inline comment ended by --!> is refused",
+			text:         "## Checks\n- [ ] a <!-- x --!> <i title=\"y -->\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open by inline html in link text is refused",
+			text:         "## Checks\n- [ ] [<? x > <i title=\"y ?>](u) `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open by inline html in a table cell is refused",
+			text:         "## Checks\n| a |\n| - |\n| <? x > <i title=\"y ?> |\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open in a setext heading in the section is refused",
+			text:         "## Checks\nt <? x > <i title=\"y ?>\n---\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag after ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open by inline html before the section is refused",
+			text:         "## Other\n- a <? x > <i title=\"y ?>\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag before ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:         "a tag left open in a heading before the section is refused",
+			text:         "## Other <? x > <i title=\"y ?>\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML tag before ## Checks; close any open quote and end it with >"},
+		},
+		row{
+			name:      "a closed inline tag is not refused",
+			text:      "## Checks\n- [ ] a <span title=\"x\">s</span> `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "an inline tag without its closing quote is text",
+			text:      "## Checks\n- [ ] a <span title=\"x `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
 	)
 	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<pre>"} {
 		var probs []string
@@ -2513,6 +2578,16 @@ func TestReadMarkdownTree(t *testing.T) {
 		require.Equal(t, []string{"make vet"}, tree.spans)
 		require.Len(t, flat.problems, 1, "%v", flat.problems)
 		require.Contains(t, flat.problems[0], "unclosed HTML tag before ## Checks; close any open quote and end it with >")
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed HTML tag after ## Checks; close any open quote and end it with >")
+	})
+	t.Run("a tag left open in a subsection heading hides only the tree's rest", func(t *testing.T) {
+		text := "## Checks\n- [ ] a `make vet`\n### S <? x > <i title=\"y ?>\n- [ ] b `make lint`\n"
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		require.Equal(t, []string{"make vet"}, flat.spans)
+		require.Empty(t, flat.problems)
+		require.Equal(t, []string{"make vet", "make lint"}, tree.spans)
 		require.Len(t, tree.problems, 1, "%v", tree.problems)
 		require.Contains(t, tree.problems[0], "unclosed HTML tag after ## Checks; close any open quote and end it with >")
 	})
