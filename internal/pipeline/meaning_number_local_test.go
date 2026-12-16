@@ -68,6 +68,7 @@ func TestLocalNumberReplacementBoundaries(t *testing.T) {
 		{"line breaks read as spaces", "Section\n4.2 requires\nsignoff.", "Section 2.4 requires signoff.", true},
 		{"leading zeroes are values", "Section 04.2 requires signoff.", "Section 4.2 requires signoff.", true},
 		{"grouping is part of the value", "Send 1,200 units to depot.", "Send 12,00 units to depot.", true},
+		{"thousands separators swapped", "Send 1,000 units. Keep 2,000 units. Done.", "Send 2,000 units. Keep 1,000 units. Done.", true},
 		{"script digits are not folded", "Section ४.२ requires signoff.", "Section २.४ requires signoff.", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -448,6 +449,18 @@ func TestLocalNumberReplacementClauses(t *testing.T) {
 		{"signed list items reordered", "Range -5, 10 and 15 here. End.", "Range 10, -5 and 15 here. End.", false},
 		{"value moved to another labeled list", "Fees 10, 20. Taxes 30, 40. End.", "Fees 10, 40. Taxes 30, 20. End.", true},
 		{"unspaced unlabeled items reordered", "Fee 10;20;30; end", "Fee 20;10;30; end", false},
+		{"tight semicolon rows reordered", "Fee 77;Fee 96;Fee 31; Done.", "Fee 96;Fee 77;Fee 31; Done.", false},
+		{"tight comma rows reordered", "Fee 77,Fee 96,Fee 31, Done.", "Fee 96,Fee 77,Fee 31, Done.", false},
+		{"four-letter tight semicolon rows reordered", "Rate 77;Rate 96; Rate 31; Done.", "Rate 96;Rate 77; Rate 31; Done.", false},
+		{"two-letter tight semicolon rows reordered", "No 7;No 9; No 3; Done.", "No 9;No 7; No 3; Done.", false},
+		{"space before semicolon rows reordered", "Fee 77 ; Fee 96; Fee 31 ; Done.", "Fee 96 ; Fee 77; Fee 31 ; Done.", false},
+		{"mixed tight and spaced marks reordered", "Fee 77;Fee 96. Fee 31; Done.", "Fee 96;Fee 77. Fee 31; Done.", false},
+		{"ideographic comma rows reordered", "料金10円、料金20円、料金30円、以上。", "料金20円、料金10円、料金30円、以上。", false},
+		{"ideographic sentence rows reordered", "料金10円。料金20円。料金30円。以上。", "料金20円。料金10円。料金30円。以上。", false},
+		{"spaced unlabeled items reordered", "Fee 10; 20; 30; end", "Fee 20; 10; 30; end", false},
+		{"tight semicolon rows swapped", "Fee 77;Tax 96;Fee 31; Done.", "Fee 96;Tax 77;Fee 31; Done.", true},
+		{"tight comma rows swapped", "Fee 77,Tax 96,Fee 31, Done.", "Fee 96,Tax 77,Fee 31, Done.", true},
+		{"space before semicolon rows swapped", "Fee 77 ; Tax 96; Fee 31 ; Done.", "Fee 96 ; Tax 77; Fee 31 ; Done.", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertNumberReferenceDifference(t, tt.a, tt.b, tt.want)
@@ -469,6 +482,8 @@ func TestLocalNumberReplacementLineView(t *testing.T) {
 		{"wrapped number keeps its label", numberPairPrefix + "Section\n4.2 requires signoff.", numberPairPrefix + "Section\n2.4 requires signoff.", true},
 		{"wrapped signed number keeps its label", numberPairPrefix + "Store at\n-5 degrees now.", numberPairPrefix + "Store at\n5 degrees now.", true},
 		{"bullet rows reordered", lines("- Fee 10\n- Fee 20\n- Tax 30"), lines("- Fee 20\n- Fee 10\n- Tax 30"), false},
+		{"first row shares lead line", numberPairPrefix + "Fee 10\nFee 20\nTax 30\nEnd of table.", numberPairPrefix + "Fee 20\nFee 10\nTax 30\nEnd of table.", false},
+		{"repeated label rows reordered", lines("Fee 10\nFee 20\nFee 30"), lines("Fee 20\nFee 10\nFee 30"), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, meaningBearingViewDifference(tt.a, tt.b, false))
@@ -640,7 +655,12 @@ func TestNumberAnchorWindows(t *testing.T) {
 		{"Lead text. Fee 10 a b,", []window{{"10", " fee ", " a b", true}}},
 		{"Lead text. See sections 4, 5 and 6 first.", []window{{"4", "ions ", ", 5 a", false}, {"5", "s 4, ", " and ", false}, {"6", " and ", " firs", false}}},
 		{"4 applies to the staff here.", []window{{"4", "", " applies t", true}}},
-		{"価格は10円。税は20円。以上。", []window{{"10", "価格は", "円", true}, {"20", "税は", "円", false}}},
+		{"価格は10円。税は20円。以上。", []window{{"10", "価格は", "円", true}, {"20", " 税は", "円", false}}},
+		{"Lead text. Fee 10;Fee 20;Tax 30; end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}, {"30", " tax ", "", false}}},
+		{"Lead text. Fee 10,Fee 20, end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}}},
+		{"Lead text. Fee 10 ;Fee 20; end", []window{{"10", " fee ", "", false}, {"20", " fee ", "", false}}},
+		{"Lead text. Fee 10; 20; end", []window{{"10", " fee ", "", false}, {"20", " ", "", false}}},
+		{"Lead text. Rate 10;Rate 20; end", []window{{"10", " rate ", "", false}, {"20", " rate ", "", false}}},
 	} {
 		t.Run(tt.text, func(t *testing.T) {
 			s := extractMeaningSignals(tt.text, false)
@@ -651,7 +671,7 @@ func TestNumberAnchorWindows(t *testing.T) {
 				}
 				got = append(got, window{
 					value: string(token.appendValue(nil, s.runes)),
-					left:  string(s.runes[token.left:token.valueStart()]),
+					left:  token.leftWindow(s.runes),
 					right: string(s.runes[token.end:token.right]),
 					edge:  token.edge,
 				})
@@ -659,6 +679,9 @@ func TestNumberAnchorWindows(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+	s := extractMeaningSignals("Lead text. Fee 10; 20; end", false)
+	s.numberAnchors()
+	assert.Equal(t, []edgeWindow{{key: numberAnchorKey{}, n: 1}}, s.edgeRows["20"])
 }
 
 func TestEndsClause(t *testing.T) {
@@ -684,6 +707,12 @@ func TestEndsClause(t *testing.T) {
 		{"comma before a space", "a, b", true},
 		{"comma before a line break", "a,\nb", true},
 		{"comma before a digit", "1,200", false},
+		{"comma directly before a letter", "7,F", true},
+		{"comma directly before digits", "0,20", false},
+		{"comma directly before a signed number", "a,-5", false},
+		{"comma directly before a minus sign and a number", "a,\u22125", false},
+		{"comma directly before a plus sign and a number", "a,+5", false},
+		{"comma directly before a dash and a letter", "a,-b", true},
 		{"comma before a number", "a, 4", false},
 		{"comma before a signed number", "a, -5", false},
 		{"comma before a minus sign and a number", "a, \u22125", false},
