@@ -405,27 +405,13 @@ func dockerfileInstructions(stage string) []dockerInstruction {
 	return instructions
 }
 
-// cutDockerFlags splits the leading "--" flags of an instruction from the rest.
-func cutDockerFlags(args string) (flags []string, rest string) {
-	rest = args
-	for strings.HasPrefix(rest, "--") {
-		idx := strings.IndexAny(rest, " \t")
-		if idx < 0 {
-			return append(flags, rest), ""
-		}
-		flags = append(flags, rest[:idx])
-		rest = strings.TrimSpace(rest[idx+1:])
-	}
-	return flags, rest
-}
-
 func dockerfileRunScripts(stage string) []string {
 	var scripts []string
 	for _, instr := range dockerfileInstructions(stage) {
 		if instr.keyword != "RUN" {
 			continue
 		}
-		if _, script := cutDockerFlags(instr.args); script != "" {
+		if _, script := dockerFlags(instr.args); script != "" {
 			scripts = append(scripts, script)
 		}
 	}
@@ -484,7 +470,7 @@ func resolveDockerStage(stages map[string]string, name string, resolving []strin
 
 	var commands []stepCommand
 	for i, instr := range dockerfileInstructions(stages[name]) {
-		flags, args := cutDockerFlags(instr.args)
+		flags, args := dockerFlags(instr.args)
 		fields := strings.Fields(args)
 		switch instr.keyword {
 		case "FROM":
@@ -1000,6 +986,14 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "an errexit sh keeps the root", dockerfile: rootCopy + `SHELL ["/bin/sh", "-ec"]` + rootVet, wantMatched: 1, want: rootOnly},
 			{name: "a traced pipefail bash keeps the root", dockerfile: rootCopy + `SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]` + rootVet, wantMatched: 1, want: rootOnly},
 			{name: "ENV for sh is not a startup file", dockerfile: rootCopy + "ENV ENV=/envf" + rootVet, wantMatched: 1, want: rootOnly},
+			{name: "a vertical tab ends a run flag", dockerfile: rootCopy + "RUN --mount=type=cache,target=/root/.cache\vecho go vet ./...\n"},
+			{name: "a byte of a non-ASCII letter ends a run flag", dockerfile: rootCopy + "RUN --mount=type=cache,target=/x\u00e0echo go vet ./...\n"},
+			{name: "a no-break space ends a run flag", dockerfile: rootCopy + "RUN --mount=type=cache,target=/x\u00a0echo go vet ./...\n"},
+			{name: "a from flag after a vertical tab copies another stage", dockerfile: "FROM golang AS x\nFROM golang AS test\nWORKDIR /app\nCOPY --link\v--from=x . /app\nRUN go vet ./...\n"},
+			{name: "an escaped from flag copies another stage", dockerfile: "FROM golang AS x\nFROM golang AS test\nWORKDIR /app\nCOPY --fr\\om=x . /app\nRUN go vet ./...\n"},
+			{name: "a from flag after a non-ASCII letter copies another stage", dockerfile: "FROM golang AS x\nFROM golang AS test\nWORKDIR /app\nCOPY --chown=r\u00e0--from=x . /app\nRUN go vet ./...\n"},
+			{name: "a quoted run flag value keeps the script", dockerfile: rootCopy + "RUN --mount=\"type=bind,target=/a b\" go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "an escaped blank stays in a run flag", dockerfile: rootCopy + "RUN --mount=type=cache,target=/a\\ echo go vet ./...\n", wantMatched: 1, want: rootOnly},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -1049,6 +1043,7 @@ func TestGateCommandPatterns(t *testing.T) {
 		vetPatterns, matched := extractGatePatterns(scripts, isGoVetCommand, false)
 		require.Equal(t, 1, matched)
 		require.Equal(t, []string{"./...", "./.github/scripts/testreport"}, vetPatterns)
+		require.Equal(t, []string{"echo go vet ./..."}, dockerfileRunScripts("FROM golang AS test\nRUN --mount=type=cache,target=/c\vecho go vet ./...\n"))
 	})
 }
 
