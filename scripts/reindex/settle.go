@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pcstore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
@@ -30,15 +32,17 @@ type watermarkReader interface {
 // with pgstore.ErrGenerationDrift when they are not the active pinned target.
 type openWatermarks func(ctx context.Context, target, host string) (watermarkReader, func(), error)
 
-// settlementReport lists every examined row by identifier and result only.
-// It never carries namespaces, target references, hosts or sequence numbers.
+// settlementReport lists every examined row by identifier and result only, and
+// the position of the last listed row when more remain. It never carries
+// namespaces, target references, hosts or sequence numbers.
 type settlementReport struct {
-	Applied    bool              `json:"applied"`
-	Candidates int               `json:"candidates"`
-	Settled    int               `json:"settled"`
-	Kept       map[string]int    `json:"kept,omitempty"`
-	More       bool              `json:"more,omitempty"`
-	Operations []settlementEntry `json:"operations,omitempty"`
+	Applied         bool              `json:"applied"`
+	Candidates      int               `json:"candidates"`
+	Settled         int               `json:"settled"`
+	Kept            map[string]int    `json:"kept,omitempty"`
+	More            bool              `json:"more,omitempty"`
+	NextSettleAfter string            `json:"next_settle_after,omitempty"`
+	Operations      []settlementEntry `json:"operations,omitempty"`
 
 	// reasons holds connection failures for the control report.
 	reasons []string
@@ -62,12 +66,40 @@ const (
 )
 
 // settlementPaging bounds one pass: it lists pages of up to rows rows, at
-// most pages times.
-type settlementPaging struct{ rows, pages int }
+// most pages times, after the position after.
+type settlementPaging struct {
+	rows, pages int
+	after       pgstore.WriterSettlementPosition
+}
 
 // defaultSettlementPaging lists pages of 1000 rows, the most the database
 // returns at once, and stops after ten pages.
 var defaultSettlementPaging = settlementPaging{rows: 1000, pages: 10}
+
+// settlementPositionLayout writes a journal start time with the microsecond
+// precision the database stores.
+const settlementPositionLayout = "2006-01-02T15:04:05.000000Z07:00"
+
+// formatSettlementPosition writes a position as its start time in UTC and
+// its operation UUID, separated by a slash.
+func formatSettlementPosition(p pgstore.WriterSettlementPosition) string {
+	return p.StartedAt.UTC().Format(settlementPositionLayout) + "/" + p.OperationID.String()
+}
+
+// parseSettlementPosition reads a position exactly as
+// formatSettlementPosition writes it.
+func parseSettlementPosition(token string) (pgstore.WriterSettlementPosition, error) {
+	started, operation, ok := strings.Cut(token, "/")
+	if ok {
+		at, err := time.Parse(settlementPositionLayout, started)
+		id, idErr := uuid.Parse(operation)
+		p := pgstore.WriterSettlementPosition{StartedAt: at, OperationID: id}
+		if err == nil && idErr == nil && id != uuid.Nil && formatSettlementPosition(p) == token {
+			return p, nil
+		}
+	}
+	return pgstore.WriterSettlementPosition{}, errors.New("must be a next_settle_after value from a settlement report")
+}
 
 type watermarkGroup struct {
 	target, host string
@@ -112,6 +144,8 @@ func (c *watermarkCache) close() {
 // settleWriters runs one settlement pass. It lists the journal in start order
 // page by page and settles each page before it lists the next, so that rows
 // kept at the head of the journal hide newer ones only past the page bound.
+// A pass starts after paging.after, the oldest row for the zero position;
+// NextSettleAfter, set with More, is the position of the last listed row.
 // A row is settled only when the database reports no blocking reason and, for
 // each Pinecone namespace it acknowledged, the pinned host reports an indexed
 // sequence number at least as high. Without apply, such rows are reported
@@ -125,7 +159,7 @@ func settleWriters(ctx context.Context, journal settlementJournal, open openWate
 	defer cache.close()
 	var candidates []pgstore.WriterSettlementCandidate
 	var results []string
-	var after pgstore.WriterSettlementPosition
+	after := paging.after
 	for page := range paging.pages {
 		if page > 0 {
 			if err := ctx.Err(); err != nil {
@@ -154,6 +188,7 @@ func settleWriters(ctx context.Context, journal settlementJournal, open openWate
 		after = rows[len(rows)-1].Position()
 	}
 	rep.More = true
+	rep.NextSettleAfter = formatSettlementPosition(after)
 	return rep, nil
 }
 
