@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +45,30 @@ func execAsAdmin(t *testing.T, address, sql string) {
 	require.NoError(t, err)
 }
 
+// optionsSessionTimeout opens a session with options and no client defaults on
+// a database whose statement_timeout default is databaseStatementTimeout, takes
+// from the server whether options set statement_timeout, and requires the
+// parser to agree. It then opens the client with options, requires the
+// server's value when options set it and the 30-second default otherwise, and
+// returns the client's value.
+func optionsSessionTimeout(t *testing.T, address, options string) string {
+	t.Helper()
+	dsn := withConnectionOptions(t, address, options)
+	server := showStatementTimeout(t, connectWithoutDefaults(t, dsn))
+	set := server != databaseStatementTimeout
+	require.Equal(t, set, serverOptionsSet(options, statementTimeoutSetting),
+		"the server reports %s for these options", server)
+
+	client := openEncodingClient(t, dsn)
+	got := showStatementTimeout(t, client.Pool)
+	if set {
+		require.Equal(t, server, got, "the options value must apply")
+	} else {
+		require.Equal(t, "30s", got, "the default must apply")
+	}
+	return got
+}
+
 // TestStatementTimeoutFromConnectionOptions lets the server decide whether
 // options set statement_timeout, and checks that the parser and the client
 // agree with it for every options value the server accepts.
@@ -70,6 +95,7 @@ func TestStatementTimeoutFromConnectionOptions(t *testing.T) {
 		{"-C statement_timeout=9s", "30s"},
 		{`-c statement\_timeout=10s`, "10s"},
 		{"-d 1 -c statement_timeout=15s", "15s"},
+		{"-d - -c statement_timeout=21s", "21s"},
 		{"-S 1024 -c statement_timeout=17s", "17s"},
 		{"-c myext.statement_timeout=18s", "30s"},
 		{"\t-c\vstatement_timeout=19s", "19s"},
@@ -78,22 +104,35 @@ func TestStatementTimeoutFromConnectionOptions(t *testing.T) {
 		{"-c work_mem=4MB", "30s"},
 	} {
 		t.Run(tc.options, func(t *testing.T) {
-			dsn := withConnectionOptions(t, address, tc.options)
-			server := showStatementTimeout(t, connectWithoutDefaults(t, dsn))
-			set := server != databaseStatementTimeout
-			require.Equal(t, set, serverOptionsSet(tc.options, statementTimeoutSetting),
-				"the server reports %s for these options", server)
-
-			client := openEncodingClient(t, dsn)
-			got := showStatementTimeout(t, client.Pool)
-			if set {
-				require.Equal(t, server, got, "the options value must apply")
-			} else {
-				require.Equal(t, "30s", got, "the default must apply")
-			}
-			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want, optionsSessionTimeout(t, address, tc.options))
 		})
 	}
+
+	// A word that is only "-" is the "-" switch on servers built with BSD
+	// getopt or PostgreSQL's own getopt, and an operand that glibc and musl
+	// servers refuse. Whichever way the server reads it, the parser and the
+	// client must agree with the session it opens.
+	t.Run("lone dash", func(t *testing.T) {
+		for _, options := range []string{
+			"- statement_timeout=22s",
+			"-e - statement_timeout=23s",
+			"- -x.cstatement_timeout=24s",
+			"- -c statement_timeout=25s",
+			"-",
+		} {
+			t.Run(options, func(t *testing.T) {
+				conn, err := pgx.Connect(t.Context(), withConnectionOptions(t, address, options))
+				if err != nil {
+					var pgErr *pgconn.PgError
+					require.ErrorAs(t, err, &pgErr)
+					require.Equal(t, "42601", pgErr.Code, "the server must refuse the switches: %s", pgErr.Message)
+					return
+				}
+				require.NoError(t, conn.Close(t.Context()))
+				optionsSessionTimeout(t, address, options)
+			})
+		}
+	})
 
 	t.Run("explicit setting wins over options", func(t *testing.T) {
 		dsn := withFixtureOptions(t, withConnectionOptions(t, address, "-c statement_timeout=0"), "statement_timeout=1200")

@@ -32,6 +32,7 @@ var serverOptionsCases = []struct {
 	{"-d 1 -c statement_timeout=15s", true},                   // applied: -d consumes "1"
 	{"-S 1024 -c statement_timeout=17s", true},                // applied: -S consumes "1024"
 	{"-d -c statement_timeout=16s", false},                    // refused: -d consumes "-c"
+	{"-d - -c statement_timeout=1", true},                     // applied: -d consumes "-" on every platform
 	{"-c myext.statement_timeout=18s", false},                 // applied to another setting
 	{"\t-c\vstatement_timeout=19s", true},                     // applied: C whitespace separates words
 	{"-c statement_timeout", true},                            // refused: requires a value
@@ -43,12 +44,12 @@ var serverOptionsCases = []struct {
 	{"-c work_mem=4MB", false},                                // applied to another setting
 	{"-c lock_timeout=1 -c statement_timeout=2", true},        // applied
 	{"-C statement_timeout=0", false},                         // ignored: argument of -C
-	{"-d statement_timeout=0", false},                         // refused: argument of -d is not a level
+	{"-d statement_timeout=0", false},                         // not set: -d consumes the word as its level
 	{"-S statement_timeout=0", false},                         // refused: argument of -S is not a size
 	{"-c", false},                                             // refused: -c without an argument
 	{"-c work_mem=4MB --", false},                             // applied to another setting; nothing follows "--"
 	{"--", false},                                             // nothing to apply
-	{`-c statement_timeout=0 \`, true},                        // applied; the trailing backslash makes an empty word
+	{`-c statement_timeout=0 \`, true},                        // refused: the trailing backslash makes an empty word
 	{`\`, false},                                              // refused: an empty word is not a switch
 	{"-c search_path=statement_timeout", false},               // applied to another setting
 	{"-c xstatement_timeout=1", false},                        // refused: unrecognized setting
