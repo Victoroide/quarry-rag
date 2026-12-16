@@ -1591,11 +1591,21 @@ before freezing. A failed pass adds a `writer settlement skipped` reason to the
 freeze report and never fails the freeze by itself. The freeze still refuses
 while rows remain; run `-settle-writers` to see why each one was kept. Each
 pass lists the journal in start order in pages of 1,000 rows, settles each page
-before it lists the next, and stops after 10,000 rows; it reports `more` when
-the last page was full. Every pass starts again at the oldest row, so up to
-10,000 rows kept at the head of the journal no longer hide newer rows that can
-settle. When a pass reports `more` and settles nothing, a later pass examines
-the same rows; clear kept rows with the manual procedure below first.
+before it lists the next, and stops after 10,000 rows. When the last page was
+full, it reports `more` and `next_settle_after`, the position of the last row
+it listed. A pass starts at the oldest row, so fewer than 10,000 rows kept at
+the head of the journal never hide newer rows that can settle. To reach rows
+past more kept rows, continue from the reported position:
+
+```sh
+make reindex ARGS="-settle-writers -apply -settle-after <next_settle_after>"
+```
+
+Repeat until a pass no longer reports `more`. A continued pass skips every row
+before its position, including kept rows that became settleable since and rows
+that started earlier but committed later, so finish by repeating the sequence
+from a pass without `-settle-after`, then continued passes until none reports
+`more`.
 
 The report lists each examined row by operation ID, sender ID, kind and
 result, and counts kept rows by result:
