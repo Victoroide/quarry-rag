@@ -57,17 +57,17 @@ type markdownSection struct {
 // blocks labeled sh, bash, shell or zsh are collected as scripts; blocks
 // labeled console or shell-session are problems because their prompts would
 // need stripping; unlabeled fenced blocks, indented code blocks, HTML pre
-// blocks and fenced code blocks inside a block quote are problems. An HTML
-// block whose raw text ends inside an HTML comment is a problem because the
-// page hides what follows it: inside the section it is reported after the
-// heading, and earlier in the document at the heading. A fence without a
-// closing fence line is reported as unclosed (and its body is still collected
-// when it has a script language). Blocks with any other label are skipped.
-// Checklist items are list items whose first block is a paragraph starting with
-// [ ], [x] or [X] followed by a space, a tab or the line end; every inline code
-// span inside a checklist item (including its nested items and later
-// paragraphs, excluding image alternative text) is collected in order. source
-// names the document in problems.
+// blocks and fenced code blocks inside a block quote are problems. Raw HTML,
+// in an HTML block, a heading or inline text, that ends inside an HTML comment
+// is a problem because the page hides what follows it: inside the section it
+// is reported after the heading, and earlier in the document at the heading. A
+// fence without a closing fence line is reported as unclosed (and its body is
+// still collected when it has a script language). Blocks with any other label
+// are skipped. Checklist items are list items whose first block is a paragraph
+// starting with [ ], [x] or [X] followed by a space, a tab or the line end;
+// every inline code span inside a checklist item (including its nested items
+// and later paragraphs, excluding image alternative text) is collected in
+// order. source names the document in problems.
 func readMarkdownSection(source, text, heading string) markdownSection {
 	return readMarkdown(source, text, heading, false)
 }
@@ -105,17 +105,18 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 		case *ast.Heading:
 			// Only ATX headings start or end sections.
 			line := markdownLineAt(src, v.Pos())
-			if !markdownHeadingLine.MatchString(line) {
-				return ast.WalkSkipChildren, nil
+			if markdownHeadingLine.MatchString(line) && (!inSection || !subsections || v.Level <= level) {
+				inSection = strings.TrimSpace(line) == heading
+				found = found || inSection
+				if inSection && hiddenAhead {
+					out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment before %s; end it with -->", source, heading))
+					hiddenAhead = false
+				}
 			}
-			if inSection && subsections && v.Level > level {
-				return ast.WalkSkipChildren, nil
-			}
-			inSection = strings.TrimSpace(line) == heading
-			found = found || inSection
-			if inSection && hiddenAhead {
-				out.problems = append(out.problems, fmt.Sprintf("%s: unclosed HTML comment before %s; end it with -->", source, heading))
-				hiddenAhead = false
+			// The heading text is not walked, but its raw HTML reaches the
+			// page like raw HTML anywhere else.
+			if inlineHTMLLeftOpen(src, v) {
+				commentLeftOpen()
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.FencedCodeBlock:
@@ -164,6 +165,11 @@ func readMarkdown(source, text, heading string, subsections bool) markdownSectio
 				if strings.HasPrefix(first, "<pre") {
 					out.problems = append(out.problems, fmt.Sprintf("%s: HTML pre block after %s; use a fenced sh or bash block", source, heading))
 				}
+			}
+			return ast.WalkSkipChildren, nil
+		case *ast.RawHTML:
+			if htmlCommentLeftOpen(rawHTMLText(src, v)) {
+				commentLeftOpen()
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.Image:
@@ -220,6 +226,39 @@ func htmlBlockText(src []byte, block *ast.HTMLBlock) []byte {
 		text = append(text, block.ClosureLine.Value(src)...)
 	}
 	return text
+}
+
+// rawHTMLText returns the raw text of an inline HTML tag, comment, processing
+// instruction, declaration or CDATA section.
+func rawHTMLText(src []byte, raw *ast.RawHTML) []byte {
+	var text []byte
+	for i := range raw.Segments.Len() {
+		seg := raw.Segments.At(i)
+		text = append(text, seg.Value(src)...)
+	}
+	return text
+}
+
+// inlineHTMLLeftOpen reports whether inline raw HTML under n, outside image
+// text, ends inside an HTML comment.
+func inlineHTMLLeftOpen(src []byte, n ast.Node) bool {
+	open := false
+	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch v := c.(type) {
+		case *ast.Image:
+			return ast.WalkSkipChildren, nil
+		case *ast.RawHTML:
+			if htmlCommentLeftOpen(rawHTMLText(src, v)) {
+				open = true
+				return ast.WalkStop, nil
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return open
 }
 
 func markdownLineAt(src []byte, offset int) string {
@@ -1779,6 +1818,69 @@ func TestReadMarkdownSection(t *testing.T) {
 			text:      "## Checks\n- [ ] a\n  <!-- a\n  --> b <!-- c -->\n- [ ] b `make vet`\n",
 			wantSpans: []string{"make vet"},
 		},
+		row{
+			name:         "a comment left open by an inline processing instruction is refused",
+			text:         "## Checks\n- [ ] a <? x > <!-- y ?>\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open by an inline cdata section is refused",
+			text:         "## Checks\n- [ ] a <![CDATA[ x > <!-- y ]]>\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open by inline html in link text is refused",
+			text:         "## Checks\n- [ ] [<? x > <!-- y ?>](u) `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open by inline html in a table cell is refused",
+			text:         "## Checks\n| a |\n| - |\n| <? x > <!-- y ?> |\n\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open in a setext heading in the section is refused",
+			text:         "## Checks\nt <? x > <!-- y ?>\n---\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open by inline html before the section is refused",
+			text:         "## Other\n- a <? x > <!-- y ?>\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment left open in a heading before the section is refused",
+			text:         "## Other <? x > <!-- y ?>\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment before ## Checks; end it with -->"},
+		},
+		row{
+			name:         "a comment opener in an inline attribute value is refused",
+			text:         "## Checks\n- [ ] a <span title=\"<!--\">s</span> `make vet`\n",
+			wantSpans:    []string{"make vet"},
+			wantProblems: []string{"unclosed HTML comment after ## Checks; end it with -->"},
+		},
+		row{
+			name:      "a closed inline processing instruction is not refused",
+			text:      "## Checks\n- [ ] a <? x ?> `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "inline html in image text of a heading is not refused",
+			text:      "## Other ![<? x > <!-- y ?>](a.png)\n## Checks\n- [ ] b `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
+		row{
+			name:      "inline html in image text is not refused",
+			text:      "## Checks\n- [ ] ![<? x > <!-- y ?>](a.png) `make vet`\n",
+			wantSpans: []string{"make vet"},
+		},
 	)
 	for _, opener := range []string{"<!-- x", "<? x", "<!X x", "<![CDATA[ x", "<script>", "<style>", "<textarea>", "<pre>"} {
 		var probs []string
@@ -2132,6 +2234,27 @@ func TestReadMarkdownTree(t *testing.T) {
 		require.Equal(t, []string{"make vet"}, tree.spans)
 		require.Len(t, flat.problems, 1, "%v", flat.problems)
 		require.Contains(t, flat.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed HTML comment after ## Checks; end it with -->")
+	})
+	t.Run("a comment left open in a subsection heading is refused in both readers", func(t *testing.T) {
+		text := "## Checks\n### S <? x > <!-- y ?>\n## Checks\n- [ ] b `make vet`\n"
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		require.Equal(t, []string{"make vet"}, flat.spans)
+		require.Equal(t, []string{"make vet"}, tree.spans)
+		require.Len(t, flat.problems, 1, "%v", flat.problems)
+		require.Contains(t, flat.problems[0], "unclosed HTML comment before ## Checks; end it with -->")
+		require.Len(t, tree.problems, 1, "%v", tree.problems)
+		require.Contains(t, tree.problems[0], "unclosed HTML comment after ## Checks; end it with -->")
+	})
+	t.Run("a comment left open in a subsection heading hides only the tree's rest", func(t *testing.T) {
+		text := "## Checks\n- [ ] a `make vet`\n### S <? x > <!-- y ?>\n- [ ] b `make lint`\n"
+		flat := readMarkdownSection("doc.md", text, "## Checks")
+		tree := readMarkdownTree("doc.md", text, "## Checks")
+		require.Equal(t, []string{"make vet"}, flat.spans)
+		require.Empty(t, flat.problems)
+		require.Equal(t, []string{"make vet", "make lint"}, tree.spans)
 		require.Len(t, tree.problems, 1, "%v", tree.problems)
 		require.Contains(t, tree.problems[0], "unclosed HTML comment after ## Checks; end it with -->")
 	})
