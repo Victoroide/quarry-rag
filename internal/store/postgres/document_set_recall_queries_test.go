@@ -175,8 +175,8 @@ func recallCandidateDistances(ctx context.Context, tx pgx.Tx, table string, grou
 	for _, chunk := range chunks {
 		ids = append(ids, string(chunk.Chunk.ID))
 	}
-	filter, args, ok := appendFilterPredicates([]any{ground.literal, ids}, ground.filter, true)
-	join, args, authorized := authorizedJoin(args, ground.filter.Authorized)
+	filter, args, documents, ok := appendFilterPredicates([]any{ground.literal, ids}, ground.filter, true)
+	join, args, authorized := authorizedJoin(args, ground.filter.Authorized, documents)
 	if !ok || !authorized {
 		return nil, errors.New("an impossible filter returned scored chunks")
 	}

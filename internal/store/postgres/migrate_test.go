@@ -226,6 +226,164 @@ func TestDeletionMigrationRetriesAfterLockTimeout(t *testing.T) {
 	requireInactiveDeletionSchema(t, c)
 }
 
+func TestAccessViewMigrationKeepsRowsAndPrivileges(t *testing.T) {
+	ctx := t.Context()
+	owner := migrationTestClient(t, startTestDatabase(t))
+	applyMigrationPrefix(t, owner, 51)
+	serving, _ := publishedServingClientContext(ctx, t, owner)
+	seedAccessCatalog(ctx, t, owner, 11)
+	rows := readAccessRelations(ctx, t, owner, serving)
+	catalog := accessViewCatalog(ctx, t, owner)
+	require.NoError(t, owner.RunMigrations(ctx))
+	requireRecordedMigrations(t, owner)
+	require.Equal(t, rows, readAccessRelations(ctx, t, owner, serving))
+	require.Equal(t, catalog, accessViewCatalog(ctx, t, owner))
+}
+
+// readAccessRelations reads the relations the serving login may read through
+// that login, and the access relation, which it may not read, as the owner.
+func readAccessRelations(ctx context.Context, t *testing.T, owner, serving *Client) map[string][]string {
+	t.Helper()
+	read := func(c *Client, relation string) []string {
+		rows, err := c.Pool.Query(ctx, fmt.Sprintf(`SELECT r::text FROM %s r ORDER BY 1`, relation))
+		require.NoError(t, err)
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.NotEmpty(t, values, relation)
+		return values
+	}
+	_, err := serving.Pool.Exec(ctx, `SELECT FROM grant_catalog_document_access LIMIT 1`)
+	requireSQLState(t, err, "42501")
+	return map[string][]string{
+		"grant_catalog_document_access":       read(owner, "grant_catalog_document_access"),
+		"grant_catalog_readable_documents":    read(serving, "grant_catalog_readable_documents"),
+		"grant_catalog_document_set_readable": read(serving, "grant_catalog_document_set_readable"),
+	}
+}
+
+// accessViewCatalog lists the owner, privileges, options and columns of the
+// access relations, and the signature, owner, privileges and execution
+// attributes of the set creation function.
+func accessViewCatalog(ctx context.Context, t *testing.T, c *Client) []string {
+	t.Helper()
+	rows, err := c.Pool.Query(ctx, `
+SELECT * FROM (
+SELECT concat_ws(' ', c.relname, c.relkind, c.relowner::regrole, coalesce(c.relacl::text, '-'), coalesce(c.reloptions::text, '-'),
+       string_agg(concat_ws(':', a.attname, format_type(a.atttypid, a.atttypmod), a.attcollation::regcollation), ',' ORDER BY a.attnum))
+FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE c.oid IN ('grant_catalog_document_access'::regclass, 'grant_catalog_readable_documents'::regclass,
+    'grant_catalog_document_set_readable'::regclass)
+GROUP BY c.oid
+UNION ALL
+SELECT concat_ws(' ', p.oid::regprocedure, pg_get_function_result(p.oid), p.proowner::regrole, coalesce(p.proacl::text, '-'),
+       l.lanname, p.prosecdef, p.provolatile, p.proparallel, p.proleakproof, p.proisstrict, p.prokind,
+       coalesce(p.proconfig::text, '-'))
+FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+WHERE p.oid = 'grant_catalog_create_document_set_impl(uuid,uuid,integer,text,uuid[],integer)'::regprocedure
+) catalog ORDER BY 1`)
+	require.NoError(t, err)
+	values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Len(t, values, 4)
+	return values
+}
+
+func TestAccessViewMigrationRetriesAfterLockTimeout(t *testing.T) {
+	c := migrationTestClient(t, startTestDatabase(t))
+	applyMigrationPrefix(t, c, 51)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	tx, err := c.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	// Any statement reading the relation holds this lock until it ends.
+	_, err = tx.Exec(ctx, `LOCK TABLE grant_catalog_document_set_readable IN ACCESS SHARE MODE`)
+	require.NoError(t, err)
+	start := time.Now()
+	err = c.RunMigrations(ctx)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, sqlStateLockNotAvailable, pgErr.Code)
+	require.ErrorContains(t, err, "apply migration 052: "+contentionAdvice)
+	require.Less(t, time.Since(start), 20*time.Second)
+	setReadable := func() string {
+		var definition string
+		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT pg_get_viewdef('grant_catalog_document_set_readable'::regclass)`).Scan(&definition))
+		return definition
+	}
+	migrations, err := loadMigrations(testMigrationFiles)
+	require.NoError(t, err)
+	prefix := slices.IndexFunc(migrations, func(m migration) bool { return m.version > 51 })
+	var history, accessHistory int
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE version = 52) FROM schema_migrations`).Scan(&history, &accessHistory))
+	require.Equal(t, prefix, history)
+	require.Zero(t, accessHistory)
+	createSet := func() string {
+		var source string
+		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT prosrc FROM pg_proc
+WHERE oid = 'grant_catalog_create_document_set_impl(uuid,uuid,integer,text,uuid[],integer)'::regprocedure`).Scan(&source))
+		return source
+	}
+	require.Contains(t, setReadable(), "grant_catalog_readable_documents")
+	require.Contains(t, createSet(), "grant_catalog_readable_documents")
+	require.NoError(t, tx.Rollback(ctx))
+	require.NoError(t, c.RunMigrations(ctx))
+	requireRecordedMigrations(t, c)
+	require.NotContains(t, setReadable(), "grant_catalog_readable_documents")
+	require.Contains(t, setReadable(), "grant_catalog_document_grants")
+	require.NotContains(t, createSet(), "grant_catalog_readable_documents")
+	require.Contains(t, createSet(), "grant_catalog_document_grants")
+}
+
+// A statement reading the set relation locks it first and the access relation
+// after it. The holder stands for such a statement between those two steps:
+// COMMENT locks only the named view. The migration must wait for it without
+// holding anything the holder still needs, or one side aborts with 40P01.
+func TestAccessViewMigrationReplacesViewsInReaderLockOrder(t *testing.T) {
+	c := migrationTestClient(t, startTestDatabase(t))
+	applyMigrationPrefix(t, c, 51)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	tx, err := c.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, `COMMENT ON VIEW grant_catalog_document_set_readable IS NULL`)
+	require.NoError(t, err)
+
+	var migrateErr error
+	migrated := make(chan struct{})
+	go func() {
+		defer close(migrated)
+		migrateErr = c.RunMigrations(ctx)
+	}()
+	// An early failure still ends the holder and waits for the migration, so
+	// the database is not torn down under it.
+	defer func() {
+		_ = tx.Rollback(context.Background())
+		cancel()
+		<-migrated
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := c.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE NOT granted
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			  AND relation = 'grant_catalog_document_set_readable'::regclass)`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 20*time.Millisecond)
+
+	var accessRows int
+	require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM grant_catalog_document_access`).Scan(&accessRows))
+	require.NoError(t, tx.Rollback(ctx))
+	select {
+	case <-migrated:
+		require.NoError(t, migrateErr)
+	case <-ctx.Done():
+		t.Fatal("migration did not finish after the holder ended")
+	}
+	requireRecordedMigrations(t, c)
+}
+
 func TestLegacyPreparationRetriesAfterLockTimeout(t *testing.T) {
 	parallelDatabaseTest(t)
 	for _, tc := range []struct {

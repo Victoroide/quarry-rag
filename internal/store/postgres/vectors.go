@@ -558,8 +558,10 @@ var _ domain.DocumentSetScopedVectorStore = (*VectorStore)(nil)
 // the FROM clause, so ranking and LIMIT only ever see readable rows. A scope
 // that does not name both a tenant and a principal matches nothing. A scope
 // bound to a document set joins the set's readable members instead, which are
-// the same rows further limited to the set's immutable membership.
-func authorizedJoin(args []any, scope *domain.AuthorizedScope) (join string, next []any, matches bool) {
+// the same rows further limited to the set's immutable membership. documents is
+// the position of the uuid[] argument that already holds every possible d.id,
+// or zero; see candidateRestriction.
+func authorizedJoin(args []any, scope *domain.AuthorizedScope, documents int) (join string, next []any, matches bool) {
 	if scope == nil {
 		return "", args, true
 	}
@@ -571,7 +573,7 @@ func authorizedJoin(args []any, scope *domain.AuthorizedScope) (join string, nex
 	if scope.DocumentSet == nil {
 		args = append(args, tenant.String(), principal.String())
 		return fmt.Sprintf(` JOIN grant_catalog_readable_documents g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
-  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-1, len(args)), args, true
+  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-1, len(args)) + candidateRestriction(documents), args, true
 	}
 	set, setErr := uuid.Parse(scope.DocumentSet.ID)
 	if setErr != nil {
@@ -579,10 +581,12 @@ func authorizedJoin(args []any, scope *domain.AuthorizedScope) (join string, nex
 	}
 	args = append(args, tenant.String(), principal.String(), set.String())
 	return fmt.Sprintf(` JOIN grant_catalog_document_set_readable g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
-  AND g.set_id=$%d::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-2, len(args)-1, len(args)), args, true
+  AND g.set_id=$%d::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-2, len(args)-1, len(args)) + candidateRestriction(documents), args, true
 }
 
-func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumentLabels bool) (predicates string, nextArgs []any, matches bool) {
+// appendFilterPredicates also reports the position of the document allowlist
+// argument, or zero without one, for authorizedJoin.
+func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumentLabels bool) (predicates string, nextArgs []any, documents int, matches bool) {
 	var b strings.Builder
 	for _, f := range []struct{ vectorCol, docCol, value string }{
 		{"v.doc_type", "d.doc_type", filter.DocType},
@@ -605,20 +609,21 @@ func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumen
 			}
 		}
 		if len(ids) == 0 {
-			return "", nil, false
+			return "", nil, 0, false
 		}
 		args = append(args, ids)
-		fmt.Fprintf(&b, " AND v.document_id=ANY($%d::uuid[])", len(args))
+		documents = len(args)
+		fmt.Fprintf(&b, " AND v.document_id=ANY($%d::uuid[])", documents)
 	}
-	return b.String(), args, true
+	return b.String(), args, documents, true
 }
 
 func probeSQL(table string, limit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
-	predicates, args, ok := appendFilterPredicates(nil, filter, true)
+	predicates, args, documents, ok := appendFilterPredicates(nil, filter, true)
 	if !ok {
 		return "", nil, false
 	}
-	join, args, ok := authorizedJoin(args, filter.Authorized)
+	join, args, ok := authorizedJoin(args, filter.Authorized, documents)
 	if !ok {
 		return "", nil, false
 	}
@@ -641,11 +646,11 @@ const rankedIdentitySQL = `COALESCE(d.incarnation,d.id)::text AS observed_incarn
  d.vector_incarnation_required`
 
 func exactSQL(table, literal string, topK, scopeLimit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
-	predicates, args, ok := appendFilterPredicates([]any{literal}, filter, true)
+	predicates, args, documents, ok := appendFilterPredicates([]any{literal}, filter, true)
 	if !ok {
 		return "", nil, false
 	}
-	join, args, ok := authorizedJoin(args, filter.Authorized)
+	join, args, ok := authorizedJoin(args, filter.Authorized, documents)
 	if !ok {
 		return "", nil, false
 	}
@@ -676,11 +681,11 @@ ORDER BY r.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), predicates, s
 }
 
 func searchSQL(table, literal string, topK int, filter domain.VectorFilter, matchDocumentLabels bool) (query string, args []any, matches bool) {
-	predicates, args, ok := appendFilterPredicates([]any{literal}, filter, matchDocumentLabels)
+	predicates, args, documents, ok := appendFilterPredicates([]any{literal}, filter, matchDocumentLabels)
 	if !ok {
 		return "", nil, false
 	}
-	join, args, ok := authorizedJoin(args, filter.Authorized)
+	join, args, ok := authorizedJoin(args, filter.Authorized, documents)
 	if !ok {
 		return "", nil, false
 	}

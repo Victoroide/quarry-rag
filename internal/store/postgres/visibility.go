@@ -32,18 +32,34 @@ type Visibility struct {
 // may read now. The relation itself requires an active principal, a ready
 // ownership row for the live incarnation and a completed document. A set also
 // requires the document to belong to that live set at the same incarnation.
-func readableJoin(subject *domain.Principal, set string, args []any) (join string, next []any) {
+// documents is the position of the uuid[] argument that already holds every
+// possible d.id; see candidateRestriction.
+func readableJoin(subject *domain.Principal, set string, args []any, documents int) (join string, next []any) {
 	if subject == nil {
 		return "", args
 	}
 	if set == "" {
 		args = append(args, subject.TenantID, subject.ID)
 		return fmt.Sprintf(` JOIN grant_catalog_readable_documents g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
-  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-1, len(args)), args
+  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-1, len(args)) + candidateRestriction(documents), args
 	}
 	args = append(args, subject.TenantID, subject.ID, set)
 	return fmt.Sprintf(` JOIN grant_catalog_document_set_readable g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
-  AND g.set_id=$%d::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-2, len(args)-1, len(args)), args
+  AND g.set_id=$%d::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-2, len(args)-1, len(args)) + candidateRestriction(documents), args
+}
+
+// candidateRestriction repeats a statement's list of candidate documents on the
+// access relation. PostgreSQL pushes this restriction into each branch of the
+// relation as a primary-key lookup, while it cannot push the join condition
+// g.document_id=d.id there, so the relation is read for the candidates only
+// instead of for every document the principal may read. The rows are the same
+// because the statement already requires d.id to be in that list. Zero adds
+// nothing.
+func candidateRestriction(documents int) string {
+	if documents == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" AND g.document_id=ANY($%d::uuid[])", documents)
 }
 
 // ObserveEvidenceSnapshot records which transactions are visible before a
@@ -172,7 +188,7 @@ func (v Visibility) visibleEvidenceProjection(ctx context.Context, source eviden
 		return input, previews, nil
 	}
 
-	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{chunkIDs, docIDs, indices, digests, revisions, observed, attempts, vectorIncarnations, v.Collection, v.DocType, previewIDs, revIDs, snapshots})
+	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{chunkIDs, docIDs, indices, digests, revisions, observed, attempts, vectorIncarnations, v.Collection, v.DocType, previewIDs, revIDs, snapshots}, 2)
 	var projection string
 	if withBoundaries {
 		projection = ", c.source_line_boundaries"
@@ -272,7 +288,7 @@ func (v Visibility) VisibleDocumentIDs(ctx context.Context, ids []string) (map[s
 		return visible, nil
 	}
 
-	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{queryIDs})
+	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{queryIDs}, 1)
 	query := `SELECT d.id::text FROM documents d` + join + ` WHERE d.id = ANY($1::uuid[]) AND d.status = 'completed'`
 	if v.Collection != "" {
 		args = append(args, v.Collection)
@@ -326,7 +342,7 @@ func (v Visibility) VisibleRevisionChunks(ctx context.Context, candidates []doma
 	if len(input) == 0 {
 		return []domain.ScoredChunk{}, nil
 	}
-	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{docIDs, revIDs, v.Collection})
+	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{docIDs, revIDs, v.Collection}, 1)
 	rows, err := v.Pool.Query(ctx, `
 SELECT hit.ord
 FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS hit(doc_id, rev_id, ord)
