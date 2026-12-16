@@ -466,6 +466,7 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		for _, tt := range []struct{ negated, plain string }{
 			{"彼は毎朝行かない。", "彼は毎朝行く。"},
 			{"彼はいかない。", "彼はいく。"},
+			{"彼は去かない。", "彼は去く。"},
 			{"彼は川で泳がない。", "彼は川で泳ぐ。"},
 			{"彼は何も話さない。", "彼は何も話す。"},
 			{"彼は席で待たない。", "彼は席で待つ。"},
@@ -529,6 +530,7 @@ func TestJapanesePredicateNegation(t *testing.T) {
 			{"彼は行かない。", "彼は行きます。"},
 			{"彼は行かないです。", "彼は行きます。"},
 			{"彼はいかないです。", "彼はいきます。"},
+			{"彼は去かないです。", "彼は去きます。"},
 			{"在庫がないです。", "在庫があります。"},
 			{"この設定で問題ないです。", "この設定で問題あります。"},
 			{"彼は毎日運動しないです。", "彼は毎日運動します。"},
@@ -551,6 +553,10 @@ func TestJapanesePredicateNegation(t *testing.T) {
 			{"計画がうまくいかないで終わる。", "計画がうまくいって終わる。"},
 			{"彼は逝かないで残る。", "彼は逝って残る。"},
 			{"彼は往かないで帰る。", "彼は往って帰る。"},
+			{"彼は去かないで残る。", "彼は去って残る。"},
+			{"軍は征かないで待つ。", "軍は征って待つ。"},
+			{"彼は參かないで帰る。", "彼は參って帰る。"},
+			{"彼は達かないで戻る。", "彼は達って戻る。"},
 			{"彼はきかないで帰る。", "彼はきいて帰る。"},
 			{"彼はゆかないで帰る。", "彼はゆいて帰る。"},
 			{"彼は泳がないで帰る。", "彼は泳いで帰る。"},
@@ -569,11 +575,15 @@ func TestJapanesePredicateNegation(t *testing.T) {
 		}
 	})
 
-	t.Run("both te forms for いく, 逝く and 往く", func(t *testing.T) {
+	t.Run("both te forms for いく and its kanji spellings", func(t *testing.T) {
 		for _, tt := range []struct{ negated, plain string }{
 			{"彼はいかないで帰る。", "彼はいいて帰る。"},
 			{"彼は逝かないで残る。", "彼は逝いて残る。"},
 			{"彼は往かないで帰る。", "彼は往いて帰る。"},
+			{"彼は去かないで残る。", "彼は去いて残る。"},
+			{"軍は征かないで待つ。", "軍は征いて待つ。"},
+			{"彼は參かないで帰る。", "彼は參いて帰る。"},
+			{"彼は達かないで戻る。", "彼は達いて戻る。"},
 		} {
 			t.Run(tt.negated, func(t *testing.T) { c.assertNegation(t, tt.negated, tt.plain) })
 		}
@@ -610,6 +620,8 @@ func TestJapanesePredicateNegation(t *testing.T) {
 			{"彼は聞かないで帰る。", "彼は聞って帰る。"},
 			{"彼はきかないで帰る。", "彼はきって帰る。"},
 			{"彼はゆかないで帰る。", "彼はゆって帰る。"},
+			{"彼は生かないで残る。", "彼は生って残る。"},
+			{"彼は参かないで帰る。", "彼は参って帰る。"},
 			{"彼は行かないで帰る。", "彼は行いて帰る。"},
 		} {
 			t.Run(tt.a+"|"+tt.b, func(t *testing.T) { c.assertEquivalent(t, tt.a, tt.b) })
@@ -771,6 +783,10 @@ func TestJapaneseNaiRewriteCap(t *testing.T) {
 		dualTeGodanCase("いか", "く", "き", "って", "いて"),
 		dualTeGodanCase("逝か", "く", "き", "って", "いて"),
 		dualTeGodanCase("往か", "く", "き", "って", "いて"),
+		dualTeGodanCase("去か", "く", "き", "って", "いて"),
+		dualTeGodanCase("征か", "く", "き", "って", "いて"),
+		dualTeGodanCase("參か", "く", "き", "って", "いて"),
+		dualTeGodanCase("達か", "く", "き", "って", "いて"),
 		godanCase("泳が", "ぐ", "ぎ", "いで"),
 		godanCase("話さ", "す", "し", "して"),
 		godanCase("待た", "つ", "ち", "って"),
