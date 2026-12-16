@@ -28,12 +28,26 @@ const (
 	recallOutputPath   = "QUARRY_DOCUMENT_SET_RECALL_REPORT"
 	recallCellBudget   = 5 * time.Minute
 	recallOracleBudget = 5 * time.Minute
-	recallTotalBudget  = 2 * time.Hour
+	recallHeadroom     = 15 * time.Minute
 	recallMeasurements = recallQueryRows - 1
 )
 
 var recallKs = []int{5, 10, 50}
 var recallThresholds = []int{0, 100, 1_000, 10_000, 100_000}
+
+// recallBudget leaves headroom before the test binary's deadline for cleanup
+// and publication. A run without a deadline is refused, because the
+// evaluation would otherwise have no bound.
+func recallBudget(deadline time.Time, ok bool, now time.Time) (time.Duration, error) {
+	if !ok {
+		return 0, errors.New("the recall evaluation needs an explicit -timeout, as the development guide shows")
+	}
+	budget := deadline.Sub(now) - recallHeadroom
+	if budget <= 0 {
+		return 0, fmt.Errorf("the -timeout leaves no budget after the %s headroom, use the value from the development guide", recallHeadroom)
+	}
+	return budget, nil
+}
 
 type recallPaths struct{ corpus, queries, report string }
 
@@ -54,7 +68,11 @@ func TestDocumentSetRecallReport(t *testing.T) {
 		t.Skip("set QUARRY_DOCUMENT_SET_RECALL=1 to evaluate document-set recall")
 	}
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), recallTotalBudget)
+	started := time.Now()
+	deadline, hasDeadline := t.Deadline()
+	budget, err := recallBudget(deadline, hasDeadline, started)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
 
 	embeddings := make([][]float32, 0, recallQueryRows)
@@ -87,7 +105,7 @@ func TestDocumentSetRecallReport(t *testing.T) {
 	report := recallReport{Version: 1, Corpus: seed.load, Queries: queries, Environment: info,
 		K: slices.Clone(recallKs), Thresholds: slices.Clone(recallThresholds)}
 	err = completeRecallReport(ctx, paths.report, &report, func(report *recallReport) error {
-		return evaluateRecallReport(ctx, t, seed, selections, embeddings[1:], report)
+		return evaluateRecallReport(ctx, t, started, seed, selections, embeddings[1:], report)
 	})
 	require.NoError(t, err)
 	t.Logf("recommended exact-scope threshold: %d eligible chunks", report.Recommendation)
@@ -163,7 +181,7 @@ SELECT d.xmin::text FROM documents d JOIN recall_input i ON i.doc = d.id WHERE i
 	require.Equal(t, wantMultiplicity, indexed)
 }
 
-func evaluateRecallReport(ctx context.Context, t *testing.T, seed recallSeed, selections []recallSelection, vectors [][]float32, report *recallReport) error {
+func evaluateRecallReport(ctx context.Context, t *testing.T, started time.Time, seed recallSeed, selections []recallSelection, vectors [][]float32, report *recallReport) error {
 	t.Helper()
 	for _, label := range []string{"one_chunk", "synthetic_extra_chunk"} {
 		if label == "synthetic_extra_chunk" {
@@ -174,7 +192,7 @@ func evaluateRecallReport(ctx context.Context, t *testing.T, seed recallSeed, se
 				return err
 			}
 		}
-		layout, err := evaluateRecallLayout(ctx, seed, selections, vectors, label)
+		layout, err := evaluateRecallLayout(ctx, seed, selections, vectors, label, t.Logf, started)
 		if err != nil {
 			return fmt.Errorf("layout %s: %w", label, err)
 		}
@@ -364,7 +382,8 @@ func (r recallReport) thresholdEvidence() []recallThresholdEvidence {
 	return evidence
 }
 
-func evaluateRecallLayout(ctx context.Context, seed recallSeed, sets []recallSelection, queries [][]float32, label string) (recallLayout, error) {
+func evaluateRecallLayout(ctx context.Context, seed recallSeed, sets []recallSelection, queries [][]float32, label string,
+	logf func(format string, args ...any), started time.Time) (recallLayout, error) {
 	layout := recallLayout{Label: label, Indexed: seed.indexed}
 	var count int
 	err := seed.f.owner.Pool.QueryRow(ctx, `
@@ -380,7 +399,9 @@ SELECT count(*) FROM chunk_vectors v JOIN documents d ON d.id=v.document_id AND 
 		if err != nil {
 			return layout, err
 		}
+		logf("%s %s index built in %s, %s since start", label, method, index.BuildTime, time.Since(started))
 		for _, set := range sets {
+			setStarted := time.Now()
 			selection, err := recallEligibility(ctx, seed, set, label)
 			if err != nil {
 				return layout, err
@@ -390,6 +411,7 @@ SELECT count(*) FROM chunk_vectors v JOIN documents d ON d.id=v.document_id AND 
 				return layout, fmt.Errorf("%s %s set with %d members: %w", method, set.Label, set.Members, err)
 			}
 			index.Cells = append(index.Cells, cells...)
+			logf("%s %s set %s/%d done in %s, %s since start", label, method, set.Label, set.Members, time.Since(setStarted), time.Since(started))
 		}
 		if index.verifiedANN() == 0 {
 			return layout, fmt.Errorf("no %s access path verified by EXPLAIN", method)

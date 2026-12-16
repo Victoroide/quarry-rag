@@ -22,6 +22,34 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
+func TestRecallBudgetFollowsTestDeadline(t *testing.T) {
+	now := time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		deadline time.Time
+		ok       bool
+		want     time.Duration
+		wantErr  bool
+	}{
+		{name: "no deadline", wantErr: true},
+		{name: "default go test timeout", deadline: now.Add(10 * time.Minute), ok: true, wantErr: true},
+		{name: "exactly the headroom", deadline: now.Add(recallHeadroom), ok: true, wantErr: true},
+		{name: "one second of budget", deadline: now.Add(recallHeadroom + time.Second), ok: true, want: time.Second},
+		{name: "twelve hours", deadline: now.Add(12 * time.Hour), ok: true, want: 11*time.Hour + 45*time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := recallBudget(tt.deadline, tt.ok, now)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "-timeout")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestRecallPersistentOracleTimeout(t *testing.T) {
 	seed := recallSeed{f: &recallFixture{store: &VectorStore{table: "chunk_vectors"}}, count: recallCorpusRows, indexed: recallCorpusRows}
 	index, variants, _ := recallIndexConfig(seed, "hnsw")
