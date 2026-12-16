@@ -120,17 +120,19 @@ var makeShortLongNames = map[byte]string{
 }
 
 // parseMakeArgs reads the arguments that follow make on a command line and
-// returns its targets. It follows GNU make: options may appear anywhere before
-// "--", short options group, a value-taking option takes the rest of its word
-// or else the next word, long options may be abbreviated, and a word with "="
-// is a variable assignment. -C must name the repository root and -f the root
-// Makefile, because the guard reads no other makefile, and a dry run, a
-// question, a touch, the version and the help (-n, -q, -t, -v, -h and their
+// returns its targets. It follows GNU Make 4.4.1: options may appear anywhere
+// before "--", short options group, a value-taking option takes the rest of
+// its word or else the next word, long options may be abbreviated, and a word
+// with "=" is a variable assignment. -C must name the repository root and -f
+// the root Makefile, because the guard reads no other makefile, and a dry run,
+// a question, a touch, the version and the help (-n, -q, -t, -v, -h and their
 // long forms) run no recipe; a command line that does any of these or uses an
-// option make rejects (an unknown name or letter, or an ambiguous
-// abbreviation) is a problem and the line has no targets. -p and
-// --print-data-base still run recipes. MAKEFLAGS in the environment or in a
-// command-line variable is not read.
+// option or a value make rejects (an unknown name or letter, an ambiguous
+// abbreviation, a value given to an option that takes none, an empty value, a
+// job count that is not a positive whole number, or an unknown output-sync
+// type, debug level or shuffle mode) is a problem and the line has no targets.
+// -p and --print-data-base still run recipes. MAKEFLAGS in the environment or
+// in a command-line variable is not read.
 func parseMakeArgs(args []string) makeInvocation {
 	inv := readMakeArgs(args)
 	if inv.noRecipe != "" {
