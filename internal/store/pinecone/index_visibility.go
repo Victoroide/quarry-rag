@@ -140,32 +140,77 @@ func (p *Client) upsertForVisibility(ctx context.Context, namespace string, vect
 }
 
 func (p *visibilityPlane) checkWatermark(ctx context.Context, namespace string, vector []float32, maxLSN uint64) (domain.IndexVisibility, error) {
-	body, err := json.Marshal(struct {
-		Namespace string    `json:"namespace"`
-		Vector    []float32 `json:"vector"`
-		TopK      int       `json:"topK"`
-	}{namespace, vector, 1})
+	watermark, ok, err := p.watermark(ctx, namespace, vector)
 	if err != nil {
 		return "", err
 	}
-	var reply struct {
-		Namespace string `json:"namespace"`
-	}
-	header, err := p.post(ctx, "/query", body, &reply)
-	if errors.Is(err, errVisibilityUnconfirmed) {
-		return domain.VisibilityUnknown, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	watermark, ok := parseVisibilityLSN(header, "x-pinecone-max-indexed-lsn")
-	if !ok || reply.Namespace != namespace {
+	if !ok {
 		return domain.VisibilityUnknown, nil
 	}
 	if watermark >= maxLSN {
 		return domain.VisibilityWritesIndexed, nil
 	}
 	return "", nil
+}
+
+// watermark sends a topK 1 query and reads the highest request sequence
+// number the host reports as indexed in namespace. ok is false when the reply
+// carries no single decimal watermark for that namespace, or when the endpoint
+// cannot confirm visibility (404, 410 or a redirect).
+func (p *visibilityPlane) watermark(ctx context.Context, namespace string, vector []float32) (watermark uint64, ok bool, err error) {
+	body, err := json.Marshal(struct {
+		Namespace string    `json:"namespace"`
+		Vector    []float32 `json:"vector"`
+		TopK      int       `json:"topK"`
+	}{namespace, vector, 1})
+	if err != nil {
+		return 0, false, err
+	}
+	var reply struct {
+		Namespace string `json:"namespace"`
+	}
+	header, err := p.post(ctx, "/query", body, &reply)
+	if errors.Is(err, errVisibilityUnconfirmed) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	watermark, ok = parseVisibilityLSN(header, "x-pinecone-max-indexed-lsn")
+	if !ok || reply.Namespace != namespace {
+		return 0, false, nil
+	}
+	return watermark, true, nil
+}
+
+// ErrWatermarkThrottled reports that the index host throttled a watermark
+// read. Callers stop reading from that host for the rest of a pass.
+var ErrWatermarkThrottled = errors.New("pinecone: watermark read throttled")
+
+// NamespaceWatermark reads the highest request sequence number that the
+// pinned index host reports as indexed in namespace. ok is false when the
+// adapter has no HTTP plane, the index has no dense dimension, or the reply
+// carries no usable watermark. A throttled read returns ErrWatermarkThrottled.
+func (p *Client) NamespaceWatermark(ctx context.Context, namespace string) (watermark uint64, ok bool, err error) {
+	if p.visibility == nil || p.dims <= 0 {
+		return 0, false, nil
+	}
+	if namespace == "" {
+		namespace = defaultNamespace
+	}
+	// The vector only has to be valid for the index; its result is unused.
+	probe := make([]float32, p.dims)
+	probe[0] = 1
+	if p.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, p.timeout)
+		defer cancel()
+	}
+	watermark, ok, err = p.visibility.watermark(ctx, namespace, probe)
+	if status.Code(err) == codes.ResourceExhausted {
+		return 0, false, fmt.Errorf("%w: %w", ErrWatermarkThrottled, err)
+	}
+	return watermark, ok, err
 }
 
 var errVisibilityUnconfirmed = errors.New("pinecone: cannot confirm visibility against this endpoint")
