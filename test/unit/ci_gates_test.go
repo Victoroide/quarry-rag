@@ -385,38 +385,10 @@ type dockerInstruction struct {
 	args    string
 }
 
+// dockerfileInstructions returns the instructions of stage as scanDockerfile
+// reads them. Heredoc bodies and delimiter lines are not instructions.
 func dockerfileInstructions(stage string) []dockerInstruction {
-	text := strings.ReplaceAll(stage, "\r\n", "\n")
-	rawLines := strings.Split(text, "\n")
-
-	var joined []string
-	var cur strings.Builder
-	continuing := false
-	for _, line := range rawLines {
-		trimmed := strings.TrimSpace(line)
-		if continuing && strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if !continuing {
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-				continue
-			}
-		}
-		withoutTrail := strings.TrimRight(line, " \t")
-		if strings.HasSuffix(withoutTrail, "\\") {
-			cur.WriteString(strings.TrimSuffix(withoutTrail, "\\"))
-			cur.WriteByte(' ')
-			continuing = true
-			continue
-		}
-		cur.WriteString(line)
-		joined = append(joined, cur.String())
-		cur.Reset()
-		continuing = false
-	}
-	if cur.Len() > 0 {
-		joined = append(joined, cur.String())
-	}
+	_, joined := scanDockerfile(dockerLines(stage))
 
 	var instructions []dockerInstruction
 	for _, instr := range joined {
@@ -819,6 +791,10 @@ func TestGateCommandPatterns(t *testing.T) {
 
 	t.Run("dockerfile stages resolve directories", func(t *testing.T) {
 		rootOnly := []string{"./..."}
+		// moduleCopy runs in the tools/diagrams directory of the copied context.
+		const moduleCopy = "FROM golang AS test\nWORKDIR /app/tools/diagrams\nCOPY . /app\n"
+		// rootCopy copies the context to the working directory.
+		const rootCopy = "FROM golang AS test\nWORKDIR /app\nCOPY . .\n"
 		tests := []struct {
 			name        string
 			dockerfile  string
@@ -858,6 +834,41 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "an external image without workdir is unknown", dockerfile: "FROM golang AS test\nCOPY . .\nRUN go vet ./...\n"},
 			{name: "stages that name each other are unknown", dockerfile: "FROM other AS test\nCOPY . .\nRUN go vet ./...\nFROM test AS other\n"},
 			{name: "a later unnamed stage does not count", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nFROM golang\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a heredoc body line is not a workdir", dockerfile: moduleCopy + "RUN <<EOF\necho hi\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a heredoc body line is not a copy", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . /src\nRUN <<EOF\nCOPY . .\nEOF\nRUN go vet ./...\n"},
+			{name: "a tab-stripped heredoc body is skipped", dockerfile: moduleCopy + "RUN <<-EOF\n\tWORKDIR /app\n\tEOF\nRUN go vet ./...\n"},
+			{name: "a double-quoted heredoc delimiter", dockerfile: moduleCopy + "RUN <<\"EOF\"\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a single-quoted heredoc delimiter", dockerfile: moduleCopy + "RUN <<'EOF'\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "an escaped heredoc delimiter", dockerfile: moduleCopy + "RUN <<E\\OF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a blank before the heredoc delimiter", dockerfile: moduleCopy + "RUN cat << EOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "several blanks before the heredoc delimiter", dockerfile: moduleCopy + "RUN cat <<  \tEOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a blank before a quoted heredoc delimiter", dockerfile: moduleCopy + "RUN cat << \"EOF\"\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a blank after the tab-stripping dash opens no heredoc", dockerfile: moduleCopy + "RUN true <<- EOF\nWORKDIR /app\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "two heredocs on one instruction", dockerfile: moduleCopy + "RUN <<A cat && <<B cat\nWORKDIR /app\nA\nWORKDIR /\nB\nRUN go vet ./...\n"},
+			{name: "a copy heredoc body is skipped", dockerfile: moduleCopy + "COPY <<EOF /x.txt\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a heredoc on a continuation line", dockerfile: moduleCopy + "RUN cat \\\n  <<EOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a heredoc with a file descriptor", dockerfile: moduleCopy + "RUN 3<<EOF cat <&3\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a lowercase run heredoc", dockerfile: moduleCopy + "run <<EOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "comment and blank lines stay in the body", dockerfile: moduleCopy + "RUN <<EOF\n# note\n\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a delimiter with a trailing blank does not end the body", dockerfile: moduleCopy + "RUN <<EOF\nEOF \nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "an unterminated heredoc runs to the end", dockerfile: moduleCopy + "RUN <<EOF\nWORKDIR /app\nRUN go vet ./...\n"},
+			{name: "a quoted heredoc marker is text", dockerfile: moduleCopy + "RUN echo '<<EOF'\nWORKDIR /app\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "the heredoc run script stays unknown", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY . .\nRUN <<EOF\ngo vet ./...\nEOF\n"},
+			{name: "an onbuild run heredoc body is skipped", dockerfile: moduleCopy + "ONBUILD RUN <<EOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a lowercase onbuild copy heredoc body is skipped", dockerfile: moduleCopy + "onbuild copy <<EOF /x\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a blank line inside a continuation before a heredoc", dockerfile: moduleCopy + "RUN cat \\\n\n  <<EOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "a backslash kept in a single-quoted delimiter", dockerfile: rootCopy + "RUN cat <<'RUN\\ true'\nx\nRUN\\ true\nWORKDIR /app/tools/diagrams\nRUN true\nRUN go vet ./...\n"},
+			{name: "an unclosed quote opens no heredoc", dockerfile: rootCopy + "RUN cat <<\"RUN true\" # it's\nWORKDIR /app/tools/diagrams\nRUN true\nRUN go vet ./...\n"},
+			{name: "an expansion the lexer rejects ends the stage", dockerfile: rootCopy + "RUN cat <<\"RUN true\" && test ${#X} -ge 0\nWORKDIR /app/tools/diagrams\nRUN true\nRUN go vet ./...\n"},
+			{name: "two trailing backslashes do not continue", dockerfile: rootCopy + "RUN echo a\\\\\nWORKDIR /w <<\"RUN true\"\nWORKDIR /app/tools/diagrams\nRUN true\nRUN go vet ./...\n"},
+			{name: "two trailing backslashes before a heredoc body", dockerfile: rootCopy + "RUN cat <<EOF a\\\\\nWORKDIR /x\nEOF\nWORKDIR /app/tools/diagrams\nRUN go vet ./...\n"},
+			{name: "an expansion that splits a quoted marker", dockerfile: moduleCopy + "RUN cat ${X:-'a <<true b'}\nWORKDIR /app\ntrue\nRUN go vet ./...\n"},
+			{name: "a continuation before repeated carriage returns", dockerfile: moduleCopy + "RUN cat \\\r\r\n<<EOF\nWORKDIR /app\nEOF\nRUN go vet ./...\n"},
+			{name: "another escape character is not read", dockerfile: "# escape=`\n" + rootCopy + "RUN echo a \\\nWORKDIR /app/tools/diagrams\nRUN go vet ./...\n"},
+			{name: "a continuation joins a command without a blank", dockerfile: rootCopy + "RUN go\\\nvet ./...\n"},
+			{name: "a continuation joins a workdir without a blank", dockerfile: moduleCopy + "WORKDIR /a\\\npp\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a byte order mark alone opens no heredoc", dockerfile: rootCopy + "RUN cat <<\ufeff\nWORKDIR /app/tools/diagrams\nRUN cat <<X\n\ufeff\nX\nRUN go vet ./...\n"},
+			{name: "a byte order mark before a delimiter is dropped", dockerfile: rootCopy + "RUN cat <<\ufeffEOF\na\nEOF\nWORKDIR /app/tools/diagrams\nRUN cat <<X\n\ufeffEOF\nX\nRUN go vet ./...\n"},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
