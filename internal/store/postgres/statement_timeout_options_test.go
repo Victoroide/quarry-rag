@@ -134,6 +134,30 @@ func TestStatementTimeoutFromConnectionOptions(t *testing.T) {
 		}
 	})
 
+	// The server splits options in the locale of the database, and some locales
+	// also split inside non-ASCII text. A switch that no such split can hide
+	// replaces the default; otherwise the default stays.
+	t.Run("non-ASCII values", func(t *testing.T) {
+		for _, tc := range []struct{ options, want string }{
+			{"-c application_name=voilà -c statement_timeout=26s", "26s"},
+			{"-c statement_timeout=27s -c application_name=voilà", "27s"},
+		} {
+			t.Run(tc.options, func(t *testing.T) {
+				require.Equal(t, tc.want, optionsSessionTimeout(t, address, tc.options))
+			})
+		}
+		for _, options := range []string{
+			"-Cà-C -cstatement_timeout=28s",
+			"-Cxé-Cà-C -cstatement_timeout=29s",
+		} {
+			t.Run(options, func(t *testing.T) {
+				require.False(t, serverOptionsSet(options, statementTimeoutSetting))
+				client := openEncodingClient(t, withConnectionOptions(t, address, options))
+				require.Equal(t, "30s", showStatementTimeout(t, client.Pool))
+			})
+		}
+	})
+
 	t.Run("explicit setting wins over options", func(t *testing.T) {
 		dsn := withFixtureOptions(t, withConnectionOptions(t, address, "-c statement_timeout=0"), "statement_timeout=1200")
 		client := openEncodingClient(t, dsn)
