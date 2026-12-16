@@ -882,6 +882,40 @@ func TestURLSettingsOverrideDefaults(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestPoolDefaultYieldsToOptionsTimeout(t *testing.T) {
+	isolatePostgresEnv(t)
+	const absent = ""
+	for _, tc := range []struct {
+		name, url, pgoptions, want string
+	}{
+		{"URI options", "postgres://localhost/rag?options=-c%20statement_timeout%3D0", "", absent},
+		{"keyword options", "host=localhost dbname=rag options='-c statement_timeout=0'", "", absent},
+		{"keyword long switch", "host=localhost dbname=rag options='--statement-timeout=5s'", "", absent},
+		{"options for another setting", "host=localhost dbname=rag options='-c work_mem=4MB'", "", "30000"},
+		{"explicit setting wins over options", "host=localhost dbname=rag statement_timeout=1200 options='-c statement_timeout=0'", "", "1200"},
+		{"empty setting yields to options", "host=localhost dbname=rag statement_timeout='' options='-c statement_timeout=0'", "", absent},
+		{"empty setting without options", "host=localhost dbname=rag statement_timeout=''", "", "30000"},
+		{"PGOPTIONS", "host=localhost dbname=rag", "-c statement_timeout=0", absent},
+		{"options replace PGOPTIONS", "host=localhost dbname=rag options='-c work_mem=1MB'", "-c statement_timeout=0", "30000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PGOPTIONS", tc.pgoptions)
+			parsed, err := pgx.ParseConfig(tc.url)
+			require.NoError(t, err)
+			config, err := poolConfig(tc.url)
+			require.NoError(t, err)
+			params := config.ConnConfig.RuntimeParams
+			require.Equal(t, parsed.RuntimeParams["options"], params["options"], "options must be sent unchanged")
+			timeout, ok := params["statement_timeout"]
+			if tc.want == absent {
+				require.False(t, ok, "statement_timeout = %q, want no startup parameter", timeout)
+				return
+			}
+			require.Equal(t, tc.want, timeout)
+		})
+	}
+}
+
 func TestMigrationFilesAreDiscoveredInOrder(t *testing.T) {
 	files := fstest.MapFS{
 		"migrations/012_later.sql": {Data: []byte("SELECT 12;")},
