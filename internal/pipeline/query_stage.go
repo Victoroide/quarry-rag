@@ -1227,6 +1227,12 @@ const (
 	numberAnchorSlack              = 8
 	numberReplacementRunes         = 8
 	maxAlignedEdits                = 16
+	// edgeRowScanLimit is the number of edge row windows of one value that are
+	// searched one by one; longer slices are indexed.
+	edgeRowScanLimit = 8
+	// edgeRowWork bounds, per number token of two compared texts, the window
+	// comparisons that pairing and searching edge rows may need.
+	edgeRowWork = 64
 )
 
 // meaningBearingWordTerms lists space-delimited negations, exceptions, and
@@ -1667,30 +1673,93 @@ func numberEdited(x, y *meaningSignals) bool {
 // the nearest earlier number with text, or anywhere when there is none. Edge
 // rows are compared in one case: two texts that swap the values of their first
 // and last rows, at matching windows on each edge, count as a replacement.
+// Pairing edge rows and searching them may take at most edgeRowWork window
+// comparisons per number token of the two texts; a pair that needs more
+// counts as a replacement.
 func localNumberReplacement(x, y *meaningSignals) bool {
 	if !x.hasEligibleNumber() || !y.hasEligibleNumber() {
 		return false
 	}
 	mine, other := x.numberAnchors(), y.numberAnchors()
-	xEdges, yEdges := unmatchedEdgeRows(x, y)
+	budget := edgeRowWork * (len(x.tokens) + len(y.tokens))
+	xEdges, yEdges, work, ok := unmatchedEdgeRows(x, y, budget)
+	if !ok {
+		return true
+	}
+	xHeld, yHeld := &heldEdgeRows{rows: xEdges}, &heldEdgeRows{rows: yEdges}
+	for key, values := range mine {
+		if known, ok := other[key]; ok {
+			work += yHeld.searches(key, values, known) + xHeld.searches(key, known, values)
+		}
+	}
+	if work > budget {
+		return true
+	}
 	for key, values := range mine {
 		known, ok := other[key]
 		if !ok {
 			continue
 		}
-		if surplus(key, values, known, yEdges) && surplus(key, known, values, xEdges) {
+		if yHeld.surplus(key, values, known) && xHeld.surplus(key, known, values) {
 			return true
 		}
 	}
 	return edgeRowsSwapped(x, y, xEdges, yEdges)
 }
 
+// heldEdgeRows are the edge rows of one text that stay after pairing, with
+// the count of each value by exact key for values that have many rows.
+type heldEdgeRows struct {
+	rows  map[string][]edgeWindow
+	exact map[string]map[numberAnchorKey]int
+}
+
+// exactCount returns how many rows of value have exactly key: their own
+// window, or for a bare row the key of its list.
+func (h *heldEdgeRows) exactCount(value string, key numberAnchorKey) int {
+	counts, ok := h.exact[value]
+	if !ok {
+		counts = make(map[numberAnchorKey]int)
+		for _, e := range h.rows[value] {
+			counts[e.key] += e.n
+		}
+		if h.exact == nil {
+			h.exact = make(map[string]map[numberAnchorKey]int)
+		}
+		h.exact[value] = counts
+	}
+	return counts[key]
+}
+
+// settled reports whether b, with the rows of value at exactly key, already
+// holds value at key n times, so that surplus need not search the rows.
+func (h *heldEdgeRows) settled(key numberAnchorKey, value string, n, held int) bool {
+	return n <= held || len(h.rows[value]) > edgeRowScanLimit && held+h.exactCount(value, key) >= n
+}
+
+// searches returns the number of rows that surplus may search for key.
+func (h *heldEdgeRows) searches(key numberAnchorKey, a, b map[string]int) int {
+	work := 0
+	for value, n := range a {
+		if !h.settled(key, value, n, b[value]) {
+			work += len(h.rows[value])
+		}
+	}
+	return work
+}
+
 // surplus reports whether a holds some value at key more often than b, where
 // an edge row with that value that holds at key also counts for b.
-func surplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWindow) bool {
+func (h *heldEdgeRows) surplus(key numberAnchorKey, a, b map[string]int) bool {
 	for value, n := range a {
 		held := b[value]
-		for _, e := range edges[value] {
+		if h.settled(key, value, n, held) {
+			continue
+		}
+		for _, e := range h.rows[value] {
+			if held >= n {
+				break
+			}
 			if e.holds(key) {
 				held += e.n
 			}
@@ -1709,12 +1778,13 @@ func surplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWi
 // two labels are swapped; and then rows whose list keys are compatible, as
 // when a label lost its leading text at a text edge. Rows of other lists stay,
 // so an item that holds a labeled value the other text moved keeps holding it.
-// The returned slices keep only rows with a count. It allocates only when both
-// texts hold edge rows.
-func unmatchedEdgeRows(x, y *meaningSignals) (xs, ys map[string][]edgeWindow) {
+// The returned slices keep only rows with a count. work counts the window
+// comparisons of the last pass, which no index avoids; once they pass budget,
+// it stops with ok false. It allocates only when both texts hold edge rows.
+func unmatchedEdgeRows(x, y *meaningSignals, budget int) (xs, ys map[string][]edgeWindow, work int, ok bool) {
 	xe, ye := x.edgeRows, y.edgeRows
 	if len(xe) == 0 || len(ye) == 0 {
-		return xe, ye
+		return xe, ye, 0, true
 	}
 	xs, ys = maps.Clone(xe), maps.Clone(ye)
 	var lists *listDigests
@@ -1732,12 +1802,16 @@ func unmatchedEdgeRows(x, y *meaningSignals) (xs, ys map[string][]edgeWindow) {
 			}
 			pairMovedLists(xw, yw, lists)
 			xw, yw = countedRows(xw), countedRows(yw)
+			work += len(xw) * len(yw)
+			if work > budget {
+				return nil, nil, work, false
+			}
 			pairCompatibleLists(xw, yw)
 			xw, yw = countedRows(xw), countedRows(yw)
 		}
 		xs[value], ys[value] = xw, yw
 	}
-	return xs, ys
+	return xs, ys, work, true
 }
 
 // cancelEdgeRows drops the rows that a and b both hold.
@@ -1759,14 +1833,31 @@ func countedRows(rows []edgeWindow) []edgeWindow {
 }
 
 // pairSameList pairs rows that continue the same list at compatible windows,
-// in slice order.
+// in slice order. Long slices are grouped by list first.
 func pairSameList(xw, yw []edgeWindow) {
+	if len(xw)*len(yw) <= edgeRowScanLimit*edgeRowScanLimit {
+		for i := range xw {
+			for j := range yw {
+				if xw[i].n == 0 {
+					break
+				}
+				if yw[j].n > 0 && xw[i].list() == yw[j].list() && compatibleKeys(xw[i].window(), yw[j].window()) {
+					cancelEdgeRows(&xw[i], &yw[j])
+				}
+			}
+		}
+		return
+	}
+	byList := make(map[numberAnchorKey][]int)
+	for j := range yw {
+		byList[yw[j].list()] = append(byList[yw[j].list()], j)
+	}
 	for i := range xw {
-		for j := range yw {
+		for _, j := range byList[xw[i].list()] {
 			if xw[i].n == 0 {
 				break
 			}
-			if yw[j].n > 0 && xw[i].list() == yw[j].list() && compatibleKeys(xw[i].window(), yw[j].window()) {
+			if yw[j].n > 0 && compatibleKeys(xw[i].window(), yw[j].window()) {
 				cancelEdgeRows(&xw[i], &yw[j])
 			}
 		}
@@ -1775,21 +1866,49 @@ func pairSameList(xw, yw []edgeWindow) {
 
 // pairMovedLists pairs rows at compatible windows whose lists hold the same
 // values while the other text holds other values, or none, under each list's
-// own key, in slice order.
+// own key, in slice order. Long slices are grouped by digest first.
 func pairMovedLists(xw, yw []edgeWindow, lists *listDigests) {
+	if len(xw)*len(yw) <= edgeRowScanLimit*edgeRowScanLimit {
+		for i := range xw {
+			dx, ok := movedList(xw[i].key, lists.x, lists.y)
+			if !ok {
+				continue
+			}
+			for j := range yw {
+				if xw[i].n == 0 {
+					break
+				}
+				if yw[j].n == 0 || !compatibleKeys(xw[i].window(), yw[j].window()) {
+					continue
+				}
+				if dy, ok := movedList(yw[j].key, lists.y, lists.x); ok && dy == dx {
+					cancelEdgeRows(&xw[i], &yw[j])
+				}
+			}
+		}
+		return
+	}
+	byDigest := make(map[uint64][]int)
+	for j := range yw {
+		if dy, ok := movedList(yw[j].key, lists.y, lists.x); ok {
+			byDigest[dy] = append(byDigest[dy], j)
+		}
+	}
 	for i := range xw {
 		dx, ok := movedList(xw[i].key, lists.x, lists.y)
 		if !ok {
 			continue
 		}
-		for j := range yw {
+		group := byDigest[dx]
+		for len(group) > 0 && yw[group[0]].n == 0 {
+			group = group[1:]
+		}
+		byDigest[dx] = group
+		for _, j := range group {
 			if xw[i].n == 0 {
 				break
 			}
-			if yw[j].n == 0 || !compatibleKeys(xw[i].window(), yw[j].window()) {
-				continue
-			}
-			if dy, ok := movedList(yw[j].key, lists.y, lists.x); ok && dy == dx {
+			if yw[j].n > 0 && compatibleKeys(xw[i].window(), yw[j].window()) {
 				cancelEdgeRows(&xw[i], &yw[j])
 			}
 		}
@@ -1972,6 +2091,7 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 	x.edgeRows = nil
 	var value []rune
 	var head numberAnchorKey
+	var rows map[edgeRowID]int
 	for _, token := range x.tokens {
 		if token.class.incidental() || token.start >= token.end {
 			continue
@@ -1992,7 +2112,7 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 			head = key
 		}
 		if token.edge || key == (numberAnchorKey{}) {
-			x.addEdgeRow(string(value), key, token.edgeAt, list)
+			rows = x.addEdgeRow(string(value), key, token.edgeAt, list, rows)
 			continue
 		}
 		if x.anchors == nil {
@@ -2008,9 +2128,19 @@ func (x *meaningSignals) numberAnchors() map[numberAnchorKey]map[string]int {
 	return x.anchors
 }
 
+// edgeRowID identifies the edge rows of one value that addEdgeRow counts
+// together.
+type edgeRowID struct {
+	value string
+	key   numberAnchorKey
+	at    edgeSide
+	bare  bool
+}
+
 // addEdgeRow counts one edge row of value with the window key, edge sides and
-// list head.
-func (x *meaningSignals) addEdgeRow(value string, key numberAnchorKey, at edgeSide, list numberAnchorKey) {
+// list head. Once a value has edgeRowScanLimit windows, its windows are found
+// through rows, which addEdgeRow creates on first use and returns.
+func (x *meaningSignals) addEdgeRow(value string, key numberAnchorKey, at edgeSide, list numberAnchorKey, rows map[edgeRowID]int) map[edgeRowID]int {
 	if x.edgeRows == nil {
 		x.edgeRows = make(map[string][]edgeWindow)
 	}
@@ -2019,13 +2149,32 @@ func (x *meaningSignals) addEdgeRow(value string, key numberAnchorKey, at edgeSi
 		w.key, w.bare = list, true
 	}
 	windows := x.edgeRows[value]
-	for i := range windows {
-		if windows[i].key == w.key && windows[i].at == at && windows[i].bare == w.bare {
-			windows[i].n++
-			return
+	if len(windows) < edgeRowScanLimit {
+		for i := range windows {
+			if windows[i].key == w.key && windows[i].at == at && windows[i].bare == w.bare {
+				windows[i].n++
+				return rows
+			}
+		}
+		x.edgeRows[value] = append(windows, w)
+		return rows
+	}
+	if rows == nil {
+		rows = make(map[edgeRowID]int)
+	}
+	if _, ok := rows[edgeRowID{value: value, key: windows[0].key, at: windows[0].at, bare: windows[0].bare}]; !ok {
+		for i, e := range windows {
+			rows[edgeRowID{value: value, key: e.key, at: e.at, bare: e.bare}] = i
 		}
 	}
+	id := edgeRowID{value: value, key: w.key, at: at, bare: w.bare}
+	if i, ok := rows[id]; ok {
+		windows[i].n++
+		return rows
+	}
+	rows[id] = len(windows)
 	x.edgeRows[value] = append(windows, w)
+	return rows
 }
 
 func (t numberToken) hasNewRun(numbers map[string]struct{}) bool {

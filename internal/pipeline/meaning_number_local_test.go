@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -423,6 +425,40 @@ func BenchmarkLocalNumberReplacementEdgeRows(b *testing.B) {
 	}
 }
 
+func sharedListLabel(i int) string {
+	var b []byte
+	for i++; i > 0; i /= 26 {
+		b = append(b, byte('a'+(i-1)%26))
+	}
+	return "Row " + string(b)
+}
+
+func sharedItemListBodies(size int) (first, second string) {
+	var sb strings.Builder
+	sb.WriteString("Lead text here. ")
+	for i := 0; sb.Len() < size-40; i++ {
+		fmt.Fprintf(&sb, "%s 7; 5; ", sharedListLabel(i))
+	}
+	first = sb.String() + "End."
+	return first, strings.Replace(first, "7; 5; End.", "5; 7; End.", 1)
+}
+
+func BenchmarkLocalNumberReplacementSharedItems(b *testing.B) {
+	for _, size := range []int{1000, 4000, 14000, 30000} {
+		first, second := sharedItemListBodies(size)
+		x, y := extractMeaningSignals(sanitizeExcerpt(first), false), extractMeaningSignals(sanitizeExcerpt(second), false)
+		b.Run(fmt.Sprint(len(first)), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				x.anchors, x.anchorsDone, y.anchors, y.anchorsDone = nil, false, nil, false
+				if localNumberReplacement(&x, &y) || localNumberReplacement(&y, &x) {
+					b.Fatal("unexpected comparison result")
+				}
+			}
+		})
+	}
+}
+
 // TestLocalNumberReplacementClauses covers anchors that stay inside the
 // number's clause, so rows that only change order share their anchors.
 func TestLocalNumberReplacementClauses(t *testing.T) {
@@ -821,7 +857,8 @@ func TestUnmatchedEdgeRows(t *testing.T) {
 			} {
 				x := &meaningSignals{anchors: side.xAnchors, edgeRows: map[string][]edgeWindow{"20": slices.Clone(side.x)}}
 				y := &meaningSignals{anchors: side.yAnchors, edgeRows: map[string][]edgeWindow{"20": slices.Clone(side.y)}}
-				xs, ys := unmatchedEdgeRows(x, y)
+				xs, ys, _, ok := unmatchedEdgeRows(x, y, 1<<20)
+				require.True(t, ok, side.name)
 				assert.Equal(t, side.wantX, xs["20"], side.name)
 				assert.Equal(t, side.wantY, ys["20"], side.name)
 				assert.Equal(t, side.x, x.edgeRows["20"], "%s: x is not changed", side.name)
@@ -831,13 +868,530 @@ func TestUnmatchedEdgeRows(t *testing.T) {
 	}
 }
 
+// TestUnmatchedEdgeRowsWork checks that the last pass counts its window
+// comparisons and stops past the budget.
+func TestUnmatchedEdgeRowsWork(t *testing.T) {
+	fee, tax := numberAnchorKey{left: " fee "}, numberAnchorKey{left: " tax "}
+	edges := func(keys ...numberAnchorKey) map[string][]edgeWindow {
+		var rows []edgeWindow
+		for _, k := range keys {
+			rows = append(rows, edgeWindow{key: k, bare: true, n: 1})
+		}
+		return map[string][]edgeWindow{"20": rows}
+	}
+	x := &meaningSignals{anchors: map[numberAnchorKey]map[string]int{fee: {"30": 1}}, edgeRows: edges(fee)}
+	y := &meaningSignals{anchors: map[numberAnchorKey]map[string]int{tax: {"40": 1}}, edgeRows: edges(tax)}
+	_, _, work, ok := unmatchedEdgeRows(x, y, 1)
+	assert.True(t, ok)
+	assert.Equal(t, 1, work, "one row of each text is compared once")
+	_, _, work, ok = unmatchedEdgeRows(x, y, 0)
+	assert.False(t, ok)
+	assert.Equal(t, 1, work)
+}
+
+// TestLocalNumberReplacementEdgeRowWork checks the exact edge-row work bound:
+// n relabeled lists with distinct heads require n*n comparisons in the last
+// pass against a budget of edgeRowWork * 4 * n tokens, so 256 lists stay
+// within the bound and 257 lists trip it in both directions.
+func TestLocalNumberReplacementEdgeRowWork(t *testing.T) {
+	build := func(n int) (string, string) {
+		var a, b strings.Builder
+		a.WriteString("Lead text here. ")
+		b.WriteString("Lead text here. ")
+		for i := range n {
+			label := sharedListLabel(i)
+			fmt.Fprintf(&a, "%s %d; 5; ", label, i+1)
+			fmt.Fprintf(&b, "Item%s %d; 5; ", label[3:], i+5001)
+		}
+		return a.String() + "End.", b.String() + "End."
+	}
+	for _, tt := range []struct {
+		n    int
+		want bool
+	}{
+		{256, false},
+		{257, true},
+	} {
+		t.Run(fmt.Sprintf("%d lists", tt.n), func(t *testing.T) {
+			a, b := build(tt.n)
+			x := extractMeaningSignals(sanitizeExcerpt(a), false)
+			y := extractMeaningSignals(sanitizeExcerpt(b), false)
+			assert.Equal(t, tt.want, localNumberReplacement(&x, &y), "forward")
+			assert.Equal(t, tt.want, localNumberReplacement(&y, &x), "reverse")
+			budget := edgeRowWork * (len(x.tokens) + len(y.tokens))
+			_, _, work, ok := unmatchedEdgeRows(&x, &y, budget)
+			assert.Equal(t, !tt.want, ok)
+			assert.Equal(t, tt.n*tt.n, work)
+		})
+	}
+}
+
+// TestLocalNumberReplacementEdgeRowSearchWork checks the searches part of the
+// edge-row work bound: surplus searches alone, and pairing plus searches
+// together, stay within edgeRowWork per number token below the threshold and
+// trip it above in both directions.
+func TestLocalNumberReplacementEdgeRowSearchWork(t *testing.T) {
+	buildSearchOnly := func(n int) (string, string) {
+		var a, b strings.Builder
+		a.WriteString("Lead text here. ")
+		b.WriteString("Lead text here. ")
+		for i := range n {
+			label := sharedListLabel(i)
+			fmt.Fprintf(&a, "%s 5; 7; ", label)
+			fmt.Fprintf(&b, "%s 7; ", label)
+		}
+		for i := range n {
+			fmt.Fprintf(&b, "Tail%s 9; 5; ", sharedListLabel(i)[3:])
+		}
+		return a.String() + "End.", b.String() + "End."
+	}
+	for _, tt := range []struct {
+		n    int
+		want bool
+	}{
+		{320, false},
+		{321, true},
+	} {
+		t.Run(fmt.Sprintf("searches only/%d lists", tt.n), func(t *testing.T) {
+			a, b := buildSearchOnly(tt.n)
+			x := extractMeaningSignals(sanitizeExcerpt(a), false)
+			y := extractMeaningSignals(sanitizeExcerpt(b), false)
+			assert.Equal(t, tt.want, localNumberReplacement(&x, &y), "forward")
+			assert.Equal(t, tt.want, localNumberReplacement(&y, &x), "reverse")
+			mine, other := x.numberAnchors(), y.numberAnchors()
+			budget := edgeRowWork * (len(x.tokens) + len(y.tokens))
+			xEdges, yEdges, pairWork, ok := unmatchedEdgeRows(&x, &y, budget)
+			require.True(t, ok)
+			assert.Zero(t, pairWork)
+			xHeld, yHeld := &heldEdgeRows{rows: xEdges}, &heldEdgeRows{rows: yEdges}
+			var xSearches, ySearches int
+			for key, values := range mine {
+				if known, ok := other[key]; ok {
+					ySearches += yHeld.searches(key, values, known)
+					xSearches += xHeld.searches(key, known, values)
+				}
+			}
+			assert.Zero(t, xSearches)
+			assert.Equal(t, tt.n*tt.n, ySearches)
+			assert.Equal(t, tt.want, ySearches > budget)
+		})
+	}
+
+	buildCombined := func(p, n int) (string, string) {
+		var a, b strings.Builder
+		a.WriteString("Lead text here. ")
+		b.WriteString("Lead text here. ")
+		for i := range p {
+			suf := sharedListLabel(i)[3:]
+			fmt.Fprintf(&a, "Pair%s %d; 5; ", suf, i+1)
+			fmt.Fprintf(&b, "Item%s %d; 5; ", suf, i+5001)
+		}
+		for i := range n {
+			label := sharedListLabel(i)
+			fmt.Fprintf(&a, "%s 6; 7; ", label)
+			fmt.Fprintf(&b, "%s 7; ", label)
+		}
+		for i := range n {
+			fmt.Fprintf(&b, "Tail%s 9; 6; ", sharedListLabel(i)[3:])
+		}
+		return a.String() + "End.", b.String() + "End."
+	}
+	for _, tt := range []struct {
+		p, n int
+		want bool
+	}{
+		{260, 300, false},
+		{270, 310, true},
+	} {
+		t.Run(fmt.Sprintf("combined/%d paired %d searched", tt.p, tt.n), func(t *testing.T) {
+			a, b := buildCombined(tt.p, tt.n)
+			x := extractMeaningSignals(sanitizeExcerpt(a), false)
+			y := extractMeaningSignals(sanitizeExcerpt(b), false)
+			assert.Equal(t, tt.want, localNumberReplacement(&x, &y), "forward")
+			assert.Equal(t, tt.want, localNumberReplacement(&y, &x), "reverse")
+			mine, other := x.numberAnchors(), y.numberAnchors()
+			budget := edgeRowWork * (len(x.tokens) + len(y.tokens))
+			xEdges, yEdges, pairWork, ok := unmatchedEdgeRows(&x, &y, budget)
+			require.True(t, ok)
+			assert.Equal(t, tt.p*tt.p, pairWork)
+			xHeld, yHeld := &heldEdgeRows{rows: xEdges}, &heldEdgeRows{rows: yEdges}
+			var searches int
+			for key, values := range mine {
+				if known, ok := other[key]; ok {
+					searches += yHeld.searches(key, values, known) + xHeld.searches(key, known, values)
+				}
+			}
+			assert.Equal(t, tt.n*tt.n, searches)
+			assert.LessOrEqual(t, searches, budget)
+			assert.Equal(t, tt.want, pairWork+searches > budget)
+		})
+	}
+}
+
+// plainUnmatchedEdgeRows is a plain-loop reference copy of unmatchedEdgeRows
+// without indexes or a work budget, used to verify indexed equivalence.
+func plainUnmatchedEdgeRows(x, y *meaningSignals) (xs, ys map[string][]edgeWindow) {
+	xe, ye := x.edgeRows, y.edgeRows
+	if len(xe) == 0 || len(ye) == 0 {
+		return xe, ye
+	}
+	xs, ys = maps.Clone(xe), maps.Clone(ye)
+	var lists *listDigests
+	for value, xw := range xe {
+		yw, found := ye[value]
+		if !found {
+			continue
+		}
+		xw, yw = slices.Clone(xw), slices.Clone(yw)
+		for i := range xw {
+			for j := range yw {
+				if xw[i].n == 0 {
+					break
+				}
+				if yw[j].n > 0 && xw[i].list() == yw[j].list() && compatibleKeys(xw[i].window(), yw[j].window()) {
+					cancelEdgeRows(&xw[i], &yw[j])
+				}
+			}
+		}
+		xw, yw = countedRows(xw), countedRows(yw)
+		if len(xw) > 0 && len(yw) > 0 {
+			if lists == nil {
+				lists = &listDigests{x: x.listDigests(), y: y.listDigests()}
+			}
+			for i := range xw {
+				dx, ok := movedList(xw[i].key, lists.x, lists.y)
+				if !ok {
+					continue
+				}
+				for j := range yw {
+					if xw[i].n == 0 {
+						break
+					}
+					if yw[j].n == 0 || !compatibleKeys(xw[i].window(), yw[j].window()) {
+						continue
+					}
+					if dy, ok := movedList(yw[j].key, lists.y, lists.x); ok && dy == dx {
+						cancelEdgeRows(&xw[i], &yw[j])
+					}
+				}
+			}
+			xw, yw = countedRows(xw), countedRows(yw)
+			pairCompatibleLists(xw, yw)
+			xw, yw = countedRows(xw), countedRows(yw)
+		}
+		xs[value], ys[value] = xw, yw
+	}
+	return xs, ys
+}
+
+func plainSurplus(key numberAnchorKey, a, b map[string]int, edges map[string][]edgeWindow) bool {
+	for value, n := range a {
+		held := b[value]
+		for _, e := range edges[value] {
+			if e.holds(key) {
+				held += e.n
+			}
+		}
+		if n > held {
+			return true
+		}
+	}
+	return false
+}
+
+func plainLocalNumberReplacement(x, y *meaningSignals) bool {
+	if !x.hasEligibleNumber() || !y.hasEligibleNumber() {
+		return false
+	}
+	mine, other := x.numberAnchors(), y.numberAnchors()
+	xEdges, yEdges := plainUnmatchedEdgeRows(x, y)
+	for key, values := range mine {
+		known, ok := other[key]
+		if !ok {
+			continue
+		}
+		if plainSurplus(key, values, known, yEdges) && plainSurplus(key, known, values, xEdges) {
+			return true
+		}
+	}
+	return edgeRowsSwapped(x, y, xEdges, yEdges)
+}
+
+// TestUnmatchedEdgeRowsIndexes checks that the indexed pairing passes and
+// heldEdgeRows index give the exact same results as plain loops across 2,000
+// generated multi-list pairs.
+func TestUnmatchedEdgeRowsIndexes(t *testing.T) {
+	namedLabels := []string{"Fee", "Tax", "Rent", "Levy", "Charge"}
+	values := []int{5, 7, 10, 20}
+	pcg := rand.NewPCG(2026, 1216)
+	intN := func(n int) int { return int(pcg.Uint64()&0x7fffffff) % n }
+	shuffle := func(n int, swap func(i, j int)) {
+		for i := n - 1; i > 0; i-- {
+			swap(i, intN(i+1))
+		}
+	}
+	render := func(labels []string, lists [][]int) string {
+		var sb strings.Builder
+		sb.WriteString("Lead text here. ")
+		for i, items := range lists {
+			for j, v := range items {
+				if j == 0 {
+					fmt.Fprintf(&sb, "%s %d; ", labels[i], v)
+				} else {
+					fmt.Fprintf(&sb, "%d; ", v)
+				}
+			}
+		}
+		sb.WriteString("End.")
+		return sb.String()
+	}
+	var hitLongSameList, hitLongMovedList, hitLongHeld bool
+	for pair := range 2000 {
+		nl := 1 + intN(40)
+		labelsA := make([]string, nl)
+		listsA := make([][]int, nl)
+		for i := range nl {
+			if intN(3) == 0 {
+				labelsA[i] = namedLabels[intN(len(namedLabels))]
+			} else {
+				labelsA[i] = sharedListLabel(i)
+			}
+			items := make([]int, 1+intN(4))
+			for j := range items {
+				items[j] = values[intN(len(values))]
+			}
+			listsA[i] = items
+		}
+		labelsB := slices.Clone(labelsA)
+		listsB := make([][]int, nl)
+		for i, items := range listsA {
+			listsB[i] = slices.Clone(items)
+		}
+		switch intN(3) {
+		case 0: // item reorder within each list
+			for i := range listsB {
+				shuffle(len(listsB[i]), func(p, q int) { listsB[i][p], listsB[i][q] = listsB[i][q], listsB[i][p] })
+			}
+		case 1: // label swap (or rename when only one list)
+			switch {
+			case nl == 1:
+				labelsB[0] = "Other"
+			case intN(2) == 0:
+				i, k := intN(nl), intN(nl)
+				labelsB[i], labelsB[k] = labelsB[k], labelsB[i]
+			default:
+				shuffle(nl, func(p, q int) { labelsB[p], labelsB[q] = labelsB[q], labelsB[p] })
+			}
+		case 2: // value move between lists
+			moves := 1 + intN(min(nl, 12))
+			for range moves {
+				i, k := intN(nl), intN(nl)
+				p, q := intN(len(listsB[i])), intN(len(listsB[k]))
+				listsB[i][p], listsB[k][q] = listsB[k][q], listsB[i][p]
+			}
+		}
+		a, b := sanitizeExcerpt(render(labelsA, listsA)), sanitizeExcerpt(render(labelsB, listsB))
+		x, y := extractMeaningSignals(a, false), extractMeaningSignals(b, false)
+		x.numberAnchors()
+		y.numberAnchors()
+		for value, xw := range x.edgeRows {
+			yw := y.edgeRows[value]
+			if len(xw)*len(yw) > edgeRowScanLimit*edgeRowScanLimit {
+				hitLongSameList = true
+				xCopy, yCopy := slices.Clone(xw), slices.Clone(yw)
+				pairSameList(xCopy, yCopy)
+				xCopy, yCopy = countedRows(xCopy), countedRows(yCopy)
+				if len(xCopy)*len(yCopy) > edgeRowScanLimit*edgeRowScanLimit {
+					hitLongMovedList = true
+				}
+			}
+		}
+		xs, ys, _, ok := unmatchedEdgeRows(&x, &y, 1<<30)
+		require.True(t, ok, "pair %d forward", pair)
+		for _, rows := range xs {
+			if len(rows) > edgeRowScanLimit {
+				hitLongHeld = true
+			}
+		}
+		for _, rows := range ys {
+			if len(rows) > edgeRowScanLimit {
+				hitLongHeld = true
+			}
+		}
+		pxs, pys := plainUnmatchedEdgeRows(&x, &y)
+		require.Equal(t, pxs, xs, "pair %d forward xs", pair)
+		require.Equal(t, pys, ys, "pair %d forward ys", pair)
+		require.Equal(t, plainLocalNumberReplacement(&x, &y), localNumberReplacement(&x, &y), "pair %d forward replacement", pair)
+
+		xsR, ysR, _, okR := unmatchedEdgeRows(&y, &x, 1<<30)
+		require.True(t, okR, "pair %d reverse", pair)
+		pxsR, pysR := plainUnmatchedEdgeRows(&y, &x)
+		require.Equal(t, pxsR, xsR, "pair %d reverse xs", pair)
+		require.Equal(t, pysR, ysR, "pair %d reverse ys", pair)
+		require.Equal(t, plainLocalNumberReplacement(&y, &x), localNumberReplacement(&y, &x), "pair %d reverse replacement", pair)
+	}
+	assert.True(t, hitLongSameList, "generator must exercise indexed pairSameList")
+	assert.True(t, hitLongMovedList, "generator must exercise indexed pairMovedLists")
+	assert.True(t, hitLongHeld, "generator must exercise indexed heldEdgeRows")
+}
+
+func edgeRowTestKeys() []numberAnchorKey {
+	keys := []numberAnchorKey{{}}
+	for _, l := range []string{" fee ", "fee ", "ee ", " tax ", "tax ", " rent ", " row a ", "row a ", " row b "} {
+		for _, r := range []string{"", " end", " e", "; x"} {
+			keys = append(keys, numberAnchorKey{left: l, right: r})
+		}
+	}
+	return keys
+}
+
+func pcgIntN(pcg *rand.PCG, n int) int {
+	return int(pcg.Uint64()&0x7fffffff) % n
+}
+
+func randomEdgeRows(pcg *rand.PCG, keys []numberAnchorKey, n int) []edgeWindow {
+	sides := [...]edgeSide{0, edgeStart, edgeEnd, edgeStart | edgeEnd}
+	rows := make([]edgeWindow, 0, n)
+	for range n {
+		rows = append(rows, edgeWindow{
+			key:  keys[pcgIntN(pcg, len(keys))],
+			at:   sides[pcgIntN(pcg, len(sides))],
+			bare: pcgIntN(pcg, 3) > 0,
+			n:    1 + pcgIntN(pcg, 3),
+		})
+	}
+	return rows
+}
+
+// TestAddEdgeRowIndex compares the indexed addEdgeRow with a plain scan across
+// sequences long enough to pass edgeRowScanLimit.
+func TestAddEdgeRowIndex(t *testing.T) {
+	pcg := rand.NewPCG(7, 11)
+	keys := edgeRowTestKeys()
+	sides := [...]edgeSide{0, edgeStart, edgeEnd, edgeStart | edgeEnd}
+	hitIndex := false
+	for trial := range 3000 {
+		var x meaningSignals
+		var rows map[edgeRowID]int
+		plain := map[string][]edgeWindow{}
+		for range pcgIntN(pcg, 300) {
+			value := fmt.Sprint(pcgIntN(pcg, 3))
+			key := keys[pcgIntN(pcg, len(keys))]
+			if pcgIntN(pcg, 2) == 0 {
+				key = numberAnchorKey{}
+			}
+			at := sides[pcgIntN(pcg, len(sides))]
+			list := keys[pcgIntN(pcg, len(keys))]
+			rows = x.addEdgeRow(value, key, at, list, rows)
+			w := edgeWindow{key: key, at: at, n: 1}
+			if key == (numberAnchorKey{}) {
+				w.key, w.bare = list, true
+			}
+			found := false
+			for i := range plain[value] {
+				if plain[value][i].key == w.key && plain[value][i].at == at && plain[value][i].bare == w.bare {
+					plain[value][i].n++
+					found = true
+					break
+				}
+			}
+			if !found {
+				plain[value] = append(plain[value], w)
+			}
+		}
+		if len(plain) == 0 {
+			continue
+		}
+		for _, ws := range x.edgeRows {
+			if len(ws) > edgeRowScanLimit {
+				hitIndex = true
+			}
+		}
+		require.Equal(t, plain, x.edgeRows, "trial %d", trial)
+	}
+	require.True(t, hitIndex, "generator must exercise indexed addEdgeRow")
+}
+
+// TestHeldEdgeRowsSurplusIndex compares heldEdgeRows.surplus with plainSurplus,
+// including the exact-count shortcut on long slices.
+func TestHeldEdgeRowsSurplusIndex(t *testing.T) {
+	pcg := rand.NewPCG(3, 5)
+	keys := edgeRowTestKeys()[1:]
+	settledHits := 0
+	for trial := range 200000 {
+		rows := map[string][]edgeWindow{"v": randomEdgeRows(pcg, keys, pcgIntN(pcg, 30))}
+		key := keys[pcgIntN(pcg, len(keys))]
+		a := map[string]int{"v": 1 + pcgIntN(pcg, 8)}
+		b := map[string]int{"v": pcgIntN(pcg, 6)}
+		h := &heldEdgeRows{rows: rows}
+		if len(rows["v"]) > edgeRowScanLimit && b["v"] < a["v"] && b["v"]+h.exactCount("v", key) >= a["v"] {
+			settledHits++
+		}
+		require.Equal(t, plainSurplus(key, a, b, rows), h.surplus(key, a, b), "trial %d", trial)
+	}
+	require.Positive(t, settledHits, "generator must exercise exact-count shortcut")
+}
+
+// TestUnmatchedEdgeRowsMultiRowIndexes compares unmatchedEdgeRows on indexed
+// long slices with the plain reference on synthetic multi-row lists with moving
+// anchors.
+func TestUnmatchedEdgeRowsMultiRowIndexes(t *testing.T) {
+	pcg := rand.NewPCG(13, 17)
+	keys := edgeRowTestKeys()
+	longSame, longMoved := 0, 0
+	for trial := range 20000 {
+		anchors := func() map[numberAnchorKey]map[string]int {
+			m := map[numberAnchorKey]map[string]int{}
+			for range pcgIntN(pcg, 12) {
+				k := keys[1+pcgIntN(pcg, len(keys)-1)]
+				if m[k] == nil {
+					m[k] = map[string]int{}
+				}
+				m[k][fmt.Sprint(pcgIntN(pcg, 3))]++
+			}
+			return m
+		}
+		edges := func() map[string][]edgeWindow {
+			m := map[string][]edgeWindow{}
+			for _, v := range []string{"0", "1", "2"} {
+				if rows := randomEdgeRows(pcg, keys, pcgIntN(pcg, 24)); len(rows) > 0 {
+					m[v] = rows
+				}
+			}
+			return m
+		}
+		x := &meaningSignals{anchors: anchors(), edgeRows: edges()}
+		y := &meaningSignals{anchors: anchors(), edgeRows: edges()}
+		for v, xw := range x.edgeRows {
+			yw := y.edgeRows[v]
+			if len(xw)*len(yw) > edgeRowScanLimit*edgeRowScanLimit {
+				longSame++
+				xCopy, yCopy := slices.Clone(xw), slices.Clone(yw)
+				pairSameList(xCopy, yCopy)
+				xCopy, yCopy = countedRows(xCopy), countedRows(yCopy)
+				if len(xCopy)*len(yCopy) > edgeRowScanLimit*edgeRowScanLimit {
+					longMoved++
+				}
+			}
+		}
+		xs, ys, _, ok := unmatchedEdgeRows(x, y, 1<<30)
+		require.True(t, ok, "trial %d", trial)
+		pxs, pys := plainUnmatchedEdgeRows(x, y)
+		require.Equal(t, pxs, xs, "trial %d xs", trial)
+		require.Equal(t, pys, ys, "trial %d ys", trial)
+	}
+	require.Positive(t, longSame, "generator must exercise indexed pairSameList")
+	require.Positive(t, longMoved, "generator must exercise indexed pairMovedLists")
+}
+
 // TestEdgeRowsSwapped directly tests the edge-row swap rule and its branches.
 func TestEdgeRowsSwapped(t *testing.T) {
 	run := func(a, b string) bool {
 		x, y := extractMeaningSignals(sanitizeExcerpt(a), false), extractMeaningSignals(sanitizeExcerpt(b), false)
 		x.numberAnchors()
 		y.numberAnchors()
-		xEdges, yEdges := unmatchedEdgeRows(&x, &y)
+		xEdges, yEdges, _, ok := unmatchedEdgeRows(&x, &y, 1<<20)
+		require.True(t, ok)
 		return edgeRowsSwapped(&x, &y, xEdges, yEdges)
 	}
 	for _, tt := range []struct {
