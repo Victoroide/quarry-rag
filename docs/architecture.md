@@ -448,6 +448,9 @@ filters. A document that exceeds one of these limits fails with HTTP 422
 The default text and page-aware PDF modes read pages with one interpreter and
 the same budgets; the default mode reads text only, so it does not examine
 annotations and continues past graphics state nesting deeper than 64 levels.
+Both modes place word and line breaks by text position, comparing each gap with
+the space width of the font. They read the widths of each font once per
+document, and at most 65,536 composite font width numbers in total.
 
 A PDF page can hold at most 8 MiB more text than the text limit, the room left
 for removed control characters and blank lines; a page with more fails the
