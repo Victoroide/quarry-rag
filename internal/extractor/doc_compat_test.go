@@ -378,7 +378,7 @@ func TestDOCStoryIndexMustCoverItsPart(t *testing.T) {
 	word, table := docStoriesStreams(t, "Body €\x02\x05!\r", note)
 	selected := NewWithDOCStories(FileTypeDOC, mustDOCStories(t, "footnotes"))
 	got, err := selected.Extract(t.Context(), bytes.NewReader(docStoriesCFB(t, word, table)))
-	if err != nil || !strings.HasSuffix(got, "\n\nFootnotes\nOne\nTwo") {
+	if err != nil || !strings.HasSuffix(got, "\n\nFootnotes\nOne\n\nTwo") {
 		t.Fatalf("complete index: %q, %v", got, err)
 	}
 	// The first paragraph still ends with a paragraph mark but leaves the rest unread.

@@ -73,6 +73,7 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 			"custom/main.xml": xml,
 		})},
 		{"document.doc", docFixture(t, docCompressedPiece(t, "Document preservation requires stable storage."))},
+		{"document.doc", docFixture(t, docCompressedPiece(t, "Para one.\rPara two\x0bline\r\r\x0c\x07cell\x07\x07after\r"))},
 		{"document.doc", docFixture(t, docUnicodePiece("Document preservation 世界 🌍."))},
 		{"document.doc", buildCFB(t, []cfbStream{{name: "WordDocument", data: bytes.Repeat([]byte("x"), 512)}}, cfbOptions{cyclic: true})},
 		{"document.txt", []byte("Plain text 世界 🌍")},
