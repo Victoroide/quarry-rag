@@ -3,6 +3,7 @@ package extractor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -86,28 +87,29 @@ func extractPDF(ctx context.Context, r io.Reader, pageAware bool) (pages domain.
 			continue
 		}
 		// Check expanded streams before the parser allocates text and font maps.
-		contents := page.V.Key("Contents")
-		if streamErr := checkPDFStream(ctx, contents, &decodedBudget, 0); streamErr != nil {
-			return nil, "", streamErr
+		content, pErr := checkPDFStream(ctx, page.V.Key("Contents"), &decodedBudget)
+		if pErr != nil {
+			return nil, "", pErr
 		}
-		var text string
-		var pErr error
-		paint := pdfPaint{source: source}
-		if pageAware {
-			pErr = paint.inspectPage(ctx, page, contents, &decodedBudget)
-			text = paint.text.String()
-		} else {
+		if !pageAware {
 			if fontErr := checkPDFFonts(ctx, page.Resources(), &decodedBudget); fontErr != nil {
 				return nil, "", fontErr
 			}
-			text, pErr = page.GetPlainText(nil)
+		}
+		var text string
+		paint := pdfPaint{source: source, limit: maxPDFPageText}
+		if pageAware {
+			pErr = paint.inspectPage(ctx, page, content, &decodedBudget)
+			text = paint.text.String()
+		} else {
+			text, pErr = pdfPlainText(ctx, content, page.Resources(), maxPDFPageText)
 		}
 		if contextErr := ctx.Err(); contextErr != nil {
 			return nil, "", fmt.Errorf("extractor: pdf: %w", contextErr)
 		}
 
 		if pErr != nil {
-			if pageAware {
+			if pageAware || errors.Is(pErr, ErrContentTooLarge) {
 				return nil, "", fmt.Errorf("extractor: pdf: invalid page %d: %w", i, pErr)
 			}
 			continue
@@ -183,7 +185,28 @@ func (s *pdfSource) ReadAt(p []byte, offset int64) (int, error) {
 	return s.reader.ReadAt(p, offset)
 }
 
-func checkPDFStream(ctx context.Context, value pdf.Value, remaining *int64, depth int) error {
+// pdfContentHead starts a PDF file whose first object is the content stream.
+// The gap holds the stream length.
+const pdfContentHead = "%PDF-1.4\n1 0 obj\n<</Length           >>\nstream\n"
+
+// pdfContent holds the decoded streams of a page or form, joined with line
+// breaks so that no token continues across two streams.
+type pdfContent struct {
+	file bytes.Buffer // pdfContentHead and the joined streams
+}
+
+// checkPDFStream decodes one content stream or an array of them within the
+// decoded size budget. The result is valid only without an error.
+func checkPDFStream(ctx context.Context, value pdf.Value, remaining *int64) (*pdfContent, error) {
+	content := &pdfContent{}
+	content.file.WriteString(pdfContentHead)
+	if err := content.decode(ctx, value, remaining, 0); err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
+func (c *pdfContent) decode(ctx context.Context, value pdf.Value, remaining *int64, depth int) error {
 	if depth > 64 {
 		return fmt.Errorf("extractor: pdf: maximum stream nesting exceeded")
 	}
@@ -193,13 +216,16 @@ func checkPDFStream(ctx context.Context, value pdf.Value, remaining *int64, dept
 			return fmt.Errorf("extractor: pdf: maximum stream count exceeded")
 		}
 		for i := 0; i < value.Len(); i++ {
-			if err := checkPDFStream(ctx, value.Index(i), remaining, depth+1); err != nil {
+			if err := c.decode(ctx, value.Index(i), remaining, depth+1); err != nil {
 				return err
 			}
 		}
 	case pdf.Stream:
-		reader := value.Reader()
-		count, err := io.Copy(io.Discard, io.LimitReader(contextReader{ctx: ctx, reader: reader}, *remaining+1))
+		reader, err := openPDFStream(value)
+		if err != nil {
+			return err
+		}
+		count, err := io.Copy(&c.file, io.LimitReader(contextReader{ctx: ctx, reader: reader}, *remaining+1))
 		closeErr := reader.Close()
 		if err != nil {
 			return fmt.Errorf("extractor: pdf: decode stream: %w", err)
@@ -211,8 +237,36 @@ func checkPDFStream(ctx context.Context, value pdf.Value, remaining *int64, dept
 		if *remaining < 0 {
 			return fmt.Errorf("extractor: pdf: maximum decoded stream size exceeded")
 		}
+		c.file.WriteByte('\n')
 	}
 	return nil
+}
+
+// maxPDFStreamFilters limits the decoders that one stream keeps in memory.
+// Documents use one or two.
+const maxPDFStreamFilters = 8
+
+func openPDFStream(value pdf.Value) (io.ReadCloser, error) {
+	if value.Key("Filter").Len() > maxPDFStreamFilters {
+		return nil, fmt.Errorf("extractor: pdf: maximum stream filter count exceeded")
+	}
+	return value.Reader(), nil
+}
+
+func (c *pdfContent) data() []byte { return c.file.Bytes()[len(pdfContentHead):] }
+
+// stream completes the file around the content and returns its only object.
+func (c *pdfContent) stream() (pdf.Value, error) {
+	length := len(c.data())
+	copy(c.file.Bytes()[len("%PDF-1.4\n1 0 obj\n<</Length "):], fmt.Sprintf("%9d", length))
+	c.file.WriteString("\nendstream\nendobj\n")
+	xref := c.file.Len()
+	fmt.Fprintf(&c.file, "xref\n0 2\n0000000000 65535 f \n%010d 00000 n \ntrailer\n<</Size 2/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n", len("%PDF-1.4\n"), xref)
+	reader, err := pdf.NewReader(bytes.NewReader(c.file.Bytes()), int64(c.file.Len()))
+	if err != nil {
+		return pdf.Value{}, err
+	}
+	return reader.Trailer().Key("Root"), nil
 }
 
 var (
@@ -246,17 +300,12 @@ func checkPDFFontMap(ctx context.Context, value pdf.Value, remaining *int64) err
 	if value.Kind() != pdf.Stream {
 		return nil
 	}
-	reader := value.Reader()
-	data, err := io.ReadAll(io.LimitReader(contextReader{ctx: ctx, reader: reader}, min(*remaining, 256<<10)+1))
-	closeErr := reader.Close()
+	data, err := readPDFFontMap(ctx, value, min(*remaining, maxPDFFontMapBytes))
 	if err != nil {
-		return fmt.Errorf("extractor: pdf: read font map: %w", err)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("extractor: pdf: close font map: %w", closeErr)
+		return err
 	}
 	*remaining -= int64(len(data))
-	if len(data) > 256<<10 || *remaining < 0 {
+	if len(data) > maxPDFFontMapBytes || *remaining < 0 {
 		return fmt.Errorf("extractor: pdf: maximum font map size exceeded")
 	}
 	entries := 0
@@ -274,9 +323,17 @@ func checkPDFFontMap(ctx context.Context, value pdf.Value, remaining *int64) err
 				digits++
 			}
 		}
-		if digits > 16 {
+		if digits > 2*maxPDFFontMapReplacement {
 			return fmt.Errorf("extractor: pdf: maximum font map character size exceeded")
 		}
+	}
+	// A replacement can also be written as a literal string.
+	fontMap := parsePDFFontMap(data)
+	if fontMap.replacement > maxPDFFontMapReplacement {
+		return fmt.Errorf("extractor: pdf: maximum font map character size exceeded")
+	}
+	if fontMap.resources > maxPDFFontMapResources {
+		return fmt.Errorf("extractor: pdf: maximum font map resource count exceeded")
 	}
 	return nil
 }

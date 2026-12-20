@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/testutil/docxtest"
 )
 
@@ -67,6 +68,8 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 	}{
 		{"document.pdf", fuzzPDF(t, false)},
 		{"document.pdf", fuzzPDF(t, true)},
+		{"document.pdf", testutil.PDFWithPageStreams(pdfArchiveText, `BT [(Opening \q hours)] TJ ET`)},
+		{"document.pdf", testutil.PDFWithPageStreams(pdfArchiveText + "BI /W 1 /H 1 ID x EI Q")},
 		{"document.docx", docxBytes(t, xml)},
 		{"document.docx", docxPartsBytes(t, map[string]string{
 			"_rels/.rels":     docxtest.Relationships(docxtest.Relationship(testDOCXOfficeNS, "officeDocument", "main", "custom/main.xml")),
