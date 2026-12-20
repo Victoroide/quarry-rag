@@ -412,11 +412,17 @@ Paragraph marks and page or section breaks become a blank line, and
 consecutive empty paragraphs yield one. Line breaks become newlines. Table
 cell and row-end marks become tabs, because the text does not distinguish a
 row end from an empty cell, so the rows of a table share one paragraph.
+Text removed by a tracked deletion or moved away is skipped, as are notes and
+comments whose reference was deleted; inserted text is kept. A deleted paragraph
+mark, section break or page break joins two paragraphs, except where the next
+mark ends a table cell, and a deleted table row leaves its tabs. When the first
+cell of the table holds several paragraphs, the text before the table still
+joins it.
 Superscript and subscript formatting set on characters uses the marks of
 [DOCX extraction](#docx-story-selection), so 10 with a raised 2 reads `10^2`.
-Alignment from a character style, formatting stored by fast saves and raised or
-lowered text are not read, and character formatting that cannot be read leaves
-the text as written.
+Alignment from a character style, formatting and deletions stored by fast saves,
+and raised or lowered text are not read. When the character properties cannot be
+read, the text is extracted as written, including deleted text.
 
 Changes to `DOC_STORIES` apply to subsequent uploads. Existing documents continue
 to serve their indexed text. If the extracted text is identical after a profile
