@@ -175,13 +175,13 @@ func TestDOCUnicodeSurrogatesFlushAtRangeAndEncodingBoundaries(t *testing.T) {
 		{docCPRange{3, 5}, "�B"},
 	} {
 		var budget int
-		got, err := pieces.decode(t.Context(), tc.span, &budget)
+		got, _, err := pieces.decode(t.Context(), tc.span, nil, &budget)
 		if err != nil || got != tc.want || budget != len(tc.want) {
 			t.Fatalf("span %v: %q, %v, %d bytes", tc.span, got, err, budget)
 		}
 	}
 	budget := domain.MaxContentBytes - 2
-	if got, err := pieces.decode(t.Context(), docCPRange{1, 2}, &budget); got != "" || !errors.Is(err, ErrContentTooLarge) {
+	if got, _, err := pieces.decode(t.Context(), docCPRange{1, 2}, nil, &budget); got != "" || !errors.Is(err, ErrContentTooLarge) {
 		t.Fatalf("replacement exceeds remaining budget: %q, %v", got, err)
 	}
 }
