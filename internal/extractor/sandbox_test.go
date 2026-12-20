@@ -28,6 +28,11 @@ func TestMain(m *testing.M) {
 		"sleep": func() (string, error) { time.Sleep(time.Minute); return "late", nil },
 		"env":   func() (string, error) { return strings.Join(os.Environ(), "\n"), nil },
 		"huge":  func() (string, error) { return strings.Repeat("x", 9<<20), nil },
+		"stack": func() (string, error) {
+			var descend func(int) int
+			descend = func(depth int) int { return descend(depth+1) + 1 }
+			return fmt.Sprint(descend(0)), nil
+		},
 	}
 	if len(os.Args) == 2 && os.Args[1] == ChildArg && os.Getenv(ChildEnv) == "1" {
 		if filepath.Base(os.Args[0]) == docReadTestExecutable {
@@ -214,16 +219,27 @@ func TestSandboxNormalizesPDFBeforeClassifyingPage(t *testing.T) {
 
 func TestSandboxSurvivesParserStackOverflow(t *testing.T) {
 	sb := uploadSandbox(t, 15*time.Second)
-	data := sandboxPDF("/Bomb " + strings.Repeat("[", 6_000_000) + strings.Repeat("]", 6_000_000))
-	start := time.Now()
-	if _, err := sb.Extract(t.Context(), FileTypePDF, data); !errors.Is(err, ErrExtractionFailed) {
-		t.Fatalf("malformed PDF: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 20*time.Second {
-		t.Fatalf("malformed PDF took %s", elapsed)
-	}
-	if _, err := sb.Extract(t.Context(), FileTypePDF, sandboxPDF("")); err != nil {
-		t.Fatalf("extraction after child crash: %v", err)
+	for _, tc := range []struct {
+		name    string
+		ft      FileType
+		data    []byte
+		crashes bool
+	}{
+		{"stack overflow", "stack", nil, true},
+		{"nested arrays", FileTypePDF, sandboxPDF("/Nested " + strings.Repeat("[", 6_000_000) + strings.Repeat("]", 6_000_000)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			if _, err := sb.Extract(t.Context(), tc.ft, tc.data); err == nil || errors.Is(err, ErrExtractionTimeout) || errors.Is(err, ErrExtractionFailed) != tc.crashes {
+				t.Fatalf("extraction error: %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("extraction took %s", elapsed)
+			}
+			if _, err := sb.Extract(t.Context(), FileTypePDF, sandboxPDF("")); err != nil {
+				t.Fatalf("extraction after a failed child: %v", err)
+			}
+		})
 	}
 }
 
