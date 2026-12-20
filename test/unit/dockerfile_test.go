@@ -190,15 +190,27 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
 	return inHeredoc, instructions
 }
 
+// dockerSplitInstruction splits an instruction into its name and arguments as
+// BuildKit does: it trims the text and cuts it once at the first run of blanks
+// (dockerNameEnd). Other white space, such as a no-break space, stays in the
+// name or at the start of the arguments, where BuildKit's flag reader sees it.
+func dockerSplitInstruction(text string) (name, args string) {
+	parts := dockerNameEnd.Split(strings.TrimSpace(text), 2)
+	if len(parts) == 2 {
+		return parts[0], parts[1]
+	}
+	return parts[0], ""
+}
+
 // dockerHeredocInstruction returns the name, in upper case, of the instruction
 // whose heredocs BuildKit reads: that of text, or after ONBUILD the one it
 // wraps.
 func dockerHeredocInstruction(text string) string {
-	parts := dockerNameEnd.Split(strings.TrimSpace(text), 2)
-	if len(parts) == 2 && strings.EqualFold(parts[0], "ONBUILD") {
-		parts = dockerNameEnd.Split(strings.TrimSpace(parts[1]), 2)
+	name, args := dockerSplitInstruction(text)
+	if args != "" && strings.EqualFold(name, "ONBUILD") {
+		name, _ = dockerSplitInstruction(args)
 	}
-	return strings.ToUpper(parts[0])
+	return strings.ToUpper(name)
 }
 
 func markAll(marks []bool) {
@@ -539,6 +551,31 @@ func TestDockerHeredocLines(t *testing.T) {
 				require.NotContains(t, got, strings.Count(tt.dockerfile, "\n")+1)
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestDockerSplitInstruction(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		text     string
+		wantName string
+		wantArgs string
+	}{
+		{name: "a space ends the name", text: "RUN go vet ./...", wantName: "RUN", wantArgs: "go vet ./..."},
+		{name: "the text is trimmed and blanks are skipped", text: "  run\t\tgo vet  ", wantName: "run", wantArgs: "go vet"},
+		{name: "a vertical tab ends the name", text: "RUN\vgo vet", wantName: "RUN", wantArgs: "go vet"},
+		{name: "a no-break space stays in the name", text: "RUN\u00a0go vet ./...", wantName: "RUN\u00a0go", wantArgs: "vet ./..."},
+		{name: "a no-break space starts the arguments", text: "RUN \u00a0--mount=x go vet", wantName: "RUN", wantArgs: "\u00a0--mount=x go vet"},
+		{name: "a next-line character starts the arguments", text: "RUN \u0085--a\vgo vet", wantName: "RUN", wantArgs: "\u0085--a\vgo vet"},
+		{name: "a no-break space before the name is trimmed", text: "\u00a0RUN go vet", wantName: "RUN", wantArgs: "go vet"},
+		{name: "a name alone", text: "RUN", wantName: "RUN"},
+		{name: "empty", text: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			name, args := dockerSplitInstruction(tt.text)
+			require.Equal(t, tt.wantName, name)
+			require.Equal(t, tt.wantArgs, args)
 		})
 	}
 }

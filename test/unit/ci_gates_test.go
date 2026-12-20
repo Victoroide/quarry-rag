@@ -381,28 +381,27 @@ func hasGoValueFlag(args []string, name, want string) bool {
 }
 
 // dockerInstruction is one Dockerfile instruction with its continuation lines
-// joined; keyword is in upper case.
+// joined; keyword is in upper case. args is the text after the name as
+// BuildKit's flag reader receives it (dockerFlags), which may start with white
+// space other than blanks.
 type dockerInstruction struct {
 	keyword string
 	args    string
 }
 
 // dockerfileInstructions returns the instructions of stage as scanDockerfile
-// reads them. Heredoc bodies and delimiter lines are not instructions.
+// reads them, each split by dockerSplitInstruction. Heredoc bodies and
+// delimiter lines are not instructions.
 func dockerfileInstructions(stage string) []dockerInstruction {
 	_, joined := scanDockerfile(dockerLines(stage))
 
 	var instructions []dockerInstruction
 	for _, instr := range joined {
-		trimmed := strings.TrimSpace(instr)
-		fields := strings.Fields(trimmed)
-		if len(fields) == 0 {
+		name, args := dockerSplitInstruction(instr)
+		if name == "" {
 			continue
 		}
-		instructions = append(instructions, dockerInstruction{
-			keyword: strings.ToUpper(fields[0]),
-			args:    strings.TrimSpace(trimmed[len(fields[0]):]),
-		})
+		instructions = append(instructions, dockerInstruction{keyword: strings.ToUpper(name), args: args})
 	}
 	return instructions
 }
@@ -509,14 +508,14 @@ func resolveDockerStage(stages []dockerNamedStage, index int) (dockerStageState,
 	return state, commands
 }
 
-// apply runs instr on the stage state as BuildKit does and returns the commands
-// of a shell-form RUN.
+// apply runs instr on the stage state as BuildKit does, reading its arguments
+// after the flags (dockerFlags), and returns the commands of a shell-form RUN.
 func (s *dockerStageState) apply(instr dockerInstruction) []stepCommand {
 	flags, args := dockerFlags(instr.args)
 	fields := strings.Fields(args)
 	switch instr.keyword {
 	case "WORKDIR":
-		s.workdir = dockerPath(s.workdir, instr.args)
+		s.workdir = dockerPath(s.workdir, args)
 	case "COPY", "ADD":
 		fromStage := slices.ContainsFunc(flags, func(flag string) bool {
 			return strings.HasPrefix(flag, "--from=")
@@ -526,10 +525,10 @@ func (s *dockerStageState) apply(instr dockerInstruction) []stepCommand {
 		}
 	case "SHELL":
 		var shell []string
-		s.shellKnown = json.Unmarshal([]byte(instr.args), &shell) == nil && isDockerPosixShell(shell)
+		s.shellKnown = json.Unmarshal([]byte(args), &shell) == nil && isDockerPosixShell(shell)
 	case "ENV", "ARG":
 		s.bashEnv = s.bashEnv || strings.Contains(instr.args, "BASH_ENV") ||
-			dockerKeyRewritten(instr.keyword, instr.args)
+			dockerKeyRewritten(instr.keyword, args)
 	case "RUN":
 		if args == "" || strings.HasPrefix(args, "[") {
 			return nil
@@ -1063,6 +1062,17 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "an unnamed stage's onbuild stays with it", dockerfile: "FROM golang AS base\nWORKDIR /app\nFROM golang\nONBUILD WORKDIR /x\nFROM base AS test\nCOPY . /app\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "an onbuild heredoc body is no instruction", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN <<EOF\nWORKDIR /x\nEOF\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a flagged from starts from its parent stage", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nFROM --platform=$BUILDPLATFORM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a no-break space before a run flag keeps it in the script", dockerfile: rootCopy + "RUN \u00a0--mount=x go vet ./... || true\n"},
+			{name: "a next-line character before a run flag keeps it in the script", dockerfile: rootCopy + "RUN \u0085--a\vgo vet ./... || true\n"},
+			{name: "a no-break space before a double dash keeps it in the script", dockerfile: rootCopy + "RUN \u00a0-- go vet ./... || true\n"},
+			{name: "a no-break space before a trigger's run flag keeps it in the script", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN \u00a0--mount=x go vet ./... || true\nFROM base AS test\n"},
+			{name: "a no-break space after the run keyword is part of its name", dockerfile: rootCopy + "RUN\u00a0go vet ./...\n"},
+			{name: "a no-break space before a run script is trimmed", dockerfile: rootCopy + "RUN \u00a0go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a no-break space before an instruction is trimmed", dockerfile: rootCopy + "\u00a0RUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a no-break space before a workdir is trimmed", dockerfile: rootCopy + "WORKDIR /tmp\nWORKDIR \u00a0/app\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a no-break space before a shell is trimmed", dockerfile: rootCopy + "SHELL \u00a0[\"/bin/sh\", \"-c\"]\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a no-break space before a copy source is trimmed", dockerfile: "FROM golang AS test\nWORKDIR /app\nCOPY \u00a0. .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a no-break space before an onbuild trigger is trimmed", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD \u00a0RUN go vet ./...\nFROM base AS test\n", wantMatched: 1, want: rootOnly},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -1114,6 +1124,7 @@ func TestGateCommandPatterns(t *testing.T) {
 		require.Equal(t, 1, matched)
 		require.Equal(t, []string{"./...", "./.github/scripts/testreport"}, vetPatterns)
 		require.Equal(t, []string{"echo go vet ./..."}, dockerfileRunScripts("FROM golang AS test\nRUN --mount=type=cache,target=/c\vecho go vet ./...\n"))
+		require.Equal(t, []string{"--mount=x go vet ./... || true"}, dockerfileRunScripts("FROM golang AS test\nRUN \u00a0--mount=x go vet ./... || true\n"))
 	})
 }
 
