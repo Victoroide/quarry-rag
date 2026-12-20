@@ -458,6 +458,9 @@ func Load() (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	if cfg.ExtractIsolation && int64(cfg.ExtractMemoryLimitMB)<<20 < 3*cfg.MaxUploadBytes {
+		cfg.Warnings = append(cfg.Warnings, "EXTRACT_MEMORY_LIMIT_MB is below three times MAX_UPLOAD_BYTES; large uploads can return 422 unparseable")
+	}
 	if err := cfg.loadEmbeddingInputProfile(os.Getenv("EMBEDDING_INPUT_PROFILE")); err != nil {
 		return nil, fmt.Errorf("config: EMBEDDING_INPUT_PROFILE: %w", err)
 	}
