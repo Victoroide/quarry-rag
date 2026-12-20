@@ -10,6 +10,7 @@ Notable changes are grouped by release.
 - Clarify the public probes and the optional metrics listener in the security policy.
 - Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check.
 - Document the reference pgvector document-set recall results: no set-scoped sample ran on the HNSW or IVFFlat index, exact plans at k=50 exceed a 50 ms p95 from 10,000 members, and the published exact-search cutoff is 0.
+- The schema migrations table in the configuration guide lists every migration again.
 
 ### Added
 

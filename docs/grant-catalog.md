@@ -365,8 +365,7 @@ that lacks any of them is refused at admission with an error naming the
 missing grant, so grant them before the upgraded binary starts. Binaries from
 before the migration keep using the dispatch mark and need no new grants. The
 migration also creates functions that settle released rows and release the
-rows of a stopped sender. They stay owner-only, and no procedure grants them
-yet.
+rows of a stopped sender. They stay owner-only, and no procedure grants them.
 
 Keep the journal and attempt tables owner-only. The [deployment procedure](deployment.md#durable-maintenance-writer-barrier)
 requires the owner login for mode changes and abandoned operations.
