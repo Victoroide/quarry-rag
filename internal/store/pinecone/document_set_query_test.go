@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -350,4 +351,28 @@ func itoa(n int) string {
 		digits = append([]byte{byte('0' + n%10)}, digits...)
 	}
 	return string(digits)
+}
+
+func TestRemovedLocalHitsTopUpWithinTheSetPlan(t *testing.T) {
+	// 35,000 members need four partitions: 4 for the probe, 1 for the routed
+	// document and 4 for the top-up.
+	plan, err := retriever.PlanHostedSearch(4, 10, "local")
+	require.NoError(t, err)
+	scope, ids := setScope(35000, domain.NewSearchBudget(10, plan.Planned))
+	hosted := &hostedRecorder{t: t}
+	driver := NewDriver(testClient(hosted.conn()))
+	filter := domain.VectorFilter{DocumentIDs: ids, Authorized: scope}
+	_, err = driver.QueryCandidates(t.Context(), []float32{1}, 5, filter)
+	require.NoError(t, err)
+
+	routed := ids[len(ids)-1]
+	removeRouted := func(_ context.Context, in []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+		return slices.DeleteFunc(slices.Clone(in), func(sc domain.ScoredChunk) bool { return string(sc.Chunk.DocumentID) == routed }), nil
+	}
+	result, err := retriever.NewRetriever(driver, nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, retriever.RetrievalModeLocal, routed, 1, filter, removeRouted)
+	require.NoError(t, err)
+	require.Len(t, result.Chunks, 1)
+	require.NotEqual(t, domain.DocumentID(routed), result.Chunks[0].Chunk.DocumentID)
+	require.Equal(t, plan.Planned, hosted.count())
+	require.Equal(t, plan.Planned, scope.Budget.Used())
 }
