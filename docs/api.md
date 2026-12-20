@@ -242,8 +242,11 @@ query string that cannot be parsed. Other query parameters are ignored. The
 check runs before the upload takes a slot, with a service token alone and with
 a subject.
 
-Uploads are identified by content. PDF headers must appear within the first
-1,024 bytes; DOCX packages must contain a main document part or an
+Uploads are identified by content. A file that starts with a PDF header is a
+PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the
+file is not plain text or ends with the PDF end-of-file marker, so text can
+quote one; a PDF whose header is not at the first byte is identified but cannot
+be read, and returns 422. DOCX packages must contain a main document part or an
 officeDocument relationship; DOC files must contain a WordDocument entry.
 Plain text requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM.
 Known extensions must match the detected format; mismatches return 415. Files
@@ -253,6 +256,8 @@ that cannot be identified returns 415.
 Plain text is decoded in process. Extraction strips a UTF-8 BOM, decodes
 BOM-marked UTF-16, replaces invalid encoding sequences, removes NUL and trims
 surrounding whitespace. The decoded text must fit the 1,000,000-byte limit.
+Decoding is a single pass that keeps at most that much text, whatever the size
+of the upload.
 PDF, DOCX and DOC extraction uses an isolated process.
 
 DOCX uploads use the deployment's [story selection](#docx-story-selection).
