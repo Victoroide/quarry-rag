@@ -631,7 +631,10 @@ func scenario1() {
 		return
 	}
 	var h healthResp
-	_ = json.Unmarshal(body, &h)
+	if reason := decodeResponse(resp.StatusCode, body, &h); reason != "" {
+		printScenario(1, "Health check", "GET", "/health", nil, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200 && h.Status == "ok" && h.Pinecone == "ok" && h.Neon == "ok" && h.S3 == "ok"
 	reason := ""
@@ -653,7 +656,10 @@ func scenario2() {
 		return
 	}
 	var ir ingestResp
-	_ = json.Unmarshal(body, &ir)
+	if reason := decodeResponse(resp.StatusCode, body, &ir); reason != "" {
+		printScenario(2, "Ingest reference with doc_type=reference", "POST", "/ingest", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := (resp.StatusCode == 202 || resp.StatusCode == 200) && isValidUUID(ir.DocumentID)
 	reason := ""
@@ -676,7 +682,10 @@ func scenario3() {
 		return
 	}
 	var ir ingestResp
-	_ = json.Unmarshal(body, &ir)
+	if reason := decodeResponse(resp.StatusCode, body, &ir); reason != "" {
+		printScenario(3, "Ingest report with doc_type=report", "POST", "/ingest", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := (resp.StatusCode == 202 || resp.StatusCode == 200) && isValidUUID(ir.DocumentID)
 	reason := ""
@@ -899,7 +908,10 @@ func scenario5() {
 		return
 	}
 	var qr queryResp
-	_ = json.Unmarshal(body, &qr)
+	if reason := decodeResponse(resp.StatusCode, body, &qr); reason != "" {
+		printScenario(5, "Query filter_doc_type=reference", "POST", "/query", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200
 	reason := ""
@@ -941,7 +953,10 @@ func scenario6() {
 		return
 	}
 	var qr queryResp
-	_ = json.Unmarshal(body, &qr)
+	if reason := decodeResponse(resp.StatusCode, body, &qr); reason != "" {
+		printScenario(6, "Query filter_doc_type=report", "POST", "/query", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200
 	reason := ""
@@ -979,7 +994,10 @@ func scenario7() {
 		return
 	}
 	var qr queryResp
-	_ = json.Unmarshal(body, &qr)
+	if reason := decodeResponse(resp.StatusCode, body, &qr); reason != "" {
+		printScenario(7, "Semantic ranking (reference)", "POST", "/query", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200
 	reason := ""
@@ -1036,7 +1054,10 @@ func scenario8() {
 		return
 	}
 	var qr queryResp
-	_ = json.Unmarshal(body, &qr)
+	if reason := decodeResponse(resp.StatusCode, body, &qr); reason != "" {
+		printScenario(8, "Related reports (report)", "POST", "/query", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200
 	reason := ""
@@ -1084,7 +1105,10 @@ func scenario9() {
 		return
 	}
 	var qr queryResp
-	_ = json.Unmarshal(body, &qr)
+	if reason := decodeResponse(resp.StatusCode, body, &qr); reason != "" {
+		printScenario(9, "Document comparison", "POST", "/query", reqBody, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200
 	reason := ""
@@ -1140,7 +1164,10 @@ func scenario11() {
 		return
 	}
 	var dr deleteResp
-	_ = json.Unmarshal(body, &dr)
+	if reason := decodeResponse(resp.StatusCode, body, &dr); reason != "" {
+		printScenario(11, "Delete document", "DELETE", path, nil, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200 && dr.Deleted
 	reason := ""
@@ -1231,7 +1258,10 @@ func scenario14() {
 		return
 	}
 	var h healthResp
-	_ = json.Unmarshal(body, &h)
+	if reason := decodeResponse(resp.StatusCode, body, &h); reason != "" {
+		printScenario(14, "Health reflects real state", "GET", "/health", nil, resp.StatusCode, body, false, reason)
+		return
+	}
 
 	ok := resp.StatusCode == 200 && h.Status == "ok" && h.Pinecone == "ok" && h.Neon == "ok" && h.S3 == "ok"
 	reason := ""

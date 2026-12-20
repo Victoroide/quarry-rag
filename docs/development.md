@@ -890,7 +890,7 @@ Raw answers and previews require `--include-snippets` on the output command.
 
 ### End-to-End Simulation (`scripts/simulate`)
 
-Simulates a sequential series of client interactions against a running instance on port 8081, verifying health checks, JSON ingestion, upload identity, vector query modes, and document deletion. The simulator expects the default `collection` policy.
+Simulates a sequential series of client interactions against a running instance on port 8081, verifying health checks, JSON ingestion, upload identity, vector query modes, and document deletion. The simulator expects the default `collection` policy. A scenario fails when a request it relies on cannot be sent, answers with a status the scenario does not expect, or returns a body that does not decode.
 
 ```sh
 go run ./scripts/simulate/main.go
