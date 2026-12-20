@@ -235,8 +235,12 @@ Form fields:
 | `metadata` | JSON object string | no | Optional metadata with the same limits as JSON ingestion; duplicate top-level keys and trailing data return 400. The stored object includes `source_file` set to the uploaded filename, overriding a caller value, and must still fit the size limit |
 
 Fields come only from the multipart body, and each field, including `file`, may
-appear once; a repeated field returns 400. Query parameters never supply a
-field, and a query string that cannot be parsed returns 400.
+appear once; a repeated field returns 400. A query parameter named
+`document_id`, `doc_type`, `collection` or `metadata` returns 400 with
+`<field> must be sent as a form field`, even with an empty value, and so does a
+query string that cannot be parsed. Other query parameters are ignored. The
+check runs before the upload takes a slot, with a service token alone and with
+a subject.
 
 Uploads are identified by content. PDF headers must appear within the first
 1,024 bytes; DOCX packages must contain a main document part or an
@@ -270,7 +274,7 @@ Error Status Codes:
 
 | Status | Error Category | Condition |
 |---|---|---|
-| `400 Bad Request` | `validation` | Form `file` part missing, repeated or unreadable; a repeated form field; a query string that cannot be parsed; invalid label or metadata; non-empty `document_id` is not a UUID |
+| `400 Bad Request` | `validation` | Form `file` part missing, repeated or unreadable; a repeated form field; a query parameter named like a form field; a query string that cannot be parsed; invalid label or metadata; non-empty `document_id` is not a UUID |
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `409 Conflict` | `conflict` | Supplied `document_id` already exists with different extracted text, OCR input or collection, or a [mixed PDF retry](#mixed-pdf-ocr) requires its existing UUID or result expiry |
 | `413 Payload Too Large` | `validation` | Upload exceeds `MAX_UPLOAD_BYTES` |

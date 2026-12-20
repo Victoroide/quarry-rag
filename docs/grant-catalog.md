@@ -380,7 +380,8 @@ Acceptance runs in this order, and every step that can reveal or change shared
 state follows the authorization:
 
 1. The request body is parsed under the usual size limits. For multipart
-   requests the whole body is read before any decision and the
+   requests an upload field named in the query is refused first. Then the
+   whole body is read before any decision and the
    [multipart field rules](api.md#variant-b-multipart-form-upload) apply, so
    field order cannot change what is enforced. Metadata cannot use the names
    that carry ownership or index labels: tenant, owner, principal, incarnation,
