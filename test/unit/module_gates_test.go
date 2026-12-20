@@ -519,7 +519,9 @@ type stepCommand struct {
 //   - make <targets> in the repository root is expanded via
 //     expandWorkflowMakeTarget (preserving go -C commands and raw recipe shell
 //     constructs), with each recipe command resolved through the same directory
-//     helper.
+//     helper. A target whose Makefile shell is not known, or that make may run
+//     with a recipe from another rule (makeRecipesKnown), runs in an unknown
+//     directory, as does any target it follows.
 //   - A run step that runs make and sets a make control variable, in its
 //     script or through an env or an earlier $GITHUB_ENV write, is a problem
 //     for each variable, and its make calls run no command.
@@ -853,14 +855,20 @@ func expandWorkflowMake(dir string, words []string, makefile string) (commands [
 		problems = append(problems, fmt.Sprintf("workflow command %q: %s", quoted, problem))
 	}
 	for _, target := range inv.targets {
-		shellCmds, targetProblems := expandWorkflowMakeTarget(makefile, target, nil)
+		shellCmds, known, targetProblems := expandWorkflowMakeTarget(makefile, target, nil)
 		for _, problem := range targetProblems {
 			problems = append(problems, fmt.Sprintf("workflow command %q: %s", quoted, problem))
 		}
 		// expandWorkflowMakeTarget flattens separate recipe lines and
 		// prerequisites, so any cd inside a recipe fails closed (allowCD=false)
-		// while keeping the same unknown-directory rules as workflowCommands.
-		expanded, _ := resolveShellCommands(dir, shellCmds, false, nil)
+		// while keeping the same unknown-directory rules as workflowCommands. A
+		// target whose recipes make may run differently from how they read
+		// runs in an unknown directory.
+		targetDir := dir
+		if !known {
+			targetDir = ""
+		}
+		expanded, _ := resolveShellCommands(targetDir, shellCmds, false, nil)
 		commands = append(commands, expanded...)
 	}
 	if name, found := makefileControlAssignment(makefile); found {
@@ -873,18 +881,22 @@ func expandWorkflowMake(dir string, words []string, makefile string) (commands [
 // for target in makefile (prerequisites that are targets, then recipe commands,
 // expanding recursive make calls) without stripping go -C or shell wrappers so
 // resolveShellCommands can track nested-module directories and fail closed.
-func expandWorkflowMakeTarget(makefile, target string, running []string) (commands []shellCommand, problems []string) {
+// known is false when make may run a recipe this reader does not see for any
+// target it follows, or with a shell it cannot vouch for (makeRecipesKnown).
+func expandWorkflowMakeTarget(makefile, target string, running []string) (commands []shellCommand, known bool, problems []string) {
 	if slices.Contains(running, target) {
-		return nil, []string{fmt.Sprintf("make target %q runs itself", target)}
+		return nil, true, []string{fmt.Sprintf("make target %q runs itself", target)}
 	}
 	prerequisites, recipe, ok := makefileRule(makefile, target)
 	if !ok {
-		return nil, []string{fmt.Sprintf("unknown make target %q", target)}
+		return nil, true, []string{fmt.Sprintf("unknown make target %q", target)}
 	}
+	known = makeRecipesKnown(makefile, target)
 	running = append(slices.Clone(running), target)
 	expand := func(name string) {
-		c, p := expandWorkflowMakeTarget(makefile, name, running)
+		c, k, p := expandWorkflowMakeTarget(makefile, name, running)
 		commands = append(commands, c...)
+		known = known && k
 		problems = append(problems, p...)
 	}
 	for _, prerequisite := range prerequisites {
@@ -914,7 +926,7 @@ func expandWorkflowMakeTarget(makefile, target string, running []string) (comman
 	if len(settings) > 0 {
 		commands = commands[:recipeStart]
 	}
-	return commands, problems
+	return commands, known, problems
 }
 
 type runDefaults struct {
@@ -2580,6 +2592,93 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 						}
 					}
 					require.True(t, sawVet)
+				})
+			}
+		})
+
+		t.Run("a make expansion follows the makefile gate rules", func(t *testing.T) {
+			unknown := func(words ...string) stepCommand { return stepCommand{words: words} }
+			root := func(words ...string) stepCommand { return stepCommand{dir: ".", words: words} }
+			vet := []string{"go", "vet", "./..."}
+			tests := []struct {
+				name     string
+				run      string
+				makefile string
+				want     []stepCommand
+			}{
+				{
+					name:     "a shell other than sh or bash",
+					run:      "make vet",
+					makefile: "SHELL := /bin/zsh\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{unknown(vet...)},
+				},
+				{
+					name:     "a bash startup file",
+					run:      "make vet",
+					makefile: "SHELL := /bin/bash\nexport BASH_ENV := benv\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{unknown(vet...)},
+				},
+				{
+					name:     "shell flags that run nothing",
+					run:      "make vet",
+					makefile: ".SHELLFLAGS := -nc\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{unknown(vet...)},
+				},
+				{
+					name:     "a later rule replaces the recipe",
+					run:      "make vet",
+					makefile: "vet:\n\tgo vet ./...\nvet:\n\tcd tools/diagrams && go vet ./...\n",
+					want:     []stepCommand{unknown(vet...)},
+				},
+				{
+					name:     "an included makefile",
+					run:      "make vet",
+					makefile: "include extra.mk\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{unknown(vet...)},
+				},
+				{
+					name:     "a prerequisite with a later recipe",
+					run:      "make vet",
+					makefile: "vet: lintx\n\tgo vet ./...\nlintx:\n\techo a\nlintx:\n\tgo vet ./...\n",
+					want:     []stepCommand{unknown("echo", "a"), unknown(vet...)},
+				},
+				{
+					name:     "a recursive make into a target with a later recipe",
+					run:      "make vet",
+					makefile: "vet:\n\t$(MAKE) inner\ninner:\n\tgo vet ./...\ninner:\n\tcd tools/diagrams && go vet ./...\n",
+					want:     []stepCommand{unknown(vet...)},
+				},
+				{
+					name:     "each named target keeps its own rule",
+					run:      "make fmt vet",
+					makefile: "fmt:\n\tgofmt -l .\nfmt:\n\techo x\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{unknown("gofmt", "-l", "."), root(vet...)},
+				},
+				{
+					name:     "guard: a bash shell keeps the root",
+					run:      "make vet",
+					makefile: "SHELL := /bin/bash\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{root(vet...)},
+				},
+				{
+					name:     "guard: an inline recipe and a conditional keep the root",
+					run:      "make vet",
+					makefile: "other: ; $(GO) x=1\nifneq ($(FUZZTIME),a=b)\nendif\nvet:\n\tgo vet ./...\n",
+					want:     []stepCommand{root(vet...)},
+				},
+				{
+					name:     "guard: a recipe line that starts with a reference keeps the root",
+					run:      "make vet",
+					makefile: "vet:\n\t$(GO) test -count=1 ./x\n\tgo vet ./...\n",
+					want:     []stepCommand{root("$(GO)", "test", "-count=1", "./x"), root(vet...)},
+				},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					job := map[string]any{"steps": []any{map[string]any{"run": tt.run}}}
+					got, problems := workflowCommands(nil, job, tt.makefile)
+					require.Empty(t, problems)
+					require.Equal(t, tt.want, got)
 				})
 			}
 		})
