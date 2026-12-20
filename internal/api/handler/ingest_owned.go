@@ -416,10 +416,13 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		acceptReq.Document.S3Key = &written.key
 		acceptReq.SourceUpload = written.link
 	}
-	outcome, acceptErr := acceptIngest(rw, r, o.wk, o.cs, acceptReq)
-	ownedOutcomeUnresolved(rw, r, outcome)
+	held := &heldResponse{ResponseWriter: rw}
+	outcome, acceptErr := acceptIngest(held, r, o.wk, o.cs, acceptReq)
+	ownedOutcomeUnresolved(held, r, outcome)
 	o.recordAcceptFailure(r.Context(), outcome, acceptErr, docID)
-	if acceptReq.Document.S3Key != nil && written.link == nil && outcome != domain.AcceptAccepted {
+	unused := acceptReq.Document.S3Key != nil && written.link == nil && outcome != domain.AcceptAccepted
+	held.send(r.Context(), unused)
+	if unused {
 		releaseAttemptObject(r.Context(), o.cs, o.s3, docID, written.key, acceptErr)
 	}
 }
