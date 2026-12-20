@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
@@ -228,6 +230,48 @@ func TestProviderFailureWritesNothing(t *testing.T) {
 	_, err := s.run(t.Context())
 	require.ErrorContains(t, err, "provider unavailable")
 	require.Zero(t, index.Len())
+}
+
+func TestThrottledDocumentIsStagedAfterTheWait(t *testing.T) {
+	f := newFixture(t)
+	client, index := memoryPinecone()
+	registerGeneration(t, f.pg, "g2", "pinecone", "quarry-g2", "model-b")
+	var calls atomic.Int32
+	embed := embedFunc(func(_ context.Context, text string) ([]float32, error) {
+		// The second request of the run, in the middle of the first document.
+		if calls.Add(1) == 2 {
+			return nil, fmt.Errorf("openai: HTTP status 429: %w", domain.UpstreamThrottled(time.Second))
+		}
+		return embedWith("model-b", text), nil
+	})
+	s := f.stager(t, "g2", pineconeStore{client}, "model-b", nil, embed)
+	rep, err := s.run(t.Context())
+	require.NoError(t, err)
+	require.True(t, rep.Complete)
+	require.Empty(t, rep.Stopped)
+	require.Equal(t, f.completedChunks(), rep.Embedded)
+	require.Zero(t, rep.Copied)
+	require.Equal(t, f.completedChunks()+1, int(calls.Load()))
+	require.Equal(t, f.completedChunks()+1, s.calls, "the refused request is charged")
+	require.Equal(t, rep.Chunks, index.Len())
+	requireTargetMatches(t, f.pg, pineconeStore{client}, "model-b")
+	for _, d := range f.docs {
+		if d.Status != "completed" {
+			continue
+		}
+		ids := make([]string, 0, len(f.chunks[d.ID]))
+		checkpoints, cpErr := f.pg.GenerationCheckpoints(t.Context(), "g2", []string{d.ID})
+		require.NoError(t, cpErr)
+		cp, ok := checkpoints[d.ID]
+		require.True(t, ok, "document %s has no checkpoint", d.ID)
+		for _, c := range f.chunks[d.ID] {
+			ids = append(ids, string(c.ID))
+		}
+		require.True(t, cp.Complete)
+		require.Zero(t, cp.Copied)
+		require.Equal(t, len(ids), cp.Embedded, "every chunk of the checkpoint was computed")
+		require.ElementsMatch(t, ids, cp.ChunkIDs)
+	}
 }
 
 // stubReader serves crafted source vectors.
