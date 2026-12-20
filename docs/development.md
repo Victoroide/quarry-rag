@@ -51,6 +51,8 @@ The `internal/api/handler` tests use `awaitSignal` to wait for asynchronous even
 
 Tests that replace the default logger use `testutil.SetDefaultLogger` or `testutil.RestoreDefaultLogger`, which also restore the `log` package's writer and flags, and a unit test rejects direct swaps, including through a `log.Default()` value stored in a variable, struct field or function result anywhere in the same package, in test files and in the non-test files of test helper packages (the subpackages of `internal/testutil`, `test/`, and any file that imports `testing`). These tests must not run in parallel with tests that log.
 
+Packages whose tests load configuration call `testutil.ClearTelemetryEnv` from `TestMain`, which removes inherited `OTEL_` and `LANGSMITH_` variables, because configuration loading validates them and a container image build exports some of them to every step. A unit test requires the call in each package that calls `config.Load` or sets or reads one of those variables; tests that exercise the variables set them with `t.Setenv`.
+
 Scope of unit tests:
 - **Chat token counting (`internal/llm/chat_pretokenization_test.go`)**: Compares both `cl100k_base` and `o200k_base` split boundaries and per-piece counts with a corpus recorded from tiktoken 0.14.0 (`internal/llm/testdata/chat_pretokenization.json`), regenerated with `internal/llm/testdata/chat_pretokenization.py` when the reference version changes.
 - **Chunker**: Validates word window boundaries, token estimates, HTML sanitization, and SHA-256 fingerprints. `bounds_test.go` checks the clamp result for each raw window and checks aggregate bytes and chunk count for each effective window and text family.
