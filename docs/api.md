@@ -132,8 +132,10 @@ When a release changes how a file format is extracted, existing documents keep
 their stored text, chunks and vectors and are not extracted or embedded again.
 Uploading an affected file again under its existing `document_id` returns 409,
 also when retrying a failed document, and an upload without an ID is stored as
-a new document. Delete the old document before reusing its ID, or upload with
-a new ID and delete the old document once the replacement has completed.
+a new document. Upload it with a new ID and delete the old document once the
+replacement has completed. Deleting first and reusing the ID can return 409,
+because a deletion can keep the ID
+[reserved](#id-only-deletion-across-activation).
 
 When `document_id` is empty or omitted, a deployment using the default
 `collection` policy may return the ID of a document registered for shared
