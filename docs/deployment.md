@@ -1194,10 +1194,13 @@ errors. A valid `x-amz-retry-after` header can extend the calculated backoff
 by up to five seconds, subject to the request deadline. Each embedding call
 has an [`EMBED_TIMEOUT`](configuration.md#environment-variables) deadline.
 See the [query time budget](architecture.md#query-time-budget) for the transport
-retry layer. A synthesis request that Bedrock refuses, for example with
+retry layer. When the attempts are used up, a throttled, unavailable or unready
+model answers `upstream_throttled`, a model timeout answers `timeout` and any
+other failure answers `model_failed`; see [POST /query](api.md#post-query).
+A synthesis or query embedding request that Bedrock refuses, for example with
 `ValidationException`, `AccessDeniedException` or `ResourceNotFoundException`,
-is neither retried nor sent to the other synthesis model. The query answers
-[`model_rejected`](api.md#post-query).
+is not retried, and a refused synthesis request is not sent to the other
+synthesis model. The query answers [`model_rejected`](api.md#post-query).
 
 ### AWS Bedrock Models
 
@@ -1265,7 +1268,7 @@ Embeddings send JSON to `/embeddings` and request float encoding. Both paths are
 relative to the configured API base. Set `EMBEDDING_DIMENSIONS` to the model's
 output size.
 
-Synchronous queries use one chat completion request. Streamed queries use the streaming chat API with usage requested, deliver text deltas as they arrive, and require a finish reason followed by the `[DONE]` marker. Usage omitted by a compatible server remains unavailable and query token counts stay zero. Malformed events, premature EOF, upstream error events and callback failures stop the stream without a successful final response; a caller cancellation closes the upstream body. HTTP 429 and 503 map to the `upstream_throttled` response. For chat, every other 4xx status except 408, 409 and 424 maps to [`model_rejected`](api.md#post-query). The HTTP clients do not retry or follow redirects, and discard upstream error bodies. Caller deadlines bound requests; embedding concurrency and call deadlines use the same limits as Bedrock.
+Synchronous queries use one chat completion request. Streamed queries use the streaming chat API with usage requested, deliver text deltas as they arrive, and require a finish reason followed by the `[DONE]` marker. Usage omitted by a compatible server remains unavailable and query token counts stay zero. Malformed events, premature EOF, upstream error events and callback failures stop the stream without a successful final response; a caller cancellation closes the upstream body. HTTP 429 and 503 map to the `upstream_throttled` response, and 408 and 504 to `timeout`. Every other 4xx status except 409 and 424 maps to [`model_rejected`](api.md#post-query). Any other error status, a failed connection and an unusable answer or stream map to `model_failed`. The HTTP clients do not retry or follow redirects, and discard upstream error bodies. Caller deadlines bound requests; embedding concurrency and call deadlines use the same limits as Bedrock.
 
 OpenAI-compatible tracing sets `gen_ai.system` and `gen_ai.provider.name` to `openai` and records model, finish reason and reported token counts.
 
