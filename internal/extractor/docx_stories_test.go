@@ -262,6 +262,10 @@ func FuzzDOCXStories(f *testing.F) {
 		`<m:num><w:del w:id="2" w:author="a">` + docxMathRun("1") + `</w:del></m:num><m:den>` + docxMathRun("2") + `</m:den></m:f></m:oMath></w:p>`
 	f.Add(docxtest.Relationships(), docxtest.Relationships(),
 		docxWithMath(wordprocessingml.Math, docxtest.Document(docxWordNamespace, testDOCXOfficeNS, equations)), "<comments/>")
+	scripts := `<w:p><w:r><w:t>Area 10</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/><w:rPrChange w:id="1" w:author="a"><w:rPr><w:vertAlign w:val="subscript"/></w:rPr></w:rPrChange></w:rPr><w:t>2</w:t></w:r><w:proofErr w:type="spellStart"/>` +
+		`<w:ins w:id="2" w:author="a"><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:noBreakHyphen/><w:t>1</w:t></w:r></w:ins><w:r><w:t>2019 and H</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t>O</w:t></w:r></w:p>` +
+		`<w:p><w:pPr><w:rPr><w:del w:id="3" w:author="a"/></w:rPr></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>1</w:t></w:r></w:p><w:p><w:r><w:t>2 more</w:t></w:r></w:p>`
+	f.Add(docxtest.Relationships(), docxtest.Relationships(), docxtest.Document(docxWordNamespace, testDOCXOfficeNS, scripts), "<comments/>")
 	profile := storyProfile(f, "body,footnotes,endnotes,headers,footers,comments")
 	f.Fuzz(func(t *testing.T, root, relationships, main, story string) {
 		if len(root)+len(relationships)+len(main)+len(story) > 16<<10 {

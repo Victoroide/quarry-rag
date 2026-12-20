@@ -287,7 +287,8 @@ func isDOCXRun(name xml.Name) bool {
 // docxParagraph is an open paragraph. Its digits stay apart when an argument
 // set off the baseline, such as a numerator or a script, lies between them. A
 // paragraph that continues one whose mark was deleted starts with the tail of
-// that text, so the same rule applies across the joined mark.
+// that text, so the same rule applies across the joined mark. align is the
+// vertical alignment of its last visible text.
 type docxParagraph struct {
 	text       *strings.Builder
 	joinNext   bool
@@ -295,13 +296,26 @@ type docxParagraph struct {
 	splitDigit bool
 	flow       int
 	carry      docxTail
+	align      docxAlign
 }
 
+// docxAlign is the vertical alignment of a Word run, read from the run's own
+// properties.
+type docxAlign uint8
+
+const (
+	docxBaseline docxAlign = iota
+	docxSuperscript
+	docxSubscript
+)
+
 // docxTail is what a paragraph inherits from the text it continues: the last
-// rune written and whether the next visible text must keep its digits apart.
+// rune written, whether the next visible text must keep its digits apart, and
+// the alignment of the last visible text.
 type docxTail struct {
 	last  rune
 	split bool
+	align docxAlign
 }
 
 // last returns the rune that precedes the next text of the paragraph.
@@ -311,6 +325,15 @@ func (paragraph *docxParagraph) last() rune {
 	}
 	last, _ := utf8.DecodeLastRuneInString(paragraph.text.String())
 	return last
+}
+
+// alignment returns the vertical alignment of the text that precedes the next
+// text of the paragraph.
+func (paragraph *docxParagraph) alignment() docxAlign {
+	if paragraph.text.Len() == 0 {
+		return paragraph.carry.align
+	}
+	return paragraph.align
 }
 
 // splitting reports whether the next visible text must keep its digits apart
@@ -339,6 +362,10 @@ type docxStoryParser struct {
 	mathPending    [maxDOCXXMLDepth]docxMathMark
 	mathPendings   int
 	deletions      int
+	// aligns holds the alignment of the open Word run at each depth, and
+	// runProperties the depth of that run's open properties, or zero.
+	aligns        [maxDOCXXMLDepth]docxAlign
+	runProperties int
 }
 
 // docxMathFrame is the state of one open math element. A structure records
@@ -404,6 +431,10 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 	case xml.StartElement:
 		return p.start(element, depth)
 	case xml.EndElement:
+		if depth == p.runProperties {
+			p.runProperties = 0
+			return nil
+		}
 		if depth == p.textDepth {
 			p.textDepth = 0
 		}
@@ -426,6 +457,9 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 				if err := p.writeMathMarks(); err != nil {
 					return err
 				}
+				if err := p.alignText(p.textDepth-2, element); err != nil {
+					return err
+				}
 				if err := p.separateDigits(element); err != nil {
 					return err
 				}
@@ -443,7 +477,7 @@ func (p *docxStoryParser) finishParagraph(flowDepth int) error {
 	index := len(p.paragraphs) - 1
 	paragraph := p.paragraphs[index]
 	p.paragraphs = p.paragraphs[:index]
-	tail := docxTail{last: paragraph.last(), split: paragraph.splitting()}
+	tail := docxTail{last: paragraph.last(), split: paragraph.splitting(), align: paragraph.alignment()}
 	if joined, ok := p.joins[flowDepth]; ok {
 		joined.text.WriteString(paragraph.text.String())
 		paragraph.text, paragraph.cell = joined.text, joined.cell
@@ -488,6 +522,16 @@ func (p *docxStoryParser) emitParagraph(paragraph *strings.Builder, cell docxCel
 
 func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	p.elements[depth-1] = element.Name
+	if p.runProperties != 0 {
+		// Of a run's properties only its own vertical alignment is read. Every
+		// child is skipped, so formatting recorded before a tracked change is
+		// never read.
+		if docxElementIs(element.Name, "vertAlign") {
+			p.aligns[p.runProperties-2] = docxAlignment(docxAttr(element, "val", isDOCXWordNamespace))
+		}
+		p.skipDepth = depth
+		return nil
+	}
 	if depth == 1 {
 		p.flowDepths[0] = 1
 		// An unqualified legacy document root has no recognized Word text.
@@ -564,6 +608,10 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		}
 		return nil
 	case "rPr":
+		if p.capture && len(p.paragraphs) > 0 && docxElementIs(parent, "r") {
+			p.runProperties = depth
+			return nil
+		}
 		p.skipDepth = depth
 		p.skipProperties = p.capture && len(p.paragraphs) > 0 && docxElementIs(parent, "pPr") && docxElementIs(grandparent, "p")
 		return nil
@@ -588,6 +636,8 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		return nil
 	}
 	switch element.Name.Local {
+	case "r":
+		p.aligns[depth-1] = docxBaseline
 	case "p":
 		paragraph := docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1], flow: p.flowDepths[depth-1]}
 		if joined, ok := p.joins[paragraph.flow]; ok {
@@ -602,6 +652,9 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
 			if element.Name.Local == "noBreakHyphen" {
 				if err := p.writeMathMarks(); err != nil {
+					return err
+				}
+				if err := p.alignText(depth-2, []byte{'-'}); err != nil {
 					return err
 				}
 			}
@@ -751,6 +804,55 @@ func (p *docxStoryParser) separateDigits(next []byte) error {
 		return err
 	}
 	return paragraph.text.WriteByte(' ')
+}
+
+// docxAlignment maps a vertAlign value. Any other value is the baseline.
+func docxAlignment(value string) docxAlign {
+	switch value {
+	case "superscript":
+		return docxSuperscript
+	case "subscript":
+		return docxSubscript
+	}
+	return docxBaseline
+}
+
+// alignText marks where the alignment of visible text changes, before next is
+// written by the run at index run. A superscript that starts with a digit or
+// sign is preceded by ^ after any visible character, and such a subscript by _
+// only after a digit, as in 10^2, m^2, 30.^1 and 1010_2, while H2O, 1st and 2e
+// keep their written form, and the superscript of an equation already has its ^.
+// Digits on both sides of any change stay apart.
+func (p *docxStoryParser) alignText(run int, next []byte) error {
+	paragraph := &p.paragraphs[len(p.paragraphs)-1]
+	align := docxBaseline
+	if docxElementIs(p.elements[run], "r") {
+		align = p.aligns[run]
+	}
+	// The text continues the alignment it inherits across a deleted paragraph
+	// mark, so the paragraph records it even when nothing changes.
+	previous := paragraph.alignment()
+	paragraph.align = align
+	if align == previous {
+		return nil
+	}
+	last := paragraph.last()
+	paragraph.splitDigit = true
+	first, _ := utf8.DecodeRune(next)
+	if align == docxBaseline || !unicode.IsDigit(first) && !strings.ContainsRune("+-−±", first) {
+		return nil
+	}
+	if last == 0 || last == '^' || unicode.IsSpace(last) || align == docxSubscript && !unicode.IsDigit(last) {
+		return nil
+	}
+	mark := byte('^')
+	if align == docxSubscript {
+		mark = '_'
+	}
+	if err := p.text.addBytes(1); err != nil {
+		return err
+	}
+	return paragraph.text.WriteByte(mark)
 }
 
 func (frame *docxMathFrame) setProperty(properties string, element xml.StartElement) {
