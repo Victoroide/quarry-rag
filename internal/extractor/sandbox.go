@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -25,6 +26,11 @@ const ChildArg = "__quarry-extract"
 const ChildEnv = "QUARRY_EXTRACT_CHILD"
 
 const childMaxStack = 64 << 20
+
+// childMemoryReserve is the memory a child may use beyond its Go memory limit
+// before Linux refuses further allocations. It covers the runtime's 64 MiB
+// heap arenas, its own structures and the goroutine stacks.
+const childMemoryReserve = 128 << 20
 
 // Extraction failures distinguish a timeout, parser failure and unavailable executable.
 var (
@@ -104,6 +110,7 @@ type childErrorKind string
 const (
 	childErrorEOF         childErrorKind = "unexpected_eof"
 	childErrorContentSize childErrorKind = "content_too_large"
+	childErrorUnavailable childErrorKind = "unavailable"
 )
 
 type childExtractionError struct {
@@ -193,6 +200,8 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 			return childResponse{}, childExtractionError{response.Error, io.ErrUnexpectedEOF}
 		case childErrorContentSize:
 			return childResponse{}, childExtractionError{response.Error, ErrContentTooLarge}
+		case childErrorUnavailable:
+			return childResponse{}, childExtractionError{response.Error, ErrExtractionUnavailable}
 		default:
 			return childResponse{}, errors.New(response.Error)
 		}
@@ -225,6 +234,9 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 
 var childHooks map[FileType]func() (string, error)
 
+// childMemoryLimiter sets the child's hard memory limit; tests replace it.
+var childMemoryLimiter = limitChildMemory
+
 // RunChild reads one extraction request and writes one JSON response.
 func RunChild(stdin io.Reader, stdout io.Writer) int {
 	reader := bufio.NewReaderSize(stdin, 1024)
@@ -244,6 +256,11 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		return writeChildResponse(stdout, "", errors.New("extractor: invalid extraction header"))
 	}
 	debug.SetMaxStack(header.MaxStack)
+	if limit := debug.SetMemoryLimit(-1); limit > 0 && limit < math.MaxInt64-childMemoryReserve {
+		if limitErr := childMemoryLimiter(uint64(limit + childMemoryReserve)); limitErr != nil {
+			return writeChildResponse(stdout, "", fmt.Errorf("%w: set memory limit: %w", ErrExtractionUnavailable, limitErr))
+		}
+	}
 	// Prefer terminating the parser if the kernel must reclaim memory.
 	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0o600)
 	hook := childHooks[header.Type]
@@ -306,6 +323,8 @@ func writeChildResponse(stdout io.Writer, text string, err error) int {
 			response.ErrorKind = childErrorEOF
 		case errors.Is(err, ErrContentTooLarge):
 			response.ErrorKind = childErrorContentSize
+		case errors.Is(err, ErrExtractionUnavailable):
+			response.ErrorKind = childErrorUnavailable
 		}
 	}
 	if encodeErr := json.NewEncoder(stdout).Encode(response); encodeErr != nil {

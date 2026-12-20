@@ -274,6 +274,32 @@ func TestPineconeEnvironmentIsIgnoredWithWarning(t *testing.T) {
 	}
 }
 
+func TestExtractMemoryLimitBelowUploadSizeWarns(t *testing.T) {
+	const warning = "EXTRACT_MEMORY_LIMIT_MB is below three times MAX_UPLOAD_BYTES; large uploads can return 422 unparseable"
+	for _, tc := range []struct {
+		isolation, limitMB string
+		want               bool
+	}{
+		{"true", "299", true},
+		{"true", "300", false},
+		{"false", "64", false},
+	} {
+		t.Run(tc.isolation+" "+tc.limitMB, func(t *testing.T) {
+			awsConfigEnvironment(t)
+			t.Setenv("MAX_UPLOAD_BYTES", "104857600")
+			t.Setenv("EXTRACT_ISOLATION", tc.isolation)
+			t.Setenv("EXTRACT_MEMORY_LIMIT_MB", tc.limitMB)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(cfg.Warnings, warning); got != tc.want {
+				t.Fatalf("warning present = %t, want %t: %v", got, tc.want, cfg.Warnings)
+			}
+		})
+	}
+}
+
 func TestExplicitIndexNameHasNoWarning(t *testing.T) {
 	awsConfigEnvironment(t)
 	t.Setenv("PINECONE_INDEX_NAME", "quarry-rag")

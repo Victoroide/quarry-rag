@@ -274,7 +274,7 @@ Error Status Codes:
 | `422 Unprocessable Entity` | `extraction` | File parsing failed or exceeded the [extraction limits](architecture.md#extraction-boundaries) |
 | `422 Unprocessable Entity` | `extraction` | Isolated parser failure: `document could not be parsed`; extraction timeout: `document extraction exceeded the time limit` |
 | `503 Service Unavailable` | `busy` | All upload slots remain occupied beyond `EXTRACT_QUEUE_TIMEOUT`: `too many concurrent uploads`, with `Retry-After: 5` |
-| `503 Service Unavailable` | `extraction` | The extraction child cannot be started: `document extraction is unavailable` |
+| `503 Service Unavailable` | `extraction` | The extraction child cannot be started or cannot set its memory limit: `document extraction is unavailable` |
 | `503 Service Unavailable` | `storage` | Source upload failed: `source file storage is unavailable`; `Retry-After: 30` |
 | `503 Service Unavailable` | `storage` | With the source upload journal, reclamation claimed the upload before acceptance: `source file upload expired before acceptance; retry the upload`; `Retry-After: 30` |
 | `503 Service Unavailable` | `queue` | See [queue admission and retries](#queue-admission-and-retries) |
