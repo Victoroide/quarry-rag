@@ -1,10 +1,13 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -19,6 +22,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -1024,4 +1028,271 @@ func TestMissingCredentialsRetryTheDocument(t *testing.T) {
 		t.Fatal("the job did not end")
 	}
 	require.Zero(t, requests.Load(), "no request reaches the model provider")
+}
+
+func throttledStage(wait time.Duration) leaseTestStage {
+	return leaseTestStage{func(context.Context) error {
+		return fmt.Errorf("embed_stage: openai: HTTP status 429: %w", domain.UpstreamThrottled(wait))
+	}}
+}
+
+func TestThrottledRetryFollowsTheProviderWait(t *testing.T) {
+	tests := []struct {
+		name    string
+		attempt int
+		err     error
+		lo, hi  time.Duration
+	}{
+		{name: "no wait", attempt: 1, err: domain.UpstreamThrottled(0), lo: 5 * time.Second, hi: 6 * time.Second},
+		{name: "wait below the backoff", attempt: 1, err: domain.UpstreamThrottled(3 * time.Second), lo: 5 * time.Second, hi: 6 * time.Second},
+		{name: "wait above the backoff", attempt: 1, err: domain.UpstreamThrottled(10 * time.Minute), lo: 10 * time.Minute, hi: 10*time.Minute + time.Second},
+		{name: "wait below a later backoff", attempt: 4, err: domain.UpstreamThrottled(10 * time.Second), lo: 40 * time.Second, hi: 41 * time.Second},
+		{name: "backoff at its bound", attempt: 10, err: domain.UpstreamThrottled(time.Minute), lo: 5 * time.Minute, hi: 5*time.Minute + time.Second},
+		{name: "wait above the bound of the backoff", attempt: 10, err: domain.UpstreamThrottled(6 * time.Minute), lo: 6 * time.Minute, hi: 6*time.Minute + time.Second},
+		{name: "exactly one hour", attempt: 1, err: domain.UpstreamThrottled(time.Hour), lo: time.Hour, hi: time.Hour + time.Second},
+		{name: "one hour and one second", attempt: 1, err: domain.UpstreamThrottled(time.Hour + time.Second), lo: time.Hour, hi: time.Hour + time.Second},
+		{name: "a day", attempt: 1, err: domain.UpstreamThrottled(24 * time.Hour), lo: time.Hour, hi: time.Hour + time.Second},
+		{name: "another error", attempt: 1, err: errors.New("temporary"), lo: 5 * time.Second, hi: 6 * time.Second},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := leaseStore(0)
+			w := leaseWorker(s, leaseTestStage{func(context.Context) error { return fmt.Errorf("embed_stage: %w", tc.err) }}, 1)
+			w.opts.MaxAttempts = 20
+			w.process(t.Context(), domain.Job{Document: domain.Document{ID: "doc", Content: "text"}, Attempts: tc.attempt})
+			leaseEvent(t, s, "retry")
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			require.GreaterOrEqual(t, s.delay, tc.lo)
+			require.LessOrEqual(t, s.delay, tc.hi)
+		})
+	}
+}
+
+func TestThrottledRetryAddsTheJitterAfterTheWait(t *testing.T) {
+	// A jitter that was part of the maximum would sometimes give the bare wait.
+	wait := 10 * time.Minute
+	var below, above int
+	for range 200 {
+		s := leaseStore(0)
+		w := leaseWorker(s, throttledStage(wait), 1)
+		w.process(t.Context(), domain.Job{Document: domain.Document{ID: "doc", Content: "text"}, Attempts: 1})
+		leaseEvent(t, s, "retry")
+		s.mu.Lock()
+		require.GreaterOrEqual(t, s.delay, wait)
+		if s.delay == wait {
+			below++
+		} else {
+			above++
+		}
+		s.mu.Unlock()
+	}
+	require.Less(t, below, 10, "the jitter is added on top of the wait")
+	require.Positive(t, above)
+}
+
+func TestThrottledLastAttemptFailsWithoutDelay(t *testing.T) {
+	s := leaseStore(0)
+	w := leaseWorker(s, throttledStage(time.Hour), 1)
+	w.process(t.Context(), domain.Job{Document: domain.Document{ID: "doc", Content: "text"}, Attempts: 5})
+	leaseEvent(t, s, "failed")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.Zero(t, s.delay, "the last attempt records no retry")
+}
+
+func TestThrottledAttemptEndedByShutdownRecordsNoRetry(t *testing.T) {
+	s := leaseStore(0)
+	ctx, cancel := context.WithCancel(t.Context())
+	w := leaseWorker(s, leaseTestStage{func(context.Context) error {
+		cancel()
+		return fmt.Errorf("embed_stage: %w", domain.UpstreamThrottled(time.Hour))
+	}}, 1)
+	w.process(ctx, domain.Job{Document: domain.Document{ID: "doc", Content: "text"}, Attempts: 1})
+	leaseEvent(t, s, "released")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.Zero(t, s.delay, "the wait is not stored when the job is given back")
+}
+
+func TestThrottledRetryWarnsOnceWithTheDelay(t *testing.T) {
+	const documentID = "11111111-2222-4333-8444-555555555555"
+	tests := []struct {
+		name     string
+		wait     time.Duration
+		redact   bool
+		wantWarn bool
+	}{
+		{name: "wait", wait: 10 * time.Minute, wantWarn: true},
+		{name: "wait with redaction", wait: 10 * time.Minute, redact: true, wantWarn: true},
+		{name: "no wait"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			s := leaseStore(0)
+			w := leaseWorker(s, throttledStage(tc.wait), 1)
+			w.opts.RedactTelemetry = tc.redact
+			w.process(t.Context(), domain.Job{Document: domain.Document{ID: documentID, Content: "text"}, Attempts: 2})
+			leaseEvent(t, s, "retry")
+			var warnings []map[string]any
+			for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+				var record map[string]any
+				if line == "" || json.Unmarshal([]byte(line), &record) != nil {
+					continue
+				}
+				if record["msg"] == "embedding provider asked for a wait" {
+					warnings = append(warnings, record)
+				}
+			}
+			if !tc.wantWarn {
+				require.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			warning := warnings[0]
+			require.Equal(t, "WARN", warning["level"])
+			require.EqualValues(t, tc.wait.Milliseconds(), warning["provider_wait_ms"])
+			require.EqualValues(t, 2, warning["attempt"])
+			s.mu.Lock()
+			require.EqualValues(t, s.delay.Milliseconds(), warning["delay_ms"])
+			s.mu.Unlock()
+			if tc.redact {
+				require.NotContains(t, warning, "document_id")
+				require.NotContains(t, logs.String(), documentID)
+				return
+			}
+			require.Equal(t, documentID, warning["document_id"])
+		})
+	}
+}
+
+// hourlyQuota accepts limit requests in each window and refuses the others with the
+// wait until the next window.
+type hourlyQuota struct {
+	mu            sync.Mutex
+	limit, used   int
+	window        time.Duration
+	start         time.Time
+	sent, allowed int
+}
+
+func (q *hourlyQuota) Embed(context.Context, string) ([]float32, error) {
+	time.Sleep(20 * time.Millisecond)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.sent++
+	for time.Since(q.start) >= q.window {
+		q.start, q.used = q.start.Add(q.window), 0
+	}
+	if q.used >= q.limit {
+		wait := (q.window - time.Since(q.start) + time.Second - 1).Truncate(time.Second)
+		return nil, fmt.Errorf("openai: HTTP status 429: %w", domain.UpstreamThrottled(wait))
+	}
+	q.used++
+	q.allowed++
+	return []float32{1, 0}, nil
+}
+func (*hourlyQuota) EmbedBatch(context.Context, []string) ([][]float32, error) { return nil, nil }
+func (*hourlyQuota) ModelID() string                                           { return "m" }
+func (*hourlyQuota) Dimensions() int                                           { return 2 }
+
+// scheduleStore keeps one job and applies the delay of every retry on the clock.
+type scheduleStore struct {
+	*leaseTestStore
+	mu       sync.Mutex
+	begin    time.Time
+	next     time.Time
+	state    string
+	attempts int
+	ended    time.Duration
+}
+
+func (s *scheduleStore) ClaimJob(_ context.Context, owner string, _ time.Duration, _ int) (*domain.Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != "pending" || s.next.After(time.Now()) {
+		return nil, nil
+	}
+	s.state = "running"
+	s.attempts++
+	return &domain.Job{Document: domain.Document{ID: "doc", Content: "text"}, Attempts: s.attempts, LeaseOwner: owner}, nil
+}
+
+func (s *scheduleStore) finish(state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state, s.ended = state, time.Since(s.begin)
+}
+
+func (s *scheduleStore) CompleteJob(context.Context, domain.Job, []domain.Chunk, domain.IndexObservation) (bool, error) {
+	s.finish("completed")
+	return true, nil
+}
+
+func (s *scheduleStore) FailJob(context.Context, domain.Job, string) error {
+	s.finish("failed")
+	return nil
+}
+
+func (s *scheduleStore) RetryJob(_ context.Context, _ domain.Job, d time.Duration, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state, s.next = "pending", time.Now().Add(d)
+	return nil
+}
+
+type fixedChunks struct{ n int }
+
+func (fixedChunks) ID() pipeline.StageID { return "chunks" }
+func (c fixedChunks) Run(_ context.Context, ic *pipeline.IngestContext) error {
+	ic.Chunks = nil
+	for i := range c.n {
+		ic.Chunks = append(ic.Chunks, domain.Chunk{ID: domain.ChunkID(fmt.Sprint("c", i)), Index: i, Text: "t"})
+	}
+	return nil
+}
+
+func TestHourlyQuotaCompletesTheDocument(t *testing.T) {
+	tests := []struct {
+		name         string
+		window       time.Duration
+		wantState    string
+		wantAttempts int
+		wantEnd      time.Duration
+		wantEmbedded int
+	}{
+		{name: "hourly quota used up", window: time.Hour, wantState: "completed", wantAttempts: 2, wantEnd: time.Hour, wantEmbedded: 20},
+		{name: "daily quota used up", window: 24 * time.Hour, wantState: "failed", wantAttempts: 5, wantEnd: 4 * time.Hour},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				quota := &hourlyQuota{limit: 1000, used: 1000, window: tc.window, start: time.Now()}
+				s := &scheduleStore{leaseTestStore: leaseStore(0), begin: time.Now(), next: time.Now(), state: "pending"}
+				w := New(s, []pipeline.Stage{fixedChunks{20}, pipeline.NewEmbedStage(quota, 10)}, nil,
+					Options{Owner: "w", Workers: 2, MaxAttempts: 5, Lease: 30 * time.Second, PollInterval: time.Second, JobTimeout: 15 * time.Minute})
+				w.Start(t.Context())
+				for {
+					time.Sleep(time.Minute)
+					s.mu.Lock()
+					open := s.state == "pending" || s.state == "running"
+					elapsed := time.Since(s.begin)
+					s.mu.Unlock()
+					if !open || elapsed > 30*time.Hour {
+						break
+					}
+				}
+				w.Shutdown()
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				require.Equal(t, tc.wantState, s.state)
+				require.Equal(t, tc.wantAttempts, s.attempts)
+				require.GreaterOrEqual(t, s.ended, tc.wantEnd)
+				require.Less(t, s.ended, tc.wantEnd+time.Minute)
+				require.Equal(t, tc.wantEmbedded, quota.allowed)
+			})
+		})
+	}
 }

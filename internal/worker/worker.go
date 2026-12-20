@@ -41,6 +41,10 @@ type TextExtractor interface {
 	Extract(context.Context, string) (string, error)
 }
 
+// maxThrottledDelay bounds the wait a provider can ask for between two attempts. When
+// it asks for more, such as a daily quota, one attempt is made each hour.
+const maxThrottledDelay = time.Hour
+
 var errLeaseLost = errors.New("ingestion lease lost")
 var errShutdown = errors.New("ingestion shutdown")
 
@@ -384,7 +388,17 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 	for i := 1; i < job.Attempts && delay < 5*time.Minute; i++ {
 		delay *= 2
 	}
-	delay = min(delay, 5*time.Minute) + time.Duration(rand.Int64N(int64(time.Second)+1)) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
+	// The jitter comes last, so the next attempt never starts before the wait ends.
+	wait := domain.ThrottledWait(err)
+	delay = max(min(delay, 5*time.Minute), min(wait, maxThrottledDelay))
+	delay += time.Duration(rand.Int64N(int64(time.Second) + 1)) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
+	if wait > 0 {
+		attrs := []any{"delay_ms", delay.Milliseconds(), "provider_wait_ms", wait.Milliseconds(), "attempt", job.Attempts}
+		if !tracing.RedactIdentifiers(stateCtx) {
+			attrs = append(attrs, "document_id", job.Document.ID)
+		}
+		slog.WarnContext(stateCtx, "embedding provider asked for a wait", attrs...)
+	}
 	w.recordOutcome(stateCtx, job, "retried", w.store.RetryJob(stateCtx, job, delay, err.Error()))
 }
 
