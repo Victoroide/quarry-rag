@@ -68,7 +68,8 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 	}
 	chunks := mergeChunks(batch.visible)
 	share := routedShare(topK)
-	if mode == RetrievalModeLocal && len(chunks) < share {
+	toppedUp := mode == RetrievalModeLocal && len(chunks) < share
+	if toppedUp {
 		baseline := len(mergeChunks(raw)) < share
 		batch, err = search.topUpVisible(ctx, batch, localDocID, baseline, filter)
 		if err != nil {
@@ -77,6 +78,9 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 		chunks = mergeChunks(batch.visible)
 	}
 	sortVisibilityHits(chunks)
+	if toppedUp {
+		routedFirst(chunks, localDocID)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

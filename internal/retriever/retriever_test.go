@@ -362,8 +362,8 @@ func TestLocalSparseRoutedDocumentStillTopsUp(t *testing.T) {
 		limit  int
 		want   []string
 	}{
-		{"contract", 2, []string{"manual-0", "manual-1"}},
-		{"contract", 4, []string{"manual-0", "manual-1", "manual-2", "contract-0"}},
+		{"contract", 2, []string{"contract-0", "manual-0"}},
+		{"contract", 4, []string{"contract-0", "manual-0", "manual-1", "manual-2"}},
 		{"missing", 1, []string{"manual-0"}},
 	} {
 		for _, exact := range []bool{false, true} {
@@ -384,9 +384,9 @@ func TestLocalSparseRoutedDocumentStillTopsUp(t *testing.T) {
 }
 
 // localRuleOracle restates the documented LOCAL rule: the routed document's
-// hits stand alone when they reach min(3, limit); otherwise the scope tops
-// them up, exact searches keep the scope's order and others merge by score.
-func localRuleOracle(corpus []domain.ScoredChunk, target string, allowed []string, limit int, exact bool) (ids []string, mode RetrievalMode, searches int) {
+// hits stand alone when they reach min(3, limit); otherwise they come first and
+// the rest of the scope follows in its own order.
+func localRuleOracle(corpus []domain.ScoredChunk, target string, allowed []string, limit int) (ids []string, mode RetrievalMode, searches int) {
 	rank := func(docs []string, k int) []domain.ScoredChunk {
 		var out []domain.ScoredChunk
 		for _, sc := range corpus {
@@ -404,17 +404,8 @@ func localRuleOracle(corpus []domain.ScoredChunk, target string, allowed []strin
 	if len(local) >= min(3, limit) {
 		return chunkIDs(local), RetrievalModeLocal, 1
 	}
-	scope := rank(allowed, limit)
-	if exact {
-		return chunkIDs(scope), RetrievalModeLocal, 2
-	}
-	merged := slices.Clone(local)
-	for _, sc := range scope {
-		if !slices.ContainsFunc(merged, func(m domain.ScoredChunk) bool { return m.Chunk.ID == sc.Chunk.ID }) {
-			merged = append(merged, sc)
-		}
-	}
-	slices.SortStableFunc(merged, func(a, b domain.ScoredChunk) int { return cmp.Compare(b.Score, a.Score) })
+	topUp := slices.DeleteFunc(rank(allowed, limit), func(sc domain.ScoredChunk) bool { return string(sc.Chunk.DocumentID) == target })
+	merged := slices.Concat(local, topUp)
 	return chunkIDs(merged[:min(limit, len(merged))]), RetrievalModeLocal, 2
 }
 
@@ -462,9 +453,69 @@ func TestLocalTopUpRuleOverGeneratedCorpora(t *testing.T) {
 		}
 		result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, target, limit, domain.VectorFilter{DocumentIDs: allowed})
 		require.NoError(t, err)
-		want, mode, searches := localRuleOracle(corpus, target, allowed, limit, exact)
+		want, mode, searches := localRuleOracle(corpus, target, allowed, limit)
 		require.Equal(t, want, chunkIDs(result.Chunks), "case %d limit %d exact %t", i, limit, exact)
 		require.Equal(t, mode, result.Mode, "case %d", i)
 		require.Len(t, store.filters, searches, "case %d", i)
 	}
+}
+
+func TestLocalSparseRoutedChunksComeFirst(t *testing.T) {
+	// The other documents outrank and interleave with the two routed chunks.
+	corpus := []domain.ScoredChunk{
+		scored("manual", 0, .90), scored("contract", 0, .80), scored("lease", 0, .70), scored("contract", 1, .60), scored("manual", 1, .50),
+	}
+	set := domain.VectorFilter{Authorized: &domain.AuthorizedScope{TenantID: "t", DocumentSet: &domain.DocumentSetRef{ID: "s"}}}
+	for _, path := range []struct {
+		name   string
+		store  func(*rankedStore) domain.VectorStore
+		filter domain.VectorFilter
+	}{
+		{"plain", func(s *rankedStore) domain.VectorStore { return s }, domain.VectorFilter{}},
+		{"exact", func(s *rankedStore) domain.VectorStore { return exactRankedStore{s} }, domain.VectorFilter{}},
+		{"document set", func(s *rankedStore) domain.VectorStore { return setRankedStore{s} }, set},
+	} {
+		for _, tc := range []struct {
+			name   string
+			hidden []string
+			limit  int
+			want   []string
+		}{
+			{"every chunk visible", nil, 5, []string{"contract-0", "contract-1", "manual-0", "lease-0", "manual-1"}},
+			{"limit trims the top-up", nil, 3, []string{"contract-0", "contract-1", "manual-0"}},
+			{"one routed chunk removed", []string{"contract-0"}, 5, []string{"contract-1", "manual-0", "lease-0", "manual-1"}},
+			{"no routed chunk left", []string{"contract-0", "contract-1"}, 5, []string{"manual-0", "lease-0", "manual-1"}},
+		} {
+			t.Run(path.name+"/"+tc.name, func(t *testing.T) {
+				store := &rankedStore{corpus: corpus}
+				visible := func(_ context.Context, in []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+					return slices.DeleteFunc(slices.Clone(in), func(sc domain.ScoredChunk) bool { return slices.Contains(tc.hidden, string(sc.Chunk.ID)) }), nil
+				}
+				result, err := NewRetriever(path.store(store), nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, RetrievalModeLocal, "contract", tc.limit, path.filter, visible)
+				require.NoError(t, err)
+				require.Equal(t, RetrievalModeLocal, result.Mode)
+				require.Equal(t, tc.want, chunkIDs(result.Chunks))
+				require.Len(t, store.filters, 2)
+			})
+		}
+	}
+}
+
+// setRankedStore joins document sets like the relation stores.
+type setRankedStore struct{ *rankedStore }
+
+func (setRankedStore) GrantScope() domain.GrantScopeKind { return domain.GrantScopeRelation }
+func (setRankedStore) SupportsDocumentSets() bool        { return true }
+
+func TestLocalTopUpGroupsRoutedChunkFoundByScopeSearch(t *testing.T) {
+	scored := func(id, documentID string, score float64) domain.ScoredChunk {
+		return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID(documentID)}, Score: score}
+	}
+	store := &localSequenceStore{results: [][]domain.ScoredChunk{
+		{scored("contract-0", "contract", .6)},
+		{scored("manual-0", "manual", .9), scored("contract-1", "contract", .8), scored("contract-0", "contract", .6), scored("manual-1", "manual", .5)},
+	}}
+	result, err := NewRetriever(store, nil, .7, 10).RetrieveWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 4, domain.VectorFilter{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"contract-1", "contract-0", "manual-0", "manual-1"}, chunkIDs(result.Chunks))
 }

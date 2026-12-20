@@ -294,12 +294,7 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 			return nil, fmt.Errorf("retriever: top up: %w", topUpErr)
 		}
 		exact = exact && scopeExact
-		if exact {
-			// The broader scope includes the local document and already has the database's top K in order.
-			chunks = extra
-		} else {
-			chunks = slices.Concat(chunks, extra)
-		}
+		chunks = slices.Concat(chunks, extra)
 	}
 	if visible != nil {
 		chunks, err = visible(ctx, chunks)
@@ -307,10 +302,10 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 			return nil, fmt.Errorf("retriever: visibility: %w", err)
 		}
 	}
+	if toppedUp || (!exact && visible != nil) {
+		chunks = mergeChunks(chunks)
+	}
 	if !exact {
-		if toppedUp || visible != nil {
-			chunks = mergeChunks(chunks)
-		}
 		if filter.Authorized != nil && filter.Authorized.DocumentSet != nil {
 			// A set query merges partitions and orders equal scores by chunk ID,
 			// so the same scope always yields the same ranking.
@@ -318,6 +313,9 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 		} else {
 			sort.Slice(chunks, func(i, j int) bool { return chunks[i].Score > chunks[j].Score })
 		}
+	}
+	if toppedUp {
+		routedFirst(chunks, localDocID)
 	}
 
 	return retrievalResult(ctx, mode, chunks, topK), nil
@@ -345,6 +343,19 @@ func retrievalScopeWithKeys(mode RetrievalMode, localDocID string, localKeys []s
 // the scope tops it up: three, or the whole limit when it is smaller.
 func routedShare(limit int) int {
 	return min(minLocalChunks, limit)
+}
+
+// routedFirst moves the routed document's chunks ahead of the top-up hits and
+// keeps the order within each group. A routed document without any chunk leaves
+// the scope result unchanged.
+func routedFirst(chunks []domain.ScoredChunk, target string) {
+	topUp := func(sc domain.ScoredChunk) int {
+		if string(sc.Chunk.DocumentID) == target {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(chunks, func(a, b domain.ScoredChunk) int { return topUp(a) - topUp(b) })
 }
 
 // SelectRoutedChunks deduplicates verified evidence before applying the limit.

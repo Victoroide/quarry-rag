@@ -108,7 +108,7 @@ func TestHostedVisibilityRefillLocalUsesVisibleCountAndOriginalScope(t *testing.
 			wantChunks := []domain.ScoredChunk{first}
 			if budget == 2 {
 				wantCalls = append(wantCalls, hostedSearch{filter: scope, topK: 3, budget: 1})
-				wantChunks = []domain.ScoredChunk{extra, first}
+				wantChunks = []domain.ScoredChunk{first, extra}
 			} else {
 				require.Contains(t, visibilityMetrics(t, service), `quarry_hosted_visibility_refill_total{result="budget_exhausted"} 1`)
 			}
