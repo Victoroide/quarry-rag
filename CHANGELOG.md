@@ -4,8 +4,26 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
+### Upgrade from 0.2.0
+
+No database migration and no new setting. Replace the image or binary and restart.
+
+1. Size each container to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where `base` covers the server, buffered uploads and background ingestion. With the defaults (2 × 512 MiB) that is `base` plus 1,664 MiB. For a smaller container, lower `EXTRACT_MEMORY_LIMIT_MB` or `EXTRACT_CONCURRENCY`; otherwise the container can reach its own limit before a child reaches its hard limit.
+2. Keep `EXTRACT_MEMORY_LIMIT_MB` at least three times `MAX_UPLOAD_BYTES` in MiB. Below that, large uploads can return 422 `unparseable`, and the server logs a warning at startup.
+3. Each extraction child must be able to lower its own address space limit. If the runtime's process policy forbids that, PDF, DOCX and DOC uploads return 503 `unavailable`.
+4. The upgrade does not extract stored documents again. The text of a few PDFs changes (see Changed). Uploading such a file again under its existing `document_id` returns 409 `conflict`. To store the corrected text, upload the file under a new `document_id`, then delete the old document once the new one has completed. Deleting first and reusing the ID can also return 409, because a deletion can keep the ID [reserved](docs/api.md#id-only-deletion-across-activation).
+
+### Changed
+
+- On Linux, each PDF, DOCX and DOC extraction child has a hard memory limit, and a document that needs more returns 422 `unparseable`. Size containers to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`. When upgrading, keep `EXTRACT_MEMORY_LIMIT_MB` at least three times `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return 422 `unparseable`, and the server logs a warning at startup.
+- A PDF whose Unicode font map gives more than 8 bytes of text for one character code in literal notation returns 422 `unparseable`, as it already did in hexadecimal notation. So does a PDF with more than 8 filters on a content stream or font map, or with a font map that opens more than 16 resources.
+- Update the PDF library. Some Chinese, Japanese and Korean characters, 40-bit encrypted files and ASCII85 streams that were misread are now read correctly.
+
 ### Security
 
+- Fix GHSA-g9h2-mcrv-whc2: a caller with a valid service token or subject credential could upload a small crafted PDF that made text extraction allocate memory, or keep one CPU busy, without end. With default settings on a runtime that ends only the process that exhausted memory, the extraction child ended and the upload returned 422. Where the runtime ends all processes of a container together, which is the default for Kubernetes nodes on cgroup v2, the container restarted, and with `EXTRACT_ISOLATION=false` the server process ended. This release fixes two causes: loops in the PDF library, and a missing length limit in this service's check of PDF font maps. The updated library ends the loops, a font map can assign at most 8 bytes to one character code, the text of one operator is limited while it is decoded, and the hard memory limit under Changed stops an extraction child before the container limit when the container is sized as the upgrade notes describe. With `EXTRACT_ISOLATION=false` no memory limit applies to extraction; use that setting only for trusted documents.
 - Update Go to 1.27.5 and `golang.org/x/net` to v0.64.0 to fix GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
 
 ## [0.2.0] - 2026-11-26
