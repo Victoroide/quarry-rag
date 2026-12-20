@@ -31,6 +31,15 @@ const (
 	QueryAnswerPolicyEvidenceOnly = "evidence_only"
 )
 
+// Bedrock sampling settings choose the sampling parameters that synthesis
+// requests to one Bedrock model carry.
+const (
+	BedrockSamplingAuto            = "auto"
+	BedrockSamplingTemperatureTopP = "temperature_top_p"
+	BedrockSamplingTemperature     = "temperature"
+	BedrockSamplingNone            = "none"
+)
+
 // PDF OCR modes control which pages can trigger text detection.
 const (
 	OCRPDFImageOnly = "image_only"
@@ -70,6 +79,12 @@ type Config struct {
 	BedrockEmbedModel    string
 	BedrockPrimaryModel  string
 	BedrockFallbackModel string
+
+	// BedrockPrimarySampling and BedrockFallbackSampling choose the sampling
+	// parameters that synthesis requests to BedrockPrimaryModel and
+	// BedrockFallbackModel carry. Each is one of the BedrockSampling constants.
+	BedrockPrimarySampling  string
+	BedrockFallbackSampling string
 
 	BedrockGuardrailID      string
 	BedrockGuardrailVersion string
@@ -241,6 +256,8 @@ func Load() (*Config, error) {
 		BedrockEmbedModel:         envOrDefault("BEDROCK_EMBED_MODEL", "amazon.titan-embed-text-v2:0"),
 		BedrockPrimaryModel:       envOrDefault("BEDROCK_PRIMARY_MODEL", "amazon.nova-micro-v1:0"),
 		BedrockFallbackModel:      envOrDefault("BEDROCK_FALLBACK_MODEL", "us.meta.llama4-maverick-17b-instruct-v1:0"),
+		BedrockPrimarySampling:    envOrDefault("BEDROCK_PRIMARY_SAMPLING", BedrockSamplingAuto),
+		BedrockFallbackSampling:   envOrDefault("BEDROCK_FALLBACK_SAMPLING", BedrockSamplingAuto),
 		PineconeAPIKey:            os.Getenv("PINECONE_API_KEY"),
 		PineconeIndexName:         os.Getenv("PINECONE_INDEX_NAME"),
 		VectorStore:               envOrDefault("VECTOR_STORE", "pinecone"),
@@ -807,6 +824,37 @@ func envDurationOrDefault(key string, fallback time.Duration) (time.Duration, er
 	return parseEnv(key, fallback, time.ParseDuration)
 }
 
+// validateBedrockSampling checks the per-model sampling settings. A request
+// knows only its model identifier, so one identifier can have only one setting.
+func (c *Config) validateBedrockSampling() error {
+	for _, setting := range []struct{ name, value string }{
+		{"BEDROCK_PRIMARY_SAMPLING", c.BedrockPrimarySampling},
+		{"BEDROCK_FALLBACK_SAMPLING", c.BedrockFallbackSampling},
+	} {
+		switch setting.value {
+		case "", BedrockSamplingAuto:
+		case BedrockSamplingTemperatureTopP, BedrockSamplingTemperature, BedrockSamplingNone:
+			if c.LLMProvider == "openai" {
+				return fmt.Errorf("config: %s requires LLM_PROVIDER=bedrock", setting.name)
+			}
+		default:
+			return fmt.Errorf("config: %s must be auto, temperature_top_p, temperature or none", setting.name)
+		}
+	}
+	if c.BedrockPrimaryModel == c.BedrockFallbackModel && samplingOrAuto(c.BedrockPrimarySampling) != samplingOrAuto(c.BedrockFallbackSampling) {
+		return fmt.Errorf("config: BEDROCK_PRIMARY_SAMPLING and BEDROCK_FALLBACK_SAMPLING must match when BEDROCK_PRIMARY_MODEL and BEDROCK_FALLBACK_MODEL are the same")
+	}
+	return nil
+}
+
+// samplingOrAuto reads an empty setting, as in a Config built without Load, as auto.
+func samplingOrAuto(setting string) string {
+	if setting == "" {
+		return BedrockSamplingAuto
+	}
+	return setting
+}
+
 func (c *Config) validateProviders() error {
 	if c.LLMProvider == "" {
 		c.LLMProvider = "bedrock"
@@ -821,6 +869,9 @@ func (c *Config) validateProviders() error {
 	}
 	if c.LLMProvider == "openai" && (c.BedrockGuardrailID != "" || c.BedrockGuardrailVersion != "") {
 		return fmt.Errorf("config: Bedrock guardrails require LLM_PROVIDER=bedrock")
+	}
+	if err := c.validateBedrockSampling(); err != nil {
+		return err
 	}
 	if c.LLMProvider != "openai" && c.EmbeddingProvider != "openai" {
 		return nil
