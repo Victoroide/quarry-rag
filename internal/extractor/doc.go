@@ -436,6 +436,7 @@ func cleanDOCText(ctx context.Context, text string, completeFields bool) (string
 	var result strings.Builder
 	var fields []bool
 	hidden := 0
+	paragraphBreak := false
 	nextContextCheck := 0
 	for offset, character := range text {
 		if offset >= nextContextCheck {
@@ -472,16 +473,28 @@ func cleanDOCText(ctx context.Context, text string, completeFields bool) (string
 			continue
 		}
 		switch character {
-		case 0x0D, 0x0B:
+		case 0x0D, 0x0C:
+			// Paragraph marks and page or section breaks end a paragraph. The
+			// blank line precedes the next output, so runs of marks yield one.
+			paragraphBreak = result.Len() > 0
+			continue
+		case 0x1F, 0x01, 0x08:
+			continue
+		}
+		if paragraphBreak {
+			paragraphBreak = false
+			if !strings.HasSuffix(result.String(), "\n") {
+				result.WriteByte('\n')
+			}
 			result.WriteByte('\n')
-		case 0x0C:
-			result.WriteString("\n\n")
+		}
+		switch character {
+		case 0x0B:
+			result.WriteByte('\n')
 		case 0x07:
 			result.WriteByte('\t')
 		case 0x1E:
 			result.WriteByte('-')
-		case 0x1F, 0x01, 0x08:
-			continue
 		default:
 			if character < 0x20 {
 				character = ' '

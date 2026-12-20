@@ -11,6 +11,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -186,11 +188,72 @@ func TestDOCFieldCodesAreDropped(t *testing.T) {
 		docCompressedPiece(t, "Before \x13 OUTER \x13 INNER \x14hidden\x15 \x14visible "),
 		docUnicodePiece("\x13 NESTED \x14日本語\x15\x15 after\rline\vnext\fpage\x07cell\x1eend\x1f\x01\x08\x02done"),
 	)
-	want := "Before visible 日本語 after\nline\nnext\n\npage\tcell-end done"
+	want := "Before visible 日本語 after\n\nline\nnext\n\npage\tcell-end done"
 	got, err := New(FileTypeDOC).Extract(t.Context(), bytes.NewReader(data))
 	if err != nil || got != want {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
 	}
+}
+
+func TestDOCParagraphMarksEndParagraphs(t *testing.T) {
+	paragraphs := []string{
+		"Installation",
+		"Run the installer and accept the defaults.",
+		"Troubleshooting",
+		"Restart the service if the port is busy.",
+	}
+	got, err := New(FileTypeDOC).Extract(t.Context(), bytes.NewReader(docFixture(t, docCompressedPiece(t, strings.Join(paragraphs, "\r")+"\r"))))
+	require.NoError(t, err)
+	require.Equal(t, strings.Join(paragraphs, "\n\n"), got)
+	require.Equal(t, paragraphs, textutil.SplitParagraphs(textutil.NormalizeForIngest(got)))
+}
+
+func TestDOCLineBreakStaysInsideParagraph(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"within a paragraph", "Line one of an address\x0bLine two of an address\rNext paragraph.\r", "Line one of an address\nLine two of an address\n\nNext paragraph."},
+		{"before a paragraph mark", "Line one of an address\x0b\rNext paragraph.\r", "Line one of an address\n\nNext paragraph."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := New(FileTypeDOC).Extract(t.Context(), bytes.NewReader(docFixture(t, docCompressedPiece(t, tc.text))))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDOCEmptyParagraphsYieldOneBlankLine(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"run of marks", "A\r\r\r\x0cB\r", "A\n\nB"},
+		{"leading and trailing marks", "\r\x0c\rA\rB\r\r\x0c", "A\n\nB"},
+		{"dropped characters between marks", "A\r\x01\x08\x1f\rB\r\x01", "A\n\nB"},
+		{"hidden field code between marks", "A\r\x13 TOC\r\x15\rB\r", "A\n\nB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := cleanDOCText(t.Context(), tc.text, true)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDOCTableMarksStayTabs(t *testing.T) {
+	const text = "The table lists the limits.\rName\x07Value\x07\x07Alice\x0742\x07\x07Bob\x0717\x07\x07" +
+		"Layout heading\rLayout body paragraph.\x07Side note\x07\x07Values are in seconds.\r"
+	got, err := New(FileTypeDOC).Extract(t.Context(), bytes.NewReader(docFixture(t, docCompressedPiece(t, text))))
+	require.NoError(t, err)
+	require.Equal(t, "The table lists the limits.\n\nName\tValue\t\tAlice\t42\t\tBob\t17\t\t"+
+		"Layout heading\n\nLayout body paragraph.\tSide note\t\tValues are in seconds.", got)
+}
+
+func TestDOCParagraphBreaksAtTextLimit(t *testing.T) {
+	// Each paragraph after the first adds its text byte and a blank line.
+	const atLimit = (domain.MaxContentBytes + 2) / 3
+	got, err := New(FileTypeDOC).Extract(t.Context(), bytes.NewReader(docFixture(t, docCompressedPiece(t, strings.Repeat("x\r", atLimit)))))
+	require.NoError(t, err)
+	require.Len(t, got, domain.MaxContentBytes)
+	got, err = New(FileTypeDOC).Extract(t.Context(), bytes.NewReader(docFixture(t, docCompressedPiece(t, strings.Repeat("x\r", atLimit+1)))))
+	require.ErrorIs(t, err, ErrContentTooLarge)
+	require.Empty(t, got)
 }
 
 func TestDOCEncryptedIsRejected(t *testing.T) {
@@ -261,7 +324,7 @@ func TestDOCPieceTextAboveLimit(t *testing.T) {
 		{"decoded bytes", []docPiece{docCompressedPiece(t, strings.Repeat("é", domain.MaxContentBytes/2+1))}},
 		{"running total", []docPiece{docCompressedPiece(t, strings.Repeat("x", domain.MaxContentBytes/2)), docUnicodePiece(strings.Repeat("界", domain.MaxContentBytes/6+1))}},
 		{"hidden instructions", []docPiece{docCompressedPiece(t, "\x13"+strings.Repeat("x", domain.MaxContentBytes)+"\x15visible")}},
-		{"expanded controls", []docPiece{docCompressedPiece(t, strings.Repeat("\x0c", domain.MaxContentBytes/2+1))}},
+		{"expanded paragraph marks", []docPiece{docCompressedPiece(t, strings.Repeat("x\r", domain.MaxContentBytes/3+2))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := docFixture(t, tc.pieces...)
