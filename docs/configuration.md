@@ -116,6 +116,7 @@ The table below lists the environment variables recognized by the service:
 | `SYNTHESIS_CONTEXT_POLICY` | string | `"ranked"` | `"ranked"` or `"diverse"` | Selects how retrieved candidates fill `SYNTHESIS_CONTEXT_TOKENS`: `ranked` keeps candidate order; `diverse` retains complementary passages using vector relevance (or rank weight after reranking or non-positive scores), bounded Unicode shingles, meaning-bearing difference checks and remaining budget. See [SynthesisStage](architecture.md#query-stages). |
 | `SYNTHESIS_CONTEXT_TOKENS` | integer | `2400` | 256 to 100000 | Maximum sum of estimated tokens in sanitized excerpt bodies. Generated answers also include prompt instructions, the question and markers. |
 | `SYNTHESIS_INPUT_PROFILE` | string | `""` | `""` or `"strict"` | Enables [strict synthesis budgets](#strict-synthesis-budgets). Incompatible with `GO_RAG_FAKE_MODE=true`. |
+| `SYNTHESIS_MAX_OUTPUT_TOKENS` | integer | `1024` | 1024 to 128000 | Output token limit of each generated answer, including reasoning tokens. See [synthesis output limit](deployment.md#synthesis-output-limit). |
 | `SYNTHESIS_OPENAI_DEPLOYMENT` | string | `""` | `chatml-v1\|<model-revision>\|<base-address>` | Explicit deployment match for strict OpenAI-compatible synthesis. |
 | `SYNTHESIS_MODEL` | string | `"fallback"` | `"primary"`, `"fallback"`, or `"hybrid"` | Bedrock model routing policy for query answer synthesis: `"fallback"` uses Llama 4 Maverick, `"primary"` uses Nova Micro, and `"hybrid"` dynamically selects between models based on query complexity. |
 | `SYNTHESIS_RELATIVE_SCORE_FLOOR` | float64 | `0.55` | 0 to 1, finite | Minimum candidate score relative to the best retrieved score. |
@@ -223,10 +224,10 @@ the server starts. Custom runtime endpoints are unsupported. Strict mode
 requires replacing the default fallback model. See [Bedrock IAM
 permissions](deployment.md#aws-bedrock-models).
 
-| Bedrock model or inference profile ID | Context window | Source Regions for startup validation | Inference routing |
-|---|---:|---|---|
-| `amazon.nova-micro-v1:0` | 128,000 | `us-east-1`, `eu-west-2`, `ap-southeast-2` | In-Region |
-| `us.anthropic.claude-haiku-4-5-20251001-v1:0` | 200,000 | `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2`, `ca-central-1` | Geographic cross-Region |
+| Bedrock model or inference profile ID | Context window | Maximum output | Source Regions for startup validation | Inference routing |
+|---|---:|---:|---|---|
+| `amazon.nova-micro-v1:0` | 128,000 | 10,000 | `us-east-1`, `eu-west-2`, `ap-southeast-2` | In-Region |
+| `us.anthropic.claude-haiku-4-5-20251001-v1:0` | 200,000 | 64,000 | `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2`, `ca-central-1` | Geographic cross-Region |
 
 For OpenAI-compatible generation, set `SYNTHESIS_OPENAI_DEPLOYMENT` to
 `chatml-v1|<model-revision>|<base-address>` using the exact revision and
@@ -239,11 +240,15 @@ instructions. Local counting uses the pre-tokenization and merge ranks of
 tiktoken 0.14.0. Floating aliases and Bedrock guardrail settings are
 unsupported in this configuration.
 
-| Model revision | Tokenizer | Context window |
-|---|---|---:|
-| `gpt-4-0613` | `cl100k_base` | 8,192 |
-| `gpt-4o-2024-08-06` | `o200k_base` | 128,000 |
-| `gpt-4o-mini-2024-07-18` | `o200k_base` | 128,000 |
+| Model revision | Tokenizer | Context window | Maximum output |
+|---|---|---:|---:|
+| `gpt-4-0613` | `cl100k_base` | 8,192 | 4,096 |
+| `gpt-4o-2024-08-06` | `o200k_base` | 128,000 | 16,384 |
+| `gpt-4o-mini-2024-07-18` | `o200k_base` | 128,000 | 16,384 |
+
+`SYNTHESIS_MAX_OUTPUT_TOKENS` is reserved from the context window for every
+query, so a larger limit leaves less room for evidence. Startup fails when it
+exceeds the maximum output of a reachable model.
 
 See [query stages](architecture.md#query-stages) for fitting and
 [POST /query](api.md#post-query) for the response fields and statuses.
