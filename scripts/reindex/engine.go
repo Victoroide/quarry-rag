@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -357,19 +359,49 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 	if s.embed == nil || s.calls+len(missing) > s.opts.MaxEmbedCalls {
 		return nil, 0, 0, errStop("embedding call budget")
 	}
-	for _, i := range missing {
+	// The provider can limit the rate. Each refused request is charged like any
+	// other, one request at a time finds out whether a wait was long enough, and a
+	// document that the run does not finish is staged again from its first chunk.
+	for k, idle := 0, 0; k < len(missing); {
+		i := missing[k]
 		vector, embedErr := s.embed.Embed(ctx, chunks[i].Text)
 		s.calls++
 		if embedErr != nil {
-			return nil, 0, 0, fmt.Errorf("embed chunk %s: %w", chunks[i].ID, embedErr)
+			embedErr = fmt.Errorf("embed chunk %s: %w", chunks[i].ID, embedErr)
+			wait, ok := domain.ThrottleWait(ctx, embedErr, idle)
+			if !ok {
+				return nil, 0, 0, embedErr
+			}
+			if s.calls+len(missing)-k > s.opts.MaxEmbedCalls {
+				return nil, 0, 0, errStop("embedding call budget")
+			}
+			slog.WarnContext(ctx, "embedding provider limits the rate", "document_id", snap.ID, "wait_ms", float64(wait)/float64(time.Millisecond), "chunks_left", len(missing)-k)
+			if sleepErr := sleep(ctx, wait); sleepErr != nil {
+				return nil, 0, 0, sleepErr
+			}
+			idle++
+			continue
 		}
 		if invalid := validVector(vector, s.profile.Dimensions); invalid != nil {
 			return nil, 0, 0, fmt.Errorf("embed chunk %s: %w", chunks[i].ID, invalid)
 		}
 		chunks[i].Embedding = vector
 		embedded++
+		k, idle = k+1, 0
 	}
 	return chunks, copied, embedded, nil
+}
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func hardSourceError(ctx context.Context, err error) bool {
