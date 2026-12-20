@@ -135,6 +135,11 @@ func resolveProfileForConfig(cfg *config.Config, modelID, clientRegion string) (
 			return ModelProfile{}, fmt.Errorf("%w: %s for %s", ErrUnsupportedRegion, region, modelID)
 		}
 	}
+	if cfg.SynthesisMaxOutputTokens > profile.MaxOutputTokens {
+		return ModelProfile{}, fmt.Errorf("%w: SYNTHESIS_MAX_OUTPUT_TOKENS %d exceeds the %d output tokens of %s", ErrUnsupportedProfile, cfg.SynthesisMaxOutputTokens, profile.MaxOutputTokens, modelID)
+	}
+	// The profile is a copy, so the shared table keeps its own reserve.
+	profile.OutputReserve = max(profile.OutputReserve, cfg.SynthesisMaxOutputTokens)
 	return profile, nil
 }
 

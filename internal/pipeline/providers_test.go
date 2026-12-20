@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,4 +117,198 @@ func TestOpenAISynthesisAtTokenLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+var excerptMarker = regexp.MustCompile(`excerpt-[0-9a-f]{16}`)
+
+// synthesisRequest runs one synthesis against a fake provider and returns the
+// request it received, with the random excerpt marker masked, and the limit it
+// carried.
+func synthesisRequest(t *testing.T, provider string, stream bool, limit int) (body string, sentLimit int) {
+	t.Helper()
+	qc := &QueryContext{OriginalQuery: "synthetic question", IncludeCitations: true, RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "synthetic evidence"}, Score: .9}}}
+	if stream {
+		qc.Stream = &QueryStream{Context: func(context.Context) error { return nil }, Delta: func(context.Context, string) error { return nil }}
+	}
+	cfg := &config.Config{LLMProvider: provider, SynthesisTimeout: time.Second, SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: limit}
+	amb := llm.NewAmbassador(cfg)
+	if provider == "openai" {
+		var raw []byte
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var err error
+			raw, err = io.ReadAll(r.Body)
+			require.NoError(t, err)
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Answer [1].\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"index":0,"message":{"content":"Answer [1]."},"finish_reason":"stop"}]}`)
+		}))
+		defer server.Close()
+		cfg.OpenAIBaseURL, cfg.OpenAIChatModel = server.URL, "chat"
+		client, err := llm.NewOpenAIClient(cfg)
+		require.NoError(t, err)
+		amb.SetGenerator(client)
+		require.NoError(t, NewSynthesisStage(amb, cfg).Run(t.Context(), qc))
+		var sent struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &sent))
+		return excerptMarker.ReplaceAllString(string(raw), "excerpt-MARKER"), sent.MaxTokens
+	}
+	var sent struct {
+		temperature float32
+		maxTokens   int
+	}
+	output := &bedrockruntime.ConverseOutput{
+		StopReason: brtypes.StopReasonEndTurn,
+		Output: &brtypes.ConverseOutputMemberMessage{Value: brtypes.Message{
+			Role: brtypes.ConversationRoleAssistant, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: "Answer [1]."}},
+		}},
+	}
+	double := &calibratedBedrockDouble{
+		converseFn: func(_ context.Context, _, _ string, _ []brtypes.Message, temperature float32, maxTokens int) (*bedrockruntime.ConverseOutput, error) {
+			sent.temperature, sent.maxTokens = temperature, maxTokens
+			return output, nil
+		},
+		streamFn: func(_ context.Context, _, _ string, _ []brtypes.Message, temperature float32, maxTokens int, delta func(string) error) (*bedrockruntime.ConverseOutput, error) {
+			sent.temperature, sent.maxTokens = temperature, maxTokens
+			return output, delta("Answer [1].")
+		},
+	}
+	amb.SetClient(double)
+	require.NoError(t, NewSynthesisStage(amb, cfg).Run(t.Context(), qc))
+	require.NotNil(t, double.sent)
+	text := flattenBedrockMessages(double.sent.messages)
+	return excerptMarker.ReplaceAllString(fmt.Sprintf("%s|%s|%v|%s", double.sent.model, double.sent.system, sent.temperature, text), "excerpt-MARKER"), sent.maxTokens
+}
+
+func TestSynthesisOutputLimitRequest(t *testing.T) {
+	for _, provider := range []string{"bedrock", "openai"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", provider, stream), func(t *testing.T) {
+				unset, unsetLimit := synthesisRequest(t, provider, stream, 0)
+				explicit, explicitLimit := synthesisRequest(t, provider, stream, 1024)
+				require.Equal(t, 1024, unsetLimit)
+				require.Equal(t, 1024, explicitLimit)
+				require.Equal(t, unset, explicit, "an unset limit and 1024 must send the same request")
+				if provider == "openai" {
+					require.Contains(t, unset, `"max_tokens":1024`)
+				}
+
+				raised, raisedLimit := synthesisRequest(t, provider, stream, 25_000)
+				require.Equal(t, 25_000, raisedLimit)
+				if provider == "openai" {
+					require.Contains(t, raised, `"max_tokens":25000`)
+					raised = strings.Replace(raised, `"max_tokens":25000`, `"max_tokens":1024`, 1)
+				}
+				require.Equal(t, unset, raised, "only the limit may differ")
+			})
+		}
+	}
+}
+
+func TestStrictSynthesisReservesOutputLimit(t *testing.T) {
+	const window = 8192
+	for _, tc := range []struct {
+		limit        int
+		wantInputMin int
+	}{
+		{1024, 6900}, // input budget 7168
+		{2048, 5900}, // input budget 6144
+		{4096, 3900}, // input budget 4096
+	} {
+		t.Run(fmt.Sprint(tc.limit), func(t *testing.T) {
+			var sent struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
+				_, _ = fmt.Fprint(w, `{"choices":[{"index":0,"message":{"content":"Answer."},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":5}}`)
+			}))
+			defer server.Close()
+			cfg := &config.Config{
+				LLMProvider: "openai", OpenAIBaseURL: server.URL, OpenAIChatModel: "gpt-4-0613",
+				SynthesisOpenAIDeployment: "chatml-v1|gpt-4-0613|" + server.URL, SynthesisInputProfile: "strict",
+				SynthesisContextTokens: 20_000, SynthesisTimeout: 5 * time.Second, SynthesisMaxOutputTokens: tc.limit,
+			}
+			require.NoError(t, llm.ValidateSynthesisProfile(cfg))
+			client, err := llm.NewOpenAIClient(cfg)
+			require.NoError(t, err)
+			amb := llm.NewAmbassador(cfg)
+			amb.SetGenerator(client)
+			qc := &QueryContext{
+				OriginalQuery: "What is alpha?",
+				RetrievedChunks: []domain.ScoredChunk{
+					{Chunk: domain.Chunk{DocumentID: "doc", Index: 0, Text: strings.Repeat("alpha ", 4500)}, Score: .9},
+					{Chunk: domain.Chunk{DocumentID: "doc", Index: 1, Text: strings.Repeat("beta ", 4500)}, Score: .8},
+				},
+			}
+			require.NoError(t, NewSynthesisStage(amb, cfg).Run(t.Context(), qc))
+			require.Equal(t, tc.limit, sent.MaxTokens, "the request carries the limit")
+			require.LessOrEqual(t, qc.ModelInputTokens+sent.MaxTokens, window, "input and limit fit the window")
+			require.Greater(t, qc.ModelInputTokens, tc.wantInputMin, "the evidence uses the room the limit leaves")
+		})
+	}
+}
+
+func TestEmptySynthesisNamesOutputLimit(t *testing.T) {
+	const length = `{"choices":[{"index":0,"message":{"content":null},"finish_reason":"length"}]}`
+	const stop = `{"choices":[{"index":0,"message":{"content":""},"finish_reason":"stop"}]}`
+	const lengthStream = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+	const stopStream = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	for _, tc := range []struct {
+		name    string
+		stream  bool
+		body    string
+		limit   int
+		wantMsg string
+	}{
+		{"length", false, length, 4096, "synthesis returned no text: the model stopped at the limit of 4096 output tokens"},
+		{"length streamed", true, lengthStream, 4096, "synthesis returned no text: the model stopped at the limit of 4096 output tokens"},
+		{"length at the default", false, length, 0, "synthesis returned no text: the model stopped at the limit of 1024 output tokens"},
+		{"stop", false, stop, 4096, "synthesis returned no text"},
+		{"stop streamed", true, stopStream, 4096, "synthesis returned no text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+				}
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			cfg := &config.Config{LLMProvider: "openai", OpenAIBaseURL: server.URL, OpenAIChatModel: "chat", SynthesisTimeout: time.Second, SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: tc.limit}
+			client, err := llm.NewOpenAIClient(cfg)
+			require.NoError(t, err)
+			amb := llm.NewAmbassador(cfg)
+			amb.SetGenerator(client)
+			qc := &QueryContext{OriginalQuery: "synthetic question", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "synthetic evidence"}, Score: .9}}}
+			if tc.stream {
+				qc.Stream = &QueryStream{Context: func(context.Context) error { return nil }, Delta: func(context.Context, string) error { return nil }}
+			}
+			err = NewSynthesisStage(amb, cfg).Run(t.Context(), qc)
+			require.ErrorIs(t, err, ErrSynthesisEmpty)
+			require.Equal(t, tc.wantMsg, err.Error())
+		})
+	}
+
+	t.Run("bedrock", func(t *testing.T) {
+		cfg := &config.Config{LLMProvider: "bedrock", SynthesisTimeout: time.Second, SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: 8000}
+		double := &calibratedBedrockDouble{converseFn: func(context.Context, string, string, []brtypes.Message, float32, int) (*bedrockruntime.ConverseOutput, error) {
+			return &bedrockruntime.ConverseOutput{
+				StopReason: brtypes.StopReasonMaxTokens,
+				Output: &brtypes.ConverseOutputMemberMessage{Value: brtypes.Message{
+					Role: brtypes.ConversationRoleAssistant, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: " "}},
+				}},
+			}, nil
+		}}
+		amb := llm.NewAmbassador(cfg)
+		amb.SetClient(double)
+		qc := &QueryContext{OriginalQuery: "synthetic question", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "synthetic evidence"}, Score: .9}}}
+		err := NewSynthesisStage(amb, cfg).Run(t.Context(), qc)
+		require.ErrorIs(t, err, ErrSynthesisEmpty)
+		require.Equal(t, "synthesis returned no text: the model stopped at the limit of 8000 output tokens", err.Error())
+	})
 }

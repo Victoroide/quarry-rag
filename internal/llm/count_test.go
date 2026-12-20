@@ -448,6 +448,136 @@ func TestBedrockSynthesisStartupCountsConfiguredConverseShape(t *testing.T) {
 	}
 }
 
+// strictLimitConfig returns a strict configuration whose only reachable model is
+// the one named, on its own provider.
+func strictLimitConfig(t *testing.T, provider, model string, limit int) *config.Config {
+	t.Helper()
+	cfg := &config.Config{
+		LLMProvider: provider, AWSRegion: "us-east-1", SynthesisModel: "fallback", SynthesisInputProfile: "strict",
+		BedrockPrimaryModel: "amazon.nova-micro-v1:0", BedrockFallbackModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+		SynthesisMaxOutputTokens: limit,
+	}
+	if provider == "openai" {
+		server := httptest.NewServer(nil)
+		t.Cleanup(server.Close)
+		cfg.OpenAIChatModel, cfg.OpenAIBaseURL = model, server.URL
+		cfg.SynthesisOpenAIDeployment = "chatml-v1|" + model + "|" + server.URL
+	} else {
+		cfg.BedrockFallbackModel = model
+	}
+	return cfg
+}
+
+func TestStrictProfileOutputLimit(t *testing.T) {
+	for _, tc := range []struct {
+		provider, model string
+		maxOutput       int
+	}{
+		{"bedrock", "amazon.nova-micro-v1:0", 10_000},
+		{"bedrock", "us.anthropic.claude-haiku-4-5-20251001-v1:0", 64_000},
+		{"openai", "gpt-4o-2024-08-06", 16_384},
+		{"openai", "gpt-4o-mini-2024-07-18", 16_384},
+		{"openai", "gpt-4-0613", 4_096},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			require.NoError(t, ValidateSynthesisProfile(strictLimitConfig(t, tc.provider, tc.model, tc.maxOutput)))
+			err := ValidateSynthesisProfile(strictLimitConfig(t, tc.provider, tc.model, tc.maxOutput+1))
+			require.ErrorIs(t, err, ErrUnsupportedProfile)
+			require.ErrorContains(t, err, fmt.Sprintf("SYNTHESIS_MAX_OUTPUT_TOKENS %d exceeds the %d output tokens of %s", tc.maxOutput+1, tc.maxOutput, tc.model))
+		})
+	}
+
+	t.Run("every reachable model counts", func(t *testing.T) {
+		const limit = 10_001
+		for _, tc := range []struct {
+			routing string
+			wantErr bool
+		}{{"primary", true}, {"hybrid", true}, {"fallback", false}} {
+			cfg := strictLimitConfig(t, "bedrock", "us.anthropic.claude-haiku-4-5-20251001-v1:0", limit)
+			cfg.SynthesisModel = tc.routing
+			err := ValidateSynthesisProfile(cfg)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrUnsupportedProfile, tc.routing)
+				require.ErrorContains(t, err, "amazon.nova-micro-v1:0", tc.routing)
+			} else {
+				require.NoError(t, err, tc.routing)
+			}
+		}
+	})
+
+	t.Run("an unset limit changes nothing", func(t *testing.T) {
+		require.NoError(t, ValidateSynthesisProfile(strictLimitConfig(t, "bedrock", "amazon.nova-micro-v1:0", 0)))
+	})
+
+	t.Run("the profile table is not changed", func(t *testing.T) {
+		for _, model := range []string{"amazon.nova-micro-v1:0", "us.anthropic.claude-haiku-4-5-20251001-v1:0"} {
+			cfg := strictLimitConfig(t, "bedrock", model, 5_000)
+			profile, err := resolveProfileForConfig(cfg, model, cfg.AWSRegion)
+			require.NoError(t, err)
+			require.Equal(t, 5_000, profile.OutputReserve)
+			stored, ok := LookupModelProfile("bedrock", model)
+			require.True(t, ok)
+			require.Equal(t, 1024, stored.OutputReserve)
+		}
+	})
+}
+
+func TestStrictProfileOutputReserve(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  int
+	}{
+		{"unset keeps the profile reserve", 0, 1024},
+		{"default", 1024, 1024},
+		{"raised", 4096, 4096},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := strictLimitConfig(t, "openai", "gpt-4-0613", tc.limit)
+			client, err := NewOpenAIClient(cfg)
+			require.NoError(t, err)
+			amb := NewAmbassador(cfg)
+			amb.SetGenerator(client)
+			profile, err := amb.ResolveInputProfile(cfg, "gpt-4-0613")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, profile.OutputReserve)
+		})
+	}
+}
+
+func TestStrictProfilesLeaveInputBudget(t *testing.T) {
+	for model, profile := range synthesisProfiles {
+		require.Positive(t, profile.MaxOutputTokens, model)
+		require.Less(t, profile.MaxOutputTokens, profile.ContextWindow, model)
+	}
+}
+
+func TestSynthesisStartupCountUsesOutputLimit(t *testing.T) {
+	const window = 200_000
+	for _, tc := range []struct {
+		name    string
+		count   int
+		wantErr bool
+	}{
+		{"fits the window less the limit", window - 5_000, false},
+		{"one token over", window - 5_000 + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"inputTokens":%d}`, tc.count)
+			}))
+			t.Cleanup(server.Close)
+			cfg := strictLimitConfig(t, "bedrock", "us.anthropic.claude-haiku-4-5-20251001-v1:0", 5_000)
+			err := countTestClient(server.URL, 1).VerifySynthesisDeployment(t.Context(), cfg)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrUnsupportedProfile)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 type stubTokenCounter struct {
 	neutralAdapterFixture
 	count int

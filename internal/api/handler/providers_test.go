@@ -21,3 +21,11 @@ func TestEmptySynthesisResponse(t *testing.T) {
 		t.Fatalf("unexpected response: %d %q %+v", code, retry, body)
 	}
 }
+
+func TestEmptySynthesisAtOutputLimitKeepsResponse(t *testing.T) {
+	err := fmt.Errorf("synthesis_stage: %w: the model stopped at the limit of 4096 output tokens", pipeline.ErrSynthesisEmpty)
+	code, retry, body := queryErrorResponse(err)
+	if code != 502 || retry != "" || body.Error != "synthesis" || body.Message != "answer synthesis returned no text" {
+		t.Fatalf("unexpected response: %d %q %+v", code, retry, body)
+	}
+}
