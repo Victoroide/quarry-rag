@@ -78,8 +78,13 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer func() { _ = response.Body.Close() }()
 		err := openAIStatusError(ctx, response, embeddingErrors)
-		if path == "/chat/completions" && rejectedStatus(response.StatusCode) {
-			err = markRejected(err)
+		if rejectedStatus(response.StatusCode) {
+			switch path {
+			case "/chat/completions":
+				err = markRejected(err)
+			case "/embeddings":
+				err = domain.RejectedEmbedding(err)
+			}
 		}
 		return nil, err
 	}

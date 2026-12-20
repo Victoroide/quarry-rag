@@ -4,14 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -621,6 +627,121 @@ func TestCorpusModeMismatchReleasesOwnedLease(t *testing.T) {
 				require.Equal(t, wantDeletes, recorder.revDeletes, "cleanup must target the claimed document and revision")
 				require.Zero(t, recorder.docDeletes)
 			}
+		})
+	}
+}
+
+// reasonStore reports how a job ended: rescheduled or failed, with the stored reason.
+type reasonStore struct {
+	*leaseTestStore
+	outcome chan string
+}
+
+func (s *reasonStore) RetryJob(_ context.Context, _ domain.Job, _ time.Duration, reason string) error {
+	s.outcome <- "retried: " + reason
+	return nil
+}
+
+func (s *reasonStore) FailJob(_ context.Context, _ domain.Job, reason string) error {
+	s.outcome <- "failed: " + reason
+	return nil
+}
+
+// refusedLastChunkStage makes a document of twenty chunks, the last of which the endpoint refuses.
+type refusedLastChunkStage struct{}
+
+func (refusedLastChunkStage) ID() pipeline.StageID { return pipeline.StageChunk }
+
+func (refusedLastChunkStage) Run(_ context.Context, ic *pipeline.IngestContext) error {
+	for i := range 20 {
+		text := "plain"
+		if i == 19 {
+			text = "refuse me"
+		}
+		ic.Chunks = append(ic.Chunks, domain.Chunk{ID: domain.ChunkID(fmt.Sprint("c", i)), Index: i, Text: text})
+	}
+	return nil
+}
+
+func TestRefusedEmbeddingKeepsIngestionOutcome(t *testing.T) {
+	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	const prefix = "pipeline: stage embed failed: embed_stage: chunk c19: "
+	for _, tc := range []struct {
+		provider string
+		status   int
+		kind     string
+		outcome  string
+		// reason is the whole stored reason when it is known, so that the mark adds no text.
+		reason string
+	}{
+		{"bedrock", 400, "ValidationException", "failed: ", ""},
+		{"bedrock", 403, "AccessDeniedException", "retried: ", ""},
+		{"bedrock", 404, "ResourceNotFoundException", "retried: ", ""},
+		{"openai", 400, "", "retried: ", prefix + "openai: HTTP status 400"},
+		{"openai", 401, "", "retried: ", prefix + "openai: HTTP status 401"},
+		{"openai", 404, "", "retried: ", prefix + "openai: HTTP status 404"},
+		{"openai", 413, "", "retried: ", prefix + "openai: HTTP status 413"},
+		{"openai", 422, "", "retried: ", prefix + "openai: HTTP status 422"},
+		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy"},
+		{"openai", 504, "", "retried: ", prefix + "openai: HTTP status 504: upstream service timed out"},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.provider, tc.status), func(t *testing.T) {
+			var requests int
+			var mu sync.Mutex
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				requests++
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(string(body), "refuse me") {
+					if tc.kind != "" {
+						w.Header().Set("X-Amzn-Errortype", tc.kind)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, `{"message":"private provider detail"}`)
+					return
+				}
+				if tc.provider == "openai" {
+					_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"embedding":[1,0]}`)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", server.URL)
+			cfg := &config.Config{
+				AWSRegion: "us-east-1", AWSAccessKeyID: "test-key", AWSSecretKey: "test-secret", AWSMaxAttempts: 1,
+				BedrockEmbedModel: "amazon.titan-embed-text-v2:0", OpenAIBaseURL: server.URL, OpenAIEmbeddingModel: "embed",
+				EmbeddingDimensions: 2, EmbedConcurrency: 1, EmbedTimeout: 5 * time.Second,
+			}
+			var emb domain.EmbeddingProvider
+			var err error
+			if tc.provider == "openai" {
+				emb, err = embedder.NewOpenAIEmbedder(cfg)
+			} else {
+				emb, err = embedder.NewBedrockEmbedder(t.Context(), cfg)
+			}
+			require.NoError(t, err)
+			store := &reasonStore{leaseTestStore: leaseStore(1), outcome: make(chan string, 4)}
+			w := New(store, []pipeline.Stage{refusedLastChunkStage{}, pipeline.NewEmbedStage(emb, 1)}, nil,
+				Options{Owner: "w", Workers: 1, MaxAttempts: 5, Lease: 3 * time.Second, PollInterval: time.Millisecond, JobTimeout: 10 * time.Second})
+			w.Start(t.Context())
+			defer w.Shutdown()
+			select {
+			case got := <-store.outcome:
+				require.True(t, strings.HasPrefix(got, tc.outcome), got)
+				if tc.reason != "" {
+					require.Equal(t, tc.outcome+tc.reason, got)
+				}
+				require.NotContains(t, got, "model provider rejected")
+			case <-time.After(10 * time.Second):
+				t.Fatal("the job did not end")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, 20, requests, "one request per chunk, and no other attempt")
 		})
 	}
 }

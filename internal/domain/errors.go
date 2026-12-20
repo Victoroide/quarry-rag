@@ -1,6 +1,9 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ErrDocumentExists indicates that a document identity is already stored.
 var ErrDocumentExists = errors.New("document already exists")
@@ -8,9 +11,20 @@ var ErrDocumentExists = errors.New("document already exists")
 // ErrUpstreamThrottled indicates temporary capacity exhaustion at a provider.
 var ErrUpstreamThrottled = errors.New("upstream service is busy")
 
-// ErrModelRejected indicates that the synthesis model provider refused the
-// request itself, so the same request fails until the configuration changes.
+// ErrModelRejected indicates that the model provider refused the request
+// itself, so the same request fails until the configuration changes.
 var ErrModelRejected = errors.New("model provider rejected the request")
+
+// ErrEmbeddingRejected is the ErrModelRejected of an embedding request.
+var ErrEmbeddingRejected = fmt.Errorf("embedding: %w", ErrModelRejected)
+
+type embeddingRejection struct{ error }
+
+func (e embeddingRejection) Unwrap() []error { return []error{ErrEmbeddingRejected, e.error} }
+
+// RejectedEmbedding marks err with ErrEmbeddingRejected. The text does not change,
+// because ingestion stores it as the failure reason of the document.
+func RejectedEmbedding(err error) error { return embeddingRejection{err} }
 
 // ErrUpstreamTimeout indicates that a provider gave up on the request because it took too long.
 var ErrUpstreamTimeout = errors.New("upstream service timed out")

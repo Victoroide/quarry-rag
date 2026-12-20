@@ -16,6 +16,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 )
 
@@ -241,30 +243,100 @@ func TestOpenAISynthesisRejections(t *testing.T) {
 	}
 }
 
-func TestEmbeddingAndCountErrorsAreNotModelRejections(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 404} {
+func TestOpenAIEmbeddingRejections(t *testing.T) {
+	const window = `{"error":{"code":"context_length_exceeded","message":"private provider detail"}}`
+	for _, tc := range []struct {
+		status   int
+		body     string
+		rejected bool
+		// text is the error text with and without embedding error handling.
+		text, textWithErrors string
+	}{
+		{400, "", true, "openai: HTTP status 400", "openai: HTTP status 400"},
+		{400, window, true, "openai: HTTP status 400", domain.ErrEmbeddingModelLimit.Error()},
+		{401, "", true, "openai: HTTP status 401", domain.ErrEmbeddingDenied.Error()},
+		{403, "", true, "openai: HTTP status 403", domain.ErrEmbeddingDenied.Error()},
+		{404, "", true, "openai: HTTP status 404", "openai: HTTP status 404"},
+		{413, "", true, "openai: HTTP status 413", "openai: HTTP status 413"},
+		{422, "", true, "openai: HTTP status 422", "openai: HTTP status 422"},
+		{408, "", false, "openai: HTTP status 408: upstream service timed out", "openai: HTTP status 408: upstream service timed out"},
+		{409, "", false, "openai: HTTP status 409", "openai: HTTP status 409"},
+		{424, "", false, "openai: HTTP status 424", "openai: HTTP status 424"},
+		{429, "", false, "openai: HTTP status 429: upstream service is busy", "openai: HTTP status 429: upstream service is busy"},
+		{500, "", false, "openai: HTTP status 500", "openai: HTTP status 500"},
+		{503, "", false, "openai: HTTP status 503: upstream service is busy", "openai: HTTP status 503: upstream service is busy"},
+		{504, "", false, "openai: HTTP status 504: upstream service timed out", "openai: HTTP status 504: upstream service timed out"},
+	} {
 		for _, embeddingErrors := range []bool{false, true} {
-			t.Run(fmt.Sprintf("embedding %d/errors=%t", status, embeddingErrors), func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+			t.Run(fmt.Sprintf("%d/errors=%t/%d", tc.status, embeddingErrors, len(tc.body)), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, tc.body)
+				}))
 				t.Cleanup(server.Close)
 				client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key")
 				require.NoError(t, err)
 				var result struct{}
 				err = client.DecodeEmbedding(t.Context(), map[string]string{"input": "text"}, &result, embeddingErrors)
 				require.Error(t, err)
-				require.NotErrorIs(t, err, domain.ErrModelRejected)
-				require.NotContains(t, err.Error(), rejectionMessage)
+				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrEmbeddingRejected), "%v", err)
+				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				want := tc.text
+				if embeddingErrors {
+					want = tc.textWithErrors
+				}
+				require.EqualError(t, err, want)
 			})
 		}
 	}
-	t.Run("token counting", func(t *testing.T) {
-		client, requests := bedrockRejectionClient(t, 2, bedrockErrorResponse(400, "ValidationException"))
-		_, err := client.CountTokensWithMaxAttempts(t.Context(), "routed", "system", rejectionMessages(), 2)
-		require.Error(t, err)
-		require.EqualValues(t, 1, requests.Load())
-		require.NotErrorIs(t, err, domain.ErrModelRejected)
-		require.NotContains(t, err.Error(), rejectionMessage)
-	})
+}
+
+func TestCountErrorsAreNotModelRejections(t *testing.T) {
+	client, requests := bedrockRejectionClient(t, 2, bedrockErrorResponse(400, "ValidationException"))
+	_, err := client.CountTokensWithMaxAttempts(t.Context(), "routed", "system", rejectionMessages(), 2)
+	require.Error(t, err)
+	require.EqualValues(t, 1, requests.Load())
+	require.NotErrorIs(t, err, domain.ErrModelRejected)
+	require.NotContains(t, err.Error(), rejectionMessage)
+}
+
+func TestBedrockRejected(t *testing.T) {
+	response := func(status int, cause error) error {
+		return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: cause}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain", errors.New("plain"), false},
+		{"canceled", context.Canceled, false},
+		{"validation without a status", &smithy.GenericAPIError{Code: "ValidationException"}, true},
+		{"validation event", fmt.Errorf("stream: %w", &smithy.GenericAPIError{Code: "ValidationException"}), true},
+		{"denied", response(403, &smithy.GenericAPIError{Code: "AccessDeniedException"}), true},
+		{"unknown model", response(404, &smithy.GenericAPIError{Code: "ResourceNotFoundException"}), true},
+		{"403 without a code", response(403, errors.New("proxy")), true},
+		{"quota at 400", response(400, &smithy.GenericAPIError{Code: "ServiceQuotaExceededException"}), false},
+		{"throttling at 400", response(400, &smithy.GenericAPIError{Code: "ThrottlingException"}), false},
+		{"too many requests at 400", response(400, &smithy.GenericAPIError{Code: "TooManyRequestsException"}), false},
+		{"aborted at 400", response(400, &smithy.GenericAPIError{Code: "RequestAbortedException"}), false},
+		{"429", response(429, errors.New("busy")), false},
+		{"408", response(408, &smithy.GenericAPIError{Code: "ModelTimeoutException"}), false},
+		{"409", response(409, errors.New("conflict")), false},
+		{"424", response(424, &smithy.GenericAPIError{Code: "ModelErrorException"}), false},
+		{"500", response(500, errors.New("internal")), false},
+		{"503", response(503, &smithy.GenericAPIError{Code: "ServiceUnavailableException"}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, BedrockRejected(tc.err))
+			marked := bedrockError(tc.err)
+			require.Equal(t, tc.want, errors.Is(marked, domain.ErrModelRejected))
+			if tc.err != nil {
+				require.ErrorIs(t, marked, tc.err)
+			}
+		})
+	}
 }
 
 func TestRejectedStatus(t *testing.T) {
