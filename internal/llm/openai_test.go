@@ -153,7 +153,7 @@ func TestOpenAIStreamAnnotationAfterFinish(t *testing.T) {
 }
 
 func TestOpenAIHTTPFailures(t *testing.T) {
-	for _, code := range []int{429, 503, 401, 500} {
+	for _, code := range []int{429, 503, 408, 504, 409, 502, 401, 500} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			client := openAITestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(code)
@@ -171,6 +171,9 @@ func TestOpenAIHTTPFailures(t *testing.T) {
 				}
 				if errors.Is(err, domain.ErrUpstreamThrottled) != (code == 429 || code == 503) {
 					t.Fatalf("incorrect throttle mapping: %v", err)
+				}
+				if errors.Is(err, domain.ErrUpstreamTimeout) != (code == 408 || code == 504) {
+					t.Fatalf("incorrect timeout mapping: %v", err)
 				}
 			}
 		})

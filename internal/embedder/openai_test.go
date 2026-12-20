@@ -89,6 +89,24 @@ func TestOpenAIEmbeddingThrottling(t *testing.T) {
 	}
 }
 
+func TestOpenAIEmbeddingProviderTimeout(t *testing.T) {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusGatewayTimeout, http.StatusBadGateway, http.StatusConflict} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status); _, _ = fmt.Fprint(w, "private") }))
+			defer server.Close()
+			client, err := NewOpenAIEmbedder(&config.Config{OpenAIBaseURL: server.URL, OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 3, EmbedConcurrency: 1, EmbedTimeout: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Embed(context.Background(), "synthetic")
+			timedOut := status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout
+			if errors.Is(err, domain.ErrUpstreamTimeout) != timedOut || errors.Is(err, domain.ErrUpstreamThrottled) || strings.Contains(err.Error(), "private") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 func TestOpenAIEmbeddingConcurrencyAndCancellation(t *testing.T) {
 	started := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {

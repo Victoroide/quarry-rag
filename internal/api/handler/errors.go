@@ -12,6 +12,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -76,6 +77,8 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 		return http.StatusBadGateway, "", APIError{Error: "embedding_model_limit", Message: "embedding model rejected the input length"}
 	case isUpstreamThrottled(err):
 		return http.StatusServiceUnavailable, "2", APIError{Error: "upstream_throttled", Message: "upstream service is busy"}
+	case isUpstreamTimeout(err):
+		return http.StatusGatewayTimeout, "", APIError{Error: "timeout", Message: "query processing timed out"}
 	case errors.Is(err, domain.ErrModelRejected):
 		return http.StatusBadGateway, "", APIError{Error: "model_rejected", Message: "model provider rejected the synthesis request"}
 	case errors.Is(err, pipeline.ErrSynthesisInputTooLarge):
@@ -89,6 +92,9 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 	}
 }
 
+// isUpstreamThrottled reports whether a provider is at capacity, over a quota or
+// not ready yet. A Bedrock stream reports this as an event without a status, and
+// an exhausted quota can come with status 400, so the error code decides as well.
 func isUpstreamThrottled(err error) bool {
 	if errors.Is(err, domain.ErrUpstreamThrottled) {
 		return true
@@ -96,9 +102,31 @@ func isUpstreamThrottled(err error) bool {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
-		case "ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException":
+		case "ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException", "ModelNotReadyException", "ServiceUnavailableException":
 			return true
 		}
 	}
+	switch awsStatus(err) {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	}
 	return status.Code(err) == codes.ResourceExhausted
+}
+
+// isUpstreamTimeout reports whether a provider answered that the request took too long.
+func isUpstreamTimeout(err error) bool {
+	if errors.Is(err, domain.ErrUpstreamTimeout) {
+		return true
+	}
+	code := awsStatus(err)
+	return code == http.StatusRequestTimeout || code == http.StatusGatewayTimeout
+}
+
+// awsStatus returns the HTTP status of a failed AWS request, or 0 without an answer.
+func awsStatus(err error) int {
+	var response *smithyhttp.ResponseError
+	if errors.As(err, &response) {
+		return response.HTTPStatusCode()
+	}
+	return 0
 }
