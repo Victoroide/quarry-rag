@@ -1,6 +1,7 @@
 package unit
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -12,7 +13,6 @@ import (
 )
 
 var (
-	dockerStage = regexp.MustCompile(`(?m)^FROM\s+(--platform=\S+\s+)?\S+\s+AS\s+(\S+)`)
 	// dockerHeredocWord matches a word that opens a heredoc; group 1 is "-" for
 	// "<<-" and group 2 the delimiter, which is empty when the word has none.
 	dockerHeredocWord = regexp.MustCompile(`^\d*<<(-?)\s*([^<]*)$`)
@@ -37,7 +37,8 @@ func dockerStages(t *testing.T) map[string]string {
 }
 
 // dockerNamedStage is a named stage of a Dockerfile: its name as written after
-// AS and its text, from its FROM line to the next named stage.
+// AS and its text, from the first line of its FROM instruction to the next named
+// stage.
 type dockerNamedStage struct {
 	name string
 	text string
@@ -55,26 +56,24 @@ func splitDockerStages(text string) map[string]string {
 }
 
 // dockerStageList returns the named stages of a Dockerfile in file order. A
-// FROM line inside a heredoc body does not start a stage.
+// stage starts on the first line of a FROM instruction that names it
+// (dockerFroms) and runs to the next one, so a FROM that names no stage stays
+// in the stage before it.
 func dockerStageList(text string) []dockerNamedStage {
-	var lineStarts []int
-	offset := 0
-	for _, line := range strings.SplitAfter(text, "\n") {
-		lineStarts = append(lineStarts, offset)
-		offset += len(line)
-	}
-	inHeredoc := dockerHeredocLines(dockerLines(text))
-	matches := slices.DeleteFunc(dockerStage.FindAllStringSubmatchIndex(text, -1), func(match []int) bool {
-		line, found := slices.BinarySearch(lineStarts, match[0])
-		return found && inHeredoc[line]
-	})
-	var stages []dockerNamedStage
-	for index, match := range matches {
-		end := len(text)
-		if index+1 < len(matches) {
-			end = matches[index+1][0]
+	rawLines := strings.SplitAfter(text, "\n")
+	var named []dockerFromInstruction
+	for _, from := range dockerFroms(dockerLines(text)) {
+		if from.stage != "" {
+			named = append(named, from)
 		}
-		stages = append(stages, dockerNamedStage{name: text[match[4]:match[5]], text: text[match[0]:end]})
+	}
+	var stages []dockerNamedStage
+	for index, from := range named {
+		end := len(rawLines)
+		if index+1 < len(named) {
+			end = named[index+1].line
+		}
+		stages = append(stages, dockerNamedStage{name: from.stage, text: strings.Join(rawLines[from.line:end], "")})
 	}
 	return stages
 }
@@ -110,7 +109,7 @@ type dockerFromInstruction struct {
 // them: FROM in any letter case after any leading white space, with
 // continuation lines joined and heredoc bodies skipped.
 func dockerFroms(lines []string) []dockerFromInstruction {
-	_, instructions, starts := scanDockerfile(lines)
+	_, instructions, starts, _ := scanDockerfile(lines)
 	var froms []dockerFromInstruction
 	for i, instruction := range instructions {
 		name, args := dockerSplitInstruction(instruction)
@@ -151,7 +150,7 @@ func dockerLines(text string) []string {
 
 // dockerHeredocLines marks the lines of a Dockerfile that belong to a heredoc.
 func dockerHeredocLines(lines []string) []bool {
-	inHeredoc, _, _ := scanDockerfile(lines)
+	inHeredoc, _, _, _ := scanDockerfile(lines)
 	return inHeredoc
 }
 
@@ -174,12 +173,14 @@ func dockerHeredocLines(lines []string) []bool {
 // Where BuildKit may split the words otherwise, lines are marked without being
 // read: all after a RUN, COPY or ADD instruction that holds "<<" and an
 // expansion other than "${name}", and all of a file that changes the escape
-// character.
-func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string, starts []int) {
+// character. read is the number of leading lines read as instructions: all of
+// them, unless the scanner stopped, and then none for a changed escape
+// character, or up to and including the instruction that held the expansion.
+func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string, starts []int, read int) {
 	inHeredoc = make([]bool, len(lines))
 	if !dockerDefaultEscape(lines) {
 		markAll(inHeredoc)
-		return inHeredoc, nil, nil
+		return inHeredoc, nil, nil, 0
 	}
 	var instruction strings.Builder
 	start := -1
@@ -208,7 +209,7 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string, st
 		words, closed := dockerWords(text, true)
 		if strings.Contains(text, "<<") && strings.Count(text, "${") != len(dockerPlainExpansion.FindAllString(text, -1)) {
 			markAll(inHeredoc[i+1:])
-			return inHeredoc, instructions, starts
+			return inHeredoc, instructions, starts, i + 1
 		}
 		if !closed {
 			continue
@@ -240,7 +241,7 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string, st
 		instructions = append(instructions, instruction.String())
 		starts = append(starts, start)
 	}
-	return inHeredoc, instructions, starts
+	return inHeredoc, instructions, starts, len(lines)
 }
 
 // dockerSplitInstruction splits an instruction into its name and arguments as
@@ -669,6 +670,28 @@ func TestDockerHeredocLines(t *testing.T) {
 	}
 }
 
+func TestScanDockerfileReportsHowFarItRead(t *testing.T) {
+	tests := []struct {
+		name       string
+		dockerfile string
+		want       int
+	}{
+		{name: "an empty file", dockerfile: "", want: 1},
+		{name: "plain instructions", dockerfile: "FROM golang\nRUN true\n", want: 3},
+		{name: "a heredoc with a plain expansion", dockerfile: "RUN cat <<EOF ${X}\na\nEOF\nRUN true", want: 4},
+		{name: "an expansion with a modifier stops after its instruction", dockerfile: "FROM golang\nRUN cat <<EOF ${X:-a}\na\nEOF\nRUN true", want: 2},
+		{name: "an expansion with a modifier on the last line", dockerfile: "RUN cat <<EOF ${X:-a}", want: 1},
+		{name: "a continued instruction with a modifier stops after its last line", dockerfile: "RUN cat \\\n  <<EOF ${X:-a}\na\nEOF", want: 2},
+		{name: "a backtick escape character reads nothing", dockerfile: "# escape=`\nFROM golang\n", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, _, read := scanDockerfile(dockerLines(tt.dockerfile))
+			require.Equal(t, tt.want, read)
+		})
+	}
+}
+
 func TestDockerSplitInstruction(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -796,6 +819,31 @@ func TestDockerStageList(t *testing.T) {
 			dockerfile: "FROM golang AS base\nFROM golang\nRUN true\nFROM base AS test\n",
 			want:       []dockerNamedStage{{name: "base", text: "FROM golang AS base\nFROM golang\nRUN true\n"}, {name: "test", text: "FROM base AS test\n"}},
 		},
+		{
+			name:       "headers in any letter case and indentation",
+			dockerfile: "from golang as b\n\tFrom b As a\n",
+			want:       []dockerNamedStage{{name: "b", text: "from golang as b\n"}, {name: "a", text: "\tFrom b As a\n"}},
+		},
+		{
+			name:       "a continued header starts on its first line",
+			dockerfile: "RUN true\nFROM golang \\\n  AS b\nRUN true\n",
+			want:       []dockerNamedStage{{name: "b", text: "FROM golang \\\n  AS b\nRUN true\n"}},
+		},
+		{
+			name:       "a header inside a continuation is no stage",
+			dockerfile: "FROM golang AS b\nRUN echo \\\nFROM golang AS c\n",
+			want:       []dockerNamedStage{{name: "b", text: "FROM golang AS b\nRUN echo \\\nFROM golang AS c\n"}},
+		},
+		{
+			name:       "a header with a byte order mark and windows line endings",
+			dockerfile: "\ufeffFROM golang AS b\r\nRUN true\r\nFROM b AS a\r\n",
+			want:       []dockerNamedStage{{name: "b", text: "\ufeffFROM golang AS b\r\nRUN true\r\n"}, {name: "a", text: "FROM b AS a\r\n"}},
+		},
+		{
+			name:       "a header that BuildKit refuses stays in the stage before it",
+			dockerfile: "FROM golang AS b\nFROM golang AS\nRUN true\n",
+			want:       []dockerNamedStage{{name: "b", text: "FROM golang AS b\nFROM golang AS\nRUN true\n"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -918,10 +966,75 @@ func TestSplitDockerStagesSkipsHeredocBodies(t *testing.T) {
 	}
 }
 
+func TestDockerBaseProblem(t *testing.T) {
+	pinned := "alpine:3.25.0@sha256:" + strings.Repeat("0", 64)
+	tests := []struct {
+		name       string
+		dockerfile string
+		want       string
+	}{
+		{name: "pinned images and earlier stages", dockerfile: "FROM " + pinned + " AS base\nFROM base AS test\nFROM --platform=$BUILDPLATFORM " + pinned + " AS build\n"},
+		{name: "a lower-case pinned header", dockerfile: "from " + pinned + " as base\nFROM base AS test\n"},
+		{name: "a continued header", dockerfile: "FROM \\\n  " + pinned + " AS base\n"},
+		{name: "an escaped platform flag", dockerfile: "FROM --plat\\form=$BUILDPLATFORM " + pinned + "\n"},
+		{name: "an unpinned image", dockerfile: "FROM alpine\n", want: `line 1: image "alpine" must be a literal tag@sha256 reference or an earlier stage`},
+		{name: "a lower-case unpinned stage", dockerfile: "FROM " + pinned + " AS base\nfrom alpine as extra\n", want: `line 2: image "alpine" must be a literal tag@sha256 reference or an earlier stage`},
+		{name: "an indented unpinned stage", dockerfile: "FROM " + pinned + " AS base\n\tFROM alpine AS extra\n", want: `line 2: image "alpine" must be a literal tag@sha256 reference or an earlier stage`},
+		{name: "a from keyword split by a continuation", dockerfile: "FROM " + pinned + " AS base\nFR\\\nOM base AS extra\n", want: "FROM lines [1] differ from the lines FROM instructions start on, [1 2]"},
+		{name: "a from line inside a continuation", dockerfile: "FROM " + pinned + " AS base\nRUN echo \\\nFROM base AS test\n", want: "FROM lines [1 3] differ from the lines FROM instructions start on, [1]"},
+		{name: "a from line in a heredoc body", dockerfile: "FROM " + pinned + " AS base\nRUN <<EOF\nFROM base\nEOF\n", want: "FROM lines [1 3] differ from the lines FROM instructions start on, [1]"},
+		{name: "a from after text that is not read", dockerfile: "FROM " + pinned + " AS base\nRUN cat <<\"X\" ${#Y}\nFROM base AS extra\n", want: "line 3: the lines from here on are not read as instructions"},
+		{name: "a continued from keyword after text that is not read", dockerfile: "FROM " + pinned + " AS base\nRUN cat <<\"X\" ${Y:-a}\nhi\nX\nFROM\\\n alpine AS extra\n", want: "line 3: the lines from here on are not read as instructions"},
+		{name: "a split from keyword after text that is not read", dockerfile: "FROM " + pinned + " AS base\nRUN cat <<\"X\" ${Y:-a}\nhi\nX\nFR\\\nOM alpine AS extra\n", want: "line 3: the lines from here on are not read as instructions"},
+		{name: "a command after text that is not read", dockerfile: "FROM " + pinned + " AS builder\nRUN cat <<X ${Y:-a}\nhi\nX\nRUN go build ./...\n", want: "line 3: the lines from here on are not read as instructions"},
+		{name: "another escape character", dockerfile: "# escape=`\nFROM " + pinned + "\n", want: "line 1: the lines from here on are not read as instructions"},
+		{name: "no from instruction", dockerfile: "RUN true\n", want: "no FROM instruction"},
+		{name: "a build argument in the image", dockerfile: "ARG B=" + pinned + "\nFROM ${B}\n", want: `line 2: image "${B}" is resolved at build time`},
+		{name: "a flag other than platform", dockerfile: "FROM --chown=1 " + pinned + "\n", want: "line 1: FROM must be a plain image reference with an optional stage name"},
+		{name: "two flags", dockerfile: "FROM --platform=x --platform=y " + pinned + "\n", want: "line 1: FROM must be a plain image reference with an optional stage name"},
+		{name: "a from that BuildKit refuses", dockerfile: "FROM " + pinned + " AS\n", want: "line 1: FROM must be a plain image reference with an optional stage name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerBaseProblem(tt.dockerfile))
+		})
+	}
+}
+
+// dockerStageFlags returns the flags of the FROM instruction that starts the
+// text of a stage, as dockerFromArgs reads them.
+func dockerStageFlags(t *testing.T, stage string) []string {
+	t.Helper()
+	instructions := dockerfileInstructions(stage)
+	require.NotEmpty(t, instructions)
+	require.Equal(t, "FROM", instructions[0].keyword)
+	flags, _, _, ok := dockerFromArgs(instructions[0].args)
+	require.True(t, ok)
+	return flags
+}
+
+func TestDockerStageFlags(t *testing.T) {
+	tests := []struct {
+		name  string
+		stage string
+		want  []string
+	}{
+		{name: "no flag", stage: "FROM golang AS base\nRUN true\n"},
+		{name: "a platform flag", stage: "FROM --platform=$BUILDPLATFORM golang AS base\n", want: []string{"--platform=$BUILDPLATFORM"}},
+		{name: "a flag on a continuation line", stage: "FROM \\\n  --platform=$BUILDPLATFORM golang AS base\n", want: []string{"--platform=$BUILDPLATFORM"}},
+		{name: "an escaped flag name", stage: "from --plat\\form=$BUILDPLATFORM golang as base\n", want: []string{"--platform=$BUILDPLATFORM"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerStageFlags(t, tt.stage))
+		})
+	}
+}
+
 func TestDockerfileCompilesOnBuildHostForTarget(t *testing.T) {
 	stages := dockerStages(t)
 	buildBase := stages["build-base"]
-	require.Contains(t, buildBase, "FROM --platform=$BUILDPLATFORM ")
+	require.Equal(t, []string{"--platform=$BUILDPLATFORM"}, dockerStageFlags(t, buildBase))
 	require.Contains(t, buildBase, "COPY go.mod go.sum ./\nRUN go mod download\n")
 
 	builder := stages["builder"]
@@ -929,19 +1042,16 @@ func TestDockerfileCompilesOnBuildHostForTarget(t *testing.T) {
 	require.Contains(t, builder, "ARG TARGETOS\n")
 	require.Contains(t, builder, "ARG TARGETARCH\n")
 	compiled := 0
-	for _, line := range strings.Split(builder, "\n") {
-		if !strings.HasPrefix(line, "RUN ") {
-			continue
-		}
+	for _, script := range dockerfileRunScripts(builder) {
 		compiled++
-		require.Contains(t, line, "CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH ", line)
+		require.Contains(t, script, "CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH ", script)
 	}
 	require.Equal(t, 2, compiled, "the binary and the license walk are the builder's only commands")
 	require.Contains(t, builder, "go build -o /bin/server ./cmd/server")
 	require.Contains(t, builder, "third-party-licenses.sh ./cmd/server /licenses")
 
 	runtime := stages["runtime"]
-	require.NotContains(t, strings.SplitN(runtime, "\n", 2)[0], "--platform", "the final filesystem is built for the target")
+	require.Empty(t, dockerStageFlags(t, runtime), "the final filesystem is built for the target")
 	require.Contains(t, runtime, "apk add --no-cache ca-certificates tzdata")
 	require.Contains(t, runtime, "USER 10001:10001")
 	require.Contains(t, runtime, `ENTRYPOINT ["/app/server"]`)
@@ -950,9 +1060,8 @@ func TestDockerfileCompilesOnBuildHostForTarget(t *testing.T) {
 
 func TestDockerfileManualChecksUseRequestedPlatform(t *testing.T) {
 	stages := dockerStages(t)
-	base, _, _ := strings.Cut(stages["base"], "\n")
-	require.NotEmpty(t, base)
-	require.NotContains(t, base, "--platform", "manual checks inherit the requested platform")
+	require.NotEmpty(t, stages["base"])
+	require.Empty(t, dockerStageFlags(t, stages["base"]), "manual checks inherit the requested platform")
 	for _, name := range []string{"test", "lint"} {
 		from, _, _ := strings.Cut(stages[name], "\n")
 		require.Equal(t, "FROM base AS "+name, from)
@@ -967,45 +1076,74 @@ func TestDockerfileChecksImageAgainstPinnedBuildInputs(t *testing.T) {
 	require.Contains(t, stage, ".github/scripts/image-check.sh /image/runtime-image.tar")
 }
 
-var (
-	dockerFrom     = regexp.MustCompile(`(?m)^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?\s*$`)
-	dockerFromLine = regexp.MustCompile(`(?m)^FROM\b`)
-	dockerPinned   = regexp.MustCompile(`^[a-z0-9][a-z0-9./_-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`)
-	dockerGoImages = regexp.MustCompile(`(?m)^FROM\s+(?:--platform=\S+\s+)?(golang:\S+)\s+AS\s+(\S+)`)
-)
+var dockerPinned = regexp.MustCompile(`^[a-z0-9][a-z0-9./_-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`)
+
+// dockerBaseProblem returns why the FROM instructions of a Dockerfile do not
+// each name a literal tag@sha256 image (dockerPinned) or an earlier stage, or ""
+// when they do. Every line that starts with FROM must start one of the FROM
+// instructions that dockerFroms reads, so that none hides in a heredoc body or a
+// continuation. A Dockerfile with text that scanDockerfile does not read is
+// refused, because none of its instructions can be checked. Each FROM takes one
+// image without "$", an optional stage name and at most the --platform flag.
+func dockerBaseProblem(text string) string {
+	lines := dockerLines(text)
+	if _, _, _, read := scanDockerfile(lines); read < len(lines) {
+		return fmt.Sprintf("line %d: the lines from here on are not read as instructions", read+1)
+	}
+	froms := dockerFroms(lines)
+	if len(froms) == 0 {
+		return "no FROM instruction"
+	}
+	var fromLines, starts []int
+	for i, line := range lines {
+		if name, _ := dockerSplitInstruction(line); strings.EqualFold(name, "FROM") {
+			fromLines = append(fromLines, i+1)
+		}
+	}
+	for _, from := range froms {
+		starts = append(starts, from.line+1)
+	}
+	if !slices.Equal(fromLines, starts) {
+		return fmt.Sprintf("FROM lines %v differ from the lines FROM instructions start on, %v", fromLines, starts)
+	}
+	earlier := map[string]bool{}
+	for _, from := range froms {
+		switch {
+		case !from.ok || len(from.flags) > 1 || len(from.flags) == 1 && !strings.HasPrefix(from.flags[0], "--platform="):
+			return fmt.Sprintf("line %d: FROM must be a plain image reference with an optional stage name", from.line+1)
+		case strings.Contains(from.image, "$"):
+			return fmt.Sprintf("line %d: image %q is resolved at build time", from.line+1, from.image)
+		case !earlier[from.image] && !dockerPinned.MatchString(from.image):
+			return fmt.Sprintf("line %d: image %q must be a literal tag@sha256 reference or an earlier stage", from.line+1, from.image)
+		}
+		if from.stage != "" {
+			earlier[from.stage] = true
+		}
+	}
+	return ""
+}
 
 func TestDockerfileEveryBaseIsPinnedWhereUsed(t *testing.T) {
 	data, err := os.ReadFile("../../Dockerfile")
 	require.NoError(t, err)
 	text := string(data)
 	require.NotRegexp(t, `(?m)^ARG\s+\w*IMAGE`, text, "a build argument hides the image from static analysis")
-
-	earlier := map[string]bool{}
-	froms := dockerFrom.FindAllStringSubmatch(text, -1)
-	require.NotEmpty(t, froms)
-	require.Len(t, dockerFromLine.FindAllString(text, -1), len(froms),
-		"every FROM line must be a plain image reference with an optional stage name")
-	for _, from := range froms {
-		ref, stage := from[1], from[2]
-		require.False(t, strings.Contains(ref, "$"), "image %q is resolved at build time", ref)
-		if !earlier[ref] {
-			require.Regexp(t, dockerPinned, ref, "image must be a literal tag@sha256 reference or an earlier stage")
-		}
-		if stage != "" {
-			earlier[stage] = true
-		}
-	}
+	require.Empty(t, dockerBaseProblem(text))
 }
 
 func TestDockerfileGoStagesShareOnePinnedImage(t *testing.T) {
 	data, err := os.ReadFile("../../Dockerfile")
 	require.NoError(t, err)
-	goImages := dockerGoImages.FindAllStringSubmatch(string(data), -1)
-	require.Len(t, goImages, 2, "base and build-base declare the Go image")
-	require.Equal(t, "base", goImages[0][2])
-	require.Equal(t, "build-base", goImages[1][2])
-	require.Equal(t, goImages[0][1], goImages[1][1], "both Go stages use the same image")
-	require.Regexp(t, dockerPinned, goImages[0][1])
+	var stages, images []string
+	for _, from := range dockerFroms(dockerLines(string(data))) {
+		if strings.HasPrefix(from.image, "golang:") {
+			stages = append(stages, from.stage)
+			images = append(images, from.image)
+		}
+	}
+	require.Equal(t, []string{"base", "build-base"}, stages, "base and build-base declare the Go image")
+	require.Equal(t, images[0], images[1], "both Go stages use the same image")
+	require.Regexp(t, dockerPinned, images[0])
 }
 
 func TestDependabotUpdatesDockerfileImages(t *testing.T) {
