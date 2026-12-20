@@ -1,11 +1,16 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/Victoroide/quarry-rag/internal/store/memory"
 	"github.com/stretchr/testify/require"
@@ -141,4 +146,104 @@ func TestCollectionScopesRoutingAndLocalRetrieval(t *testing.T) {
 	for _, filter := range store.filters {
 		require.Equal(t, "archive", filter.Collection)
 	}
+}
+
+// routedCorpusStore returns fixed scores so a named document can rank below another.
+type routedCorpusStore struct {
+	domain.VectorStore
+	corpus   []domain.ScoredChunk
+	searches []string
+}
+
+func (s *routedCorpusStore) QueryFiltered(_ context.Context, _ []float32, k int, f domain.VectorFilter) ([]domain.ScoredChunk, error) {
+	s.searches = append(s.searches, fmt.Sprintf("k=%d docs=%v", k, f.DocumentIDs))
+	var out []domain.ScoredChunk
+	for _, sc := range s.corpus {
+		if f.DocumentIDs == nil || slices.Contains(f.DocumentIDs, string(sc.Chunk.DocumentID)) {
+			out = append(out, sc)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b domain.ScoredChunk) int { return cmp.Compare(b.Score, a.Score) })
+	return out[:min(k, len(out))], nil
+}
+
+type routedEmbedder struct{}
+
+func (routedEmbedder) Embed(context.Context, string) ([]float32, error) { return []float32{1, 0}, nil }
+
+type routedPreviews map[string]string
+
+func (p routedPreviews) DocumentPreviews(_ context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if preview, ok := p[id]; ok {
+			out[id] = preview
+		}
+	}
+	return out, nil
+}
+
+func namedDocumentCorpus() []domain.ScoredChunk {
+	chunk := func(doc string, i int, score float64) domain.ScoredChunk {
+		return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(fmt.Sprintf("%s-%d", doc, i)), DocumentID: domain.DocumentID(doc), Index: i, Text: fmt.Sprintf("%s passage %d.", doc, i)}, Score: score}
+	}
+	return []domain.ScoredChunk{
+		chunk("warehouse-manual", 0, .80), chunk("warehouse-manual", 1, .79), chunk("warehouse-manual", 2, .78),
+		chunk("acme-contract", 0, .70), chunk("acme-contract", 1, .60), chunk("acme-contract", 2, .50), chunk("acme-contract", 3, .40),
+	}
+}
+
+var namedDocumentPreviews = routedPreviews{
+	"acme-contract":    "Acme Supply Contract terms and conditions",
+	"warehouse-manual": "warehouse safety manual",
+}
+
+const namedDocumentQuestion = "What does the Acme Supply Contract say about termination?"
+
+func TestExplicitLocalSmallLimitKeepsNamedDocument(t *testing.T) {
+	for _, tc := range []struct {
+		policy retriever.RoutingPolicy
+		mode   string
+		reason retriever.RouteReason
+	}{
+		{retriever.RoutingPolicyLegacy, "local", retriever.RouteReasonExplicitLocal},
+		{retriever.RoutingPolicyLegacy, "auto", retriever.RouteReasonNamedEntity},
+		{retriever.RoutingPolicyEvidence, "local", retriever.RouteReasonExplicitLocal},
+	} {
+		for _, limit := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s %s limit=%d", tc.policy, tc.mode, limit), func(t *testing.T) {
+				store := &routedCorpusStore{corpus: namedDocumentCorpus()}
+				ret := retriever.NewRetriever(store, routedEmbedder{}, .99, 10)
+				cfg := RoutingConfig{Policy: tc.policy, Margin: .3, Calibrated: true}
+				qc := &QueryContext{OriginalQuery: namedDocumentQuestion, RequestedMode: tc.mode, MaxChunks: limit}
+				_, err := RunRetrievalPipeline(t.Context(), qc, []QueryStage{NewDecomposeStage(), NewRoutingStageWithConfig(ret, nil, namedDocumentPreviews, cfg), NewRetrievalStage(ret)})
+				require.NoError(t, err)
+				require.Equal(t, "LOCAL", qc.RetrievalMode)
+				require.Equal(t, tc.reason, qc.RouteReason)
+				require.Equal(t, "acme-contract", qc.LocalDocumentID)
+				var docs []domain.DocumentID
+				for _, sc := range qc.RetrievedChunks {
+					docs = append(docs, sc.Chunk.DocumentID)
+				}
+				require.Equal(t, slices.Repeat([]domain.DocumentID{"acme-contract"}, limit), docs)
+				require.Equal(t, .70, qc.TopScore)
+				require.Equal(t, []string{"k=5 docs=[]", fmt.Sprintf("k=%d docs=[acme-contract]", limit)}, store.searches)
+			})
+		}
+	}
+}
+
+func TestExplicitLocalSmallLimitNoEvidenceFollowsRoutedDocument(t *testing.T) {
+	store := &routedCorpusStore{corpus: namedDocumentCorpus()}
+	ret := retriever.NewRetriever(store, routedEmbedder{}, .99, 10)
+	qc := &QueryContext{OriginalQuery: namedDocumentQuestion, RequestedMode: "local", MaxChunks: 2}
+	_, err := RunRetrievalPipeline(t.Context(), qc, []QueryStage{NewDecomposeStage(), NewRoutingStageWithScope(ret, nil, namedDocumentPreviews), NewRetrievalStage(ret)})
+	require.NoError(t, err)
+	cfg := &config.Config{BedrockFallbackModel: "fallback", MinRelevanceScore: .75}
+	amb := llm.NewAmbassador(cfg)
+	amb.SetClient(llm.NewFakeConverser())
+	require.NoError(t, NewSynthesisStage(amb, cfg).Run(t.Context(), qc))
+	require.Equal(t, "no_evidence", qc.FinishReason)
+	require.Empty(t, qc.RetrievedChunks)
+	require.Zero(t, qc.TopScore)
 }
