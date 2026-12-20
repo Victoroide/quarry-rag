@@ -16,10 +16,12 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
+	testutil.ClearTelemetryEnv()
 	if len(os.Args) == 2 && os.Args[1] == extractor.ChildArg && os.Getenv(extractor.ChildEnv) == "1" {
 		os.Exit(extractor.RunChild(os.Stdin, os.Stdout))
 	}
