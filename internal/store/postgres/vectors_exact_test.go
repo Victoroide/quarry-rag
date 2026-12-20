@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,18 @@ func isolatedVectorDatabase(t *testing.T, baseURL string, clientOpts ...Option) 
 	t.Cleanup(func() { require.NoError(t, client.Close(context.Background())) })
 	require.NoError(t, client.RunMigrations(t.Context()))
 	return client, dbURL
+}
+
+// routedFirstSnapshot is the expected LOCAL result with a top-up: the routed
+// document's chunks, then the rest of the scope, both in the database's order.
+func routedFirstSnapshot(t *testing.T, tx pgx.Tx, embedding []float32, dims, topK int, filter domain.VectorFilter, target string) []domain.ScoredChunk {
+	t.Helper()
+	scope := exhaustiveQuerySnapshot(t, tx, embedding, dims, topK, filter)
+	filter.DocumentIDs = []string{target}
+	routed := exhaustiveQuerySnapshot(t, tx, embedding, dims, topK, filter)
+	topUp := slices.DeleteFunc(scope, func(sc domain.ScoredChunk) bool { return string(sc.Chunk.DocumentID) == target })
+	merged := slices.Concat(routed, topUp)
+	return merged[:min(topK, len(merged))]
 }
 
 func exhaustiveQuerySnapshot(t *testing.T, tx pgx.Tx, embedding []float32, dims, topK int, filter domain.VectorFilter) []domain.ScoredChunk {
@@ -560,13 +573,19 @@ func TestExactScope(t *testing.T) {
 		require.NoError(t, err)
 
 		const target = "00000000-0000-4000-8000-000000000003"
-		const other = "00000000-0000-4000-8000-000000000004"
 		query := []float32{1, 0, 0}
 		splitter := chunker.NewChunker(32, 4)
-		for _, docID := range []string{target, other} {
+		// The database orders tied-2, tied-5, tied-9, tied-10; byte order starts at tied-10.
+		for docID, chunkID := range map[string]domain.ChunkID{
+			target:                                 "tied-5",
+			"00000000-0000-4000-8000-000000000004": "tied-10",
+			"00000000-0000-4000-8000-000000000005": "tied-9",
+			"00000000-0000-4000-8000-000000000006": "tied-2",
+		} {
 			seedCompletedDocument(t, c, docID, "report", "archive")
 			chunks := splitter.Chunk(domain.DocumentID(docID), "Identical search evidence.")
 			require.Len(t, chunks, 1)
+			chunks[0].ID = chunkID
 			chunks[0].Embedding = query
 			chunks[0].Metadata["doc_type"] = "report"
 			chunks[0].Metadata["collection"] = "archive"
@@ -575,14 +594,14 @@ func TestExactScope(t *testing.T) {
 
 		filter := domain.VectorFilter{Collection: "archive"}
 		ret := retriever.NewRetriever(tracing.WrapVectorStore(vectors, "postgresql"), nil, 0.7, 2)
-		for _, k := range []int{1, 2} {
+		for k, wantLocal := range map[int][]string{1: {"tied-5"}, 2: {"tied-5", "tied-2"}, 4: {"tied-5", "tied-2", "tied-9", "tied-10"}} {
 			t.Run(fmt.Sprintf("K=%d", k), func(t *testing.T) {
 				tx, err := c.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 				require.NoError(t, err)
 				defer func() { _ = tx.Rollback(context.Background()) }()
 				want := exhaustiveQuerySnapshot(t, tx, query, 3, k, filter)
 				require.Len(t, want, k)
-				require.Equal(t, domain.DocumentID(other), want[0].Chunk.DocumentID)
+				require.Equal(t, domain.ChunkID("tied-2"), want[0].Chunk.ID)
 				for _, chunk := range want {
 					require.Equal(t, 1.0, chunk.Score)
 				}
@@ -594,14 +613,12 @@ func TestExactScope(t *testing.T) {
 				local, err := ret.RetrieveWithEmbedding(t.Context(), query, retriever.RetrievalModeLocal, target, k, filter)
 				require.NoError(t, err)
 				require.Equal(t, retriever.RetrievalModeLocal, local.Mode)
-				if k == 1 {
-					// The routed document fills a limit of one, so no top-up runs.
-					require.Len(t, local.Chunks, 1)
-					require.Equal(t, domain.DocumentID(target), local.Chunks[0].Chunk.DocumentID)
-					require.Equal(t, 1.0, local.Chunks[0].Score)
-					return
+				requireExactScoredParity(t, routedFirstSnapshot(t, tx, query, 3, k, filter, target), local.Chunks)
+				var got []string
+				for _, sc := range local.Chunks {
+					got = append(got, string(sc.Chunk.ID))
 				}
-				requireExactScoredParity(t, want, local.Chunks)
+				require.Equal(t, wantLocal, got)
 			})
 		}
 	})
@@ -1638,7 +1655,7 @@ func TestExactScope(t *testing.T) {
 				store        domain.VectorStore
 				want         []domain.ChunkID
 			}{
-				{"exact", "postgresql", vs, []domain.ChunkID{chunk001.ID, chunk002.ID}},
+				{"exact", "postgresql", vs, []domain.ChunkID{chunk003.ID, chunk001.ID}},
 				{"approximate_top_up", "postgresql", fallback, []domain.ChunkID{chunk003.ID, chunk001.ID}},
 				{"postgres_disabled", "postgresql", disabled, []domain.ChunkID{chunk003.ID, chunk001.ID}},
 				{"memory", "memory", mem, []domain.ChunkID{chunk003.ID, chunk001.ID}},
@@ -1675,7 +1692,7 @@ func TestExactScope(t *testing.T) {
 						txSnap, snapErr := c.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 						require.NoError(t, snapErr)
 						defer func() { _ = txSnap.Rollback(context.Background()) }()
-						wantTie := exhaustiveQuerySnapshot(t, txSnap, []float32{1, 0, 0}, 3, 2, domain.VectorFilter{Collection: "ties", DocType: "report"})
+						wantTie := routedFirstSnapshot(t, txSnap, []float32{1, 0, 0}, 3, 2, domain.VectorFilter{Collection: "ties", DocType: "report"}, tieDocLocal)
 						requireExactScoredParity(t, wantTie, tieQC.RetrievedChunks)
 					}
 				})

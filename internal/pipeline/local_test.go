@@ -90,9 +90,9 @@ func TestLocalTopsUpFromGlobal(t *testing.T) {
 	require.Equal(t, store.filters[0], store.filters[2])
 	require.Equal(t, "report", store.filters[1].DocType)
 	require.Len(t, qc.RetrievedChunks, 3)
-	require.Equal(t, domain.ChunkID("other-1"), qc.RetrievedChunks[0].Chunk.ID)
-	require.Equal(t, domain.ChunkID("other-2"), qc.RetrievedChunks[1].Chunk.ID)
-	require.Equal(t, domain.ChunkID("cedar-1"), qc.RetrievedChunks[2].Chunk.ID)
+	require.Equal(t, domain.ChunkID("cedar-1"), qc.RetrievedChunks[0].Chunk.ID)
+	require.Equal(t, domain.ChunkID("other-1"), qc.RetrievedChunks[1].Chunk.ID)
+	require.Equal(t, domain.ChunkID("other-2"), qc.RetrievedChunks[2].Chunk.ID)
 }
 
 func TestExplicitLocalProbesForTarget(t *testing.T) {

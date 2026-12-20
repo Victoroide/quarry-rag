@@ -77,6 +77,34 @@ func TestVisibleLocalSparseSmallLimitRunsBaselineTopUp(t *testing.T) {
 	store := &rankedStore{corpus: []domain.ScoredChunk{scored("manual", 0, .80), scored("manual", 1, .79), scored("contract", 0, .70)}}
 	result, err := NewRetriever(refillRankedStore{store}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 2, domain.VectorFilter{}, 0, hideChunks())
 	require.NoError(t, err)
-	require.Equal(t, []string{"manual-0", "manual-1"}, chunkIDs(result.Chunks))
+	require.Equal(t, []string{"contract-0", "manual-0"}, chunkIDs(result.Chunks))
 	require.Equal(t, []string{"candidates k=2 docs=[contract]", "candidates k=2 docs=[]"}, store.calls)
+}
+
+func TestVisibleLocalSparseRoutedChunksComeFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hidden []string
+		budget int
+		want   []string
+		calls  []string
+	}{
+		{"mandatory top-up", nil, 0, []string{"contract-0", "manual-0", "manual-1", "manual-2"},
+			[]string{"candidates k=4 docs=[contract]", "candidates k=4 docs=[]"}},
+		{"wider search finds no routed chunk", []string{"contract-0"}, 1, []string{"manual-0", "manual-1", "manual-2"},
+			[]string{"candidates k=4 docs=[contract]", "budgeted k=5 docs=[contract]", "candidates k=4 docs=[]"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &rankedStore{corpus: []domain.ScoredChunk{scored("manual", 0, .80), scored("manual", 1, .79), scored("manual", 2, .78), scored("contract", 0, .70)}}
+			result, err := NewRetriever(refillRankedStore{store}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 4, domain.VectorFilter{}, tc.budget, hideChunks(tc.hidden...))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, chunkIDs(result.Chunks))
+			require.Equal(t, tc.calls, store.calls)
+		})
+	}
+	// A top-up that the visibility check caused also keeps the routed chunks first.
+	store := &rankedStore{corpus: issueCorpus()}
+	result, err := NewRetriever(refillRankedStore{store}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 4, domain.VectorFilter{}, 2, hideChunks("contract-0", "contract-1"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"contract-2", "contract-3", "manual-0", "manual-1"}, chunkIDs(result.Chunks))
 }

@@ -886,7 +886,7 @@ func (s *RetrievalStage) retrieveRoutedEvidence(ctx context.Context, qc *QueryCo
 
 // filterChunksByAllowedDocIDs restricts chunks to a caller-supplied document-id
 // allowlist. Nil means no restriction; a non-nil empty list matches nothing.
-// Chunks retain their original score order.
+// Chunks retain their retrieval order.
 func filterChunksByAllowedDocIDs(chunks []domain.ScoredChunk, allowed []string) []domain.ScoredChunk {
 	if allowed == nil {
 		return chunks
@@ -921,7 +921,7 @@ func NewRerankStage(r retriever.Reranker, timeout time.Duration) *RerankStage {
 // ID returns the stage identifier.
 func (s *RerankStage) ID() StageID { return StageRerank }
 
-// Run preserves vector order on an upstream rerank failure and propagates
+// Run preserves retrieval order on an upstream rerank failure and propagates
 // evidence-check failures.
 func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 	if qc.AnswerMode == domain.AnswerModeEvidence || s.reranker == nil || len(qc.RetrievedChunks) == 0 {

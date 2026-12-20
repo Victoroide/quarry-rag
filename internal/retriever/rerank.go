@@ -35,7 +35,7 @@ func NewBedrockReranker(ctx context.Context, cfg *config.Config) (*BedrockRerank
 }
 
 // Rerank returns candidates in descending relevance order, preserving vector scores.
-// Equal relevance scores retain vector order; candidates beyond 100 follow unchanged.
+// Equal relevance scores retain retrieval order; candidates beyond 100 follow unchanged.
 func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
 	n := min(len(chunks), 100)
 	if n == 0 {
