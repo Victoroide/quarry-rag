@@ -450,7 +450,7 @@ An ID-only cleanup holds a shared PostgreSQL advisory lock that orders it agains
 
 ### Metrics Collection
 
-The middleware order is `RequestID(Metrics(Tracing(Logging(Recovery(mux)))))`, so
+The middleware order is `ResponseDeadline(RequestID(Metrics(Tracing(Logging(Recovery(mux))))))`, so
 each request span covers logging and panic recovery. Metrics read
 the matched route pattern after dispatch, so document identifiers and unmatched
 raw paths never become labels. Recovered failures retain their final HTTP status.

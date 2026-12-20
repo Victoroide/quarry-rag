@@ -50,7 +50,7 @@ The table below lists the environment variables recognized by the service:
 | `HEALTH_CACHE_TTL` | duration | `10s` | 1s to 5m | Lifetime of the dependency snapshot shared by diagnostics and readiness. Concurrent requests share one refresh; failures are cached too. |
 | `HTTP_IDLE_TIMEOUT` | duration | `60s` | Positive | Idle keep-alive connection timeout. |
 | `HTTP_READ_TIMEOUT` | duration | `60s` | 5s to 30m | Maximum time to read a complete HTTP request, including the body. |
-| `HTTP_WRITE_TIMEOUT` | duration | `QUERY_TIMEOUT + 15s` | Greater than `QUERY_TIMEOUT` | Response write deadline; defaults to 75s with the default query budget. |
+| `HTTP_WRITE_TIMEOUT` | duration | `QUERY_TIMEOUT + 15s` | Greater than `QUERY_TIMEOUT` | Time allowed to write a response, counted from its first byte. Receiving the request body and the work before the response do not count against it. Defaults to 75s with the default query budget. |
 | `INDEX_VISIBILITY_MODE` | string | `sample` | `sample`, `lsn` | In Pinecone, `sample` searches for the last embedded chunk, and `lsn` checks the serverless index's write receipts and query watermark. With the durable writer barrier enabled, guarded Pinecone deletes, including those from `make reconcile`, also use the HTTP data plane in this mode, so their sequence numbers are journaled. |
 | `INDEX_VISIBILITY_TIMEOUT` | duration | `30s` | 0s to 5m; less than `INGEST_JOB_TIMEOUT` | Maximum Pinecone visibility wait after vector writes. Zero disables waiting. A timeout logs a warning and allows completion. |
 | `HOSTED_VISIBILITY_REFILL` | bool | `false` | Boolean | Enable [visibility refill](architecture.md#hosted-visibility-refill) for Pinecone queries. Independent of `INDEX_VISIBILITY_MODE`. |
@@ -324,7 +324,7 @@ The local stdio command reads these variables separately from the HTTP service. 
 | `QUARRY_MCP_READ_ONLY` | boolean | `false` | Boolean | Registers only query, list and get tools. |
 | `QUARRY_SERVICE_TOKEN` | string | `""` | No whitespace or control characters after trimming | Sent only in the `X-Service-Token` request header. |
 | `QUARRY_SUBJECT_TOKEN_FILE` | path | `""` | Protected regular file | Optional source of the [stdio subject credential](mcp.md#subject-credential). |
-| `QUARRY_TIMEOUT` | duration | `90s` | 1s to 10m | HTTP request timeout, including upload and response transfer. The default exceeds the service's default write timeout. |
+| `QUARRY_TIMEOUT` | duration | `90s` | 1s to 10m | HTTP request timeout, including upload and response transfer. |
 | `QUARRY_URL` | string | Required | Absolute HTTP or HTTPS address, or `host:port` for plain HTTP; no credentials, query or fragment | HTTP API base address; any path prefix is preserved. |
 
 ## Schema Migrations
