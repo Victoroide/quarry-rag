@@ -641,8 +641,8 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Bedrock relevance score, including zero; omitted when reranking is disabled or fails. Does not replace `score` |
 | `text` | string | Generated mode returns a preview of up to 600 runes. Evidence mode returns the selected sanitized excerpt body within the context budget set by `SYNTHESIS_CONTEXT_TOKENS` |
-| `kind` | string | Classification category if populated during ingestion (optional) |
-| `quality` | string | Quality rating if populated during ingestion (optional) |
+| `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
+| `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `pages` | []int | One-based page numbers covered by the chunk for [PDF layout analysis](#pdf-layout-analysis) (optional) |
 | `table_ids` | []string | Document-scoped logical table identifiers covered by the chunk (optional) |
 | `row_ids` | []string | Document-scoped logical table row identifiers covered by the chunk (optional) |

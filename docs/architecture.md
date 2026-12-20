@@ -131,6 +131,8 @@ The sidecar shares the chunk's publication and deletion lifetime across vector b
 
 Retrieval looks up the sidecar in the current evidence scope. Under the `ranked` context policy the lookup covers the selected chunks. Under `diverse` it runs once before selection for the first 100 candidates, and the selector reads it as evidence of source lines. The offsets apply to the original bodies. The optional lookup uses a small share of the synthesis budget and is skipped when little time remains. If the lookup times out or the current row is unavailable, the boundaries stay unknown and the query continues within its original deadline.
 
+Each chunk carries a `kind` and a `quality` label. A chunk is `contact` and `low` when less than 30 percent of its letters remain after email addresses, URLs and phone numbers are removed, and `header` and `low` when it has at most 12 words and more than 70 percent of its letters are upper case. Every other chunk is `body`. Its quality is `low` when it has fewer than six words separated by white space and none of them holds at least 16 characters of a script written without spaces between words (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar or Tibetan), and `high` otherwise. The service returns the labels and does not filter or rank by them. Stored labels change only when a document is deleted and ingested again or when a reindex writes a new vector generation, which computes them from the stored chunk text.
+
 
 ---
 
