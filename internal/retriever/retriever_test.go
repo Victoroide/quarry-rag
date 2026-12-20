@@ -1,8 +1,12 @@
 package retriever
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -276,5 +280,191 @@ func TestEvidenceLocalSearchesEveryStoredSpelling(t *testing.T) {
 				require.Equal(t, tt.allowed, store.filters[0].DocumentIDs)
 			}
 		})
+	}
+}
+
+// rankedStore ranks a fixed corpus by score and records every search filter.
+type rankedStore struct {
+	domain.VectorStore
+	corpus  []domain.ScoredChunk
+	filters []domain.VectorFilter
+	calls   []string
+}
+
+func (s *rankedStore) rank(kind string, k int, f domain.VectorFilter) []domain.ScoredChunk {
+	s.filters = append(s.filters, f)
+	s.calls = append(s.calls, fmt.Sprintf("%s k=%d docs=%v", kind, k, f.DocumentIDs))
+	var out []domain.ScoredChunk
+	for _, sc := range s.corpus {
+		if f.DocumentIDs == nil || slices.Contains(f.DocumentIDs, string(sc.Chunk.DocumentID)) {
+			out = append(out, sc)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b domain.ScoredChunk) int { return cmp.Compare(b.Score, a.Score) })
+	return out[:min(k, len(out))]
+}
+
+func (s *rankedStore) QueryFiltered(_ context.Context, _ []float32, k int, f domain.VectorFilter) ([]domain.ScoredChunk, error) {
+	return s.rank("filtered", k, f), nil
+}
+
+type exactRankedStore struct{ *rankedStore }
+
+func (s exactRankedStore) QueryFilteredWithExactness(_ context.Context, _ []float32, k int, f domain.VectorFilter) ([]domain.ScoredChunk, bool, error) {
+	return s.rank("exact", k, f), true, nil
+}
+
+func scored(doc string, i int, score float64) domain.ScoredChunk {
+	return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(fmt.Sprintf("%s-%d", doc, i)), DocumentID: domain.DocumentID(doc)}, Score: score}
+}
+
+// issueCorpus ranks a document the question does not name above the routed one.
+func issueCorpus() []domain.ScoredChunk {
+	return []domain.ScoredChunk{
+		scored("manual", 0, .80), scored("manual", 1, .79), scored("manual", 2, .78),
+		scored("contract", 0, .70), scored("contract", 1, .60), scored("contract", 2, .50), scored("contract", 3, .40),
+	}
+}
+
+func chunkIDs(chunks []domain.ScoredChunk) []string {
+	ids := make([]string, len(chunks))
+	for i, sc := range chunks {
+		ids[i] = string(sc.Chunk.ID)
+	}
+	return ids
+}
+
+func TestLocalSmallLimitKeepsRoutedDocument(t *testing.T) {
+	for _, exact := range []bool{false, true} {
+		for _, limit := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("exact=%t limit=%d", exact, limit), func(t *testing.T) {
+				store := &rankedStore{corpus: issueCorpus()}
+				var vs domain.VectorStore = store
+				if exact {
+					vs = exactRankedStore{store}
+				}
+				result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", limit, domain.VectorFilter{})
+				require.NoError(t, err)
+				require.Equal(t, RetrievalModeLocal, result.Mode)
+				want := []string{"contract-0", "contract-1", "contract-2"}[:limit]
+				require.Equal(t, want, chunkIDs(result.Chunks))
+				require.Equal(t, .70, result.TopScore)
+				require.Len(t, store.filters, 1, "no scope-wide top-up when the routed document fills the limit")
+			})
+		}
+	}
+}
+
+func TestLocalSparseRoutedDocumentStillTopsUp(t *testing.T) {
+	corpus := []domain.ScoredChunk{scored("manual", 0, .80), scored("manual", 1, .79), scored("manual", 2, .78), scored("contract", 0, .70)}
+	for _, tc := range []struct {
+		target string
+		limit  int
+		want   []string
+	}{
+		{"contract", 2, []string{"manual-0", "manual-1"}},
+		{"contract", 4, []string{"manual-0", "manual-1", "manual-2", "contract-0"}},
+		{"missing", 1, []string{"manual-0"}},
+	} {
+		for _, exact := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s limit=%d exact=%t", tc.target, tc.limit, exact), func(t *testing.T) {
+				store := &rankedStore{corpus: corpus}
+				var vs domain.VectorStore = store
+				if exact {
+					vs = exactRankedStore{store}
+				}
+				result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, tc.target, tc.limit, domain.VectorFilter{})
+				require.NoError(t, err)
+				require.Equal(t, tc.want, chunkIDs(result.Chunks))
+				require.Len(t, store.filters, 2)
+				require.Equal(t, domain.VectorFilter{}, store.filters[1])
+			})
+		}
+	}
+}
+
+// localRuleOracle restates the documented LOCAL rule: the routed document's
+// hits stand alone when they reach min(3, limit); otherwise the scope tops
+// them up, exact searches keep the scope's order and others merge by score.
+func localRuleOracle(corpus []domain.ScoredChunk, target string, allowed []string, limit int, exact bool) (ids []string, mode RetrievalMode, searches int) {
+	rank := func(docs []string, k int) []domain.ScoredChunk {
+		var out []domain.ScoredChunk
+		for _, sc := range corpus {
+			if docs == nil || slices.Contains(docs, string(sc.Chunk.DocumentID)) {
+				out = append(out, sc)
+			}
+		}
+		slices.SortStableFunc(out, func(a, b domain.ScoredChunk) int { return cmp.Compare(b.Score, a.Score) })
+		return out[:min(k, len(out))]
+	}
+	if allowed != nil && !slices.Contains(allowed, target) {
+		return chunkIDs(rank(allowed, limit)), RetrievalModeGlobal, 1
+	}
+	local := rank([]string{target}, limit)
+	if len(local) >= min(3, limit) {
+		return chunkIDs(local), RetrievalModeLocal, 1
+	}
+	scope := rank(allowed, limit)
+	if exact {
+		return chunkIDs(scope), RetrievalModeLocal, 2
+	}
+	merged := slices.Clone(local)
+	for _, sc := range scope {
+		if !slices.ContainsFunc(merged, func(m domain.ScoredChunk) bool { return m.Chunk.ID == sc.Chunk.ID }) {
+			merged = append(merged, sc)
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b domain.ScoredChunk) int { return cmp.Compare(b.Score, a.Score) })
+	return chunkIDs(merged[:min(limit, len(merged))]), RetrievalModeLocal, 2
+}
+
+func TestLocalTopUpRuleOverGeneratedCorpora(t *testing.T) {
+	pcg := rand.NewPCG(741, 1)
+	intN := func(n int) int { return int(pcg.Uint64()&0x7fffffff) % n }
+	for i := range 3000 {
+		docs := 2 + intN(4)
+		var corpus []domain.ScoredChunk
+		names := make([]string, docs)
+		for d := range docs {
+			names[d] = fmt.Sprintf("doc-%d", d)
+			for k := range 1 + intN(6) {
+				corpus = append(corpus, scored(names[d], k, 0))
+			}
+		}
+		// Distinct scores: tie order has its own tests.
+		perm := make([]int, len(corpus))
+		for j := range perm {
+			perm[j] = j
+		}
+		for j := len(perm) - 1; j > 0; j-- {
+			k := intN(j + 1)
+			perm[j], perm[k] = perm[k], perm[j]
+		}
+		for j, p := range perm {
+			corpus[j].Score = float64(p+1) / float64(len(corpus)+1)
+		}
+		target := names[intN(docs)]
+		var allowed []string
+		switch intN(4) {
+		case 0:
+			allowed = []string{target}
+		case 1:
+			allowed = []string{target, names[(slices.Index(names, target)+1)%docs]}
+		case 2:
+			allowed = []string{names[(slices.Index(names, target)+1)%docs]}
+		}
+		limit := 1 + intN(8)
+		exact := intN(2) == 0
+		store := &rankedStore{corpus: corpus}
+		var vs domain.VectorStore = store
+		if exact {
+			vs = exactRankedStore{store}
+		}
+		result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, target, limit, domain.VectorFilter{DocumentIDs: allowed})
+		require.NoError(t, err)
+		want, mode, searches := localRuleOracle(corpus, target, allowed, limit, exact)
+		require.Equal(t, want, chunkIDs(result.Chunks), "case %d limit %d exact %t", i, limit, exact)
+		require.Equal(t, mode, result.Mode, "case %d", i)
+		require.Len(t, store.filters, searches, "case %d", i)
 	}
 }

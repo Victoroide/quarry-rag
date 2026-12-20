@@ -67,8 +67,9 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 		return nil, err
 	}
 	chunks := mergeChunks(batch.visible)
-	if mode == RetrievalModeLocal && len(chunks) < 3 {
-		baseline := min(topK, len(mergeChunks(raw))) < 3
+	share := routedShare(topK)
+	if mode == RetrievalModeLocal && len(chunks) < share {
+		baseline := len(mergeChunks(raw)) < share
 		batch, err = search.topUpVisible(ctx, batch, localDocID, baseline, filter)
 		if err != nil {
 			return nil, err
@@ -158,7 +159,7 @@ func (s *visibilitySearch) retrieveRoutedTarget(ctx context.Context, filter doma
 }
 
 func routedScopeCanFill(chunks []domain.ScoredChunk, target string, limit int) bool {
-	minimum := min(minLocalChunks, limit)
+	minimum := routedShare(limit)
 	return target == "" || len(chunks) < minimum || string(chunks[minimum-1].Chunk.DocumentID) != target
 }
 
