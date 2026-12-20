@@ -230,6 +230,11 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 				return openAIFailure("openai: invalid stream sequence")
 			}
 			if choice.Delta.Content != "" {
+				// The stream limit leaves room for reasoning chunks, which are not
+				// kept. The answer text is kept, so it has the bound of a response.
+				if text.Len()+len(choice.Delta.Content) > maxOpenAIResponseBytes {
+					return openAIFailure("openai: answer exceeds size limit")
+				}
 				if err := ctx.Err(); err != nil {
 					return err
 				}
