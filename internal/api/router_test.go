@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -147,5 +151,65 @@ func TestServiceRoutesAcceptRotationTokens(t *testing.T) {
 				t.Errorf("%s %s with token %q: got %d, want %d", route.method, route.path, token, rec.Code, want)
 			}
 		}
+	}
+}
+
+// TestRouterStartsTheWriteTimeoutWithTheResponse sends ingestion requests
+// whose bodies take longer than the server's write timeout to arrive.
+func TestRouterStartsTheWriteTimeoutWithTheResponse(t *testing.T) {
+	const writeTimeout = 200 * time.Millisecond
+	store := &acceptingStore{}
+	router := NewRouter(&RouterDeps{ChunkStore: store, Config: &config.Config{ServiceToken: "permitted", MaxUploadBytes: 1 << 20, ExtractConcurrency: 1, ExtractQueueTimeout: time.Second}})
+	served := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// served orders the store's writes before the reads below.
+		defer func() { served <- struct{}{} }()
+		router.ServeHTTP(w, r)
+	}))
+	srv.Config.ReadHeaderTimeout = time.Second
+	srv.Config.ReadTimeout = 2 * time.Second
+	srv.Config.WriteTimeout = writeTimeout
+	srv.Start()
+	defer srv.Close()
+
+	var upload bytes.Buffer
+	mw := multipart.NewWriter(&upload)
+	part, err := mw.CreateFormFile("file", "notes.txt")
+	require.NoError(t, err)
+	_, err = part.Write([]byte("plain text notes that arrive over a slow link"))
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+	client := srv.Client()
+	for i, tc := range []struct {
+		name, contentType string
+		body              []byte
+	}{
+		{"JSON ingest", "application/json", []byte(`{"content":"router admission over a slow link"}`)},
+		{"multipart upload", mw.FormDataContentType(), upload.Bytes()},
+	} {
+		pr, pw := io.Pipe()
+		go func() {
+			half := len(tc.body) / 2
+			_, _ = pw.Write(tc.body[:half])
+			time.Sleep(2 * writeTimeout)
+			_, _ = pw.Write(tc.body[half:])
+			_ = pw.Close()
+		}()
+		var reused bool
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost, srv.URL+"/ingest", pr)
+		require.NoError(t, err)
+		req.ContentLength = int64(len(tc.body))
+		req.Header.Set("Content-Type", tc.contentType)
+		req.Header.Set("X-Service-Token", "permitted")
+		resp, err := client.Do(req)
+		require.NoError(t, err, tc.name)
+		_, err = io.ReadAll(resp.Body)
+		require.NoError(t, err, tc.name)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, tc.name)
+		<-served
+		require.Len(t, store.accepted, i+1, "%s is accepted once", tc.name)
+		require.Equal(t, i > 0, reused, "%s: the second request reuses the connection", tc.name)
 	}
 }
