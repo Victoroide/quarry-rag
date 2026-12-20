@@ -8,6 +8,10 @@ Notable changes are grouped by release.
 
 - Explicit `local` requests and legacy `LOCAL` routes list the routed document's chunks first when its matching chunks are topped up from the authorized scope. Before, higher-scoring chunks of other documents could move ahead of them or push them out of the result at any `max_chunks`. The order of these results and, when `max_chunks` trims the top-up, the chunks they contain can change. The number of searches does not.
 
+### Fixed
+
+- Without `HOSTED_VISIBILITY_REFILL`, explicit `local` requests and legacy `LOCAL` routes count only the routed document's visible chunks when deciding whether to top up from the authorized scope. Before, a routed document whose hits were mostly outdated vectors could give a short or empty result although other visible chunks were available. Queries that lose chunks this way make one more vector search and one more visibility check.
+
 ## [0.3.0] - 2026-12-21
 
 ### Upgrade from 0.2.0 or 0.2.1
