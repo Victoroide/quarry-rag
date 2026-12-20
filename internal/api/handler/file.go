@@ -10,7 +10,6 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
-	"github.com/google/uuid"
 )
 
 // FileSigner creates a short-lived source download address.
@@ -40,10 +39,8 @@ func FileHandler(cs domain.ChunkStore, signer FileSigner, opts ...FileOption) ht
 		return scopedFileHandler(cs, signer, options)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		docIDStr := r.PathValue("doc_id")
-
-		if _, err := uuid.Parse(docIDStr); err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		parsedID, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 
@@ -52,7 +49,7 @@ func FileHandler(cs domain.ChunkStore, signer FileSigner, opts ...FileOption) ht
 			return
 		}
 
-		docID := domain.DocumentID(docIDStr)
+		docID := domain.DocumentID(parsedID.String())
 		var presignedURL string
 		var signErr error
 		found, err := signDocumentFile(r.Context(), cs, docID, func(ctx context.Context, key string) error {
@@ -106,9 +103,8 @@ func scopedFileHandler(cs domain.ChunkStore, signer FileSigner, opts fileOptions
 		if !ok {
 			return
 		}
-		parsedID, err := uuid.Parse(r.PathValue("doc_id"))
-		if err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		parsedID, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 		if _, remainingOK := remainingSigningSeconds(subject.ExpiresAt, now()); !remainingOK {

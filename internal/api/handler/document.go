@@ -63,13 +63,11 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 		return scopedDeleteHandler(cs, pcDriver, objects, options)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		docIDStr := r.PathValue("doc_id")
-
-		parsedID, err := uuid.Parse(docIDStr)
-		if err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		parsedID, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
+		canonical := parsedID.String()
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "invalid query parameters")
@@ -91,17 +89,15 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 			// A request over the replica's bound is refused before it takes a writer
 			// session, a lock or a connection.
 			if legacyCtx, releaseSlot, err = limiter.ReserveLegacyDeletion(ctx); err != nil {
-				writeDeleteResult(ctx, w, docIDStr, err)
+				writeDeleteResult(ctx, w, canonical, err)
 				return
 			}
 			defer releaseSlot()
 		}
-		canonical := parsedID.String()
 		kind := domain.WriterOperationDelete
 		if releaseHeld {
 			kind = domain.WriterOperationHeldRelease
 		}
-		responseID := docIDStr
 		entered, err := runDeleteWriter(legacyCtx, cs, kind, writerDeleteTarget(canonical, incarnation), func(ctx context.Context) error {
 			if releaseHeld {
 				if !valid {
@@ -111,10 +107,9 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 					return &deleteHTTPError{http.StatusPreconditionRequired, "precondition",
 						incarnationHeaderName + " is required to release a held deletion"}
 				}
-				responseID = canonical
 				return cleanup.ReleaseOfflineHold(ctx, cs, pcDriver, objects, options.targets, domain.DocumentID(canonical), incarnation)
 			}
-			docID := domain.DocumentID(docIDStr)
+			docID := domain.DocumentID(canonical)
 			if guarded {
 				// A request that loses the activation race continues as an activated ID-only request.
 				removeErr := cleanup.RemoveLegacy(ctx, guard, pcDriver, objects, options.targets, docID)
@@ -126,14 +121,13 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 			if deleter, ok := cs.(domain.DocumentDeleter); ok {
 				active, modeErr := deleter.DeletionActive(ctx)
 				if modeErr != nil {
-					slog.ErrorContext(ctx, "read deletion mode", "document_id", docIDStr, "error", tracing.ErrorForTelemetry(ctx, modeErr))
+					slog.ErrorContext(ctx, "read deletion mode", "document_id", canonical, "error", tracing.ErrorForTelemetry(ctx, modeErr))
 					return &deleteHTTPError{http.StatusServiceUnavailable, "unavailable", "document deletion mode is unavailable"}
 				}
 				if active {
 					if !valid {
 						return deleteIncarnationHeaderError()
 					}
-					responseID = canonical
 					return cleanup.RemoveIncarnation(ctx, deleter, pcDriver, objects, options.targets, domain.DocumentID(canonical), incarnation)
 				}
 			}
@@ -142,7 +136,7 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 			}
 			doc, lookupErr := cs.GetDocument(ctx, docID)
 			if lookupErr != nil {
-				slog.ErrorContext(ctx, "look up document", "document_id", docIDStr, "error", tracing.ErrorForTelemetry(ctx, lookupErr))
+				slog.ErrorContext(ctx, "look up document", "document_id", canonical, "error", tracing.ErrorForTelemetry(ctx, lookupErr))
 				return &deleteHTTPError{http.StatusInternalServerError, "internal", "failed to look up document"}
 			}
 			if doc == nil {
@@ -151,7 +145,7 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 			return cleanup.Remove(ctx, cs, pcDriver, objects, doc)
 		})
 		if !entered {
-			writeDeleteGateError(ctx, w, docIDStr, err)
+			writeDeleteGateError(ctx, w, canonical, err)
 			return
 		}
 		var httpErr *deleteHTTPError
@@ -159,7 +153,7 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 			writeJSONError(ctx, w, httpErr.status, httpErr.code, httpErr.message)
 			return
 		}
-		writeDeleteResult(ctx, w, responseID, err)
+		writeDeleteResult(ctx, w, canonical, err)
 	}
 }
 
@@ -299,7 +293,7 @@ func runDeleteWriter(ctx context.Context, cs domain.ChunkStore, kind domain.Writ
 	return true, work(ctx)
 }
 
-func writeDeleteGateError(ctx context.Context, w http.ResponseWriter, docIDStr string, gateErr error) {
+func writeDeleteGateError(ctx context.Context, w http.ResponseWriter, docID string, gateErr error) {
 	switch {
 	case errors.Is(gateErr, domain.ErrWritersFrozen):
 		writeFrozen(ctx, w)
@@ -310,7 +304,7 @@ func writeDeleteGateError(ctx context.Context, w http.ResponseWriter, docIDStr s
 		if tracing.RedactIdentifiers(ctx) {
 			slog.ErrorContext(ctx, "check document writers", "error", tracing.ErrorForTelemetry(ctx, gateErr))
 		} else {
-			slog.ErrorContext(ctx, "check document writers", "document_id", docIDStr, "error", tracing.ErrorForTelemetry(ctx, gateErr))
+			slog.ErrorContext(ctx, "check document writers", "document_id", docID, "error", tracing.ErrorForTelemetry(ctx, gateErr))
 		}
 		w.Header().Set("Retry-After", "30")
 		writeJSONError(ctx, w, http.StatusServiceUnavailable, "unavailable", "document store unavailable")
@@ -326,10 +320,8 @@ func scopedDeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, ob
 		if !ok {
 			return
 		}
-		docIDStr := r.PathValue("doc_id")
-		parsedID, err := uuid.Parse(docIDStr)
-		if err != nil {
-			writeJSONError(ctx, w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		parsedID, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
@@ -366,7 +358,7 @@ func scopedDeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, ob
 				return
 			}
 			recordSecurityAuditBestEffort(ctx, options.audit, &subject, nil, "document_delete", "error", "writer_gate_unavailable", canonical, incarnation)
-			writeDeleteGateError(ctx, w, docIDStr, err)
+			writeDeleteGateError(ctx, w, canonical, err)
 			return
 		}
 		if errors.Is(err, cleanup.ErrScopedDeletionCanceled) {

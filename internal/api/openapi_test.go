@@ -372,6 +372,37 @@ func TestOpenAPIMultipartFields(t *testing.T) {
 	require.Equal(t, slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(properties)), "multipart fields differ")
 }
 
+// TestDocumentPathIDsHaveOneReader keeps the raw doc_id path text out of
+// stores, logs and responses: only pathDocumentID reads it.
+func TestDocumentPathIDsHaveOneReader(t *testing.T) {
+	files, err := filepath.Glob("handler/*.go")
+	require.NoError(t, err)
+	readers := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		for _, decl := range parseAPISource(t, path).Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "PathValue" {
+					require.Equal(t, "pathDocumentID", fn.Name.Name, "%s reads a path value outside the helper", path)
+					readers++
+				}
+				return true
+			})
+		}
+	}
+	require.Equal(t, 1, readers, "pathDocumentID is the only reader of path values")
+}
+
 func TestOpenAPIReferences(t *testing.T) {
 	doc := readOpenAPI(t)
 	var visit func(any)

@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -22,6 +24,45 @@ func (s *guardedStore) WithLegacyDeletion(_ context.Context, id domain.DocumentI
 	s.guarded++
 	s.lockedID = id
 	return s.guardResult
+}
+
+// lookupStore records the ID of the unguarded document lookup.
+type lookupStore struct {
+	*checkpointedStore
+	looked []domain.DocumentID
+}
+
+func (s *lookupStore) GetDocument(ctx context.Context, id domain.DocumentID) (*domain.Document, error) {
+	s.looked = append(s.looked, id)
+	return s.checkpointedStore.GetDocument(ctx, id)
+}
+
+func serveDeletionAt(t *testing.T, pathID string, store domain.ChunkStore, opts ...DeleteOption) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/documents/id", http.NoBody)
+	req.SetPathValue("doc_id", pathID)
+	rec := httptest.NewRecorder()
+	DeleteHandler(store, nil, nil, opts...)(rec, req)
+	return rec
+}
+
+func TestIDOnlyDeleteUsesTheCanonicalID(t *testing.T) {
+	for _, spelling := range documentIDSpellings {
+		t.Run(spelling, func(t *testing.T) {
+			guarded := &guardedStore{checkpointedStore: &checkpointedStore{}}
+			rec := serveDeletionAt(t, spelling, guarded, WithLegacyReservations())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var body DeleteResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, DeleteResponse{Deleted: true, DocID: deletionTestDocument}, body)
+			require.Equal(t, domain.DocumentID(deletionTestDocument), guarded.lockedID)
+
+			plain := &lookupStore{checkpointedStore: &checkpointedStore{}}
+			rec = serveDeletionAt(t, spelling, plain)
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			require.Equal(t, []domain.DocumentID{deletionTestDocument}, plain.looked)
+		})
+	}
 }
 
 func TestIDOnlyDeleteUsesTheGuardOnlyWhenReservationsAreEnabled(t *testing.T) {

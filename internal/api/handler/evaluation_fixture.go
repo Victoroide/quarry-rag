@@ -11,7 +11,6 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 	"github.com/Victoroide/quarry-rag/internal/worker"
-	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -38,9 +37,8 @@ func EvaluationFixtureIngestHandler(wk *worker.Worker, cs domain.ChunkStore, opt
 // EvaluationFixtureStatusHandler reads a receipt and its current document.
 func EvaluationFixtureStatusHandler(cs domain.ChunkStore, prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("doc_id"))
-		if err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		id, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 		fixtureStatus(w, r, cs, domain.DocumentID(id.String()), prefix)
@@ -50,9 +48,8 @@ func EvaluationFixtureStatusHandler(cs domain.ChunkStore, prefix string) http.Ha
 // EvaluationFixtureDeleteHandler removes exactly the supplied fixture revision.
 func EvaluationFixtureDeleteHandler(cs domain.ChunkStore, vectors domain.VectorDeleter, opts EvaluationFixtureOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("doc_id"))
-		if err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		id, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 		deleteFixture(w, r, cs, vectors, id.String(), opts)
