@@ -568,7 +568,7 @@ func workflowCommands(workflow, job map[string]any, makefile string) (commands [
 			dir = ""
 		}
 		envNames, known := stepEnvNames(workflow, job, step, earlierRuns)
-		if !known || slices.Contains(envNames, "BASH_ENV") {
+		if !known || slices.ContainsFunc(envNames, isShellStartupName) {
 			dir = ""
 		}
 		earlierRuns = append(earlierRuns, run)
@@ -1122,10 +1122,79 @@ var envAssignment = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(?:=|<<)`)
 // written the same way; envAssignment reads it without its ".".
 var dottedEnvAssignment = regexp.MustCompile(`(?m)(?:^|[\s"'])(\.[A-Za-z_][A-Za-z0-9_]*)(?:=|<<)`)
 
+// shellStartupNames are the environment names that make a POSIX shell run
+// other code before a script, run nothing, or move a relative cd: BASH_ENV (a
+// file bash runs first), SHELLOPTS and BASHOPTS (options bash sets at start,
+// noexec among them), CDPATH (directories cd searches first), and the prefix of
+// BASH_FUNC_ names (functions bash imports, which can replace any command).
+var shellStartupNames = []string{"BASH_ENV", "SHELLOPTS", "BASHOPTS", "CDPATH", shellStartupFunctionPrefix}
+
+// shellStartupFunctionPrefix starts the name of a function bash imports from
+// its environment.
+const shellStartupFunctionPrefix = "BASH_FUNC_"
+
+// isShellStartupName reports whether name is in shellStartupNames or starts
+// with BASH_FUNC_.
+func isShellStartupName(name string) bool {
+	return slices.Contains(shellStartupNames, name) || strings.HasPrefix(name, shellStartupFunctionPrefix)
+}
+
+// mentionedShellStartupNames returns the shellStartupNames that text contains,
+// in list order.
+func mentionedShellStartupNames(text string) []string {
+	var names []string
+	for _, name := range shellStartupNames {
+		if strings.Contains(text, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// containerEnvNames returns the names a job container's options set with --env
+// or -e, and every shell startup name they mention, which covers combined short
+// options such as -ie. known is false for options that are not a string, hold an
+// expression, read an env file (--env-file), or write a name with a quote inside
+// or a reference, which the guard cannot read.
+func containerEnvNames(container map[string]any) (names []string, known bool) {
+	raw, set := container["options"]
+	if !set || raw == nil {
+		return nil, true
+	}
+	options, ok := raw.(string)
+	if !ok || strings.Contains(options, "${{") || strings.Contains(options, "--env-file") {
+		return nil, false
+	}
+	words := strings.Fields(options)
+	for i, word := range words {
+		var assignment string
+		switch {
+		case word == "--env" || word == "-e":
+			if i+1 < len(words) {
+				assignment = words[i+1]
+			}
+		case strings.HasPrefix(word, "--env="):
+			assignment = strings.TrimPrefix(word, "--env=")
+		case strings.HasPrefix(word, "-e") && !strings.HasPrefix(word, "--"):
+			assignment = strings.TrimPrefix(word, "-e")
+		default:
+			continue
+		}
+		name, _, _ := strings.Cut(strings.Trim(assignment, `"'`), "=")
+		if strings.ContainsAny(name, "\"'$`\\") {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	return append(names, mentionedShellStartupNames(options)...), true
+}
+
 // stepEnvNames returns the names of the environment variables a run step may
-// get from its workflow, job, job container and step env, and from earlier run
-// steps of the job that write $GITHUB_ENV (every NAME= and NAME<< in such a
-// script). known is false when one of those env fields is not a map.
+// get from its workflow, job, job container and step env, from the job
+// container's options (containerEnvNames), and from earlier run steps of the
+// job that write $GITHUB_ENV (every NAME= and NAME<< in such a script, and every
+// shell startup name it mentions). known is false when one of those env fields
+// is not a map or the container options cannot be read.
 func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (names []string, known bool) {
 	container, _ := job["container"].(map[string]any)
 	known = true
@@ -1141,6 +1210,9 @@ func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (nam
 		}
 		names = append(names, slices.Sorted(maps.Keys(env))...)
 	}
+	optionNames, optionsKnown := containerEnvNames(container)
+	names = append(names, optionNames...)
+	known = known && optionsKnown
 	for _, script := range earlierRuns {
 		if !strings.Contains(script, "GITHUB_ENV") {
 			continue
@@ -1150,6 +1222,7 @@ func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (nam
 				names = append(names, match[1])
 			}
 		}
+		names = append(names, mentionedShellStartupNames(script)...)
 	}
 	return names, known
 }
@@ -1751,6 +1824,60 @@ func TestPosixShellOptionsKnown(t *testing.T) {
 	for _, arg := range []string{"c", "+c", "-", "-e", "-lc", "-nc", "-oc", "--c", "-cx"} {
 		require.False(t, isPosixCommandStringOption(arg), "%q", arg)
 	}
+}
+
+func TestContainerEnvNames(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		container map[string]any
+		want      []string
+		known     bool
+	}{
+		{name: "no container", known: true},
+		{name: "no options", container: map[string]any{"image": "golang"}, known: true},
+		{name: "options of every form", container: map[string]any{"options": "--env A=1 -e B=2 --env=C=3 -eD=4"}, want: []string{"A", "B", "C", "D"}, known: true},
+		{name: "a quoted name", container: map[string]any{"options": `--env "E=5" -e 'F=6'`}, want: []string{"E", "F"}, known: true},
+		{name: "a name without a value", container: map[string]any{"options": "--env G"}, want: []string{"G"}, known: true},
+		{name: "other options", container: map[string]any{"options": "--cpus 2 --entrypoint x --env H=1"}, want: []string{"H"}, known: true},
+		{name: "a startup name in combined short options", container: map[string]any{"options": "-ie BASH_ENV=x"}, want: []string{"BASH_ENV"}, known: true},
+		{name: "a name with a quote inside", container: map[string]any{"options": "--env BASH'_ENV'=x"}},
+		{name: "a name with a reference", container: map[string]any{"options": "--env $N=x"}},
+		{name: "an env file", container: map[string]any{"options": "--env-file x"}},
+		{name: "an env file with a value", container: map[string]any{"options": "--env-file=x"}},
+		{name: "an expression", container: map[string]any{"options": "${{ vars.O }}"}},
+		{name: "not a string", container: map[string]any{"options": []any{"-e", "A=1"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			names, known := containerEnvNames(tt.container)
+			require.Equal(t, tt.known, known)
+			if known {
+				require.Equal(t, tt.want, names)
+			}
+		})
+	}
+}
+
+func FuzzContainerEnvNames(f *testing.F) {
+	for _, seed := range []string{
+		"", "--env A=1 -e B=2", "--env=BASH_ENV=x", "-eCDPATH=/", "-ie SHELLOPTS=x", `--env "A=1"`, "--env-file x", "${{ x }}", "--env", "-e",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, options string) {
+		names, known := containerEnvNames(map[string]any{"options": options})
+		if strings.Contains(options, "--env-file") || strings.Contains(options, "${{") {
+			require.False(t, known, "options %q", options)
+		}
+		if !known {
+			return
+		}
+		for _, name := range mentionedShellStartupNames(options) {
+			require.Contains(t, names, name, "options %q", options)
+		}
+		for _, name := range names {
+			require.False(t, strings.ContainsAny(name, "\"'$`\\"), "name %q of %q", name, options)
+		}
+	})
 }
 
 func TestWorkflowCommandsResolveDirectories(t *testing.T) {
@@ -2456,7 +2583,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			}
 		})
 
-		t.Run("a step whose environment may set BASH_ENV is unknown", func(t *testing.T) {
+		t.Run("a step whose environment may set a shell startup name is unknown", func(t *testing.T) {
 			benv := map[string]any{"BASH_ENV": "./benv"}
 			vet := map[string]any{"run": "go vet ./..."}
 			writeEnv := func(line string) map[string]any {
@@ -2464,6 +2591,12 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			}
 			vetUnknown := stepCommand{words: []string{"go", "vet", "./..."}}
 			vetRoot := stepCommand{dir: ".", words: []string{"go", "vet", "./..."}}
+			ctr := func(options any) map[string]any {
+				return map[string]any{
+					"container": map[string]any{"image": "golang", "options": options},
+					"steps":     []any{vet},
+				}
+			}
 			tests := []struct {
 				name     string
 				workflow map[string]any
@@ -2534,6 +2667,69 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 						{dir: ".", words: []string{"echo", "GOCACHE=$RUNNER_TEMP/go-build-race", ">>", "$GITHUB_ENV"}},
 						vetRoot,
 					},
+				},
+				{
+					name: "step SHELLOPTS",
+					job:  map[string]any{"steps": []any{map[string]any{"env": map[string]any{"SHELLOPTS": "noexec"}, "run": "go vet ./..."}}},
+					want: []stepCommand{vetUnknown},
+				},
+				{
+					name: "step BASHOPTS",
+					job:  map[string]any{"steps": []any{map[string]any{"env": map[string]any{"BASHOPTS": "x"}, "run": "go vet ./..."}}},
+					want: []stepCommand{vetUnknown},
+				},
+				{
+					name: "step exported function",
+					job:  map[string]any{"steps": []any{map[string]any{"env": map[string]any{"BASH_FUNC_go%%": "() { cd /; }"}, "run": "go vet ./..."}}},
+					want: []stepCommand{vetUnknown},
+				},
+				{
+					name: "step CDPATH moves a relative cd",
+					job:  map[string]any{"steps": []any{map[string]any{"env": map[string]any{"CDPATH": "/tmp"}, "run": "cd tools/diagrams && go vet ./..."}}},
+					want: []stepCommand{{words: []string{"go", "vet", "./..."}}},
+				},
+				{name: "container option --env", job: ctr("--env BASH_ENV=/benv"), want: []stepCommand{vetUnknown}},
+				{name: "container option -e", job: ctr("-e BASH_ENV=/benv"), want: []stepCommand{vetUnknown}},
+				{name: "container option --env=", job: ctr("--env=SHELLOPTS=noexec"), want: []stepCommand{vetUnknown}},
+				{name: "container option -e glued", job: ctr("-eBASH_ENV=/benv"), want: []stepCommand{vetUnknown}},
+				{name: "container option with a quoted value", job: ctr("--env \"BASH_ENV=/benv\""), want: []stepCommand{vetUnknown}},
+				{name: "container option with a partly quoted name", job: ctr("--env BASH'_ENV'=/benv"), want: []stepCommand{vetUnknown}},
+				{name: "container short options combined", job: ctr("-ie BASH_ENV=/benv"), want: []stepCommand{vetUnknown}},
+				{name: "container env file", job: ctr("--env-file ci.env"), want: []stepCommand{vetUnknown}},
+				{name: "container env file glued", job: ctr("--env-file=ci.env"), want: []stepCommand{vetUnknown}},
+				{name: "container options expression", job: ctr("${{ vars.OPTS }}"), want: []stepCommand{vetUnknown}},
+				{name: "container options not a string", job: ctr([]any{"-e", "A=1"}), want: []stepCommand{vetUnknown}},
+				{
+					name: "an earlier step prints BASH_ENV to GITHUB_ENV",
+					job: map[string]any{"steps": []any{
+						writeEnv(`printf '%s=%s\n' BASH_ENV ./benv >> "$GITHUB_ENV"`),
+						vet,
+					}},
+					want: []stepCommand{
+						{dir: ".", words: []string{"printf", `%s=%s\n`, "BASH_ENV", "./benv", ">>", "$GITHUB_ENV"}},
+						vetUnknown,
+					},
+				},
+				{
+					name: "an earlier step writes a function to GITHUB_ENV",
+					job: map[string]any{"steps": []any{
+						writeEnv(`echo 'BASH_FUNC_go%%=() { cd /; }' >> "$GITHUB_ENV"`),
+						vet,
+					}},
+					want: []stepCommand{
+						{dir: ".", words: []string{"echo", "BASH_FUNC_go%%=() { cd /; }", ">>", "$GITHUB_ENV"}},
+						vetUnknown,
+					},
+				},
+				{name: "guard: other container options keep the root", job: ctr("--cpus 2 --env GOFLAGS=-mod=mod"), want: []stepCommand{vetRoot}},
+				{name: "guard: no container options keep the root", job: ctr(nil), want: []stepCommand{vetRoot}},
+				{
+					name: "guard: a startup name without GITHUB_ENV is no write",
+					job: map[string]any{"steps": []any{
+						writeEnv("echo SHELLOPTS"),
+						vet,
+					}},
+					want: []stepCommand{{dir: ".", words: []string{"echo", "SHELLOPTS"}}, vetRoot},
 				},
 				{
 					name:     "an env with other names",
@@ -2929,6 +3125,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			{name: "computed env wrapper name", job: steps(run("env $V=-n make vet")), variable: "$V"},
 			{name: "computed step env name", job: steps(map[string]any{"run": "make vet", "env": env("${{ matrix.name }}")}), variable: "${{ matrix.name }}"},
 			{name: "step env", job: steps(map[string]any{"run": "make vet", "env": env("MAKEFLAGS")}), variable: "MAKEFLAGS"},
+			{name: "a job container option", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"image": "golang", "options": "--env MAKEFLAGS=-n"}, "steps": []any{run("make vet")}}, variable: "MAKEFLAGS"},
 			{name: "job env", job: map[string]any{"runs-on": "ubuntu-latest", "env": env("GNUMAKEFLAGS"), "steps": []any{run("make vet")}}, variable: "GNUMAKEFLAGS"},
 			{name: "workflow env", workflow: map[string]any{"env": env("MAKEFILES")}, job: steps(run("make vet")), variable: "MAKEFILES"},
 			{name: "container env", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"env": env("MAKE")}, "steps": []any{run("make vet")}}, variable: "MAKE"},

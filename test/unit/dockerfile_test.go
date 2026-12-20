@@ -414,6 +414,30 @@ func dockerFlags(args string) (flags []string, rest string) {
 	return flags, ""
 }
 
+// dockerMountsSetShellStartup reports whether a RUN instruction's flags, as
+// dockerFlags returns them, may set a shell startup name for that RUN: BuildKit
+// reads each --mount value as CSV after expanding build arguments, so a value
+// that holds "$", a quote or a backslash may set any name, and a field
+// env=NAME (key in any case) sets NAME.
+func dockerMountsSetShellStartup(flags []string) bool {
+	for _, flag := range flags {
+		value, ok := strings.CutPrefix(flag, "--mount=")
+		if !ok {
+			continue
+		}
+		if strings.ContainsAny(value, "$\"'\\") {
+			return true
+		}
+		for _, field := range strings.Split(value, ",") {
+			key, name, _ := strings.Cut(field, "=")
+			if strings.EqualFold(key, "env") && isShellStartupName(name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func TestDockerFlags(t *testing.T) {
 	const mount = "--mount=type=cache,target="
 	tests := []struct {
@@ -463,6 +487,43 @@ func FuzzDockerFlags(f *testing.F) {
 		}
 		require.Equal(t, strings.TrimSpace(rest), rest)
 		require.Contains(t, args, rest)
+	})
+}
+
+func FuzzDockerSplitInstruction(f *testing.F) {
+	for _, seed := range []string{
+		"", "RUN", "RUN go vet", "  run\t\tgo vet  ", "RUN\u00a0go vet", "RUN \u00a0--mount=x go", "\u00a0RUN x", "RUN\vgo",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		name, args := dockerSplitInstruction(text)
+		require.False(t, dockerNameEnd.MatchString(name), "name %q of %q", name, text)
+		require.Equal(t, name == "", strings.TrimSpace(text) == "", "name %q of %q", name, text)
+		require.True(t, strings.HasPrefix(strings.TrimSpace(text), name), "name %q of %q", name, text)
+		if args != "" {
+			// Splitting the text again gives the same parts.
+			again, againArgs := dockerSplitInstruction(name + " " + args)
+			require.Equal(t, name, again)
+			require.Equal(t, args, againArgs)
+		}
+	})
+}
+
+func FuzzDockerMountsSetShellStartup(f *testing.F) {
+	for _, seed := range []string{
+		"", "--mount=type=secret,id=b,env=BASH_ENV", "--mount=type=cache,target=/c", "--mount=env=$N", "--network=none", "--mount=ENV=CDPATH,x",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, flag string) {
+		got := dockerMountsSetShellStartup([]string{flag})
+		if value, ok := strings.CutPrefix(flag, "--mount="); !ok || !strings.ContainsAny(value, "$\"'\\") && len(mentionedShellStartupNames(value)) == 0 {
+			require.False(t, got, "flag %q", flag)
+		}
+		if strings.HasPrefix(flag, "--mount=") && strings.ContainsAny(flag, "$\"'\\") {
+			require.True(t, got, "flag %q", flag)
+		}
 	})
 }
 
@@ -576,6 +637,31 @@ func TestDockerSplitInstruction(t *testing.T) {
 			name, args := dockerSplitInstruction(tt.text)
 			require.Equal(t, tt.wantName, name)
 			require.Equal(t, tt.wantArgs, args)
+		})
+	}
+}
+
+func TestDockerMountsSetShellStartup(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		flags []string
+		want  bool
+	}{
+		{name: "a secret env", flags: []string{"--mount=type=secret,id=b,env=BASH_ENV"}, want: true},
+		{name: "an env key in capitals", flags: []string{"--mount=type=secret,id=b,ENV=SHELLOPTS"}, want: true},
+		{name: "an exported function name", flags: []string{"--mount=type=secret,id=b,env=BASH_FUNC_go%%"}, want: true},
+		{name: "a CSV-quoted field", flags: []string{`--mount=type=secret,id=b,"env=BASH_ENV"`}, want: true},
+		{name: "a build argument", flags: []string{"--mount=type=secret,id=b,env=$N"}, want: true},
+		{name: "a backslash", flags: []string{`--mount=type=secret,id=b,env=BASH\_ENV`}, want: true},
+		{name: "a later mount", flags: []string{"--mount=type=cache,target=/c", "--mount=type=secret,id=b,env=CDPATH"}, want: true},
+		{name: "another env name", flags: []string{"--mount=type=secret,id=b,env=TOKEN"}},
+		{name: "an empty env value", flags: []string{"--mount=type=secret,id=b,env="}},
+		{name: "a cache mount", flags: []string{"--mount=type=cache,target=/root/.cache/go-build"}},
+		{name: "another flag", flags: []string{"--network=none"}},
+		{name: "no flags"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerMountsSetShellStartup(tt.flags))
 		})
 	}
 }
