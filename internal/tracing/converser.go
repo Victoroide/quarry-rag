@@ -87,11 +87,26 @@ func (c *modelConverser) ConverseWithModelAndSystem(ctx context.Context, model, 
 	})
 }
 
+// sendsTemperature reports whether a request for model carries a temperature:
+// always, unless the client reports its sampling parameters.
+func sendsTemperature(inner llm.Converser, model string) bool {
+	reporter, ok := inner.(llm.SamplingReporter)
+	if !ok {
+		return true
+	}
+	temperature, _ := reporter.Sampling(model)
+	return temperature
+}
+
 func (c *converser) call(ctx context.Context, model, system string, messages []brtypes.Message, temperature float32, maxTokens int, call func(context.Context) (*bedrockruntime.ConverseOutput, error)) (*bedrockruntime.ConverseOutput, error) {
 	if maxTokens <= 0 {
 		maxTokens = llm.DefaultMaxTokens
 	}
-	attrs := append(modelAttributes(c.provider, model, "chat"), attribute.Float64("gen_ai.request.temperature", float64(temperature)), attribute.Int("gen_ai.request.max_tokens", maxTokens))
+	attrs := modelAttributes(c.provider, model, "chat")
+	if sendsTemperature(c.inner, model) {
+		attrs = append(attrs, attribute.Float64("gen_ai.request.temperature", float64(temperature)))
+	}
+	attrs = append(attrs, attribute.Int("gen_ai.request.max_tokens", maxTokens))
 	ctx, span := start(ctx, "chat "+model, "llm", trace.SpanKindClient, attrs...)
 	defer span.End()
 	capture := span.IsRecording() && ContentCapture(ctx)

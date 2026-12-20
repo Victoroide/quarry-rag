@@ -129,6 +129,48 @@ func TestModelDecoratorsPreserveCallsAndCapturePolicy(t *testing.T) {
 	}
 }
 
+// samplingFixtureConverser reports a fixed answer for the temperature of every
+// request, as a client that knows which sampling parameters it sends does.
+type samplingFixtureConverser struct {
+	fixtureModelConverser
+	temperature bool
+}
+
+func (c samplingFixtureConverser) Sampling(string) (temperature, topP bool) {
+	return c.temperature, false
+}
+
+func TestConverserRecordsOnlySentTemperature(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		t.Run(fmt.Sprint(sent), func(t *testing.T) {
+			recorder := recordSpans(t)
+			converser := WrapConverser(samplingFixtureConverser{temperature: sent}, "aws.bedrock", "default-model")
+			modelConverser, ok := converser.(llm.ModelConverser)
+			require.True(t, ok)
+			messages := []brtypes.Message{{Role: brtypes.ConversationRoleUser, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: "fixture-question"}}}}
+			_, err := modelConverser.ConverseWithModelAndSystem(t.Context(), "fixture-model", "fixture-system", messages, 0.25, 80)
+			require.NoError(t, err)
+			_, err = converser.Converse(t.Context(), messages)
+			require.NoError(t, err)
+			spans := recorder.Ended()
+			require.Len(t, spans, 2)
+			for i, name := range []string{"chat fixture-model", "chat default-model"} {
+				require.Equal(t, name, spans[i].Name())
+				attrs := spanAttrs(spans[i])
+				if sent {
+					require.Contains(t, attrs, "gen_ai.request.temperature")
+				} else {
+					require.NotContains(t, attrs, "gen_ai.request.temperature")
+				}
+				require.Contains(t, attrs, "gen_ai.request.max_tokens")
+			}
+			if sent {
+				require.Equal(t, 0.25, spanAttrs(spans[0])["gen_ai.request.temperature"].AsFloat64())
+			}
+		})
+	}
+}
+
 func TestModelDecoratorRecordsEffectiveTokenLimit(t *testing.T) {
 	for _, limit := range []int{0, -1, 80} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
