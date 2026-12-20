@@ -410,7 +410,7 @@ listener does not serve metrics. See [Metrics](deployment.md#metrics) for listen
 
 Metrics use Prometheus text format:
 
-- `quarry_http_requests_total{route,code}` counts HTTP responses. A [streamed query answer](api.md#streamed-query-answers) that fails after its first event keeps code `200`; the failure is logged as `query processing failed`.
+- `quarry_http_requests_total{route,code}` counts HTTP responses. A [streamed query answer](api.md#streamed-query-answers) that fails after its first event keeps code `200`; the failure is logged as `query processing failed`, with the answer's error code in `api_error`.
 - `quarry_http_request_duration_seconds{route}` observes request duration.
 - `quarry_pipeline_stage_duration_seconds{stage}` observes executed ingestion and
   retrieval stages, including stages that return an error.
