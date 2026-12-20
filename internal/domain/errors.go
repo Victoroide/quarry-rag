@@ -64,6 +64,13 @@ func RefusedEmbeddingInput(err error) error { return classified{err, ErrEmbeddin
 // ModelFailed marks err with ErrModelFailed without changing its text.
 func ModelFailed(err error) error { return classified{err, ErrModelFailed} }
 
+// ErrCredentialsUnavailable indicates that the AWS SDK could not obtain
+// credentials, so no request reached the service.
+var ErrCredentialsUnavailable = errors.New("AWS credentials unavailable")
+
+// CredentialsUnavailable marks err with ErrCredentialsUnavailable without changing its text.
+func CredentialsUnavailable(err error) error { return classified{err, ErrCredentialsUnavailable} }
+
 // ErrUpstreamTimeout indicates that a provider gave up on the request because it took too long.
 var ErrUpstreamTimeout = errors.New("upstream service timed out")
 

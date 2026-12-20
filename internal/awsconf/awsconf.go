@@ -38,5 +38,33 @@ func Load(ctx context.Context, cfg *config.Config) (aws.Config, error) {
 			credentials.NewStaticCredentialsProvider(cfg.AWSAccessKeyID, cfg.AWSSecretKey, cfg.AWSSessionToken),
 		))
 	}
-	return awsconfig.LoadDefaultConfig(ctx, options...)
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, options...)
+	if err == nil && awsCfg.Credentials != nil {
+		awsCfg.Credentials = markedCredentials{awsCfg.Credentials}
+	}
+	return awsCfg, err
+}
+
+// markedCredentials marks every failure to obtain credentials, whichever source
+// the chain used, so that it is not taken for an answer of the called service.
+// The wrapped provider keeps caching and refreshing the credentials.
+type markedCredentials struct{ aws.CredentialsProvider }
+
+// Retrieve returns the wrapped provider's credentials, and marks its error with
+// domain.ErrCredentialsUnavailable without changing the text.
+func (m markedCredentials) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	creds, err := m.CredentialsProvider.Retrieve(ctx)
+	if err != nil {
+		return creds, domain.CredentialsUnavailable(err)
+	}
+	return creds, nil
+}
+
+// ProviderSources reports the sources of the wrapped provider, which the SDK
+// records for each request.
+func (m markedCredentials) ProviderSources() []aws.CredentialSource {
+	if source, ok := m.CredentialsProvider.(aws.CredentialProviderSource); ok {
+		return source.ProviderSources()
+	}
+	return nil
 }
