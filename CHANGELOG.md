@@ -148,6 +148,7 @@ Notable changes are grouped by release.
 - Explicit `local` requests and legacy `LOCAL` routes with `max_chunks` 1 or 2 answer from the routed document when it has that many matching chunks, instead of from higher-scoring chunks of other documents, and no longer search the whole scope again in that case. With `HOSTED_VISIBILITY_REFILL`, a top-up needed only because the visibility check removed routed chunks now counts against `HOSTED_VISIBILITY_EXTRA_REQUESTS` at these limits too. Results at `max_chunks` 3 or more are unchanged.
 - Document routes use the canonical form of a `doc_id` path value: the service-token file route returns 404 instead of 500 for a `urn:uuid:` ID, and ID-only deletion returns `doc_id` as the canonical UUID rather than the path spelling.
 - A multipart upload whose query string cannot be parsed returns 400 `invalid query parameters` before the upload is read, instead of `file field is required`.
+- Exact-ID Pinecone fetches in the default `make reconcile` orphan scan and its retired-revision check, reindex copy and verification, and the server's hosted vector sweeper split a reply that exceeds the receive limit into smaller requests instead of failing. Reindex no longer re-embeds copyable vectors within `-max-embed-calls` when such a reply fails, and the sweeper deletes residue behind it again instead of deferring the revision with the same error on every pass.
 
 ### Security
 

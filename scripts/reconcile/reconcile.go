@@ -246,14 +246,24 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 	return selected, nil
 }
 
+// fetchReferences reads the listed page by exact ID, in smaller requests when a
+// reply exceeds the receive limit, and returns references in listing order.
 func fetchReferences(ctx context.Context, idx vectorIndex, ids []string) ([]vectorRef, error) {
-	res, err := idx.FetchVectors(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("fetch vector metadata: %w", err)
+	vectors := make(map[string]*pinecone.Vector, len(ids))
+	if err := pcstore.FetchVectorsSplit(ctx, idx.FetchVectors, ids, func(_ int, _ []string, res *pinecone.FetchVectorsResponse) error {
+		if res == nil {
+			return nil
+		}
+		for id, vector := range res.Vectors {
+			vectors[id] = vector
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("fetch vector metadata: %w", pageFetchError(err))
 	}
 	refs := make([]vectorRef, 0, len(ids))
 	for _, id := range ids {
-		vector := res.Vectors[id]
+		vector := vectors[id]
 		// A vector can disappear between listing and fetching.
 		if vector == nil {
 			continue
