@@ -1272,8 +1272,8 @@ OpenAI-compatible tracing sets `gen_ai.system` and `gen_ai.provider.name` to `op
 #### OpenAI Chat Request Parameters
 
 Answer synthesis asks for the temperature given in
-[Bedrock sampling parameters](#bedrock-sampling-parameters) and for at most 1024
-answer tokens. `OPENAI_CHAT_SAMPLING` and `OPENAI_CHAT_TOKEN_LIMIT_FIELD` choose
+[Bedrock sampling parameters](#bedrock-sampling-parameters) and for at most
+[`SYNTHESIS_MAX_OUTPUT_TOKENS`](#synthesis-output-limit) output tokens. `OPENAI_CHAT_SAMPLING` and `OPENAI_CHAT_TOKEN_LIMIT_FIELD` choose
 how chat requests carry them:
 
 | Variable | Value | Sent |
@@ -1291,10 +1291,34 @@ document. A model that rejects a parameter fails each query with
 [`model_rejected`](api.md#post-query), and startup and readiness do not call the
 model.
 
-`max_completion_tokens` also counts reasoning tokens. A reasoning model can use
-the whole limit before it writes any answer text. The query then fails because
-synthesis returned no text, and an answer cut short by the limit ends with
-`finish_reason` `max_tokens`; see [POST /query](api.md#post-query) for both.
+`max_completion_tokens` also counts reasoning tokens; see
+[synthesis output limit](#synthesis-output-limit).
+
+### Synthesis Output Limit
+
+`SYNTHESIS_MAX_OUTPUT_TOKENS` limits the output tokens of each generated answer,
+on Bedrock and on OpenAI-compatible servers. Models that reason before they
+answer spend part of it on reasoning, and can spend all of it before they write
+any text. The query then fails because synthesis returned no text. Outside
+grants mode, the log names the limit. An answer cut short by the limit ends with `finish_reason`
+`max_tokens`; see [POST /query](api.md#post-query) for both. Raise the limit for
+such models.
+
+Before raising it:
+
+- Use a value that every model
+  [`SYNTHESIS_MODEL`](configuration.md#environment-variables) can route to
+  accepts. A provider can refuse a limit above the model's maximum, or an input
+  and limit that together exceed its context window, and the query answers
+  [`model_rejected`](api.md#post-query). With
+  [strict synthesis budgets](configuration.md#strict-synthesis-budgets), startup
+  checks the maximum.
+- Raise `SYNTHESIS_TIMEOUT` and `QUERY_TIMEOUT` to cover the longer generation. A
+  query that runs out of time fails with `timeout`.
+- Expect higher cost for models that use the room: providers bill generated
+  tokens, including reasoning. Bedrock also counts the whole limit against the
+  token quota when a request starts, so a high limit allows fewer parallel
+  queries.
 
 ### AWS S3 Original File Storage
 
