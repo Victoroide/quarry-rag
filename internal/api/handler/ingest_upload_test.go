@@ -88,6 +88,31 @@ func TestUploadSlotIsHeldDuringRead(t *testing.T) {
 	free()
 }
 
+func TestUploadRefusesAnUnparseableQueryBeforeAdmission(t *testing.T) {
+	limiter := extractor.NewLimiter(1, 0)
+	release, err := limiter.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	req, body := uploadRequest(t)
+	req.URL.RawQuery = "a=1;b=2"
+	read := false
+	req.Body = uploadReadCloser{uploadObservedReader{bytes.NewReader(body.Bytes()), func() { read = true }}}
+	rec := httptest.NewRecorder()
+	IngestHandler(nil, nil, nil, 20<<20, WithUploadLimiter(limiter))(rec, req)
+	if rec.Code != http.StatusBadRequest || read {
+		t.Fatalf("unparseable query: status=%d read=%v body=%s", rec.Code, read, rec.Body)
+	}
+	var response APIError
+	if decodeErr := json.Unmarshal(rec.Body.Bytes(), &response); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if response.Error != "validation" || response.Message != "invalid query parameters" {
+		t.Fatalf("response: %+v", response)
+	}
+}
+
 type uploadReadCloser struct{ uploadObservedReader }
 
 func (uploadReadCloser) Close() error { return nil }

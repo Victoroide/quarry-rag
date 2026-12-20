@@ -381,12 +381,13 @@ Acceptance runs in this order, and every step that can reveal or change shared
 state follows the authorization:
 
 1. The request body is parsed under the usual size limits. For multipart
-   requests the whole body is read before any decision, each field may appear
-   once, and query parameters never supply a field, so field order cannot change
-   what is enforced. Metadata cannot use the names that carry ownership or
-   index labels: tenant, owner, principal, incarnation, document and chunk
-   identifiers, collection, document type, the vector revision and attempt tags,
-   and the stored chunk fields. The match ignores case and covers top-level keys.
+   requests the whole body is read before any decision and the
+   [multipart field rules](api.md#variant-b-multipart-form-upload) apply, so
+   field order cannot change what is enforced. Metadata cannot use the names
+   that carry ownership or index labels: tenant, owner, principal, incarnation,
+   document and chunk identifiers, collection, document type, the vector
+   revision and attempt tags, and the stored chunk fields. The match ignores
+   case and covers top-level keys.
 2. The principal's create permission on the tenant-local collection is
    checked. Without it the request receives `403`.
 3. A server-generated UUID creates a new document. A supplied UUID is usable

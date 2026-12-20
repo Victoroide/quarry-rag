@@ -373,6 +373,32 @@ func TestOwnedMultipartRejectsRepeatedFieldsAndQueryFields(t *testing.T) {
 	require.Equal(t, []string{""}, h.store.authorized, "a query parameter cannot supply a form field")
 }
 
+func TestOwnedMultipartRefusesARepeatedFileAndAnUnparseableQuery(t *testing.T) {
+	h := newOwnedHarness(t)
+	var twoFiles bytes.Buffer
+	mw := multipart.NewWriter(&twoFiles)
+	for _, name := range []string{"first.txt", "second.txt"} {
+		part, err := mw.CreateFormFile("file", name)
+		require.NoError(t, err)
+		_, err = part.Write([]byte(ownedBody))
+		require.NoError(t, err)
+	}
+	require.NoError(t, mw.Close())
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest", &twoFiles)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := h.serve(r)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"error":"validation","message":"file field is required"}`, rec.Body.String())
+	require.Empty(t, h.store.authorized)
+
+	r = ownedUpload(t, false, []byte(ownedBody))
+	r.URL.RawQuery = "a=1;b=2"
+	rec = h.serve(r)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"error":"validation","message":"invalid query parameters"}`, rec.Body.String())
+	require.Empty(t, h.store.authorized)
+}
+
 func TestOwnedIngestRejectsReservedMetadata(t *testing.T) {
 	for _, key := range []string{
 		"tenant_id", "Tenant_ID", "document_revision", "Document_Revision",

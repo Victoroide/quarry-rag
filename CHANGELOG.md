@@ -49,6 +49,7 @@ Notable changes are grouped by release.
 - Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
 - Authorized pgvector retrieval and document-set creation check grant catalog access per document: document-set queries start from the set's members, set creation from the requested documents, and hit visibility checks, previews and document allowlists from the documents they name, instead of listing every document the principal may read; unrestricted reads no longer sort and group them. PostgreSQL migration `052_grant_catalog_access_per_document.sql` replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the set creation function in place, with identical rows, results and privileges.
 - The check for an empty readable scope no longer sorts the principal's documents. Migration `053_grant_catalog_principal_indexes.sql` adds two grant catalog indexes; writes to those tables wait while it builds, and so do authorized searches when it is applied together with migration 052.
+- Multipart uploads with the service token read `document_id` and `doc_type` only from the multipart body, as uploads with a subject already did: query parameters no longer supply or override them. A repeated `document_id` or `doc_type` field or a second `file` part now returns 400 instead of using the first. A repeated `metadata` field, which already returned 400, reports `metadata must be supplied at most once`. Send each field once as a form field.
 
 ### Fixed
 
@@ -145,6 +146,7 @@ Notable changes are grouped by release.
 - Without `DATABASE_SCHEMA`, reindex generation operations and writer thaw bind to the schema of the resolved writer gate when they take the generation lock, and name it in their vector state and generation registry statements; activation also reads running jobs and open deletions from it. A `vector_state` or `vector_generations` table placed ahead of the corpus on the search path can no longer split an activation, a verification or a thaw between two schemas, and an operation refuses when the gate and the vector state resolve to different schemas.
 - Explicit `local` requests and legacy `LOCAL` routes with `max_chunks` 1 or 2 answer from the routed document when it has that many matching chunks, instead of from higher-scoring chunks of other documents, and no longer search the whole scope again in that case. With `HOSTED_VISIBILITY_REFILL`, a top-up needed only because the visibility check removed routed chunks now counts against `HOSTED_VISIBILITY_EXTRA_REQUESTS` at these limits too. Results at `max_chunks` 3 or more are unchanged.
 - Document routes use the canonical form of a `doc_id` path value: the service-token file route returns 404 instead of 500 for a `urn:uuid:` ID, and ID-only deletion returns `doc_id` as the canonical UUID rather than the path spelling.
+- A multipart upload whose query string cannot be parsed returns 400 `invalid query parameters` before the upload is read, instead of `file field is required`.
 
 ### Security
 

@@ -149,6 +149,9 @@ func handleJSONIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 }
 
 func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker, cs domain.ChunkStore, s3Client ObjectStore, maxUploadBytes int64, opts ingestOptions) {
+	if !uploadQueryValid(rw, r) {
+		return
+	}
 	if opts.limiter != nil {
 		release, err := opts.limiter.Acquire(r.Context())
 		if err != nil {
@@ -167,14 +170,24 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 			}
 		}
 	}(r.Context())
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	if err := r.ParseMultipartForm(multipartMemoryBytes); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeJSONError(r.Context(), rw, http.StatusRequestEntityTooLarge, "validation", "request body exceeds maximum upload size")
 			return
 		}
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "file field is required")
+		return
+	}
+	files := r.MultipartForm.File["file"]
+	if len(files) != 1 {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "file field is required")
+		return
+	}
+	header := files[0]
+	file, err := header.Open()
+	if err != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "failed to read file")
 		return
 	}
 	defer func(ctx context.Context) {
@@ -201,32 +214,42 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 
-	suppliedID := r.FormValue("document_id")
+	suppliedID, _, apiErr := formField(r.MultipartForm, "document_id")
+	if apiErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+		return
+	}
 	docID, ok := ingestDocumentID(r.Context(), rw, suppliedID)
 	if !ok {
 		return
 	}
-	formDocType := r.FormValue("doc_type")
+	formDocType, _, apiErr := formField(r.MultipartForm, "doc_type")
+	if apiErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+		return
+	}
 	ftStr, fileName := string(ft), header.Filename
 	metadata := make(map[string]any)
-	if values, present := r.MultipartForm.Value["metadata"]; present {
-		if len(values) != 1 || decodeJSONObject([]byte(values[0]), &metadata) != nil {
+	rawMetadata, present, apiErr := formField(r.MultipartForm, "metadata")
+	if apiErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+		return
+	}
+	if present {
+		if decodeJSONObject([]byte(rawMetadata), &metadata) != nil {
 			writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "metadata must be a JSON object without duplicate keys or trailing data")
 			return
 		}
-		if apiErr := validateMetadata(metadata); apiErr != nil {
-			writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+		if metadataErr := validateMetadata(metadata); metadataErr != nil {
+			writeJSONError(r.Context(), rw, http.StatusBadRequest, metadataErr.Error, metadataErr.Message)
 			return
 		}
 	}
 	metadata["source_file"] = fileName
-	collection := ""
-	if values, present := r.MultipartForm.Value["collection"]; present {
-		if len(values) != 1 {
-			writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "collection must be supplied at most once")
-			return
-		}
-		collection = values[0]
+	collection, _, apiErr := formField(r.MultipartForm, "collection")
+	if apiErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+		return
 	}
 	req := IngestRequest{DocType: formDocType, Collection: collection, Metadata: metadata}
 	if apiErr := validateIngestFields(&req); apiErr != nil {
@@ -251,13 +274,13 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		}
 	}
 
-	upload, apiErr, extractErr := extractUploadText(extractCtx, opts, ft, fileData)
+	upload, uploadErr, extractErr := extractUploadText(extractCtx, opts, ft, fileData)
 	if extractErr != nil {
 		writeExtractionError(rw, r, extractErr)
 		return
 	}
-	if apiErr != nil {
-		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+	if uploadErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, uploadErr.Error, uploadErr.Message)
 		return
 	}
 	text, ocrPending, pdfExtraction := upload.text, upload.ocrPending, upload.pdf
