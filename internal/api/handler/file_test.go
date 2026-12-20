@@ -5,9 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,10 +28,12 @@ type guardedFiles struct {
 	err     error
 	guarded int
 	plain   int
+	ids     []domain.DocumentID
 }
 
-func (s *guardedFiles) WithDocumentFile(ctx context.Context, _ domain.DocumentID, sign func(context.Context, string) error) (bool, error) {
+func (s *guardedFiles) WithDocumentFile(ctx context.Context, id domain.DocumentID, sign func(context.Context, string) error) (bool, error) {
 	s.guarded++
+	s.ids = append(s.ids, id)
 	if s.err != nil || s.key == nil {
 		return false, s.err
 	}
@@ -42,16 +48,26 @@ func (s *guardedFiles) GetDocumentS3Key(context.Context, domain.DocumentID) (*st
 type unguardedFiles struct {
 	domain.ChunkStore
 	key *string
+	ids *[]domain.DocumentID
 }
 
-func (s unguardedFiles) GetDocumentS3Key(context.Context, domain.DocumentID) (*string, error) {
+func (s unguardedFiles) GetDocumentS3Key(_ context.Context, id domain.DocumentID) (*string, error) {
+	if s.ids != nil {
+		*s.ids = append(*s.ids, id)
+	}
 	return s.key, nil
 }
 
 func serveFile(t *testing.T, store domain.ChunkStore, signer FileSigner) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/documents/"+deletionTestDocument+"/file", http.NoBody)
-	req.SetPathValue("doc_id", deletionTestDocument)
+	return serveFileAt(t, deletionTestDocument, store, signer)
+}
+
+// serveFileAt requests the file route with the given spelling of the path ID.
+func serveFileAt(t *testing.T, pathID string, store domain.ChunkStore, signer FileSigner) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/documents/file", http.NoBody)
+	req.SetPathValue("doc_id", pathID)
 	rec := httptest.NewRecorder()
 	FileHandler(store, signer)(rec, req)
 	return rec
@@ -104,4 +120,84 @@ func TestFileHandlerKeepsTheLookupPathForPlainStores(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "address-for-"+key)
 	require.Equal(t, http.StatusNotFound, serveFile(t, unguardedFiles{}, signer).Code)
 	require.Equal(t, http.StatusNotFound, serveFile(t, unguardedFiles{key: &key}, nil).Code, "unconfigured file storage")
+}
+
+// documentIDSpellings lists spellings that uuid.Parse accepts for one UUID.
+var documentIDSpellings = []string{
+	deletionTestDocument,
+	strings.ToUpper(deletionTestDocument),
+	"{" + deletionTestDocument + "}",
+	"urn:uuid:" + deletionTestDocument,
+	"URN:UUID:" + strings.ToUpper(deletionTestDocument),
+}
+
+func TestFileHandlerLooksUpTheCanonicalID(t *testing.T) {
+	key := "documents/original.pdf"
+	signer := fileSignerFunc(func(context.Context, string) (string, error) { return "signed-address", nil })
+	for _, spelling := range documentIDSpellings {
+		t.Run(spelling, func(t *testing.T) {
+			guarded := &guardedFiles{key: &key}
+			rec := serveFileAt(t, spelling, guarded, signer)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, []domain.DocumentID{deletionTestDocument}, guarded.ids, "guarded lookup")
+
+			var plain []domain.DocumentID
+			rec = serveFileAt(t, spelling, unguardedFiles{key: &key, ids: &plain}, signer)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, []domain.DocumentID{deletionTestDocument}, plain, "plain lookup")
+		})
+	}
+}
+
+// FuzzPathDocumentID checks that any accepted spelling reaches handlers as the
+// canonical lower-case UUID text, and that a refused one is a 400 validation.
+func FuzzPathDocumentID(f *testing.F) {
+	for _, seed := range append([]string{"", "not-a-uuid", "urn:uuid:", "{", "\x00"}, documentIDSpellings...) {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, spelling string) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/documents/id", http.NoBody)
+		req.SetPathValue("doc_id", spelling)
+		rec := httptest.NewRecorder()
+		id, ok := pathDocumentID(rec, req)
+		if !ok {
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Contains(t, rec.Body.String(), "doc_id must be a valid UUID")
+			return
+		}
+		canonical := id.String()
+		require.Len(t, canonical, 36)
+		require.Equal(t, strings.ToLower(canonical), canonical)
+		reparsed, err := uuid.Parse(canonical)
+		require.NoError(t, err)
+		require.Equal(t, id, reparsed)
+		require.Equal(t, http.StatusOK, rec.Code, "an accepted ID writes nothing")
+	})
+}
+
+func TestFileHandlerRefusesAMalformedID(t *testing.T) {
+	store := &guardedFiles{}
+	rec := serveFileAt(t, "not-a-uuid", store, fileSignerFunc(func(context.Context, string) (string, error) { return "", nil }))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "doc_id must be a valid UUID")
+	require.Zero(t, store.guarded+store.plain)
+}
+
+func TestFileHandlerAcceptsEveryUUIDSpellingOnPostgreSQL(t *testing.T) {
+	client, err := postgres.NewClient(t.Context(), pgtest.Start(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close(context.Background()) })
+	require.NoError(t, client.RunMigrations(t.Context()))
+	signer := fileSignerFunc(func(context.Context, string) (string, error) { return "signed-address", nil })
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /documents/{doc_id}/file", FileHandler(client, signer))
+	for _, spelling := range []string{deletionTestDocument, "{" + deletionTestDocument + "}", "urn:uuid:" + deletionTestDocument} {
+		t.Run(spelling, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/documents/"+spelling+"/file", http.NoBody)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "no file stored for this document")
+		})
+	}
 }

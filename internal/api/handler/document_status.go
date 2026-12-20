@@ -8,7 +8,6 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
-	"github.com/google/uuid"
 )
 
 // DocumentStatusHandler returns a document's ingestion summary.
@@ -21,9 +20,8 @@ func DocumentStatusHandler(cs domain.ChunkStore, opts ...DocumentStatusOption) h
 		return scopedDocumentStatusHandler(cs, options)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("doc_id"))
-		if err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		id, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
@@ -106,9 +104,8 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 		if !ok {
 			return
 		}
-		id, err := uuid.Parse(r.PathValue("doc_id"))
-		if err != nil {
-			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		id, ok := pathDocumentID(w, r)
+		if !ok {
 			return
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)

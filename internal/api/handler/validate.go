@@ -2,11 +2,25 @@ package handler
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
+	"github.com/google/uuid"
 )
+
+// pathDocumentID returns the doc_id path value as a UUID, or writes 400 and
+// reports false. Handlers use only the parsed UUID, so every spelling that
+// uuid.Parse accepts names one document in stores, logs and responses.
+func pathDocumentID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue("doc_id"))
+	if err != nil {
+		writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "doc_id must be a valid UUID")
+		return uuid.UUID{}, false
+	}
+	return id, true
+}
 
 func validateDocType(value string) (string, *APIError) {
 	return validateLabel("document type", value)
