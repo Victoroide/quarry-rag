@@ -218,7 +218,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	if grantsMode {
 		logged = middleware.LoggingWithRouteTemplates(middleware.Recovery(mux))
 	}
-	return middleware.RequestID(middleware.Metrics(middleware.TracingWithRedaction(logged, deps.Config.Tracing.CaptureContent, grantsMode), deps.Metrics))
+	return middleware.ResponseDeadline(middleware.RequestID(middleware.Metrics(middleware.TracingWithRedaction(logged, deps.Config.Tracing.CaptureContent, grantsMode), deps.Metrics)))
 }
 
 // sourceUploadJournal returns the store's journal, or one that refuses every
