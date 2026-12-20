@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -269,6 +270,92 @@ func TestQueryTemporaryProviderFailures(t *testing.T) {
 					})
 				}
 			}
+		}
+	}
+}
+
+// TestQueryForwardsProviderWait checks the Retry-After of a throttled query against
+// the wait that an OpenAI-compatible provider asked for. A streamed query has sent
+// its headers when synthesis is refused, so only the error event reports it.
+func TestQueryForwardsProviderWait(t *testing.T) {
+	date := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(http.TimeFormat) }
+	tests := []struct {
+		name   string
+		header func() string
+		want   string
+	}{
+		{"no header", func() string { return "" }, "2"},
+		{"zero", func() string { return "0" }, "2"},
+		{"one second", func() string { return "1" }, "2"},
+		{"negative", func() string { return "-5" }, "2"},
+		{"text", func() string { return "soon" }, "2"},
+		{"a date in the past", func() string { return date(-45 * time.Second) }, "2"},
+		{"thirty seconds", func() string { return "30" }, "30"},
+		{"the upper bound", func() string { return "120" }, "120"},
+		{"above the bound", func() string { return "121" }, "120"},
+		{"a day", func() string { return "86400" }, "120"},
+		{"above 64 bits", func() string { return "99999999999999999999" }, "120"},
+	}
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, call := range []string{"embedding", "synthesis"} {
+			for _, stream := range []bool{false, true} {
+				for _, tc := range tests {
+					t.Run(fmt.Sprintf("%d/%s/stream=%t/%s", status, call, stream, tc.name), func(t *testing.T) {
+						var requests atomic.Int32
+						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+							requests.Add(1)
+							if header := tc.header(); header != "" {
+								w.Header().Set("Retry-After", header)
+							}
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(status)
+							_, _ = fmt.Fprintf(w, `{"error":{"message":%q}}`, privateProviderDetail)
+						}))
+						t.Cleanup(server.Close)
+						h := failureHandler(t, "openai", call, server.URL, 1)
+						rec, logs := rejectedQuery(t, h, stream, false)
+						eventStream := stream && call == "synthesis"
+						retry := rec.Header().Get("Retry-After")
+						if !eventStream {
+							require.Equal(t, tc.want, retry)
+						}
+						requireProviderAnswer(t, rec, providerAnswer{http.StatusServiceUnavailable, retry, throttledBody}, eventStream)
+						require.EqualValues(t, 1, requests.Load(), "one provider request")
+						require.Equal(t, "upstream_throttled", loggedAPIError(t, logs))
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestQueryForwardsProviderDate bounds the answer by the time that was left when the
+// provider sent the date and when the answer was complete.
+func TestQueryForwardsProviderDate(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, tc := range []struct {
+			call   string
+			stream bool
+		}{{"embedding", false}, {"embedding", true}, {"synthesis", false}} {
+			t.Run(fmt.Sprintf("%d/%s/stream=%t", status, tc.call, tc.stream), func(t *testing.T) {
+				sent := make(chan time.Time, 2)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					now := time.Now()
+					sent <- now
+					w.Header().Set("Retry-After", now.Add(45*time.Second).UTC().Format(http.TimeFormat))
+					w.WriteHeader(status)
+				}))
+				t.Cleanup(server.Close)
+				rec, _ := rejectedQuery(t, failureHandler(t, "openai", tc.call, server.URL, 1), tc.stream, false)
+				answered := time.Now()
+				asked := <-sent
+				until := asked.Add(45 * time.Second).Truncate(time.Second)
+				seconds := func(left time.Duration) int { return int((left + time.Second - 1) / time.Second) }
+				got, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+				require.NoError(t, err)
+				require.LessOrEqual(t, got, seconds(until.Sub(asked)))
+				require.GreaterOrEqual(t, got, seconds(until.Sub(answered)))
+			})
 		}
 	}
 }

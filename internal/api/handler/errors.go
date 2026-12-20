@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -79,7 +80,7 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 		// The SDK has retried the credential service, and no request reached the provider.
 		return http.StatusInternalServerError, "", APIError{Error: "pipeline", Message: "query processing failed"}
 	case isUpstreamThrottled(err):
-		return http.StatusServiceUnavailable, "2", APIError{Error: "upstream_throttled", Message: "upstream service is busy"}
+		return http.StatusServiceUnavailable, throttledRetryAfter(err), APIError{Error: "upstream_throttled", Message: "upstream service is busy"}
 	case isUpstreamTimeout(err):
 		return http.StatusGatewayTimeout, "", APIError{Error: "timeout", Message: "query processing timed out"}
 	case errors.Is(err, domain.ErrEmbeddingRejected):
@@ -97,6 +98,13 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 	default:
 		return http.StatusInternalServerError, "", APIError{Error: "pipeline", Message: "query processing failed"}
 	}
+}
+
+// throttledRetryAfter returns the wait the provider asked for in whole seconds, rounded
+// up, between two seconds and two minutes. Without one it is two seconds.
+func throttledRetryAfter(err error) string {
+	wait := min(max(domain.ThrottledWait(err), 2*time.Second), 2*time.Minute)
+	return strconv.Itoa(int((wait + time.Second - 1) / time.Second))
 }
 
 // isUpstreamThrottled reports whether a provider is at capacity, over a quota or
