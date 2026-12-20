@@ -301,6 +301,10 @@ func mayNameMakeControlVariable(name string) bool {
 	return isMakeControlVariable(name) || strings.ContainsAny(name, "$`)}")
 }
 
+// backgroundProblem is the problem of a make call or gate command that a lone
+// "&" runs in the background, so that its exit status is lost.
+const backgroundProblem = "runs in the background, so its exit status is lost"
+
 func controlVariableProblem(name string) string {
 	return fmt.Sprintf("sets %s, which the guard does not read", name)
 }
@@ -313,7 +317,8 @@ var shellPrefixWords = []string{"!", "{", "if", "then", "elif", "else", "while",
 var shellDeclarations = []string{"export", "declare", "typeset", "readonly", "local"}
 
 // trimShellPrefix returns words without the prefix words, function headers,
-// "name()", "name ()" or "function name", and case patterns before the command.
+// "name()", "name ()" or "function name", case patterns, and redirections
+// before the command.
 // The shell reads "(" and ")" as operators, so a header or a pattern may be
 // glued to the word that follows it.
 func trimShellPrefix(words []string) []string {
@@ -322,6 +327,13 @@ func trimShellPrefix(words []string) []string {
 		header := strings.Index(words[0], "()")
 		pattern := casePatternEnd(words[0])
 		switch {
+		case isRedirectionWord(words[0]):
+			// A redirection may stand before the command name; an operator
+			// written alone takes the next word as its target.
+			if redirectionTakesNextWord(words[0]) && len(words) > 1 {
+				words = words[1:]
+			}
+			words = words[1:]
 		case slices.Contains(shellPrefixWords, words[0]):
 			words = words[1:]
 		case open > 0 && slices.Contains(shellPrefixWords, words[0][:open]):
@@ -357,6 +369,30 @@ func trimShellPrefix(words []string) []string {
 	return words
 }
 
+// isRedirectionWord reports whether word starts with a redirection operator:
+// optional digits and then ">" or "<", or bash's "&>".
+func isRedirectionWord(word string) bool {
+	rest := strings.TrimLeft(word, "0123456789")
+	return strings.HasPrefix(rest, ">") || strings.HasPrefix(rest, "<") || strings.HasPrefix(word, "&>")
+}
+
+// redirectionOperators are the redirection operators, longest first where one
+// starts another.
+var redirectionOperators = []string{"&>>", "&>", "<<<", "<<-", "<<", "<>", ">>", ">&", ">|", "<&", ">", "<"}
+
+// redirectionTakesNextWord reports whether the redirection word is an operator
+// that its target does not follow in the same word: ">" or "2>>", but not ">f",
+// "2>&1" or "<&-".
+func redirectionTakesNextWord(word string) bool {
+	rest := strings.TrimLeft(word, "0123456789")
+	for _, operator := range redirectionOperators {
+		if after, ok := strings.CutPrefix(rest, operator); ok {
+			return after == ""
+		}
+	}
+	return false
+}
+
 // cutFirstWord returns words without the first n bytes of the first word, and
 // without that word when nothing is left of it.
 func cutFirstWord(words []string, n int) []string {
@@ -388,7 +424,8 @@ func casePatternEnd(word string) int {
 // commandControlVariables returns the variables that cmd sets and that may be
 // make control variables (mayNameMakeControlVariable), through a leading
 // assignment, an env wrapper or a declaration builtin, and reports whether cmd
-// runs make.
+// runs make. dash reads "&>" as "&" and a redirection, so the words from an
+// "&>" word on are read as a command too.
 func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
 	var assigned []string
 	for _, word := range cmd.assigns {
@@ -415,7 +452,16 @@ func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
 			names = append(names, name)
 		}
 	}
-	return names, isMakeCommand(command)
+	// dash reads "&>" as a background "&" and a redirection, so the words from
+	// there on are a command of their own.
+	if k := slices.IndexFunc(cmd.words[min(1, len(cmd.words)):], func(word string) bool {
+		return strings.HasPrefix(word, "&>")
+	}); k >= 0 {
+		more, runs := commandControlVariables(shellCommand{words: cmd.words[k+1:]})
+		names = append(names, more...)
+		runsMake = runsMake || runs
+	}
+	return names, runsMake || isMakeCommand(command)
 }
 
 // controlSetting is a make control variable and the first command of a script
@@ -736,12 +782,18 @@ func expandMakeTarget(makefile, target string, running []string) (commands [][]s
 	for _, set := range settings {
 		problems = append(problems, fmt.Sprintf("make target %q %s", target, controlVariableProblem(set.name)))
 	}
-	for _, cmd := range recipeCommands {
+	for i, cmd := range recipeCommands {
 		written := cmd.words
 		if len(written) == 0 {
 			continue
 		}
 		words, _, problem := unwrapCommandAssignments(written)
+		if andOrListBackgrounded(recipeCommands, i) {
+			if isMakeCommand(words) {
+				problems = append(problems, fmt.Sprintf("make target %q runs %q, which %s", target, strings.Join(written, " "), backgroundProblem))
+			}
+			continue
+		}
 		if problem != "" {
 			// A command that runs in another directory is no command of this
 			// module, but a recursive make there cannot be followed.
@@ -1941,6 +1993,9 @@ func TestMakeTargetCommandsRefuseControlVariables(t *testing.T) {
 		{name: "a recipe with an export in a spaced function", makefile: "ci:\n\tf () { export MAKEFLAGS=-n; }; f; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
 		{name: "a recipe with an export glued to a case pattern", makefile: "ci:\n\tcase x in x)export MAKEFLAGS=-n;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
 		{name: "a recipe with an export glued to a function header", makefile: "ci:\n\tf(){ export MAKEFLAGS=-n; }; f; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export after a background job", makefile: "ci:\n\ttrue & export MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export after &> as dash reads it", makefile: "ci:\n\ttrue &>/dev/null export MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an export after a redirection", makefile: "ci:\n\t>/dev/null export MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
 		{name: "a plain variable", makefile: "FUZZTIME ?= 30s\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a plain export", makefile: "export FUZZTIME\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a bare export", makefile: "export\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
@@ -1999,6 +2054,156 @@ func TestMakeTargetCommandsRefuseAnUnknownShell(t *testing.T) {
 			commands, problems := makeTargetCommands(tt.makefile, "vet")
 			require.Empty(t, commands)
 			require.Equal(t, tt.want, problems)
+		})
+	}
+}
+
+func TestTrimShellPrefixDropsRedirections(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		words []string
+		want  []string
+	}{
+		{name: "a redirection with its target", words: []string{">/dev/null", "export", "X=1"}, want: []string{"export", "X=1"}},
+		{name: "a numbered redirection", words: []string{"2>/dev/null", "X=1", "make"}, want: []string{"X=1", "make"}},
+		{name: "an operator and its target", words: []string{">", "/dev/null", "export", "X=1"}, want: []string{"export", "X=1"}},
+		{name: "a numbered operator and its target", words: []string{"2>>", "log", "make"}, want: []string{"make"}},
+		{name: "both streams", words: []string{"&>", "log", "make"}, want: []string{"make"}},
+		{name: "both streams glued to the target", words: []string{"&>>log", "make"}, want: []string{"make"}},
+		{name: "a here-string operator and its word", words: []string{"<<<", "x", "make"}, want: []string{"make"}},
+		{name: "a descriptor duplication holds its target", words: []string{"2>&1", "export", "X=1"}, want: []string{"export", "X=1"}},
+		{name: "a descriptor duplication to a descriptor", words: []string{">&2", "export", "X=1"}, want: []string{"export", "X=1"}},
+		{name: "a descriptor close", words: []string{"<&-", "export", "X=1"}, want: []string{"export", "X=1"}},
+		{name: "a duplication operator and its target", words: []string{">&", "2", "make"}, want: []string{"make"}},
+		{name: "two redirections", words: []string{">/dev/null", "2>&1", "make"}, want: []string{"make"}},
+		{name: "a redirection after the command stays", words: []string{"make", ">/dev/null"}, want: []string{"make", ">/dev/null"}},
+		{name: "a redirection that ends the words", words: []string{">"}, want: nil},
+		{name: "no redirection", words: []string{"export", "X=1"}, want: []string{"export", "X=1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := trimShellPrefix(tt.words)
+			if len(tt.want) == 0 {
+				require.Empty(t, got)
+				return
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestMakeTargetCommandsCountABackgroundedListForNothing(t *testing.T) {
+	const vet = "vet:\n\tgo vet ./...\n"
+	for _, tt := range []struct {
+		name         string
+		makefile     string
+		target       string
+		wantProblems []string
+		wantCommands [][]string
+	}{
+		{
+			name:         "a backgrounded recursive make is a problem",
+			makefile:     "ci:\n\t$(MAKE) vet &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "$(MAKE) vet", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:         "a recursive make backgrounded with a descriptor duplication",
+			makefile:     "ci:\n\t$(MAKE) vet 2>&1 &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "$(MAKE) vet 2>&1", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:     "a backgrounded recipe command counts for nothing",
+			makefile: "vet:\n\tgo vet ./... &\n",
+			target:   "vet",
+		},
+		{
+			name:         "a backgrounded brace group holds a recursive make",
+			makefile:     "ci:\n\t{ $(MAKE) vet; } &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "{ $(MAKE) vet", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:         "a backgrounded subshell holds a recursive make",
+			makefile:     "ci:\n\t($(MAKE) vet; true) &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "($(MAKE) vet", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:         "a backgrounded redirected subshell holds a recursive make",
+			makefile:     "ci:\n\t($(MAKE) vet; true) >log 2>&1 &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "($(MAKE) vet", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:         "a redirected subshell after a recursive make runs here",
+			makefile:     "ci:\n\t$(MAKE) vet && (true; true) >log; true\n" + vet,
+			target:       "ci",
+			wantCommands: [][]string{{"go", "vet", "./..."}, {"true"}, {"true)", ">log"}, {"true"}},
+		},
+		{
+			name:         "a backgrounded one-command subshell holds a recursive make",
+			makefile:     "ci:\n\t($(MAKE) vet) &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "($(MAKE) vet)", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:         "a wrapped recursive make in the background",
+			makefile:     "ci:\n\tnice $(MAKE) vet &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "nice $(MAKE) vet", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:         "a backgrounded group in an and-or list holds a recursive make",
+			makefile:     "ci:\n\t{ $(MAKE) vet; } && true &\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`make target "ci" runs "{ $(MAKE) vet", which runs in the background, so its exit status is lost`},
+		},
+		{
+			name:     "a backgrounded brace group counts for nothing",
+			makefile: "vet:\n\t{ go vet ./...; } &\n",
+			target:   "vet",
+		},
+		{
+			name:     "a backgrounded subshell counts for nothing",
+			makefile: "vet:\n\t(go vet ./...; true) &\n",
+			target:   "vet",
+		},
+		{
+			name:     "a backgrounded nested group counts for nothing",
+			makefile: "vet:\n\t{ { go vet ./...; }; } &\n",
+			target:   "vet",
+		},
+		{
+			name:         "a brace group that runs here counts",
+			makefile:     "ci:\n\t{ $(MAKE) vet; }; sleep 1 &\n" + vet,
+			target:       "ci",
+			wantCommands: [][]string{{"go", "vet", "./..."}},
+		},
+		{
+			name:         "a command after a background job runs here",
+			makefile:     "ci:\n\tsleep 1 & $(MAKE) vet\n" + vet,
+			target:       "ci",
+			wantCommands: [][]string{{"go", "vet", "./..."}},
+		},
+		{
+			name:         "a recipe command ahead of a background job counts",
+			makefile:     "ci:\n\tgo vet ./...; sleep 1 &\n",
+			target:       "ci",
+			wantCommands: [][]string{{"go", "vet", "./..."}},
+		},
+		{
+			name:         "a descriptor duplication is no background job",
+			makefile:     "ci:\n\tgo vet ./... 2>&1\n\t$(MAKE) vet >&2\n" + vet,
+			target:       "ci",
+			wantProblems: []string{`unknown make target ">&2"`},
+			wantCommands: [][]string{{"go", "vet", "./...", "2>&1"}, {"go", "vet", "./..."}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commands, problems := makeTargetCommands(tt.makefile, tt.target)
+			require.Equal(t, tt.wantProblems, problems)
+			require.Equal(t, tt.wantCommands, commands)
 		})
 	}
 }
