@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,10 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 	data []byte
 } {
 	t.Helper()
+	scripts, err := os.ReadFile("testdata/scripts.doc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	xml := `<w:document xmlns:w="` + docxWordNamespace + `"><w:body><w:p><w:r><w:t>Document preservation requires stable storage.</w:t></w:r></w:p></w:body></w:document>`
 	return []struct {
 		name string
@@ -80,6 +85,9 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 		{"document.doc", docFixture(t, docCompressedPiece(t, "Para one.\rPara two\x0bline\r\r\x0c\x07cell\x07\x07after\r"))},
 		{"document.doc", docFixture(t, docUnicodePiece("Document preservation 世界 🌍."))},
 		{"document.doc", buildCFB(t, []cfbStream{{name: "WordDocument", data: bytes.Repeat([]byte("x"), 512)}}, cfbOptions{cyclic: true})},
+		{"document.doc", scripts},
+		{"document.doc", docMalformedScripts(t, func(page []byte) { page[511] = 102 })},
+		{"document.doc", docMalformedScripts(t, func(page []byte) { page[4*4+1] = 1 })},
 		{"document.txt", []byte("Plain text 世界 🌍")},
 		{"document.md", []byte("# Document\nReadable text with a paragraph.")},
 		{"document.txt", []byte("\xef\xbb\xbfReadable plain text")},

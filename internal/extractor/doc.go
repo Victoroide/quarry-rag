@@ -7,15 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/richardlehane/mscfb"
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/encoding/unicode"
+	xunicode "golang.org/x/text/encoding/unicode"
 )
 
 // ErrEncryptedDocument indicates that the document requires decryption.
@@ -65,12 +68,16 @@ func (e *docExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 	if err != nil {
 		return "", err
 	}
-	var decodedBytes int
-	raw, err := pieces.decode(ctx, fib.parts[docBody], &decodedBytes)
+	scripts, err := readDOCScripts(ctx, wordData, tableData, fib)
 	if err != nil {
 		return "", err
 	}
-	body, err := cleanDOCText(ctx, raw, false)
+	var decodedBytes int
+	raw, changes, err := pieces.decode(ctx, fib.parts[docBody], scripts, &decodedBytes)
+	if err != nil {
+		return "", err
+	}
+	body, err := cleanDOCText(ctx, raw, changes, false)
 	if err != nil {
 		return "", err
 	}
@@ -81,7 +88,7 @@ func (e *docExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 			if err != nil {
 				return "", err
 			}
-			if err := idx.extract(ctx, stories, fib.parts[idx.part], pieces, e.stories, &decodedBytes, &out); err != nil {
+			if err := idx.extract(ctx, stories, fib.parts[idx.part], pieces, scripts, e.stories, &decodedBytes, &out); err != nil {
 				return "", err
 			}
 		}
@@ -363,23 +370,38 @@ func (pieces docPieces) firstPiece(cp uint32) int {
 	return sort.Search(pieces.count, func(i int) bool { return pieces.cp(i+1) > cp })
 }
 
-func (pieces docPieces) decode(ctx context.Context, span docCPRange, decodedBytes *int) (string, error) {
+// docAlignChange is an offset in decoded text where the alignment changes to
+// align. Text starts at the baseline.
+type docAlignChange struct {
+	offset uint32
+	align  wordAlign
+}
+
+// docTextDecoder collects the text of consecutive pieces.
+type docTextDecoder struct {
+	text         strings.Builder
+	changes      []docAlignChange
+	pending      uint16 // High surrogate at the end of the last part.
+	decodedBytes *int
+	compressed   *encoding.Decoder
+	utf16        *encoding.Decoder
+}
+
+// decode returns the text of span and the points where the alignment set by
+// scripts changes. It splits each piece at the boundaries of the script runs, and
+// a character that contains a boundary keeps the alignment of its first byte.
+func (pieces docPieces) decode(ctx context.Context, span docCPRange, scripts []docScriptRun, decodedBytes *int) (string, []docAlignChange, error) {
 	if int64(*decodedBytes)+int64(span.end-span.start) > domain.MaxContentBytes {
-		return "", ErrContentTooLarge
+		return "", nil, ErrContentTooLarge
 	}
-	var text strings.Builder
-	var pending uint16
-	appendRune := func(r rune) error {
-		*decodedBytes += utf8.RuneLen(r)
-		if err := checkTextLimit(*decodedBytes); err != nil {
-			return err
-		}
-		text.WriteRune(r)
-		return nil
+	out := docTextDecoder{
+		decodedBytes: decodedBytes,
+		compressed:   charmap.Windows1252.NewDecoder(),
+		utf16:        xunicode.UTF16(xunicode.LittleEndian, xunicode.IgnoreBOM).NewDecoder(),
 	}
 	for i := pieces.firstPiece(span.start); i < pieces.count && pieces.cp(i) < span.end; i++ {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		cp := pieces.cp(i)
 		start, end := max(span.start, cp), min(span.end, pieces.cp(i+1))
@@ -387,53 +409,110 @@ func (pieces docPieces) decode(ctx context.Context, span docCPRange, decodedByte
 			continue
 		}
 		if err := checkTextLimit(*decodedBytes + int(end-start)); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		offset, width := pieces.location(i)
-		piece := pieces.word[offset+width*uint64(start-cp) : offset+width*uint64(end-cp)]
-		if pending != 0 {
-			r := utf8.RuneError
-			if width == 2 {
-				low := binary.LittleEndian.Uint16(piece)
-				if low >= 0xDC00 && low <= 0xDFFF {
-					r = utf16.DecodeRune(rune(pending), rune(low))
-					piece = piece[2:]
+		from, to := offset+width*uint64(start-cp), offset+width*uint64(end-cp)
+		next := sort.Search(len(scripts), func(i int) bool { return uint64(scripts[i].end) > from })
+		for from < to {
+			if err := ctx.Err(); err != nil {
+				return "", nil, err
+			}
+			align, boundary := wordBaseline, to
+			for next < len(scripts) && uint64(scripts[next].end) <= from {
+				next++
+			}
+			if next < len(scripts) {
+				run := scripts[next]
+				if uint64(run.start) <= from {
+					align, boundary = run.align, uint64(run.end)
+				} else {
+					boundary = uint64(run.start)
 				}
 			}
-			pending = 0
-			if err := appendRune(r); err != nil {
-				return "", err
+			boundary += (boundary - from) % width
+			boundary = min(boundary, to)
+			if err := out.write(pieces.word[from:boundary], width, align); err != nil {
+				return "", nil, err
 			}
-		}
-		decoder := charmap.Windows1252.NewDecoder()
-		if width == 2 && len(piece) != 0 {
-			high := binary.LittleEndian.Uint16(piece[len(piece)-2:])
-			if high >= 0xD800 && high <= 0xDBFF {
-				pending = high
-				piece = piece[:len(piece)-2]
-			}
-			decoder = unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewDecoder()
-		}
-		decoded, err := decoder.Bytes(piece)
-		if err != nil {
-			return "", errDOCCorrupt
-		}
-		*decodedBytes += len(decoded)
-		if err := checkTextLimit(*decodedBytes); err != nil {
-			return "", err
-		}
-		text.Write(decoded)
-	}
-	if pending != 0 {
-		if err := appendRune(utf8.RuneError); err != nil {
-			return "", err
+			from = boundary
 		}
 	}
-	return text.String(), nil
+	if err := out.flush(utf8.RuneError); err != nil {
+		return "", nil, err
+	}
+	return out.text.String(), out.changes, nil
 }
 
-func cleanDOCText(ctx context.Context, text string, completeFields bool) (string, error) {
+// write decodes part, which holds whole characters of width bytes in align.
+func (d *docTextDecoder) write(part []byte, width uint64, align wordAlign) error {
+	if d.pending != 0 {
+		r := utf8.RuneError
+		if width == 2 {
+			low := binary.LittleEndian.Uint16(part)
+			if low >= 0xDC00 && low <= 0xDFFF {
+				r = utf16.DecodeRune(rune(d.pending), rune(low))
+				part = part[2:]
+			}
+		}
+		if err := d.flush(r); err != nil {
+			return err
+		}
+	}
+	if len(part) == 0 {
+		return nil
+	}
+	current := wordBaseline
+	if len(d.changes) > 0 {
+		current = d.changes[len(d.changes)-1].align
+	}
+	if align != current {
+		// The text limit keeps the offset far below the mask.
+		offset := uint32(d.text.Len() & math.MaxInt32)
+		d.changes = append(d.changes, docAlignChange{offset: offset, align: align})
+	}
+	decoder := d.compressed
+	if width == 2 {
+		decoder = d.utf16
+		high := binary.LittleEndian.Uint16(part[len(part)-2:])
+		if high >= 0xD800 && high <= 0xDBFF {
+			d.pending = high
+			part = part[:len(part)-2]
+		}
+	}
+	decoded, err := decoder.Bytes(part)
+	if err != nil {
+		return errDOCCorrupt
+	}
+	*d.decodedBytes += len(decoded)
+	if err := checkTextLimit(*d.decodedBytes); err != nil {
+		return err
+	}
+	d.text.Write(decoded)
+	return nil
+}
+
+// flush writes r in place of the pending surrogate, if there is one.
+func (d *docTextDecoder) flush(r rune) error {
+	if d.pending == 0 {
+		return nil
+	}
+	d.pending = 0
+	*d.decodedBytes += utf8.RuneLen(r)
+	if err := checkTextLimit(*d.decodedBytes); err != nil {
+		return err
+	}
+	d.text.WriteRune(r)
+	return nil
+}
+
+// cleanDOCText returns the visible text with its paragraphs and cells. changes
+// holds the points where the alignment of text changes. Where the alignment of
+// visible text changes, it writes the scriptMark, or a space between two digits.
+func cleanDOCText(ctx context.Context, text string, changes []docAlignChange, completeFields bool) (string, error) {
 	var result strings.Builder
+	var last rune // Last rune written, with the alignment it has.
+	align, lastAlign := wordBaseline, wordBaseline
 	var fields []bool
 	hidden := 0
 	paragraphBreak := false
@@ -444,6 +523,10 @@ func cleanDOCText(ctx context.Context, text string, completeFields bool) (string
 				return "", err
 			}
 			nextContextCheck = offset + 4096
+		}
+		for len(changes) > 0 && int(changes[0].offset) <= offset {
+			align = changes[0].align
+			changes = changes[1:]
 		}
 		switch character {
 		case 0x13:
@@ -483,24 +566,38 @@ func cleanDOCText(ctx context.Context, text string, completeFields bool) (string
 		}
 		if paragraphBreak {
 			paragraphBreak = false
-			if !strings.HasSuffix(result.String(), "\n") {
+			if last != '\n' {
 				result.WriteByte('\n')
 			}
 			result.WriteByte('\n')
+			last = '\n'
 		}
 		switch character {
 		case 0x0B:
-			result.WriteByte('\n')
+			character = '\n'
 		case 0x07:
-			result.WriteByte('\t')
+			character = '\t'
 		case 0x1E:
-			result.WriteByte('-')
+			character = '-'
 		default:
 			if character < 0x20 {
 				character = ' '
 			}
-			result.WriteRune(character)
 		}
+		if align != lastAlign {
+			mark := scriptMark(align, last, character)
+			if mark == 0 && unicode.IsDigit(last) && unicode.IsDigit(character) {
+				mark = ' '
+			}
+			if mark != 0 {
+				if err := checkTextLimit(result.Len() + 1); err != nil {
+					return "", err
+				}
+				result.WriteByte(mark)
+			}
+		}
+		result.WriteRune(character)
+		last, lastAlign = character, align
 		if err := checkTextLimit(result.Len()); err != nil {
 			return "", err
 		}

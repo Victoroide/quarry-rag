@@ -201,7 +201,7 @@ func FuzzDOCStoryPLC(f *testing.F) {
 			if err != nil {
 				return
 			}
-			if err := index.extract(t.Context(), storyPLC, fib.parts[index.part], pieces, selected, &decodedBytes, &out); err != nil {
+			if err := index.extract(t.Context(), storyPLC, fib.parts[index.part], pieces, nil, selected, &decodedBytes, &out); err != nil {
 				return
 			}
 		}
