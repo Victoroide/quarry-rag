@@ -220,7 +220,7 @@ func (pieces docPieces) codeUnit(cp uint32) uint16 {
 	return binary.LittleEndian.Uint16(pieces.word[offset:])
 }
 
-func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRange, pieces docPieces, selected DOCStories, decodedBytes *int, out *docStoryOutput) error {
+func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRange, pieces docPieces, scripts []docScriptRun, selected DOCStories, decodedBytes *int, out *docStoryOutput) error {
 	if part.start == part.end {
 		return nil
 	}
@@ -251,7 +251,7 @@ func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRang
 		if start == end {
 			continue
 		}
-		raw, err := pieces.decode(ctx, docCPRange{start, end}, decodedBytes)
+		raw, changes, err := pieces.decode(ctx, docCPRange{start, end}, scripts, decodedBytes)
 		if err != nil {
 			return err
 		}
@@ -259,9 +259,9 @@ func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRang
 			return errDOCCorrupt
 		}
 		if idx.mark != 0 {
-			raw = strings.TrimPrefix(raw, string(rune(idx.mark)))
+			raw, changes = trimDOCMark(raw, changes, idx.mark)
 		}
-		cleaned, err := cleanDOCText(ctx, raw, true)
+		cleaned, err := cleanDOCText(ctx, raw, changes, true)
 		if err != nil {
 			return err
 		}
@@ -270,6 +270,22 @@ func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRang
 		}
 	}
 	return nil
+}
+
+// trimDOCMark removes the one-byte mark that starts a story and moves the
+// alignment changes with the text after it.
+func trimDOCMark(raw string, changes []docAlignChange, mark uint16) (string, []docAlignChange) {
+	text, found := strings.CutPrefix(raw, string(rune(mark)))
+	if !found {
+		return raw, changes
+	}
+	for i := range changes {
+		// A change at the mark itself applies from the start of the text.
+		if changes[i].offset > 0 {
+			changes[i].offset--
+		}
+	}
+	return text, changes
 }
 
 type docStoryOutput struct {

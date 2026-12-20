@@ -229,7 +229,7 @@ func TestDOCEmptyParagraphsYieldOneBlankLine(t *testing.T) {
 		{"hidden field code between marks", "A\r\x13 TOC\r\x15\rB\r", "A\n\nB"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := cleanDOCText(t.Context(), tc.text, true)
+			got, err := cleanDOCText(t.Context(), tc.text, nil, true)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
@@ -459,7 +459,7 @@ func FuzzDOCFIBAndPieces(f *testing.F) {
 		}
 		var decodedBytes int
 		for _, part := range fib.parts {
-			got, err := pieces.decode(t.Context(), part, &decodedBytes)
+			got, _, err := pieces.decode(t.Context(), part, nil, &decodedBytes)
 			if err != nil {
 				return
 			}
