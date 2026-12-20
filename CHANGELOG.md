@@ -160,6 +160,7 @@ Notable changes are grouped by release.
 - A multipart upload whose query string cannot be parsed returns 400 `invalid query parameters` before the upload is read, instead of `file field is required`.
 - Exact-ID Pinecone fetches in the default `make reconcile` orphan scan and its retired-revision check, reindex copy and verification, and the server's hosted vector sweeper split a reply that exceeds the receive limit into smaller requests instead of failing. Reindex no longer re-embeds copyable vectors within `-max-embed-calls` when such a reply fails, and the sweeper deletes residue behind it again instead of deferring the revision with the same error on every pass.
 - A response is no longer lost when the request body or the work before the response takes longer than `HTTP_WRITE_TIMEOUT`, which now starts with the first byte of the response. Uploads over slow links or with long extraction, JSON ingestion and queries whose bodies arrive slowly, and deletions longer than the write timeout took effect while the client saw a closed connection, and a retry without `document_id` could store a second document.
+- An upload that is not accepted as a new document is answered before the service removes its source object from S3. The client no longer waits up to 10 seconds when S3 is slow, and a short `HTTP_WRITE_TIMEOUT` no longer loses the response. These responses close the connection. With `SOURCE_UPLOAD_JOURNAL=true` nothing changes.
 
 ### Security
 

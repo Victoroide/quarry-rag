@@ -278,7 +278,8 @@ A configured source store must accept the original file before a new document
 is accepted. In collection mode, the service can resolve an explicit UUID or a
 shared match before uploading a source. Each PUT uses a unique object key.
 Cleanup uses best-effort deletion for objects confirmed unused and retains
-objects when ownership is uncertain. With the
+objects when ownership is uncertain. The response is sent before that
+cleanup, with `Connection: close`. With the
 [source upload journal](deployment.md#source-upload-journal), an upload that
 acceptance never adopts is reclaimed later instead of being retained.
 
