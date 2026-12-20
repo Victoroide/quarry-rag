@@ -402,8 +402,11 @@ Paragraph marks and page or section breaks become a blank line, and
 consecutive empty paragraphs yield one. Line breaks become newlines. Table
 cell and row-end marks become tabs, because the text does not distinguish a
 row end from an empty cell, so the rows of a table share one paragraph.
-Superscript and subscript formatting is not read, so 10 with a raised 2 reads
-`102`.
+Superscript and subscript formatting set on characters uses the marks of
+[DOCX extraction](#docx-story-selection), so 10 with a raised 2 reads `10^2`.
+Alignment from a character style, formatting stored by fast saves and raised or
+lowered text are not read, and character formatting that cannot be read leaves
+the text as written.
 
 Changes to `DOC_STORIES` apply to subsequent uploads. Existing documents continue
 to serve their indexed text. If the extracted text is identical after a profile
