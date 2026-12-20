@@ -31,6 +31,7 @@ func TestOpenAIProfileSeparatesProviderFailures(t *testing.T) {
 		{"unknown validation", `{"error":{"code":"invalid_model","message":"private upstream text"}}`, http.StatusBadRequest, nil},
 		{"denial", `{"error":{"code":"context_length_exceeded","message":"private upstream text"}}`, http.StatusForbidden, domain.ErrEmbeddingDenied},
 		{"throttling", `{"error":{"code":"context_length_exceeded","message":"private upstream text"}}`, http.StatusTooManyRequests, domain.ErrUpstreamThrottled},
+		{"timeout", `{"error":{"code":"context_length_exceeded","message":"private upstream text"}}`, http.StatusGatewayTimeout, domain.ErrUpstreamTimeout},
 		{"dimension mismatch", `{"data":[{"index":0,"embedding":[1]}]}`, http.StatusOK, ErrInvalidEmbedding},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -329,6 +329,34 @@ func TestQueryStrictBudgetErrorsBeforeFirstSSEFrame(t *testing.T) {
 			wantRetry:  "2",
 		},
 		{
+			name:  "unavailable count maps to 503 Retry-After 2 before SSE",
+			model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+			countFn: func(context.Context, string, string, []brtypes.Message, int) (llm.CountResult, error) {
+				return llm.CountResult{}, fmt.Errorf("%w: %w", llm.ErrProviderCountFailed, &smithy.GenericAPIError{Code: "ServiceUnavailableException", Message: "unavailable"})
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantError:  "upstream_throttled",
+			wantRetry:  "2",
+		},
+		{
+			name:  "timed out count maps to 504 before SSE",
+			model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+			countFn: func(context.Context, string, string, []brtypes.Message, int) (llm.CountResult, error) {
+				return llm.CountResult{}, fmt.Errorf("%w: %w", llm.ErrProviderCountFailed, awsResponseError(http.StatusRequestTimeout, &smithy.GenericAPIError{Code: "ModelTimeoutException", Message: "timed out"}))
+			},
+			wantStatus: http.StatusGatewayTimeout,
+			wantError:  "timeout",
+		},
+		{
+			name:  "denied count stays 502 before SSE",
+			model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+			countFn: func(context.Context, string, string, []brtypes.Message, int) (llm.CountResult, error) {
+				return llm.CountResult{}, fmt.Errorf("%w: %w", llm.ErrProviderCountFailed, awsResponseError(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "denied"}))
+			},
+			wantStatus: http.StatusBadGateway,
+			wantError:  "synthesis",
+		},
+		{
 			name:    "count deadline exceeded maps to 504 before SSE",
 			model:   "us.anthropic.claude-haiku-4-5-20251001-v1:0",
 			timeout: 15 * time.Millisecond,

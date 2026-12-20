@@ -94,8 +94,11 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 
 func openAIStatusError(ctx context.Context, response *http.Response, embeddingErrors bool) error {
 	code := response.StatusCode
-	if code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable {
+	switch code {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.ErrUpstreamThrottled)
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.ErrUpstreamTimeout)
 	}
 	if embeddingErrors {
 		switch code {

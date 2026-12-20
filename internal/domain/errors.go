@@ -12,6 +12,9 @@ var ErrUpstreamThrottled = errors.New("upstream service is busy")
 // request itself, so the same request fails until the configuration changes.
 var ErrModelRejected = errors.New("model provider rejected the request")
 
+// ErrUpstreamTimeout indicates that a provider gave up on the request because it took too long.
+var ErrUpstreamTimeout = errors.New("upstream service timed out")
+
 // ErrEmbeddingModelLimit indicates that the provider reported an input window violation.
 var ErrEmbeddingModelLimit = errors.New("embedding model rejected the input length")
 
