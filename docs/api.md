@@ -128,6 +128,13 @@ Reusing an ID with different content or collection returns 409 `conflict`
 with message `document_id already exists with different content`.
 Existing documents are never overwritten.
 
+When a release changes how a file format is extracted, existing documents keep
+their stored text, chunks and vectors and are not extracted or embedded again.
+Uploading an affected file again under its existing `document_id` returns 409,
+also when retrying a failed document, and an upload without an ID is stored as
+a new document. Delete the old document before reusing its ID, or upload with
+a new ID and delete the old document once the replacement has completed.
+
 When `document_id` is empty or omitted, a deployment using the default
 `collection` policy may return the ID of a document registered for shared
 matching with the same content and collection. With `off`, each accepted
@@ -329,6 +336,20 @@ relationships to related stories, including renamed notes. For older packages
 without a main-part relationship table, it also recognizes conventional notes
 alongside `word/document.xml`.
 
+Paragraphs are separated by a blank line and line breaks within a paragraph by
+a newline. Cells of one table row are separated by tabs, and each row starts a
+new paragraph. Paragraphs within a cell, nested tables and text boxes keep
+their own paragraphs. Positional tabs become tab characters. Equations are
+extracted as linear text in document order: `/` separates a numerator from its
+denominator, `^` and `_` introduce superscripts and subscripts, `√` precedes a
+radicand after any degree, delimiters and n-ary operators keep their
+characters, matrix cells are separated by spaces, and matrix and
+equation-array rows by `; `. An argument without text adds no separator, and a
+structure removed by a tracked deletion adds nothing. A space keeps the digits
+of neighboring parts apart, so one and a half reads `1 1/2`. Accents, bars and
+other formatting are not reproduced, and compound arguments are not
+parenthesized, so the quadratic formula reads `x=-b±√b^2-4ac/2a`.
+
 Headers and footers come from section references. The parser includes a shared
 part once, in order of first reference within each story type. Comment
 selection follows live anchors in the body, section headers and footers, and
@@ -368,6 +389,10 @@ All selected text and section headings share the extraction limit. Separator
 stories, text boxes, comment author metadata, and field instructions are omitted.
 Selecting stories also requires a recognized document version and consistent
 story indexes, so a document accepted with the default profile can return 422.
+Paragraph marks and page or section breaks become a blank line, and
+consecutive empty paragraphs yield one. Line breaks become newlines. Table
+cell and row-end marks become tabs, because the text does not distinguish a
+row end from an empty cell, so the rows of a table share one paragraph.
 
 Changes to `DOC_STORIES` apply to subsequent uploads. Existing documents continue
 to serve their indexed text. If the extracted text is identical after a profile
