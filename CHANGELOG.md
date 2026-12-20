@@ -4,68 +4,211 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+### Upgrade from 0.2.0 or 0.2.1
+
+These steps apply from 0.2.0 and from 0.2.1. Where they name 0.2.0, 0.2.1 is
+meant as well. Step 4 is already done if 0.2.1 runs with containers of the size
+that its upgrade notes give.
+
+1. Back up the metadata database and plan a maintenance window. Stop every
+   0.2.0 server, worker, maintenance command and scheduled job that uses the
+   schema. Pause layout admissions with `PDF_LAYOUT_MODE=plain` and drain or
+   release running layout leases (migration 040). Pause operator grant imports,
+   source snapshots and scoped backfill (migrations 034 and 043), and stop
+   pre-upgrade staging executables (migration 041). With PostgreSQL vectors,
+   also disable the logins of older vector writers and generation creators,
+   end their sessions and issue fresh credentials for a shared login
+   (migration 039). See [PDF layout analysis rollout](docs/deployment.md#pdf-layout-analysis-rollout)
+   and [changing models or vector stores](docs/deployment.md#changing-models-or-vector-stores).
+2. Check `DATABASE_URL` against the stricter startup validation under
+   Security, and remove a `client_encoding` other than UTF8, which the client
+   encoding entry under Fixed now refuses. As the metadata schema owner, run
+   `go run ./scripts/grant-catalog -migrate` from a 0.3.0 checkout, or start
+   one upgraded server with that login. It applies migrations `027`, `031` and
+   `033` through `054` in one transaction and holds every lock they take until
+   it commits. Migration 039 locks each PostgreSQL vector table exclusively and
+   checks every row, 040 locks `ingest_jobs` and 053 builds two grant catalog
+   indexes. A session that still holds `vector_state` or `vector_generations`
+   fails the batch with `55P03` within 15 seconds, and an unexpired layout
+   lease fails migration 040; either way nothing is applied, so stop that work
+   and run the command again. Afterwards `schema_migrations` holds 24 new
+   versions, recorded after 029 and 030. See
+   [schema migrations](docs/configuration.md#schema-migrations).
+3. Before starting upgraded processes with restricted logins, apply the
+   [serving-role upgrade grants](docs/grant-catalog.md#upgrade-an-existing-serving-role)
+   for migrations 034, 036 and 037, and the migration 039 layout column grants
+   where logins hold column-level vector privileges. With PostgreSQL vectors,
+   also grant restricted serving and cleanup logins
+   `SELECT (document_id, incarnation, state)` on `hosted_vector_manifests`, as
+   [database roles](docs/grant-catalog.md#database-roles) shows; deleting a
+   tagged document needs it. Grant a restricted reindex login `EXECUTE` on
+   `hosted_manifest_cutover_counts()` (migration 047), which inventory and
+   activation with PostgreSQL vectors call, as
+   [vector reindex database privileges](docs/deployment.md#vector-reindex-database-privileges)
+   lists. Grant the migration 031 set relations and functions before enabling
+   document sets, the migration 044 functions before using
+   [hosted scoped backfill](docs/grant-catalog.md#upgrade-hosted-scoped-backfill),
+   and the [superseded vector cleanup](docs/deployment.md#superseded-vector-cleanup)
+   grants before running that mode with a restricted login. Migration 040 needs
+   no new grant.
+4. Before starting upgraded processes, size each container to at least
+   `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where
+   `base` covers the server, buffered uploads and background ingestion. With the
+   defaults (2 × 512 MiB) that is `base` plus 1,664 MiB. For a smaller
+   container, lower `EXTRACT_MEMORY_LIMIT_MB` or `EXTRACT_CONCURRENCY`;
+   otherwise the container can reach its own limit before an extraction child
+   reaches its hard limit. Keep `EXTRACT_MEMORY_LIMIT_MB` at least three times
+   `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return `422`
+   `unparseable`. Each extraction child must be able to lower its own address
+   space limit; if the runtime's process policy forbids that, PDF, DOCX and DOC
+   uploads return `503` `unavailable`.
+5. Before sending traffic to 0.3.0, update clients, alerts and proxies:
+   - Queries that fail at a model provider no longer answer `500` `pipeline`.
+     Match `502` `model_rejected`, `502` `model_failed`, `503`
+     `upstream_throttled` and `504` `timeout` instead, also in the `error` event
+     of streamed queries, and exclude `model_rejected` from automatic retries.
+     AWS credentials that cannot be obtained still answer `500` `pipeline`. See
+     [POST /query](docs/api.md#post-query).
+   - Multipart uploads must send `document_id`, `doc_type`, `collection` and
+     `metadata` as form fields, each at most once. The same names in the query
+     string, and repeated fields, return `400`. See
+     [multipart uploads](docs/api.md#variant-b-multipart-form-upload).
+   - `HTTP_WRITE_TIMEOUT` now starts with the response, so proxy and load
+     balancer timeouts must cover the request body, the work before the
+     response and that timeout. See
+     [query and proxy timeouts](docs/deployment.md#query-and-proxy-timeouts).
+   - Deletions with `AUTHZ_MODE=grants` must send the document's incarnation in
+     `X-Document-Incarnation`, also on retries; without it, deleting a live
+     document returns `428`. They also need activated checkpointed deletion,
+     which 0.2.0 did not require. If a corpus already uses grants and has not
+     activated it, deletions return `412` until the schema owner does.
+     Activation is one-way; do it before reopening traffic, while the 0.2.0
+     processes are still stopped. See
+     [grants cutover](docs/deployment.md#grants-cutover).
+6. Take fresh source snapshots for unapplied grant batches and refresh pending
+   imported assignments once, as
+   [upgrade the source version](docs/grant-catalog.md#upgrade-the-source-version)
+   describes, then resume the paused jobs.
+7. Replace the stored documents that need the new behavior. The upgrade does
+   not extract, chunk or embed stored documents again. Upload each of these
+   documents under a new `document_id`, and delete the old one once the new one
+   has completed:
+
+   - Documents uploaded while the session client encoding was not UTF8. These
+     must be replaced (see the client encoding entry under Fixed).
+   - PDF files, because the extracted text of most of them changes (see the PDF
+     extraction entry under Fixed), and Word files, to apply the new text
+     layout.
+   - Documents that contain both HTML and Markdown code, to keep the code.
+   - Text in scripts without spaces between words, to correct its quality
+     labels. A new vector generation written by `make reindex` corrects them
+     too.
+
+   Uploading the same file again does not replace the stored document. If its
+   extracted text changed, as for most PDF files, an upload under the existing
+   `document_id` returns `409`, also as a retry of a failed document, and an
+   upload without an ID stores a second document. Do not upload a folder of
+   stored PDFs again without IDs: nearly all of them would be stored a second
+   time. If the extracted text did not change, an upload under the existing
+   `document_id` matches the stored document and does not rebuild it, and an
+   upload without an ID can return the stored document's ID. Deleting first and
+   reusing the ID can return `409`, because a deletion can keep the ID
+   [reserved](docs/api.md#id-only-deletion-across-activation). See
+   [document identity](docs/api.md#document-identity).
+
+New settings are optional, and no setting was removed or changed its default:
+`DATABASE_SCHEMA`, `DOCUMENT_SETS_ENABLED` with `DOCUMENT_SET_MAX_MEMBERS` and
+`DOCUMENT_SET_MAX_BATCHES`, `PRESERVE_SOURCE_LINE_BOUNDARIES`,
+`SYNTHESIS_MAX_OUTPUT_TOKENS`, `OPENAI_CHAT_SAMPLING`,
+`OPENAI_CHAT_TOKEN_LIMIT_FIELD`, `BEDROCK_PRIMARY_SAMPLING` and
+`BEDROCK_FALLBACK_SAMPLING`. The durable writer barrier stays disabled until the
+schema owner enables it; grant the
+[writer operation functions](docs/grant-catalog.md#writer-operation-grants)
+of migrations 045 and 050 first.
+
+Two provider behaviors also differ from 0.2.0 with unchanged settings. With the
+default `auto` of the Bedrock sampling settings, requests to some models no
+longer carry `topP`, or carry neither sampling parameter (see the Bedrock
+synthesis entry under Fixed). An ARN that does not name its model still gets
+both; if the model accepts fewer, set the value it accepts
+([Bedrock sampling parameters](docs/deployment.md#bedrock-sampling-parameters)).
+Ingestion and reindex staging wait when an OpenAI-compatible embedding server
+limits the rate. The waits count against `INGEST_JOB_TIMEOUT` and the reindex
+`-timeout`, and refused staging requests count against `-max-embed-calls`, so
+raise these limits for large documents
+([OpenAI-compatible providers](docs/deployment.md#openai-compatible-providers)).
+
+Migrations cannot be reverted; only a backup taken before them restores the
+0.2.0 schema. 0.2.0 binaries start on the upgraded schema and skip versions
+they do not embed. Before starting them, disable the writer barrier with an
+empty journal ([roll back](docs/deployment.md#roll-back-or-recover-a-database)).
+While they run, keep PostgreSQL vector writes and generation creation paused
+(039), set `PDF_LAYOUT_MODE=plain` and keep a layout-capable 0.3.0 worker until
+queued layout jobs drain (040), use the 0.3.0 maintenance executable for
+staging and its recovery or leave them disabled (041), suspend hosted scoped
+backfill on corpora with hosted manifests (044), and keep the grants that older
+replicas use (034 and 037).
+
 ### Documentation
 
+- The schema migrations table in the configuration guide lists every migration again.
 - The short unit suite command in the development guide also tests the CI race reporter, which Go's `./...` pattern skips.
 - Clarify the public probes and the optional metrics listener in the security policy.
-- Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check.
+- Document the metadata fields Pinecone must index for hosted search and cleanup, with an opt-in selective-index staging check that pins both index descriptions to the public controller.
 - Document the reference pgvector document-set recall results: no set-scoped sample ran on the HNSW or IVFFlat index, exact plans at k=50 exceed a 50 ms p95 from 10,000 members, and the published exact-search cutoff is 0.
-- The schema migrations table in the configuration guide lists every migration again.
+- Document column-restricted `SELECT`, `INSERT`, and `UPDATE` privileges for the new pgvector layout provenance columns and fresh-generation backfill guidance.
 
 ### Added
 
 - `SYNTHESIS_MAX_OUTPUT_TOKENS` raises the output token limit of generated answers, so that a model that reasons first has room to write its answer. The default of 1024 sends the same requests as before. Under strict synthesis budgets the limit is reserved from the context window, and startup rejects a value above a reachable model's maximum output. Streams from OpenAI-compatible servers may grow with the limit, but not beyond 4 MiB of answer text, and the log names the limit when a model spends it without writing text.
 - `OPENAI_CHAT_SAMPLING` and `OPENAI_CHAT_TOKEN_LIMIT_FIELD` let OpenAI-compatible chat requests omit `temperature` and carry the answer token limit in `max_completion_tokens`, for models that reject `temperature` or `max_tokens`, such as some OpenAI reasoning models. The defaults send the same request as before. Tracing records the chat request temperature only when it is sent.
 - `BEDROCK_PRIMARY_SAMPLING` and `BEDROCK_FALLBACK_SAMPLING` choose whether Bedrock synthesis requests to each model carry `temperature` and `topP`, for model identifiers that do not name their model, such as application inference profile and Provisioned Throughput ARNs.
-- Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it, and pooled connections recheck the schema when acquired, which replaces the liveness ping of idle connections unless `pool_ping_timeout` is set.
 - CI builds the Docker `test` and `lint` stages, so a change to their commands runs before merge.
+- Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it, and pooled connections recheck the schema when acquired, which replaces the liveness ping of idle connections unless `pool_ping_timeout` is set. With it set, a connection failure at startup, in grant-catalog, in document-sets or when a pooled connection is opened later, including one while a new connection reads its current schema, reports its failure class and SQLSTATE instead of a metadata schema refusal, as it does without the setting.
 - Chat token counting is checked against split boundaries and token counts recorded from tiktoken 0.14.0 for `cl100k_base` and `o200k_base`.
-- The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget.
+- The hosted race report uses bounded temporary storage to retain full failure diagnostics within its disk budget. It reuses that storage from completed successful diagnostics and from a failed package's test and package output once its diagnostics are written, so cumulative output can exceed the spool limit when live output fits, and after a diagnostic storage failure it keeps failure output while later passing tests write output.
 - Read-only PostgreSQL durability preflight for writer sessions and a designated synchronous physical standby.
-- Opt-in source line and paragraph boundaries for internal layout-aware retrieval.
-- Added an opt-in durable maintenance writer barrier that prevents vector freeze while deletion or hosted reconciliation operations are unsettled.
-- PostgreSQL migration `050_vector_writer_attempts.sql` makes the durable writer barrier record every provider request of an operation before it is sent, with the provider, the Pinecone namespace, a sequence number and the reply outcome (rejected, acknowledged or unconfirmed), plus the S3 request identifier. An operation that ends unsettled releases its journal row and keeps it until it is resolved. An operation whose finish write fails releases its row too, and an attempt whose registration commit fails is recorded as rejected after the release, so neither needs the manual procedure when nothing else blocks settlement. Grant `vector_writer_operation_attempt`, `vector_writer_operation_attempt_reply` and `vector_writer_operation_release` to the writer logins before enabling the barrier with this release; admission refuses and names a missing grant. Each provider request adds two short commits while the barrier is enabled, and nothing changes while it is disabled.
+- Opt-in `PRESERVE_SOURCE_LINE_BOUNDARIES` stores the source line and paragraph boundaries of each chunk for internal layout-aware retrieval (migration `046_chunk_source_line_boundaries.sql`); diverse context selection reads them.
+- An opt-in durable maintenance writer barrier prevents vector freeze while deletion or hosted reconciliation operations are unsettled (migration `045_vector_writer_operations.sql`). Migration `050_vector_writer_attempts.sql` makes the barrier record every provider request of an operation before it is sent, with the provider, the Pinecone namespace, a sequence number and the reply outcome (rejected, acknowledged or unconfirmed), plus the S3 request identifier. An operation that ends unsettled releases its journal row and keeps it until it is resolved. An operation whose finish write fails releases its row too, and an attempt whose registration commit fails is recorded as rejected after the release, so neither needs the manual procedure when nothing else blocks settlement. With the barrier enabled, admission refuses a writer login that lacks `vector_writer_operation_attempt`, `vector_writer_operation_attempt_reply` or `vector_writer_operation_release` and names the missing grant. Each provider request adds two short commits while the barrier is enabled, and nothing changes while it is disabled.
 - With `INDEX_VISIBILITY_MODE=lsn` and the durable writer barrier enabled, guarded Pinecone deletes, including those from `make reconcile`, use the HTTP data plane and record the request sequence number in the writer journal.
-- `make reindex ARGS="-settle-writers -apply"` removes released writer journal rows whose attempts were all rejected, acknowledged by S3, or acknowledged by Pinecone with a sequence number that the pinned host has indexed; without `-apply` it only lists them with the reason each remaining row is kept. A pass reads up to 10,000 rows in pages of 1,000 (migration 054) and reports `next_settle_after` when more remain; `-settle-after` continues from that position, so rows kept for the manual procedure no longer hide newer ones. `-freeze -apply` runs the same pass first and never fails because of it.
-- Added an opt-in pgvector document-set recall evaluation for precomputed embeddings, with HNSW and IVFFlat comparisons and an exact-scope threshold rule. It classifies each cell by the plans its samples ran, reports an index that no set-scoped sample with eligible chunks used instead of failing, checks that plans without the index return the exhaustive top k, and states the reason for its exact-search cutoff.
+- `make reindex ARGS="-settle-writers -apply"` removes released writer journal rows whose attempts were all rejected, acknowledged by S3, or acknowledged by Pinecone with a sequence number that the pinned host has indexed; without `-apply` it only lists them with the reason each remaining row is kept. A pass reads up to 10,000 rows in pages of 1,000 (migration `054_vector_writer_settlement_pages.sql`) and reports `next_settle_after` when more remain; `-settle-after` continues from that position, so rows kept for the manual procedure do not hide newer ones. `-freeze -apply` runs the same pass first and never fails because of it.
+- An opt-in pgvector document-set recall evaluation for precomputed embeddings, with HNSW and IVFFlat comparisons and an exact-scope threshold rule. It classifies each cell by the plans its samples ran, reports an index that no set-scoped sample with eligible chunks used instead of failing, checks that plans without the index return the exhaustive top k, and states the reason for its exact-search cutoff.
 - Vector reindex supports tagged documents in both directions between Pinecone and PostgreSQL, including retrieval and checkpointed deletion after PostgreSQL cutover.
-- Opt-in subject-bound document sets (`DOCUMENT_SETS_ENABLED`, `DOCUMENT_SET_MAX_MEMBERS`, `DOCUMENT_SET_MAX_BATCHES`, migration `031_document_sets.sql`, `scripts/document-sets`). Under `AUTHZ_MODE=grants`, `POST /query`, the Go client and the stdio query tool accept an optional `document_set_id` that narrows a query to an immutable, expiring selection of up to 100,000 documents owned by the authenticated subject. A reference grants no access, an unusable one returns one uniform `404`, and pgvector joins the set before ranking while Pinecone partitions the authorized incarnations within a total search budget. Existing serving roles need the new view and function grants; see the serving-role upgrade procedure.
+- Opt-in subject-bound document sets (`DOCUMENT_SETS_ENABLED`, `DOCUMENT_SET_MAX_MEMBERS`, `DOCUMENT_SET_MAX_BATCHES`, migration `031_document_sets.sql`, `scripts/document-sets`). Under `AUTHZ_MODE=grants`, `POST /query`, the Go client and the stdio query tool accept an optional `document_set_id` that narrows a query to an immutable, expiring selection of up to 100,000 documents owned by the authenticated subject. A reference grants no access, an unusable one returns one uniform `404`, and pgvector joins the set before ranking while Pinecone partitions the authorized incarnations within a total search budget.
+- Opt-in `make reconcile ARGS=-superseded-unrevisioned` finds and removes bare Pinecone vectors superseded by an active hosted manifest, with a durable cleanup journal (migrations `033_active_vector_cleanup.sql` and `042_active_cleanup_sender.sql`) protecting the writer freeze during apply. It splits oversized exact-ID fetches and checks the namespace of each reply before deleting vectors from the page, and its recovery requires confirmation that the recorded sender has stopped and that the provider requests for the matching reservation have settled.
 - Each CI race job prints its runner's CPU model before its tests, so PostgreSQL store shard times can be compared by runner class.
-- The CI benchmark of the race reporter's memory also reports the bytes the reporter allocates for 16 MiB and 128 MiB streams. It counts them in a separate process with the collector off, so they vary much less between runs than its peak resident set size.
+- A CI benchmark of the race reporter's memory reads each reporter process's own peak resident set size and reports the bytes the reporter allocates for 16 MiB and 128 MiB streams. It counts the bytes in a separate process with the collector off, so they vary much less between runs than its peak resident set size.
 
 ### Changed
 
 - On Linux, each PDF, DOCX and DOC extraction child has a hard memory limit, and a document that needs more returns 422 `unparseable`. Size containers to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`. When upgrading, keep `EXTRACT_MEMORY_LIMIT_MB` at least three times `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return 422 `unparseable`, and the server logs a warning at startup.
 - A PDF whose Unicode font map gives more than 8 bytes of text for one character code in literal notation returns 422 `unparseable`, as it already did in hexadecimal notation. So does a PDF with more than 8 filters on a content stream or font map, or with a font map that opens more than 16 resources.
 - Update the PDF library. Some Chinese, Japanese and Korean characters, 40-bit encrypted files and ASCII85 streams that were misread are now read correctly.
-- A query answers `502` `model_failed` instead of `500` `pipeline` when the synthesis or embedding provider fails without refusing the request: an error answer such as HTTP 424, 500 or 502, a failed connection, an unreadable answer, or a response stream that reports an error or ends early. A streamed query's `error` event carries the same code. When upgrading, update alerts and clients that match `500` or `pipeline` for these failures. Retries of `502` can succeed for `model_failed`, but not for `model_rejected`.
-- A query whose synthesis or embedding request the model provider refuses, for example because of an unknown model identifier, an unsupported parameter, a missing permission or invalid credentials, answers `502` `model_rejected` instead of `500` `pipeline`, and a streamed query's `error` event carries the same code. Throttling and exhausted quota keep `503` `upstream_throttled`. AWS credentials that cannot be obtained, for example from an instance metadata service without a role, STS or a container credential endpoint, keep `500` `pipeline` whatever that service answers, because no request reaches the provider. When upgrading, update alerts and clients that match `500` or `pipeline` for these failures, and exclude `model_rejected` from automatic retries of `502`, because the same query fails until the configuration changes. Failed queries are logged with the answer's error code in `api_error`.
+- A query answers `502` `model_failed` instead of `500` `pipeline` when the synthesis or embedding provider fails without refusing the request: an error answer such as HTTP 424, 500 or 502, a failed connection, an unreadable answer, or a response stream that reports an error or ends early. A streamed query's `error` event carries the same code. Retries of `502` can succeed for `model_failed`, but not for `model_rejected`.
+- A query whose synthesis or embedding request the model provider refuses, for example because of an unknown model identifier, an unsupported parameter, a missing permission or invalid credentials, answers `502` `model_rejected` instead of `500` `pipeline`, and a streamed query's `error` event carries the same code. Throttling and exhausted quota keep `503` `upstream_throttled`. AWS credentials that cannot be obtained, for example from an instance metadata service without a role, STS or a container credential endpoint, keep `500` `pipeline` whatever that service answers, because no request reaches the provider. A query answered with `model_rejected` keeps failing until the configuration changes. Failed queries are logged with the answer's error code in `api_error`.
+- Multipart uploads with the service token read `document_id` and `doc_type` only from the multipart body, as uploads with a subject already did, and a query parameter named `document_id`, `doc_type`, `collection` or `metadata` now returns 400 `<field> must be sent as a form field` for both kinds of upload, even with an empty value and before the upload takes a slot. Uploads with a subject ignored such a parameter, and uploads with the service token used it up to 0.2.0, so a caller that sent `document_id` or `doc_type` in the query must send it as a form field. A repeated `document_id` or `doc_type` field or a second `file` part now returns 400 instead of using the first. A repeated `metadata` field, which already returned 400, reports `metadata must be supplied at most once`. Send each field once as a form field.
 - Fuzz runs minimize each new interesting input for at most ten executions, so hosted runs spend their budget on new inputs; `FUZZMINIMIZETIME` overrides the bound.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse` and `PRESERVE_SOURCE_LINE_BOUNDARIES`, diverse selection treats spaced page ranges, word and spaced totals, framed footers and dash-framed labeled pages, bare CJK page counts and `共…页` totals after a slash or comma, and spaced copyright ranges as incidental when stored line boundaries show the line holds only such references. A reference line may end with one period. With this pair of settings the source line lookup runs before selection instead of after it. A capitalized word that opens a sentence on the next line, such as `A new` or `Ms. Rivera`, ends a reference line even when it spells a unit symbol.
 - With `preserve_code`, indented code blocks and code inside block quotes are preserved, and an answer longer than 64 KiB or nested more than 32 containers deep is returned unchanged without citations.
 - Updated root Go module dependencies (AWS SDK v2 clients v1.49.0, OpenTelemetry v1.48.0, `github.com/moby/moby/client` v0.6.3, `golang.org/x/sys` v0.51.0, `regexp2` v2.14.0, MCP Go SDK v1.9.0, `moby/api` v1.57.0 and `mscfb` v1.0.10) and `tools/diagrams` (`golang.org/x/image` v0.48.0), pinned the runtime image to Alpine 3.25.0, and updated GitHub Actions pins (`actions/setup-go` v7.1.0, `github/codeql-action` v4.39.5, `actions/dependency-review-action` v5.0.1 and `ossf/scorecard-action` v2.6.0).
 - Delegated trust-file checks can proceed independently while another check reads unchanged trust data.
 - Hosted and memory queries take one PostgreSQL snapshot before searching to validate historical vector hits (migration `027_untagged_vector_stamps.sql`).
-- PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields.
-- Documented column-restricted `SELECT`, `INSERT`, and `UPDATE` privileges for the new pgvector layout provenance columns and fresh-generation backfill guidance.
-- Grants cutover preview and activation require checkpointed deletion to be
-  activated first. Existing grants corpora retain their mode when upgraded.
-- Grants-mode deletion of a live or deleting document requires its original
-  incarnation and an active checkpointed-deletion marker. Inaccessible or
-  absent documents retain private `404` responses unless an active owner
-  retries with a matching finalized receipt.
-- Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit. Apply migration 034 and the serving-role grants before deploying.
+- PostgreSQL vector storage (`chunk_vectors` and `chunk_vectors_<generation>`, migration `039_vector_layout_provenance.sql`) now persists and returns ordered PDF layout provenance (`pages`, `table_ids`, `row_ids`) from completion, approximate and exact search, internal vector fetches, and `make reindex` verification, omitting empty or legacy `NULL` fields. Opening a PostgreSQL vector generation rejects missing, invalid or unenforced layout provenance checks before accepting a target.
+- Grants cutover preview and activation require checkpointed deletion to be activated first (migration `038_grants_require_deletion_activation.sql`). Existing grants corpora retain their mode when upgraded.
+- Grants-mode deletion of a live or deleting document requires its original incarnation and an active checkpointed-deletion marker. Inaccessible or absent documents retain private `404` responses unless an active owner retries with a matching finalized receipt.
+- Scoped original-file signing uses advisory locks after checkpointed deletion activation and retains the mandatory allow audit (migration `034_scoped_file_advisory.sql`).
 - Authorized pgvector retrieval and document-set creation check grant catalog access per document: document-set queries start from the set's members, set creation from the requested documents, and hit visibility checks, previews and document allowlists from the documents they name, instead of listing every document the principal may read; unrestricted reads no longer sort and group them. PostgreSQL migration `052_grant_catalog_access_per_document.sql` replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the set creation function in place, with identical rows, results and privileges.
 - The check for an empty readable scope no longer sorts the principal's documents. Migration `053_grant_catalog_principal_indexes.sql` adds two grant catalog indexes; writes to those tables wait while it builds, and so do authorized searches when it is applied together with migration 052.
-- Multipart uploads with the service token read `document_id` and `doc_type` only from the multipart body, as uploads with a subject already did, and a query parameter named `document_id`, `doc_type`, `collection` or `metadata` now returns 400 `<field> must be sent as a form field` for both kinds of upload, even with an empty value and before the upload takes a slot. Uploads with a subject ignored such a parameter, and uploads with the service token used it up to 0.2.0, so a caller that sent `document_id` or `doc_type` in the query must send it as a form field. A repeated `document_id` or `doc_type` field or a second `file` part now returns 400 instead of using the first. A repeated `metadata` field, which already returned 400, reports `metadata must be supplied at most once`. Send each field once as a form field.
 
 ### Fixed
 
-- Default PDF extraction reads Form XObjects, text shown with the `"` operator, pages with inline images and documents with hundreds of pages in one page list. A page that cannot be interpreted now fails the upload with 422 `unparseable`; it was dropped without notice before. Text from composite fonts without a Unicode map is left out instead of stored as unreadable characters, so a PDF with no other text returns `no_text` or goes to OCR where image-only OCR is enabled, and a warning reports pages where that was all the text. Both PDF extraction modes keep the word and line breaks that a page shows by position: words no longer run together when a PDF writes gaps as `Td`, `TD`, `Tm` or `TJ` moves or split where a new text object continues a line, and a raised or lowered number, such as a note mark after a year, stays apart from the number before it. The extracted text of most PDFs changes: stored documents keep their text, a new upload of such a PDF with its `document_id` returns 409 `conflict`, and one without an ID is stored and embedded as a second document, so uploading a folder of stored PDFs again duplicates nearly all of them; delete the stored document to replace it.
+- Default PDF extraction reads Form XObjects, text shown with the `"` operator, pages with inline images and documents with hundreds of pages in one page list. A page that cannot be interpreted now fails the upload with 422 `unparseable`; it was dropped without notice before. Text from composite fonts without a Unicode map is left out instead of stored as unreadable characters, so a PDF with no other text returns `no_text` or goes to OCR where image-only OCR is enabled, and a warning reports pages where that was all the text. Both PDF extraction modes keep the word and line breaks that a page shows by position: words no longer run together when a PDF writes gaps as `Td`, `TD`, `Tm` or `TJ` moves or split where a new text object continues a line, and a raised or lowered number, such as a note mark after a year, stays apart from the number before it. The extracted text of most PDFs changes: stored documents keep their text, a new upload of such a PDF with its `document_id` returns 409 `conflict`, and one without an ID is stored and embedded as a second document, so uploading a folder of stored PDFs again duplicates nearly all of them. The upgrade steps describe how to replace a stored document.
 - Vector reindex staging waits when an OpenAI-compatible embedding server limits the rate, with the same rules as ingestion, instead of ending the run at the first HTTP 429 or 503. A document with more chunks than the server accepts in one interval can now be staged within `-timeout`. Refused requests still count against `-max-embed-calls`, and a run stops with `embedding call budget` when the remaining chunks no longer fit.
 - A document with more chunks than an OpenAI-compatible embedding server accepts in one interval is no longer marked `failed`. When the server answers HTTP 429 or 503, ingestion keeps the embeddings it has, waits for the time in `Retry-After` or with growing delays, and continues within `INGEST_JOB_TIMEOUT`. Documents that a server keeps refusing take longer to fail. Queries still send one request.
 - A document with a chunk that an OpenAI-compatible embedding server refuses with HTTP 400, 413 or 422 fails at the first attempt instead of embedding the whole document again up to `INGEST_MAX_ATTEMPTS` times, as already happens with Bedrock. An answer with `Retry-After` is still retried, and so are refused credentials, missing permissions and unknown models reported with 401, 403 or 404.
-- A query answers `503` `upstream_throttled` with `Retry-After: 2` when Bedrock is unavailable or the model is not ready, and `504` `timeout` when Bedrock or an OpenAI-compatible server reports a timeout (HTTP 408 or 504), instead of `500` `pipeline`. This covers query embedding, strict input counting and synthesis, and a streamed query's `error` event carries the same code. When upgrading, update alerts and clients that match `500` or `pipeline` for these failures.
+- A query answers `503` `upstream_throttled` with `Retry-After: 2` when Bedrock is unavailable or the model is not ready, and `504` `timeout` when Bedrock or an OpenAI-compatible server reports a timeout (HTTP 408 or 504), instead of `500` `pipeline`. This covers query embedding, strict input counting and synthesis, and a streamed query's `error` event carries the same code.
 - Chunks of Chinese, Japanese, Thai, Lao, Khmer, Myanmar and Tibetan prose are labeled `high` quality instead of `low`. Short labels, headings and contact lines in these scripts stay `low`. Stored labels change only when a document is deleted and ingested again or when `make reindex` writes a new vector generation, so results can mix old and new labels until then. Chunk text, embeddings and document identity are unchanged.
 - Text and Markdown uploads that mention a PDF header in their first 1,024 bytes are accepted instead of returning 415 or 422, and DOCX files that store a PDF near their start are identified as DOCX. DOC files are treated the same way, and a ZIP file that is not DOCX and stores a PDF near its start returns 415 instead of 422.
 - Plain text uploads are decoded in one pass that keeps at most 1,000,000 bytes of text. Refusing a 100 MiB UTF-16 upload takes about 5 MiB of additional heap instead of more than 900 MiB. Extracted text and errors are unchanged.
@@ -75,33 +218,29 @@ Notable changes are grouped by release.
 - Markdown code spans, fenced code blocks and type parameters such as `List<String>` are kept when a document also contains HTML. Existing chunks are unchanged, and uploading the same content again under the same `document_id` does not rebuild them; delete and ingest a document again to apply the change. Document identity is unchanged and nothing is embedded again by the upgrade.
 - Bedrock synthesis requests to Anthropic Claude models carry only the sampling parameters those models accept: `temperature` alone before Claude 4.7, and neither `temperature` nor `topP` from Claude 4.7 on. Requests to Claude Opus 4.1, Claude Opus 4.7 and later models no longer combine parameters that the providers document as rejected, which failed every query. Requests to other models, including the default Nova and Llama models, are unchanged. Tracing records the request temperature only when it is sent.
 - The end-to-end simulation fails the delete scenario when its follow-up query cannot be sent, answers with a status other than 200, or returns a body that does not decode, and fails any scenario whose response body does not decode. Before, the delete check and the `filter_doc_type` query checks could pass without inspecting a result.
-- The CI benchmark of the race reporter's memory reads each reporter process's own peak resident set size. On Linux the peak it reported could include the size of the benchmark process that started the reporter, which hid the difference between the 16 MiB and 128 MiB streams.
-- Vector reindex verification with `-apply` runs its read-only checks and opens the target and the current target before it revokes an earlier approval, so a drifted `-profile`, missing query encoder settings, an unconfirmed target write, a changed Pinecone host or a failing target open no longer revokes it.
+- Vector reindex verification with `-apply` runs its read-only checks and opens the target and the current target before it revokes an earlier approval, so a drifted `-profile`, missing query encoder settings, an unconfirmed target write, a changed Pinecone host or a failing target open no longer revokes it. When the connection fails after the commit was sent, it reports that an earlier approval may already be revoked, or that a passing result may already be recorded, instead of a bare database error or an unrecorded result.
 - PostgreSQL sessions always use the UTF8 client encoding, whatever the role, database or server default, so non-ASCII text is no longer stored double-encoded and its evidence is no longer dropped by the visibility check. On a UTF8 database, server-side byte counts now match the service's own. A connection that reports another client encoding is refused with a configuration error. On a database whose server encoding is not UTF8, such as LATIN1, PostgreSQL now converts text to that encoding: it rejects an upload with characters the encoding cannot represent, and byte limits count the server's bytes. Documents uploaded while the client encoding was not UTF8, which includes documents uploaded to such a database without `client_encoding=UTF8` in `DATABASE_URL`, must be ingested again.
-- Vector reindex verification with `-apply` reports that an earlier approval may already be revoked, or that a passing result may already be recorded, when the connection fails after the commit was sent, instead of reporting a bare database error or an unrecorded result.
 - A `statement_timeout` set through the `options` connection setting or `PGOPTIONS` now replaces the 30-second default instead of being silently overridden by it.
 - The end-to-end simulation reads `.env` as Compose does: a quoted value of another key that spans lines no longer fails the run or supplies `DATABASE_URL`, a setting after another key's closing quote on the same line is read, a key name that Compose rejects, such as text left after another key's closing quote, fails the run, whitespace that Compose skips after `=` in `DATABASE_URL` or `DATABASE_SCHEMA` fails the run as a space after `=`, an `export` followed only by whitespace other than a line break at the end of `.env` fails the run, and a backslash before a quote in a single-quoted `DATABASE_URL` is read as Compose reads it.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse`, a number that changes at the same surrounding text (for example the section identifiers in "Section 4.2 requires signoff. Appendix 5.1 remains in force." and its swapped counterpart) now keeps a similar passage in the context even when each digit run also appears elsewhere in the other passage. A changed sign before the number also counts. So does a value moved between a bare list item and a row with another label. Reordered clauses whatever the spacing around their punctuation, reordered items of labeled lists, also when several lists share values, rows that share their labels within each clause and the same values, rows reordered at the start or end of a passage, removed rows, rows whose surrounding words changed, numbers next to the start or end of a passage (unless the first and last rows swap their values), page references, copyright years, the separators of a year-first date, and spacing or dash edits keep the overlap penalty.
-- With `DATABASE_SCHEMA` set, a connection failure at startup, in grant-catalog, in document-sets or when a pooled connection is opened later, including one while a new connection reads its current schema, reports its failure class and SQLSTATE instead of a metadata schema refusal, as it does without the setting.
 - Writer sessions, guarded legacy deletions, held releases, deletion activation, fixture document removals and exact-scope index initialization close a PostgreSQL session that pgx has already marked lost before they return, and pooled connections close it as soon as the pool drops the connection, so admissions, worker leases, writer freezes, deletion activation, claim retries and index builds no longer wait up to 15 seconds behind the old session's locks. A guarded legacy deletion, a generation fence step or ledger write, or a fixture document removal called with a context that is already canceled or past its deadline returns the context error and keeps its session; its locks are released when the session closes, not when its backend exits.
 - `make test`, the vulnerability scan, the package builds in CI and CodeQL, and the Docker `test` and `lint` stages include the CI race reporter, so CodeQL also analyzes it, and a unit test fails when a root-module package outside `./...` is missing from vet, lint, tests, package builds or the vulnerability scan; the same check covers each nested module's CodeQL build and CI vet, lint, test and vulnerability scan, and a command that `cd`, `go -C` or a Dockerfile `WORKDIR` moves into another module no longer counts for the root module.
 - `quarry-mcp` rejects a `quarry_query` `max_chunks` outside 0 to 100 with an argument validation error before calling the service, and the tool's input schema and the OpenAPI `QueryRequest` declare that range.
 - `quarry-mcp` rejects a fractional value for `quarry_query` `max_chunks` or `quarry_list_documents` `limit`, including one that rounds to an integer in float64 such as `100.00000000000000001` or `1e-400`, with an argument validation error that names the argument instead of a Go decoding message.
-- PostgreSQL connection failures at startup, in maintenance commands, when a pooled connection is opened later, including the readiness probe, and when the writer barrier, generation fence, guarded legacy deletion or held deletion release opens its own session, report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`, including a failure during the metadata corpus check with `DATABASE_SCHEMA` set, which no longer repeats the server's message. A read or write that fails on an open connection no longer includes the local or server address and port.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse`, a count after `U.S.` or after dotted initials split across a line break, a possessive `'s.`, the German `Seite` meaning side or a `(c)` list marker, and a page number followed by a spaced unit or percent sign, stay meaning-bearing. In running text, `Seite` and a `(c)` without `copyright` no longer mark page or copyright numbers.
-- Changing the active generation requires READ COMMITTED and, for any name other than `legacy`, a registered generation (migration 051), so a switch cannot rely on a registry row that changed after its snapshot or resolve an unregistered name through the legacy binding.
+- Changing the active generation requires READ COMMITTED and, for any name other than `legacy`, a registered generation (migration `051_activation_switch_isolation.sql`), so a switch cannot rely on a registry row that changed after its snapshot or resolve an unregistered name through the legacy binding.
 - Reindex and `make reconcile -superseded-unrevisioned -apply` end a lost generation fence session at the failing activation, staging, verification or cleanup step, and bound the rollback of every transaction on that session, so the generation lock and the vector state lock are released before the report is written.
 - Tests that replace the default logger restore the standard `log` output afterwards, so later tests in the same package keep their log lines.
 - The hosted binding deadlock test names the deadlock victim from either side's outcome instead of which one returns first.
-- Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and, when a report cannot be written, keeps the command's own error and names what staging, verification, a freeze, a thaw, an attestation or an activation already changed. It names the activated generation when only the report write fails after activation.
+- Reindex reports a closed output pipe on Unix as a write error and exits with status 1, keeping hosted drain diagnostics on stderr, and, when a report cannot be written, keeps the command's own error and names what staging, verification, a freeze, a thaw, an attestation or an activation already changed. It names the activated generation when only the report write fails after activation. When the activation report cannot be written, activation keeps its hosted-manifest refusal and reports the drain reason and the available counts on stderr. After an applied freeze, thaw or verification, errors also name what the command already changed when a later state read, scan or recording fails.
 - The end-to-end simulation validates `DATABASE_URL` with the service's PostgreSQL client: a zero or negative `pool_health_check_period` fails with a configuration error instead of crashing, and a malformed or unreachable `DATABASE_URL` fails the run instead of being skipped; a quoted `DATABASE_URL` in `.env` is unquoted, and an unmatched quote or other unsupported `.env` syntax fails the run instead of connecting with PostgreSQL defaults; a UTF-8 byte order mark at the start of `.env` no longer hides the first setting, and a database setting written as `KEY:` or without `=` fails the run instead of skipping or unbinding the check.
 - The end-to-end simulation reports a failed PostgreSQL query or scan as `document query failed` with the SQLSTATE or failure detail. A missing row is retried once. A failed read after a pending status fails the check before it evaluates the refreshed status and `doc_type`. The check keeps the cancellation cause and reports server and driver errors by failure class and SQLSTATE, without the server's message or the user, database or address.
 - PostgreSQL startup returns when its deadline expires or it is canceled while reading password, service or TLS files.
 - With `preserve_code`, code is located with CommonMark block structure, so fences in list items, after indented code and in marker-only list items no longer hide later citations or expose code to cleanup. A carriage return alone also ends a line.
 - Held deletion release no longer takes the admission lock and, while the durable writer barrier is disabled, updates its receipt on a dedicated session, so a writer freeze started during the release waits for it instead of stalling until timeout.
-- Quarantine, writer freeze, evaluation fixture reconciliation and generation registration bound PostgreSQL rollback to five seconds after taking the admission lock, and evaluation fixture deletion and vector generation pinning do so after locking the vector state; each preserves the original error.
-- Document deletion, file signing, deletion activation, legacy cleanup reservations, schema migration, vector table setup, vector and chunk writes, corpus, inventory, read-scope, search and evaluation reads, grant imports, grants activation, document set creation and document set purges bound PostgreSQL rollback to five seconds, and the vector manifest and vector mutation claims of ingest jobs to three seconds. A stalled rollback now closes its connection instead of keeping it and its locks indefinitely, and each call returns its original error.
+- PostgreSQL rollback is bounded, so a stalled rollback closes its connection instead of keeping it and its locks indefinitely, and each call returns its original error. The bound is five seconds for document deletion, file signing, deletion activation, legacy cleanup reservations, schema migration, vector table setup, vector and chunk writes, corpus, inventory, read-scope, search and evaluation reads, grant imports, grants activation, document set creation and document set purges; for quarantine, writer freeze, evaluation fixture reconciliation and generation registration after taking the admission lock; and for evaluation fixture deletion and vector generation pinning after locking the vector state. It is three seconds for ingest admission, lease claims, completion, release, retry and failure, OCR text persistence, mixed and layout PDF OCR lease-window, provider-start and checkpoint writes, the vector manifest and vector mutation claims of ingest jobs, vector reindex activation, and held deletion release finalization, where a stalled connection can no longer delay claim cleanup and a writer freeze indefinitely.
 - Vector generation commands release their PostgreSQL fence immediately when a commit, lock or cleanup response is lost.
+- PostgreSQL scoped metadata backfill takes the writer barrier in each publication transaction instead of holding it for the whole pass, so verification can finish during a writer freeze. Resuming the pass after thaw publishes the documents that stayed quarantined.
 - Scheduled fuzzing includes the CI race reporter's fuzz targets and keeps their failing inputs.
 - The CI race job runs its PostgreSQL and pgvector services without crash durability so the PostgreSQL store tests stay within the per-binary time limit.
 - The CI race suite runs the PostgreSQL store tests in three shards, one in the module race job and two in jobs of their own, and the required race check passes only when all three jobs pass, so the store tests stay within the per-binary time limit on slower runners.
@@ -111,73 +250,76 @@ Notable changes are grouped by release.
 - The CI race report keeps each test, package and build name and each cache state in one table cell or list item: pipes, backslashes and other Markdown syntax are written as character references, web addresses in names are no longer turned into links, and line breaks show as a visible `\n` or `\r`; a list item no longer starts a heading, a nested list, a code block or a thematic break.
 - The opt-in `diverse` context policy no longer treats negator substrings inside common Korean, Chinese and Japanese words, or numbers in compact page references and copyright years, as meaning-bearing changes, so near-duplicate passages no longer displace a second required fact.
 - With `SYNTHESIS_CONTEXT_POLICY=diverse`, Korean `안` and `못` and Japanese `ない` lift the overlap penalty only with predicate evidence, so lexical paraphrases such as `상자 안`/`상자 내부` and nouns followed by the copula, as in `상자 안 내용이다`/`상자 내부 내용이다`, and `もったいない`/`惜しい` keep it. A Korean negator needs a supported predicate ending or a matched deletion in the other excerpt, including casual endings such as `가` and attributive forms such as `못하는`, and a Japanese one needs the matched affirmative counterpart of its ending in the plain, polite `ます` or `て` form, including `いって` for `いかないで` and `去って` for `去かないで`, or `いい` for `よくない`.
-- After a diagnostic storage failure, the CI reporter keeps failure output while later passing tests write output.
-- PostgreSQL startup configuration errors name the invalid setting without repeating the user, host, database or other connection string values.
 - A migration that fails on a deadlock or lock timeout, including the column preparation for migrations 003 and 004, keeps its PostgreSQL error code and tells the schema owner to pause conflicting metadata activity and rerun it. The deployment guide describes the recovery for migration 048.
-- PostgreSQL migration `049_active_vector_binding_guard.sql` refuses direct edits that change an active vector route in place: rewriting or clearing the recorded physical legacy binding, shadowing it with a registry row, and updating, renaming or deleting the active registry row. Exact attestation, unchanged retries, first Pinecone binding and activation of a separate generation keep working, and the first PostgreSQL binding still requires a drained hosted journal. The migration fails with `55P03` instead of waiting when sessions hold the tables, so retry it in a maintenance window.
+- PostgreSQL migration `049_active_vector_binding_guard.sql` refuses direct edits that change an active vector route in place: rewriting or clearing the recorded physical legacy binding, shadowing it with a registry row, and updating, renaming or deleting the active registry row. Exact attestation, unchanged retries, first Pinecone binding and activation of a separate generation keep working, and the first PostgreSQL binding still requires a drained hosted journal.
 - The CI race report no longer mistakes test diagnostics for cached package results.
 - The CI race report retains unfinished test output when a compiler failure shares the package name.
-- Vector reindex reports the hosted drain reason and available counts on stderr when the activation report cannot be written.
-- The CI race report reuses temporary storage from completed successful diagnostics and from a failed package's test and package output once its diagnostics are written, so cumulative output can exceed the spool limit when live output fits.
-- Vector reindex activation preserves the hosted-manifest refusal when writing its JSON report fails.
 - The CI race report shows package failures even when diagnostics mention `[no test files]`.
-- Vector reindex activation reports readiness blockers before scanning the corpus.
-- Vector reindex activation bounds PostgreSQL rollback and preserves the original failure.
+- Vector reindex activation reports readiness blockers before scanning the corpus, reports unsettled freezes and live ingestion jobs before applying, and reflects blockers found under the database lock.
 - The CI race report prints each shared compiler diagnostic once, preserves standalone build failures, and flags expected packages with missing results.
-- Vector reindex activation reports unsettled freezes and live ingestion jobs before applying and reflects blockers found under the database lock.
 - PostgreSQL client startup returns a configuration error before opening the pool when the effective health check interval is zero or negative.
-- The selective Pinecone staging check pins both index descriptions to the public controller.
-- Ingest lease completion, release, retry, and failure bound PostgreSQL rollback to three seconds and preserve the original error.
-- PostgreSQL rollback for ingest admission, lease claims, and OCR text persistence now has a three-second deadline and preserves the original error.
-- Mixed and layout PDF OCR lease-window, provider-start, and checkpoint writes bound PostgreSQL rollback and preserve the original error.
-- pgvector scoped backfill takes the writer barrier in each publication transaction.
 - Held deletion release recovers claims left by lost commit replies.
+- `make cleanup IDS="--release-held ..."` releases an exact legacy Pinecone hold without contacting Pinecone.
 - Vector reindex validates Pinecone chunk positions before copying vectors or accepting verification evidence.
 - Vector reindex rejects same-space verification seeds whose source identity disagrees with the canonical chunk.
 - The diagram generator rejects ambiguous placement JSON and names the source file in its error.
-- Scoped Pinecone backfill verifies and labels the active hosted revision before publishing imported grant readiness.
-- Held deletion release bounds finalization rollback so a stalled database connection cannot indefinitely delay claim cleanup and writer freeze.
+- Scoped Pinecone backfill verifies and labels the active hosted revision before publishing imported grant readiness (migration `044_hosted_backfill_snapshot.sql`).
 - The CI race report preserves test-attributed timeout stacks and diagnostics from interrupted packages.
-- PostgreSQL vector cutover reports outstanding hosted manifests and cleanups and waits for them to drain on the original Pinecone source.
-- Serving startup, cleanup startup, and registration refuse to first route the legacy generation to PostgreSQL until outstanding hosted manifests and cleanups drain.
-- Superseded Pinecone vector cleanup splits oversized exact-ID fetches and checks the namespace of each reply before deleting vectors from the page.
-- Superseded vector cleanup recovery requires confirmation that the recorded sender has stopped and that the provider requests for the matching reservation have settled.
+- PostgreSQL vector cutover reports outstanding hosted manifests and cleanups (migration `047_hosted_manifest_cutover_guard.sql`) and waits for them to drain on the original Pinecone source.
+- Serving startup, cleanup startup, and registration refuse to first route the legacy generation to PostgreSQL until outstanding hosted manifests and cleanups drain (migration `048_hosted_manifest_legacy_binding_guard.sql`).
 - With `SOURCE_UPLOAD_JOURNAL=true`, owned multipart uploads journal each incarnation-scoped original before writing it, so reconciliation can reclaim originals that acceptance never adopted.
 - Vector reindex inventory includes documents marked `deleting` or blocked by a deletion receipt in `documents.deleting_or_held`.
-- Grant catalog source versions stay stable across unrelated schema and bookkeeping changes. Migration 043 requires fresh snapshots for unapplied batches and a one-time refresh of pending imported assignments.
-- Vector reindex errors after an applied freeze, thaw or verification name what the command already changed when a later state read, scan or recording fails, not only when the report write fails.
+- Grant catalog source versions stay stable across unrelated schema and bookkeeping changes (migration `043_grant_catalog_stable_source_version.sql`).
 - Pinecone queries in grants and service mode can retrieve scoped documents with an active hosted vector revision without reindexing.
 - Scoped Pinecone queries exclude hosted manifest vectors stamped with an unauthorized document incarnation before ranking.
 - Pinecone fetch and search omit malformed PDF layout fields without dropping the chunk or its valid layout fields.
-- PostgreSQL vector generation opening rejects missing, invalid, or unenforced layout provenance checks before accepting a target.
 - Unscoped ingestion with hosted vector manifests can recover from an uncertain legacy vector upsert.
-- Grants-mode document listings and status avoid retries for unrelated policy changes. A stream ends before releasing another batch when the caller's policy changes.
-- Release an exact legacy Pinecone hold through the cleanup command without contacting Pinecone.
-- Grants activation now waits for in-flight service-mode acceptance, claims and
-  job publication. Migration 036 and its serving-role grant are required before
-  deploying updated replicas.
-- Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
+- Grants-mode document listings and status avoid retries for unrelated policy changes (migration `037_inventory_policy_revisions.sql`). A stream ends before releasing another batch when the caller's policy changes.
+- Grants activation now waits for in-flight service-mode acceptance, claims and job publication (migration `036_corpus_writer_mode_lock.sql`).
 - Grants-mode server fatal errors identify the failing stage while keeping underlying diagnostics private.
-- Reindex staging recovery requires the pending write UUID, preventing stale confirmations from clearing a later mutation.
-- Without `DATABASE_SCHEMA`, a writer freeze reports a schema mismatch when a shadow table is already visible at its initial schema check, including on a fresh connection. Before publishing the freeze, it checks that the writer gate and vector state still resolve to the same corpus after the fixture check.
-- Without `DATABASE_SCHEMA`, the evaluation fixture check of a writer freeze reads the vector state, the target generation and the active fixtures from the schema the freeze publishes to, and activation checks fixtures against the vector state it has locked and reads the target and the fixtures from the same schema. A `vector_state`, `vector_generations` or `evaluation_fixtures` table placed ahead of the corpus on the search path can no longer let a freeze or an activation proceed while active fixtures would lose their receipts, or refuse a freeze whose fixtures stay serviceable.
-- CodeQL also analyzes the `tools/diagrams` module, which the root module's package build does not reach, and a unit test fails when a nested module is missing from the analysis build.
-- Without `DATABASE_SCHEMA`, a writer freeze refused because writers are already frozen for another generation names the generation recorded in the row it locked. It no longer reads the vector state again through the search path, where a table committed ahead of the corpus during the freeze could change the report or replace it with a database error.
-- Without `DATABASE_SCHEMA`, reindex generation operations and writer thaw bind to the schema of the resolved writer gate when they take the generation lock, and name it in their vector state and generation registry statements; activation also reads running jobs and open deletions from it. A `vector_state` or `vector_generations` table placed ahead of the corpus on the search path can no longer split an activation, a verification or a thaw between two schemas, and an operation refuses when the gate and the vector state resolve to different schemas.
+- Reindex staging recovery requires the pending write UUID (migration `041_generation_pending_write_id.sql`), preventing stale confirmations from clearing a later mutation.
+- Without `DATABASE_SCHEMA`, reindex generation operations and writer thaw bind to the schema of the resolved writer gate when they take the generation lock, and name it in their vector state and generation registry statements; activation also reads running jobs and open deletions from it. A writer freeze reports a schema mismatch when a shadow table is already visible at its initial schema check, including on a fresh connection, and before publishing checks that the writer gate and vector state still resolve to the same corpus after the fixture check. Its fixture check reads the vector state, the target generation and the active fixtures from the schema the freeze publishes to, and activation checks fixtures against the vector state it has locked and reads the target and the fixtures from the same schema. A freeze refused because writers are already frozen for another generation names the generation recorded in the row it locked instead of reading the vector state again through the search path. A `vector_state`, `vector_generations` or `evaluation_fixtures` table placed ahead of the corpus on the search path, including one committed during a freeze, can no longer split an activation, a verification or a thaw between two schemas, change a freeze report or replace it with a database error, let a freeze or an activation proceed while active fixtures would lose their receipts, or refuse a freeze whose fixtures stay serviceable, and an operation refuses when the gate and the vector state resolve to different schemas.
 - Explicit `local` requests and legacy `LOCAL` routes with `max_chunks` 1 or 2 answer from the routed document when it has that many matching chunks, instead of from higher-scoring chunks of other documents, and no longer search the whole scope again in that case. With `HOSTED_VISIBILITY_REFILL`, a top-up needed only because the visibility check removed routed chunks now counts against `HOSTED_VISIBILITY_EXTRA_REQUESTS` at these limits too. Results at `max_chunks` 3 or more are unchanged.
 - Document routes use the canonical form of a `doc_id` path value: the service-token file route returns 404 instead of 500 for a `urn:uuid:` ID, and ID-only deletion returns `doc_id` as the canonical UUID rather than the path spelling.
 - A multipart upload whose query string cannot be parsed returns 400 `invalid query parameters` before the upload is read, instead of `file field is required`.
 - Exact-ID Pinecone fetches in the default `make reconcile` orphan scan and its retired-revision check, reindex copy and verification, and the server's hosted vector sweeper split a reply that exceeds the receive limit into smaller requests instead of failing. Reindex no longer re-embeds copyable vectors within `-max-embed-calls` when such a reply fails, and the sweeper deletes residue behind it again instead of deferring the revision with the same error on every pass.
 - A response is no longer lost when the request body or the work before the response takes longer than `HTTP_WRITE_TIMEOUT`, which now starts with the first byte of the response. Uploads over slow links or with long extraction, JSON ingestion and queries whose bodies arrive slowly, and deletions longer than the write timeout took effect while the client saw a closed connection, and a retry without `document_id` could store a second document.
 - An upload that is not accepted as a new document is answered before the service removes its source object from S3. The client no longer waits up to 10 seconds when S3 is slow, and a short `HTTP_WRITE_TIMEOUT` no longer loses the response. These responses close the connection. With `SOURCE_UPLOAD_JOURNAL=true` nothing changes.
+- CodeQL also analyzes the `tools/diagrams` module, which the root module's package build does not reach, and a unit test fails when a nested module is missing from the analysis build.
+- Grants replicas wait for a successful trust-file audit before accepting newly loaded or rotated keys.
 
 ### Security
 
+- Fix GHSA-g9h2-mcrv-whc2: a caller with a valid service token or subject credential could upload a small crafted PDF that made text extraction allocate memory, or keep one CPU busy, without end. With default settings on a runtime that ends only the process that exhausted memory, the extraction child ended and the upload returned 422. Where the runtime ends all processes of a container together, which is the default for Kubernetes nodes on cgroup v2, the container restarted, and with `EXTRACT_ISOLATION=false` the server process ended. This release fixes two causes: loops in the PDF library, and a missing length limit in this service's check of PDF font maps. The updated library ends the loops, a font map can assign at most 8 bytes to one character code, the text of one operator is limited while it is decoded, and the hard memory limit under Changed stops an extraction child before the container limit when the container is sized as the upgrade notes describe. With `EXTRACT_ISOLATION=false` no memory limit applies to extraction; use that setting only for trusted documents. First fixed in 0.2.1.
 - Update Go to 1.27.5 and `golang.org/x/net` to v0.64.0 to fix GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
 - PostgreSQL startup rejects a `DATABASE_URL` whose setting names are not identifiers joined by dots, such as a URI with an uppercase or misspelled scheme and a query string, instead of connecting to the default socket and sending the URI, password included, as a startup parameter name. It also rejects a connection keyword written in another case, such as `HOST` or `Password`, which pgx would otherwise send to the server as a setting, together with its value, a `statement_timeout`, `client_encoding` or `search_path` written in another case, and a setting given in two spellings, which made the session value unpredictable.
-- Restrict the PostgreSQL serving audit writer to runtime actions and valid outcomes, reserving cutover and grant import events for operator transactions.
+- PostgreSQL connection failures at startup, in maintenance commands, when a pooled connection is opened later, including the readiness probe, and when the writer barrier, generation fence, guarded legacy deletion or held deletion release opens its own session, report the failure class and SQLSTATE without the host, user, database or password from `DATABASE_URL`, including a failure during the metadata corpus check with `DATABASE_SCHEMA` set, which no longer repeats the server's message. A read or write that fails on an open connection no longer includes the local or server address and port. Startup configuration errors name the invalid setting without repeating the user, host, database or other connection string values.
+- Bound operational error logs and trace errors in grants mode to prevent disclosure of document identifiers and input excerpts.
+- Restrict the PostgreSQL serving audit writer to runtime actions and valid outcomes, reserving cutover and grant import events for operator transactions (migration `035_restrict_runtime_security_audit.sql`).
 - Scoped deletion now checks PostgreSQL transaction status, server identity, and the exact receipt after an uncertain intent `COMMIT`. A confirmed commit resumes detached cleanup. A confirmed rollback or precommit failure preserves the existing cancellation and expiry responses. Unconfirmed commits and postcommit cleanup failures return a retryable `500` and record `commit_unconfirmed` and `delete_failed`, respectively.
-- PDF layout jobs, including retries with saved checkpoints, wait for a worker with layout analysis support. Apply migration `040_layout_pdf_claim_capability.sql` before admitting layout work.
+- PDF layout jobs, including retries with saved checkpoints, wait for a worker with layout analysis support (migration `040_layout_pdf_claim_capability.sql`).
+
+## [0.2.1] - 2026-12-21
+
+### Upgrade from 0.2.0
+
+No database migration and no new setting. Replace the image or binary and restart.
+
+1. Size each container to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where `base` covers the server, buffered uploads and background ingestion. With the defaults (2 × 512 MiB) that is `base` plus 1,664 MiB. For a smaller container, lower `EXTRACT_MEMORY_LIMIT_MB` or `EXTRACT_CONCURRENCY`; otherwise the container can reach its own limit before a child reaches its hard limit.
+2. Keep `EXTRACT_MEMORY_LIMIT_MB` at least three times `MAX_UPLOAD_BYTES` in MiB. Below that, large uploads can return 422 `unparseable`, and the server logs a warning at startup.
+3. Each extraction child must be able to lower its own address space limit. If the runtime's process policy forbids that, PDF, DOCX and DOC uploads return 503 `unavailable`.
+4. The upgrade does not extract stored documents again. The text of a few PDFs changes (see Changed). Uploading such a file again under its existing `document_id` returns 409 `conflict`. To store the corrected text, upload the file under a new `document_id`, then delete the old document once the new one has completed. Deleting first and reusing the ID can also return 409, because a deletion can keep the ID [reserved](docs/api.md#id-only-deletion-across-activation).
+
+### Changed
+
+- On Linux, each PDF, DOCX and DOC extraction child has a hard memory limit, and a document that needs more returns 422 `unparseable`. Size containers to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`. When upgrading, keep `EXTRACT_MEMORY_LIMIT_MB` at least three times `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return 422 `unparseable`, and the server logs a warning at startup.
+- A PDF whose Unicode font map gives more than 8 bytes of text for one character code in literal notation returns 422 `unparseable`, as it already did in hexadecimal notation. So does a PDF with more than 8 filters on a content stream or font map, or with a font map that opens more than 16 resources.
+- Update the PDF library. Some Chinese, Japanese and Korean characters, 40-bit encrypted files and ASCII85 streams that were misread are now read correctly.
+
+### Security
+
+- Fix GHSA-g9h2-mcrv-whc2: a caller with a valid service token or subject credential could upload a small crafted PDF that made text extraction allocate memory, or keep one CPU busy, without end. With default settings on a runtime that ends only the process that exhausted memory, the extraction child ended and the upload returned 422. Where the runtime ends all processes of a container together, which is the default for Kubernetes nodes on cgroup v2, the container restarted, and with `EXTRACT_ISOLATION=false` the server process ended. This release fixes two causes: loops in the PDF library, and a missing length limit in this service's check of PDF font maps. The updated library ends the loops, a font map can assign at most 8 bytes to one character code, the text of one operator is limited while it is decoded, and the hard memory limit under Changed stops an extraction child before the container limit when the container is sized as the upgrade notes describe. With `EXTRACT_ISOLATION=false` no memory limit applies to extraction; use that setting only for trusted documents.
+- Update Go to 1.27.5 and `golang.org/x/net` to v0.64.0 to fix GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
 
 ## [0.2.0] - 2026-11-26
 
@@ -207,7 +349,6 @@ before thawing writers. See [changing models or vector stores](docs/deployment.m
 
 ### Added
 
-- Opt-in `make reconcile ARGS=-superseded-unrevisioned` finds and removes bare Pinecone vectors superseded by an active hosted manifest, with a durable cleanup journal protecting the writer freeze during apply.
 - `make reconcile ARGS=-canonical-document-ids` rewrites hosted vector document IDs written in another UUID spelling, such as upper case, so allowlisted queries, deletions and backfills match them.
 - Public `AUTHZ_MODE=service|grants` configuration switch (default `service`) activating per-subject tenant and document grant enforcement across HTTP data routes, `cmd/server`, the worker, Go client, and stdio MCP (`QUARRY_SUBJECT_TOKEN_FILE`).
 - Existing restricted serving roles must receive EXECUTE on `grant_catalog_corpus_authz_mode()` after migration 029 and before upgraded processes start; see the serving-role upgrade procedure.
@@ -286,7 +427,6 @@ before thawing writers. See [changing models or vector stores](docs/deployment.m
 
 ### Fixed
 
-- Grants replicas wait for a successful trust-file audit before accepting newly loaded or rotated keys.
 - Mixed PDF JPEG inspection skips bounded runs of extraneous non-marker bytes between segments (up to 64 bytes per gap and 256 bytes per image) instead of rejecting valid scans as `unparseable`.
 - `preserve_code` citation cleanup tracks fence-like openers indented four or more spaces until their matching closing line and closes two- or three-space list-item fences across four- to six-space closing lines, preventing nested fence straddles from hiding later citations.
 - Document deletion can checkpoint each external step under a durable, incarnation-qualified receipt before it removes the document, so a retry resumes the same lifetime instead of returning `404` or reaching a replacement. A database uses [checkpointed deletion](docs/api.md#checkpointed-deletion) only after explicit activation. Migration `023_deletion_predicates.sql` adds owner-defined predicates, and restricted serving logins need the [upgrade grants](docs/grant-catalog.md#upgrade-an-existing-serving-role) before they run upgraded processes.
