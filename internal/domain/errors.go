@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrDocumentExists indicates that a document identity is already stored.
@@ -10,6 +11,25 @@ var ErrDocumentExists = errors.New("document already exists")
 
 // ErrUpstreamThrottled indicates temporary capacity exhaustion at a provider.
 var ErrUpstreamThrottled = errors.New("upstream service is busy")
+
+type throttled struct{ wait time.Duration }
+
+func (throttled) Error() string { return ErrUpstreamThrottled.Error() }
+
+func (throttled) Unwrap() error { return ErrUpstreamThrottled }
+
+// UpstreamThrottled is ErrUpstreamThrottled with the wait the provider asked for,
+// or zero when it named none. The text is that of ErrUpstreamThrottled.
+func UpstreamThrottled(wait time.Duration) error { return throttled{max(0, wait)} }
+
+// ThrottledWait returns the wait a provider asked for in err, or zero.
+func ThrottledWait(err error) time.Duration {
+	var t throttled
+	if errors.As(err, &t) {
+		return t.wait
+	}
+	return 0
+}
 
 // ErrModelRejected indicates that the model provider refused the request
 // itself, so the same request fails until the configuration changes.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -732,4 +733,77 @@ func TestOpenAIStreamAnswerLimitIgnoresReasoning(t *testing.T) {
 	if out.Text != answer || out.StopReason != StopEndTurn {
 		t.Fatalf("unexpected result: %d bytes of text, stop %q", len(out.Text), out.StopReason)
 	}
+}
+
+func TestOpenAIThrottledWait(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, tc := range []struct {
+			name     string
+			header   func() string
+			min, max time.Duration
+		}{
+			{"seconds", func() string { return "7" }, 7 * time.Second, 7 * time.Second},
+			{"zero", func() string { return "0" }, 0, 0},
+			{"padded", func() string { return " 7 " }, 7 * time.Second, 7 * time.Second},
+			{"future date", func() string { return time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat) }, 28 * time.Second, 30 * time.Second},
+			{"past date", func() string { return time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat) }, 0, 0},
+			{"negative", func() string { return "-5" }, 0, 0},
+			{"signed", func() string { return "+5" }, 0, 0},
+			{"fraction", func() string { return "1.5" }, 0, 0},
+			{"text", func() string { return "soon" }, 0, 0},
+			{"32 bits", func() string { return "4294967295" }, maxRetryAfter, maxRetryAfter},
+			{"above 32 bits", func() string { return "4294967296" }, maxRetryAfter, maxRetryAfter},
+			{"above 64 bits", func() string { return strings.Repeat("9", 40) }, maxRetryAfter, maxRetryAfter},
+			{"missing", func() string { return "" }, 0, 0},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", code, tc.name), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if value := tc.header(); value != "" {
+						w.Header().Set("Retry-After", value)
+					}
+					w.WriteHeader(code)
+				}))
+				t.Cleanup(server.Close)
+				transport, err := NewOpenAIHTTPClient(server.URL, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				chat, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var response struct{}
+				embedErr := transport.DecodeEmbedding(t.Context(), struct{}{}, &response, true)
+				_, chatErr := chat.Generate(t.Context(), chatRequest())
+				for _, err := range []error{embedErr, chatErr} {
+					if want := fmt.Sprintf("openai: HTTP status %d: upstream service is busy", code); err == nil || err.Error() != want {
+						t.Fatalf("error text = %v, want %q", err, want)
+					}
+					if !errors.Is(err, domain.ErrUpstreamThrottled) {
+						t.Fatalf("throttled class lost: %v", err)
+					}
+					if wait := domain.ThrottledWait(err); wait < tc.min || wait > tc.max {
+						t.Fatalf("wait = %s, want %s to %s", wait, tc.min, tc.max)
+					}
+				}
+			})
+		}
+	}
+}
+
+func FuzzRetryAfter(f *testing.F) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, seed := range []string{"", "0", "7", "-5", "+5", "1.5", "4294967296", now.Add(time.Minute).Format(http.TimeFormat), "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		header := http.Header{"Retry-After": []string{value}}
+		wait := retryAfter(header, now)
+		if wait < 0 || wait > maxRetryAfter {
+			t.Fatalf("retryAfter(%q) = %s", value, wait)
+		}
+		if seconds, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil && seconds < 1<<31 && wait != time.Duration(seconds)*time.Second {
+			t.Fatalf("retryAfter(%q) = %s, want %d seconds", value, wait, seconds)
+		}
+	})
 }
