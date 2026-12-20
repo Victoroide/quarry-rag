@@ -91,34 +91,55 @@ func ListingUnsupported(err error) bool {
 // namespace. A key without a record, or whose record carries inconsistent
 // ownership tags, is absent from the result. An invalid position is returned
 // as a negative index so callers can distinguish it from a missing record.
+// A batch whose reply exceeds the receive limit is read in smaller parts.
 func (p *Client) Fetch(ctx context.Context, ids []string) (map[string]domain.Chunk, error) {
 	out := make(map[string]domain.Chunk, len(ids))
+	fetch := p.retriedFetch(p.defaultConn, p.maxAttempts)
 	for start := 0; start < len(ids); start += FetchBatchSize {
 		batch := ids[start:min(start+FetchBatchSize, len(ids))]
-		var res *pinecone.FetchVectorsResponse
-		if err := p.do(ctx, p.maxAttempts, func(attemptCtx context.Context) error {
-			var fetchErr error
-			res, fetchErr = p.defaultConn.FetchVectors(attemptCtx, batch)
-			return fetchErr
+		var recordErr error
+		if err := FetchVectorsSplit(ctx, fetch, batch, func(_ int, _ []string, res *pinecone.FetchVectorsResponse) error {
+			if res == nil {
+				return nil
+			}
+			for id, vector := range res.Vectors {
+				if vector == nil {
+					continue
+				}
+				if vector.Values == nil {
+					recordErr = fmt.Errorf("pinecone: fetched record %s has no values", id)
+					return recordErr
+				}
+				chunk, consistent := chunkFromMetadataAtIndex(id, vector.Metadata, reindexChunkIndex(vector.Metadata))
+				if !consistent {
+					continue
+				}
+				chunk.Embedding = *vector.Values
+				out[id] = chunk
+			}
+			return nil
 		}); err != nil {
+			if recordErr != nil {
+				return nil, recordErr
+			}
 			return nil, fmt.Errorf("pinecone: fetch %d vectors: %w", len(batch), err)
-		}
-		for id, vector := range res.Vectors {
-			if vector == nil {
-				continue
-			}
-			if vector.Values == nil {
-				return nil, fmt.Errorf("pinecone: fetched record %s has no values", id)
-			}
-			chunk, consistent := chunkFromMetadataAtIndex(id, vector.Metadata, reindexChunkIndex(vector.Metadata))
-			if !consistent {
-				continue
-			}
-			chunk.Embedding = *vector.Values
-			out[id] = chunk
 		}
 	}
 	return out, nil
+}
+
+// retriedFetch reads records by exact ID through conn, retrying transient
+// failures of each request.
+func (p *Client) retriedFetch(conn indexConn, attempts int) FetchFunc {
+	return func(ctx context.Context, ids []string) (*pinecone.FetchVectorsResponse, error) {
+		var res *pinecone.FetchVectorsResponse
+		err := p.do(ctx, attempts, func(attemptCtx context.Context) error {
+			var fetchErr error
+			res, fetchErr = conn.FetchVectors(attemptCtx, ids)
+			return fetchErr
+		})
+		return res, err
+	}
 }
 
 // ListIDs returns up to limit record keys from the default namespace and the

@@ -239,6 +239,10 @@ func (p *Client) do(ctx context.Context, attempts int, op func(context.Context) 
 }
 
 func retryable(err error) bool {
+	// The same IDs produce the same reply, so a refused size never fits on retry.
+	if isFetchReceiveSizeError(err) {
+		return false
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

@@ -302,3 +302,17 @@ func TestFetchVectorsSplitStopsOnVisitError(t *testing.T) {
 	require.Equal(t, stop, err)
 	require.Equal(t, [][]string{ids, ids[0:2]}, fake.requests)
 }
+
+func TestRetryableRefusesReceiveSizeErrors(t *testing.T) {
+	require.False(t, retryable(fetchSizeError()))
+	require.False(t, retryable(status.Error(codes.ResourceExhausted, "grpc: received message after decompression larger than max 4194304")))
+	for _, err := range []error{
+		status.Error(codes.ResourceExhausted, "read unit quota exhausted"),
+		status.Error(codes.ResourceExhausted, "grpc: received message larger than max (8388609 vs. 8388608)"),
+		status.Error(codes.Unavailable, "fetch unavailable"),
+		status.Error(codes.DeadlineExceeded, "fetch deadline"),
+		context.DeadlineExceeded,
+	} {
+		require.True(t, retryable(err), "%v", err)
+	}
+}

@@ -373,7 +373,10 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 }
 
 func hardSourceError(ctx context.Context, err error) bool {
-	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, pgstore.ErrGenerationDrift))
+	// A record the client refuses by size is readable, so it is not treated as
+	// unavailable source data.
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, pgstore.ErrGenerationDrift) ||
+		errors.Is(err, pcstore.ErrFetchRecordTooLarge))
 }
 
 // chunkMetadata derives the stored labels from PostgreSQL, the authority for
