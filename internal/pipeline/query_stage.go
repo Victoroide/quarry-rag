@@ -2570,12 +2570,14 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 
 	var policy, llmProvider, guardrailID string
 	var budget int
+	maxOutput := answerSynthesisMaxOutput
 	var floor float64
 	var strict bool
 	var serviceTokens []string
 	if s.cfg != nil {
 		strict = s.cfg.SynthesisInputProfile != "" && qc.AnswerMode != domain.AnswerModeEvidence
 		budget = s.cfg.SynthesisContextTokens
+		maxOutput = max(maxOutput, s.cfg.SynthesisMaxOutputTokens)
 		floor = s.cfg.SynthesisRelativeScoreFloor
 		policy = s.cfg.SynthesisContextPolicy
 		llmProvider = s.cfg.LLMProvider
@@ -2637,7 +2639,7 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 	builder := synthesisPromptBuilder{
 		question: qc.OriginalQuery, includeCitations: qc.IncludeCitations,
 		boundary: boundary, guardrail: guardrailID != "",
-		maxTokens: answerSynthesisMaxOutput,
+		maxTokens: maxOutput,
 	}
 	request, system, prompt := builder.build(chunks)
 
@@ -2667,7 +2669,7 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 		if transportErr := s.ambassador.ValidateSynthesisTransport(profile, qc.Stream != nil); transportErr != nil {
 			return fmt.Errorf("synthesis_stage: %w", translatePipelineCountError(transportErr))
 		}
-		reservedOutput, err := resolveReservedOutput(profile, answerSynthesisMaxOutput)
+		reservedOutput, err := resolveReservedOutput(profile, maxOutput)
 		if err != nil {
 			return fmt.Errorf("synthesis_stage: %w", err)
 		}
@@ -2706,6 +2708,9 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 	}
 	qc.FinalAnswer = result.Text
 	if strings.TrimSpace(qc.FinalAnswer) == "" {
+		if result.StopReason == llm.StopMaxTokens {
+			return fmt.Errorf("%w: the model stopped at the limit of %d output tokens", ErrSynthesisEmpty, request.MaxTokens)
+		}
 		return ErrSynthesisEmpty
 	}
 	if qc.IncludeCitations {

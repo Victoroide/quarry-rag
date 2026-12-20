@@ -527,3 +527,59 @@ func TestOpenAICountIgnoresRequestParameters(t *testing.T) {
 		}
 	}
 }
+
+// reasoningStream serves a stream of reasoning chunks of 238 bytes each, then
+// an answer, as a server that streams its reasoning does.
+func reasoningStream(chunks int) http.HandlerFunc {
+	const prefix, suffix = `data: {"choices":[{"index":0,"delta":{"reasoning_content":"`, "\"}}]}\n\n"
+	const size = 238
+	chunk := prefix + strings.Repeat("r", size-len(prefix)-len(suffix)) + suffix
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range chunks {
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}
+}
+
+func TestOpenAIStreamCapFollowsOutputLimit(t *testing.T) {
+	const chunks = 25_000 // 5.95 MB, above the 4 MiB cap of the default limit
+	for _, field := range []string{config.OpenAIChatTokenLimitMaxTokens, config.OpenAIChatTokenLimitMaxCompletionTokens} {
+		for _, tc := range []struct {
+			name    string
+			limit   int
+			wantErr string
+		}{
+			{name: "default limit keeps the cap", limit: 1024, wantErr: "openai: incomplete response stream"},
+			{name: "limit above the stream", limit: 26_000},
+			{name: "limit below the stream", limit: 4_096, wantErr: "openai: incomplete response stream"},
+		} {
+			t.Run(field+"/"+tc.name, func(t *testing.T) {
+				server := httptest.NewServer(reasoningStream(chunks))
+				t.Cleanup(server.Close)
+				client, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat", OpenAIChatTokenLimitField: field})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := chatRequest()
+				request.MaxTokens = tc.limit
+				out, err := client.Stream(context.Background(), request, func(string) error { return nil })
+				if tc.wantErr != "" {
+					if err == nil || err.Error() != tc.wantErr {
+						t.Fatalf("Stream error = %v, want %q", err, tc.wantErr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out.Text != "answer" || out.StopReason != StopEndTurn {
+					t.Fatalf("unexpected stream result: %+v", out)
+				}
+			})
+		}
+	}
+}

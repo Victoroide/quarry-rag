@@ -37,6 +37,10 @@ func (c *OpenAIClient) OpenAIDeployment() (base, model string) {
 	return c.http.base, c.model
 }
 
+// openAIStreamBytesPerToken allows one SSE chunk for each output token. A server
+// that streams its reasoning sends a chunk for each reasoning token as well.
+const openAIStreamBytesPerToken = 1 << 10
+
 type openAIMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -189,7 +193,8 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 	if err != nil || media != "text/event-stream" {
 		return nil, errors.New("openai: expected event stream")
 	}
-	scanner := bufio.NewScanner(io.LimitReader(response.Body, maxOpenAIResponseBytes+1))
+	streamLimit := max(int64(maxOpenAIResponseBytes), int64(max(request.MaxTokens, request.MaxCompletionTokens))*openAIStreamBytesPerToken)
+	scanner := bufio.NewScanner(io.LimitReader(response.Body, streamLimit+1))
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	var text, event strings.Builder
 	out := &Response{}
