@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -310,4 +311,88 @@ VALUES ($1,$2,$3,1,$1::uuid::text,ARRAY[$1::uuid::text],ARRAY[$4::uuid],'active'
 	visible, err = visibility.VisibleEvidence(ctx, []domain.ScoredChunk{replaced})
 	require.NoError(t, err)
 	require.Len(t, visible, 1, "a fresh query can see the replacement")
+}
+
+// changedDocumentStore changes stored chunk text right after the search confined
+// to one document, like a document that is reprocessed during the query.
+type changedDocumentStore struct {
+	*VectorStore
+	target   string
+	change   func()
+	searches int
+}
+
+func (s *changedDocumentStore) QueryFilteredWithExactness(ctx context.Context, e []float32, k int, f domain.VectorFilter) ([]domain.ScoredChunk, bool, error) {
+	s.searches++
+	out, exact, err := s.VectorStore.QueryFilteredWithExactness(ctx, e, k, f)
+	if len(f.DocumentIDs) == 1 && f.DocumentIDs[0] == s.target {
+		s.change()
+	}
+	return out, exact, err
+}
+
+// countedEvidence counts the visibility statements a retrieval sends.
+type countedEvidence struct {
+	Visibility
+	lookups *int
+}
+
+func (v countedEvidence) VisibleEvidence(ctx context.Context, in []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+	*v.lookups++
+	return v.Visibility.VisibleEvidence(ctx, in)
+}
+
+func TestLocalTopUpAfterRoutedChunksChange(t *testing.T) {
+	c, vectors := vectorDatabase(t)
+	for _, tc := range []struct {
+		name                      string
+		changed                   int
+		want                      []string
+		wantSearches, wantLookups int
+	}{
+		{"unchanged", 0, []string{"routed 0", "routed 1", "routed 2", "routed 3"}, 1, 1},
+		{"three left", 1, []string{"routed 1", "routed 2", "routed 3"}, 1, 1},
+		{"two left", 2, []string{"routed 2", "routed 3", "other 0", "other 1"}, 2, 2},
+		{"none left", 4, []string{"other 0", "other 1"}, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			collection := "top-up-" + uuid.NewString()
+			routed, other := uuid.NewString(), uuid.NewString()
+			seed := func(doc, label string, n int, offset float32) []domain.Chunk {
+				seedCompletedDocument(t, c, doc, "report", collection)
+				chunks := make([]domain.Chunk, n)
+				for i := range chunks {
+					embedding := make([]float32, vectors.dimensions)
+					embedding[0], embedding[1] = 1, offset+float32(i)*.1
+					chunks[i] = domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: domain.DocumentID(doc), Index: i, Text: fmt.Sprintf("%s %d", label, i),
+						Embedding: embedding, Metadata: map[string]any{"doc_type": "report", "collection": collection}}
+				}
+				require.NoError(t, c.InsertChunks(t.Context(), chunks))
+				require.NoError(t, vectors.Upsert(t.Context(), "", chunks))
+				return chunks
+			}
+			// The routed chunks rank first in the scope as well.
+			chunks := seed(routed, "routed", 4, 0)
+			seed(other, "other", 2, .8)
+			store := &changedDocumentStore{VectorStore: vectors, target: routed, change: func() {
+				for _, ch := range chunks[:tc.changed] {
+					_, err := c.Pool.Exec(t.Context(), `UPDATE chunks SET text='reprocessed' WHERE id=$1`, string(ch.ID))
+					require.NoError(t, err)
+				}
+			}}
+			lookups := 0
+			visibility := countedEvidence{Visibility{Pool: c.Pool, Collection: collection}, &lookups}
+			embedding := make([]float32, vectors.dimensions)
+			embedding[0] = 1
+			qc := &pipeline.QueryContext{QueryEmbedding: embedding, RetrievalMode: "LOCAL", LocalDocumentID: routed, MaxChunks: 4, Collection: collection, EvidenceVisibility: visibility}
+			require.NoError(t, pipeline.NewRetrievalStageWithVisibility(retriever.NewRetriever(store, nil, .7, 10), visibility).Run(t.Context(), qc))
+			var got []string
+			for _, sc := range qc.RetrievedChunks {
+				got = append(got, sc.Chunk.Text)
+			}
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantSearches, store.searches)
+			require.Equal(t, tc.wantLookups, lookups)
+		})
+	}
 }
