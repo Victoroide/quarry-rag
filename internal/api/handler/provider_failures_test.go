@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,7 @@ import (
 const (
 	throttledBody = `{"error":"upstream_throttled","message":"upstream service is busy"}`
 	timeoutBody   = `{"error":"timeout","message":"query processing timed out"}`
+	failedBody    = `{"error":"model_failed","message":"request to the model provider failed"}`
 	pipelineBody  = `{"error":"pipeline","message":"query processing failed"}`
 )
 
@@ -42,6 +44,7 @@ type providerAnswer struct {
 var (
 	answerThrottled = providerAnswer{http.StatusServiceUnavailable, "2", throttledBody}
 	answerTimeout   = providerAnswer{http.StatusGatewayTimeout, "", timeoutBody}
+	answerFailed    = providerAnswer{http.StatusBadGateway, "", failedBody}
 	answerPipeline  = providerAnswer{http.StatusInternalServerError, "", pipelineBody}
 )
 
@@ -69,12 +72,12 @@ var bedrockFailures = []providerFailure{
 	{408, "RequestTimeoutException", answerTimeout},
 	{408, "", answerTimeout},
 	{504, "", answerTimeout},
-	{409, "ConflictException", answerPipeline},
-	{424, "ModelErrorException", answerPipeline},
-	{500, "InternalServerException", answerPipeline},
-	{500, "", answerPipeline},
-	{502, "", answerPipeline},
-	{0, "", answerPipeline},
+	{409, "ConflictException", answerFailed},
+	{424, "ModelErrorException", answerFailed},
+	{500, "InternalServerException", answerFailed},
+	{500, "", answerFailed},
+	{502, "", answerFailed},
+	{0, "", answerFailed},
 }
 
 var openAIFailures = []providerFailure{
@@ -82,11 +85,11 @@ var openAIFailures = []providerFailure{
 	{503, "", answerThrottled},
 	{408, "", answerTimeout},
 	{504, "", answerTimeout},
-	{409, "", answerPipeline},
-	{424, "", answerPipeline},
-	{500, "", answerPipeline},
-	{502, "", answerPipeline},
-	{0, "", answerPipeline},
+	{409, "", answerFailed},
+	{424, "", answerFailed},
+	{500, "", answerFailed},
+	{502, "", answerFailed},
+	{0, "", answerFailed},
 }
 
 const privateProviderDetail = "private provider detail"
@@ -147,10 +150,19 @@ func failureProfile(t *testing.T, provider, model string) *embeddinginput.Profil
 // endpoint, so that a synthesis request after a failed embedding would show.
 func failureHandler(t *testing.T, provider, call, url string, attempts int) http.HandlerFunc {
 	t.Helper()
+	return failureHandlerWith(t, provider, call, url, attempts, nil)
+}
+
+// failureHandlerWith is failureHandler with a change to the configuration.
+func failureHandlerWith(t *testing.T, provider, call, url string, attempts int, configure func(*config.Config)) http.HandlerFunc {
+	t.Helper()
 	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", url)
 	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
 	cfg := failureConfig(provider, url, attempts)
+	if configure != nil {
+		configure(cfg)
+	}
 	var emb domain.EmbeddingProvider = embedder.NewFakeEmbedder(cfg.EmbeddingDimensions)
 	amb := llm.NewAmbassador(cfg)
 	amb.SetClient(llm.NewFakeConverser())
@@ -217,10 +229,11 @@ func requireProviderAnswer(t *testing.T, rec *httptest.ResponseRecorder, want pr
 	}
 	requireQueryResponseHeaders(t, rec, http.StatusOK, "text/event-stream")
 	events := recordedEvents(t, rec.Body.String())
-	require.Len(t, events, 2)
+	require.GreaterOrEqual(t, len(events), 2)
 	require.Equal(t, "context", events[0].name)
-	require.Equal(t, "error", events[1].name)
-	data, err := json.Marshal(events[1].data)
+	last := events[len(events)-1]
+	require.Equal(t, "error", last.name)
+	data, err := json.Marshal(last.data)
 	require.NoError(t, err)
 	require.JSONEq(t, want.body, string(data))
 	require.Empty(t, rec.Header().Get("Retry-After"))
@@ -264,9 +277,9 @@ func TestQueryTemporaryStreamEvents(t *testing.T) {
 	}{
 		{"throttlingException", answerThrottled},
 		{"serviceUnavailableException", answerThrottled},
-		{"modelStreamErrorException", answerPipeline},
-		{"internalServerException", answerPipeline},
-		{"cut", answerPipeline},
+		{"modelStreamErrorException", answerFailed},
+		{"internalServerException", answerFailed},
+		{"cut", answerFailed},
 	} {
 		for _, afterText := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/after_text=%t", tc.event, afterText), func(t *testing.T) {
@@ -342,6 +355,15 @@ func TestProviderFailurePrecedence(t *testing.T) {
 		{"a failed count alone", fmt.Errorf("%w: %w", pipeline.ErrSynthesisCountFailed, awsResponseError(http.StatusForbidden, errors.New("denied"))), providerAnswer{http.StatusBadGateway, "", `{"error":"synthesis","message":"synthesis input counting failed"}`}, false},
 		{"model not ready without a status", &smithy.GenericAPIError{Code: "ModelNotReadyException"}, answerThrottled, false},
 		{"unavailable without a status", &smithy.GenericAPIError{Code: "ServiceUnavailableException"}, answerThrottled, false},
+		{"failure mark alone", domain.ModelFailed(errors.New("llm: incomplete response stream")), answerFailed, false},
+		{"failure mark with a 503", fmt.Errorf("embedder: %w", domain.ModelFailed(unavailable)), answerThrottled, false},
+		{"failure mark with a 408", fmt.Errorf("llm: %w", domain.ModelFailed(timedOut)), answerTimeout, false},
+		{"failure mark with throttling", domain.ModelFailed(domain.ErrUpstreamThrottled), answerThrottled, false},
+		{"failure mark with a timeout", domain.ModelFailed(domain.ErrUpstreamTimeout), answerTimeout, false},
+		{"failure mark with a cancellation", domain.ModelFailed(context.Canceled), providerAnswer{}, true},
+		{"failure mark with a deadline", domain.ModelFailed(context.DeadlineExceeded), answerTimeout, false},
+		{"failure mark with a failed count", fmt.Errorf("%w: %w", pipeline.ErrSynthesisCountFailed, domain.ModelFailed(errors.New("count"))), providerAnswer{http.StatusBadGateway, "", `{"error":"synthesis","message":"synthesis input counting failed"}`}, false},
+		{"unmarked error from an AWS response", awsResponseError(0, errors.New("connection refused")), answerPipeline, false},
 		{"unavailable stream event", fmt.Errorf("llm: stream: %w", &smithy.GenericAPIError{Code: "ServiceUnavailableException"}), answerThrottled, false},
 		{"timeout sentinel", fmt.Errorf("openai: HTTP status 504: %w", domain.ErrUpstreamTimeout), answerTimeout, false},
 		{"429 without a code", awsResponseError(http.StatusTooManyRequests, errors.New("operation error")), answerThrottled, false},
@@ -368,6 +390,120 @@ func TestProviderFailurePrecedence(t *testing.T) {
 			encoded, err := json.Marshal(body)
 			require.NoError(t, err)
 			require.JSONEq(t, tc.want.body, string(encoded))
+		})
+	}
+}
+
+// unusableAnswer is a provider answer that is no refusal and no known failure.
+type unusableAnswer struct {
+	name, provider, call string
+	stream               bool
+	// serve is nil for a provider that does not accept connections.
+	serve func(http.ResponseWriter)
+	// events are the event names of a streamed answer that reached its first event.
+	events []string
+	want   providerAnswer
+	// noCredentials removes the AWS credentials, so that nothing is sent.
+	noCredentials bool
+	requests      int
+}
+
+func TestQueryUnusableProviderAnswer(t *testing.T) {
+	jsonBody := func(body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	eventStream := func(body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	bodyCut := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "500")
+		_, _ = io.WriteString(w, `{"cho`)
+	}
+	redirect := func(w http.ResponseWriter) {
+		w.Header().Set("Location", "/moved")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}
+	delta := `data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}` + "\n\n"
+	withDelta := []string{"context", "delta", "error"}
+	withoutDelta := []string{"context", "error"}
+	for _, tc := range []unusableAnswer{
+		{name: "redirect", provider: "openai", call: "synthesis", serve: redirect, want: answerFailed, requests: 1},
+		{name: "HTML", provider: "openai", call: "synthesis", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
+		{name: "error object", provider: "openai", call: "synthesis", serve: jsonBody(`{"error":{"message":"private provider detail"}}`), want: answerFailed, requests: 1},
+		{name: "body cut", provider: "openai", call: "synthesis", serve: bodyCut, want: answerFailed, requests: 1},
+		{name: "no event stream", provider: "openai", call: "synthesis", stream: true, serve: jsonBody(`{}`), events: withoutDelta, want: answerFailed, requests: 1},
+		{name: "stream error event", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta + `data: {"error":{"message":"private provider detail"}}` + "\n\n"), events: withDelta, want: answerFailed, requests: 1},
+		{name: "stream ends early", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta), events: withDelta, want: answerFailed, requests: 1},
+		{name: "stream invalid event", provider: "openai", call: "synthesis", stream: true, serve: eventStream("data: {\n\n"), events: withoutDelta, want: answerFailed, requests: 1},
+		{name: "HTML", provider: "openai", call: "embedding", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
+		{name: "body cut", provider: "openai", call: "embedding", serve: bodyCut, want: answerFailed, requests: 1},
+		{name: "HTML", provider: "bedrock", call: "synthesis", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
+		{name: "HTML", provider: "bedrock", call: "embedding", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
+		{name: "refused connection", provider: "openai", call: "synthesis", want: answerFailed},
+		{name: "refused connection", provider: "openai", call: "embedding", want: answerFailed},
+		{name: "refused connection", provider: "bedrock", call: "synthesis", want: answerFailed},
+		{name: "refused connection", provider: "bedrock", call: "embedding", want: answerFailed},
+		// The provider answered with no usable embedding.
+		{name: "error object", provider: "openai", call: "embedding", serve: jsonBody(`{"error":{"message":"private provider detail"}}`), want: answerFailed, requests: 1},
+		{name: "empty object", provider: "openai", call: "embedding", serve: jsonBody(`{}`), want: answerFailed, requests: 1},
+		{name: "no items", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[]}`), want: answerFailed, requests: 1},
+		{name: "empty vector", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":0,"embedding":[]}]}`), want: answerFailed, requests: 1},
+		{name: "two items", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":0,"embedding":[1,0,0,0,0,0,0,0]},{"index":1,"embedding":[1,0,0,0,0,0,0,0]}]}`), want: answerFailed, requests: 1},
+		{name: "wrong index", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":1,"embedding":[1,0,0,0,0,0,0,0]}]}`), want: answerFailed, requests: 1},
+		{name: "null value", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":0,"embedding":[1,0,0,0,0,0,0,null]}]}`), want: answerFailed, requests: 1},
+		{name: "error object", provider: "openai", call: "embedding", stream: true, serve: jsonBody(`{"error":{"message":"private provider detail"}}`), want: answerFailed, requests: 1},
+		{name: "message", provider: "bedrock", call: "embedding", serve: jsonBody(`{"message":"private provider detail"}`), want: answerFailed, requests: 1},
+		{name: "empty object", provider: "bedrock", call: "embedding", serve: jsonBody(`{}`), want: answerFailed, requests: 1},
+		{name: "empty vector", provider: "bedrock", call: "embedding", serve: jsonBody(`{"embedding":[]}`), want: answerFailed, requests: 1},
+		{name: "message", provider: "bedrock", call: "embedding", stream: true, serve: jsonBody(`{"message":"private provider detail"}`), want: answerFailed, requests: 1},
+		// The provider answered, but its model does not match EMBEDDING_DIMENSIONS.
+		{name: "wrong dimensions", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":0,"embedding":[1,0]}]}`), want: answerPipeline, requests: 1},
+		{name: "wrong dimensions", provider: "bedrock", call: "embedding", serve: jsonBody(`{"embedding":[1,0]}`), want: answerPipeline, requests: 1},
+		// Nothing is sent without credentials.
+		{name: "no credentials", provider: "bedrock", call: "embedding", serve: jsonBody(`{}`), want: answerPipeline, noCredentials: true},
+		{name: "no credentials", provider: "bedrock", call: "synthesis", serve: jsonBody(`{}`), want: answerPipeline, noCredentials: true},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%s", tc.provider, tc.call, tc.name), func(t *testing.T) {
+			endpoint := &rejectionEndpoint{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				endpoint.record(r)
+				tc.serve(w)
+			}))
+			t.Cleanup(server.Close)
+			if tc.serve == nil {
+				server.Close()
+			}
+			if tc.noCredentials {
+				for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"} {
+					t.Setenv(name, "")
+				}
+				t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+			}
+			h := failureHandlerWith(t, tc.provider, tc.call, server.URL, 1, func(cfg *config.Config) {
+				if tc.noCredentials {
+					cfg.AWSAccessKeyID, cfg.AWSSecretKey = "", ""
+				}
+			})
+			rec, logs := rejectedQuery(t, h, tc.stream, false)
+			// A failed embedding answers before any event, streamed or not.
+			streamed := tc.stream && tc.call == "synthesis"
+			requireProviderAnswer(t, rec, tc.want, streamed)
+			if streamed {
+				var names []string
+				for _, event := range recordedEvents(t, rec.Body.String()) {
+					names = append(names, event.name)
+				}
+				require.Equal(t, tc.events, names)
+			}
+			require.Len(t, endpoint.requests(), tc.requests)
+			require.Equal(t, wantedCode(t, tc.want), loggedAPIError(t, logs))
 		})
 	}
 }

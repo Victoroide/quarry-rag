@@ -133,6 +133,10 @@ func TestOpenAIStreamFailures(t *testing.T) {
 			if tc.callback && !errors.Is(err, callbackErr) {
 				t.Fatal("callback identity lost")
 			}
+			// The callback writes to the client, so its error is not a provider failure.
+			if errors.Is(err, domain.ErrModelFailed) == tc.callback {
+				t.Fatalf("incorrect failure mark: %v", err)
+			}
 		})
 	}
 }
@@ -175,9 +179,39 @@ func TestOpenAIHTTPFailures(t *testing.T) {
 				if errors.Is(err, domain.ErrUpstreamTimeout) != (code == 408 || code == 504) {
 					t.Fatalf("incorrect timeout mapping: %v", err)
 				}
+				// A refused request has its own class, and throttling and timeouts keep theirs.
+				failed := code != 429 && code != 503 && code != 408 && code != 504 && code != 401
+				if errors.Is(err, domain.ErrModelFailed) != failed {
+					t.Fatalf("incorrect failure mark: %v", err)
+				}
 			}
 		})
 	}
+}
+
+func TestOpenAIHTTPOversizedAnswers(t *testing.T) {
+	t.Run("response", func(t *testing.T) {
+		client := openAITestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+strings.Repeat("a", maxOpenAIResponseBytes)+`"}}]}`)
+		}, "")
+		_, err := client.Generate(context.Background(), chatRequest())
+		if err == nil || !errors.Is(err, domain.ErrModelFailed) || !strings.Contains(err.Error(), "response exceeds size limit") {
+			t.Fatalf("oversized response not marked: %v", err)
+		}
+	})
+	t.Run("stream event", func(t *testing.T) {
+		client := openAITestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Two lines of one event pass the scanner and together exceed the event bound.
+			part := "data: " + strings.Repeat("a", 600<<10) + "\n"
+			_, _ = io.WriteString(w, part+part+"\n")
+		}, "")
+		_, err := client.Stream(context.Background(), chatRequest(), func(string) error { return nil })
+		if err == nil || !errors.Is(err, domain.ErrModelFailed) || !strings.Contains(err.Error(), "stream event exceeds size limit") {
+			t.Fatalf("oversized stream event not marked: %v", err)
+		}
+	})
 }
 
 func TestOpenAIStreamCancellation(t *testing.T) {

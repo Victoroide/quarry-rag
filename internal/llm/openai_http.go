@@ -73,7 +73,7 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("openai: HTTP request failed")
+		return nil, openAIFailure("openai: HTTP request failed")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer func() { _ = response.Body.Close() }()
@@ -128,8 +128,14 @@ func openAIStatusError(ctx context.Context, response *http.Response, embeddingEr
 			}
 		}
 	}
-	return fmt.Errorf("openai: HTTP status %d", code)
+	if rejectedStatus(code) {
+		return fmt.Errorf("openai: HTTP status %d", code)
+	}
+	return openAIFailure(fmt.Sprintf("openai: HTTP status %d", code))
 }
+
+// openAIFailure reports a request that brought no usable answer.
+func openAIFailure(text string) error { return domain.ModelFailed(errors.New(text)) }
 
 // Decode reads one bounded JSON response without exposing upstream response content.
 func (c *OpenAIHTTPClient) Decode(ctx context.Context, path string, payload, result any) error {
@@ -152,13 +158,13 @@ func (c *OpenAIHTTPClient) decode(ctx context.Context, path string, payload, res
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("openai: response read failed")
+		return openAIFailure("openai: response read failed")
 	}
 	if len(body) > maxOpenAIResponseBytes {
-		return errors.New("openai: response exceeds size limit")
+		return openAIFailure("openai: response exceeds size limit")
 	}
 	if json.Unmarshal(body, result) != nil {
-		return errors.New("openai: invalid JSON response")
+		return openAIFailure("openai: invalid JSON response")
 	}
 	return nil
 }

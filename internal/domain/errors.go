@@ -18,13 +18,23 @@ var ErrModelRejected = errors.New("model provider rejected the request")
 // ErrEmbeddingRejected is the ErrModelRejected of an embedding request.
 var ErrEmbeddingRejected = fmt.Errorf("embedding: %w", ErrModelRejected)
 
-type embeddingRejection struct{ error }
+// ErrModelFailed indicates that a request to a model provider brought no usable
+// answer, for a reason that does not depend on the request.
+var ErrModelFailed = errors.New("request to the model provider failed")
 
-func (e embeddingRejection) Unwrap() []error { return []error{ErrEmbeddingRejected, e.error} }
+type classified struct {
+	error
+	class error
+}
+
+func (e classified) Unwrap() []error { return []error{e.class, e.error} }
 
 // RejectedEmbedding marks err with ErrEmbeddingRejected. The text does not change,
 // because ingestion stores it as the failure reason of the document.
-func RejectedEmbedding(err error) error { return embeddingRejection{err} }
+func RejectedEmbedding(err error) error { return classified{err, ErrEmbeddingRejected} }
+
+// ModelFailed marks err with ErrModelFailed without changing its text.
+func ModelFailed(err error) error { return classified{err, ErrModelFailed} }
 
 // ErrUpstreamTimeout indicates that a provider gave up on the request because it took too long.
 var ErrUpstreamTimeout = errors.New("upstream service timed out")

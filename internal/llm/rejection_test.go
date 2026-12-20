@@ -339,6 +339,55 @@ func TestBedrockRejected(t *testing.T) {
 	}
 }
 
+func TestBedrockFailures(t *testing.T) {
+	closeConnection := func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		serve  http.HandlerFunc
+		failed bool
+	}{
+		{"424", bedrockErrorResponse(424, "ModelErrorException"), true},
+		{"500", bedrockErrorResponse(500, "InternalServerException"), true},
+		{"502", bedrockErrorResponse(502, ""), true},
+		{"409", bedrockErrorResponse(409, "ConflictException"), true},
+		{"closed connection", closeConnection, true},
+		{"400", bedrockErrorResponse(400, "ValidationException"), false},
+		{"403", bedrockErrorResponse(403, "AccessDeniedException"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, requests := bedrockRejectionClient(t, 1, tc.serve)
+			_, err := client.ConverseWithModelAndSystem(t.Context(), "routed", "system", rejectionMessages(), .2, 100)
+			require.Error(t, err)
+			require.EqualValues(t, 1, requests.Load())
+			require.Equal(t, tc.failed, errors.Is(err, domain.ErrModelFailed), "%v", err)
+			require.Equal(t, !tc.failed, errors.Is(err, domain.ErrModelRejected), "%v", err)
+		})
+	}
+	t.Run("blocked by the evidence check", func(t *testing.T) {
+		client, requests := bedrockRejectionClient(t, 1, bedrockErrorResponse(500, ""))
+		blocked := errors.New("database unavailable")
+		ctx := domain.WithEvidenceCheck(t.Context(), func(context.Context) error { return blocked })
+		_, err := client.ConverseWithModelAndSystem(ctx, "routed", "system", rejectionMessages(), .2, 100)
+		require.Error(t, err)
+		require.Zero(t, requests.Load(), "a blocked request is not sent")
+		require.ErrorIs(t, err, domain.ErrEvidenceCheck)
+		require.NotErrorIs(t, err, domain.ErrModelFailed)
+		require.NotErrorIs(t, err, domain.ErrModelRejected)
+	})
+	t.Run("stream that cannot be opened", func(t *testing.T) {
+		client, requests := bedrockRejectionClient(t, 1, bedrockErrorResponse(500, ""))
+		_, err := client.ConverseStreamWithModelAndSystem(t.Context(), "routed", "system", rejectionMessages(), .2, 100, func(string) error { return nil })
+		require.Error(t, err)
+		require.EqualValues(t, 1, requests.Load())
+		require.ErrorIs(t, err, domain.ErrModelFailed)
+	})
+}
+
 func TestRejectedStatus(t *testing.T) {
 	for status := range 600 {
 		want := status >= 400 && status < 500 && status != 408 && status != 409 && status != 424 && status != 429

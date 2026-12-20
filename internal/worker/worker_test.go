@@ -683,6 +683,8 @@ func TestRefusedEmbeddingKeepsIngestionOutcome(t *testing.T) {
 		{"openai", 404, "", "retried: ", prefix + "openai: HTTP status 404"},
 		{"openai", 413, "", "retried: ", prefix + "openai: HTTP status 413"},
 		{"openai", 422, "", "retried: ", prefix + "openai: HTTP status 422"},
+		{"bedrock", 500, "InternalServerException", "retried: ", ""},
+		{"openai", 500, "", "retried: ", prefix + "openai: HTTP status 500"},
 		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy"},
 		{"openai", 504, "", "retried: ", prefix + "openai: HTTP status 504: upstream service timed out"},
 	} {

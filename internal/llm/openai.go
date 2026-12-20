@@ -168,7 +168,7 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (*Response, erro
 		return nil, err
 	}
 	if response.hasError() || len(response.Choices) != 1 || response.Choices[0].Index != 0 || response.Choices[0].FinishReason == "" {
-		return nil, errors.New("openai: invalid completion response")
+		return nil, openAIFailure("openai: invalid completion response")
 	}
 	choice := response.Choices[0]
 	return &Response{Text: choice.Message.Content, StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}, nil
@@ -191,7 +191,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 	defer func() { _ = response.Body.Close() }()
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || media != "text/event-stream" {
-		return nil, errors.New("openai: expected event stream")
+		return nil, openAIFailure("openai: expected event stream")
 	}
 	streamLimit := max(int64(maxOpenAIResponseBytes), int64(max(request.MaxTokens, request.MaxCompletionTokens))*openAIStreamBytesPerToken)
 	scanner := bufio.NewScanner(io.LimitReader(response.Body, streamLimit+1))
@@ -207,27 +207,27 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 		event.Reset()
 		if data == "[DONE]" {
 			if out.StopReason == "" {
-				return errors.New("openai: incomplete response stream")
+				return openAIFailure("openai: incomplete response stream")
 			}
 			done = true
 			return nil
 		}
 		var chunk openAIResponse
 		if json.Unmarshal([]byte(data), &chunk) != nil {
-			return errors.New("openai: invalid stream event")
+			return openAIFailure("openai: invalid stream event")
 		}
 		if chunk.hasError() {
-			return errors.New("openai: upstream stream error")
+			return openAIFailure("openai: upstream stream error")
 		}
 		if chunk.Usage != nil {
 			out.Usage = chunk.usage()
 		}
 		if len(chunk.Choices) > 1 {
-			return errors.New("openai: invalid stream choices")
+			return openAIFailure("openai: invalid stream choices")
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 || (out.StopReason != "" && (choice.Delta.Content != "" || choice.FinishReason != "")) {
-				return errors.New("openai: invalid stream sequence")
+				return openAIFailure("openai: invalid stream sequence")
 			}
 			if choice.Delta.Content != "" {
 				if err := ctx.Err(); err != nil {
@@ -260,7 +260,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 		} else if value, ok := strings.CutPrefix(line, "data:"); ok {
 			value = strings.TrimPrefix(value, " ")
 			if event.Len()+len(value) > 1<<20 {
-				return nil, errors.New("openai: stream event exceeds size limit")
+				return nil, openAIFailure("openai: stream event exceeds size limit")
 			}
 			event.WriteString(value)
 			event.WriteByte('\n')
@@ -270,7 +270,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 		return nil, ctx.Err()
 	}
 	if scanner.Err() != nil {
-		return nil, errors.New("openai: stream read failed")
+		return nil, openAIFailure("openai: stream read failed")
 	}
-	return nil, errors.New("openai: incomplete response stream")
+	return nil, openAIFailure("openai: incomplete response stream")
 }
