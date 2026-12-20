@@ -16,6 +16,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
+	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/smithy-go"
@@ -99,10 +100,15 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 		Body:        payload,
 	})
 	if err != nil {
+		cause := err
 		if e.profile != nil {
-			err = bedrockEmbeddingError(err)
+			cause = bedrockEmbeddingError(err)
 		}
-		return nil, fmt.Errorf("embedder: invoke model: %w", err)
+		// The input profile can replace the provider's error, so the original decides.
+		if llm.BedrockRejected(err) {
+			cause = domain.RejectedEmbedding(cause)
+		}
+		return nil, fmt.Errorf("embedder: invoke model: %w", cause)
 	}
 	var resp titanEmbedResponse
 	if err := json.Unmarshal(out.Body, &resp); err != nil {

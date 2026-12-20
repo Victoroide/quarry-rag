@@ -79,6 +79,8 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 		return http.StatusServiceUnavailable, "2", APIError{Error: "upstream_throttled", Message: "upstream service is busy"}
 	case isUpstreamTimeout(err):
 		return http.StatusGatewayTimeout, "", APIError{Error: "timeout", Message: "query processing timed out"}
+	case errors.Is(err, domain.ErrEmbeddingRejected):
+		return http.StatusBadGateway, "", APIError{Error: "model_rejected", Message: "model provider rejected the embedding request"}
 	case errors.Is(err, domain.ErrModelRejected):
 		return http.StatusBadGateway, "", APIError{Error: "model_rejected", Message: "model provider rejected the synthesis request"}
 	case errors.Is(err, pipeline.ErrSynthesisInputTooLarge):

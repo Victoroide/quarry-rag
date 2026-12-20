@@ -31,25 +31,28 @@ func markRejected(err error) error {
 }
 
 // bedrockError marks err with domain.ErrModelRejected when Bedrock refused the
-// request itself. A response stream carries a validation error as an event,
-// without an HTTP status. Throttling, quota and aborted-request errors can come
-// with status 400 and are not rejections.
+// request itself.
 func bedrockError(err error) error {
-	if err == nil {
-		return nil
+	if BedrockRejected(err) {
+		return markRejected(err)
 	}
+	return err
+}
+
+// BedrockRejected reports whether Bedrock refused the request itself. A response
+// stream carries a validation error as an event, without an HTTP status.
+// Throttling, quota and aborted-request errors can come with status 400 and are
+// not rejections.
+func BedrockRejected(err error) bool {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
 		case "ValidationException":
-			return markRejected(err)
+			return true
 		case "Throttling", "ThrottlingException", "TooManyRequestsException", "ServiceQuotaExceededException", "RequestAbortedException":
-			return err
+			return false
 		}
 	}
 	var response *smithyhttp.ResponseError
-	if errors.As(err, &response) && rejectedStatus(response.HTTPStatusCode()) {
-		return markRejected(err)
-	}
-	return err
+	return errors.As(err, &response) && rejectedStatus(response.HTTPStatusCode())
 }
