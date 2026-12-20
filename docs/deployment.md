@@ -143,9 +143,9 @@ The license count must be greater than zero. The image manifest must include
 
 ## Document Extraction Processes
 
-Each concurrent multipart upload starts at most one extraction child process. The service binary must be able to execute itself; the runtime filesystem and process policy must allow this.
+Each concurrent multipart upload starts at most one extraction child process. The service binary must be able to execute itself, and each child must be able to lower its own address space limit; the runtime filesystem and process policy must allow both.
 
-Size container memory to at least `base + EXTRACT_CONCURRENCY × EXTRACT_MEMORY_LIMIT_MB`, where `base` covers the server, buffered uploads and background ingestion. The child memory setting is a soft Go limit; allow additional headroom for runtime overhead and temporary allocations. For child process sandboxing, stack limits, timeouts and termination semantics, see [Extraction Boundaries](architecture.md#extraction-boundaries).
+Size container memory to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where `base` covers the server, buffered uploads and background ingestion. Each child uses at most `EXTRACT_MEMORY_LIMIT_MB` plus 320 MiB: its Go memory limit, 128 MiB above that limit for the Go runtime, and up to 192 MiB that it holds or has reserved for its heap when it starts. A document that needs more than its child's limit returns HTTP 422 `unparseable`. For child process sandboxing, stack limits, timeouts and termination semantics, see [Extraction Boundaries](architecture.md#extraction-boundaries).
 
 ## Content Deduplication Rollout
 

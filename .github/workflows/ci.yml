@@ -24,6 +24,12 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      # Race builds set no hard memory limit for extraction children, so the
+      # shipped build's sandbox tests run here.
+      - name: Test the extraction sandbox without race detection
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 -run '^(TestSandbox|TestRunChild)' ./internal/extractor
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0

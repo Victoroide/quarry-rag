@@ -11,6 +11,8 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -21,13 +23,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const docReadTestExecutable = "quarry-doc-reader"
+const (
+	docReadTestExecutable      = "quarry-doc-reader"
+	limitFailureTestExecutable = "quarry-limit-failure"
+)
 
 func TestMain(m *testing.M) {
 	childHooks = map[FileType]func() (string, error){
 		"sleep": func() (string, error) { time.Sleep(time.Minute); return "late", nil },
 		"env":   func() (string, error) { return strings.Join(os.Environ(), "\n"), nil },
 		"huge":  func() (string, error) { return strings.Repeat("x", 9<<20), nil },
+		"allocate": func() (string, error) {
+			return fmt.Sprint(len(holdMemory(1 << 30))), nil
+		},
+		"fits": func() (string, error) {
+			return fmt.Sprint(len(holdMemory(debug.SetMemoryLimit(-1) * 3 / 4))), nil
+		},
 		"stack": func() (string, error) {
 			var descend func(int) int
 			descend = func(depth int) int { return descend(depth+1) + 1 }
@@ -38,6 +49,9 @@ func TestMain(m *testing.M) {
 		if filepath.Base(os.Args[0]) == docReadTestExecutable {
 			signal := filepath.Join(filepath.Dir(os.Args[0]), "reading")
 			os.Exit(RunChild(&signaledDOCReader{reader: bufio.NewReader(os.Stdin), signal: signal}, os.Stdout))
+		}
+		if filepath.Base(os.Args[0]) == limitFailureTestExecutable {
+			childMemoryLimiter = func(uint64) error { return errors.New("synthetic limit failure") }
 		}
 		os.Exit(RunChild(os.Stdin, os.Stdout))
 	}
@@ -252,6 +266,51 @@ func TestSandboxEnforcesTimeout(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("child was not terminated promptly: %s", elapsed)
 	}
+}
+
+// holdMemory allocates and touches size bytes in 1 MiB blocks and keeps them.
+func holdMemory(size int64) [][]byte {
+	var held [][]byte
+	for total := int64(0); total < size; total += 1 << 20 {
+		block := make([]byte, 1<<20)
+		for i := 0; i < len(block); i += 4096 {
+			block[i] = 1
+		}
+		held = append(held, block)
+	}
+	return held
+}
+
+func TestSandboxEndsChildAboveMemoryLimit(t *testing.T) {
+	if runtime.GOOS != "linux" || raceDetectorEnabled {
+		t.Skip("only Linux builds without the race detector set a hard memory limit")
+	}
+	for _, limitMB := range []int{64, 256} {
+		t.Run(fmt.Sprintf("%d MiB", limitMB), func(t *testing.T) {
+			sb, err := NewSandbox(SandboxConfig{Timeout: 15 * time.Second, MemoryLimitMB: limitMB})
+			require.NoError(t, err)
+			_, err = sb.Extract(t.Context(), "allocate", nil)
+			require.ErrorIs(t, err, ErrExtractionFailed)
+			_, err = sb.Extract(t.Context(), "fits", nil)
+			require.NoError(t, err)
+			text, err := sb.Extract(t.Context(), FileTypePDF, sandboxPDF(""))
+			require.NoError(t, err)
+			require.Contains(t, text, "Archive operating hours.")
+		})
+	}
+}
+
+func TestSandboxReportsFailedMemoryLimitAsUnavailable(t *testing.T) {
+	self, err := os.Executable()
+	require.NoError(t, err)
+	shim := filepath.Join(t.TempDir(), limitFailureTestExecutable)
+	require.NoError(t, os.Symlink(self, shim))
+	sb, err := NewSandbox(SandboxConfig{Executable: shim, Timeout: 5 * time.Second, MemoryLimitMB: 512})
+	require.NoError(t, err)
+	_, err = sb.Extract(t.Context(), FileTypePDF, sandboxPDF(""))
+	require.ErrorIs(t, err, ErrExtractionUnavailable)
+	_, err = sb.ExtractPDFPages(t.Context(), sandboxPDF(""))
+	require.ErrorIs(t, err, ErrExtractionUnavailable)
 }
 
 func TestSandboxScrubsEnvironment(t *testing.T) {
