@@ -28,18 +28,27 @@ func stripHTMLPasses(s string) string {
 	return html.UnescapeString(s)
 }
 
-// fuzzMarkup holds complete constructs. None of their MARK text may remain.
-var fuzzMarkup = []string{
+// fuzzRead holds complete constructs whose comments end where Markdown ends them.
+var fuzzRead = []string{
 	"<!-- MARK ` -->", "<!-- ```\n\nMARK -->", "<!-- `MARK` -->", "<!-- MARK `a -->",
+	"<a href=\"MARK`\">", "<a href='`MARK'>", "</p>", "<br>", "<DIV class='MARK'>",
+	"<my-tag x='MARK`'></my-tag>", "<o:p/>",
+	"<a <!-- > MARK ` --> href='MARK'>", "<a<!-- > MARK `a --> href='MARK'>",
+	"\\`<b title='MARK'>y</b>\\`", "\\\\\\`<b title='MARK'>y</b>\\`", "\\`` <b title='MARK'>y</b>\\`",
+}
+
+// fuzzUnread holds complete constructs with a comment, script or style that Markdown
+// ends earlier. Code spans after one in its paragraph are processed as text.
+var fuzzUnread = []string{
 	"<script>MARK `</script>", "<script>\n\n```\nMARK</script>", "<script type='MARK'>a `\n\n` b < c</script>",
 	"<script><!-- </script> --> MARK</script>", "<script <!-- > </script> --> src>MARK `a</script>",
 	"<style>MARK ` { }</style>", "<style><script></style></script>MARK `</style>",
 	"<style><!-- ` </style> --> MARK</style>", "<style <script>></style></script> media>MARK `a</style>",
-	"<a href=\"MARK`\">", "<a href='`MARK'>", "</p>", "<br>", "<DIV class='MARK'>",
-	"<my-tag x='MARK`'></my-tag>", "<o:p/>",
-	"<a <!-- > MARK ` --> href='MARK'>", "<a <script>MARK > `</script> title='MARK'>", "<a<!-- > MARK `a --> href='MARK'>",
-	"\\`<b title='MARK'>y</b>\\`", "\\\\\\`<b title='MARK'>y</b>\\`", "\\`` <b title='MARK'>y</b>\\`",
+	"<a <script>MARK > `</script> title='MARK'>", "<!--> MARK `a -->", "<!---> MARK `a -->", "\\<!-- MARK `a -->",
 }
+
+// fuzzMarkup holds both kinds. None of their MARK text may remain.
+var fuzzMarkup = slices.Concat(fuzzRead, fuzzUnread)
 
 // fuzzCode holds complete code spans and fences. Each one must remain unchanged.
 var fuzzCode = []string{
@@ -72,39 +81,55 @@ func FuzzStripHTML(f *testing.F) {
 		f.Add([]byte{byte(i), 0, 0, 1, byte(i), 2})
 		f.Add([]byte{byte(i), 0, 0, 3, byte(i), 3})
 	}
+	f.Add([]byte("Y0y0X0x0")) // code that is not kept opens a comment that a later piece ends
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 64 {
 			t.Skip()
 		}
-		var b strings.Builder
-		b.WriteString("w <br>")
+		var b, plain strings.Builder // plain is the input with "code" for each kept code
+		write := func(s string) {
+			b.WriteString(s)
+			plain.WriteString(s)
+		}
+		write("w <br>")
 		want, unclosed := map[string]int{}, false
+		unread := false // the paragraph holds one of fuzzUnread
+		decoded := 0    // placeholders decoded in code that is not kept
 		for i := 0; i+1 < len(data); i += 2 {
 			sep := []string{" x ", "\nx ", "\n\nx ", ","}[int(data[i+1])%4]
+			unread = unread && sep != "\n\nx "
 			n := int(data[i]) % cases
 			if n < len(fuzzCode) {
-				want[fuzzCode[n]]++
-				b.WriteString(sep + fuzzCode[n])
+				unread = unread && !strings.Contains(fuzzCode[n], "\n") // a fence ends the paragraph
+				if unread {
+					decoded += strings.Count(fuzzCode[n], "&#xFDD0;")
+					write(sep + fuzzCode[n])
+				} else {
+					want[fuzzCode[n]]++
+					b.WriteString(sep + fuzzCode[n])
+					plain.WriteString(sep + "code")
+				}
 				continue
 			}
 			n -= len(fuzzCode)
 			switch {
 			case n < len(fuzzMarkup):
-				b.WriteString(sep + fuzzMarkup[n])
+				unread = unread || n >= len(fuzzRead)
+				write(sep + fuzzMarkup[n])
 			case n < 2*len(fuzzMarkup):
-				b.WriteString("\n\n" + fuzzMarkup[n-len(fuzzMarkup)] + "\n\nx")
+				unread = false
+				write("\n\n" + fuzzMarkup[n-len(fuzzMarkup)] + "\n\nx")
 			default:
 				unclosed = true
-				b.WriteString(sep + fuzzUnclosed[n-2*len(fuzzMarkup)])
+				write(sep + fuzzUnclosed[n-2*len(fuzzMarkup)])
 			}
 		}
-		b.WriteString(" x")
+		write(" x")
 		input := b.String()
-		// Only where a construct crosses a blank line do Markdown and the passes read
-		// a piece differently: Markdown ends the construct at the blank line and still
-		// reads a fence line that the passes remove, so the pieces after it no longer
-		// keep the role they were written with. FuzzCodeRegionsAreMarkdownCode checks
-		// these inputs against a Markdown parser instead.
+		// Where a construct crosses a blank line, Markdown ends it at the blank line and
+		// still reads a fence line that the passes remove, so the pieces after it no
+		// longer keep the role they were written with. FuzzCodeRegionsAreMarkdownCode
+		// checks these inputs against a Markdown parser instead.
 		for i := range len(input) {
 			if input[i] != '<' {
 				continue
@@ -119,7 +144,9 @@ func FuzzStripHTML(f *testing.F) {
 		if unclosed && (len(want) > 0 || strings.Contains(stripHTMLPasses(input), "MARK")) {
 			t.Skip()
 		}
-		if strings.Contains(got, "MARK") {
+		// Code that is not kept can hold half of a construct, as an unclosed opener does,
+		// so MARK may remain where the passes leave it too.
+		if strings.Contains(got, "MARK") && !strings.Contains(stripHTMLPasses(plain.String()), "MARK") {
 			t.Fatalf("markup remains\ninput  %q\noutput %q", input, got)
 		}
 		for code, n := range want {
@@ -127,7 +154,7 @@ func FuzzStripHTML(f *testing.F) {
 				t.Fatalf("code %q changed\ninput  %q\noutput %q", code, input, got)
 			}
 		}
-		if strings.ContainsAny(got, codePlaceholders) {
+		if strings.Count(got, codeLess)+strings.Count(got, codeAmpersand) > decoded {
 			t.Fatalf("placeholder remains in %q", got)
 		}
 		if again := stripHTML(input); again != got {
@@ -200,7 +227,7 @@ func constructEndByPasses(s string, i int) int {
 // markdownInlineRe matches what Markdown reads at "<" in a paragraph instead of text.
 var markdownInlineRe = regexp.MustCompile(`(?s)^(?:` + strings.Join([]string{
 	`<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?)*\s*/?>`,
-	`<\?.*?\?>`, `<![A-Za-z][^>]*>`, `<!\[CDATA\[.*?\]\]>`,
+	`<!---?>`, `<!--.*?-->`, `<\?.*?\?>`, `<![A-Za-z][^>]*>`, `<!\[CDATA\[.*?\]\]>`,
 	`<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*>`, "<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*>",
 }, "|") + `)`)
 
@@ -219,6 +246,9 @@ func codeSpansByRule(s string, ends map[int]int) []region {
 			}
 			markupEnd = max(markupEnd, ends[i])
 			if newMarkupScanner(s).hiddenEnd(i) >= 0 {
+				if ends[i] > closed {
+					return spans // Markdown reads the rest of the construct
+				}
 				i = ends[i]
 				continue
 			}
@@ -375,6 +405,7 @@ func FuzzCodeRegionsAreMarkdownCode(f *testing.F) {
 		"```", "~~~", "````", "`", "``", "a", "<b>", "</b>", "<div>", "<br>", "&amp;", "<!-- c -->", "<pre>", "</pre>x",
 		"<a t=\"", "\">", "<a t='", "'>", "<? ", "?>", "<!X ", "<![CDATA[", "]]>", "<https://e/", "<a@b.c>", "\\", "---", "===",
 		"\u00a0", "`<b>`", "\n```\n", "\n~~~\n", "-", "\n- a", "\n1. a",
+		"<!--", "-->", "<script>", "x</script>", "<style>", "x</style>",
 	}
 	for i := range pieces {
 		f.Add([]byte{20, 24, byte(i), 15, 0, 21, 45, byte(i), 18, 21, 18, 1, 26, 15})

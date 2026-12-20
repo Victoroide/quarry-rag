@@ -433,16 +433,21 @@ func (c *codeScanner) skipConstruct(i int) int {
 	return end
 }
 
-// enterMarkup passes the comment, script or style that starts at i, or one byte.
-// In a tag the scan goes on: where Markdown reads no tag, its backticks still pair
-// with later ones, but they protect nothing, because the passes remove the tag.
-func (c *codeScanner) enterMarkup(i int) int {
-	if end := c.markup.hiddenEnd(i); end >= 0 {
-		c.covered = max(c.covered, end)
-		return end
+// enterMarkup passes the comment, script or style that starts at i, or one byte. In
+// a tag the scan goes on: where Markdown reads no tag, its backticks still pair with
+// later ones, but they protect nothing, because the passes remove the tag. Where
+// Markdown ends a comment, script or style earlier, no span opens up to end.
+func (c *codeScanner) enterMarkup(i, closed, end int) (next, closedTo int) {
+	hidden := c.markup.hiddenEnd(i)
+	if hidden < 0 {
+		c.covered = max(c.covered, c.markup.tagEnd(i))
+		return i + 1, closed
 	}
-	c.covered = max(c.covered, c.markup.tagEnd(i))
-	return i + 1
+	c.covered = max(c.covered, hidden)
+	if hidden > closed {
+		closed = end
+	}
+	return hidden, closed
 }
 
 // scanParagraph collects the code spans between start and end.
@@ -457,7 +462,7 @@ func (c *codeScanner) scanParagraph(start, end int) {
 				// Markup that started in an earlier block hides nothing from Markdown,
 				// but Markdown still reads its own inline HTML here.
 				if i >= closed {
-					closed = c.inheritedEnd(i, end)
+					closed = c.inlineEnd(i, end)
 				}
 				i++
 				continue
@@ -465,7 +470,7 @@ func (c *codeScanner) scanParagraph(start, end int) {
 			if i >= closed {
 				closed = c.inlineEnd(i, end)
 			}
-			i = c.enterMarkup(i)
+			i, closed = c.enterMarkup(i, closed, end)
 		case '\\':
 			// An escaped backtick opens nothing. The rest of its run still can. An
 			// escaped "<" starts no Markdown tag, but the passes may still remove it.
@@ -474,7 +479,7 @@ func (c *codeScanner) scanParagraph(start, end int) {
 				i++
 			} else if i < end && c.s[i] == '<' {
 				if i >= inherited {
-					i = c.enterMarkup(i)
+					i, closed = c.enterMarkup(i, closed, end)
 				} else {
 					i++
 				}
@@ -501,12 +506,15 @@ func (c *codeScanner) scanParagraph(start, end int) {
 }
 
 // inlineEnd returns the end of the autolink, tag, processing instruction,
-// declaration or CDATA section that Markdown reads at i in a paragraph that ends
-// at end, or i. Backticks in it are not code, also where the passes of stripHTML
-// find the end of a tag earlier. Comments are passed by enterMarkup.
+// declaration, CDATA section or comment that Markdown reads at i in a paragraph that
+// ends at end, or i. Backticks in it are not code, also where the passes of
+// stripHTML find the end of a tag earlier.
 func (c *codeScanner) inlineEnd(i, end int) int {
 	text := c.content[i:end]
 	switch {
+	case bytes.HasPrefix(text, []byte("<!--")):
+		// Searching from the first dash also ends "<!-->" and "<!--->".
+		return c.inlineEndAfter(3, i, i+2, end)
 	case bytes.HasPrefix(text, []byte("<?")):
 		return c.inlineEndAfter(0, i, i+2, end)
 	case bytes.HasPrefix(text, []byte("<![CDATA[")):
@@ -526,15 +534,6 @@ func (c *codeScanner) inlineEnd(i, end int) int {
 		return c.markdownTagEnd(i, end)
 	}
 	return i
-}
-
-// inheritedEnd returns the end of the inline HTML that Markdown reads at i, inside
-// markup that started in an earlier block, or i.
-func (c *codeScanner) inheritedEnd(i, end int) int {
-	if bytes.HasPrefix(c.content[i:end], []byte("<!--")) {
-		return c.inlineEndAfter(3, i, i+4, end)
-	}
-	return c.inlineEnd(i, end)
 }
 
 // inlineEndAfter returns the end of the first inlineEnds[kind] between from and

@@ -362,6 +362,18 @@ func TestCodeRegionsReadBoundedWork(t *testing.T) {
 		{"inherited CDATA", inherited("c <![CDATA[ ")},
 		{"inherited single-quoted values", inherited("<a b='`")},
 		{"inherited escaped tags", inherited("\\<a ")},
+		{"escaped comments", func(n int) string { return rep("\\<!-- a --> ` ", n) }},
+		{"short comments", func(n int) string { return rep("<!--> ` ", n) }},
+		{"short comments closed at the end", func(n int) string { return rep("<!--> ` ", n) + "-->" }},
+		{"inherited short comments", func(n int) string {
+			return "a <!-- b\n\n" + strings.Repeat("c <!--> <!---> ` ", n/17) + "\n\n-->"
+		}},
+		{"scripts and spans in a paragraph", func(n int) string { return rep("<script>`</script> `<b>` ", n) }},
+		{"comments in declarations", func(n int) string { return rep("a<!X <!--`<b>`-->`c` ", n) }},
+		{"mixed openers", func(n int) string { return rep("c <!-- <? <![CDATA[ <!X <a t=\"` ", n) }},
+		{"inherited mixed openers", func(n int) string {
+			return "a <!-- b\n\n" + strings.Repeat("c <!-- <? <![CDATA[ <!X <a t=\"` ", n/32) + "\n\n-->"
+		}},
 		{"script from prose over fences", func(n int) string { return "a <script> b\n\n" + rep("```\nx\n```\n", n) + "</script>" }},
 	}
 	for _, tt := range tests {
@@ -511,6 +523,7 @@ func TestStripHTMLReadsInlineHTMLInsideEarlierMarkup(t *testing.T) {
 		"tag value that holds a script end":  script + "See <a title=\"</script>`\"><i>MARK</i>` here.",
 		"autolink":                           htmlIntro + comment + "See <http://a.b/`> --> `x`<i>MARK</i>` end.",
 		"declaration":                        htmlIntro + comment + "See <!X ` > --> `x`<i>MARK</i>` end.",
+		"comment of two dashes":              htmlIntro + comment + "See <!--> `x --> `<i>MARK</i>` end.",
 		"quote":                              htmlIntro + "> Starts with <!-- in prose.\n>\n> See <a title=\"-->`\"><i>MARK</i>` here.",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -521,6 +534,43 @@ func TestStripHTMLReadsInlineHTMLInsideEarlierMarkup(t *testing.T) {
 		text := htmlIntro + comment + "See \\<a title=\"` -->\"> `x`<i>MARK</i>` end."
 		assert.Contains(t, stripHTML(text), "`<i>MARK</i>`")
 	})
+}
+
+// Where Markdown ends a comment, script or style before the passes do, it reads the
+// backticks in the rest of it, so later ones in the paragraph open no code.
+func TestStripHTMLReadsMarkdownInsideRemovedMarkup(t *testing.T) {
+	for name, text := range map[string]string{
+		"script":                   "x <script> `a</script> `<b>MARK</b>` y",
+		"style":                    "x <style> `a</style> `<b>MARK</b>` y",
+		"escaped comment":          "x \\<!-- `a --> `<b>MARK</b>` y",
+		"escaped script":           "x \\<script> `a</script> `<b>MARK</b>` y",
+		"comment of two dashes":    "x <!--> `a --> `<b>MARK</b>` y",
+		"comment of three dashes":  "x <!---> `a --> `<b>MARK</b>` y",
+		"comment in a declaration": "- a<!X <!--`<b>`-->`<b>MARK</b>`",
+		"script on a later line":   "x\n<b>y</b> <script> `a\n</script> `<b>MARK</b>` y",
+		"script from a tag value":  "x <a t=\"<script> `\"> `a</script> `<b>MARK</b>` y",
+		"script after a code span": "x `<b>a` <script> `b</script> `<b>MARK</b>` y",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := stripHTML(htmlIntro + text)
+			assert.Contains(t, got, "MARK")
+			assert.NotContains(t, got, "<b>MARK")
+			assert.NotContains(t, got, "MARK</b>")
+		})
+	}
+	for name, text := range map[string]string{
+		"comment":                        "x <!-- `a --> `<b>KEEP</b>` y",
+		"comment over two lines":         "x <!-- `a\n--> `<b>KEEP</b>` y",
+		"comment in a spaced code span":  "x ` <!-- a --> ` `<b>KEEP</b>` y",
+		"script in a tag value":          "x <a t=\"<script>`</script>\"> `<b>KEEP</b>` y",
+		"script in an earlier paragraph": "x <script> `a</script> y\n\nz `<b>KEEP</b>` y",
+		"script after the code":          "x `<b>KEEP</b>` <script> `a</script> y",
+		"fence under a script":           "x <script> `a</script> y\n```\n<b>KEEP</b>\n```",
+	} {
+		t.Run("keeps code with "+name, func(t *testing.T) {
+			assert.Contains(t, stripHTML(htmlIntro+text), "<b>KEEP</b>")
+		})
+	}
 }
 
 // The passes remove markup that crosses a blank line whole, also where Markdown
