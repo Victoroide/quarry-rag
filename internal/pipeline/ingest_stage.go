@@ -1,10 +1,15 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
@@ -82,6 +87,9 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 type EmbedStage struct {
 	embedder    domain.EmbeddingProvider
 	concurrency int
+	// accepted counts the embeddings the provider returned for any document, so that
+	// documents that share a rate limit see each other's progress.
+	accepted atomic.Int64
 }
 
 // NewEmbedStage creates an EmbedStage.
@@ -95,35 +103,55 @@ func NewEmbedStage(emb domain.EmbeddingProvider, concurrency int) *EmbedStage {
 // ID returns the stage identifier.
 func (s *EmbedStage) ID() StageID { return StageEmbed }
 
-// Run generates embeddings for all chunks.
+const (
+	// maxThrottleWait is the longest wait a provider can ask for. A longer one, such
+	// as a daily quota, ends the attempt.
+	maxThrottleWait = 2 * time.Minute
+	// maxIdleWaits bounds the waits in a row in which the provider accepts nothing
+	// for any document. Without Retry-After they add up to 63 seconds, which covers
+	// a limit for each minute.
+	maxIdleWaits = 6
+)
+
+// Run generates embeddings for all chunks. When the provider limits the rate, it
+// keeps the embeddings it has, waits with no request in flight and continues with
+// the chunks that are left.
 func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(s.concurrency)
-	for i := range ic.Chunks {
-		if groupCtx.Err() != nil {
-			break
+	pending := make([]int, len(ic.Chunks))
+	for i := range pending {
+		pending[i] = i
+	}
+	done := make([]bool, len(ic.Chunks))
+	accepted := s.accepted.Load()
+	for batch, idle := pending, 0; len(pending) > 0; {
+		err := s.embed(ctx, ic, batch, done, redact)
+		if ctx.Err() != nil {
+			return cmp.Or(err, ctx.Err())
 		}
-		group.Go(func() error {
-			if err := groupCtx.Err(); err != nil {
-				return err
-			}
-			emb, err := s.embedder.Embed(groupCtx, ic.Chunks[i].Text)
-			if err != nil {
-				if redact {
-					return fmt.Errorf("embed_stage: %w", err)
-				}
-				return fmt.Errorf("embed_stage: chunk %s: %w", ic.Chunks[i].ID, err)
-			}
-			ic.Chunks[i].Embedding = emb
-			return nil
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+		pending = slices.DeleteFunc(pending, func(i int) bool { return done[i] })
+		if now := s.accepted.Load(); now != accepted {
+			accepted, idle = now, 0
+		}
+		if err == nil {
+			batch = pending
+			continue
+		}
+		wait, ok := throttleWait(ctx, err, idle)
+		if !ok {
+			return err
+		}
+		attrs := []any{"wait_ms", float64(wait) / float64(time.Millisecond), "chunks_left", len(pending)}
+		if !redact {
+			attrs = append(attrs, "document_id", ic.DocumentID)
+		}
+		slog.WarnContext(ctx, "embedding provider limits the rate", attrs...)
+		if err := sleep(ctx, wait); err != nil {
+			return err
+		}
+		// Refused requests can count against the limit, so one request finds out
+		// whether it has passed before the others follow.
+		batch, idle = pending[:1], idle+1
 	}
 	if redact {
 		slog.DebugContext(ctx, "document chunks embedded", "chunks", len(ic.Chunks))
@@ -131,6 +159,85 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 		slog.DebugContext(ctx, "document chunks embedded", "document_id", ic.DocumentID, "chunks", len(ic.Chunks))
 	}
 	return nil
+}
+
+// embed sends one request for each chunk of batch and marks the embedded ones in
+// done. A failure cancels the other requests. A throttled one only keeps new ones
+// from starting, so that the answers of those in flight are kept, and is returned
+// with the longest wait when no other request failed.
+func (s *EmbedStage) embed(ctx context.Context, ic *IngestContext, batch []int, done []bool, redact bool) error {
+	var mu sync.Mutex
+	var throttled error
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(s.concurrency)
+	stopped := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return throttled != nil || groupCtx.Err() != nil
+	}
+	for _, i := range batch {
+		if stopped() {
+			break
+		}
+		group.Go(func() error {
+			if stopped() {
+				return groupCtx.Err()
+			}
+			emb, err := s.embedder.Embed(groupCtx, ic.Chunks[i].Text)
+			if err == nil {
+				ic.Chunks[i].Embedding, done[i] = emb, true
+				s.accepted.Add(1)
+				return nil
+			}
+			if redact {
+				err = fmt.Errorf("embed_stage: %w", err)
+			} else {
+				err = fmt.Errorf("embed_stage: chunk %s: %w", ic.Chunks[i].ID, err)
+			}
+			if !errors.Is(err, domain.ErrUpstreamThrottled) {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if throttled == nil || domain.ThrottledWait(err) > domain.ThrottledWait(throttled) {
+				throttled = err
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	return throttled
+}
+
+// throttleWait returns how long to wait before the next request, and false when err
+// is not a throttled request or waiting cannot help this attempt.
+func throttleWait(ctx context.Context, err error, idle int) (time.Duration, bool) {
+	if !errors.Is(err, domain.ErrUpstreamThrottled) || idle >= maxIdleWaits {
+		return 0, false
+	}
+	wait := max(domain.ThrottledWait(err), time.Second<<idle)
+	if wait > maxThrottleWait {
+		return 0, false
+	}
+	wait += time.Duration(rand.Int64N(int64(time.Second))) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
+		return 0, false
+	}
+	return wait, true
+}
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // PersistStage upserts chunks to the default vector namespace and can wait until search returns them.

@@ -675,6 +675,7 @@ func TestRefusedEmbeddingIngestionOutcome(t *testing.T) {
 		// reason is the whole stored reason when it is known, so that the mark adds no text.
 		reason string
 		// retryAfter is the Retry-After header of the refusal, which announces a temporary one.
+		// A throttled document waits up to two minutes, so its rows ask for longer.
 		retryAfter string
 	}{
 		{"bedrock", 400, "ValidationException", "failed: ", "", ""},
@@ -695,10 +696,10 @@ func TestRefusedEmbeddingIngestionOutcome(t *testing.T) {
 		{"openai", 408, "", "retried: ", prefix + "openai: HTTP status 408: upstream service timed out", ""},
 		{"openai", 409, "", "retried: ", prefix + "openai: HTTP status 409", ""},
 		{"openai", 424, "", "retried: ", prefix + "openai: HTTP status 424", ""},
-		{"openai", 429, "", "retried: ", prefix + "openai: HTTP status 429: upstream service is busy", ""},
+		{"openai", 429, "", "retried: ", prefix + "openai: HTTP status 429: upstream service is busy", "3600"},
 		{"bedrock", 500, "InternalServerException", "retried: ", "", ""},
 		{"openai", 500, "", "retried: ", prefix + "openai: HTTP status 500", ""},
-		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy", ""},
+		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy", "3600"},
 		{"openai", 504, "", "retried: ", prefix + "openai: HTTP status 504: upstream service timed out", ""},
 		// Status 0 closes the connection without an answer.
 		{"openai", 0, "", "retried: ", prefix + "openai: HTTP request failed", ""},
@@ -832,4 +833,147 @@ func TestRefusedInputStopsTheDocument(t *testing.T) {
 		t.Fatalf("the job ended twice: %s", got)
 	case <-time.After(200 * time.Millisecond):
 	}
+}
+
+// throttleStore records the outcome of a job and the lease renewals.
+type throttleStore struct {
+	*leaseTestStore
+	outcome chan string
+	beats   atomic.Int64
+}
+
+func (s *throttleStore) HeartbeatJob(context.Context, domain.Job, time.Duration) (bool, error) {
+	s.beats.Add(1)
+	return true, nil
+}
+
+func (s *throttleStore) CompleteJob(_ context.Context, _ domain.Job, chunks []domain.Chunk, _ domain.IndexObservation) (bool, error) {
+	vectors := 0
+	for _, ch := range chunks {
+		if len(ch.Embedding) == 2 {
+			vectors++
+		}
+	}
+	s.outcome <- fmt.Sprintf("completed: %d vectors", vectors)
+	return true, nil
+}
+
+func (s *throttleStore) RetryJob(_ context.Context, _ domain.Job, _ time.Duration, reason string) error {
+	s.outcome <- "retried: " + reason
+	return nil
+}
+
+func (s *throttleStore) FailJob(_ context.Context, _ domain.Job, reason string) error {
+	s.outcome <- "failed: " + reason
+	return nil
+}
+
+func (s *throttleStore) ReleaseJob(context.Context, domain.Job) error {
+	s.outcome <- "released"
+	return nil
+}
+
+// throttledEmbedWorker ingests twenty chunks with an embedder that, like queries,
+// has one request slot.
+func throttledEmbedWorker(t *testing.T, url string, store *throttleStore, jobTimeout time.Duration) (*Worker, domain.EmbeddingProvider) {
+	t.Helper()
+	emb, err := embedder.NewOpenAIEmbedder(&config.Config{
+		OpenAIBaseURL: url, OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 2, EmbedConcurrency: 1, EmbedTimeout: 5 * time.Second,
+	})
+	require.NoError(t, err)
+	return New(store, []pipeline.Stage{refusedChunkStage{refused: -1}, pipeline.NewEmbedStage(emb, 1)}, nil,
+		Options{Owner: "w", Workers: 1, MaxAttempts: 5, Lease: 300 * time.Millisecond, PollInterval: time.Millisecond, JobTimeout: jobTimeout}), emb
+}
+
+func TestThrottledEmbeddingCompletesTheDocument(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, retryAfter := range []string{"1", ""} {
+			t.Run(fmt.Sprintf("%d/retry-after=%q", status, retryAfter), func(t *testing.T) {
+				t.Parallel()
+				store := &throttleStore{leaseTestStore: leaseStore(1), outcome: make(chan string, 4)}
+				// The endpoint accepts fifteen requests, then refuses the others for a second.
+				var mu sync.Mutex
+				var requests, embedded int
+				var refusedAt time.Time
+				var beatsAtRefusal, beatsAfterWait int64 = 0, -1
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					mu.Lock()
+					defer mu.Unlock()
+					requests++
+					if requests > 15 && (refusedAt.IsZero() || time.Since(refusedAt) < time.Second) {
+						if refusedAt.IsZero() {
+							refusedAt, beatsAtRefusal = time.Now(), store.beats.Load()
+						}
+						if retryAfter != "" {
+							w.Header().Set("Retry-After", retryAfter)
+						}
+						w.WriteHeader(status)
+						return
+					}
+					if !refusedAt.IsZero() && beatsAfterWait < 0 {
+						beatsAfterWait = store.beats.Load()
+					}
+					embedded++
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+				}))
+				t.Cleanup(server.Close)
+				w, _ := throttledEmbedWorker(t, server.URL, store, 30*time.Second)
+				w.Start(t.Context())
+				defer w.Shutdown()
+				select {
+				case got := <-store.outcome:
+					require.Equal(t, "completed: 20 vectors", got, "one attempt")
+				case <-time.After(10 * time.Second):
+					t.Fatal("the job did not end")
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				require.Equal(t, 21, requests, "one refused request, and each chunk once")
+				require.Equal(t, 20, embedded)
+				require.GreaterOrEqual(t, beatsAfterWait-beatsAtRefusal, int64(5), "the lease is renewed during the wait")
+			})
+		}
+	}
+}
+
+func TestShutdownDuringEmbeddingWait(t *testing.T) {
+	refused := make(chan struct{})
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if requests.Add(1) == 1 {
+			defer close(refused)
+		}
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	store := &throttleStore{leaseTestStore: leaseStore(1), outcome: make(chan string, 4)}
+	w, emb := throttledEmbedWorker(t, server.URL, store, 5*time.Minute)
+	w.Start(t.Context())
+	select {
+	case <-refused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no embedding request")
+	}
+	// A query during the wait has the request slot and is not repeated.
+	queryStart := time.Now()
+	_, err := emb.Embed(t.Context(), "question")
+	require.ErrorIs(t, err, domain.ErrUpstreamThrottled)
+	require.Less(t, time.Since(queryStart), 2*time.Second)
+	require.Equal(t, int32(2), requests.Load())
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	require.ErrorIs(t, w.ShutdownContext(ctx), context.DeadlineExceeded, "the job is still waiting at the deadline")
+	require.Less(t, time.Since(start), 2*time.Second, "the wait ends at once")
+	close(store.outcome)
+	var outcomes []string
+	for outcome := range store.outcome {
+		outcomes = append(outcomes, outcome)
+	}
+	require.Equal(t, []string{"released"}, outcomes, "released once, with no retry and no failure")
+	require.Equal(t, int32(2), requests.Load())
 }
