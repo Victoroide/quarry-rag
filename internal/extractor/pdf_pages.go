@@ -63,6 +63,7 @@ func readPDFPageTree(ctx context.Context, node pdf.Value, pages *[]pdf.Page, dep
 
 type pdfPaint struct {
 	text                       strings.Builder
+	layout                     pdfLayout
 	image, other, decodingLoss bool
 	// textOnly reads only text for the default path: content that cannot hide
 	// text is skipped, and annotations are not examined.
@@ -71,10 +72,14 @@ type pdfPaint struct {
 	decoded  bool // some of the shown text could be decoded
 	source   *pdfSource
 	limit    int // bytes of text at which reading stops
+	// widths holds the font widths that the document has read; nil gives the
+	// page its own.
+	widths *pdfWidths
 }
 
+// checkText counts the written text and the buffered line.
 func (p *pdfPaint) checkText() error {
-	if p.text.Len() > p.limit {
+	if p.text.Len()+p.layout.line.Len() > p.limit {
 		return fmt.Errorf("maximum text size exceeded: %w", ErrContentTooLarge)
 	}
 	return nil
@@ -94,16 +99,29 @@ const maxPDFPageText = domain.MaxContentBytes + 8<<20
 // substitute one.
 var pdfDocEncoding = &pdfDecoder{encoding: new(pdf.Font).Encoder()}
 
+// pdfDefaultFont decodes text when no font is selected or the selected name is
+// not defined, as viewers substitute a font. Its widths are unknown.
+var pdfDefaultFont = &pdfFont{encoder: pdfDocEncoding, space: pdfDefaultSpace}
+
 // errPDFStopContent ends the interpretation of content after its first error.
 var errPDFStopContent = errors.New("stop content")
 
 // pageState returns the graphics state at the start of a page.
 func (p *pdfPaint) pageState() pdfGraphics {
-	state := pdfGraphics{width: 1, scale: 1}
+	state := pdfGraphics{width: 1, scale: 1, hscale: 1, ctm: pdfIdentity, tm: pdfIdentity, tlm: pdfIdentity}
 	if p.textOnly {
-		state.font = pdfDocEncoding
+		state.font = pdfDefaultFont
 	}
 	return state
+}
+
+// newFont reads a font resource, taking its widths from an earlier page or form
+// of the document where one read them.
+func (p *pdfPaint) newFont(font pdf.Value) *pdfFont {
+	if p.widths == nil {
+		p.widths = newPDFWidths()
+	}
+	return p.widths.font(font, p.textOnly)
 }
 
 func (p *pdfPaint) inspectPage(ctx context.Context, page pdf.Page, content *pdfContent, budget *int64) error {
@@ -173,9 +191,21 @@ func (p *pdfPaint) evidence(text string) domain.PDFPageEvidence {
 }
 
 type pdfGraphics struct {
-	font  *pdfDecoder
+	font  *pdfFont
 	width float64
 	scale float64
+
+	// Text state: font size, character and word spacing, horizontal scaling
+	// as a factor, leading and rise.
+	size, charSpace, wordSpace, hscale, leading, rise float64
+	ctm, tm, tlm                                      pdfMatrix
+	moved                                             bool // BT, Td, TD, Tm or T* since the last shown string
+}
+
+// move starts a new line at an offset from the start of the current line.
+func (s *pdfGraphics) move(tx, ty float64) {
+	s.tlm = s.tlm.translate(tx, ty)
+	s.tm, s.moved = s.tlm, true
 }
 
 // pdfFontDecoder returns nil for a missing font or a composite font without a
@@ -206,14 +236,15 @@ func pdfUnicodeCMap(name string) bool {
 // page classifier tracks: the font that Tf would select and the line width that
 // w would set.
 type pdfExtGState struct {
-	font              *pdfDecoder
+	font              *pdfFont
+	size              float64
 	width             float64
 	hasFont, hasWidth bool
 }
 
 func (g pdfExtGState) apply(state *pdfGraphics) {
 	if g.hasFont {
-		state.font = g.font
+		state.font, state.size = g.font, g.size
 	}
 	if g.hasWidth {
 		state.width = g.width
@@ -230,9 +261,9 @@ type pdfMalformedState string
 
 func (e pdfMalformedState) Error() string { return string(e) }
 
-// pdfGraphicsState resolves a named graphics state dictionary of the active
+// graphicsState resolves a named graphics state dictionary of the active
 // resources. A selected font is validated against the work limits once per name.
-func pdfGraphicsState(ctx context.Context, resources pdf.Value, name string, budget *int64, fonts map[string]pdfExtGState, textOnly bool) (pdfExtGState, error) {
+func (p *pdfPaint) graphicsState(ctx context.Context, resources pdf.Value, name string, budget *int64, fonts map[string]pdfExtGState) (pdfExtGState, error) {
 	if cached, found := fonts[name]; found {
 		return cached, nil
 	}
@@ -257,7 +288,7 @@ func pdfGraphicsState(ctx context.Context, resources pdf.Value, name string, bud
 		if err := checkPDFFont(ctx, entry.Index(0), budget); err != nil {
 			return pdfExtGState{}, err
 		}
-		selected.font, selected.hasFont = pdfFontDecoder(entry.Index(0), textOnly), true
+		selected.font, selected.size, selected.hasFont = p.newFont(entry.Index(0)), entry.Index(1).Float64(), true
 		fonts[name] = selected
 	}
 	return selected, nil
@@ -347,7 +378,7 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 	var path pdfPath
 	var saved []pdfGraphics
 	unsaved := 0 // levels that text-only reading did not save beyond the limit
-	fonts := make(map[string]*pdfDecoder)
+	fonts := make(map[string]*pdfFont)
 	states := make(map[string]pdfExtGState)
 	pdf.Interpret(stream, func(stack *pdf.Stack, op string) {
 		if ctx.Err() != nil {
@@ -367,8 +398,28 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 			}
 		}
 		switch op {
-		case "BT", "T*":
-			p.text.WriteByte('\n')
+		case "BT":
+			state.tm, state.tlm, state.moved = pdfIdentity, pdfIdentity, true
+			p.layout.breaks++
+		case "T*":
+			state.move(0, -state.leading)
+			p.lineBreak()
+		case "Td", "TD":
+			if pdfNumbers(args[:], n, 2) {
+				if op == "TD" {
+					state.leading = -args[1].Float64()
+				}
+				state.move(args[0].Float64(), args[1].Float64())
+			}
+		case "Tm":
+			if pdfNumbers(args[:], n, 6) {
+				state.tlm = pdfMatrixOf(args[:])
+				state.tm, state.moved = state.tlm, true
+			}
+		case "Tc", "Tw", "Tz", "TL", "Ts":
+			if pdfNumbers(args[:], n, 1) {
+				state.setText(op, args[0].Float64())
+			}
 		case "Tf":
 			if n != 2 || args[0].Kind() != pdf.Name || !pdfNumbers(args[1:], n-1, 1) {
 				err = errors.New("invalid font operands")
@@ -378,12 +429,12 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 			if _, found := fonts[name]; !found {
 				font := resources.Key("Font").Key(name)
 				if p.textOnly && font.IsNull() {
-					fonts[name] = pdfDocEncoding
+					fonts[name] = pdfDefaultFont
 				} else {
-					fonts[name] = pdfFontDecoder(font, p.textOnly)
+					fonts[name] = p.newFont(font)
 				}
 			}
-			state.font = fonts[name]
+			state.font, state.size = fonts[name], args[1].Float64()
 		case "gs":
 			if n != 1 || args[0].Kind() != pdf.Name {
 				if !p.textOnly {
@@ -391,7 +442,7 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 				}
 				return
 			}
-			selected, stateErr := pdfGraphicsState(ctx, resources, args[0].Name(), budget, states, p.textOnly)
+			selected, stateErr := p.graphicsState(ctx, resources, args[0].Name(), budget, states)
 			var malformed pdfMalformedState
 			switch {
 			case stateErr == nil:
@@ -400,7 +451,7 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 				err = stateErr
 			}
 		case "Tj", "'", "\"", "TJ":
-			err = p.showText(ctx, op, args[:], n, state.font)
+			err = p.showText(ctx, op, args[:], n, &state)
 		case "Do":
 			if n != 1 || args[0].Kind() != pdf.Name {
 				if n != 1 || !p.textOnly {
@@ -437,6 +488,7 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 		case "cm":
 			if pdfNumbers(args[:], n, 6) {
 				state.transform(args[0].Float64(), args[1].Float64(), args[2].Float64(), args[3].Float64())
+				state.ctm = pdfMatrixOf(args[:]).mul(state.ctm)
 			}
 		case "m", "l", "c", "v", "y", "h", "re":
 			path.operator(op, args[:], n, state.scale)
@@ -455,12 +507,16 @@ func (p *pdfPaint) inspect(ctx context.Context, content *pdfContent, resources p
 			err = p.checkText()
 		}
 	})
+	if err == nil && depth == 0 {
+		p.flushLine()
+		err = p.checkText()
+	}
 	return err
 }
 
 // showText reads one text operator. Text-only reading ignores an operand that
 // should hold text and does not; any other invalid operand is an error.
-func (p *pdfPaint) showText(ctx context.Context, op string, args []pdf.Value, n int, font *pdfDecoder) error {
+func (p *pdfPaint) showText(ctx context.Context, op string, args []pdf.Value, n int, state *pdfGraphics) error {
 	switch op {
 	case "TJ":
 		if n != 1 || args[0].Kind() != pdf.Array {
@@ -473,10 +529,11 @@ func (p *pdfPaint) showText(ctx context.Context, op string, args []pdf.Value, n 
 			item := args[0].Index(i)
 			switch item.Kind() {
 			case pdf.String:
-				if err := p.decodeText(ctx, item.RawString(), font); err != nil {
+				if err := p.decodeText(ctx, item.RawString(), state); err != nil {
 					return err
 				}
 			case pdf.Integer, pdf.Real:
+				state.tm = state.tm.translate(-item.Float64()/1000*state.size*state.hscale, 0)
 			default:
 				if !p.textOnly {
 					return errors.New("invalid text array element")
@@ -490,8 +547,10 @@ func (p *pdfPaint) showText(ctx context.Context, op string, args []pdf.Value, n 
 			}
 			return errors.New("invalid double-quote text operands")
 		}
-		p.text.WriteByte('\n')
-		return p.decodeText(ctx, args[2].RawString(), font)
+		state.wordSpace, state.charSpace = args[0].Float64(), args[1].Float64()
+		state.move(0, -state.leading)
+		p.lineBreak()
+		return p.decodeText(ctx, args[2].RawString(), state)
 	default:
 		if n != 1 || args[0].Kind() != pdf.String {
 			if n == 1 && p.textOnly {
@@ -500,38 +559,56 @@ func (p *pdfPaint) showText(ctx context.Context, op string, args []pdf.Value, n 
 			return errors.New("invalid text operands")
 		}
 		if op == "'" {
-			p.text.WriteByte('\n')
+			state.move(0, -state.leading)
+			p.lineBreak()
 		}
-		return p.decodeText(ctx, args[0].RawString(), font)
+		return p.decodeText(ctx, args[0].RawString(), state)
 	}
 	return nil
 }
 
-func (p *pdfPaint) decodeText(ctx context.Context, raw string, font *pdfDecoder) error {
+// decodeText buffers the decoded text of a shown string in the current line.
+func (p *pdfPaint) decodeText(ctx context.Context, raw string, state *pdfGraphics) error {
 	if raw == "" {
 		return nil
 	}
 	p.shown = true
-	if font == nil {
+	if state.font == nil {
 		p.decodingLoss = true
 		return nil
 	}
-	empty := true
-	err := font.decode(ctx, raw, func(text string) error {
-		empty = empty && text == ""
-		for _, r := range text {
-			switch {
-			case r == utf8.RuneError || (unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'):
-				p.decodingLoss = true
-			default:
+	runes, visible := 0, false
+	if state.font.encoder != nil {
+		err := state.font.encoder.decode(ctx, raw, func(text string) error {
+			for _, r := range text {
+				runes++
+				if !pdfKeptRune(r) {
+					p.decodingLoss = true
+					continue
+				}
+				if !visible {
+					p.placeText(state)
+					visible = true
+				}
 				p.decoded = true
-				p.text.WriteRune(r)
+				p.layout.line.WriteRune(r)
 			}
+			return p.checkText()
+		})
+		if err != nil {
+			return err
 		}
-		return p.checkText()
-	})
-	p.decodingLoss = p.decodingLoss || empty
-	return err
+	}
+	if runes == 0 {
+		p.decodingLoss = true
+	}
+	p.advanceText(state, raw, runes, visible)
+	return p.checkText()
+}
+
+// pdfKeptRune reports a decoded character that the text keeps.
+func pdfKeptRune(r rune) bool {
+	return r != utf8.RuneError && (!unicode.IsControl(r) || r == '\t' || r == '\n' || r == '\r')
 }
 
 func (p *pdfPaint) paintObject(ctx context.Context, resources pdf.Value, name string, budget *int64, depth int, state pdfGraphics) error {
@@ -558,19 +635,21 @@ func (p *pdfPaint) paintObject(ctx context.Context, resources pdf.Value, name st
 		if formResources.IsNull() {
 			formResources = resources
 		}
-		// The matrix only places the form, so text-only reading does not need it.
-		if matrix := object.Key("Matrix"); !matrix.IsNull() && !p.textOnly {
-			if matrix.Kind() != pdf.Array || matrix.Len() != 6 {
-				return errors.New("invalid form matrix")
-			}
+		if matrix := object.Key("Matrix"); !matrix.IsNull() {
 			var args [6]pdf.Value
-			for i := range args {
+			for i := range min(matrix.Len(), len(args)) {
 				args[i] = matrix.Index(i)
 			}
-			if !pdfNumbers(args[:], len(args), 6) {
+			switch {
+			case matrix.Kind() == pdf.Array && matrix.Len() == 6 && pdfNumbers(args[:], len(args), 6):
+				state.transform(args[0].Float64(), args[1].Float64(), args[2].Float64(), args[3].Float64())
+				state.ctm = pdfMatrixOf(args[:]).mul(state.ctm)
+			case p.textOnly:
+				// Text-only reading keeps the text of the form without its position.
+				state.ctm = pdfMatrix{}
+			default:
 				return errors.New("invalid form matrix")
 			}
-			state.transform(args[0].Float64(), args[1].Float64(), args[2].Float64(), args[3].Float64())
 		}
 		if err := checkPDFFonts(ctx, formResources, budget); err != nil {
 			return err

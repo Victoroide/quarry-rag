@@ -100,6 +100,7 @@ func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget i
 		tree = nil
 	}
 	decodedBudget := int64(8 << 20)
+	widths := newPDFWidths()
 
 	for i := 1; i <= numPages; i++ {
 		if err := ctx.Err(); err != nil {
@@ -119,7 +120,7 @@ func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget i
 		if pErr != nil {
 			return nil, "", 0, pErr
 		}
-		paint := pdfPaint{source: source, limit: maxPDFPageText, textOnly: !pageAware}
+		paint := pdfPaint{source: source, limit: maxPDFPageText, textOnly: !pageAware, widths: widths}
 		pErr = paint.inspectPage(ctx, page, content, &decodedBudget)
 		if contextErr := ctx.Err(); contextErr != nil {
 			return nil, "", 0, fmt.Errorf("extractor: pdf: %w", contextErr)

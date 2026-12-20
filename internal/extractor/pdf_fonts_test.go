@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/ledongthuc/pdf"
@@ -97,7 +98,7 @@ func TestPDFFontWidths(t *testing.T) {
 			require.Equal(t, tc.known, font.known)
 			require.InDelta(t, tc.space, font.space, 1e-9)
 			for _, s := range tc.samples {
-				_, em, _ := font.advance(s.raw, s.decoded)
+				_, em, _ := font.advance(s.raw, utf8.RuneCountInString(s.decoded))
 				require.InDelta(t, s.em, em, 1e-9, "%q", s.raw)
 			}
 		})
@@ -137,5 +138,102 @@ func TestPDFFontWidthLimit(t *testing.T) {
 			require.Equal(t, want.known, newPDFFont(values[want.name], true, &numbers).known, want.name)
 		}
 		require.Zero(t, numbers)
+	})
+	t.Run("past the limit the document keeps its text", func(t *testing.T) {
+		descendant := func(numbers int) []byte {
+			return []byte("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Unicode /W [" + pdfWidthList(numbers) + "] " +
+				"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>")
+		}
+		const page = "BT /%s 12 Tf 72 720 Td <0057006F007200640073> Tj 33 0 Td <00610070006100720074> Tj ET"
+		data := testutil.PDFWithObjects([][]byte{
+			[]byte("<< /Type /Catalog /Pages 2 0 R >>"),
+			[]byte("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+			[]byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /A 7 0 R >> >> >>"),
+			[]byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /B 8 0 R >> >> >>"),
+			fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(page)-2+1, fmt.Sprintf(page, "A")),
+			fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(page)-2+1, fmt.Sprintf(page, "B")),
+			[]byte("<< /Type /Font /Subtype /Type0 /BaseFont /Unicode /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 11 0 R >>"),
+			[]byte("<< /Type /Font /Subtype /Type0 /BaseFont /Unicode /Encoding /Identity-H /DescendantFonts [10 0 R] /ToUnicode 11 0 R >>"),
+			descendant(40_000),
+			descendant(40_000),
+			fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(pdfTextFontMap), pdfTextFontMap),
+		})
+		// The first page knows the widths and keeps the gap of a quarter em; the
+		// second exceeds the limit and joins the words as for unknown widths.
+		got := extractPDFBothPaths(t, data)
+		require.Equal(t, pdfResult{Text: "Words apart\n\nWordsapart", PagesText: "Words apart\n\nWordsapart"}, got)
+	})
+	// Forty uses of one font with 2,000 width numbers need 80,000 numbers if
+	// each use reads the font again.
+	const uses = 40
+	sharedFont := [][]byte{
+		[]byte("<< /Type /Font /Subtype /Type0 /BaseFont /Unicode /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 4 0 R >>"),
+		fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(pdfTextFontMap), pdfTextFontMap),
+		[]byte("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Unicode /W [" + pdfWidthList(2000) + "] " +
+			"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"),
+	}
+	const words = "BT /F 12 Tf 72 720 Td <0057006F007200640073> Tj 33 0 Td <00610070006100720074> Tj ET"
+	t.Run("a font shared by many pages keeps its widths", func(t *testing.T) {
+		objects := [][]byte{[]byte("<< /Type /Catalog /Pages 2 0 R >>"), nil}
+		objects = append(objects, sharedFont...)
+		var kids strings.Builder
+		for range uses {
+			objects = append(objects, fmt.Appendf(nil, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << /F 3 0 R >> >> >>", len(objects)+2),
+				fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(words), words))
+			fmt.Fprintf(&kids, "%d 0 R ", len(objects)-1)
+		}
+		objects[1] = fmt.Appendf(nil, "<< /Type /Pages /Kids [%s] /Count %d >>", kids.String(), uses)
+		want := strings.TrimSuffix(strings.Repeat("Words apart\n\n", uses), "\n\n")
+		require.Equal(t, pdfResult{Text: want, PagesText: want}, extractPDFBothPaths(t, testutil.PDFWithObjects(objects)))
+	})
+	t.Run("a font shared by many form calls keeps its widths", func(t *testing.T) {
+		content := strings.Repeat("0 -20 cm /X Do ", uses)
+		objects := [][]byte{
+			[]byte("<< /Type /Catalog /Pages 2 0 R >>"),
+			[]byte("<< /Type /Pages /Kids [6 0 R] /Count 1 >>"),
+		}
+		objects = append(objects, sharedFont...)
+		objects = append(objects,
+			[]byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /XObject << /X 8 0 R >> >> >>"),
+			fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+			fmt.Appendf(nil, "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F 3 0 R >> >> /Length %d >>\nstream\n%s\nendstream",
+				len(words), words))
+		want := strings.TrimSuffix(strings.Repeat("Words apart\n", uses), "\n")
+		require.Equal(t, pdfResult{Text: want, PagesText: want}, extractPDFBothPaths(t, testutil.PDFWithObjects(objects)))
+	})
+	t.Run("a document reads each font once", func(t *testing.T) {
+		values := pdfFontValues(t, map[string]string{"F": "<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [0 [500 600]] >>] >>"})
+		widths := newPDFWidths()
+		for range 3 {
+			font := widths.font(values["F"], true)
+			require.True(t, font.known)
+			require.InDelta(t, 0.6, font.width(1), 1e-9)
+		}
+		require.Equal(t, maxPDFWidthNumbers-3, widths.numbers)
+	})
+	t.Run("a large font dictionary is read again", func(t *testing.T) {
+		list := pdfWidthList(maxPDFFontKey / 4)
+		values := pdfFontValues(t, map[string]string{"F": "<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [" + list + "] >>] >>"})
+		require.Greater(t, len(values["F"].String()), maxPDFFontKey)
+		widths := newPDFWidths()
+		for range 2 {
+			require.True(t, widths.font(values["F"], true).known)
+		}
+		require.Equal(t, maxPDFWidthNumbers-2*maxPDFFontKey/4, widths.numbers)
+		require.Empty(t, widths.fonts)
+	})
+	t.Run("past the kept fonts later fonts are read where used", func(t *testing.T) {
+		fonts := make(map[string]string, maxPDFKeptFonts+1)
+		for i := range maxPDFKeptFonts + 1 {
+			fonts[fmt.Sprintf("F%d", i)] = fmt.Sprintf("<< /Subtype /Type1 /BaseFont /Custom%d /FirstChar 32 /Widths [250 600] >>", i)
+		}
+		values := pdfFontValues(t, fonts)
+		widths := newPDFWidths()
+		for name, value := range values {
+			font := widths.font(value, true)
+			require.True(t, font.known, name)
+			require.InDelta(t, 0.6, font.simple['!'], 1e-9, name)
+		}
+		require.Len(t, widths.fonts, maxPDFKeptFonts)
 	})
 }
