@@ -359,3 +359,171 @@ func TestOpenAIEvidenceCheckedRequestsAreNotReplayedByTheTransport(t *testing.T)
 		}
 	})
 }
+
+func TestOpenAIRequestParameters(t *testing.T) {
+	const prefix = `{"model":"%s","messages":[{"role":"system","content":"instructions"},{"role":"user","content":"question"}]`
+	type settings struct{ sampling, limitField string }
+	defaults := []settings{
+		{"", ""},
+		{config.OpenAIChatSamplingTemperature, config.OpenAIChatTokenLimitMaxTokens},
+	}
+	synthesis := Request{System: "instructions", Messages: []Message{{Role: "user", Content: []Content{{Text: "question"}}}}, Temperature: .2, MaxTokens: 1024}
+	for _, tc := range []struct {
+		name     string
+		models   []string
+		settings []settings
+		request  func(Request) Request
+		tail     string
+	}{
+		{
+			name:     "default request is unchanged",
+			models:   []string{"gpt-4o-2024-08-06", "gpt-4o-mini-2024-07-18", "gpt-4-0613", "gpt-5.4", "llama3.1:8b"},
+			settings: defaults,
+			request:  func(r Request) Request { return r },
+			tail:     `,"temperature":0.2,"max_tokens":1024`,
+		},
+		{
+			name:     "explicit zero temperature and no limit",
+			models:   []string{"gpt-4o-2024-08-06", "llama3.1:8b"},
+			settings: defaults,
+			request:  func(r Request) Request { r.Temperature, r.MaxTokens = 0, 0; return r },
+			tail:     `,"temperature":0,"max_tokens":4096`,
+		},
+		{
+			name:     "sampling none",
+			models:   []string{"gpt-5.4", "llama3.1:8b"},
+			settings: []settings{{config.OpenAIChatSamplingNone, ""}, {config.OpenAIChatSamplingNone, config.OpenAIChatTokenLimitMaxTokens}},
+			request:  func(r Request) Request { return r },
+			tail:     `,"max_tokens":1024`,
+		},
+		{
+			name:     "sampling none ignores a request temperature of zero",
+			models:   []string{"gpt-5.4"},
+			settings: []settings{{config.OpenAIChatSamplingNone, ""}},
+			request:  func(r Request) Request { r.Temperature = 0; return r },
+			tail:     `,"max_tokens":1024`,
+		},
+		{
+			name:     "max_completion_tokens",
+			models:   []string{"gpt-5.4", "llama3.1:8b"},
+			settings: []settings{{"", config.OpenAIChatTokenLimitMaxCompletionTokens}, {config.OpenAIChatSamplingTemperature, config.OpenAIChatTokenLimitMaxCompletionTokens}},
+			request:  func(r Request) Request { return r },
+			tail:     `,"temperature":0.2,"max_completion_tokens":1024`,
+		},
+		{
+			name:     "max_completion_tokens without a limit",
+			models:   []string{"gpt-5.4"},
+			settings: []settings{{"", config.OpenAIChatTokenLimitMaxCompletionTokens}},
+			request:  func(r Request) Request { r.MaxTokens = -1; return r },
+			tail:     `,"temperature":0.2,"max_completion_tokens":4096`,
+		},
+		{
+			name:     "both",
+			models:   []string{"gpt-5.4", "llama3.1:8b"},
+			settings: []settings{{config.OpenAIChatSamplingNone, config.OpenAIChatTokenLimitMaxCompletionTokens}},
+			request:  func(r Request) Request { return r },
+			tail:     `,"max_completion_tokens":1024`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, model := range tc.models {
+				for _, setting := range tc.settings {
+					for _, stream := range []bool{false, true} {
+						t.Run(fmt.Sprintf("%s/%q/%q/stream=%t", model, setting.sampling, setting.limitField, stream), func(t *testing.T) {
+							var body string
+							server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								raw, err := io.ReadAll(r.Body)
+								if err != nil {
+									t.Error(err)
+								}
+								body = string(raw)
+								if stream {
+									w.Header().Set("Content-Type", "text/event-stream")
+									_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+									return
+								}
+								_, _ = fmt.Fprint(w, `{"choices":[{"index":0,"message":{"content":"answer"},"finish_reason":"stop"}]}`)
+							}))
+							defer server.Close()
+							client, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: model, OpenAIChatSampling: setting.sampling, OpenAIChatTokenLimitField: setting.limitField})
+							if err != nil {
+								t.Fatal(err)
+							}
+							request := tc.request(synthesis)
+							request.Model = model
+							var out *Response
+							if stream {
+								out, err = client.Stream(context.Background(), request, func(string) error { return nil })
+							} else {
+								out, err = client.Generate(context.Background(), request)
+							}
+							if err != nil || out.Text != "answer" {
+								t.Fatalf("result = %+v, %v", out, err)
+							}
+							want := fmt.Sprintf(prefix, model) + tc.tail
+							if stream {
+								want += `,"stream":true,"stream_options":{"include_usage":true}`
+							}
+							if want += "}"; body != want {
+								t.Fatalf("body = %s\nwant   %s", body, want)
+							}
+						})
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestOpenAIClientSampling(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		client   *OpenAIClient
+		temp     bool
+		wantTopP bool
+	}{
+		{"built without settings", &OpenAIClient{}, true, false},
+		{"empty", &OpenAIClient{sampling: ""}, true, false},
+		{"temperature", &OpenAIClient{sampling: config.OpenAIChatSamplingTemperature}, true, false},
+		{"none", &OpenAIClient{sampling: config.OpenAIChatSamplingNone}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reporter SamplingReporter = tc.client
+			if temperature, topP := reporter.Sampling("any"); temperature != tc.temp || topP != tc.wantTopP {
+				t.Fatalf("Sampling = (%t, %t), want (%t, %t)", temperature, topP, tc.temp, tc.wantTopP)
+			}
+		})
+	}
+}
+
+func TestOpenAICountIgnoresRequestParameters(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("counting must not send a request")
+	}))
+	defer server.Close()
+	request := Request{System: "instructions", Messages: []Message{{Role: "user", Content: []Content{{Text: "question"}}}}, Temperature: .2, MaxTokens: 1024}
+	for _, model := range []string{"gpt-4o-2024-08-06", "gpt-4o-mini-2024-07-18", "gpt-4-0613"} {
+		request.Model = model
+		wantTokens, wantMethod, err := CountOpenAIChatTokens(model, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sampling := range []string{config.OpenAIChatSamplingTemperature, config.OpenAIChatSamplingNone} {
+			for _, field := range []string{config.OpenAIChatTokenLimitMaxTokens, config.OpenAIChatTokenLimitMaxCompletionTokens} {
+				t.Run(model+"/"+sampling+"/"+field, func(t *testing.T) {
+					client, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: model, OpenAIChatSampling: sampling, OpenAIChatTokenLimitField: field})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := client.CountRequestInput(context.Background(), request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got.InputTokens != wantTokens || got.Method != wantMethod {
+						t.Fatalf("count = %d %s, want %d %s", got.InputTokens, got.Method, wantTokens, wantMethod)
+					}
+				})
+			}
+		}
+	}
+}

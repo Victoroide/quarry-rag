@@ -14,8 +14,10 @@ import (
 
 // OpenAIClient synthesizes text using an OpenAI-compatible chat endpoint.
 type OpenAIClient struct {
-	http  *OpenAIHTTPClient
-	model string
+	http            *OpenAIHTTPClient
+	model           string
+	sampling        string
+	tokenLimitField string
 }
 
 // NewOpenAIClient creates a chat client from explicit provider configuration.
@@ -27,7 +29,7 @@ func NewOpenAIClient(cfg *config.Config) (*OpenAIClient, error) {
 	if strings.TrimSpace(cfg.OpenAIChatModel) == "" {
 		return nil, errors.New("openai: chat model is required")
 	}
-	return &OpenAIClient{transport, cfg.OpenAIChatModel}, nil
+	return &OpenAIClient{http: transport, model: cfg.OpenAIChatModel, sampling: cfg.OpenAIChatSampling, tokenLimitField: cfg.OpenAIChatTokenLimitField}, nil
 }
 
 // OpenAIDeployment identifies the endpoint and model used by this generator.
@@ -39,13 +41,18 @@ type openAIMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
+
+// openAIRequest is a chat completion request. Temperature is nil when the
+// client sends no sampling parameter, and exactly one of MaxTokens and
+// MaxCompletionTokens is set.
 type openAIRequest struct {
-	Model         string               `json:"model"`
-	Messages      []openAIMessage      `json:"messages"`
-	Temperature   float32              `json:"temperature"`
-	MaxTokens     int                  `json:"max_tokens"`
-	Stream        bool                 `json:"stream,omitempty"`
-	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
+	Model               string               `json:"model"`
+	Messages            []openAIMessage      `json:"messages"`
+	Temperature         *float32             `json:"temperature,omitempty"`
+	MaxTokens           int                  `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int                  `json:"max_completion_tokens,omitempty"`
+	Stream              bool                 `json:"stream,omitempty"`
+	StreamOptions       *openAIStreamOptions `json:"stream_options,omitempty"`
 }
 type openAIStreamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
@@ -65,12 +72,22 @@ type openAIResponse struct {
 }
 
 func (c *OpenAIClient) request(r Request, stream bool) (openAIRequest, error) {
-	request := openAIRequest{Model: r.Model, Temperature: r.Temperature, MaxTokens: r.MaxTokens, Stream: stream}
+	request := openAIRequest{Model: r.Model, Stream: stream}
 	if request.Model == "" {
 		request.Model = c.model
 	}
-	if request.MaxTokens <= 0 {
-		request.MaxTokens = DefaultMaxTokens
+	if c.sampling != config.OpenAIChatSamplingNone {
+		temperature := r.Temperature
+		request.Temperature = &temperature
+	}
+	limit := r.MaxTokens
+	if limit <= 0 {
+		limit = DefaultMaxTokens
+	}
+	if c.tokenLimitField == config.OpenAIChatTokenLimitMaxCompletionTokens {
+		request.MaxCompletionTokens = limit
+	} else {
+		request.MaxTokens = limit
 	}
 	if stream {
 		request.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
@@ -112,6 +129,13 @@ func (r openAIResponse) usage() *Usage {
 }
 
 func (r openAIResponse) hasError() bool { return len(r.Error) > 0 && string(r.Error) != "null" }
+
+// Sampling reports which sampling parameters a chat request carries: the
+// temperature unless OPENAI_CHAT_SAMPLING is none, and never top_p. One setting
+// covers every model this client sends to.
+func (c *OpenAIClient) Sampling(string) (temperature, topP bool) {
+	return c.sampling != config.OpenAIChatSamplingNone, false
+}
 
 // CountRequestInput counts serialized chat completion input tokens using an explicitly matched local tokenizer.
 func (c *OpenAIClient) CountRequestInput(ctx context.Context, r Request) (CountResult, error) {
