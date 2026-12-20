@@ -90,7 +90,7 @@ func TestDOCXMatchesUnboundedStrictStoryIDs(t *testing.T) {
 			}
 			got, err := extractStoryFixture(t, "footnotes,endnotes,comments", parts)
 			require.NoError(t, err)
-			require.Equal(t, "Matched strict footnote.\nMatched strict endnote.\n\n[DOCX comment]\nMatched strict annotation.", got)
+			require.Equal(t, "Matched strict footnote.\n\nMatched strict endnote.\n\n[DOCX comment]\nMatched strict annotation.", got)
 		})
 	}
 }
@@ -205,7 +205,7 @@ func TestDOCXIgnorableMarkupControlsProseAndAnchors(t *testing.T) {
 			}
 			wantBody, wantComments := visible, comment+"Ordinary annotation."
 			if tt.process {
-				wantBody = prose + "\n" + wantBody
+				wantBody = prose + "\n\n" + wantBody
 				wantComments = comment + "Extension annotation.\n\n" + wantComments
 			}
 			t.Run("body", func(t *testing.T) {
@@ -237,7 +237,7 @@ func TestDOCXFiltersNotesWithOnlyDeletedReferences(t *testing.T) {
 			}
 			got, err := extractStoryFixture(t, "", parts)
 			require.NoError(t, err)
-			require.Equal(t, "Visible body text.\nLive note text.\nStill referenced elsewhere.", got)
+			require.Equal(t, "Visible body text.\n\nLive note text.\n\nStill referenced elsewhere.", got)
 		})
 	}
 }
@@ -368,13 +368,13 @@ func TestDOCXCommentsRequireLiveEnclosingNote(t *testing.T) {
 			delete(parts, "word/_rels/document.xml.rels")
 			got, err := extractStoryFixture(t, notes, parts)
 			require.NoError(t, err)
-			require.Equal(t, "Live note prose.\nOrphan note prose.", got)
+			require.Equal(t, "Live note prose.\n\nOrphan note prose.", got)
 		})
 	}
 }
 
 func TestDOCXCommentBlocksAndLabelsShareTextLimit(t *testing.T) {
-	const first = "[DOCX comment]\nFirst paragraph.\nSecond paragraph.\n\n[DOCX comment]\n"
+	const first = "[DOCX comment]\nFirst paragraph.\n\nSecond paragraph.\n\n[DOCX comment]\n"
 	for _, extra := range []int{0, 1} {
 		text := strings.Repeat("x", domain.MaxContentBytes-len(first)+extra)
 		parts := map[string]string{
@@ -421,7 +421,7 @@ func TestDOCXDeletedParagraphMarkJoinsRawText(t *testing.T) {
 		revised+docxtest.Paragraph("paragraph after the tracked edit.")+docxtest.Paragraph("Another ordinary paragraph.")+docxtest.Paragraph("Final ordinary paragraph."))}
 	got, err := extractStoryFixture(t, "body", parts)
 	require.NoError(t, err)
-	require.Equal(t, "Compound paragraph after the tracked edit.\nAnother ordinary paragraph.\nFinal ordinary paragraph.", got)
+	require.Equal(t, "Compound paragraph after the tracked edit.\n\nAnother ordinary paragraph.\n\nFinal ordinary paragraph.", got)
 }
 
 func TestDOCXMovedParagraphMarkJoinsLikeAcceptedRevision(t *testing.T) {
@@ -444,7 +444,7 @@ func TestDOCXMovedParagraphMarkJoinsLikeAcceptedRevision(t *testing.T) {
 				parts := map[string]string{"word/document.xml": docxtest.Document(namespaces.word, namespaces.office, tt.body)}
 				got, err := extractStoryFixture(t, "body", parts)
 				require.NoError(t, err)
-				require.Equal(t, "Retained suffix.\nSeparate destination\nLast paragraph.", got)
+				require.Equal(t, "Retained suffix.\n\nSeparate destination\n\nLast paragraph.", got)
 			})
 		}
 	}
@@ -457,11 +457,11 @@ func TestDOCXDeletedParagraphMarkFollowsLogicalParagraphs(t *testing.T) {
 	second := docxtest.Paragraph("second text.")
 	third := docxtest.Paragraph("Third paragraph.")
 	for _, tt := range []struct{ name, markup, want string }{
-		{"no wrapper", revised + second + third, "First second text.\nThird paragraph."},
-		{"join into content control", revised + controlStart + second + controlEnd + third, "First second text.\nThird paragraph."},
-		{"join out of content control", controlStart + revised + controlEnd + second + third, "First second text.\nThird paragraph."},
-		{"table interrupts body flow", revised + `<w:tbl><w:tr><w:tc>` + second + `</w:tc></w:tr></w:tbl>` + third, "First\nsecond text.\nThird paragraph."},
-		{"cell boundary", `<w:tbl><w:tr><w:tc>` + revised + `</w:tc><w:tc>` + second + `</w:tc></w:tr></w:tbl>` + third, "First\nsecond text.\nThird paragraph."},
+		{"no wrapper", revised + second + third, "First second text.\n\nThird paragraph."},
+		{"join into content control", revised + controlStart + second + controlEnd + third, "First second text.\n\nThird paragraph."},
+		{"join out of content control", controlStart + revised + controlEnd + second + third, "First second text.\n\nThird paragraph."},
+		{"table interrupts body flow", revised + `<w:tbl><w:tr><w:tc>` + second + `</w:tc></w:tr></w:tbl>` + third, "First\n\nsecond text.\n\nThird paragraph."},
+		{"cell boundary", `<w:tbl><w:tr><w:tc>` + revised + `</w:tc><w:tc>` + second + `</w:tc></w:tr></w:tbl>` + third, "First\tsecond text.\n\nThird paragraph."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			parts := map[string]string{"word/document.xml": docxtest.Document(docxWordNamespace, testDOCXOfficeNS, tt.markup)}

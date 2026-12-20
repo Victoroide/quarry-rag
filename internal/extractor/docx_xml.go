@@ -116,10 +116,22 @@ func docxAttr(element xml.StartElement, local string, namespaceOK func(string) b
 	return ""
 }
 
+// docxParagraphBreak separates paragraphs. A label stays on the line before
+// the first paragraph of its block.
+const docxParagraphBreak = "\n\n"
+
+// docxCell identifies the innermost table row and cell around a paragraph. It
+// is zero outside tables and inside text boxes.
+type docxCell struct{ row, cell int }
+
+// docxText collects the paragraphs of all stories, each with its leading
+// separator. The row and cell counters span stories, so cells never collide.
 type docxText struct {
 	paragraphs    []string
 	textBytes     int
 	readableBytes int
+	rows, cells   int
+	last          docxCell
 }
 
 func (text *docxText) addBytes(n int) error {
@@ -127,26 +139,25 @@ func (text *docxText) addBytes(n int) error {
 	return checkTextLimit(text.textBytes)
 }
 
-func (text *docxText) addParagraph(value, label string) error {
-	overhead := 0
+func (text *docxText) addParagraph(value, label string, cell docxCell) error {
+	separator := ""
 	if len(text.paragraphs) > 0 {
-		overhead++
-		text.readableBytes++
-		if label != "" {
-			label = "\n" + label
+		separator = docxParagraphBreak
+		if label == "" && cell.row != 0 && cell.row == text.last.row && cell.cell != text.last.cell {
+			separator = "\t"
 		}
+		// The readable-text threshold counts one byte per boundary.
+		text.readableBytes++
 	}
 	if label != "" {
-		overhead += len(label) + 1
+		separator += label + "\n"
 	}
-	if err := text.addBytes(overhead); err != nil {
+	if err := text.addBytes(len(separator)); err != nil {
 		return err
 	}
-	if label != "" {
-		text.paragraphs = append(text.paragraphs, label)
-	}
 	text.readableBytes += len(value)
-	text.paragraphs = append(text.paragraphs, value)
+	text.paragraphs = append(text.paragraphs, separator+value)
+	text.last = cell
 	return nil
 }
 
@@ -274,6 +285,7 @@ func isDOCXRun(name xml.Name) bool {
 type docxParagraph struct {
 	text     *strings.Builder
 	joinNext bool
+	cell     docxCell
 }
 
 type docxStoryParser struct {
@@ -290,7 +302,8 @@ type docxStoryParser struct {
 	skipProperties bool
 	textDepth      int
 	paragraphs     []docxParagraph
-	joins          map[int]*strings.Builder
+	joins          map[int]docxParagraph
+	contexts       [maxDOCXXMLDepth]docxCell
 }
 
 func (p *docxPackage) readStory(ctx context.Context, name, root, label string, refs *docxStoryReferences, text *docxText, capture bool) error {
@@ -358,36 +371,36 @@ func (p *docxStoryParser) finishParagraph(flowDepth int) error {
 	index := len(p.paragraphs) - 1
 	paragraph := p.paragraphs[index]
 	p.paragraphs = p.paragraphs[:index]
-	if joined := p.joins[flowDepth]; joined != nil {
-		joined.WriteString(paragraph.text.String())
-		paragraph.text = joined
+	if joined, ok := p.joins[flowDepth]; ok {
+		joined.text.WriteString(paragraph.text.String())
+		paragraph.text, paragraph.cell = joined.text, joined.cell
 	}
 	if paragraph.joinNext {
 		if p.joins == nil {
-			p.joins = make(map[int]*strings.Builder)
+			p.joins = make(map[int]docxParagraph)
 		}
-		p.joins[flowDepth] = paragraph.text
+		p.joins[flowDepth] = paragraph
 		return nil
 	}
 	delete(p.joins, flowDepth)
-	return p.emitParagraph(paragraph.text)
+	return p.emitParagraph(paragraph.text, paragraph.cell)
 }
 
 func (p *docxStoryParser) flushJoin(flowDepth int) error {
-	joined := p.joins[flowDepth]
-	if joined == nil {
+	joined, ok := p.joins[flowDepth]
+	if !ok {
 		return nil
 	}
 	delete(p.joins, flowDepth)
-	return p.emitParagraph(joined)
+	return p.emitParagraph(joined.text, joined.cell)
 }
 
-func (p *docxStoryParser) emitParagraph(paragraph *strings.Builder) error {
+func (p *docxStoryParser) emitParagraph(paragraph *strings.Builder, cell docxCell) error {
 	value := strings.TrimSpace(paragraph.String())
 	if value == "" {
 		return nil
 	}
-	err := p.text.addParagraph(value, p.label)
+	err := p.text.addParagraph(value, p.label, cell)
 	p.label = ""
 	return err
 }
@@ -427,6 +440,20 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 			}
 		}
 		p.flowDepths[depth-1] = flowDepth
+		cell := p.contexts[depth-2]
+		if isDOCXWordNamespace(element.Name.Space) {
+			switch element.Name.Local {
+			case "tr":
+				p.text.rows++
+				cell = docxCell{row: p.text.rows}
+			case "tc":
+				p.text.cells++
+				cell.cell = p.text.cells
+			case "txbxContent":
+				cell = docxCell{}
+			}
+		}
+		p.contexts[depth-1] = cell
 	}
 	if !isDOCXWordNamespace(element.Name.Space) {
 		return nil
@@ -470,7 +497,7 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	}
 	switch element.Name.Local {
 	case "p":
-		p.paragraphs = append(p.paragraphs, docxParagraph{text: &strings.Builder{}})
+		p.paragraphs = append(p.paragraphs, docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1]})
 	case "t":
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
 			p.textDepth = depth

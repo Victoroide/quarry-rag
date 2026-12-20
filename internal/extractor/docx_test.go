@@ -27,7 +27,7 @@ func TestDOCXTextBoxKeepsSurroundingText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "Inside the box.\nBefore the box after the box." {
+	if got != "Inside the box.\n\nBefore the box after the box." {
 		t.Fatalf("nested paragraph lost text: %q", got)
 	}
 }
@@ -38,7 +38,7 @@ func TestDOCXAlternateContentIsNotDuplicated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "One copy of this text.\nText after fallback." {
+	if got != "One copy of this text.\n\nText after fallback." {
 		t.Fatalf("alternate content changed text: %q", got)
 	}
 }
@@ -67,7 +67,7 @@ func TestDOCXFootnotesAreIncluded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "Main document text.\nFootnote text.\nEndnote text." {
+	if got != "Main document text.\n\nFootnote text.\n\nEndnote text." {
 		t.Fatalf("notes changed text: %q", got)
 	}
 }
@@ -105,17 +105,17 @@ func TestDOCXHyphens(t *testing.T) {
 func TestDOCXNotesShareTextLimit(t *testing.T) {
 	for notePart, noteKind := range map[string]string{"word/footnotes.xml": "footnote", "word/endnotes.xml": "endnote"} {
 		t.Run(notePart, func(t *testing.T) {
-			for _, size := range []int{domain.MaxContentBytes - 12, domain.MaxContentBytes - 11, domain.MaxContentBytes - 10, domain.MaxContentBytes + 1} {
+			for _, size := range []int{domain.MaxContentBytes - 13, domain.MaxContentBytes - 12, domain.MaxContentBytes - 11, domain.MaxContentBytes + 1} {
 				data := docxPartsBytes(t, map[string]string{
 					"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Body text.</w:t></w:r></w:p></w:body></w:document>`,
 					notePart:            `<w:` + noteKind + `s xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:` + noteKind + `><w:p><w:r><w:t>` + strings.Repeat("n", size) + `</w:t></w:r></w:p></w:` + noteKind + `></w:` + noteKind + `s>`,
 				})
 				got, err := New(FileTypeDOCX).Extract(t.Context(), bytes.NewReader(data))
-				if size+11 > domain.MaxContentBytes {
+				if size+12 > domain.MaxContentBytes {
 					if !errors.Is(err, ErrContentTooLarge) {
 						t.Fatalf("%d note bytes: expected text limit, got %v", size, err)
 					}
-				} else if err != nil || len(got) != size+11 {
+				} else if err != nil || len(got) != size+12 {
 					t.Fatalf("%d note bytes: got %d text bytes, error %v", size, len(got), err)
 				}
 			}
