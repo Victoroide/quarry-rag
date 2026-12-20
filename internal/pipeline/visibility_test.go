@@ -167,3 +167,23 @@ func TestQueryStopsBeforeSearchWhenSnapshotFails(t *testing.T) {
 	require.ErrorIs(t, NewRoutingStage(ret).Run(t.Context(), qc), snapshotErr)
 	require.ErrorIs(t, NewRetrievalStage(ret).Run(t.Context(), qc), snapshotErr)
 }
+
+func TestLocalRetrievalTopsUpAfterVisibilityRemoval(t *testing.T) {
+	passage := func(id, doc, text string, score float64) domain.ScoredChunk {
+		return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID(doc), Text: text}, Score: score}
+	}
+	corpus := []domain.ScoredChunk{
+		passage("other-0", "other", "current", .5), passage("other-1", "other", "superseded", .45),
+		passage("routed-0", "routed", "superseded", .8), passage("routed-1", "routed", "current", .7), passage("routed-2", "routed", "superseded", .6),
+	}
+	vis := currentChunks{check: func(hits []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+		return slices.DeleteFunc(slices.Clone(hits), func(sc domain.ScoredChunk) bool { return sc.Chunk.Text != "current" }), nil
+	}}
+	store := &routedCorpusStore{corpus: corpus}
+	qc := &QueryContext{RetrievalMode: "LOCAL", LocalDocumentID: "routed", QueryEmbedding: []float32{1}, MaxChunks: 3, EvidenceVisibility: vis}
+	require.NoError(t, NewRetrievalStage(retriever.NewRetriever(store, nil, .7, 10)).Run(t.Context(), qc))
+	require.Equal(t, "LOCAL", qc.RetrievalMode)
+	require.Equal(t, []domain.ChunkID{"routed-1", "other-0"}, candidateChunkIDs(qc.RetrievedChunks))
+	require.Equal(t, .7, qc.TopScore)
+	require.Equal(t, []string{"k=3 docs=[routed]", "k=5 docs=[]"}, store.searches)
+}
