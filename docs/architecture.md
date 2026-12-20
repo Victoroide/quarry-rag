@@ -445,6 +445,10 @@ open at most 16 resources. A content stream or Unicode map can have at most 8
 filters. A document that exceeds one of these limits fails with HTTP 422
 `unparseable`.
 
+The default text and page-aware PDF modes read pages with one interpreter and
+the same budgets; the default mode reads text only, so it does not examine
+annotations and continues past graphics state nesting deeper than 64 levels.
+
 A PDF page can hold at most 8 MiB more text than the text limit, the room left
 for removed control characters and blank lines; a page with more fails the
 document with HTTP 422 `too_large`. This also applies within one text operator:

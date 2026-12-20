@@ -267,6 +267,14 @@ Decoding is a single pass that keeps at most that much text, whatever the size
 of the upload.
 PDF, DOCX and DOC extraction uses an isolated process.
 
+Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis)
+modes, PDF text includes the text of forms that a page draws, and images,
+including inline images, are skipped. A page that cannot be interpreted fails
+the whole upload with `unparseable`. Text in composite fonts that have neither
+a Unicode map nor a Unicode-based predefined encoding cannot be decoded and is
+left out; when that is all the text of a page, the server logs a warning with
+the number of such pages.
+
 DOCX uploads use the deployment's [story selection](#docx-story-selection).
 
 See [Word binary extraction](#word-binary-extraction) for `.doc` support.
