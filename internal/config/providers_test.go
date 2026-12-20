@@ -231,3 +231,101 @@ func TestOpenAIBaseAddressValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIChatRequestSettings(t *testing.T) {
+	const (
+		sampling   = "OPENAI_CHAT_SAMPLING"
+		limitField = "OPENAI_CHAT_TOKEN_LIMIT_FIELD"
+	)
+
+	t.Run("defaults", func(t *testing.T) {
+		for _, empty := range []bool{false, true} {
+			providerEnvironment(t)
+			if empty {
+				t.Setenv(sampling, "")
+				t.Setenv(limitField, "")
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.OpenAIChatSampling != OpenAIChatSamplingTemperature || cfg.OpenAIChatTokenLimitField != OpenAIChatTokenLimitMaxTokens {
+				t.Fatalf("empty=%v: settings = %q, %q; want temperature, max_tokens", empty, cfg.OpenAIChatSampling, cfg.OpenAIChatTokenLimitField)
+			}
+		}
+	})
+
+	t.Run("accepts each value", func(t *testing.T) {
+		for _, samplingValue := range []string{OpenAIChatSamplingTemperature, OpenAIChatSamplingNone} {
+			for _, limitValue := range []string{OpenAIChatTokenLimitMaxTokens, OpenAIChatTokenLimitMaxCompletionTokens} {
+				t.Run(samplingValue+"/"+limitValue, func(t *testing.T) {
+					providerEnvironment(t)
+					t.Setenv(sampling, samplingValue)
+					t.Setenv(limitField, limitValue)
+					cfg, err := Load()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if cfg.OpenAIChatSampling != samplingValue || cfg.OpenAIChatTokenLimitField != limitValue {
+						t.Fatalf("settings = %q, %q; want %q, %q", cfg.OpenAIChatSampling, cfg.OpenAIChatTokenLimitField, samplingValue, limitValue)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("rejects other values", func(t *testing.T) {
+		for name, rejected := range map[string][]string{
+			sampling:   {"auto", "temperature_top_p", "top_p", "Temperature", " none", "none "},
+			limitField: {"auto", "max_output_tokens", "maxTokens", "MAX_TOKENS", " max_tokens"},
+		} {
+			want := "config: " + sampling + " must be temperature or none"
+			if name == limitField {
+				want = "config: " + limitField + " must be max_tokens or max_completion_tokens"
+			}
+			for _, value := range rejected {
+				t.Run(name+"/"+value, func(t *testing.T) {
+					providerEnvironment(t)
+					t.Setenv(name, value)
+					if _, err := Load(); err == nil || err.Error() != want {
+						t.Fatalf("error = %v, want %q (without the rejected value)", err, want)
+					}
+				})
+				t.Run("bedrock/"+name+"/"+value, func(t *testing.T) {
+					awsConfigEnvironment(t)
+					t.Setenv(name, value)
+					if _, err := Load(); err == nil || err.Error() != want {
+						t.Fatalf("error = %v, want %q", err, want)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("requires openai", func(t *testing.T) {
+		for name, value := range map[string]string{sampling: OpenAIChatSamplingNone, limitField: OpenAIChatTokenLimitMaxCompletionTokens} {
+			want := "config: " + name + " requires LLM_PROVIDER=openai"
+			t.Run(name, func(t *testing.T) {
+				awsConfigEnvironment(t)
+				t.Setenv(name, value)
+				if _, err := Load(); err == nil || err.Error() != want {
+					t.Fatalf("error = %v, want %q", err, want)
+				}
+			})
+			t.Run("bedrock chat with openai embeddings/"+name, func(t *testing.T) {
+				providerEnvironment(t)
+				t.Setenv("LLM_PROVIDER", "bedrock")
+				t.Setenv(name, value)
+				if _, err := Load(); err == nil || err.Error() != want {
+					t.Fatalf("error = %v, want %q", err, want)
+				}
+			})
+		}
+		awsConfigEnvironment(t)
+		t.Setenv(sampling, OpenAIChatSamplingTemperature)
+		t.Setenv(limitField, OpenAIChatTokenLimitMaxTokens)
+		if _, err := Load(); err != nil {
+			t.Fatalf("defaults with bedrock: %v", err)
+		}
+	})
+}
