@@ -40,7 +40,7 @@ The table below lists the environment variables recognized by the service:
 | `EMBEDDING_INPUT_PROFILE` | file path | `""` (disabled) | Local JSON profile for the configured embedding provider and model | See [Embedding input profiles](#embedding-input-profiles). |
 | `EMBEDDING_PROVIDER` | string | `bedrock` | `bedrock` or `openai` | Embedding backend; selected independently of the synthesis provider. |
 | `EMBED_CONCURRENCY` | integer | `10` | 1 to 50 | Maximum number of concurrent embedding requests dispatched to the selected provider. |
-| `EMBED_TIMEOUT` | duration | `15s` | 1s to 2m | Deadline for each embedding call after acquiring a concurrency slot, including retries when supported. The caller context also bounds waiting for a slot. An earlier caller deadline takes precedence. |
+| `EMBED_TIMEOUT` | duration | `15s` | 1s to 2m | Deadline for each embedding call after acquiring a concurrency slot, including the retries of the AWS SDK. The caller context also bounds waiting for a slot. An earlier caller deadline takes precedence. |
 | `EXTRACT_CONCURRENCY` | integer | `2` | 1 to 64 | Maximum concurrent multipart handlers, including upload reads and extraction. |
 | `EXTRACT_ISOLATION` | boolean | `true` | Boolean | Extract PDF, DOCX and DOC text in a separate process. Disabling this removes crash isolation and the child process limits. |
 | `EXTRACT_MEMORY_LIMIT_MB` | integer | `512` | 64 to 8192 | Soft Go memory limit per extraction child in MiB. This is not a hard process memory cap. |
@@ -62,7 +62,7 @@ The table below lists the environment variables recognized by the service:
 | `HOSTED_VECTOR_DRAIN_DELAY` | duration | `30s` | `0s` to `1h` | Minimum time between retiring a revision, whether by supersession, failure or document deletion, and the first sweeper claim of it. `scripts/reconcile -apply` uses the same value. |
 | `HOSTED_VECTOR_CONVERGENCE_DELAY` | duration | `5s` | `0s` to `1h` | Post-delete wait before checking residue on a retired revision. |
 | `INGEST_CONTENT_DEDUP` | string | `collection` | `collection` or `off` | Selects the [document identity policy](api.md#document-identity) for new uploads. See [rollout and rollback](deployment.md#content-deduplication-rollout). |
-| `INGEST_JOB_TIMEOUT` | duration | `15m` | 1m to 2h; greater than lease | Maximum processing time per attempt. |
+| `INGEST_JOB_TIMEOUT` | duration | `15m` | 1m to 2h; greater than lease | Maximum processing time per attempt, including waits for an embedding rate limit. |
 | `INGEST_LEASE` | duration | `2m` | 30s to 30m | Lease duration, renewed every third of this interval. |
 | `INGEST_MAX_ATTEMPTS` | integer | `5` | 1 to 20 | Maximum processing attempts before recording terminal failure. |
 | `INGEST_POLL_INTERVAL` | duration | `1s` | 100ms to 1m | Polling interval for ready jobs across replicas. |
