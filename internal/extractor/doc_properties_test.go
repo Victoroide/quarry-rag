@@ -30,6 +30,11 @@ func docSup(text string) docRun { return docRun{text: text, modifiers: docAlign(
 
 func docSub(text string) docRun { return docRun{text: text, modifiers: docAlign(2)} }
 
+// docMarkDeleted returns the tracked deletion property with its operand.
+func docMarkDeleted(value byte) []byte { return []byte{0x00, 0x08, value} }
+
+func docDeleted(text string) docRun { return docRun{text: text, modifiers: docMarkDeleted(1)} }
+
 func docWide(run docRun) docRun { run.unicode = true; return run }
 
 func docNewPiece(run docRun) docRun { run.newPiece = true; return run }
@@ -335,6 +340,118 @@ func TestDOCScriptModifiers(t *testing.T) {
 	}
 }
 
+// TestDOCSkipsTrackedDeletions reads testdata/tracked.doc, which LibreOffice
+// 26.8 wrote from testdata/tracked.docx, a generated file. Both hold tracked
+// insertions, deletions and moves in the body and in every story, and notes and
+// comments whose reference is deleted.
+func TestDOCSkipsTrackedDeletions(t *testing.T) {
+	// The automatic mark of the live footnote stands before the last word. DOC
+	// extraction writes a space for it and DOCX extraction nothing.
+	body := func(mark string) string {
+		return "Rate is 20 percent. Keep this.\n\nBetween. Moved words. End.\n\n" +
+			"First half second half.\n\nArea 10^3 m.\n\nNotes " + mark + "live."
+	}
+	doc, err := os.ReadFile("testdata/tracked.doc")
+	require.NoError(t, err)
+	for _, tc := range []struct{ stories, want string }{
+		{"body", body(" ")},
+		{"footnotes,endnotes,headers,footers,comments", body(" ") +
+			"\n\nFootnotes\nLive note text.\n\nHeaders\nHeader final.\n\nComments\nLive comment."},
+	} {
+		got, extractErr := NewWithDOCStories(FileTypeDOC, mustDOCStories(t, tc.stories)).Extract(t.Context(), bytes.NewReader(doc))
+		require.NoError(t, extractErr)
+		require.Equal(t, tc.want, got)
+	}
+
+	docx, err := os.ReadFile("testdata/tracked.docx")
+	require.NoError(t, err)
+	stories, err := ParseDOCXStories("body")
+	require.NoError(t, err)
+	got, err := NewDOCX(stories).Extract(t.Context(), bytes.NewReader(docx))
+	require.NoError(t, err)
+	require.Equal(t, body(""), got)
+}
+
+func TestDOCDeletedText(t *testing.T) {
+	r, del, sup, wide := docText, docDeleted, docSup, docWide
+	with := func(text string, modifiers ...byte) docRun { return docRun{text: text, modifiers: modifiers} }
+	checkDOCScriptRows(t, []docScriptRow{
+		{"replaced number", []docRun{r("Rate is "), del("10"), r("20 percent.")}, "Rate is 20 percent."},
+		{"deleted number between digits", []docRun{r("1"), del("99"), r("5")}, "15"},
+		{"inserted text", []docRun{r("a "), with("kept ", 0x01, 0x08, 1), r("b")}, "a kept b"},
+		{"inserted and deleted text", []docRun{r("a "), with("gone ", 0x01, 0x08, 1, 0x00, 0x08, 1), r("b")}, "a b"},
+		{"last property counts when off", []docRun{r("a "), with("kept ", 0x00, 0x08, 1, 0x00, 0x08, 0), r("b")}, "a kept b"},
+		{"last property counts when on", []docRun{r("a "), with("gone ", 0x00, 0x08, 0, 0x00, 0x08, 1), r("b")}, "a b"},
+		{"value of the style", []docRun{r("a "), with("kept ", docMarkDeleted(0x80)...), r("b")}, "a kept b"},
+		{"opposite of the style", []docRun{r("a "), with("gone ", docMarkDeleted(0x81)...), r("b")}, "a b"},
+		{"unknown value", []docRun{r("a "), with("kept ", docMarkDeleted(2)...), r("b")}, "a kept b"},
+		{"over both encodings", []docRun{r("Keep "), del("gone "), wide(del("弃 ")), wide(r("世界"))}, "Keep 世界"},
+		{"over two pieces", []docRun{r("a "), del("gone "), docNewPiece(del("too ")), r("b")}, "a b"},
+		{"line break and tab", []docRun{r("a"), del("\x0b\t"), r("b")}, "ab"},
+
+		{"deleted superscript", []docRun{r("10"), with("2", 0x00, 0x08, 1, 0x48, 0x2A, 1), sup("3"), r(" m")}, "10^3 m"},
+		{"deletion inside a superscript", []docRun{r("10"), sup("1"), del("9"), sup("2"), r(" m")}, "10^12 m"},
+		{"deletion between a number and its exponent", []docRun{r("10"), del(" to the "), sup("2"), r(" m")}, "10^2 m"},
+
+		{"paragraph mark", []docRun{r("one "), del("\r"), r("two\rnext")}, "one two\n\nnext"},
+		{"whole paragraph", []docRun{r("one\r"), del("gone\r"), r("two")}, "one\n\ntwo"},
+		{"section or page break", []docRun{r("one "), del("\x0c"), r("two")}, "one two"},
+		{"paragraph mark before a table", []docRun{r("Year 1998"), del("\r"), r("1 A\x07B1\x07\x07After")}, "Year 1998\n\n1 A\tB1\t\tAfter"},
+		{"section break before a table", []docRun{r("Year 1998"), del("\x0c"), r("1 A\x07B1\x07\x07After")}, "Year 1998\n\n1 A\tB1\t\tAfter"},
+		{"paragraph mark and section break before a table", []docRun{r("Year 1998"), del("\r\x0c"), r("1 A\x07B1\x07\x07After")}, "Year 1998\n\n1 A\tB1\t\tAfter"},
+		{"paragraph before a table", []docRun{r("Year 1998"), del("\rgone\r"), r("1 A\x07B1\x07\x07After")}, "Year 1998\n\n1 A\tB1\t\tAfter"},
+		{"paragraph mark one paragraph before a table", []docRun{r("one "), del("\r"), r("two\rA1\x07\x07")}, "one two\n\nA1"},
+		{"paragraph mark one section before a table", []docRun{r("one "), del("\r"), r("two\x0cA1\x07\x07")}, "one two\n\nA1"},
+		{"paragraph mark inside a cell", []docRun{r("A1\x07one "), del("\r"), r("two\x07\x07")}, "A1\tone \n\ntwo"},
+		{"paragraph mark after a table", []docRun{r("A1\x07\x07one "), del("\r"), r("two\rnext")}, "A1\t\tone two\n\nnext"},
+
+		{"cell mark", []docRun{r("A1"), del("\x07"), r("B1\x07\x07")}, "A1\tB1"},
+		{"cell text", []docRun{r("A1\x07"), del("B1"), r("\x07C1\x07\x07")}, "A1\t\tC1"},
+		{"table row", []docRun{r("A1\x07\x07"), del("B1\x07\x07"), r("C1\x07\x07")}, "A1\t\t\t\tC1"},
+
+		{"field", []docRun{r("x "), del("\x13 REF y \x14gone\x15"), r("z")}, "x z"},
+		{"field result", []docRun{r("x \x13 REF y \x14"), del("old"), r("new\x15 z")}, "x new z"},
+		{"field start", []docRun{r("x "), del("\x13"), r(" REF y \x14shown\x15 z")}, "x shown z"},
+		{"field separator", []docRun{r("x \x13 REF y "), del("\x14"), r("shown\x15 z")}, "x shown z"},
+		{"field end", []docRun{r("x \x13 REF y "), del("\x15"), r("z")}, "x z"},
+	})
+
+	t.Run("text at the start", func(t *testing.T) {
+		word, table := docRunStreams(t, del("gone\r"), r("A1\x07\x07"))
+		got, err := extractDOCStreams(t, word, table)
+		require.NoError(t, err)
+		require.Equal(t, "A1", got)
+	})
+	t.Run("all text", func(t *testing.T) {
+		word, table := docRunStreams(t, del("gone\r\x07\x07too"), r("\r"))
+		got, err := extractDOCStreams(t, word, table)
+		require.ErrorIs(t, err, ErrNoText)
+		require.Empty(t, got)
+	})
+
+	// A surrogate pair goes with the run that holds its first byte.
+	const text = "a😀b"
+	for _, tc := range []struct {
+		name       string
+		start, end uint32
+		want       string
+	}{
+		{"first half of a surrogate pair", 2, 4, "ab"},
+		{"second half of a surrogate pair", 4, 6, "a😀b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			piece := docUnicodePiece(text)
+			word, table := docStreams(t, piece)
+			word, table = appendDOCProperties(t, word, table,
+				[]uint32{0x800, 0x800 + tc.start, 0x800 + tc.end, 0x800 + docFixtureSize(t, len(piece.data))},
+				[][]byte{nil, docMarkDeleted(1), nil})
+			got, err := extractDOCStreams(t, word, table)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestDOCPropertiesIgnoredWhenMalformed(t *testing.T) {
 	const script, plain = "Area 10^2 m^3 of floor.", "Area 102 m3 of floor."
 	// The first page holds the first script and the second page the second one.
@@ -352,6 +469,7 @@ func TestDOCPropertiesIgnoredWhenMalformed(t *testing.T) {
 	}
 	put := binary.LittleEndian.PutUint32
 	size := func(word []byte) []byte { return word[0x9A+8*12+4:] }
+	deleteScript := func(page []byte) { copy(page, bytes.Replace(page, docAlign(1), docMarkDeleted(1), 1)) }
 	for _, tc := range []struct {
 		name   string
 		mutate func(word, first, second, list []byte)
@@ -388,6 +506,11 @@ func TestDOCPropertiesIgnoredWhenMalformed(t *testing.T) {
 		{"properties at the end of the page", func(_, _, second, _ []byte) {
 			second[13], second[510] = 510/2, 0
 		}, script},
+		{"deletion", func(_, first, _, _ []byte) { deleteScript(first) }, "Area 10 m^3 of floor."},
+		{"deletion before a malformed page", func(_, first, second, _ []byte) {
+			deleteScript(first)
+			second[511] = 0
+		}, plain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			word, table, first, second, list := build(t)
@@ -457,13 +580,13 @@ func docPropertyFIB(t testing.TB, list []byte) docFIB {
 }
 
 func TestDOCScriptRunLimit(t *testing.T) {
-	list, pages := docScriptPages(t, maxDOCScriptRuns)
-	runs, err := readDOCScripts(t.Context(), pages, list, docPropertyFIB(t, list))
+	list, pages := docScriptPages(t, maxDOCFormatRuns)
+	runs, err := readDOCFormatRuns(t.Context(), pages, list, docPropertyFIB(t, list))
 	require.NoError(t, err)
-	require.Len(t, runs, maxDOCScriptRuns)
+	require.Len(t, runs, maxDOCFormatRuns)
 
-	list, pages = docScriptPages(t, maxDOCScriptRuns+1)
-	runs, err = readDOCScripts(t.Context(), pages, list, docPropertyFIB(t, list))
+	list, pages = docScriptPages(t, maxDOCFormatRuns+1)
+	runs, err = readDOCFormatRuns(t.Context(), pages, list, docPropertyFIB(t, list))
 	require.NoError(t, err)
 	require.Empty(t, runs)
 }
@@ -472,7 +595,7 @@ func TestDOCScriptRunsStopWhenCanceled(t *testing.T) {
 	list, pages := docScriptPages(t, 2)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	runs, err := readDOCScripts(ctx, pages, list, docPropertyFIB(t, list))
+	runs, err := readDOCFormatRuns(ctx, pages, list, docPropertyFIB(t, list))
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, runs)
 }
@@ -509,23 +632,28 @@ func FuzzDOCScripts(f *testing.F) {
 	f.Add(list, pages)
 	f.Add(list[:len(list)-4], pages)
 	f.Add(list, pages[:len(pages)-512])
+	f.Add(list, bytes.ReplaceAll(pages, docAlign(1), docMarkDeleted(1)))
 	f.Add([]byte{}, []byte{})
 	f.Fuzz(func(t *testing.T, list, pages []byte) {
 		if len(list) > 1<<20 || len(pages) > 1<<20 {
 			t.Skip()
 		}
-		runs, err := readDOCScripts(t.Context(), pages, list, docPropertyFIB(t, list))
+		runs, err := readDOCFormatRuns(t.Context(), pages, list, docPropertyFIB(t, list))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if entries := (len(list) - 4) / 8; len(runs) > 0 && (entries > len(pages)/512 || len(runs) > 101*entries) {
 			t.Fatalf("%d runs from %d entries over %d bytes", len(runs), entries, len(pages))
 		}
-		var previous docScriptRun
+		var previous docFormatRun
 		for _, run := range runs {
-			if run.start >= run.end || run.start < previous.end || run.align == wordBaseline ||
-				run.start == previous.end && run.align == previous.align {
+			if run.start >= run.end || run.start < previous.end || run.docFormat == (docFormat{}) ||
+				run.start == previous.end && run.docFormat == previous.docFormat {
 				t.Fatalf("run %+v after %+v", run, previous)
+			}
+			if docDeletedAt(runs, uint64(run.start)) != run.deleted || docDeletedAt(runs, uint64(run.end)-1) != run.deleted ||
+				run.start > previous.end && docDeletedAt(runs, uint64(run.start)-1) {
+				t.Fatalf("deletions around run %+v after %+v", run, previous)
 			}
 			previous = run
 		}
@@ -535,7 +663,7 @@ func FuzzDOCScripts(f *testing.F) {
 	})
 }
 
-func checkDOCDecodeWithScripts(t *testing.T, word []byte, compressed bool, runs []docScriptRun) {
+func checkDOCDecodeWithScripts(t *testing.T, word []byte, compressed bool, runs []docFormatRun) {
 	t.Helper()
 	word = word[:min(len(word), 1<<16)&^1]
 	fc, length := uint32(0), docFixtureSize(t, len(word)/2)
@@ -555,12 +683,15 @@ func checkDOCDecodeWithScripts(t *testing.T, word []byte, compressed bool, runs 
 	if err != nil || text != plain || scriptBytes != plainBytes {
 		t.Fatalf("runs changed %d decoded bytes to %d, %v", plainBytes, scriptBytes, err)
 	}
-	last := docAlignChange{}
+	last := docFormatChange{}
 	for i, change := range changes {
-		if i > 0 && change.offset <= last.offset || change.align == last.align ||
+		if i > 0 && change.offset <= last.offset || change.docFormat == last.docFormat ||
 			int(change.offset) >= len(text) || !utf8.RuneStart(text[change.offset]) {
 			t.Fatalf("change %+v after %+v in %d bytes", change, last, len(text))
 		}
 		last = change
+	}
+	if _, err := cleanDOCText(t.Context(), text, changes, false); err != nil {
+		t.Fatalf("clean %d bytes with %d changes: %v", len(text), len(changes), err)
 	}
 }
