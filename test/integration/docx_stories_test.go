@@ -141,7 +141,7 @@ func TestIngestDOCXStoriesStayScopedAndAtomic(t *testing.T) {
 		doc, err := store.GetDocument(t.Context(), domain.DocumentID(accepted.DocumentID))
 		require.NoError(t, err)
 		require.NotNil(t, doc)
-		require.Equal(t, docxBodyText+"\n\n[DOCX header]\nSelected heading text.\nSecond heading line.", doc.Content)
+		require.Equal(t, docxBodyText+"\n\n[DOCX header]\nSelected heading text.\n\nSecond heading line.", doc.Content)
 		afterControl := readCounts()
 		require.Equal(t, [3]int{initial[0] + 1, initial[1] + 1, initial[2] + 1}, afterControl)
 

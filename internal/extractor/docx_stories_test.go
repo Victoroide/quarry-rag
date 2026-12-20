@@ -72,11 +72,11 @@ func TestDOCXSelectsRelatedStories(t *testing.T) {
 		t.Run(ns.name, func(t *testing.T) {
 			data := docxPartsBytes(t, storyFixture(ns.word, ns.office))
 			const body = "Visible body text. Inserted text."
-			const defaults = body + "\nRenamed footnote text.\nRenamed endnote text."
+			const defaults = body + "\n\nRenamed footnote text.\n\nRenamed endnote text."
 			for _, tt := range []struct{ profile, want string }{
 				{"", defaults},
 				{"body", body},
-				{"endnotes,footnotes", "Renamed footnote text.\nRenamed endnote text."},
+				{"endnotes,footnotes", "Renamed footnote text.\n\nRenamed endnote text."},
 				{"comments", "[DOCX comment]\nAnchored comment text.\n\n[DOCX comment]\nPoint comment text."},
 				{"comments,footers,body,headers,footnotes,endnotes", defaults +
 					"\n\n[DOCX header]\nShared header text.\n\n[DOCX header]\nSecond header text." +
@@ -249,6 +249,11 @@ func FuzzDOCXStories(f *testing.F) {
 	f.Add("", "", "<document", "<comments")
 	f.Add(docxtest.Relationships(), docxtest.Relationships(docxtest.Relationship(testDOCXOfficeNS, "header", "h", "%2e%2e/%2fescape.xml")),
 		docxtest.Document(docxWordNamespace, testDOCXOfficeNS, `<w:sectPr><w:headerReference r:id="h"/></w:sectPr>`), "<hdr/>")
+	table := docxTableXML(
+		docxRowXML(docxCellXML(docxtest.Paragraph("First cell paragraph."), docxtest.Paragraph("Second cell paragraph.")), docxTextCellXML("Next cell")),
+		docxRowXML(docxCellXML(docxTableXML(docxRowXML(docxTextCellXML("Inner A"), docxTextCellXML("Inner B"))), `<w:p/>`),
+			docxCellXML(`<w:p><w:r><w:drawing><w:txbxContent>`+docxtest.Paragraph("Text box")+`</w:txbxContent></w:drawing><w:t>After the box</w:t></w:r></w:p>`)))
+	f.Add(docxtest.Relationships(), docxtest.Relationships(), docxtest.Document(docxWordNamespace, testDOCXOfficeNS, table), "<comments/>")
 	profile := storyProfile(f, "body,footnotes,endnotes,headers,footers,comments")
 	f.Fuzz(func(t *testing.T, root, relationships, main, story string) {
 		if len(root)+len(relationships)+len(main)+len(story) > 16<<10 {

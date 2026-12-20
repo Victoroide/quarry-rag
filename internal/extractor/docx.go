@@ -113,7 +113,7 @@ func (e *docxExtractor) extractPackage(ctx context.Context, pkg *docxPackage) (s
 	if text.readableBytes < 10 {
 		return "", ErrNoText
 	}
-	return strings.Join(text.paragraphs, "\n"), nil
+	return strings.Join(text.paragraphs, ""), nil
 }
 
 func (e *docxExtractor) readRelatedStories(ctx context.Context, pkg *docxPackage, main string, refs *docxStoryReferences, text *docxText) error {
