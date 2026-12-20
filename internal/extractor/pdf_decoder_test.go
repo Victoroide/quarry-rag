@@ -95,7 +95,7 @@ func TestPDFTextLimitWithinOperator(t *testing.T) {
 				paint := pdfPaint{textOnly: textOnly, limit: limit}
 				err := paint.inspect(t.Context(), read(), mapped, &budget, 0, paint.pageState())
 				require.ErrorIs(t, err, ErrContentTooLarge)
-				require.LessOrEqual(t, paint.text.Len(), limit+pieceText)
+				require.LessOrEqual(t, paint.text.Len()+paint.layout.line.Len(), limit+pieceText)
 			}
 		})
 	}
@@ -186,7 +186,9 @@ func TestPDFTextLossWithinLongString(t *testing.T) {
 	empty := strings.Repeat("a", 2*pdfTextPiece)
 	for raw, loss := range map[string]bool{empty: true, empty + "b": false, "b" + empty: false} {
 		paint := pdfPaint{limit: maxPDFPageText}
-		require.NoError(t, paint.decodeText(t.Context(), raw, font))
+		state := paint.pageState()
+		state.font = &pdfFont{encoder: font, space: pdfDefaultSpace}
+		require.NoError(t, paint.decodeText(t.Context(), raw, &state))
 		require.Equal(t, loss, paint.decodingLoss)
 	}
 }

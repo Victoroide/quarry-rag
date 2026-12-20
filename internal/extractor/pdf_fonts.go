@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
 )
@@ -19,9 +18,17 @@ const (
 // maxPDFWidthNumbers bounds the composite font width numbers read per document.
 const maxPDFWidthNumbers = 1 << 16
 
+// A document keeps the widths of at most maxPDFKeptFonts fonts whose
+// dictionaries print in at most maxPDFFontKey bytes. Other fonts are read again
+// where they are used.
+const (
+	maxPDFKeptFonts = 1 << 10
+	maxPDFFontKey   = 4 << 10
+)
+
 // pdfFont decodes shown strings and gives their advance.
 type pdfFont struct {
-	encoder pdf.TextEncoding
+	encoder *pdfDecoder
 	simple  *[256]float64   // advance of each code in em, for a simple font
 	wide    []pdfWidthRange // advances of a font with two-byte codes, sorted by first code
 	dw      float64         // advance of a two-byte code that no range lists
@@ -40,7 +47,7 @@ type pdfWidthRange struct {
 // newPDFFont reads the decoder and the widths of a font resource. numbers holds
 // the composite font width numbers that the document may still read.
 func newPDFFont(font pdf.Value, textOnly bool, numbers *int) *pdfFont {
-	f := &pdfFont{encoder: pdfFontEncoder(font, textOnly), space: pdfDefaultSpace}
+	f := &pdfFont{encoder: pdfFontDecoder(font, textOnly), space: pdfDefaultSpace}
 	switch font.Key("Subtype").Name() {
 	case "Type0":
 		f.cmap = true
@@ -220,7 +227,7 @@ func (f *pdfFont) codeWidth(code int) float64 {
 
 // advance returns the number of codes in a shown string, their widths in em
 // and the number of single-byte space codes, which word spacing widens.
-func (f *pdfFont) advance(raw, decoded string) (codes int, em float64, spaces int) {
+func (f *pdfFont) advance(raw string, decoded int) (codes int, em float64, spaces int) {
 	switch {
 	case f.twoByte:
 		for i := 0; i+1 < len(raw); i += 2 {
@@ -229,7 +236,7 @@ func (f *pdfFont) advance(raw, decoded string) (codes int, em float64, spaces in
 		}
 		return codes, em, 0
 	case f.cmap:
-		codes = utf8.RuneCountInString(decoded)
+		codes = decoded
 		return codes, pdfUnknownAdvance * float64(codes), strings.Count(raw, " ")
 	}
 	for i := range len(raw) {
@@ -240,4 +247,34 @@ func (f *pdfFont) advance(raw, decoded string) (codes int, em float64, spaces in
 		}
 	}
 	return len(raw), em, strings.Count(raw, " ")
+}
+
+// pdfWidths holds the fonts that a document has read, by the printed font
+// dictionary, and the composite font width numbers that it may still read. A
+// font shared by several pages or forms is read once. A printed dictionary names
+// the objects it refers to by number, so equal keys read equal widths.
+type pdfWidths struct {
+	numbers int
+	fonts   map[string]pdfFont
+}
+
+func newPDFWidths() *pdfWidths {
+	return &pdfWidths{numbers: maxPDFWidthNumbers, fonts: make(map[string]pdfFont)}
+}
+
+// font returns a font resource with its own decoder and the widths that the
+// document has read for it.
+func (w *pdfWidths) font(font pdf.Value, textOnly bool) *pdfFont {
+	key := font.String()
+	if kept, found := w.fonts[key]; found {
+		kept.encoder = pdfFontDecoder(font, textOnly)
+		return &kept
+	}
+	f := newPDFFont(font, textOnly, &w.numbers)
+	if len(key) <= maxPDFFontKey && len(w.fonts) < maxPDFKeptFonts {
+		kept := *f
+		kept.encoder = nil // each use reads its own
+		w.fonts[key] = kept
+	}
+	return f
 }

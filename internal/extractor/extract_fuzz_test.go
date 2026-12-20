@@ -71,6 +71,7 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 		{"document.pdf", fuzzPDF(t, true)},
 		{"document.pdf", testutil.PDFWithPageStreams(pdfArchiveText, `BT [(Opening \q hours)] TJ ET`)},
 		{"document.pdf", testutil.PDFWithPageStreams(pdfArchiveText + "BI /W 1 /H 1 ID x EI Q")},
+		{"document.pdf", fuzzContentPDF("BT /F2 12 Tf 72 720 Td [<0057006F>-250<00720064>] TJ 30 0 Td <0073> Tj /F3 12 Tf ( Type3) Tj ET /Scaled Do")},
 		{"document.docx", docxBytes(t, xml)},
 		{"document.docx", docxPartsBytes(t, map[string]string{
 			"_rels/.rels":     docxtest.Relationships(docxtest.Relationship(testDOCXOfficeNS, "officeDocument", "main", "custom/main.xml")),
@@ -135,6 +136,29 @@ func fuzzPDF(t testing.TB, compressed bool) []byte {
 	return out.Bytes()
 }
 
+// fuzzContentPDF returns one page with the content and the resources F1
+// (Helvetica), F2 (a composite font with widths in both /W forms), F3 (a Type3
+// font), Scan (an image), Heading (a form) and Scaled (a form with a matrix).
+func fuzzContentPDF(content string) []byte {
+	return testutil.PDFWithObjects([][]byte{
+		[]byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		[]byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		[]byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 9 0 R /F3 12 0 R >> " +
+			"/XObject << /Scan 6 0 R /Heading 7 0 R /Scaled 8 0 R >> >> >>"),
+		fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+		[]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+		[]byte("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x00\nendstream"),
+		pdfForm("", "BT /F1 12 Tf (Quarterly revenue form) Tj ET"),
+		pdfForm("/Matrix [2 0 0 2 10 -360]", "BT /F2 6 Tf 0 360 Td <0057006F00720064> Tj ET"),
+		[]byte("<< /Type /Font /Subtype /Type0 /BaseFont /Unicode /Encoding /Identity-H /DescendantFonts [10 0 R] /ToUnicode 11 0 R >>"),
+		[]byte("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Unicode /DW 900 /W [32 [278 300] 40 126 500 1 [600]] " +
+			"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"),
+		fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(pdfTextFontMap), pdfTextFontMap),
+		[]byte("<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 0 0] /CharProcs << >> /Resources << >> " +
+			"/FirstChar 32 /LastChar 34 /Widths [250 500 750] /Encoding /WinAnsiEncoding >>"),
+	})
+}
+
 // FuzzPDFContent places the input in a page and compares the default text with
 // the page-aware text wherever the page-aware path reads the page as text.
 func FuzzPDFContent(f *testing.F) {
@@ -147,17 +171,26 @@ func FuzzPDFContent(f *testing.F) {
 		"/Scan Do /Missing Do /GS1 gs 1 w 0 0 m 1 1 l S /P <</MCID 0 /A [1 [2 3]]>> BDC EMC " + pdfArchiveText,
 		"BT /F9 12 Tf (Undefined font name) Tj /F1 12 Tf (Known font text) Tj ET",
 		"q q q " + pdfArchiveText + " Q Q Q Q",
+		"BT /F1 12 Tf 72 720 Td (The service restarts the) Tj 0 -14 Td (worker after a failure.) Tj 1 0 0 1 72 692 Tm [(Total)-3000(1,250)] TJ ET",
+		"BT /F1 12 Tf 72 720 Td (Re) Tj ET BT /F1 12 Tf 87.34 720 Td (start) Tj ET /Scaled Do",
+		"0 0 0 0 0 0 cm BT /F1 0 Tf 0 0 0 0 0 0 Tm 0 Tz 0 Tc 0 Tw 0 TL 0 Ts (Zero operands) Tj 0 0 Td 0 0 TD T* (next) ' 0 0 (last) \" ET",
+		"-1 0 0 -1 612 792 cm BT /F1 -12 Tf -1 0 0 -1 72 720 Tm -100 Tz -2 Tc -6 Tw -14 TL -3 Ts [(Negative)-333(operands)] TJ -10 -14 TD T* (next) ' -1 -1 (last) \" ET",
+		pdfHuge + " 0 0 " + pdfHuge + " 0 0 cm BT /F1 " + pdfHuge + " Tf " + pdfHuge + " 0 0 1 0 0 Tm " + pdfHuge + " Tz " + pdfHuge + " Tc " + pdfHuge + " Tw " +
+			pdfHuge + " TL " + pdfHuge + " Ts [(Huge)-" + pdfHuge + "(operands)] TJ " + pdfHuge + " 1 TD T* (next) ' 1 " + pdfHuge + " (last) \" ET",
+		"BT /F1 12 Tf Td Tm TD TL Tc Tw Tz Ts cm (Missing operands) Tj T* ET",
+		"BT /F1 12 Tf 72 720 Td (1998) Tj /F1 7 Tf 4 Ts (1) Tj 0 Ts ET BT /F1 7 Tf 100 716 Td (-19) Tj ET",
+		"BT /F2 12 Tf 72 720 Td [<0057006F>-250<00720064>] TJ 30 0 Td <0073> Tj 0 -14 Td <0001FFFF> Tj ET",
+		"BT /F3 12 Tf 72 720 Td (Type3 text) Tj 20 0 Td (moved) Tj /F1 12 Tf 2 Tc q 4 Tc (inner) Tj Q (outer) Tj ET",
 	} {
 		f.Add([]byte(seed))
 	}
-	form := []byte("<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length 45 >>\nstream\nBT /F1 12 Tf (Quarterly revenue form) Tj ET\nendstream")
 	f.Fuzz(func(t *testing.T, content []byte) {
 		if len(content) > 64<<10 {
 			t.Skip()
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		data := testutil.PDFWithPageResources([]string{string(content)}, "/Heading 5 0 R", [][]byte{form})
+		data := fuzzContentPDF(string(content))
 		text, err := New(FileTypePDF).Extract(ctx, bytes.NewReader(data))
 		pages, pagesErr := ExtractPDFPages(ctx, bytes.NewReader(data))
 		if err == nil && (!utf8.ValidString(text) || strings.ContainsRune(text, 0) || len(text) > domain.MaxContentBytes) {
