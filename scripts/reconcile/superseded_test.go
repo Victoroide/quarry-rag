@@ -19,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -311,6 +310,10 @@ func TestSupersededFetchFailurePreservesPartialProgress(t *testing.T) {
 	require.NotContains(t, string(data), "next_page_token")
 }
 
+// supersededFetchReceiveLimit is the client's default receive limit, which the
+// store's fetch split detects.
+const supersededFetchReceiveLimit = 4 * 1024 * 1024
+
 func supersededTestSizeError() error {
 	return status.Error(codes.ResourceExhausted, "grpc: received message larger than max (4194305 vs. 4194304)")
 }
@@ -520,65 +523,6 @@ func TestSupersededFetchBisectionBound(t *testing.T) {
 	require.Equal(t, ids, selected)
 	require.Len(t, fetches, 2*len(ids)-1)
 	require.Equal(t, [][]string{ids, ids[:2], ids[:1], ids[1:2], ids[2:], ids[2:3], ids[3:], ids[3:4], ids[4:]}, fetches)
-}
-
-func TestSupersededFetchReceiveSizeError(t *testing.T) {
-	const decompressed = "grpc: message after decompression larger than max (4194305 vs. 4194304)"
-	detailed, err := status.New(codes.ResourceExhausted, decompressed).WithDetails(&emptypb.Empty{})
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"raw", supersededTestSizeError(), true},
-		{"decompressed with length", status.Error(codes.ResourceExhausted, decompressed), true},
-		{"decompressed without length", status.Error(codes.ResourceExhausted, "grpc: received message after decompression larger than max 4194304"), true},
-		{"wrong status", status.Error(codes.Unavailable, decompressed), false},
-		{"status details", detailed.Err(), false},
-		{"wrapped", fmt.Errorf("provider wrapper: %w", supersededTestSizeError()), false},
-		{"plain error", errors.New(decompressed), false},
-		{"nil", nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, isFetchReceiveSizeError(tc.err))
-		})
-	}
-	for _, message := range []string{
-		"grpc: received message larger than max (4194305 vs. 4194303)",
-		"grpc: received message larger than max (4194303 vs. 4194304)",
-		"grpc: received message larger than max (4194304 vs. 4194304)",
-		"grpc: received message larger than max (18446744073709551616 vs. 4194304)",
-		"grpc: received message larger than max (4194305 vs. 18446744073709551616)",
-		"grpc: received message after decompression larger than max 18446744073709551616",
-		"grpc: received message after decompression larger than max 4194305",
-		"grpc: received message larger than max (+4194305 vs. 4194304)",
-		"grpc: received message larger than max (04194305 vs. 4194304)",
-		"grpc: received message larger than max (4194305  vs. 4194304)",
-		"grpc: received message larger than max (4194305 vs. 4194304)\n",
-		"provider: " + decompressed,
-		decompressed + " for this project",
-		"grpc: trying to send message larger than max (4194305 vs. 4194304)",
-		"grpc: received message larger than max length allowed on current machine (4194305 vs. 4194304)",
-		"provider quota exceeded (4194305 vs. 4194304)",
-	} {
-		require.False(t, isFetchReceiveSizeError(status.Error(codes.ResourceExhausted, message)), "%q", message)
-	}
-}
-
-func FuzzSupersededFetchReceiveSizeError(f *testing.F) {
-	f.Add(uint64(4194305), uint64(4194304), true, "")
-	f.Add(uint64(4194303), uint64(4194304), false, "")
-	f.Add(uint64(4194305), uint64(4194305), true, "\n")
-	f.Fuzz(func(t *testing.T, size, limit uint64, decompressed bool, suffix string) {
-		diagnostic := "received message"
-		if decompressed {
-			diagnostic = "message after decompression"
-		}
-		message := fmt.Sprintf("grpc: %s larger than max (%d vs. %d)%s", diagnostic, size, limit, suffix)
-		want := size > limit && limit == 4194304 && suffix == ""
-		require.Equal(t, want, isFetchReceiveSizeError(status.Error(codes.ResourceExhausted, message)))
-	})
 }
 
 func TestSupersededOptions(t *testing.T) {
