@@ -585,7 +585,7 @@ Request fields:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `query` | string | yes | Natural-language query string (1 to 10,000 decoded bytes) |
-| `mode` | string | no | Retrieval mode: `"auto"` (default), `"local"`, or `"global"`. Case-insensitive. Automatic routing follows [`ROUTING_POLICY`](configuration.md#environment-variables). Explicit `local` answers mainly from the most relevant authorized document, topped up from the authorized scope when that document has fewer matching chunks than three or `max_chunks`, whichever is smaller. With no visible candidate, `local` uses `global`. Explicit `global` skips the routing probe. |
+| `mode` | string | no | Retrieval mode: `"auto"` (default), `"local"`, or `"global"`. Case-insensitive. Automatic routing follows [`ROUTING_POLICY`](configuration.md#environment-variables). Explicit `local` answers mainly from the most relevant authorized document, topped up from the authorized scope when that document has fewer matching chunks than three or `max_chunks`, whichever is smaller. That document's chunks come first, followed by the top-up. With no visible candidate, `local` uses `global`. Explicit `global` skips the routing probe. |
 | `answer_mode` | string | no | `generated` or `evidence`. See [evidence-only queries](#evidence-only-queries) for the deployed default and evidence response |
 | `filter_doc_type` | string | no | Restricts vector retrieval to chunks matching the given `doc_type`, using the label normalization and limits above |
 | `collection` | string | no | Exact collection label, using the label rules above; omitted or empty searches all collections. Applied inside vector retrieval and routing, then checked against completed PostgreSQL documents. Intersects the type filter and document allowlist; vectors written before collection filtering need the [collection metadata backfill](development.md#collection-metadata-backfill) |
@@ -610,7 +610,7 @@ Response fields (200 OK):
 | `early_exit` | bool | Indicates whether query execution completed early (optional) |
 | `stage_timings_ms` | map[string]int64 | Execution timings for pipeline stages in milliseconds (optional) |
 | `token_usage` | object | LLM token usage metrics (`input_tokens`, `output_tokens`, `total_tokens`) |
-| `scored_chunks` | array | Retrieved chunks ordered by reranking relevance when available, otherwise vector similarity. Evidence-only queries return the selected excerpts |
+| `scored_chunks` | array | Retrieved chunks ordered by reranking relevance when available, otherwise by vector similarity, with the routed document's chunks first under `LOCAL`. Evidence-only queries return the selected excerpts |
 | `citations` | array | Citation checks; present whenever `include_citations` is true, including an empty array when no markers or evidence remain; otherwise omitted |
 | `citation_coverage` | object | Optional counts of generated sentences and those with a valid citation. See [citation support](#citation-support) |
 
@@ -646,7 +646,7 @@ Document visibility is checked against PostgreSQL before answer generation. Olde
 
 `MIN_RELEVANCE_SCORE=0` disables the absolute relevance floor; positive values remove lower-scoring chunks before synthesis trimming.
 
-Optional [Bedrock reranking](configuration.md#environment-variables) submits the original question and up to 100 authorized, visible candidate texts after retrieval and before synthesis context selection. Candidates are sorted by descending relevance; ties retain vector order. Reranking changes only the order: `MIN_RELEVANCE_SCORE` and `SYNTHESIS_RELATIVE_SCORE_FLOOR` still compare vector similarity, and candidates below the relative floor are skipped rather than ending selection (except for the leading usable candidate under the [first-candidate exception](architecture.md#query-stages)). A failed, timed-out or invalid reranking response preserves vector order and omits reranking scores; a warning and [outcome counter](configuration.md#metrics) record the fallback. The `rerank` entry in `stage_timings_ms` measures this step.
+Optional [Bedrock reranking](configuration.md#environment-variables) submits the original question and up to 100 authorized, visible candidate texts after retrieval and before synthesis context selection. Candidates are sorted by descending relevance; ties retain retrieval order. Reranking changes only the order: `MIN_RELEVANCE_SCORE` and `SYNTHESIS_RELATIVE_SCORE_FLOOR` still compare vector similarity, and candidates below the relative floor are skipped rather than ending selection (except for the leading usable candidate under the [first-candidate exception](architecture.md#query-stages)). A failed, timed-out or invalid reranking response preserves retrieval order and omits reranking scores; a warning and [outcome counter](configuration.md#metrics) record the fallback. The `rerank` entry in `stage_timings_ms` measures this step.
 
 Admitted queries run under the [query time budget](architecture.md#query-time-budget). A canceled request produces no further response bytes. Nonempty truncated or filtered answers retain their completion reason; empty synthesis text uses the `synthesis` error category below.
 
@@ -720,7 +720,7 @@ evidence mode.
 Evidence mode uses the same retrieval scope, relevance floor and adaptive
 context selection as generated answers. It embeds the question without calling
 an external reranker, answer model or citation checker. Selected excerpts
-preserve vector retrieval order under `ranked`, while under `diverse` the
+preserve retrieval order under `ranked`, while under `diverse` the
 selected excerpts and therefore evidence-mode `scored_chunks` follow selection
 order. Hosted vector search receives the embedding and scope filters.
 Deployments that export trace contents apply their existing egress policy.
