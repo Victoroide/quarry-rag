@@ -1,10 +1,12 @@
 package extractor
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,12 +14,76 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/testutil/docxtest"
 )
 
-func TestSniffDetectsTypesWithoutExtension(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		data []byte
-		want FileType
+type sniffCase struct {
+	name string
+	data []byte
+	want FileType
+}
+
+const textWithPDFMarker = "# PDF internals\n\nEvery file starts with a header such as %PDF-1.7 followed by a binary comment.\n"
+
+// pdfMarkerCases places a PDF header at different offsets of text, PDF and DOCX files.
+func pdfMarkerCases(t testing.TB) []sniffCase {
+	t.Helper()
+	ascii, compressed := fuzzPDF(t, false), fuzzPDF(t, true)
+	asciiBody, _, _ := bytes.Cut(ascii, []byte("xref"))
+	compressedBody, _, _ := bytes.Cut(compressed, []byte("xref"))
+	after := func(prefix string, pdf []byte) []byte { return append([]byte(prefix), pdf...) }
+	return []sniffCase{
+		{"text that mentions a pdf header", []byte(textWithPDFMarker), FileTypeText},
+		{"ascii pdf", ascii, FileTypePDF},
+		{"binary pdf", compressed, FileTypePDF},
+		{"ascii pdf after text", after("garbage before the header\n", ascii), FileTypePDF},
+		{"binary pdf after text", after("garbage before the header\n", compressed), FileTypePDF},
+		{"truncated binary pdf after text", after("garbage before the header\n", compressedBody), FileTypePDF},
+		{"pdf after http header", after("HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n\r\n", ascii), FileTypePDF},
+		{"pdf after utf8 bom", after("\xef\xbb\xbf", ascii), FileTypePDF},
+		{"pdf after utf16 bom", after("\xff\xfe", ascii), FileTypePDF},
+		{"pdf after newlines", after("\n\n", ascii), FileTypePDF},
+		{"pdf after binary bytes", after("\x00\x01\x02\x03", ascii), FileTypePDF},
+		{"markdown that fences a pdf", []byte("# A minimal PDF\n\n```\n" + string(ascii) + "```\n\nEach object is numbered.\n"), FileTypeText},
+		{"docx with a stored pdf", docxWithStoredPDF(t, compressed), FileTypeDOCX},
+		{"text that starts with a pdf header", []byte("%PDF- is how every file starts.\n"), FileTypePDF},
+		{"text that ends with the pdf end marker", []byte("A file starts with %PDF-1.7 and its last line is\n\n%%EOF\n"), FileTypePDF},
+		{"truncated ascii pdf after text", after("garbage before the header\n", asciiBody), FileTypeText},
+		{"last marker offset", after(strings.Repeat("a", 1019), ascii), FileTypePDF},
+		{"marker past the last offset", after(strings.Repeat("a", 1020), ascii), FileTypeText},
+		{"marker at byte 1024", after(strings.Repeat("a", 1024), ascii), FileTypeText},
+	}
+}
+
+func docxWithStoredPDF(t testing.TB, pdf []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, part := range []struct {
+		name   string
+		method uint16
+		data   []byte
 	}{
+		{"[Content_Types].xml", zip.Deflate, []byte("<Types/>")},
+		{"word/media/attachment.pdf", zip.Store, pdf},
+		{"word/document.xml", zip.Deflate, []byte("<document/>")},
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: part.name, Method: part.method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(part.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(buf.Bytes()[:min(buf.Len(), 1024)], []byte("%PDF-")) {
+		t.Fatal("the stored PDF header is not near the start of the package")
+	}
+	return buf.Bytes()
+}
+
+func TestSniffDetectsTypesWithoutExtension(t *testing.T) {
+	for _, tt := range append([]sniffCase{
 		{"pdf", []byte("%PDF-1.7\n"), FileTypePDF},
 		{"pdf prefix", append(bytes.Repeat([]byte{0}, 100), []byte("%PDF-1.7")...), FileTypePDF},
 		{"docx", docxPartsBytes(t, map[string]string{"word/document.xml": "document"}), FileTypeDOCX},
@@ -37,7 +103,7 @@ func TestSniffDetectsTypesWithoutExtension(t *testing.T) {
 		{"truncated zip", []byte("PK\x03\x04"), ""},
 		{"truncated compound", []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}, ""},
 		{"pdf beyond prefix", append(bytes.Repeat([]byte{0}, 1024), []byte("%PDF-1.7")...), ""},
-	} {
+	}, pdfMarkerCases(t)...) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := Sniff(tt.data); got != tt.want {
 				t.Fatalf("type=%q, want %q", got, tt.want)
@@ -46,7 +112,50 @@ func TestSniffDetectsTypesWithoutExtension(t *testing.T) {
 	}
 }
 
+func TestSniffPDFEndMarker(t *testing.T) {
+	// The end marker lies past the text sample, so only the tail decides.
+	body := "The header is %PDF-1.7.\n" + strings.Repeat("x", 8<<10) + "\n%%EOF"
+	for _, tt := range []struct {
+		name string
+		tail string
+		want FileType
+	}{
+		{"no tail", "", FileTypePDF},
+		{"nul", "\x00", FileTypePDF},
+		{"tab", "\t", FileTypePDF},
+		{"line feed", "\n", FileTypePDF},
+		{"form feed", "\f", FileTypePDF},
+		{"carriage return", "\r", FileTypePDF},
+		{"space", " ", FileTypePDF},
+		{"vertical tab", "\v", FileTypeText},
+		{"no-break space", "\u00a0", FileTypeText},
+		{"most white space", strings.Repeat("\n", 1019), FileTypePDF},
+		{"white space past the tail", strings.Repeat("\n", 1020), FileTypeText},
+		{"only white space in the tail", strings.Repeat("\n", 1025), FileTypeText},
+		{"other text", "\nAnd then the file ends.", FileTypeText},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Sniff([]byte(body + tt.tail)); got != tt.want {
+				t.Fatalf("type=%q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSniffPrefersOLESignatureOverLaterPDFHeader(t *testing.T) {
+	data, err := os.ReadFile("testdata/stories.doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(data[512:], "%PDF-")
+	if got := Sniff(data); got != FileTypeDOC {
+		t.Fatalf("type=%q, want %q", got, FileTypeDOC)
+	}
+}
+
 func TestResolveReconcilesExtensionAndContent(t *testing.T) {
+	ascii, compressed := fuzzPDF(t, false), fuzzPDF(t, true)
+	prefixed := append([]byte("garbage before the header\n"), ascii...)
 	for _, tt := range []struct {
 		name string
 		data []byte
@@ -64,8 +173,18 @@ func TestResolveReconcilesExtensionAndContent(t *testing.T) {
 		{"file.txt", []byte{0, 0xff}, "", ErrUnsupportedType},
 		{"file.pdf", []byte{0, 0xff}, "", ErrUnsupportedType},
 		{"file", []byte{0, 0xff}, "", ErrUnsupportedType},
+		{"pdf-notes.md", []byte(textWithPDFMarker), FileTypeText, nil},
+		{"notes.txt", []byte(textWithPDFMarker), FileTypeText, nil},
+		{"pdf-notes", []byte(textWithPDFMarker), FileTypeText, nil},
+		{"ascii.txt", ascii, "", ErrTypeMismatch},
+		{"ascii.md", ascii, "", ErrTypeMismatch},
+		{"binary.txt", compressed, "", ErrTypeMismatch},
+		{"binary.md", compressed, "", ErrTypeMismatch},
+		{"prefixed.pdf", prefixed, FileTypePDF, nil},
+		{"prefixed.txt", prefixed, "", ErrTypeMismatch},
+		{"document.docx", docxWithStoredPDF(t, compressed), FileTypeDOCX, nil},
 	} {
-		t.Run(tt.name+string(tt.data), func(t *testing.T) {
+		t.Run(tt.name+string(tt.data[:min(len(tt.data), 16)]), func(t *testing.T) {
 			got, err := Resolve(tt.name, tt.data)
 			if got != tt.want || !errors.Is(err, tt.err) {
 				t.Fatalf("type=%q err=%v; want %q %v", got, err, tt.want, tt.err)

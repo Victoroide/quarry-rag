@@ -26,7 +26,7 @@ func Sniff(data []byte) FileType {
 }
 
 func sniff(ctx context.Context, data []byte, docxWork *uint64) FileType {
-	if bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) {
+	if bytes.HasPrefix(data, []byte("%PDF-")) {
 		return FileTypePDF
 	}
 	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
@@ -48,9 +48,23 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) FileType {
 		}
 		return ""
 	}
+	isText := sampleIsText(data)
+	// Text can quote a PDF header, so a later one counts only in a file that is
+	// not text or that also ends as a PDF does.
+	if bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) && (!isText || endsAsPDF(data)) {
+		return FileTypePDF
+	}
 	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
 		return FileTypeText
 	}
+	if isText {
+		return FileTypeText
+	}
+	return ""
+}
+
+// sampleIsText reports whether the first 8 KiB are valid UTF-8 without NUL.
+func sampleIsText(data []byte) bool {
 	sample := data[:min(len(data), 8<<10)]
 	if len(data) > len(sample) {
 		end := len(sample)
@@ -59,14 +73,18 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) FileType {
 		}
 		if len(sample) < end {
 			if _, size := utf8.DecodeRune(data[len(sample):]); size == 1 {
-				return ""
+				return false
 			}
 		}
 	}
-	if len(sample) > 0 && !bytes.ContainsRune(sample, 0) && utf8.Valid(sample) {
-		return FileTypeText
-	}
-	return ""
+	return len(sample) > 0 && !bytes.ContainsRune(sample, 0) && utf8.Valid(sample)
+}
+
+// endsAsPDF reports whether the last 1,024 bytes end with the PDF end-of-file
+// marker, ignoring PDF white space after it.
+func endsAsPDF(data []byte) bool {
+	tail := data[max(0, len(data)-1024):]
+	return bytes.HasSuffix(bytes.TrimRight(tail, "\x00\t\n\f\r "), []byte("%%EOF"))
 }
 
 // Read only allocation tables and directory records, without traversing storage trees.
