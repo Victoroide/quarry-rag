@@ -211,9 +211,9 @@ until the admission transaction ends.
 ## Query and Proxy Timeouts
 
 Admitted queries follow the [query time budget](architecture.md#query-time-budget).
-Set proxy and load balancer response timeouts to at least `HTTP_WRITE_TIMEOUT`.
-Allow time to read request bodies and wait for admission when configuring the
-write timeout.
+Proxy and load balancer timeouts must cover the request body, the work before
+the response, and [`HTTP_WRITE_TIMEOUT`](configuration.md#environment-variables),
+which starts with the response.
 
 ## Required External Services
 

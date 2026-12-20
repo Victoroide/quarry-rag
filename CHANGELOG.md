@@ -152,6 +152,7 @@ Notable changes are grouped by release.
 - Document routes use the canonical form of a `doc_id` path value: the service-token file route returns 404 instead of 500 for a `urn:uuid:` ID, and ID-only deletion returns `doc_id` as the canonical UUID rather than the path spelling.
 - A multipart upload whose query string cannot be parsed returns 400 `invalid query parameters` before the upload is read, instead of `file field is required`.
 - Exact-ID Pinecone fetches in the default `make reconcile` orphan scan and its retired-revision check, reindex copy and verification, and the server's hosted vector sweeper split a reply that exceeds the receive limit into smaller requests instead of failing. Reindex no longer re-embeds copyable vectors within `-max-embed-calls` when such a reply fails, and the sweeper deletes residue behind it again instead of deferring the revision with the same error on every pass.
+- A response is no longer lost when the request body or the work before the response takes longer than `HTTP_WRITE_TIMEOUT`, which now starts with the first byte of the response. Uploads over slow links or with long extraction, JSON ingestion and queries whose bodies arrive slowly, and deletions longer than the write timeout took effect while the client saw a closed connection, and a retry without `document_id` could store a second document.
 
 ### Security
 
