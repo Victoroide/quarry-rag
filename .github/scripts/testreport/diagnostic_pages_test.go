@@ -208,20 +208,13 @@ func TestReleaseChainAllocatesNothingWhenChainHasRoom(t *testing.T) {
 		{"no room in the chain", 3, 3, 5, 5, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// AllocsPerRun calls the function once to warm up and once to
-			// measure, and each call consumes the chain it releases.
-			stores := make([]*diagnosticStore, 2)
-			chains := make([][]uint32, len(stores))
-			for i := range stores {
-				stores[i] = &diagnosticStore{}
-				stores[i].freePages = pageSlice(1000000, tc.free, tc.freeCap)
-				chains[i] = pageSlice(0, tc.chain, tc.chainCap)
+			// AllocsPerRun counts the allocations of the whole process. An
+			// allocation of the released chain is in every measurement, and one
+			// of the runtime or another goroutine is not in all of them.
+			got := math.Inf(1)
+			for range 5 {
+				got = min(got, releaseAllocs(tc.free, tc.freeCap, tc.chain, tc.chainCap))
 			}
-			var call int
-			got := testing.AllocsPerRun(1, func() {
-				discardChain(stores[call], chains[call])
-				call++
-			})
 			if got != tc.want {
 				t.Fatalf("allocations = %v, want %v", got, tc.want)
 			}
