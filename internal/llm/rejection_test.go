@@ -1,0 +1,282 @@
+package llm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+	"github.com/stretchr/testify/require"
+)
+
+const rejectionMessage = "model provider rejected the request"
+
+// bedrockRejectionClient returns a client whose runtime sends to handler, and a
+// counter of the requests that reached it.
+func bedrockRejectionClient(t *testing.T, attempts int, handler http.HandlerFunc) (*Client, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+	rt := bedrockruntime.NewFromConfig(aws.Config{
+		Region: "us-east-1", Credentials: credentials.NewStaticCredentialsProvider("test-key", "test-secret", ""),
+		HTTPClient: server.Client(), RetryMaxAttempts: attempts,
+	}, func(o *bedrockruntime.Options) { o.BaseEndpoint = aws.String(server.URL) })
+	return &Client{rt: rt, modelID: "selected", maxToks: DefaultMaxTokens}, &requests
+}
+
+func rejectionMessages() []brtypes.Message {
+	return []brtypes.Message{{Role: brtypes.ConversationRoleUser, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: "question"}}}}
+}
+
+func bedrockErrorResponse(status int, code string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if code != "" {
+			w.Header().Set("X-Amzn-Errortype", code)
+		}
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, `{"message":"provider detail arn:aws:bedrock:us-east-1:123456789012:inference-profile/private"}`)
+	}
+}
+
+func TestBedrockSynthesisRejections(t *testing.T) {
+	htmlForbidden := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, "<html><body>Forbidden</body></html>")
+	}
+	for _, tc := range []struct {
+		name     string
+		handler  http.HandlerFunc
+		rejected bool
+	}{
+		{"ValidationException 400", bedrockErrorResponse(400, "ValidationException"), true},
+		{"ResourceNotFoundException 404", bedrockErrorResponse(404, "ResourceNotFoundException"), true},
+		{"AccessDeniedException 403", bedrockErrorResponse(403, "AccessDeniedException"), true},
+		{"ExpiredTokenException 403", bedrockErrorResponse(403, "ExpiredTokenException"), true},
+		{"UnrecognizedClientException 403", bedrockErrorResponse(403, "UnrecognizedClientException"), true},
+		{"NotAuthorized 401", bedrockErrorResponse(401, "NotAuthorized"), true},
+		{"OptInRequired 403", bedrockErrorResponse(403, "OptInRequired"), true},
+		{"RequestEntityTooLargeException 413", bedrockErrorResponse(413, "RequestEntityTooLargeException"), true},
+		{"4xx without a Bedrock error code", bedrockErrorResponse(402, ""), true},
+		{"HTML 403 from a proxy", htmlForbidden, true},
+		{"ThrottlingException 429", bedrockErrorResponse(429, "ThrottlingException"), false},
+		{"ThrottlingException 400", bedrockErrorResponse(400, "ThrottlingException"), false},
+		{"Throttling 400", bedrockErrorResponse(400, "Throttling"), false},
+		{"ServiceQuotaExceededException 400", bedrockErrorResponse(400, "ServiceQuotaExceededException"), false},
+		{"TooManyRequestsException 429", bedrockErrorResponse(429, "TooManyRequestsException"), false},
+		{"TooManyRequestsException 400", bedrockErrorResponse(400, "TooManyRequestsException"), false},
+		{"RequestAbortedException 400", bedrockErrorResponse(400, "RequestAbortedException"), false},
+		{"ModelErrorException 424", bedrockErrorResponse(424, "ModelErrorException"), false},
+		{"ModelStreamErrorException 424", bedrockErrorResponse(424, "ModelStreamErrorException"), false},
+		{"ModelTimeoutException 408", bedrockErrorResponse(408, "ModelTimeoutException"), false},
+		{"RequestTimeoutException 408", bedrockErrorResponse(408, "RequestTimeoutException"), false},
+		{"ModelNotReadyException 429", bedrockErrorResponse(429, "ModelNotReadyException"), false},
+		{"InternalServerException 500", bedrockErrorResponse(500, "InternalServerException"), false},
+		{"ServiceUnavailableException 503", bedrockErrorResponse(503, "ServiceUnavailableException"), false},
+		{"500 without a Bedrock error code", bedrockErrorResponse(500, ""), false},
+		{"302 redirect", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusFound) }, false},
+	} {
+		attempts := 1
+		if tc.rejected {
+			attempts = 2
+		}
+		calls := map[string]func(*Client) error{
+			"converse": func(c *Client) error {
+				_, err := c.ConverseWithModelAndSystem(t.Context(), "routed", "system", rejectionMessages(), .2, 100)
+				return err
+			},
+			"converse default model": func(c *Client) error {
+				_, err := c.Converse(t.Context(), rejectionMessages())
+				return err
+			},
+			"stream": func(c *Client) error {
+				_, err := c.ConverseStreamWithModelAndSystem(t.Context(), "routed", "system", rejectionMessages(), .2, 100, func(string) error { return nil })
+				return err
+			},
+		}
+		for call, run := range calls {
+			t.Run(tc.name+"/"+call, func(t *testing.T) {
+				client, requests := bedrockRejectionClient(t, attempts, tc.handler)
+				err := run(client)
+				require.Error(t, err)
+				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				if tc.rejected {
+					require.Contains(t, err.Error(), rejectionMessage)
+					require.EqualValues(t, 1, requests.Load(), "a refused request must not be retried")
+				} else {
+					require.NotContains(t, err.Error(), rejectionMessage)
+				}
+			})
+		}
+	}
+}
+
+func TestBedrockRejectionKeepsTheSDKError(t *testing.T) {
+	client, _ := bedrockRejectionClient(t, 1, bedrockErrorResponse(400, "ValidationException"))
+	_, err := client.ConverseWithModelAndSystem(t.Context(), "routed", "", rejectionMessages(), 0, 0)
+	require.ErrorIs(t, err, domain.ErrModelRejected)
+	var validation *brtypes.ValidationException
+	require.ErrorAs(t, err, &validation)
+	require.Contains(t, err.Error(), "llm: converse (model=routed)")
+}
+
+func exceptionStream(t *testing.T, textBefore bool, exceptionType string) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		encoder := eventstream.NewEncoder()
+		send := func(messageType, name, payload string) {
+			message := eventstream.Message{Payload: []byte(payload)}
+			message.Headers.Set(":message-type", eventstream.StringValue(messageType))
+			if messageType == "exception" {
+				message.Headers.Set(":exception-type", eventstream.StringValue(name))
+			} else {
+				message.Headers.Set(":event-type", eventstream.StringValue(name))
+			}
+			message.Headers.Set(":content-type", eventstream.StringValue("application/json"))
+			require.NoError(t, encoder.Encode(w, message))
+			require.NoError(t, http.NewResponseController(w).Flush())
+		}
+		send("event", "messageStart", `{"role":"assistant"}`)
+		if textBefore {
+			send("event", "contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"partial"}}`)
+		}
+		send("exception", exceptionType, `{"message":"stream detail"}`)
+	}
+}
+
+func TestBedrockStreamRejectionEvent(t *testing.T) {
+	for _, tc := range []struct {
+		event    string
+		rejected bool
+	}{
+		{"validationException", true},
+		{"throttlingException", false},
+		{"modelStreamErrorException", false},
+		{"serviceUnavailableException", false},
+		{"internalServerException", false},
+	} {
+		for _, textBefore := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/text=%t", tc.event, textBefore), func(t *testing.T) {
+				client, requests := bedrockRejectionClient(t, 2, exceptionStream(t, textBefore, tc.event))
+				var text strings.Builder
+				_, err := client.ConverseStreamWithModelAndSystem(t.Context(), "routed", "", rejectionMessages(), 0, 0, func(delta string) error {
+					text.WriteString(delta)
+					return nil
+				})
+				require.Error(t, err)
+				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				require.Contains(t, err.Error(), "llm: read stream")
+				require.EqualValues(t, 1, requests.Load())
+				require.Equal(t, textBefore, text.String() == "partial")
+				if tc.rejected {
+					var validation *brtypes.ValidationException
+					require.ErrorAs(t, err, &validation)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAISynthesisRejections(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		rejected  bool
+		throttled bool
+	}{
+		{307, false, false},
+		{400, true, false},
+		{401, true, false},
+		{402, true, false},
+		{403, true, false},
+		{404, true, false},
+		{408, false, false},
+		{409, false, false},
+		{413, true, false},
+		{422, true, false},
+		{424, false, false},
+		{429, false, true},
+		{500, false, false},
+		{503, false, true},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/stream=%t", tc.status, stream), func(t *testing.T) {
+				var requests atomic.Int32
+				client := openAITestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, `{"error":{"message":"private provider detail"}}`)
+				}, "synthetic-key")
+				var err error
+				if stream {
+					_, err = client.Stream(t.Context(), chatRequest(), func(string) error { return nil })
+				} else {
+					_, err = client.Generate(t.Context(), chatRequest())
+				}
+				require.Error(t, err)
+				require.EqualValues(t, 1, requests.Load())
+				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				require.Equal(t, tc.throttled, errors.Is(err, domain.ErrUpstreamThrottled), "%v", err)
+				require.NotContains(t, err.Error(), "private")
+				if tc.status == 400 {
+					require.EqualError(t, err, rejectionMessage+": openai: HTTP status 400")
+				}
+			})
+		}
+	}
+}
+
+func TestEmbeddingAndCountErrorsAreNotModelRejections(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 404} {
+		for _, embeddingErrors := range []bool{false, true} {
+			t.Run(fmt.Sprintf("embedding %d/errors=%t", status, embeddingErrors), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+				t.Cleanup(server.Close)
+				client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key")
+				require.NoError(t, err)
+				var result struct{}
+				err = client.DecodeEmbedding(t.Context(), map[string]string{"input": "text"}, &result, embeddingErrors)
+				require.Error(t, err)
+				require.NotErrorIs(t, err, domain.ErrModelRejected)
+				require.NotContains(t, err.Error(), rejectionMessage)
+			})
+		}
+	}
+	t.Run("token counting", func(t *testing.T) {
+		client, requests := bedrockRejectionClient(t, 2, bedrockErrorResponse(400, "ValidationException"))
+		_, err := client.CountTokensWithMaxAttempts(t.Context(), "routed", "system", rejectionMessages(), 2)
+		require.Error(t, err)
+		require.EqualValues(t, 1, requests.Load())
+		require.NotErrorIs(t, err, domain.ErrModelRejected)
+		require.NotContains(t, err.Error(), rejectionMessage)
+	})
+}
+
+func TestRejectedStatus(t *testing.T) {
+	for status := range 600 {
+		want := status >= 400 && status < 500 && status != 408 && status != 409 && status != 424 && status != 429
+		require.Equal(t, want, rejectedStatus(status), status)
+	}
+}
+
+func TestBedrockErrorLeavesOtherErrorsAlone(t *testing.T) {
+	require.NoError(t, bedrockError(nil))
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded, errors.New("plain"), domain.ErrUpstreamThrottled} {
+		require.Equal(t, err, bedrockError(err))
+	}
+}

@@ -83,7 +83,7 @@ func (c *Client) ConverseStreamWithModelAndSystem(ctx context.Context, modelID, 
 		})
 	})
 	if err != nil {
-		return nil, fmt.Errorf("llm: converse stream (model=%s): %w", modelID, err)
+		return nil, fmt.Errorf("llm: converse stream (model=%s): %w", modelID, bedrockError(err))
 	}
 	if out == nil || out.GetStream() == nil {
 		return nil, errors.New("llm: missing response stream")
@@ -112,7 +112,7 @@ func readConverseStream(ctx context.Context, stream converseStream, delta func(s
 		case event, ok := <-stream.Events():
 			if !ok {
 				if err := stream.Err(); err != nil {
-					return nil, fmt.Errorf("llm: read stream: %w", err)
+					return nil, fmt.Errorf("llm: read stream: %w", bedrockError(err))
 				}
 				if !stopped || !metadata {
 					return nil, errors.New("llm: incomplete response stream")
