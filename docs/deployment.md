@@ -1253,8 +1253,9 @@ Both compatible clients use the same `OPENAI_BASE_URL` and optional
 `OPENAI_API_KEY`. Include the API version prefix required by the endpoint and
 set the model name for each selected compatible provider.
 
-Chat sends JSON to `/chat/completions` with `max_tokens` and `temperature`.
-See [strict synthesis budgets](configuration.md#strict-synthesis-budgets) for
+Chat sends JSON to `/chat/completions`;
+[OpenAI chat request parameters](#openai-chat-request-parameters) describes its
+sampling and token limit fields. See [strict synthesis budgets](configuration.md#strict-synthesis-budgets) for
 deployment matching.
 Embeddings send JSON to `/embeddings` and request float encoding. Both paths are
 relative to the configured API base. Set `EMBEDDING_DIMENSIONS` to the model's
@@ -1263,6 +1264,32 @@ output size.
 Synchronous queries use one chat completion request. Streamed queries use the streaming chat API with usage requested, deliver text deltas as they arrive, and require a finish reason followed by the `[DONE]` marker. Usage omitted by a compatible server remains unavailable and query token counts stay zero. Malformed events, premature EOF, upstream error events and callback failures stop the stream without a successful final response; a caller cancellation closes the upstream body. HTTP 429 and 503 map to the existing `upstream_throttled` response. The HTTP clients do not retry or follow redirects, and discard upstream error bodies. Caller deadlines bound requests; embedding concurrency and call deadlines use the same limits as Bedrock.
 
 OpenAI-compatible tracing sets `gen_ai.system` and `gen_ai.provider.name` to `openai` and records model, finish reason and reported token counts.
+
+#### OpenAI Chat Request Parameters
+
+Answer synthesis asks for the temperature given in
+[Bedrock sampling parameters](#bedrock-sampling-parameters) and for at most 1024
+answer tokens. `OPENAI_CHAT_SAMPLING` and `OPENAI_CHAT_TOKEN_LIMIT_FIELD` choose
+how chat requests carry them:
+
+| Variable | Value | Sent |
+|---|---|---|
+| `OPENAI_CHAT_SAMPLING` | `temperature` (default) | `temperature` |
+| `OPENAI_CHAT_SAMPLING` | `none` | No `temperature`; the model uses its own default |
+| `OPENAI_CHAT_TOKEN_LIMIT_FIELD` | `max_tokens` (default) | The limit in `max_tokens` |
+| `OPENAI_CHAT_TOKEN_LIMIT_FIELD` | `max_completion_tokens` | The limit in `max_completion_tokens` |
+
+Requests never carry `top_p` or a reasoning effort, so a reasoning model uses its
+default effort. Which parameters a model accepts depends on the model and, for
+reasoning models, on that default effort. A compatible server may accept only
+one of the two limit fields. Set both variables to what the server and the model
+document. A model that rejects a parameter fails each query, and startup and
+readiness do not call the model.
+
+`max_completion_tokens` also counts reasoning tokens. A reasoning model can use
+the whole limit before it writes any answer text. The query then fails because
+synthesis returned no text, and an answer cut short by the limit ends with
+`finish_reason` `max_tokens`; see [POST /query](api.md#post-query) for both.
 
 ### AWS S3 Original File Storage
 

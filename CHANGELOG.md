@@ -13,6 +13,7 @@ Notable changes are grouped by release.
 
 ### Added
 
+- `OPENAI_CHAT_SAMPLING` and `OPENAI_CHAT_TOKEN_LIMIT_FIELD` let OpenAI-compatible chat requests omit `temperature` and carry the answer token limit in `max_completion_tokens`, for models that reject `temperature` or `max_tokens`, such as some OpenAI reasoning models. The defaults send the same request as before. Tracing records the chat request temperature only when it is sent.
 - `BEDROCK_PRIMARY_SAMPLING` and `BEDROCK_FALLBACK_SAMPLING` choose whether Bedrock synthesis requests to each model carry `temperature` and `topP`, for model identifiers that do not name their model, such as application inference profile and Provisioned Throughput ARNs.
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it, and pooled connections recheck the schema when acquired, which replaces the liveness ping of idle connections unless `pool_ping_timeout` is set.
 - CI builds the Docker `test` and `lint` stages, so a change to their commands runs before merge.
