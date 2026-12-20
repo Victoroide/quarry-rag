@@ -519,3 +519,166 @@ func TestLocalTopUpGroupsRoutedChunkFoundByScopeSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"contract-1", "contract-0", "manual-0", "manual-1"}, chunkIDs(result.Chunks))
 }
+
+// hideRouted is a visibility check that removes the hidden chunks and counts
+// its calls.
+func hideRouted(lookups *int, hidden ...string) func(context.Context, []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+	return func(_ context.Context, in []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+		*lookups++
+		return slices.DeleteFunc(slices.Clone(in), func(sc domain.ScoredChunk) bool { return slices.Contains(hidden, string(sc.Chunk.ID)) }), nil
+	}
+}
+
+func TestLocalTopUpCountsVisibleRoutedChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		hidden            []string
+		limit             int
+		want              []string
+		searches, lookups int
+	}{
+		{"nothing removed", nil, 5, []string{"contract-0", "contract-1", "contract-2", "contract-3"}, 1, 1},
+		{"three left", []string{"contract-0"}, 5, []string{"contract-1", "contract-2", "contract-3"}, 1, 1},
+		{"two left", []string{"contract-0", "contract-1"}, 5, []string{"contract-2", "contract-3", "manual-0", "manual-1", "manual-2"}, 2, 2},
+		{"none left", []string{"contract-0", "contract-1", "contract-2", "contract-3"}, 5, []string{"manual-0", "manual-1", "manual-2"}, 2, 2},
+		{"limit of one", []string{"contract-0"}, 1, []string{"manual-0"}, 2, 2},
+		{"limit of two", []string{"contract-0"}, 2, []string{"contract-1", "manual-0"}, 2, 2},
+	} {
+		for _, exact := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s exact=%t", tc.name, exact), func(t *testing.T) {
+				store := &rankedStore{corpus: issueCorpus()}
+				var vs domain.VectorStore = store
+				if exact {
+					vs = exactRankedStore{store}
+				}
+				lookups := 0
+				result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, RetrievalModeLocal, "contract", tc.limit, domain.VectorFilter{}, hideRouted(&lookups, tc.hidden...))
+				require.NoError(t, err)
+				require.Equal(t, RetrievalModeLocal, result.Mode)
+				require.Equal(t, tc.want, chunkIDs(result.Chunks))
+				require.Len(t, store.filters, tc.searches)
+				require.Equal(t, tc.lookups, lookups)
+			})
+		}
+	}
+}
+
+func TestLocalSparseTopUpKeepsOneLookup(t *testing.T) {
+	store := &rankedStore{corpus: []domain.ScoredChunk{scored("manual", 0, .80), scored("contract", 0, .70)}}
+	lookups := 0
+	result, err := NewRetriever(store, nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 5, domain.VectorFilter{}, hideRouted(&lookups))
+	require.NoError(t, err)
+	require.Equal(t, []string{"contract-0", "manual-0"}, chunkIDs(result.Chunks))
+	require.Len(t, store.filters, 2)
+	require.Equal(t, 1, lookups)
+}
+
+func TestLocalTopUpChecksEveryReturnedChunk(t *testing.T) {
+	// manual-0 and contract-3 stop being visible after the first check.
+	store := &rankedStore{corpus: issueCorpus()}
+	lookups := 0
+	visible := func(ctx context.Context, in []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+		hidden := []string{"contract-0", "contract-1"}
+		if lookups > 0 {
+			hidden = append(hidden, "contract-3", "manual-0")
+		}
+		return hideRouted(&lookups, hidden...)(ctx, in)
+	}
+	result, err := NewRetriever(store, nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 5, domain.VectorFilter{}, visible)
+	require.NoError(t, err)
+	require.Equal(t, []string{"contract-2", "manual-1", "manual-2"}, chunkIDs(result.Chunks))
+	require.Equal(t, 2, lookups)
+}
+
+// failingTopUpStore fails every search after the first one.
+type failingTopUpStore struct {
+	*rankedStore
+	err error
+}
+
+func (s failingTopUpStore) QueryFiltered(ctx context.Context, e []float32, k int, f domain.VectorFilter) ([]domain.ScoredChunk, error) {
+	out, err := s.rankedStore.QueryFiltered(ctx, e, k, f)
+	if len(s.filters) > 1 {
+		return nil, s.err
+	}
+	return out, err
+}
+
+func TestLocalTopUpAfterRemovalReturnsFailures(t *testing.T) {
+	failure := errors.New("unavailable")
+	for _, tc := range []struct {
+		name     string
+		failAt   int
+		store    error
+		cancel   bool
+		want     error
+		searches int
+	}{
+		{name: "first check fails", failAt: 1, want: failure, searches: 1},
+		{name: "deadline passes during the first check", failAt: 1, cancel: true, want: context.Canceled, searches: 1},
+		{name: "top-up search fails", store: failure, want: failure, searches: 2},
+		{name: "second check fails", failAt: 2, want: failure, searches: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			store := &rankedStore{corpus: issueCorpus()}
+			var vs domain.VectorStore = store
+			if tc.store != nil {
+				vs = failingTopUpStore{store, tc.store}
+			}
+			lookups := 0
+			result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithVisibility(ctx, []float32{1}, RetrievalModeLocal, "contract", 5, domain.VectorFilter{},
+				func(ctx context.Context, in []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+					out, _ := hideRouted(&lookups, "contract-0", "contract-1")(ctx, in)
+					if tc.cancel {
+						cancel()
+						return nil, ctx.Err()
+					}
+					if lookups == tc.failAt {
+						return nil, failure
+					}
+					return out, nil
+				})
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, result)
+			require.Len(t, store.filters, tc.searches)
+		})
+	}
+}
+
+func TestLocalTopUpLooksPastRemovedChunks(t *testing.T) {
+	// The removed routed chunks rank first in the scope as well.
+	corpus := []domain.ScoredChunk{
+		scored("contract", 0, .95), scored("contract", 1, .94), scored("contract", 2, .93), scored("contract", 3, .92),
+		scored("manual", 0, .80), scored("manual", 1, .79), scored("manual", 2, .78), scored("manual", 3, .77), scored("manual", 4, .76),
+	}
+	all := []string{"contract-0", "contract-1", "contract-2", "contract-3"}
+	for _, tc := range []struct {
+		name   string
+		hosted bool
+		hidden []string
+		limit  int
+		want   []string
+		topUpK int
+	}{
+		{"every routed chunk removed", false, all, 4, []string{"manual-0", "manual-1", "manual-2", "manual-3"}, 8},
+		{"one routed chunk left", false, all[:3], 4, []string{"contract-3", "manual-0", "manual-1", "manual-2"}, 7},
+		{"hosted response limit", true, all, 4, []string{"manual-0"}, 5},
+		{"limit above the hosted one", true, all, 8, []string{"manual-0", "manual-1", "manual-2", "manual-3"}, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &rankedStore{corpus: corpus}
+			var vs domain.VectorStore = store
+			if tc.hosted {
+				vs = refillRankedStore{store}
+			}
+			lookups := 0
+			result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, RetrievalModeLocal, "contract", tc.limit, domain.VectorFilter{}, hideRouted(&lookups, tc.hidden...))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, chunkIDs(result.Chunks))
+			require.Len(t, store.calls, 2)
+			require.Contains(t, store.calls[1], fmt.Sprintf("k=%d docs=[]", tc.topUpK))
+		})
+	}
+}

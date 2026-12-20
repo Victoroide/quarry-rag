@@ -287,16 +287,31 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 	if err != nil {
 		return nil, fmt.Errorf("retriever: query: %w", err)
 	}
-	toppedUp := topUp && mode == RetrievalModeLocal && len(chunks) < routedShare(topK)
+	local := topUp && mode == RetrievalModeLocal
+	toppedUp := local && len(chunks) < routedShare(topK)
+	checked, removed := false, 0
+	if local && !toppedUp && visible != nil {
+		// Only verified hits count towards the share. When the check leaves too
+		// few, the scope tops them up and the combined hits are checked together.
+		verified, checkErr := visible(ctx, chunks)
+		if checkErr != nil {
+			return nil, fmt.Errorf("retriever: visibility: %w", checkErr)
+		}
+		if len(mergeChunks(verified)) < routedShare(topK) {
+			toppedUp, removed = true, len(chunks)-len(verified)
+		} else {
+			chunks, checked = verified, true
+		}
+	}
 	if toppedUp {
-		extra, scopeExact, topUpErr := r.queryFiltered(ctx, embedding, topK, filter, visible != nil)
+		extra, scopeExact, topUpErr := r.queryFiltered(ctx, embedding, r.topUpLimit(topK, removed), filter, visible != nil)
 		if topUpErr != nil {
 			return nil, fmt.Errorf("retriever: top up: %w", topUpErr)
 		}
 		exact = exact && scopeExact
 		chunks = slices.Concat(chunks, extra)
 	}
-	if visible != nil {
+	if visible != nil && !checked {
 		chunks, err = visible(ctx, chunks)
 		if err != nil {
 			return nil, fmt.Errorf("retriever: visibility: %w", err)
@@ -343,6 +358,17 @@ func retrievalScopeWithKeys(mode RetrievalMode, localDocID string, localKeys []s
 // the scope tops it up: three, or the whole limit when it is smaller.
 func routedShare(limit int) int {
 	return min(minLocalChunks, limit)
+}
+
+// topUpLimit is how many scope hits a top-up requests. Routed hits that the
+// visibility check removed can rank in the scope again, so the search looks past
+// them, within the response size a hosted store allows.
+func (r *Retriever) topUpLimit(topK, removed int) int {
+	limit := topK + removed
+	if store, ok := r.vectorStore.(domain.VisibilityRefillStore); ok {
+		limit = max(topK, min(limit, store.VisibilityRefillLimit()))
+	}
+	return limit
 }
 
 // routedFirst moves the routed document's chunks ahead of the top-up hits and
