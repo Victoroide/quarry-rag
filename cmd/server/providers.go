@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -36,6 +37,7 @@ func newSynthesisProvider(ctx context.Context, cfg *config.Config) (*llm.Ambassa
 		if err := client.VerifySynthesisDeployment(ctx, cfg); err != nil {
 			return nil, err
 		}
+		llm.LogSynthesisSampling(ctx, slog.Default(), cfg)
 		amb.SetClient(tracing.WrapConverser(client, "aws.bedrock", cfg.BedrockFallbackModel))
 	}
 	return amb, nil

@@ -3,7 +3,10 @@ package llm
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/awsconf"
@@ -40,6 +43,10 @@ type Client struct {
 	maxToks int32
 
 	guardrailConfig *brtypes.GuardrailConfiguration
+
+	// sampling holds the BEDROCK_*_SAMPLING setting of each configured model,
+	// keyed by model identifier. A model without an entry is on auto.
+	sampling map[string]string
 }
 
 // NewClient creates a Bedrock client from the service configuration.
@@ -71,6 +78,10 @@ func NewClient(ctx context.Context, cfg *config.Config) (*Client, error) {
 		modelID:         cfg.BedrockFallbackModel,
 		maxToks:         DefaultMaxTokens,
 		guardrailConfig: guardrailConfig,
+		sampling: map[string]string{
+			cfg.BedrockPrimaryModel:  cfg.BedrockPrimarySampling,
+			cfg.BedrockFallbackModel: cfg.BedrockFallbackSampling,
+		},
 	}, nil
 }
 
@@ -96,7 +107,7 @@ func (c *Client) Converse(ctx context.Context, messages []brtypes.Message) (*bed
 		GuardrailConfig: c.guardrailConfig,
 		ModelId:         aws.String(c.modelID),
 		Messages:        messages,
-		InferenceConfig: inferenceConfig(c.modelID, temp, maxToks),
+		InferenceConfig: c.inferenceConfig(c.modelID, temp, maxToks),
 	}
 	output, err := c.rt.Converse(ctx, input, func(o *bedrockruntime.Options) {
 		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
@@ -123,7 +134,7 @@ func (c *Client) ConverseWithModelAndSystem(ctx context.Context, modelID, system
 		GuardrailConfig: c.guardrailConfig,
 		ModelId:         aws.String(modelID),
 		Messages:        messages,
-		InferenceConfig: inferenceConfig(modelID, temperature, maxToks),
+		InferenceConfig: c.inferenceConfig(modelID, temperature, maxToks),
 	}
 	if systemPrompt != "" {
 		input.System = []brtypes.SystemContentBlock{
@@ -139,15 +150,105 @@ func (c *Client) ConverseWithModelAndSystem(ctx context.Context, modelID, system
 	return output, nil
 }
 
-func inferenceConfig(model string, temperature float32, maxTokens int32) *brtypes.InferenceConfiguration {
-	inference := &brtypes.InferenceConfiguration{Temperature: &temperature, MaxTokens: &maxTokens}
-	// Claude 4.5 accepts either temperature or topP. Inference-profile IDs
-	// and foundation model ARNs also end in the revision ID.
-	if !strings.HasSuffix(model, "anthropic.claude-sonnet-4-5-20250929-v1:0") &&
-		!strings.HasSuffix(model, "anthropic.claude-haiku-4-5-20251001-v1:0") {
+// SamplingReporter reports which sampling parameters a Converse request for a
+// model carries.
+type SamplingReporter interface {
+	Sampling(model string) (temperature, topP bool)
+}
+
+// Sampling reports which sampling parameters a Converse request for model
+// carries, from the setting configured for that model, or auto when none is.
+func (c *Client) Sampling(model string) (temperature, topP bool) {
+	return bedrockSampling(model, c.sampling[model])
+}
+
+func (c *Client) inferenceConfig(model string, temperature float32, maxTokens int32) *brtypes.InferenceConfiguration {
+	inference := &brtypes.InferenceConfiguration{MaxTokens: &maxTokens}
+	sendTemperature, sendTopP := c.Sampling(model)
+	if sendTemperature {
+		inference.Temperature = &temperature
+	}
+	if sendTopP {
 		inference.TopP = aws.Float32(extractionTopP)
 	}
 	return inference
+}
+
+// claudeVersionPattern reads the version that follows "anthropic.claude-", either
+// before the family name (claude-3-5-sonnet) or after it (claude-sonnet-4-5). A
+// minor version has one or two digits, so a date after the major version is not
+// read as one.
+var claudeVersionPattern = regexp.MustCompile(`anthropic\.claude-(?:[a-z]+-)?(\d+)(?:-(\d{1,2}))?(?:[-:/]|$)`)
+
+// bedrockSampling reports which sampling parameters a Converse request for model
+// carries under a BEDROCK_*_SAMPLING setting. auto, or an empty setting, sends
+// both to an identifier that names no Anthropic Claude model, temperature alone
+// to a Claude model before 4.7, and neither to Claude 4.7 and later or to a
+// Claude identifier without a readable version. Claude Sonnet 4.5, Haiku 4.5
+// and Opus 4.1 accept temperature or top_p but not both, and from Claude Opus
+// 4.7 on the models reject non-default sampling values.
+func bedrockSampling(model, setting string) (temperature, topP bool) {
+	switch setting {
+	case config.BedrockSamplingTemperatureTopP:
+		return true, true
+	case config.BedrockSamplingTemperature:
+		return true, false
+	case config.BedrockSamplingNone:
+		return false, false
+	}
+	major, minor, claude, readable := claudeModelVersion(model)
+	switch {
+	case !claude:
+		return true, true
+	case readable && (major < 4 || major == 4 && minor < 7):
+		return true, false
+	default:
+		return false, false
+	}
+}
+
+// claudeModelVersion reads the Claude version that a Bedrock model identifier
+// gives after "anthropic.claude-", as model IDs, inference profile IDs and their
+// ARNs do. It reads the version before the family name (claude-3-5-sonnet) and
+// after it (claude-sonnet-4-5). A missing minor version is 0. claude is false
+// when the identifier names no Claude model; readable is false when it names one
+// without a version in either form.
+func claudeModelVersion(model string) (major, minor int, claude, readable bool) {
+	if !strings.Contains(model, "anthropic.claude-") {
+		return 0, 0, false, false
+	}
+	match := claudeVersionPattern.FindStringSubmatch(model)
+	if match == nil {
+		return 0, 0, true, false
+	}
+	major, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, 0, true, false
+	}
+	if match[2] != "" {
+		// The pattern allows at most two digits, so the conversion cannot fail.
+		minor, _ = strconv.Atoi(match[2])
+	}
+	return major, minor, true, true
+}
+
+// LogSynthesisSampling logs the sampling parameters that Converse requests carry
+// for each Bedrock synthesis model the configuration can route to, and warns
+// when auto sends both to an ARN, which may not name its model.
+func LogSynthesisSampling(ctx context.Context, logger *slog.Logger, cfg *config.Config) {
+	for _, model := range synthesisBedrockModels(cfg) {
+		variable, setting := "BEDROCK_PRIMARY_SAMPLING", cfg.BedrockPrimarySampling
+		if model == cfg.BedrockFallbackModel {
+			variable, setting = "BEDROCK_FALLBACK_SAMPLING", cfg.BedrockFallbackSampling
+		}
+		temperature, topP := bedrockSampling(model, setting)
+		attrs := []any{"model_id", model, "variable", variable, "setting", setting, "temperature", temperature, "top_p", topP}
+		if (setting == config.BedrockSamplingAuto || setting == "") && topP && strings.HasPrefix(model, "arn:") {
+			logger.WarnContext(ctx, "bedrock synthesis sampling may not match the model", attrs...)
+			continue
+		}
+		logger.InfoContext(ctx, "bedrock synthesis sampling", attrs...)
+	}
 }
 
 // BlockText returns the text carried by a text block or a guarded text block.

@@ -60,7 +60,7 @@ func (c *Client) ConverseStreamWithModelAndSystem(ctx context.Context, modelID, 
 	}
 	input := &bedrockruntime.ConverseStreamInput{
 		ModelId: aws.String(modelID), Messages: messages,
-		InferenceConfig: inferenceConfig(modelID, temperature, maxToks),
+		InferenceConfig: c.inferenceConfig(modelID, temperature, maxToks),
 	}
 	if systemPrompt != "" {
 		input.System = []brtypes.SystemContentBlock{&brtypes.SystemContentBlockMemberText{Value: systemPrompt}}
