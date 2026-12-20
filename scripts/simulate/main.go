@@ -144,6 +144,9 @@ func doRequest(method, path string, body interface{}) (*responseStatus, []byte, 
 	return &responseStatus{StatusCode: resp.StatusCode}, respBody, nil
 }
 
+// exitProcess ends the run after a failed scenario; tests replace it.
+var exitProcess = os.Exit
+
 func printScenario(num int, name, method, path string, reqBody interface{}, status int, respBody []byte, pass bool, reason string) {
 	total++
 	result := scenarioResult{name: name, pass: pass, reason: reason}
@@ -165,8 +168,39 @@ func printScenario(num int, name, method, path string, reqBody interface{}, stat
 		fmt.Printf("RESULT:   FAIL   %s\n", reason)
 		fmt.Printf("\nFull response body:\n%s\n", string(respBody))
 		printSummary()
-		os.Exit(1)
+		exitProcess(1)
 	}
+}
+
+// decodeResponse decodes body into v and returns a failure reason that names
+// the status, or "" when the body decodes.
+func decodeResponse(status int, body []byte, v any) string {
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Sprintf("status=%d body does not decode: %v", status, err)
+	}
+	return ""
+}
+
+// postDeleteQueryFailure explains why the query after a delete does not show
+// that docID left retrieval, or returns "". A request error wins over any
+// status, because the status may come with a body that could not be read.
+func postDeleteQueryFailure(resp *responseStatus, body []byte, err error, docID string) string {
+	if err != nil {
+		return fmt.Sprintf("post-delete query failed: %v", err)
+	}
+	if resp.StatusCode != 200 {
+		return fmt.Sprintf("post-delete query status=%d, expected 200", resp.StatusCode)
+	}
+	var qr queryResp
+	if reason := decodeResponse(resp.StatusCode, body, &qr); reason != "" {
+		return "post-delete query " + reason
+	}
+	for _, sc := range qr.ScoredChunks {
+		if sc.DocID == docID {
+			return fmt.Sprintf("guide doc_id=%s still in scored_chunks after delete", docID)
+		}
+	}
+	return ""
 }
 
 func printSummary() {
@@ -1135,19 +1169,8 @@ func scenario11() {
 		"filter_doc_type": "reference",
 	}
 	qResp, qBody, qErr := doRequest("POST", "/query", queryBody)
-	if qErr != nil {
-		// Non-fatal, just warn
-		fmt.Printf("  WARNING: post-delete query failed: %v\n", qErr)
-	} else if qResp.StatusCode == 200 {
-		var qr queryResp
-		_ = json.Unmarshal(qBody, &qr)
-		for _, sc := range qr.ScoredChunks {
-			if sc.DocID == guideID {
-				ok = false
-				reason = fmt.Sprintf("guide doc_id=%s still in scored_chunks after delete", guideID)
-				break
-			}
-		}
+	if reason = postDeleteQueryFailure(qResp, qBody, qErr, guideID); reason != "" {
+		ok = false
 	}
 
 	printScenario(11, "Delete document", "DELETE", path, nil, resp.StatusCode, body, ok, reason)
