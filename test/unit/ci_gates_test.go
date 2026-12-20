@@ -422,19 +422,20 @@ func dockerfileRunScripts(stage string) []string {
 // dockerStageState is what a stage knows while its instructions run: the
 // working directory and the directory the build context was copied to, both
 // absolute and empty when unknown, whether RUN uses sh or bash with only known
-// options, and whether ENV or ARG may set BASH_ENV, which bash runs first.
+// options, and whether ENV or ARG may set a shell startup name
+// (isShellStartupName).
 type dockerStageState struct {
 	workdir    string
 	root       string
 	shellKnown bool
-	bashEnv    bool
+	startupEnv bool
 }
 
 // dir returns the working directory relative to the copied build context, or
 // "" when a RUN command cannot be placed in the repository.
 func (s dockerStageState) dir() string {
 	switch {
-	case !s.shellKnown || s.bashEnv || s.workdir == "" || s.root == "":
+	case !s.shellKnown || s.startupEnv || s.workdir == "" || s.root == "":
 		return ""
 	case s.workdir == s.root:
 		return "."
@@ -527,13 +528,17 @@ func (s *dockerStageState) apply(instr dockerInstruction) []stepCommand {
 		var shell []string
 		s.shellKnown = json.Unmarshal([]byte(args), &shell) == nil && isDockerPosixShell(shell)
 	case "ENV", "ARG":
-		s.bashEnv = s.bashEnv || strings.Contains(instr.args, "BASH_ENV") ||
+		s.startupEnv = s.startupEnv || len(mentionedShellStartupNames(instr.args)) > 0 ||
 			dockerKeyRewritten(instr.keyword, args)
 	case "RUN":
 		if args == "" || strings.HasPrefix(args, "[") {
 			return nil
 		}
-		resolved, _ := resolveShellCommands(s.dir(), tokenizeShellCommands(args), true, nil)
+		dir := s.dir()
+		if dockerMountsSetShellStartup(flags) {
+			dir = ""
+		}
+		resolved, _ := resolveShellCommands(dir, tokenizeShellCommands(args), true, nil)
 		return resolved
 	}
 	return nil
@@ -841,6 +846,10 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a target-specific computed shell name is unknown", makefile: "S := SHELX\nvet: $(S:X=L) := /bin/zsh\nvet:\n\tgo vet ./...\n"},
 			{name: "shell flags from a substitution reference are unknown", makefile: "F := .SHELLFLAGX\n$(F:X=S) := -nc\nvet:\n\tgo vet ./...\n"},
 			{name: "BASH_ENV exported through a substitution reference is unknown", makefile: "SHELL := /bin/bash\nB := BASH_ENX\nexport $(B:X=V) := benv\nvet:\n\tgo vet ./...\n"},
+			{name: "an exported SHELLOPTS is unknown", makefile: "SHELL := /bin/bash\nexport SHELLOPTS := noexec\nvet:\n\tgo vet ./...\n"},
+			{name: "an exported BASHOPTS is unknown", makefile: "export BASHOPTS := x\nvet:\n\tgo vet ./...\n"},
+			{name: "an exported function is unknown", makefile: "export BASH_FUNC_go%% := () { cd /; }\nvet:\n\tgo vet ./...\n"},
+			{name: "an exported CDPATH is unknown", makefile: "export CDPATH := /tmp\nvet:\n\tcd x && cd .. && go vet ./...\n"},
 			{name: "a later rule replaces the recipe", makefile: "vet:\n\tgo vet ./...\nvet:\n\tcd tools/diagrams && go vet ./...\n"},
 			{name: "a later rule with a continued target list replaces the recipe", makefile: "vet:\n\tgo vet ./...\nx \\\n vet:\n\tcd tools/diagrams && go vet ./...\n"},
 			{name: "a later rule with a computed target replaces the recipe", makefile: "V := vet\nvet:\n\tgo vet ./...\n$(V):\n\tcd tools/diagrams && go vet ./...\n"},
@@ -998,6 +1007,20 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "BASH_ENV set by ARG is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG BASH_ENV" + rootVet},
 			{name: "BASH_ENV among several ENV pairs is unknown", dockerfile: rootCopy + "ENV A=1 BASH_ENV=/benv" + rootVet},
 			{name: "BASH_ENV in the legacy ENV form is unknown", dockerfile: rootCopy + "env BASH_ENV /benv" + rootVet},
+			{name: "SHELLOPTS set by ENV is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nENV SHELLOPTS=noexec" + rootVet},
+			{name: "SHELLOPTS set by ARG is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG SHELLOPTS=noexec" + rootVet},
+			{name: "BASHOPTS set by ENV is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nENV BASHOPTS=x" + rootVet},
+			{name: "an exported function set by ENV is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nENV BASH_FUNC_go%%=\"() { cd /; }\"" + rootVet},
+			{name: "CDPATH set by ENV is unknown", dockerfile: rootCopy + "ENV CDPATH=/tmp\nRUN cd x && cd .. && go vet ./...\n"},
+			{name: "a mount that sets BASH_ENV is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nRUN --mount=type=secret,id=b,env=BASH_ENV go vet ./...\n"},
+			{name: "a mount env key in capitals is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nRUN --mount=type=secret,id=b,ENV=SHELLOPTS go vet ./...\n"},
+			{name: "a CSV-quoted mount field is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nRUN --mount='type=secret,id=b,\"env=BASH_ENV\"' go vet ./...\n"},
+			{name: "a mount env name from a build argument is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG N=BASH_EN\nRUN --mount=type=secret,id=b,env=${N}V go vet ./...\n"},
+			{name: "a parent onbuild SHELLOPTS is unknown", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD ENV SHELLOPTS=noexec\nFROM base AS test\nRUN go vet ./...\n"},
+			{name: "a parent onbuild mount that sets BASH_ENV is unknown", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN --mount=type=secret,id=b,env=BASH_ENV go vet ./...\nFROM base AS test\n"},
+			{name: "guard: a cache mount keeps the root", dockerfile: rootCopy + "RUN --mount=type=cache,target=/root/.cache/go-build go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "guard: a mount env with another name keeps the root", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nRUN --mount=type=secret,id=b,env=TOKEN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "guard: a mount env applies to its own run only", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nRUN --mount=type=secret,id=b,env=BASH_ENV true\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a computed ENV key is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG A=BASH\nENV ${A}_ENV=/benv" + rootVet},
 			{name: "a computed legacy ENV key is unknown", dockerfile: rootCopy + `SHELL ["/bin/bash", "-c"]` + "\nARG A=BASH_EN\nENV ${A}V /benv" + rootVet},
 			{name: "a partly quoted ENV key is unknown", dockerfile: rootCopy + `ENV "BASH"_ENV=/benv` + rootVet},
@@ -1799,6 +1822,8 @@ func TestCheckQuotedCommands(t *testing.T) {
 		{name: "refused export FOO=1 MAKEFLAGS+=-n; make vet", scripts: []string{"export FOO=1 MAKEFLAGS+=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused make vet / export MAKEFLAGS=-n", scripts: []string{"make vet\nexport MAKEFLAGS=-n"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused export MAKEFLAGS=-n / if true; then make vet; fi", scripts: []string{"export MAKEFLAGS=-n\nif true; then make vet; fi"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused SHELLOPTS=noexec make vet", scripts: []string{"SHELLOPTS=noexec make vet"}, makefile: makefile, wantProblem: "sets SHELLOPTS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused env CDPATH=/tmp make vet", scripts: []string{"env CDPATH=/tmp make vet"}, makefile: makefile, wantProblem: "sets CDPATH, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused env $V=-n make vet", scripts: []string{"env $V=-n make vet"}, makefile: makefile, wantProblem: "sets $V, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused V=MAKEFLAGS; make $V=-n vet", scripts: []string{"V=MAKEFLAGS; make $V=-n vet"}, makefile: makefile, wantProblem: "sets $V, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused export $V=-n; make vet", scripts: []string{"export $V=-n; make vet"}, makefile: makefile, wantProblem: "sets $V, which the guard does not read", wantNoGates: []string{"vet"}},
@@ -1852,6 +1877,13 @@ func TestCheckQuotedCommands(t *testing.T) {
 			name:        "a quoted make target under a bash startup file",
 			scripts:     []string{"make vet"},
 			makefile:    "SHELL := /bin/bash\nexport BASH_ENV := benv\n" + makefile,
+			wantProblem: "the Makefile's shell may run other code first or nothing at all",
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "a quoted make target under an exported SHELLOPTS",
+			scripts:     []string{"make vet"},
+			makefile:    "SHELL := /bin/bash\nexport SHELLOPTS := noexec\n" + makefile,
 			wantProblem: "the Makefile's shell may run other code first or nothing at all",
 			wantNoGates: []string{"vet"},
 		},

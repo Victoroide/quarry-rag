@@ -286,11 +286,12 @@ func makeVariableName(word string) (name string, ok bool) {
 // isMakeControlVariable reports whether name is a variable GNU make reads to
 // choose its options, makefiles, shell or recursive make command: MAKEFLAGS,
 // GNUMAKEFLAGS, MFLAGS, MAKEFILES, MAKE, MAKEOVERRIDES and every other name
-// starting with MAKE, SHELL, BASH_ENV, and the special variables starting with
-// ".", such as .SHELLFLAGS and .RECIPEPREFIX.
+// starting with MAKE, SHELL, the shell startup names (shellStartupNames), and
+// the special variables starting with ".", such as .SHELLFLAGS and
+// .RECIPEPREFIX.
 func isMakeControlVariable(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "MAKE") ||
-		name == "MFLAGS" || name == "GNUMAKEFLAGS" || name == "SHELL" || name == "BASH_ENV"
+		name == "MFLAGS" || name == "GNUMAKEFLAGS" || name == "SHELL" || isShellStartupName(name)
 }
 
 // mayNameMakeControlVariable reports whether an assigned name is a make control
@@ -1173,13 +1174,13 @@ func makefileAssignedNames(line string) []string {
 
 // makefileControlAssignment returns a make control variable, or a computed
 // name, that a makefile line assigns, defines or exports. Recipe lines are
-// left to expandMakeTarget, and SHELL, .SHELLFLAGS and BASH_ENV to
-// makefileShellKnown.
+// left to expandMakeTarget, and SHELL, .SHELLFLAGS and the shell startup names
+// to makefileShellKnown.
 func makefileControlAssignment(makefile string) (name string, found bool) {
 	for _, line := range makefileTextLines(makefile) {
 		for _, name := range makefileAssignedNames(strings.TrimLeft(line.text, " \t")) {
 			switch {
-			case name == "SHELL" || name == ".SHELLFLAGS" || name == "BASH_ENV":
+			case name == "SHELL" || name == ".SHELLFLAGS" || isShellStartupName(name):
 			case strings.Contains(name, "$") || isMakeControlVariable(name):
 				return name, true
 			}
@@ -1190,14 +1191,14 @@ func makefileControlAssignment(makefile string) (name string, found bool) {
 
 // makefileShellKnown reports whether every SHELL the makefile assigns is sh or
 // bash, every .SHELLFLAGS it assigns passes only known options before -c, and it
-// never mentions BASH_ENV, which bash runs first. A variable name that holds a
+// never mentions a shell startup name (shellStartupNames). A variable name that holds a
 // reference could be SHELL, included makefiles and eval calls could assign it
 // unseen, and a recipe prefix other than a tab changes which lines are recipes.
 // Only makefile text is read for assignments (makefileTextLines): a recipe line
 // that starts with a reference is not one, while a tab-started line outside a
 // rule is.
 func makefileShellKnown(makefile string) bool {
-	if makefileHidesLines(makefile) || strings.Contains(makefile, "BASH_ENV") ||
+	if makefileHidesLines(makefile) || len(mentionedShellStartupNames(makefile)) > 0 ||
 		strings.Contains(makefile, ".RECIPEPREFIX") {
 		return false
 	}
@@ -1614,7 +1615,8 @@ func TestParseMakeArgs(t *testing.T) {
 func TestIsMakeControlVariable(t *testing.T) {
 	for _, name := range []string{
 		"MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES", "MAKE", "MAKEOVERRIDES", "MAKELEVEL", "MAKE_TERMOUT",
-		"SHELL", "BASH_ENV", ".SHELLFLAGS", ".RECIPEPREFIX", ".EXTRA_PREREQS", ".DEFAULT_GOAL",
+		"SHELL", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "CDPATH", "BASH_FUNC_go%%",
+		".SHELLFLAGS", ".RECIPEPREFIX", ".EXTRA_PREREQS", ".DEFAULT_GOAL",
 	} {
 		require.True(t, isMakeControlVariable(name), name)
 	}
