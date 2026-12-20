@@ -367,6 +367,39 @@ func TestBedrockRejected(t *testing.T) {
 	}
 }
 
+// A credential service answers inside the Bedrock call's error chain. Its answer
+// is neither a refusal nor a failure of Bedrock.
+func TestCredentialFailuresAreNotBedrockAnswers(t *testing.T) {
+	response := func(status int, cause error) error {
+		return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: cause}
+	}
+	for _, tc := range []struct {
+		name             string
+		err              error
+		rejected, failed bool
+	}{
+		{"metadata 404", response(404, errors.New("request to EC2 IMDS failed")), true, true},
+		{"metadata 403", response(403, errors.New("request to EC2 IMDS failed")), true, true},
+		{"metadata 500", response(500, errors.New("request to EC2 IMDS failed")), false, true},
+		{"denied code", response(403, &smithy.GenericAPIError{Code: "AccessDeniedException"}), true, true},
+		{"validation code", &smithy.GenericAPIError{Code: "ValidationException"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.rejected, BedrockRejected(tc.err))
+			require.Equal(t, tc.failed, BedrockFailed(tc.err))
+			marked := fmt.Errorf("operation error Bedrock Runtime: Converse, get identity: %w", domain.CredentialsUnavailable(tc.err))
+			require.False(t, BedrockRejected(marked))
+			require.False(t, BedrockFailed(marked))
+			classified := bedrockError(marked)
+			require.Equal(t, marked.Error(), classified.Error(), "the text names the credential service only")
+			require.ErrorIs(t, classified, domain.ErrCredentialsUnavailable)
+			require.ErrorIs(t, classified, tc.err)
+			require.NotErrorIs(t, classified, domain.ErrModelRejected)
+			require.NotErrorIs(t, classified, domain.ErrModelFailed)
+		})
+	}
+}
+
 func TestBedrockFailures(t *testing.T) {
 	closeConnection := func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()

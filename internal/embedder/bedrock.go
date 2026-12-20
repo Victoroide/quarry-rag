@@ -101,7 +101,8 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 	})
 	if err != nil {
 		cause := err
-		if e.profile != nil {
+		// The answer of a credential service does not describe the input.
+		if e.profile != nil && !errors.Is(err, domain.ErrCredentialsUnavailable) {
 			cause = bedrockEmbeddingError(err)
 		}
 		// The input profile can replace the provider's error, so the original decides.

@@ -75,6 +75,9 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 		return http.StatusBadRequest, "", APIError{Error: "embedding_input_too_long", Message: "query exceeds the embedding input profile limit"}
 	case errors.Is(err, domain.ErrEmbeddingModelLimit):
 		return http.StatusBadGateway, "", APIError{Error: "embedding_model_limit", Message: "embedding model rejected the input length"}
+	case errors.Is(err, domain.ErrCredentialsUnavailable):
+		// The SDK has retried the credential service, and no request reached the provider.
+		return http.StatusInternalServerError, "", APIError{Error: "pipeline", Message: "query processing failed"}
 	case isUpstreamThrottled(err):
 		return http.StatusServiceUnavailable, "2", APIError{Error: "upstream_throttled", Message: "upstream service is busy"}
 	case isUpstreamTimeout(err):

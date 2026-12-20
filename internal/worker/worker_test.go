@@ -977,3 +977,51 @@ func TestShutdownDuringEmbeddingWait(t *testing.T) {
 	require.Equal(t, []string{"released"}, outcomes, "released once, with no retry and no failure")
 	require.Equal(t, int32(2), requests.Load())
 }
+
+// A document whose embedding cannot get AWS credentials is retried, and its
+// reason keeps the credential service's text.
+func TestMissingCredentialsRetryTheDocument(t *testing.T) {
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/latest/api/token" {
+			w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+			_, _ = io.WriteString(w, "token")
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(metadata.Close)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", metadata.URL)
+	var requests atomic.Int32
+	bedrock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(bedrock.Close)
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", bedrock.URL)
+	emb, err := embedder.NewBedrockEmbedder(t.Context(), &config.Config{
+		AWSRegion: "us-east-1", AWSMaxAttempts: 1, BedrockEmbedModel: "amazon.titan-embed-text-v2:0",
+		EmbeddingDimensions: 2, EmbedConcurrency: 1, EmbedTimeout: 5 * time.Second,
+	})
+	require.NoError(t, err)
+	store := &reasonStore{leaseTestStore: leaseStore(1), outcome: make(chan string, 4)}
+	w := New(store, []pipeline.Stage{refusedChunkStage{refused: -1}, pipeline.NewEmbedStage(emb, 1)}, nil,
+		Options{Owner: "w", Workers: 1, MaxAttempts: 5, Lease: 3 * time.Second, PollInterval: time.Millisecond, JobTimeout: 10 * time.Second})
+	w.Start(t.Context())
+	defer w.Shutdown()
+	select {
+	case got := <-store.outcome:
+		// The mark adds no text: the reason is the one stored before it.
+		require.Equal(t, "retried: pipeline: stage embed failed: embed_stage: chunk c0: embedder: invoke model: "+
+			"operation error Bedrock Runtime: InvokeModel, get identity: get credentials: failed to refresh cached credentials, "+
+			"no EC2 IMDS role found, operation error ec2imds: GetMetadata, http response error StatusCode: 404, request to EC2 IMDS failed", got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job did not end")
+	}
+	require.Zero(t, requests.Load(), "no request reaches the model provider")
+}

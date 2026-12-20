@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
@@ -378,6 +381,14 @@ func TestProviderFailurePrecedence(t *testing.T) {
 		{"connection failure", errors.New("openai: HTTP request failed"), answerPipeline, false},
 		{"vector store exhausted", status.Error(codes.ResourceExhausted, "busy"), answerThrottled, false},
 		{"vector store unavailable", status.Error(codes.Unavailable, "down"), answerPipeline, false},
+		{"credential mark with a 503", fmt.Errorf("get identity: %w", domain.CredentialsUnavailable(unavailable)), answerPipeline, false},
+		{"credential mark with a 429", domain.CredentialsUnavailable(awsResponseError(http.StatusTooManyRequests, errors.New("operation error"))), answerPipeline, false},
+		{"credential mark with a 408", domain.CredentialsUnavailable(timedOut), answerPipeline, false},
+		{"credential mark with a 504", domain.CredentialsUnavailable(awsResponseError(http.StatusGatewayTimeout, errors.New("operation error"))), answerPipeline, false},
+		{"credential mark with a throttling code", domain.CredentialsUnavailable(&smithy.GenericAPIError{Code: "ThrottlingException"}), answerPipeline, false},
+		{"credential mark with a failed count", fmt.Errorf("%w: %w", pipeline.ErrSynthesisCountFailed, domain.CredentialsUnavailable(unavailable)), answerPipeline, false},
+		{"credential mark with a cancellation", domain.CredentialsUnavailable(&aws.RequestCanceledError{Err: context.Canceled}), providerAnswer{}, true},
+		{"credential mark with a deadline", domain.CredentialsUnavailable(&aws.RequestCanceledError{Err: context.DeadlineExceeded}), answerTimeout, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, retry, body := queryErrorResponse(tc.err)
@@ -530,5 +541,154 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 			require.Len(t, endpoint.requests(), tc.requests)
 			require.Equal(t, wantedCode(t, tc.want), loggedAPIError(t, logs))
 		})
+	}
+}
+
+// awsCredentialFailure is one answer of a credential service while the service has
+// no static AWS keys. A status of 0 is a service that is not reachable, and a
+// source of "disabled" is a chain with no credential service at all.
+type awsCredentialFailure struct {
+	source string
+	status int
+	code   string
+	// logged is part of the failure log's error text, from the credential
+	// service's answer. A container credential endpoint's text has no status.
+	logged string
+}
+
+func (f awsCredentialFailure) String() string {
+	return fmt.Sprintf("%s/%d/%s", f.source, f.status, f.code)
+}
+
+var awsCredentialFailures = []awsCredentialFailure{
+	{"metadata", 403, "", "StatusCode: 403"},
+	{"metadata", 404, "", "StatusCode: 404"},
+	{"metadata", 500, "", "StatusCode: 500"},
+	{"metadata", 503, "", "StatusCode: 503"},
+	{"metadata", 429, "", "StatusCode: 429"},
+	{"metadata", 504, "", "StatusCode: 504"},
+	{"metadata", 200, "AssumeRoleUnauthorizedAccess", "AssumeRoleUnauthorizedAccess"},
+	{"metadata", 0, "", "ec2imds"},
+	{"disabled", 0, "", "EC2 IMDS"},
+	{"container", 403, "", "failed to load credentials"},
+	{"container", 404, "", "failed to load credentials"},
+	{"container", 500, "", "failed to load credentials"},
+	{"container", 503, "", "failed to load credentials"},
+	{"container", 429, "ThrottlingException", "ThrottlingException"},
+	{"container", 403, "AccessDeniedException", "AccessDeniedException"},
+	{"sts", 400, "InvalidIdentityToken", "StatusCode: 400"},
+	{"sts", 403, "AccessDenied", "StatusCode: 403"},
+	{"sts", 400, "Throttling", "StatusCode: 400"},
+	{"sts", 500, "InternalFailure", "StatusCode: 500"},
+	{"sts", 503, "ServiceUnavailable", "StatusCode: 503"},
+}
+
+// credentialService starts a local credential service that answers with the
+// failure and points the default credential chain at it. It returns the number
+// of requests the service received.
+func credentialService(t *testing.T, failure awsCredentialFailure) *atomic.Int32 {
+	t.Helper()
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_ENDPOINT_URL_STS", "AWS_EC2_METADATA_SERVICE_ENDPOINT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch failure.source {
+		case "metadata":
+			switch r.URL.Path {
+			case "/latest/api/token":
+				w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+				_, _ = io.WriteString(w, "token")
+			case "/latest/meta-data/iam/security-credentials/":
+				w.WriteHeader(failure.status)
+				if failure.status == http.StatusOK {
+					_, _ = io.WriteString(w, "role")
+				}
+			case "/latest/meta-data/iam/security-credentials/role":
+				_, _ = fmt.Fprintf(w, `{"Code":%q,"Message":%q}`, failure.code, privateProviderDetail)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "sts":
+			w.Header().Set("Content-Type", "text/xml")
+			w.WriteHeader(failure.status)
+			_, _ = fmt.Fprintf(w, `<ErrorResponse><Error><Type>Sender</Type><Code>%s</Code><Message>%s</Message></Error><RequestId>1</RequestId></ErrorResponse>`, failure.code, privateProviderDetail)
+		default:
+			if failure.code != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(failure.status)
+				_, _ = fmt.Fprintf(w, `{"code":%q,"message":%q}`, failure.code, privateProviderDetail)
+				return
+			}
+			w.WriteHeader(failure.status)
+			_, _ = io.WriteString(w, privateProviderDetail)
+		}
+	}))
+	t.Cleanup(server.Close)
+	switch failure.source {
+	case "metadata":
+		t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
+		t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", server.URL)
+		if failure.status == 0 {
+			server.Close()
+		}
+	case "container":
+		t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", server.URL+"/credentials")
+	case "sts":
+		token := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(token, []byte("token"), 0o600))
+		t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
+		t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/role")
+		t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
+	}
+	return &requests
+}
+
+// loggedErrorText returns the error attribute of the failure log.
+func loggedErrorText(t *testing.T, logs string) string {
+	t.Helper()
+	for _, line := range strings.Split(logs, "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "query processing failed" {
+			return fmt.Sprint(entry["error"])
+		}
+	}
+	t.Fatalf("no failure log: %s", logs)
+	return ""
+}
+
+// AWS credentials that cannot be obtained answer as a pipeline failure, whatever
+// the credential service answered, because no request reaches the model provider.
+func TestQueryCredentialFailures(t *testing.T) {
+	for _, call := range []string{"synthesis", "embedding", "embedding+profile"} {
+		for _, failure := range awsCredentialFailures {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/stream=%t", call, failure, stream), func(t *testing.T) {
+					credentialRequests := credentialService(t, failure)
+					bedrock := &rejectionEndpoint{}
+					model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						bedrock.record(r)
+						w.WriteHeader(http.StatusInternalServerError)
+					}))
+					t.Cleanup(model.Close)
+					h := failureHandlerWith(t, "bedrock", call, model.URL, 1, func(cfg *config.Config) {
+						cfg.AWSAccessKeyID, cfg.AWSSecretKey = "", ""
+					})
+					rec, logs := rejectedQuery(t, h, stream, false)
+					requireProviderAnswer(t, rec, answerPipeline, stream && call == "synthesis")
+					require.Empty(t, bedrock.requests(), "no request reaches the model provider")
+					require.Equal(t, "pipeline", loggedAPIError(t, logs))
+					logged := loggedErrorText(t, logs)
+					require.Contains(t, logged, failure.logged)
+					require.NotContains(t, logged, domain.ErrEmbeddingDenied.Error())
+					require.NotContains(t, logged, domain.ErrModelRejected.Error())
+					if failure.status != 0 {
+						require.NotZero(t, credentialRequests.Load(), "the credential service was asked")
+					}
+				})
+			}
+		}
 	}
 }

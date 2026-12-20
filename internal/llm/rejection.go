@@ -32,9 +32,11 @@ func markRejected(err error) error {
 
 // bedrockError marks err with domain.ErrModelRejected when Bedrock refused the
 // request itself, and with domain.ErrModelFailed when the request was sent and
-// failed in another way.
+// failed in another way. Missing credentials stop the request before it is sent.
 func bedrockError(err error) error {
 	switch {
+	case errors.Is(err, domain.ErrCredentialsUnavailable):
+		return err
 	case BedrockRejected(err):
 		return markRejected(err)
 	case BedrockFailed(err):
@@ -45,17 +47,21 @@ func bedrockError(err error) error {
 
 // BedrockFailed reports whether a request was sent and failed. The SDK reports a
 // connection that brought no answer, and a send that the evidence check blocked,
-// as a response with status 0.
+// as a response with status 0. The answer of a credential service is not
+// Bedrock's.
 func BedrockFailed(err error) bool {
 	var response *smithyhttp.ResponseError
-	return errors.As(err, &response) && !errors.Is(err, domain.ErrEvidenceCheck)
+	return errors.As(err, &response) && !errors.Is(err, domain.ErrEvidenceCheck) && !errors.Is(err, domain.ErrCredentialsUnavailable)
 }
 
 // BedrockRejected reports whether Bedrock refused the request itself. A response
 // stream carries a validation error as an event, without an HTTP status.
 // Throttling, quota and aborted-request errors can come with status 400 and are
-// not rejections.
+// not rejections. The answer of a credential service is not Bedrock's.
 func BedrockRejected(err error) bool {
+	if errors.Is(err, domain.ErrCredentialsUnavailable) {
+		return false
+	}
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
