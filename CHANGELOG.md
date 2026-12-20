@@ -13,6 +13,7 @@ Notable changes are grouped by release.
 
 ### Added
 
+- `BEDROCK_PRIMARY_SAMPLING` and `BEDROCK_FALLBACK_SAMPLING` choose whether Bedrock synthesis requests to each model carry `temperature` and `topP`, for model identifiers that do not name their model, such as application inference profile and Provisioned Throughput ARNs.
 - Optional `DATABASE_SCHEMA` binds metadata access, writer admission and freeze to one named PostgreSQL schema regardless of the login's search path; the server, the maintenance commands and the end-to-end simulation read it, and pooled connections recheck the schema when acquired, which replaces the liveness ping of idle connections unless `pool_ping_timeout` is set.
 - CI builds the Docker `test` and `lint` stages, so a change to their commands runs before merge.
 - Chat token counting is checked against split boundaries and token counts recorded from tiktoken 0.14.0 for `cl100k_base` and `o200k_base`.
@@ -51,6 +52,7 @@ Notable changes are grouped by release.
 
 ### Fixed
 
+- Bedrock synthesis requests to Anthropic Claude models carry only the sampling parameters those models accept: `temperature` alone before Claude 4.7, and neither `temperature` nor `topP` from Claude 4.7 on. Requests to Claude Opus 4.1, Claude Opus 4.7 and later models no longer combine parameters that the providers document as rejected, which failed every query. Requests to other models, including the default Nova and Llama models, are unchanged. Tracing records the request temperature only when it is sent.
 - The CI benchmark of the race reporter's memory reads each reporter process's own peak resident set size. On Linux the peak it reported could include the size of the benchmark process that started the reporter, which hid the difference between the 16 MiB and 128 MiB streams.
 - Vector reindex verification with `-apply` runs its read-only checks and opens the target and the current target before it revokes an earlier approval, so a drifted `-profile`, missing query encoder settings, an unconfirmed target write, a changed Pinecone host or a failing target open no longer revokes it.
 - PostgreSQL sessions always use the UTF8 client encoding, whatever the role, database or server default, so non-ASCII text is no longer stored double-encoded and its evidence is no longer dropped by the visibility check. On a UTF8 database, server-side byte counts now match the service's own. A connection that reports another client encoding is refused with a configuration error. On a database whose server encoding is not UTF8, such as LATIN1, PostgreSQL now converts text to that encoding: it rejects an upload with characters the encoding cannot represent, and byte limits count the server's bytes. Documents uploaded while the client encoding was not UTF8, which includes documents uploaded to such a database without `client_encoding=UTF8` in `DATABASE_URL`, must be ingested again.
