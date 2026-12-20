@@ -75,11 +75,48 @@ func Classify(text string) (ChunkKind, ChunkQuality) {
 	}
 
 	// Very short (< 6 words) AND no useful prose markers — treat as low.
-	if len(words) < 6 {
+	// A field of an unspaced script is a phrase rather than a word, so one
+	// that is long enough to be a sentence keeps the chunk out of this rule.
+	if len(words) < 6 && !holdsRunningText(words) {
 		return KindBody, QualityLow
 	}
 
 	return KindBody, QualityHigh
+}
+
+// unspacedScripts are the scripts written without spaces between words. A
+// white-space separated field in these scripts is a phrase or a sentence, not
+// a word. Hangul is not listed: Korean separates words with spaces, so its
+// word count is already meaningful. The token estimate treats these scripts
+// and Hangul as dense, and a test keeps the two sets together.
+var unspacedScripts = []*unicode.RangeTable{
+	unicode.Han, unicode.Hiragana, unicode.Katakana,
+	unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Tibetan,
+}
+
+// runningTextRunes is the number of characters of an unspaced script that one
+// field must hold to count as running text. Section labels in these scripts
+// are short fields, the longest measured one having 15 characters, so 16 is
+// the first value that keeps them out. A lower limit labels Thai section
+// lists high; a higher one leaves real sentences low.
+const runningTextRunes = 16
+
+// holdsRunningText reports whether one field holds at least runningTextRunes
+// characters of an unspaced script. Punctuation and letters of other scripts
+// in the field do not count.
+func holdsRunningText(fields []string) bool {
+	for _, field := range fields {
+		n := 0
+		for _, r := range field {
+			if unicode.In(r, unspacedScripts...) {
+				n++
+				if n >= runningTextRunes {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func countLetters(s string) int {
