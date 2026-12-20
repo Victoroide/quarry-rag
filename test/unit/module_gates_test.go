@@ -490,10 +490,11 @@ type stepCommand struct {
 //     command of that step to unknown ("").
 //   - A run step with no shell at any level, in a job whose runs-on is not an
 //     Ubuntu or macOS label, runs in an unknown directory.
-//   - A run step whose environment may set BASH_ENV (an env at any level, or an
-//     earlier step writing $GITHUB_ENV), or whose shell template passes options
-//     other than those posixShellOptionsKnown allows, resolves every command to
-//     unknown.
+//   - A run step whose environment may set a shell startup name
+//     (shellStartupNames: an env at any level, the job container's options, or
+//     an earlier step writing $GITHUB_ENV), or whose shell template passes
+//     options other than those posixShellOptionsKnown allows, resolves every
+//     command to unknown.
 //   - A plain list-member "cd <path>" with a safe relative path (preceded by
 //     start of script, newline, ";", or "&&" directly after another resolved
 //     cd, followed by end of script, newline, ";", "&&", or "|| exit"/
