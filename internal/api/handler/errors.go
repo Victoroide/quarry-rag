@@ -89,6 +89,8 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 		return http.StatusBadGateway, "", APIError{Error: "synthesis", Message: "synthesis input counting failed"}
 	case errors.Is(err, pipeline.ErrSynthesisEmpty):
 		return http.StatusBadGateway, "", APIError{Error: "synthesis", Message: "answer synthesis returned no text"}
+	case errors.Is(err, domain.ErrModelFailed):
+		return http.StatusBadGateway, "", APIError{Error: "model_failed", Message: "request to the model provider failed"}
 	default:
 		return http.StatusInternalServerError, "", APIError{Error: "pipeline", Message: "query processing failed"}
 	}

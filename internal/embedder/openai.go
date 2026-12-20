@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"golang.org/x/sync/semaphore"
@@ -65,12 +66,17 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 		return nil, err
 	}
 	if len(response.Data) != 1 || response.Data[0].Index != 0 || len(response.Data[0].Embedding) != e.dimensions {
-		return nil, fmt.Errorf("%w: unexpected dimensions or response cardinality", ErrInvalidEmbedding)
+		err := fmt.Errorf("%w: unexpected dimensions or response cardinality", ErrInvalidEmbedding)
+		// Another length is a wrong EMBEDDING_DIMENSIONS; anything else is no usable answer.
+		if len(response.Data) != 1 || response.Data[0].Index != 0 || len(response.Data[0].Embedding) == 0 {
+			err = domain.ModelFailed(err)
+		}
+		return nil, err
 	}
 	vector := make([]float32, e.dimensions)
 	for i, value := range response.Data[0].Embedding {
 		if value == nil || math.IsNaN(float64(*value)) || math.IsInf(float64(*value), 0) {
-			return nil, fmt.Errorf("%w: non-finite or missing value", ErrInvalidEmbedding)
+			return nil, domain.ModelFailed(fmt.Errorf("%w: non-finite or missing value", ErrInvalidEmbedding))
 		}
 		vector[i] = *value
 	}

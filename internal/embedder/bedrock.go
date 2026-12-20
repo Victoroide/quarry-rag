@@ -105,21 +105,29 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 			cause = bedrockEmbeddingError(err)
 		}
 		// The input profile can replace the provider's error, so the original decides.
-		if llm.BedrockRejected(err) {
+		switch {
+		case llm.BedrockRejected(err):
 			cause = domain.RejectedEmbedding(cause)
+		case llm.BedrockFailed(err):
+			cause = domain.ModelFailed(cause)
 		}
 		return nil, fmt.Errorf("embedder: invoke model: %w", cause)
 	}
 	var resp titanEmbedResponse
 	if err := json.Unmarshal(out.Body, &resp); err != nil {
-		return nil, fmt.Errorf("embedder: unmarshal response: %w", err)
+		return nil, fmt.Errorf("embedder: unmarshal response: %w", domain.ModelFailed(err))
 	}
 	if len(resp.Embedding) != e.dimensions {
-		return nil, fmt.Errorf("%w: got %d dimensions, want %d", ErrInvalidEmbedding, len(resp.Embedding), e.dimensions)
+		err := fmt.Errorf("%w: got %d dimensions, want %d", ErrInvalidEmbedding, len(resp.Embedding), e.dimensions)
+		// Another length is a wrong EMBEDDING_DIMENSIONS; no vector at all is no usable answer.
+		if len(resp.Embedding) == 0 {
+			err = domain.ModelFailed(err)
+		}
+		return nil, err
 	}
 	for _, value := range resp.Embedding {
 		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
-			return nil, fmt.Errorf("%w: non-finite value", ErrInvalidEmbedding)
+			return nil, domain.ModelFailed(fmt.Errorf("%w: non-finite value", ErrInvalidEmbedding))
 		}
 	}
 	slog.DebugContext(ctx, "generated embedding", "dimensions", len(resp.Embedding), "characters", len(text))

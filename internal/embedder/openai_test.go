@@ -16,17 +16,28 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
 
+// cardinalityText is the stored reason of an embedding that does not fit the request.
+const cardinalityText = "embedder: invalid embedding: unexpected dimensions or response cardinality"
+
 func TestOpenAIEmbedding(t *testing.T) {
 	for _, tc := range []struct {
 		name, response string
 		invalid        bool
+		// failed is an answer without a usable embedding. A vector of another
+		// length is a wrong EMBEDDING_DIMENSIONS and does not count as one.
+		failed bool
+		// text is the error text that ingestion stores.
+		text string
 	}{
-		{"valid", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3]}]}`, false},
-		{"dimension mismatch", `{"data":[{"index":0,"embedding":[0.1]}]}`, true},
-		{"missing data", `{"data":[]}`, true},
-		{"wrong index", `{"data":[{"index":1,"embedding":[0.1,0.2,0.3]}]}`, true},
-		{"null element", `{"data":[{"index":0,"embedding":[0.1,null,0.3]}]}`, true},
-		{"multiple embeddings", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3]},{"index":1,"embedding":[0.1,0.2,0.3]}]}`, true},
+		{"valid", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3]}]}`, false, false, ""},
+		{"dimension mismatch", `{"data":[{"index":0,"embedding":[0.1]}]}`, true, false, cardinalityText},
+		{"missing data", `{"data":[]}`, true, true, cardinalityText},
+		{"error object", `{"error":{"message":"private"}}`, true, true, cardinalityText},
+		{"empty object", `{}`, true, true, cardinalityText},
+		{"empty vector", `{"data":[{"index":0,"embedding":[]}]}`, true, true, cardinalityText},
+		{"wrong index", `{"data":[{"index":1,"embedding":[0.1,0.2,0.3]}]}`, true, true, cardinalityText},
+		{"null element", `{"data":[{"index":0,"embedding":[0.1,null,0.3]}]}`, true, true, "embedder: invalid embedding: non-finite or missing value"},
+		{"multiple embeddings", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3]},{"index":1,"embedding":[0.1,0.2,0.3]}]}`, true, true, cardinalityText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +77,12 @@ func TestOpenAIEmbedding(t *testing.T) {
 			if tc.invalid {
 				if !errors.Is(err, ErrInvalidEmbedding) {
 					t.Fatalf("expected invalid embedding, got %v", err)
+				}
+				if errors.Is(err, domain.ErrModelFailed) != tc.failed {
+					t.Fatalf("model failure mark = %v, want %v: %v", !tc.failed, tc.failed, err)
+				}
+				if err.Error() != tc.text {
+					t.Fatalf("error text changed: %q", err)
 				}
 				return
 			}

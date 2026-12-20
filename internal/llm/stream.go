@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/Victoroide/quarry-rag/internal/awsconf"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -112,10 +113,13 @@ func readConverseStream(ctx context.Context, stream converseStream, delta func(s
 		case event, ok := <-stream.Events():
 			if !ok {
 				if err := stream.Err(); err != nil {
-					return nil, fmt.Errorf("llm: read stream: %w", bedrockError(err))
+					if BedrockRejected(err) {
+						return nil, fmt.Errorf("llm: read stream: %w", markRejected(err))
+					}
+					return nil, fmt.Errorf("llm: read stream: %w", domain.ModelFailed(err))
 				}
 				if !stopped || !metadata {
-					return nil, errors.New("llm: incomplete response stream")
+					return nil, domain.ModelFailed(errors.New("llm: incomplete response stream"))
 				}
 				out.Output = &brtypes.ConverseOutputMemberMessage{Value: brtypes.Message{Role: brtypes.ConversationRoleAssistant, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: text.String()}}}}
 				return out, nil

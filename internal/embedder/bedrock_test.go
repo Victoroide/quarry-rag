@@ -7,11 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -45,19 +45,47 @@ func bedrockTestEmbedder(t *testing.T, handler http.HandlerFunc) *BedrockEmbedde
 }
 
 func TestEmbeddingDimensionMismatchFails(t *testing.T) {
-	for _, size := range []int{0, 255, 257} {
-		t.Run(strconv.Itoa(size), func(t *testing.T) {
+	// A vector of another length is a wrong EMBEDDING_DIMENSIONS; no vector is no usable answer.
+	for _, tc := range []struct {
+		name   string
+		body   string
+		failed bool
+		text   string
+	}{
+		{"254 values", encodedVector(t, 254), false, "embedder: invalid embedding: got 254 dimensions, want 256"},
+		{"255 values", encodedVector(t, 255), false, "embedder: invalid embedding: got 255 dimensions, want 256"},
+		{"257 values", encodedVector(t, 257), false, "embedder: invalid embedding: got 257 dimensions, want 256"},
+		{"empty vector", `{"embedding":[]}`, true, "embedder: invalid embedding: got 0 dimensions, want 256"},
+		{"empty object", `{}`, true, "embedder: invalid embedding: got 0 dimensions, want 256"},
+		{"error message", `{"message":"private"}`, true, "embedder: invalid embedding: got 0 dimensions, want 256"},
+		{"null vector", `{"embedding":null}`, true, "embedder: invalid embedding: got 0 dimensions, want 256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := bedrockTestEmbedder(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(titanEmbedResponse{Embedding: make([]float32, size)}); err != nil {
-					t.Error(err)
-				}
+				_, _ = io.WriteString(w, tc.body)
 			})
-			if vector, err := e.Embed(t.Context(), "text"); !errors.Is(err, ErrInvalidEmbedding) || vector != nil {
+			vector, err := e.Embed(t.Context(), "text")
+			if !errors.Is(err, ErrInvalidEmbedding) || vector != nil {
 				t.Fatalf("invalid embedding accepted: length=%d error=%v", len(vector), err)
+			}
+			if errors.Is(err, domain.ErrModelFailed) != tc.failed {
+				t.Fatalf("model failure mark = %v, want %v: %v", !tc.failed, tc.failed, err)
+			}
+			if err.Error() != tc.text {
+				t.Fatalf("error text changed: %q", err)
 			}
 		})
 	}
+}
+
+func encodedVector(t *testing.T, size int) string {
+	t.Helper()
+	encoded, err := json.Marshal(titanEmbedResponse{Embedding: make([]float32, size)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }
 
 func TestEmbeddingReturnsValidVector(t *testing.T) {

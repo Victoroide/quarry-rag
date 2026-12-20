@@ -31,12 +31,24 @@ func markRejected(err error) error {
 }
 
 // bedrockError marks err with domain.ErrModelRejected when Bedrock refused the
-// request itself.
+// request itself, and with domain.ErrModelFailed when the request was sent and
+// failed in another way.
 func bedrockError(err error) error {
-	if BedrockRejected(err) {
+	switch {
+	case BedrockRejected(err):
 		return markRejected(err)
+	case BedrockFailed(err):
+		return domain.ModelFailed(err)
 	}
 	return err
+}
+
+// BedrockFailed reports whether a request was sent and failed. The SDK reports a
+// connection that brought no answer, and a send that the evidence check blocked,
+// as a response with status 0.
+func BedrockFailed(err error) bool {
+	var response *smithyhttp.ResponseError
+	return errors.As(err, &response) && !errors.Is(err, domain.ErrEvidenceCheck)
 }
 
 // BedrockRejected reports whether Bedrock refused the request itself. A response
