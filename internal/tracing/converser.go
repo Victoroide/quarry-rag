@@ -89,7 +89,7 @@ func (c *modelConverser) ConverseWithModelAndSystem(ctx context.Context, model, 
 
 // sendsTemperature reports whether a request for model carries a temperature:
 // always, unless the client reports its sampling parameters.
-func sendsTemperature(inner llm.Converser, model string) bool {
+func sendsTemperature(inner any, model string) bool {
 	reporter, ok := inner.(llm.SamplingReporter)
 	if !ok {
 		return true

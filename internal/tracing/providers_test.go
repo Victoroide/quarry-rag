@@ -98,3 +98,51 @@ func TestOpenAITracingMetadataAndPrivacy(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratorRecordsOnlySentTemperature(t *testing.T) {
+	for _, tc := range []struct {
+		sampling, limitField string
+		sent                 bool
+	}{
+		{"", "", true},
+		{config.OpenAIChatSamplingTemperature, config.OpenAIChatTokenLimitMaxTokens, true},
+		{config.OpenAIChatSamplingNone, "", false},
+		{"", config.OpenAIChatTokenLimitMaxCompletionTokens, true},
+		{config.OpenAIChatSamplingNone, config.OpenAIChatTokenLimitMaxCompletionTokens, false},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q/%q/stream=%t", tc.sampling, tc.limitField, stream), func(t *testing.T) {
+				recorder := recordSpans(t)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+						return
+					}
+					_, _ = fmt.Fprint(w, `{"choices":[{"index":0,"message":{"content":"answer"},"finish_reason":"stop"}]}`)
+				}))
+				defer server.Close()
+				client, err := llm.NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat-model", OpenAIChatSampling: tc.sampling, OpenAIChatTokenLimitField: tc.limitField})
+				require.NoError(t, err)
+				generator := WrapGenerator(client, "openai")
+				request := llm.Request{Model: "chat-model", System: "instructions", Messages: []llm.Message{{Role: "user", Content: []llm.Content{{Text: "question"}}}}, Temperature: .2, MaxTokens: 1024}
+				if stream {
+					_, err = generator.Stream(t.Context(), request, func(string) error { return nil })
+				} else {
+					_, err = generator.Generate(t.Context(), request)
+				}
+				require.NoError(t, err)
+				spans := recorder.Ended()
+				require.Len(t, spans, 1)
+				require.Equal(t, "chat chat-model", spans[0].Name())
+				attrs := spanAttrs(spans[0])
+				if tc.sent {
+					require.Equal(t, float64(float32(.2)), attrs["gen_ai.request.temperature"].AsFloat64())
+				} else {
+					require.NotContains(t, attrs, "gen_ai.request.temperature")
+				}
+				require.EqualValues(t, 1024, attrs["gen_ai.request.max_tokens"].AsInt64())
+			})
+		}
+	}
+}

@@ -77,7 +77,11 @@ func (g *generator) call(ctx context.Context, r llm.Request, stream bool, call f
 	if maxTokens <= 0 {
 		maxTokens = llm.DefaultMaxTokens
 	}
-	attrs := append(modelAttributes(g.provider, r.Model, "chat"), attribute.Float64("gen_ai.request.temperature", float64(r.Temperature)), attribute.Int("gen_ai.request.max_tokens", maxTokens))
+	attrs := modelAttributes(g.provider, r.Model, "chat")
+	if sendsTemperature(g.inner, r.Model) {
+		attrs = append(attrs, attribute.Float64("gen_ai.request.temperature", float64(r.Temperature)))
+	}
+	attrs = append(attrs, attribute.Int("gen_ai.request.max_tokens", maxTokens))
 	if stream {
 		attrs = append(attrs, attribute.Bool("gen_ai.request.streaming", true))
 	}
