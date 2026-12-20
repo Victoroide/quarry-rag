@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -124,8 +123,7 @@ func (c *Client) VersionLock(ctx context.Context, key, versionID string) (Object
 	}
 	out, err := c.s3Client.HeadObject(ctx, input)
 	if err != nil {
-		var responseErr *awshttp.ResponseError
-		if errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == http.StatusNotFound {
+		if answerStatus(err) == http.StatusNotFound {
 			return ObjectLock{}, fmt.Errorf("%w: %s", ErrVersionNotFound, key)
 		}
 		return ObjectLock{}, fmt.Errorf("s3: read lock of %s: %w", key, err)

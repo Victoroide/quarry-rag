@@ -282,11 +282,20 @@ func (c *Client) Verify(ctx context.Context) error {
 		Bucket:              &c.bucket,
 		ExpectedBucketOwner: c.owner,
 	})
-	var responseErr *awshttp.ResponseError
-	if errors.As(err, &responseErr) && (responseErr.HTTPStatusCode() == http.StatusForbidden || responseErr.HTTPStatusCode() == http.StatusNotFound) {
+	if status := answerStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
 		return fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
 	}
 	return err
+}
+
+// answerStatus returns the HTTP status of S3's answer in err, or zero when S3 did not
+// answer. A credential service's refusal is in the same chain and is not S3's answer.
+func answerStatus(err error) int {
+	var responseErr *awshttp.ResponseError
+	if errors.Is(err, domain.ErrCredentialsUnavailable) || !errors.As(err, &responseErr) {
+		return 0
+	}
+	return responseErr.HTTPStatusCode()
 }
 
 func sanitizeKeyComponent(value string, limit int, fallback string) string {

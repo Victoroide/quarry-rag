@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Victoroide/quarry-rag/internal/awsconf"
+	appconfig "github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -29,6 +33,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 )
 
@@ -303,6 +308,167 @@ func TestVerifyMapsAccessDeniedToConfigurationError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// credentialFailure is one way the credential chain can fail before S3 sees a request.
+type credentialFailure struct {
+	name   string
+	source string
+	status int
+	code   string
+	answer string
+}
+
+func credentialFailures() []credentialFailure {
+	return []credentialFailure{
+		{"sts access denied", "sts", http.StatusForbidden, "AccessDenied", "AssumeRoleWithWebIdentity"},
+		{"sts invalid token", "sts", http.StatusBadRequest, "InvalidIdentityToken", "InvalidIdentityToken"},
+		{"sts unavailable", "sts", http.StatusServiceUnavailable, "ServiceUnavailable", "ServiceUnavailable"},
+		{"sso forbidden", "sso", http.StatusForbidden, "ForbiddenException", "GetRoleCredentials"},
+		{"sso not found", "sso", http.StatusNotFound, "ResourceNotFoundException", "ResourceNotFoundException"},
+		{"sso without a cached token", "sso-no-token", 0, "", "SSO session"},
+		{"metadata service forbidden", "metadata", http.StatusForbidden, "", "StatusCode: 403"},
+		{"metadata service not found", "metadata", http.StatusNotFound, "", "StatusCode: 404"},
+		{"metadata role document with an error", "metadata", http.StatusOK, "AssumeRoleUnauthorizedAccess", "AssumeRoleUnauthorizedAccess"},
+		{"container endpoint forbidden", "container", http.StatusForbidden, "AccessDenied", "AccessDenied"},
+		{"no credential source", "none", 0, "", ""},
+	}
+}
+
+// credentialChainClient returns a client whose credentials come from the SDK chain
+// that awsconf.Load builds, with the credential service answering as tc says. Every
+// endpoint is local, and the host's AWS variables and files are replaced.
+func credentialChainClient(t *testing.T, tc credentialFailure, s3URL string) *Client {
+	t.Helper()
+	for _, name := range []string{
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+		"AWS_DEFAULT_PROFILE", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+		"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+		"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL_SSO", "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+	} {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(home, "missing-config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(home, "missing-credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+
+	credentialService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch tc.source {
+		case "metadata":
+			switch {
+			case r.URL.Path == "/latest/api/token":
+				w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+				_, _ = io.WriteString(w, "token")
+			case strings.HasSuffix(r.URL.Path, "/security-credentials/"):
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = io.WriteString(w, "role")
+				}
+			case strings.HasSuffix(r.URL.Path, "/role"):
+				_, _ = fmt.Fprintf(w, `{"Code":%q,"Message":"refused"}`, tc.code)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "sts":
+			w.Header().Set("Content-Type", "text/xml")
+			w.WriteHeader(tc.status)
+			_, _ = fmt.Fprintf(w, `<ErrorResponse><Error><Code>%s</Code><Message>refused</Message></Error></ErrorResponse>`, tc.code)
+		case "sso":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Amzn-ErrorType", tc.code)
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, `{"message":"refused"}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(tc.status)
+			_, _ = fmt.Fprintf(w, `{"code":%q,"message":"refused"}`, tc.code)
+		}
+	}))
+	t.Cleanup(credentialService.Close)
+
+	switch tc.source {
+	case "metadata":
+		t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
+		t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", credentialService.URL)
+	case "container":
+		t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentialService.URL+"/credentials")
+	case "sts":
+		token := filepath.Join(home, "token")
+		require.NoError(t, os.WriteFile(token, []byte("token"), 0o600))
+		t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
+		t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/reader")
+		t.Setenv("AWS_ENDPOINT_URL_STS", credentialService.URL)
+	case "sso", "sso-no-token":
+		// The SDK reads the cached token from a file named after the SHA-1 digest of
+		// the start URL.
+		const (
+			startURL  = "sso-portal-fixture"
+			cacheName = "a78a635bc48f9f44bebba01a74acb265d375e25c.json"
+		)
+		config := filepath.Join(home, "config")
+		profile := "[default]\nsso_start_url = " + startURL + "\nsso_region = us-east-1\nsso_account_id = 123456789012\nsso_role_name = reader\n"
+		require.NoError(t, os.WriteFile(config, []byte(profile), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", config)
+		t.Setenv("AWS_ENDPOINT_URL_SSO", credentialService.URL)
+		if tc.source == "sso" {
+			cache := filepath.Join(home, ".aws", "sso", "cache")
+			require.NoError(t, os.MkdirAll(cache, 0o700))
+			token := `{"accessToken":"token","expiresAt":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
+			require.NoError(t, os.WriteFile(filepath.Join(cache, cacheName), []byte(token), 0o600))
+		}
+	}
+
+	awsCfg, err := awsconf.Load(t.Context(), &appconfig.Config{AWSRegion: "us-east-1", AWSMaxAttempts: 1, S3Bucket: "owned-bucket"})
+	require.NoError(t, err)
+	return newClient(awsCfg, "owned-bucket", "", func(o *awss3.Options) {
+		o.BaseEndpoint = &s3URL
+		o.UsePathStyle = true
+	})
+}
+
+func TestCredentialFailuresAreNotBucketErrors(t *testing.T) {
+	for _, tc := range credentialFailures() {
+		t.Run(tc.name, func(t *testing.T) {
+			var s3Requests atomic.Int32
+			s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				s3Requests.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer s3Server.Close()
+			client := credentialChainClient(t, tc, s3Server.URL)
+
+			err := client.Verify(t.Context())
+			require.Error(t, err)
+			require.ErrorIs(t, err, domain.ErrCredentialsUnavailable)
+			require.NotErrorIs(t, err, ErrBucketUnavailable)
+			require.NotContains(t, err.Error(), "bucket unavailable")
+			require.Contains(t, err.Error(), tc.answer)
+
+			_, err = client.VersionLock(t.Context(), "documents/a/key.pdf", "version-1")
+			require.Error(t, err)
+			require.ErrorIs(t, err, domain.ErrCredentialsUnavailable)
+			require.NotErrorIs(t, err, ErrVersionNotFound)
+			require.Contains(t, err.Error(), tc.answer)
+
+			require.Zero(t, s3Requests.Load(), "a request reached S3 although no credentials were obtained")
+		})
+	}
+}
+
+func TestAnswerStatusIgnoresCredentialServices(t *testing.T) {
+	answer := func(status int) error {
+		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: errors.New("refused")}}
+	}
+	require.Zero(t, answerStatus(nil))
+	require.Zero(t, answerStatus(errors.New("connection reset")))
+	require.Equal(t, http.StatusNotFound, answerStatus(fmt.Errorf("wrapped: %w", answer(http.StatusNotFound))))
+	require.Equal(t, http.StatusServiceUnavailable, answerStatus(answer(http.StatusServiceUnavailable)))
+	require.Zero(t, answerStatus(domain.CredentialsUnavailable(answer(http.StatusForbidden))))
+	require.Zero(t, answerStatus(fmt.Errorf("get identity: %w", domain.CredentialsUnavailable(answer(http.StatusNotFound)))))
 }
 
 func TestUploadSanitizesKey(t *testing.T) {
