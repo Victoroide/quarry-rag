@@ -577,6 +577,13 @@ func dockerStageRootCommands(dockerfile, name string) ([][]string, bool) {
 	return nil, false
 }
 
+// makeRecipesKnown reports whether make runs target's recipe as this reader
+// reads it: with a known shell and with no other rule that may give target a
+// recipe.
+func makeRecipesKnown(makefile, target string) bool {
+	return makefileShellKnown(makefile) && !makefileRuleAmbiguous(makefile, target)
+}
+
 // makeTargetRootCommands returns the commands of target's recipe that run in
 // the repository root. make runs each recipe line in its own shell, which
 // starts in the root, unless the makefile declares .ONESHELL. When make may
@@ -592,7 +599,7 @@ func makeTargetRootCommands(makefile, target string) ([][]string, bool) {
 	}
 	dir := "."
 	_, controlled := makefileControlAssignment(makefile)
-	if controlled || !makefileShellKnown(makefile) || makefileRuleAmbiguous(makefile, target) {
+	if controlled || !makeRecipesKnown(makefile, target) {
 		dir = ""
 	}
 	var commands []stepCommand
@@ -1816,6 +1823,33 @@ func TestCheckQuotedCommands(t *testing.T) {
 		{name: "a case arm that sets nothing", scripts: []string{"case x in x) true;; esac; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
 		{name: "a case on a substitution that sets nothing", scripts: []string{"case $(go env GOOS) in linux) true;; esac; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
 		{name: "a make variable in a script that runs no make", scripts: []string{"MAKEFLAGS=-n go vet ./... ./.github/scripts/testreport"}, makefile: makefile, wantGates: []string{"vet"}},
+		{
+			name:        "a quoted make target under a shell other than sh or bash",
+			scripts:     []string{"make vet"},
+			makefile:    "SHELL := /bin/zsh\n" + makefile,
+			wantProblem: "the Makefile's shell may run other code first or nothing at all",
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "a quoted make target under shell flags that run nothing",
+			scripts:     []string{"make vet"},
+			makefile:    ".SHELLFLAGS := -nc\n" + makefile,
+			wantProblem: "the Makefile's shell may run other code first or nothing at all",
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:        "a quoted make target under a bash startup file",
+			scripts:     []string{"make vet"},
+			makefile:    "SHELL := /bin/bash\nexport BASH_ENV := benv\n" + makefile,
+			wantProblem: "the Makefile's shell may run other code first or nothing at all",
+			wantNoGates: []string{"vet"},
+		},
+		{
+			name:      "guard: a quoted make target under bash",
+			scripts:   []string{"make vet"},
+			makefile:  "SHELL := /bin/bash\n" + makefile,
+			wantGates: []string{"vet"},
+		},
 	}
 	for _, quoted := range []string{
 		"make -n vet",

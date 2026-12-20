@@ -692,11 +692,17 @@ func makeTakesNumberWord(word, name string) bool {
 // targets it names. Problems report an unknown target, a target that runs
 // itself, a make call that reads another directory or makefile and a make
 // control variable set by a recipe or by the makefile. A recipe that sets one
-// has no commands, and neither has any target of a makefile that sets one.
+// has no commands, and neither has any target of a makefile that sets one. A
+// makefile whose shell makefileShellKnown cannot vouch for is a problem, led by
+// the shell, and none of its commands is returned; a control variable that also
+// makes the shell unknown is reported once, as the control variable.
 func makeTargetCommands(makefile, target string) (commands [][]string, problems []string) {
 	commands, problems = expandMakeTarget(makefile, target, nil)
 	if name, found := makefileControlAssignment(makefile); found {
 		return nil, append(problems, "the Makefile "+controlVariableProblem(name))
+	}
+	if !makefileShellKnown(makefile) {
+		return nil, append([]string{"the Makefile's shell may run other code first or nothing at all"}, problems...)
 	}
 	return commands, problems
 }
@@ -1129,6 +1135,19 @@ func makeLineAssignment(line string) (name, operator, value string, ok bool) {
 // assigned.
 var makeConditionals = []string{"ifeq", "ifneq", "ifdef", "ifndef", "else", "endif"}
 
+// makeLineIsRuleOrConditional reports whether line is a rule line or a
+// conditional directive, whose "=" and "$" are no assignment: a rule line
+// holds a recipe or prerequisites, and a conditional compares its arguments.
+func makeLineIsRuleOrConditional(line string) bool {
+	head, _, _ := strings.Cut(line, "#")
+	words := strings.Fields(head)
+	if len(words) > 0 && slices.Contains(makeConditionals, words[0]) {
+		return true
+	}
+	_, _, _, _, rule := makefileRuleParts(line)
+	return rule
+}
+
 // makefileAssignedNames returns the names that a makefile line assigns, for
 // every target or for some, defines, exports or unexports.
 func makefileAssignedNames(line string) []string {
@@ -1137,7 +1156,7 @@ func makefileAssignedNames(line string) []string {
 	}
 	head, _, _ := strings.Cut(line, "#")
 	words := strings.Fields(head)
-	if _, _, _, _, rule := makefileRuleParts(line); rule || len(words) == 0 || slices.Contains(makeConditionals, words[0]) {
+	if len(words) == 0 || makeLineIsRuleOrConditional(line) {
 		return nil
 	}
 	if name, _, _, ok := makeLineAssignment(line); ok {
@@ -1189,6 +1208,9 @@ func makefileShellKnown(makefile string) bool {
 			if name == "SHELL" || name == ".SHELLFLAGS" || strings.Contains(name, "$") {
 				return false
 			}
+		}
+		if makeLineIsRuleOrConditional(line) {
+			continue
 		}
 		name, operator, value, ok := makeLineAssignment(line)
 		if !ok {
@@ -1921,7 +1943,7 @@ func TestMakeTargetCommandsRefuseControlVariables(t *testing.T) {
 		{name: "a plain export", makefile: "export FUZZTIME\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a bare export", makefile: "export\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a conditional that compares with =", makefile: "ifneq ($(FUZZTIME),a=b)\nendif\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
-		{name: "shell settings", makefile: "SHELL := /bin/bash\n.SHELLFLAGS := -ec\nBASH_ENV := x\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "shell settings", makefile: "SHELL := /bin/bash\n.SHELLFLAGS := -ec\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a commented assignment", makefile: "# MAKEFLAGS=-n\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "an inline recipe", makefile: "other: ; $(GO) x=1\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a recipe with a case arm that sets nothing", makefile: "ci:\n\tcase x in x) true;; esac; $(MAKE) vet\nvet:\n\tgo vet ./...\n"},
@@ -1942,6 +1964,39 @@ func TestMakeTargetCommandsRefuseControlVariables(t *testing.T) {
 			require.Len(t, problems, 1)
 			require.Contains(t, problems[0], "sets "+tt.wantVariable+", which the guard does not read")
 			require.Zero(t, matched, "a recipe that make may not run is credited")
+		})
+	}
+}
+
+func TestMakeTargetCommandsRefuseAnUnknownShell(t *testing.T) {
+	const shellProblem = "the Makefile's shell may run other code first or nothing at all"
+	for _, tt := range []struct {
+		name     string
+		makefile string
+		want     []string
+	}{
+		{name: "a bash startup file", makefile: "SHELL := /bin/bash\nexport BASH_ENV := benv\nvet:\n\tgo vet ./...\n", want: []string{shellProblem}},
+		{name: "shell flags that run nothing", makefile: ".SHELLFLAGS := -nc\nvet:\n\tgo vet ./...\n", want: []string{shellProblem}},
+		{
+			name:     "an unknown shell keeps the other problems in order",
+			makefile: "SHELL := /bin/zsh\nvet:\n\tgo vet ./...\nvet:\n\tgo vet ./x\n",
+			want:     []string{shellProblem, `make target "vet" may run a recipe from another rule`},
+		},
+		{
+			name:     "an unknown target is still reported",
+			makefile: "SHELL := /bin/zsh\nlint:\n\tgolangci-lint run\n",
+			want:     []string{shellProblem, `unknown make target "vet"`},
+		},
+		{
+			name:     "a control variable is the one problem when it also makes the shell unknown",
+			makefile: ".RECIPEPREFIX := >\nvet:\n\tgo vet ./...\n",
+			want:     []string{"the Makefile sets .RECIPEPREFIX, which the guard does not read"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commands, problems := makeTargetCommands(tt.makefile, "vet")
+			require.Empty(t, commands)
+			require.Equal(t, tt.want, problems)
 		})
 	}
 }
@@ -2174,6 +2229,18 @@ func TestMakeTargetCommands(t *testing.T) {
 			makefile:     "vet: lint\nvet:\n\tgo vet ./...\nlint:\n\tgolangci-lint run ./...\n",
 			target:       "vet",
 			wantCommands: [][]string{words("golangci-lint run ./..."), words("go vet ./...")},
+		},
+		{
+			name:        "a shell other than sh or bash is a problem",
+			makefile:    "SHELL := /bin/zsh\nvet:\n\tgo vet ./...\n",
+			target:      "vet",
+			wantProblem: "the Makefile's shell may run other code first or nothing at all",
+		},
+		{
+			name:        "an unknown shell keeps the other problems",
+			makefile:    "SHELL := /bin/zsh\nvet:\n\tgo vet ./...\nvet:\n\tgo vet ./x\n",
+			target:      "vet",
+			wantProblem: `make target "vet" may run a recipe from another rule`,
 		},
 		{
 			name:         "a repeated prerequisite runs once",
