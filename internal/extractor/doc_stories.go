@@ -71,30 +71,32 @@ const (
 	maxDOCPLCEntries  = 1_000_000
 )
 
-func (idx docStoryIndex) read(ctx context.Context, table []byte, fib docFIB, pieces docPieces) ([]byte, error) {
+// read returns the validated index of the story boundaries and the list of the
+// references to the stories, which is empty when the document has none.
+func (idx docStoryIndex) read(ctx context.Context, table []byte, fib docFIB, pieces docPieces) (plc, refs []byte, err error) {
 	part := fib.parts[idx.part]
 	plc, ok := fib.tableRange(table, idx.textPair)
 	if !ok {
-		return nil, errDOCCorrupt
+		return nil, nil, errDOCCorrupt
 	}
 	if err := validateDOCStoryPLC(ctx, plc, part.end-part.start, idx.part == docHeader); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if idx.part == docHeader && part.start != part.end {
 		if err := validateDOCPageStories(ctx, table, plc, fib, pieces); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if idx.refSize != 0 {
-		refs, ok := fib.tableRange(table, idx.refPair)
+		refs, ok = fib.tableRange(table, idx.refPair)
 		if !ok {
-			return nil, errDOCCorrupt
+			return nil, nil, errDOCCorrupt
 		}
 		if err := idx.validateReferences(ctx, refs, max(0, len(plc)/4-2), fib.parts[docBody].end, pieces); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return plc, nil
+	return plc, refs, nil
 }
 
 func validateDOCStoryPLC(ctx context.Context, plc []byte, length uint32, headers bool) error {
@@ -210,17 +212,24 @@ func (idx docStoryIndex) validateReferences(ctx context.Context, refs []byte, st
 	return nil
 }
 
-func (pieces docPieces) codeUnit(cp uint32) uint16 {
+// byteOffset returns where the character at cp starts and its width.
+func (pieces docPieces) byteOffset(cp uint32) (offset, width uint64) {
 	i := pieces.firstPiece(cp)
-	offset, width := pieces.location(i)
-	offset += width * uint64(cp-pieces.cp(i))
+	offset, width = pieces.location(i)
+	return offset + width*uint64(cp-pieces.cp(i)), width
+}
+
+func (pieces docPieces) codeUnit(cp uint32) uint16 {
+	offset, width := pieces.byteOffset(cp)
 	if width == 1 {
 		return uint16(pieces.word[offset])
 	}
 	return binary.LittleEndian.Uint16(pieces.word[offset:])
 }
 
-func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRange, pieces docPieces, scripts []docScriptRun, selected DOCStories, decodedBytes *int, out *docStoryOutput) error {
+// extract adds the selected stories of a part to out. It skips a story whose
+// reference in refs is deleted.
+func (idx docStoryIndex) extract(ctx context.Context, plc, refs []byte, part docCPRange, pieces docPieces, formats []docFormatRun, selected DOCStories, decodedBytes *int, out *docStoryOutput) error {
 	if part.start == part.end {
 		return nil
 	}
@@ -251,7 +260,12 @@ func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRang
 		if start == end {
 			continue
 		}
-		raw, changes, err := pieces.decode(ctx, docCPRange{start, end}, scripts, decodedBytes)
+		if len(refs) != 0 {
+			if offset, _ := pieces.byteOffset(docUint32(refs, i)); docDeletedAt(formats, offset) {
+				continue
+			}
+		}
+		raw, changes, err := pieces.decode(ctx, docCPRange{start, end}, formats, decodedBytes)
 		if err != nil {
 			return err
 		}
@@ -273,8 +287,8 @@ func (idx docStoryIndex) extract(ctx context.Context, plc []byte, part docCPRang
 }
 
 // trimDOCMark removes the one-byte mark that starts a story and moves the
-// alignment changes with the text after it.
-func trimDOCMark(raw string, changes []docAlignChange, mark uint16) (string, []docAlignChange) {
+// format changes with the text after it.
+func trimDOCMark(raw string, changes []docFormatChange, mark uint16) (string, []docFormatChange) {
 	text, found := strings.CutPrefix(raw, string(rune(mark)))
 	if !found {
 		return raw, changes

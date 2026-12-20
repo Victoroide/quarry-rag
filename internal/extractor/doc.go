@@ -68,12 +68,12 @@ func (e *docExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 	if err != nil {
 		return "", err
 	}
-	scripts, err := readDOCScripts(ctx, wordData, tableData, fib)
+	formats, err := readDOCFormatRuns(ctx, wordData, tableData, fib)
 	if err != nil {
 		return "", err
 	}
 	var decodedBytes int
-	raw, changes, err := pieces.decode(ctx, fib.parts[docBody], scripts, &decodedBytes)
+	raw, changes, err := pieces.decode(ctx, fib.parts[docBody], formats, &decodedBytes)
 	if err != nil {
 		return "", err
 	}
@@ -84,11 +84,11 @@ func (e *docExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 	out := docStoryOutput{body: body, size: len(body)}
 	if fib.withStories {
 		for _, idx := range docStoryIndexes {
-			stories, err := idx.read(ctx, tableData, fib, pieces)
+			stories, refs, err := idx.read(ctx, tableData, fib, pieces)
 			if err != nil {
 				return "", err
 			}
-			if err := idx.extract(ctx, stories, fib.parts[idx.part], pieces, scripts, e.stories, &decodedBytes, &out); err != nil {
+			if err := idx.extract(ctx, stories, refs, fib.parts[idx.part], pieces, formats, e.stories, &decodedBytes, &out); err != nil {
 				return "", err
 			}
 		}
@@ -370,27 +370,28 @@ func (pieces docPieces) firstPiece(cp uint32) int {
 	return sort.Search(pieces.count, func(i int) bool { return pieces.cp(i+1) > cp })
 }
 
-// docAlignChange is an offset in decoded text where the alignment changes to
-// align. Text starts at the baseline.
-type docAlignChange struct {
+// docFormatChange is an offset in decoded text where the format changes. Text
+// starts with the zero format.
+type docFormatChange struct {
 	offset uint32
-	align  wordAlign
+	docFormat
 }
 
 // docTextDecoder collects the text of consecutive pieces.
 type docTextDecoder struct {
 	text         strings.Builder
-	changes      []docAlignChange
+	changes      []docFormatChange
 	pending      uint16 // High surrogate at the end of the last part.
 	decodedBytes *int
 	compressed   *encoding.Decoder
 	utf16        *encoding.Decoder
 }
 
-// decode returns the text of span and the points where the alignment set by
-// scripts changes. It splits each piece at the boundaries of the script runs, and
-// a character that contains a boundary keeps the alignment of its first byte.
-func (pieces docPieces) decode(ctx context.Context, span docCPRange, scripts []docScriptRun, decodedBytes *int) (string, []docAlignChange, error) {
+// decode returns the text of span, including deleted text, and the points where
+// the format set by formats changes. It splits each piece at the boundaries of the
+// format runs, and a character that contains a boundary keeps the format of its
+// first byte.
+func (pieces docPieces) decode(ctx context.Context, span docCPRange, formats []docFormatRun, decodedBytes *int) (string, []docFormatChange, error) {
 	if int64(*decodedBytes)+int64(span.end-span.start) > domain.MaxContentBytes {
 		return "", nil, ErrContentTooLarge
 	}
@@ -413,26 +414,26 @@ func (pieces docPieces) decode(ctx context.Context, span docCPRange, scripts []d
 		}
 		offset, width := pieces.location(i)
 		from, to := offset+width*uint64(start-cp), offset+width*uint64(end-cp)
-		next := sort.Search(len(scripts), func(i int) bool { return uint64(scripts[i].end) > from })
+		next := sort.Search(len(formats), func(i int) bool { return uint64(formats[i].end) > from })
 		for from < to {
 			if err := ctx.Err(); err != nil {
 				return "", nil, err
 			}
-			align, boundary := wordBaseline, to
-			for next < len(scripts) && uint64(scripts[next].end) <= from {
+			format, boundary := docFormat{}, to
+			for next < len(formats) && uint64(formats[next].end) <= from {
 				next++
 			}
-			if next < len(scripts) {
-				run := scripts[next]
+			if next < len(formats) {
+				run := formats[next]
 				if uint64(run.start) <= from {
-					align, boundary = run.align, uint64(run.end)
+					format, boundary = run.docFormat, uint64(run.end)
 				} else {
 					boundary = uint64(run.start)
 				}
 			}
 			boundary += (boundary - from) % width
 			boundary = min(boundary, to)
-			if err := out.write(pieces.word[from:boundary], width, align); err != nil {
+			if err := out.write(pieces.word[from:boundary], width, format); err != nil {
 				return "", nil, err
 			}
 			from = boundary
@@ -444,8 +445,8 @@ func (pieces docPieces) decode(ctx context.Context, span docCPRange, scripts []d
 	return out.text.String(), out.changes, nil
 }
 
-// write decodes part, which holds whole characters of width bytes in align.
-func (d *docTextDecoder) write(part []byte, width uint64, align wordAlign) error {
+// write decodes part, which holds whole characters of width bytes in format.
+func (d *docTextDecoder) write(part []byte, width uint64, format docFormat) error {
 	if d.pending != 0 {
 		r := utf8.RuneError
 		if width == 2 {
@@ -462,14 +463,14 @@ func (d *docTextDecoder) write(part []byte, width uint64, align wordAlign) error
 	if len(part) == 0 {
 		return nil
 	}
-	current := wordBaseline
+	var current docFormat
 	if len(d.changes) > 0 {
-		current = d.changes[len(d.changes)-1].align
+		current = d.changes[len(d.changes)-1].docFormat
 	}
-	if align != current {
+	if format != current {
 		// The text limit keeps the offset far below the mask.
 		offset := uint32(d.text.Len() & math.MaxInt32)
-		d.changes = append(d.changes, docAlignChange{offset: offset, align: align})
+		d.changes = append(d.changes, docFormatChange{offset: offset, docFormat: format})
 	}
 	decoder := d.compressed
 	if width == 2 {
@@ -507,12 +508,15 @@ func (d *docTextDecoder) flush(r rune) error {
 }
 
 // cleanDOCText returns the visible text with its paragraphs and cells. changes
-// holds the points where the alignment of text changes. Where the alignment of
+// holds the points where the format of text changes. Where the alignment of
 // visible text changes, it writes the scriptMark, or a space between two digits.
-func cleanDOCText(ctx context.Context, text string, changes []docAlignChange, completeFields bool) (string, error) {
+// Deleted text is not visible, but its field characters and cell marks still
+// count, so a field never shows its instruction and neighboring cells never join.
+func cleanDOCText(ctx context.Context, text string, changes []docFormatChange, completeFields bool) (string, error) {
 	var result strings.Builder
 	var last rune // Last rune written, with the alignment it has.
-	align, lastAlign := wordBaseline, wordBaseline
+	var format docFormat
+	lastAlign := wordBaseline
 	var fields []bool
 	hidden := 0
 	paragraphBreak := false
@@ -525,7 +529,7 @@ func cleanDOCText(ctx context.Context, text string, changes []docAlignChange, co
 			nextContextCheck = offset + 4096
 		}
 		for len(changes) > 0 && int(changes[0].offset) <= offset {
-			align = changes[0].align
+			format = changes[0].docFormat
 			changes = changes[1:]
 		}
 		switch character {
@@ -553,6 +557,17 @@ func cleanDOCText(ctx context.Context, text string, changes []docAlignChange, co
 			continue
 		}
 		if hidden > 0 {
+			continue
+		}
+		if format.deleted && character != 0x07 {
+			// A deleted paragraph mark or break joins two paragraphs. It still
+			// separates them when the next mark ends a cell, because the second one
+			// can be in a table and the first one before it.
+			if character == 0x0D || character == 0x0C {
+				rest := text[offset+1:]
+				next := strings.IndexAny(rest, "\r\f\a")
+				paragraphBreak = paragraphBreak || result.Len() > 0 && next >= 0 && rest[next] == 0x07
+			}
 			continue
 		}
 		switch character {
@@ -584,8 +599,8 @@ func cleanDOCText(ctx context.Context, text string, changes []docAlignChange, co
 				character = ' '
 			}
 		}
-		if align != lastAlign {
-			mark := scriptMark(align, last, character)
+		if format.align != lastAlign {
+			mark := scriptMark(format.align, last, character)
 			if mark == 0 && unicode.IsDigit(last) && unicode.IsDigit(character) {
 				mark = ' '
 			}
@@ -594,7 +609,7 @@ func cleanDOCText(ctx context.Context, text string, changes []docAlignChange, co
 			}
 		}
 		result.WriteRune(character)
-		last, lastAlign = character, align
+		last, lastAlign = character, format.align
 		if err := checkTextLimit(result.Len()); err != nil {
 			return "", err
 		}

@@ -175,6 +175,74 @@ func TestDOCReferenceMarks(t *testing.T) {
 	}
 }
 
+func TestDOCDeletedReferences(t *testing.T) {
+	// The footnotes are referenced by the first automatic mark and by the star,
+	// a custom mark. The comment and the endnote follow the first footnote.
+	const (
+		body       = "Body €\x02\x05\x02*!\r"
+		firstNote  = "\x02First note\r"
+		secondNote = "*Second note\r"
+
+		footnoteAt, commentAt, endnoteAt, customAt = 6, 7, 8, 9
+
+		first    = "\n\nFootnotes\nFirst note"
+		second   = "\n\n*Second note"
+		endnotes = "\n\nEndnotes\n末尾 Endnote"
+		comments = "\n\nComments\nPrivate comment"
+	)
+	for _, tc := range []struct {
+		name         string
+		deleted      []int
+		deletedNote  bool
+		noReferences bool
+		want         string
+	}{
+		{name: "none", want: "Body €   *!" + first + second + endnotes + comments},
+		{name: "footnote", deleted: []int{footnoteAt}, want: "Body €  *!\n\nFootnotes\n*Second note" + endnotes + comments},
+		{name: "custom mark", deleted: []int{customAt}, want: "Body €   !" + first + endnotes + comments},
+		{name: "both footnotes", deleted: []int{footnoteAt, customAt}, want: "Body €  !" + endnotes + comments},
+		{name: "comment", deleted: []int{commentAt}, want: "Body €  *!" + first + second + endnotes},
+		{name: "endnote", deleted: []int{endnoteAt}, want: "Body €  *!" + first + second + comments},
+		{name: "every reference", deleted: []int{footnoteAt, commentAt, endnoteAt, customAt}, want: "Body €!"},
+		{name: "text of a note with a live reference", deletedNote: true, want: "Body €   *!\n\nFootnotes\n*Second note" + endnotes + comments},
+		{name: "no reference lists", deleted: []int{footnoteAt, commentAt, endnoteAt, customAt}, noReferences: true,
+			want: "Body €!" + first + second + endnotes + comments},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			word, table := docStoriesStreams(t, body, firstNote+secondNote)
+			table = appendDOCFixturePLC(t, word, table, 3, 0, docFixtureSize(t, len(firstNote)), docFixtureSize(t, len(firstNote+secondNote)), 0xffffffff)
+			if tc.noReferences {
+				binary.LittleEndian.PutUint32(word[0x9A+8*4+4:], 0)
+			} else {
+				table = appendDOCFixtureTable(t, word, table, 2, []byte{footnoteAt, 0, 0, 0, customAt, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0})
+				table = appendDOCFixtureTable(t, word, table, 46, []byte{endnoteAt, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1, 0})
+			}
+
+			var offsets []uint32
+			var modifiers [][]byte
+			deleteBytes := func(start, size int) {
+				offsets = append(offsets, docFixtureSize(t, start), docFixtureSize(t, start+size))
+				modifiers = append(modifiers, docMarkDeleted(1), nil)
+			}
+			for _, cp := range tc.deleted {
+				deleteBytes(0x800+cp, 1)
+			}
+			if tc.deletedNote {
+				note := docUnicodePiece("First note").data
+				deleteBytes(bytes.Index(word, note), len(note))
+			}
+			if len(offsets) > 0 {
+				word, table = appendDOCProperties(t, word, table, append(offsets, docFixtureSize(t, len(word))), modifiers)
+				binary.LittleEndian.PutUint32(word[0x40:], docFixtureSize(t, len(word)))
+			}
+			got, err := NewWithDOCStories(FileTypeDOC, mustDOCStories(t, "footnotes,endnotes,comments")).Extract(t.Context(), bytes.NewReader(docStoriesCFB(t, word, table)))
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func FuzzDOCStoryPLC(f *testing.F) {
 	word, table := docStoriesStreams(f, "Body €\x02\x05!\r", "\x02Footnote café\r")
 	fib, err := readDOCFIB(word, true)
@@ -187,6 +255,7 @@ func FuzzDOCStoryPLC(f *testing.F) {
 		f.Fatal(err)
 	}
 	selected := mustDOCStories(f, "footnotes,endnotes,headers,footers,comments")
+	formats := []docFormatRun{{start: 0x800, end: 0x807, docFormat: docFormat{deleted: true}}}
 	f.Add(table)
 	f.Add(table[:len(table)-1])
 	f.Fuzz(func(t *testing.T, table []byte) {
@@ -197,11 +266,11 @@ func FuzzDOCStoryPLC(f *testing.F) {
 		var decodedBytes int
 		var out docStoryOutput
 		for _, index := range docStoryIndexes {
-			storyPLC, err := index.read(t.Context(), table, fib, pieces)
+			storyPLC, refs, err := index.read(t.Context(), table, fib, pieces)
 			if err != nil {
 				return
 			}
-			if err := index.extract(t.Context(), storyPLC, fib.parts[index.part], pieces, nil, selected, &decodedBytes, &out); err != nil {
+			if err := index.extract(t.Context(), storyPLC, refs, fib.parts[index.part], pieces, formats, selected, &decodedBytes, &out); err != nil {
 				return
 			}
 		}

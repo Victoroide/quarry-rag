@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"iter"
+	"sort"
 )
 
-// maxDOCScriptRuns bounds the script runs kept for a document, at 12 bytes each.
-const maxDOCScriptRuns = 1 << 20
+// maxDOCFormatRuns bounds the format runs kept for a document, at 12 bytes each.
+const maxDOCFormatRuns = 1 << 20
 
 const (
 	docPropertyPageSize = 512
@@ -18,41 +19,56 @@ const (
 
 // Property modifiers (Sprm).
 const (
+	docModifierDeleted         = 0x0800 // sprmCFRMarkDel
 	docModifierScript          = 0x2A48 // sprmCIss
 	docModifierTableDefinition = 0xD608 // sprmTDefTable
 	docModifierTabChanges      = 0xC615 // sprmPChgTabs
 )
 
-// docScriptRun is text set as a superscript or subscript. The offsets are byte
-// offsets in the WordDocument stream.
-type docScriptRun struct {
-	start, end uint32
-	align      wordAlign
+// docFormat holds the character properties that change the extracted text. The
+// zero value is current text at the baseline.
+type docFormat struct {
+	align   wordAlign
+	deleted bool // Removed by a tracked change that was not accepted.
 }
 
-// readDOCScripts returns the script runs of the document, sorted by offset, or
+// docFormatRun is text with a format other than the zero value. The offsets are
+// byte offsets in the WordDocument stream.
+type docFormatRun struct {
+	start, end uint32
+	docFormat
+}
+
+// readDOCFormatRuns returns the format runs of the document, sorted by offset, or
 // none when the property data cannot be read. Only a context error is returned.
-func readDOCScripts(ctx context.Context, word, table []byte, fib docFIB) ([]docScriptRun, error) {
-	var runs []docScriptRun
+func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]docFormatRun, error) {
+	var runs []docFormatRun
 	ok, err := readDOCCharacterRuns(ctx, word, table, fib, func(start, end uint32, modifiers []byte) bool {
-		align := docScriptAlignment(modifiers)
-		if align == wordBaseline || start == end {
+		format := readDOCFormat(modifiers)
+		if format == (docFormat{}) || start == end {
 			return true
 		}
-		if last := len(runs) - 1; last >= 0 && runs[last].end == start && runs[last].align == align {
+		if last := len(runs) - 1; last >= 0 && runs[last].end == start && runs[last].docFormat == format {
 			runs[last].end = end
 			return true
 		}
-		if len(runs) == maxDOCScriptRuns {
+		if len(runs) == maxDOCFormatRuns {
 			return false
 		}
-		runs = append(runs, docScriptRun{start: start, end: end, align: align})
+		runs = append(runs, docFormatRun{start: start, end: end, docFormat: format})
 		return true
 	})
 	if err != nil || !ok {
 		return nil, err
 	}
 	return runs, nil
+}
+
+// docDeletedAt reports whether the character that starts at a byte offset of the
+// WordDocument stream is deleted.
+func docDeletedAt(runs []docFormatRun, offset uint64) bool {
+	i := sort.Search(len(runs), func(i int) bool { return uint64(runs[i].end) > offset })
+	return i < len(runs) && uint64(runs[i].start) <= offset && runs[i].deleted
 }
 
 // readDOCCharacterRuns calls visit for each run of character properties, sorted
@@ -128,24 +144,29 @@ func readDOCPropertyPage(page []byte, previous uint32, visit func(start, end uin
 	return start, true
 }
 
-// docScriptAlignment returns the alignment that the modifiers set. The last one
-// counts, and an unknown value is the baseline.
-func docScriptAlignment(modifiers []byte) wordAlign {
-	align := wordBaseline
+// readDOCFormat returns the format that the modifiers set. The last modifier of
+// each property counts. An unknown alignment is the baseline. The deletion mark is
+// a toggle that can also name the value of the style or its opposite. Styles are
+// not read, so their value is "not deleted".
+func readDOCFormat(modifiers []byte) docFormat {
+	var format docFormat
 	for modifier, operand := range docModifiers(modifiers) {
-		if modifier != docModifierScript {
-			continue
-		}
-		switch operand[0] {
-		case 1:
-			align = wordSuperscript
-		case 2:
-			align = wordSubscript
-		default:
-			align = wordBaseline
+		switch modifier {
+		case docModifierDeleted:
+			const on, oppositeOfStyle = 0x01, 0x81
+			format.deleted = operand[0] == on || operand[0] == oppositeOfStyle
+		case docModifierScript:
+			switch operand[0] {
+			case 1:
+				format.align = wordSuperscript
+			case 2:
+				format.align = wordSubscript
+			default:
+				format.align = wordBaseline
+			}
 		}
 	}
-	return align
+	return format
 }
 
 // docModifiers yields each modifier with its operand, without the size byte of a
