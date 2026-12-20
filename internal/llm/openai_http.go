@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -101,11 +103,32 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 	return response, nil
 }
 
+// maxRetryAfter is the longest wait read from Retry-After. A longer value, or one
+// too large to represent, means at least this long.
+const maxRetryAfter = (1 << 31) * time.Second
+
+// retryAfter reads the Retry-After header, in seconds or as an HTTP date. A missing,
+// invalid or past value is zero.
+func retryAfter(header http.Header, now time.Time) time.Duration {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		if err != nil || seconds >= uint64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return min(max(0, at.Sub(now)), maxRetryAfter)
+	}
+	return 0
+}
+
 func openAIStatusError(ctx context.Context, response *http.Response, embeddingErrors bool) error {
 	code := response.StatusCode
 	switch code {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.ErrUpstreamThrottled)
+		// The text does not change with the wait, because ingestion stores it as a reason.
+		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.UpstreamThrottled(retryAfter(response.Header, time.Now())))
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.ErrUpstreamTimeout)
 	}
