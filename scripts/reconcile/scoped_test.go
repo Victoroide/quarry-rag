@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	pineconestore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/google/uuid"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
@@ -98,6 +99,9 @@ type scopedFakeIndex struct {
 	namespace   string
 	afterFetch  func(*pinecone.FetchVectorsResponse) (*pinecone.FetchVectorsResponse, error)
 	afterUpdate func()
+	// refuseOver, when positive, refuses a fetch of more IDs as the client
+	// refuses a reply over its receive limit.
+	refuseOver int
 }
 
 func (i *scopedFakeIndex) add(doc pgstore.BackfillDocument) {
@@ -134,6 +138,9 @@ func (i *scopedFakeIndex) add(doc pgstore.BackfillDocument) {
 
 func (i *scopedFakeIndex) FetchVectors(_ context.Context, ids []string) (*pinecone.FetchVectorsResponse, error) {
 	i.fetches = append(i.fetches, ids)
+	if i.refuseOver > 0 && len(ids) > i.refuseOver {
+		return nil, supersededTestSizeError()
+	}
 	res := &pinecone.FetchVectorsResponse{Namespace: i.namespace, Vectors: map[string]*pinecone.Vector{}}
 	for _, id := range ids {
 		fields, ok := i.vectors[id]
@@ -737,5 +744,48 @@ func FuzzHostedChunkBinding(f *testing.F) {
 		parsed, err := uuid.Parse(candidate)
 		want := (len(candidate) == 32 || len(candidate) == 36) && err == nil && parsed == id
 		require.Equal(t, want, matchesHostedChunkID(candidate, compact))
+	})
+}
+
+func TestScopedBackfillSplitsOversizedFetches(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mismatch int
+		want     bool
+	}{
+		{name: "all chunks match", mismatch: -1, want: true},
+		{name: "mismatch in the right half", mismatch: 75},
+		{name: "mismatch in the left half", mismatch: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := scopedManifest(1, 100)
+			ids := doc.Hosted.VectorIDs
+			idx := &scopedFakeIndex{refuseOver: 50}
+			idx.add(doc)
+			if tc.mismatch >= 0 {
+				idx.vectors[ids[tc.mismatch]]["chunk_index"] = float64(tc.mismatch - 1)
+			}
+			intact, err := hostedVectors{idx: idx, dimensions: scopedFixtureDimensions}.matches(t.Context(), doc, ids, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, intact)
+			require.Equal(t, [][]string{ids, ids[:50], ids[50:]}, idx.fetches)
+		})
+	}
+	t.Run("oversized record", func(t *testing.T) {
+		doc := scopedManifest(1, 2)
+		idx := &scopedFakeIndex{}
+		idx.add(doc)
+		var fetches int
+		idx.afterFetch = func(*pinecone.FetchVectorsResponse) (*pinecone.FetchVectorsResponse, error) {
+			fetches++
+			return nil, supersededTestSizeError()
+		}
+		intact, err := hostedVectors{idx: idx, dimensions: scopedFixtureDimensions}.matches(t.Context(), doc, doc.Hosted.VectorIDs, false)
+		require.False(t, intact)
+		require.ErrorIs(t, err, pineconestore.ErrFetchRecordTooLarge)
+		require.ErrorContains(t, err, "fetch vectors: ")
+		require.NotContains(t, err.Error(), "-page")
+		require.Equal(t, [][]string{doc.Hosted.VectorIDs, doc.Hosted.VectorIDs[:1]}, idx.fetches)
+		require.Equal(t, 2, fetches)
 	})
 }

@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
-	"strconv"
 
+	pcstore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -40,32 +39,30 @@ func fetchSupersededOwners(ctx context.Context, index vectorIndex, ids []string,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	response, err := index.FetchVectors(ctx, ids)
-	if err != nil {
-		if !isFetchReceiveSizeError(err) {
-			return fmt.Errorf("fetch active vector metadata: %w", err)
-		}
-		if len(ids) == 1 {
-			return fmt.Errorf("fetch active vector metadata for %q exceeds the receive limit even by itself (reducing -page cannot help this record): %w", ids[0], err)
-		}
-		middle := len(ids) / 2
-		if err := fetchSupersededOwners(ctx, index, ids[:middle], owners); err != nil {
+	err := pcstore.FetchVectorsSplit(ctx, index.FetchVectors, ids, func(_ int, part []string, response *pinecone.FetchVectorsResponse) error {
+		if err := validateExactVectorFetch(response, part); err != nil {
 			return err
 		}
-		return fetchSupersededOwners(ctx, index, ids[middle:], owners)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := validateExactVectorFetch(response, ids); err != nil {
-		return err
-	}
-	for id, vector := range response.Vectors {
-		if doc := supersededVectorDocument(id, vector); doc != "" {
-			owners[id] = doc
+		for id, vector := range response.Vectors {
+			if doc := supersededVectorDocument(id, vector); doc != "" {
+				owners[id] = doc
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("fetch active vector metadata: %w", pageFetchError(err))
 	}
 	return nil
+}
+
+// pageFetchError adds to the error for a record that is too large to fetch by
+// itself that a smaller -page cannot help. Other errors are unchanged.
+func pageFetchError(err error) error {
+	if errors.Is(err, pcstore.ErrFetchRecordTooLarge) {
+		return fmt.Errorf("reducing -page cannot help this record: %w", err)
+	}
+	return err
 }
 
 func validateExactVectorFetch(response *pinecone.FetchVectorsResponse, ids []string) error {
@@ -82,34 +79,4 @@ func validateExactVectorFetch(response *pinecone.FetchVectorsResponse, ids []str
 		}
 	}
 	return nil
-}
-
-// These diagnostics and the default 4 MiB receive limit follow grpc-go v1.85.0.
-// TestSupersededFetchPageSplitsByReceiveSize checks the SDK transport contract.
-const supersededFetchReceiveLimit = 4 * 1024 * 1024
-
-var (
-	supersededFetchSizeWithLength = regexp.MustCompile(`^grpc: (?:received message|message after decompression) larger than max \(([1-9][0-9]*) vs\. ([1-9][0-9]*)\)$`)
-	supersededFetchSizeLimitOnly  = regexp.MustCompile(`^grpc: received message after decompression larger than max ([1-9][0-9]*)$`)
-)
-
-func isFetchReceiveSizeError(err error) bool {
-	direct, ok := err.(interface{ GRPCStatus() *status.Status })
-	if !ok {
-		return false
-	}
-	st := direct.GRPCStatus()
-	if st.Code() != codes.ResourceExhausted || len(st.Details()) != 0 {
-		return false
-	}
-	if match := supersededFetchSizeWithLength.FindStringSubmatch(st.Message()); match != nil {
-		size, sizeErr := strconv.ParseUint(match[1], 10, 64)
-		limit, limitErr := strconv.ParseUint(match[2], 10, 64)
-		return sizeErr == nil && limitErr == nil && limit == supersededFetchReceiveLimit && size > limit
-	}
-	if match := supersededFetchSizeLimitOnly.FindStringSubmatch(st.Message()); match != nil {
-		limit, err := strconv.ParseUint(match[1], 10, 64)
-		return err == nil && limit == supersededFetchReceiveLimit
-	}
-	return false
 }

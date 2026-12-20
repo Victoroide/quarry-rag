@@ -166,34 +166,26 @@ func (h hostedVectors) matches(ctx context.Context, doc pgstore.BackfillDocument
 }
 
 func (h hostedVectors) matchBatch(ctx context.Context, doc pgstore.BackfillDocument, ids []string, start int, labeled bool) (bool, error) {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	response, err := h.idx.FetchVectors(ctx, ids)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
+	intact := true
+	err := pineconestore.FetchVectorsSplit(ctx, h.idx.FetchVectors, ids, func(offset int, part []string, response *pinecone.FetchVectorsResponse) error {
+		if err := validateExactVectorFetch(response, part); err != nil {
+			return err
+		}
+		for i, id := range part {
+			if !h.matchesVector(response.Vectors[id], doc, start+offset+i, labeled) {
+				intact = false
+				return nil
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		if len(ids) == 1 || !isFetchReceiveSizeError(err) {
-			return false, fmt.Errorf("fetch vectors: %w", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr
 		}
-		middle := len(ids) / 2
-		left, err := h.matchBatch(ctx, doc, ids[:middle], start, labeled)
-		if err != nil {
-			return false, err
-		}
-		right, err := h.matchBatch(ctx, doc, ids[middle:], start+middle, labeled)
-		return left && right, err
+		return false, fmt.Errorf("fetch vectors: %w", err)
 	}
-	if err := validateExactVectorFetch(response, ids); err != nil {
-		return false, err
-	}
-	for offset, id := range ids {
-		if !h.matchesVector(response.Vectors[id], doc, start+offset, labeled) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return intact, nil
 }
 
 func (h hostedVectors) matchesVector(vector *pinecone.Vector, doc pgstore.BackfillDocument, index int, labeled bool) bool {
