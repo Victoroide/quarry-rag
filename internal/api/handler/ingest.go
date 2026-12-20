@@ -343,10 +343,13 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		acceptReq.Document.S3Key = s3Key
 		acceptReq.SourceUpload = written.link
 	}
-	outcome, acceptErr := acceptIngest(rw, r, wk, cs, acceptReq)
+	held := &heldResponse{ResponseWriter: rw}
+	outcome, acceptErr := acceptIngest(held, r, wk, cs, acceptReq)
 	// Reconciliation owns every unadopted journaled upload. It fences acceptance
 	// and checks the full version history, including writes the SDK retried.
-	if s3Key != nil && written.link == nil && outcome != domain.AcceptAccepted {
+	unused := s3Key != nil && written.link == nil && outcome != domain.AcceptAccepted
+	held.send(r.Context(), unused)
+	if unused {
 		releaseAttemptObject(r.Context(), cs, s3Client, docID, *s3Key, acceptErr)
 	}
 }
