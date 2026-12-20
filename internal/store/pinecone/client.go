@@ -887,23 +887,21 @@ func (p *Client) FetchPresentVectorIDs(ctx context.Context, namespace string, id
 	}
 	defer release()
 	var present []string
+	fetch := p.retriedFetch(conn, p.queryAttempts())
 	for start := 0; start < len(ids); start += 1000 {
 		batch := ids[start:min(start+1000, len(ids))]
-		var res *pinecone.FetchVectorsResponse
-		if err := p.do(ctx, p.queryAttempts(), func(attemptCtx context.Context) error {
-			var fetchErr error
-			res, fetchErr = conn.FetchVectors(attemptCtx, batch)
-			return fetchErr
+		if err := FetchVectorsSplit(ctx, fetch, batch, func(_ int, part []string, res *pinecone.FetchVectorsResponse) error {
+			if res == nil {
+				return nil
+			}
+			for _, id := range part {
+				if res.Vectors[id] != nil {
+					present = append(present, id)
+				}
+			}
+			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("pinecone: fetch vectors in namespace %q: %w", namespace, err)
-		}
-		if res == nil {
-			continue
-		}
-		for _, id := range batch {
-			if res.Vectors[id] != nil {
-				present = append(present, id)
-			}
 		}
 	}
 	return present, nil
