@@ -366,11 +366,50 @@ func TestOwnedMultipartRejectsRepeatedFieldsAndQueryFields(t *testing.T) {
 			require.Empty(t, h.store.authorized)
 		})
 	}
+}
+
+func TestOwnedMultipartRefusesFieldsNamedInTheQuery(t *testing.T) {
+	id := uuid.NewString()
+	for _, tc := range []struct{ query, message string }{
+		{"document_id=" + id, "document_id must be sent as a form field"},
+		{"document_id=", "document_id must be sent as a form field"},
+		{"doc_type=note", "doc_type must be sent as a form field"},
+		{"collection=elsewhere", "collection must be sent as a form field"},
+		{"metadata=%7B%7D", "metadata must be sent as a form field"},
+		{"collection", "collection must be sent as a form field"},
+		{"doc%5Ftype=note", "doc_type must be sent as a form field"},
+		{"trace=1&doc_type=note", "doc_type must be sent as a form field"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			h := newOwnedHarness(t)
+			r := ownedUpload(t, false, []byte(ownedBody), uploadPart{"document_id", id})
+			r.URL.RawQuery = tc.query
+			rec := h.serve(r)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.JSONEq(t, `{"error":"validation","message":"`+tc.message+`"}`, rec.Body.String())
+			require.Empty(t, h.store.authorized, "the check runs before authorization")
+			require.Empty(t, h.store.accepted)
+			require.Empty(t, h.objects.uploads)
+		})
+	}
 	h := newOwnedHarness(t)
 	r := ownedUpload(t, false, []byte(ownedBody))
-	r.URL.RawQuery = "document_id=" + id + "&collection=elsewhere"
+	r.URL.RawQuery = "trace=1&doc_type_hint=note"
 	require.Equal(t, http.StatusAccepted, h.serve(r).Code)
-	require.Equal(t, []string{""}, h.store.authorized, "a query parameter cannot supply a form field")
+	require.Equal(t, []string{""}, h.store.authorized, "an unrelated query parameter is ignored")
+}
+
+func TestOwnedMultipartRefusesAFieldNamedInTheQueryBeforeAdmission(t *testing.T) {
+	limiter := extractor.NewLimiter(1, 0)
+	release, err := limiter.Acquire(t.Context())
+	require.NoError(t, err)
+	defer release()
+	h := newOwnedHarness(t, WithUploadLimiter(limiter))
+	r := ownedUpload(t, false, []byte(ownedBody))
+	r.URL.RawQuery = "doc_type=note"
+	rec := h.serve(r)
+	require.Equal(t, http.StatusBadRequest, rec.Code, "a refused request does not wait for an upload slot: %s", rec.Body.String())
+	require.Empty(t, h.store.authorized)
 }
 
 func TestOwnedMultipartRefusesARepeatedFileAndAnUnparseableQuery(t *testing.T) {

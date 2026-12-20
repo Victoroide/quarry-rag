@@ -208,12 +208,33 @@ func formField(form *multipart.Form, name string) (value string, present bool, a
 	return values[0], true, nil
 }
 
-// uploadQueryValid refuses a multipart upload whose query string cannot be
-// parsed. The multipart parser reads the query as well, and no field is ever
-// taken from it.
+// uploadFieldNames are the multipart fields of an upload, in the order a refusal
+// reports them. A query parameter with one of these names is refused rather than
+// ignored, so a caller who meant a form field learns that it had no effect.
+var uploadFieldNames = [...]string{"document_id", "doc_type", "collection", "metadata"}
+
+// uploadQueryRefusal explains why a multipart upload's query string is refused:
+// it cannot be parsed, or it names an upload field, even with an empty value. It
+// returns the empty string for an acceptable query. The multipart parser reads
+// the query as well, and no field is ever taken from it.
+func uploadQueryRefusal(rawQuery string) string {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "invalid query parameters"
+	}
+	for _, name := range uploadFieldNames {
+		if values.Has(name) {
+			return name + " must be sent as a form field"
+		}
+	}
+	return ""
+}
+
+// uploadQueryValid writes the 400 for a refused query string, before the upload
+// takes a slot or its body is read, and reports whether the request may go on.
 func uploadQueryValid(rw http.ResponseWriter, r *http.Request) bool {
-	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
-		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "invalid query parameters")
+	if message := uploadQueryRefusal(r.URL.RawQuery); message != "" {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", message)
 		return false
 	}
 	return true
