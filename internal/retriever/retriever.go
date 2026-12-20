@@ -287,7 +287,7 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 	if err != nil {
 		return nil, fmt.Errorf("retriever: query: %w", err)
 	}
-	toppedUp := topUp && mode == RetrievalModeLocal && len(chunks) < minLocalChunks
+	toppedUp := topUp && mode == RetrievalModeLocal && len(chunks) < routedShare(topK)
 	if toppedUp {
 		extra, scopeExact, topUpErr := r.queryFiltered(ctx, embedding, topK, filter, visible != nil)
 		if topUpErr != nil {
@@ -341,6 +341,12 @@ func retrievalScopeWithKeys(mode RetrievalMode, localDocID string, localKeys []s
 	return mode, filter
 }
 
+// routedShare is how many chunks a routed LOCAL document must supply before
+// the scope tops it up: three, or the whole limit when it is smaller.
+func routedShare(limit int) int {
+	return min(minLocalChunks, limit)
+}
+
 // SelectRoutedChunks deduplicates verified evidence before applying the limit.
 // With a target, it keeps that document first and fills only a sparse result.
 func SelectRoutedChunks(verified []domain.ScoredChunk, target string, limit int) []domain.ScoredChunk {
@@ -357,7 +363,7 @@ func SelectRoutedChunks(verified []domain.ScoredChunk, target string, limit int)
 			fill = append(fill, sc)
 		}
 	}
-	if len(primary) != 0 && len(primary) < min(minLocalChunks, limit) {
+	if len(primary) != 0 && len(primary) < routedShare(limit) {
 		primary = append(primary, fill...)
 	}
 	return primary[:min(len(primary), limit)]

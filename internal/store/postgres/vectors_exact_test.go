@@ -594,6 +594,13 @@ func TestExactScope(t *testing.T) {
 				local, err := ret.RetrieveWithEmbedding(t.Context(), query, retriever.RetrievalModeLocal, target, k, filter)
 				require.NoError(t, err)
 				require.Equal(t, retriever.RetrievalModeLocal, local.Mode)
+				if k == 1 {
+					// The routed document fills a limit of one, so no top-up runs.
+					require.Len(t, local.Chunks, 1)
+					require.Equal(t, domain.DocumentID(target), local.Chunks[0].Chunk.DocumentID)
+					require.Equal(t, 1.0, local.Chunks[0].Score)
+					return
+				}
 				requireExactScoredParity(t, want, local.Chunks)
 			})
 		}

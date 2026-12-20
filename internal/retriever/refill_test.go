@@ -1,0 +1,82 @@
+package retriever
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/stretchr/testify/require"
+)
+
+// refillRankedStore adds the hosted refill surface to rankedStore.
+type refillRankedStore struct{ *rankedStore }
+
+func (refillRankedStore) VisibilityRefillLimit() int { return 5 }
+
+func (s refillRankedStore) QueryCandidates(_ context.Context, _ []float32, k int, f domain.VectorFilter) ([]domain.ScoredChunk, error) {
+	return s.rank("candidates", k, f), nil
+}
+
+func (s refillRankedStore) QueryFilteredBudgeted(_ context.Context, _ []float32, k int, f domain.VectorFilter, budget int) ([]domain.ScoredChunk, int, error) {
+	if budget < 1 {
+		return nil, 0, domain.ErrVectorQueryBudget
+	}
+	return s.rank("budgeted", k, f), 1, nil
+}
+
+func hideChunks(hidden ...string) func(context.Context, []domain.ScoredChunk, domain.VectorFilter) ([]domain.ScoredChunk, bool, error) {
+	return func(_ context.Context, in []domain.ScoredChunk, _ domain.VectorFilter) ([]domain.ScoredChunk, bool, error) {
+		var out []domain.ScoredChunk
+		for _, sc := range in {
+			hide := false
+			for _, id := range hidden {
+				hide = hide || string(sc.Chunk.ID) == id
+			}
+			if !hide {
+				out = append(out, sc)
+			}
+		}
+		return out, len(out) < len(in), nil
+	}
+}
+
+func TestVisibleLocalSmallLimitKeepsRoutedDocument(t *testing.T) {
+	for _, limit := range []int{1, 2} {
+		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
+			store := &rankedStore{corpus: issueCorpus()}
+			result, err := NewRetriever(refillRankedStore{store}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", limit, domain.VectorFilter{}, 1, hideChunks())
+			require.NoError(t, err)
+			require.Equal(t, RetrievalModeLocal, result.Mode)
+			require.Equal(t, []string{"contract-0", "contract-1"}[:limit], chunkIDs(result.Chunks))
+			require.Equal(t, []string{fmt.Sprintf("candidates k=%d docs=[contract]", limit)}, store.calls)
+		})
+	}
+}
+
+func TestVisibleLocalSmallLimitRemovalUsesAllowance(t *testing.T) {
+	for _, tc := range []struct {
+		budget int
+		want   []string
+		calls  []string
+	}{
+		{0, []string{"contract-1"}, []string{"candidates k=2 docs=[contract]"}},
+		{1, []string{"contract-1", "contract-2"}, []string{"candidates k=2 docs=[contract]", "budgeted k=4 docs=[contract]"}},
+	} {
+		t.Run(fmt.Sprintf("budget=%d", tc.budget), func(t *testing.T) {
+			store := &rankedStore{corpus: issueCorpus()}
+			result, err := NewRetriever(refillRankedStore{store}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 2, domain.VectorFilter{}, tc.budget, hideChunks("contract-0"))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, chunkIDs(result.Chunks))
+			require.Equal(t, tc.calls, store.calls)
+		})
+	}
+}
+
+func TestVisibleLocalSparseSmallLimitRunsBaselineTopUp(t *testing.T) {
+	store := &rankedStore{corpus: []domain.ScoredChunk{scored("manual", 0, .80), scored("manual", 1, .79), scored("contract", 0, .70)}}
+	result, err := NewRetriever(refillRankedStore{store}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 2, domain.VectorFilter{}, 0, hideChunks())
+	require.NoError(t, err)
+	require.Equal(t, []string{"manual-0", "manual-1"}, chunkIDs(result.Chunks))
+	require.Equal(t, []string{"candidates k=2 docs=[contract]", "candidates k=2 docs=[]"}, store.calls)
+}

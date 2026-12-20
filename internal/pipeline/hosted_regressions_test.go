@@ -167,7 +167,7 @@ func TestHostedRefillKeepsBothLocalBodiesUntilFinalCheck(t *testing.T) {
 	completedTopUp := false
 	store := refillIndex{search: func(call hostedSearch) ([]domain.ScoredChunk, int, error) {
 		switch {
-		case call.topK == 4:
+		case call.topK == 5:
 			return []domain.ScoredChunk{fresh}, 1, nil
 		case call.filter.DocumentIDs == nil:
 			completedTopUp = true
@@ -185,7 +185,7 @@ func TestHostedRefillKeepsBothLocalBodiesUntilFinalCheck(t *testing.T) {
 		}
 		return out, nil
 	}}
-	qc := &QueryContext{RetrievalMode: "LOCAL", LocalDocumentID: "local", QueryEmbedding: []float32{1}, MaxChunks: 2,
+	qc := &QueryContext{RetrievalMode: "LOCAL", LocalDocumentID: "local", QueryEmbedding: []float32{1}, MaxChunks: 3,
 		EvidenceVisibility: check, HostedVisibilityRefill: true, HostedVisibilityExtraRequests: 1}
 	require.NoError(t, NewRetrievalStage(retriever.NewRetriever(store, nil, .7, 2)).Run(t.Context(), qc))
 	require.Equal(t, []domain.ScoredChunk{fresh}, qc.RetrievedChunks)
