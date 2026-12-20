@@ -14,6 +14,7 @@ Notable changes are grouped by release.
 - DOC extraction keeps superscript and subscript digits apart from the text around them, with the marks that DOCX extraction uses, so 10 with a raised 2 reads `10^2` instead of `102` and a raised -19 reads `10^-19`. Uploading an affected DOC file again under its existing `document_id` returns 409.
 - AWS credentials that STS or SSO refuses are no longer reported as a missing S3 bucket. The server logs a warning, with the credential service's answer unless identifiers are redacted, and starts, as it already did for other credential failures, instead of exiting with `s3: bucket unavailable`. File storage works once the credentials can be obtained; until then `GET /health` reports `s3` as `unreachable`. A 403 or 404 from S3 itself still prevents startup.
 - DOC extraction skips text that a tracked change deleted or moved away, and notes and comments whose reference was deleted, as DOCX extraction does. A document in which 10 was replaced by 20 reads `20` instead of `1020`. Documents already stored keep the deleted text until they are deleted and uploaded again; uploading an affected DOC file under its existing `document_id` returns 409, and a file with only deleted text returns 422 `no_text`.
+- HTML removal no longer leaves tags between backticks that Markdown does not read as code, after a `script` or `style` element or an escaped or malformed comment in the same paragraph. Only newly ingested chunks change.
 
 ## [0.3.0] - 2026-12-21
 
