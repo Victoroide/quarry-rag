@@ -3,6 +3,7 @@ package extractor_test
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/ascii85"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -396,5 +397,44 @@ func TestPDFFontMapWorkIsBounded(t *testing.T) {
 	_, err := extractor.New(extractor.FileTypePDF).Extract(t.Context(), bytes.NewReader(data))
 	if err == nil || !strings.Contains(err.Error(), "maximum font map") {
 		t.Fatalf("excessive mapping work accepted: %v", err)
+	}
+}
+
+func TestPDFLibraryTextCorrections(t *testing.T) {
+	const content = "BT   /F1\x00\x00\x00\x0012 Tf (Archive operating hours.) Tj ET"
+	encoded := make([]byte, ascii85.MaxEncodedLen(len(content)))
+	encoded = append(encoded[:ascii85.Encode(encoded, []byte(content))], "~>"...)
+	require.Contains(t, string(encoded), "z")
+	const mapping = "1 begincodespacerange <0000> <ffff> endcodespacerange\n1 beginbfrange <0000> <0020> <66f0> endbfrange"
+	const mapped = "BT /F1 12 Tf <000000100011> Tj <000000100011> Tj ET"
+	page := []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	for _, tc := range []struct {
+		name, want string
+		objects    [][]byte
+	}{
+		{"unicode range crosses a byte", "\u66f0\u6700\u6701\u66f0\u6700\u6701", [][]byte{
+			page,
+			fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(mapped), mapped),
+			[]byte("<< /Type /Font /Subtype /Type0 /BaseFont /Archive /Encoding /Identity-H /ToUnicode 6 0 R >>"),
+			fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(mapping), mapping),
+		}},
+		{"ASCII85 zero group", "Archive operating hours.", [][]byte{
+			page,
+			fmt.Appendf(nil, "<< /Length %d /Filter /ASCII85Decode >>\nstream\n%s\nendstream", len(encoded), encoded),
+			[]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := testutil.PDFWithObjects(append([][]byte{
+				[]byte("<< /Type /Catalog /Pages 2 0 R >>"),
+				[]byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+			}, tc.objects...))
+			text, err := extractor.New(extractor.FileTypePDF).Extract(t.Context(), bytes.NewReader(data))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, text)
+			pages, err := extractor.ExtractPDFPages(t.Context(), bytes.NewReader(data))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, pages.Text())
+		})
 	}
 }
