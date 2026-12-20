@@ -42,7 +42,7 @@ func TestEmbeddingModelRejectionLeavesNoCompletedChunksOrVectors(t *testing.T) {
 		message               string
 	}{
 		{"model window shrank", "context_length_exceeded", "firstword", 3, "embedding model rejected the input length"},
-		{"unknown provider rejection", "invalid_model", "otherword", 1, "openai: HTTP status 400"},
+		{"unknown provider rejection", "invalid_model", "otherword", 3, "openai: HTTP status 400"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inputs := make(chan string, 20)

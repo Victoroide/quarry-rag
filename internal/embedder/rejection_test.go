@@ -61,6 +61,7 @@ func TestBedrockEmbeddingRejections(t *testing.T) {
 				require.Equal(t, int32(1), calls.Load())
 				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrEmbeddingRejected), "%v", err)
 				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				require.NotErrorIs(t, err, domain.ErrEmbeddingInputRefused, "Bedrock decides by its error code")
 				if withProfile && tc.profileCause != nil {
 					// The profile hides the provider's response, and the mark does not bring it back.
 					require.ErrorIs(t, err, tc.profileCause)

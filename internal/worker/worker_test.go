@@ -663,7 +663,7 @@ func (refusedLastChunkStage) Run(_ context.Context, ic *pipeline.IngestContext) 
 	return nil
 }
 
-func TestRefusedEmbeddingKeepsIngestionOutcome(t *testing.T) {
+func TestRefusedEmbeddingIngestionOutcome(t *testing.T) {
 	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
 	const prefix = "pipeline: stage embed failed: embed_stage: chunk c19: "
@@ -674,21 +674,36 @@ func TestRefusedEmbeddingKeepsIngestionOutcome(t *testing.T) {
 		outcome  string
 		// reason is the whole stored reason when it is known, so that the mark adds no text.
 		reason string
+		// retryAfter is the Retry-After header of the refusal, which announces a temporary one.
+		retryAfter string
 	}{
-		{"bedrock", 400, "ValidationException", "failed: ", ""},
-		{"bedrock", 403, "AccessDeniedException", "retried: ", ""},
-		{"bedrock", 404, "ResourceNotFoundException", "retried: ", ""},
-		{"openai", 400, "", "retried: ", prefix + "openai: HTTP status 400"},
-		{"openai", 401, "", "retried: ", prefix + "openai: HTTP status 401"},
-		{"openai", 404, "", "retried: ", prefix + "openai: HTTP status 404"},
-		{"openai", 413, "", "retried: ", prefix + "openai: HTTP status 413"},
-		{"openai", 422, "", "retried: ", prefix + "openai: HTTP status 422"},
-		{"bedrock", 500, "InternalServerException", "retried: ", ""},
-		{"openai", 500, "", "retried: ", prefix + "openai: HTTP status 500"},
-		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy"},
-		{"openai", 504, "", "retried: ", prefix + "openai: HTTP status 504: upstream service timed out"},
+		{"bedrock", 400, "ValidationException", "failed: ", "", ""},
+		{"bedrock", 400, "ValidationException", "failed: ", "", "5"},
+		{"bedrock", 403, "AccessDeniedException", "retried: ", "", ""},
+		{"bedrock", 404, "ResourceNotFoundException", "retried: ", "", ""},
+		{"openai", 400, "", "failed: ", prefix + "openai: HTTP status 400", ""},
+		{"openai", 413, "", "failed: ", prefix + "openai: HTTP status 413", ""},
+		{"openai", 422, "", "failed: ", prefix + "openai: HTTP status 422", ""},
+		{"openai", 400, "", "retried: ", prefix + "openai: HTTP status 400", "5"},
+		{"openai", 413, "", "retried: ", prefix + "openai: HTTP status 413", "5"},
+		{"openai", 422, "", "retried: ", prefix + "openai: HTTP status 422", "5"},
+		{"openai", 401, "", "retried: ", prefix + "openai: HTTP status 401", ""},
+		{"openai", 402, "", "retried: ", prefix + "openai: HTTP status 402", ""},
+		{"openai", 403, "", "retried: ", prefix + "openai: HTTP status 403", ""},
+		{"openai", 404, "", "retried: ", prefix + "openai: HTTP status 404", ""},
+		{"openai", 415, "", "retried: ", prefix + "openai: HTTP status 415", ""},
+		{"openai", 408, "", "retried: ", prefix + "openai: HTTP status 408: upstream service timed out", ""},
+		{"openai", 409, "", "retried: ", prefix + "openai: HTTP status 409", ""},
+		{"openai", 424, "", "retried: ", prefix + "openai: HTTP status 424", ""},
+		{"openai", 429, "", "retried: ", prefix + "openai: HTTP status 429: upstream service is busy", ""},
+		{"bedrock", 500, "InternalServerException", "retried: ", "", ""},
+		{"openai", 500, "", "retried: ", prefix + "openai: HTTP status 500", ""},
+		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy", ""},
+		{"openai", 504, "", "retried: ", prefix + "openai: HTTP status 504: upstream service timed out", ""},
+		// Status 0 closes the connection without an answer.
+		{"openai", 0, "", "retried: ", prefix + "openai: HTTP request failed", ""},
 	} {
-		t.Run(fmt.Sprintf("%s/%d", tc.provider, tc.status), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%d/retry-after=%q", tc.provider, tc.status, tc.retryAfter), func(t *testing.T) {
 			var requests int
 			var mu sync.Mutex
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -698,8 +713,18 @@ func TestRefusedEmbeddingKeepsIngestionOutcome(t *testing.T) {
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
 				if strings.Contains(string(body), "refuse me") {
+					if tc.status == 0 {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err == nil {
+							_ = conn.Close()
+						}
+						return
+					}
 					if tc.kind != "" {
 						w.Header().Set("X-Amzn-Errortype", tc.kind)
+					}
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
 					}
 					w.WriteHeader(tc.status)
 					_, _ = io.WriteString(w, `{"message":"private provider detail"}`)
@@ -745,5 +770,66 @@ func TestRefusedEmbeddingKeepsIngestionOutcome(t *testing.T) {
 			defer mu.Unlock()
 			require.Equal(t, 20, requests, "one request per chunk, and no other attempt")
 		})
+	}
+}
+
+// refusedChunkStage makes a document of twenty chunks, one of which the endpoint refuses.
+type refusedChunkStage struct{ refused int }
+
+func (refusedChunkStage) ID() pipeline.StageID { return pipeline.StageChunk }
+
+func (s refusedChunkStage) Run(_ context.Context, ic *pipeline.IngestContext) error {
+	for i := range 20 {
+		text := "plain"
+		if i == s.refused {
+			text = "refuse me"
+		}
+		ic.Chunks = append(ic.Chunks, domain.Chunk{ID: domain.ChunkID(fmt.Sprint("c", i)), Index: i, Text: text})
+	}
+	return nil
+}
+
+func TestRefusedInputStopsTheDocument(t *testing.T) {
+	const refused = 10
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests.Add(1)
+		if strings.Contains(string(body), "refuse me") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		// The other inputs are slow, so that requests are open when the refusal arrives.
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+	}))
+	t.Cleanup(server.Close)
+	emb, err := embedder.NewOpenAIEmbedder(&config.Config{
+		OpenAIBaseURL: server.URL, OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 2,
+		EmbedConcurrency: 4, EmbedTimeout: 5 * time.Second,
+	})
+	require.NoError(t, err)
+	store := &reasonStore{leaseTestStore: leaseStore(1), outcome: make(chan string, 4)}
+	w := New(store, []pipeline.Stage{refusedChunkStage{refused: refused}, pipeline.NewEmbedStage(emb, 4)}, nil,
+		Options{Owner: "w", Workers: 1, MaxAttempts: 5, Lease: 3 * time.Second, PollInterval: time.Millisecond, JobTimeout: 10 * time.Second})
+	w.Start(t.Context())
+	defer w.Shutdown()
+	select {
+	case got := <-store.outcome:
+		require.Equal(t, "failed: pipeline: stage embed failed: embed_stage: chunk c10: openai: HTTP status 400", got,
+			"the reason is the refusal and not the cancellation of the open requests")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job did not end")
+	}
+	require.Less(t, requests.Load(), int32(20), "a refusal stops the requests that were not sent")
+	select {
+	case got := <-store.outcome:
+		t.Fatalf("the job ended twice: %s", got)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
