@@ -254,6 +254,14 @@ func FuzzDOCXStories(f *testing.F) {
 		docxRowXML(docxCellXML(docxTableXML(docxRowXML(docxTextCellXML("Inner A"), docxTextCellXML("Inner B"))), `<w:p/>`),
 			docxCellXML(`<w:p><w:r><w:drawing><w:txbxContent>`+docxtest.Paragraph("Text box")+`</w:txbxContent></w:drawing><w:t>After the box</w:t></w:r></w:p>`)))
 	f.Add(docxtest.Relationships(), docxtest.Relationships(), docxtest.Document(docxWordNamespace, testDOCXOfficeNS, table), "<comments/>")
+	equations := docxEquationBody + `<w:p><m:oMathPara><m:oMath>` + docxQuadraticXML + `</m:oMath><m:oMath>` + docxBinomialXML + `</m:oMath></m:oMathPara></w:p>` +
+		`<w:p><m:oMath><m:func><m:fName>` + docxMathRun("det") + `</m:fName><m:e><m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e><m:m>` +
+		`<m:mr><m:e>` + docxMathRun("1") + `</m:e><m:e>` + docxMathRun("2") + `</m:e></m:mr><m:mr><m:e>` + docxMathRun("3") + `</m:e><m:e>` + docxMathRun("4") + `</m:e></m:mr>` +
+		`</m:m></m:e></m:d></m:e></m:func><m:eqArr><m:e>` + docxMathRun("x=1") + `</m:e><m:e>` + docxMathRun("y=2") + `</m:e></m:eqArr></m:oMath></w:p>` +
+		`<w:p><m:oMath><m:nary><m:sub/><m:sup/><m:e>` + docxMathRun("f dx") + `</m:e></m:nary><m:f><m:fPr><m:ctrlPr><w:del w:id="1" w:author="a"/></m:ctrlPr></m:fPr>` +
+		`<m:num><w:del w:id="2" w:author="a">` + docxMathRun("1") + `</w:del></m:num><m:den>` + docxMathRun("2") + `</m:den></m:f></m:oMath></w:p>`
+	f.Add(docxtest.Relationships(), docxtest.Relationships(),
+		docxWithMath(wordprocessingml.Math, docxtest.Document(docxWordNamespace, testDOCXOfficeNS, equations)), "<comments/>")
 	profile := storyProfile(f, "body,footnotes,endnotes,headers,footers,comments")
 	f.Fuzz(func(t *testing.T, root, relationships, main, story string) {
 		if len(root)+len(relationships)+len(main)+len(story) > 16<<10 {

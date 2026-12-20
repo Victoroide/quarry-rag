@@ -12,6 +12,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil/docxtest"
+	"github.com/Victoroide/quarry-rag/internal/wordprocessingml"
 )
 
 func FuzzExtractors(f *testing.F) {
@@ -72,6 +73,7 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 			"_rels/.rels":     docxtest.Relationships(docxtest.Relationship(testDOCXOfficeNS, "officeDocument", "main", "custom/main.xml")),
 			"custom/main.xml": xml,
 		})},
+		{"document.docx", docxBytes(t, docxWithMath(wordprocessingml.Math, docxtest.Document(docxWordNamespace, testDOCXOfficeNS, docxEquationBody)))},
 		{"document.doc", docFixture(t, docCompressedPiece(t, "Document preservation requires stable storage."))},
 		{"document.doc", docFixture(t, docCompressedPiece(t, "Para one.\rPara two\x0bline\r\r\x0c\x07cell\x07\x07after\r"))},
 		{"document.doc", docFixture(t, docUnicodePiece("Document preservation 世界 🌍."))},
