@@ -1363,8 +1363,83 @@ func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (nam
 			}
 		}
 		names = append(names, mentionedShellStartupNames(script)...)
+		written, readable := githubEnvWrites(script)
+		names = append(names, written...)
+		known = known && readable
 	}
 	return names, known
+}
+
+// githubEnvName matches a name written literally, also a make special variable
+// such as .SHELLFLAGS.
+var githubEnvName = regexp.MustCompile(`^\.?[A-Za-z_][A-Za-z0-9_]*$`)
+
+// githubEnvWrites returns the names that script writes to $GITHUB_ENV, as the
+// tokenizer reads it. readable is false when a command that mentions
+// GITHUB_ENV is not an echo whose only mention is the file it appends to or
+// writes (">>" or ">"), or when a line it writes holds a backslash or does not
+// start with a literal name before "=" or "<<" (echo -n, which leaves its line
+// open, is such a line). A write that is not
+// readable may set any name, so the names of the later steps are unknown.
+func githubEnvWrites(script string) (names []string, readable bool) {
+	for _, cmd := range tokenizeShellCommands(script) {
+		mentions := slices.ContainsFunc(slices.Concat(cmd.assigns, cmd.words), func(word string) bool {
+			return strings.Contains(word, "GITHUB_ENV")
+		})
+		if !mentions {
+			continue
+		}
+		if len(cmd.assigns) > 0 || len(cmd.words) == 0 || cmd.words[0] != "echo" {
+			return names, false
+		}
+		var operands []string
+		target := false
+		for _, word := range cmd.words[1:] {
+			switch {
+			case target:
+				target = false
+			case word == ">>" || word == ">":
+				target = true
+			case strings.HasPrefix(word, ">"):
+			case strings.Contains(word, "GITHUB_ENV"):
+				return names, false
+			default:
+				operands = append(operands, word)
+			}
+		}
+		// -n leaves the last line open, so that the next write continues it; it
+		// is read as text, which is no name.
+		for len(operands) > 0 && slices.Contains([]string{"-e", "-E"}, operands[0]) {
+			operands = operands[1:]
+		}
+		text := strings.Join(operands, " ")
+		if strings.Contains(text, "\\") {
+			return names, false
+		}
+		for _, line := range strings.Split(text, "\n") {
+			name, ok := githubEnvLineName(line)
+			if !ok {
+				return names, false
+			}
+			names = append(names, name)
+		}
+	}
+	return names, true
+}
+
+// githubEnvLineName returns the name that a line written to $GITHUB_ENV sets:
+// the literal name before its first "=" or "<<". ok is false for a line with
+// neither, which a write that leaves its line open may complete.
+func githubEnvLineName(line string) (name string, ok bool) {
+	end := strings.Index(line, "=")
+	if heredoc := strings.Index(line, "<<"); heredoc >= 0 && (end < 0 || heredoc < end) {
+		end = heredoc
+	}
+	if end < 0 {
+		return "", false
+	}
+	name = line[:end]
+	return name, githubEnvName.MatchString(name)
 }
 
 func resolveCDDir(dir string, args []string) string {
@@ -3314,6 +3389,17 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			{name: "in an arm after ;;&", job: steps(run("case x in x) true;;& x) export MAKEFLAGS=-n;; esac; make vet")), variable: "MAKEFLAGS"},
 			{name: "after &> as dash reads it", job: steps(run("true &>/dev/null export MAKEFLAGS=-n; make vet")), variable: "MAKEFLAGS"},
 			{name: "after a redirection", job: steps(run(">/dev/null export MAKEFLAGS=-n; make vet")), variable: "MAKEFLAGS"},
+			{name: "printf -v", job: steps(run("printf -v MAKEFLAGS -- -n; make vet")), variable: "MAKEFLAGS"},
+			{name: "read", job: steps(run("read MAKEFLAGS <<< -n; make vet")), variable: "MAKEFLAGS"},
+			{name: "a loop variable", job: steps(run("for MAKEFLAGS in -n; do :; done; make vet")), variable: "MAKEFLAGS"},
+			{name: "an assigning expansion", job: steps(run(": ${MAKEFLAGS:=-n}; make vet")), variable: "MAKEFLAGS"},
+			{name: "eval", job: steps(run("eval 'export MAKEFLAGS=-n'; make vet")), variable: `a variable through "eval"`},
+			{name: "getopts after the end of the options", job: steps(run("getopts -- n MAKEFLAGS -n; make vet")), variable: "MAKEFLAGS"},
+			{name: "an indirect assigning expansion", job: steps(run("r=MAKEFLAGS; : ${!r:=-n}; make vet")), variable: `a variable through "${!...}"`},
+			{name: "an indirect assignment in a prefix", job: steps(run("r=GNUMAKEFLAGS; FOO=${!r:=-n} make vet")), variable: `a variable through "${!...}"`},
+			{name: "a name glued to a redirection", job: steps(run("set -a; read GNUMAKEFLAGS<flags; make vet")), variable: "GNUMAKEFLAGS"},
+			{name: "a printf name glued to a redirection", job: steps(run("printf -vBASH_ENV>/dev/null -- ./benv; make vet")), variable: "BASH_ENV"},
+			{name: "a joined GITHUB_ENV name from an earlier step", job: steps(run(`echo "MAKE""FLAGS=-n" >> "$GITHUB_ENV"`), run("make vet")), variable: "MAKEFLAGS"},
 			{name: "recipe", job: steps(run("make ci")), makefile: "ci:\n\tMAKEFLAGS=-n $(MAKE) vet\nvet:\n\tgo vet ./...\n", variable: "MAKEFLAGS"},
 			{name: "Makefile", job: steps(run("make vet")), makefile: "MAKEFLAGS += -n\n" + makefile, variable: "MAKEFLAGS"},
 		}
@@ -3349,6 +3435,77 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			_, problems := workflowCommands(nil, job, makefile)
 			require.Equal(t, []string{`workflow step "Vet" sets MAKEFLAGS, which the guard does not read`}, problems)
 		})
+	})
+
+	t.Run("an earlier $GITHUB_ENV write the reader cannot read makes the step unknown", func(t *testing.T) {
+		const makefile = "vet:\n\tgo vet ./...\n"
+		// later returns the commands of script, the second step of a job whose
+		// first step runs earlier.
+		later := func(earlier, script string) []stepCommand {
+			steps := func(runs ...string) map[string]any {
+				var list []any
+				for _, run := range runs {
+					list = append(list, map[string]any{"run": run})
+				}
+				return map[string]any{"runs-on": "ubuntu-latest", "steps": list}
+			}
+			first, problems := workflowCommands(nil, steps(earlier), makefile)
+			require.Empty(t, problems)
+			commands, problems := workflowCommands(nil, steps(earlier, script), makefile)
+			require.Empty(t, problems)
+			return commands[len(first):]
+		}
+		for _, earlier := range []string{
+			`printf '%s=-n\n' MAKEFLAGS >> "$GITHUB_ENV"`,
+			`echo "$N=-n" >> "$GITHUB_ENV"`,
+			`echo "${N}=-n" >> "$GITHUB_ENV"`,
+			`echo -e 'A=1\nMAKEFLAGS=-n' >> "$GITHUB_ENV"`,
+			`echo 'A=1\nMAKEFLAGS=-n' >> "$GITHUB_ENV"`,
+			`f=$GITHUB_ENV; echo X=1 >> "$f"`,
+			`{ echo A=1; } >> "$GITHUB_ENV"`,
+			`echo A=1 | tee -a "$GITHUB_ENV"`,
+			`>>"$GITHUB_ENV" echo X=1`,
+			`echo "${{ matrix.n }}=1" >> "$GITHUB_ENV"`,
+			`echo -n MAK >> "$GITHUB_ENV"; echo EFLAGS=-n >> "$GITHUB_ENV"`,
+			`echo -n BAS >> "$GITHUB_ENV"; echo H_ENV=./benv >> "$GITHUB_ENV"`,
+			`echo MAK >> "$GITHUB_ENV"`,
+			`echo -n X=1 >> "$GITHUB_ENV"`,
+		} {
+			t.Run(earlier, func(t *testing.T) {
+				commands := later(earlier, "make vet")
+				require.Equal(t, []stepCommand{{dir: "", words: []string{"make", "vet"}}}, commands)
+			})
+		}
+		t.Run("a name split over two steps is unknown for the third", func(t *testing.T) {
+			for name, writes := range map[string][2]string{
+				"MAKEFLAGS":                  {`echo -n MAK >> "$GITHUB_ENV"`, `echo EFLAGS=-n >> "$GITHUB_ENV"`},
+				"BASH_ENV":                   {`echo -n BAS >> "$GITHUB_ENV"`, `echo H_ENV=./benv >> "$GITHUB_ENV"`},
+				"a line without a separator": {`echo MAK >> "$GITHUB_ENV"`, `echo EFLAGS=-n >> "$GITHUB_ENV"`},
+			} {
+				job := map[string]any{"runs-on": "ubuntu-latest", "steps": []any{
+					map[string]any{"run": writes[0]},
+					map[string]any{"run": writes[1]},
+					map[string]any{"run": "go vet ./..."},
+				}}
+				commands, problems := workflowCommands(nil, job, makefile)
+				require.Empty(t, problems, name)
+				require.Equal(t, stepCommand{dir: "", words: []string{"go", "vet", "./..."}}, commands[len(commands)-1], name)
+			}
+		})
+		t.Run("a computed name can be BASH_ENV", func(t *testing.T) {
+			commands := later(`echo "$N=./benv" >> "$GITHUB_ENV"`, "go vet ./...")
+			require.Equal(t, []stepCommand{{dir: "", words: []string{"go", "vet", "./..."}}}, commands)
+		})
+		for name, earlier := range map[string]string{
+			"the real GOCACHE write": `echo "GOCACHE=$RUNNER_TEMP/go-build-race" >> "$GITHUB_ENV"`,
+			"a heredoc name":         `echo 'A<<EOF' >> "$GITHUB_ENV"`,
+			"a comment":              "# write to $GITHUB_ENV later\ntrue",
+		} {
+			t.Run("guard: "+name, func(t *testing.T) {
+				commands := later(earlier, "make vet")
+				require.Equal(t, []stepCommand{{dir: ".", words: []string{"go", "vet", "./..."}}}, commands)
+			})
+		}
 	})
 
 	t.Run("a backgrounded command counts for no module", func(t *testing.T) {
@@ -3524,6 +3681,86 @@ func TestAndOrListBackgrounded(t *testing.T) {
 			require.Equal(t, tt.want, andOrListBackgrounded(cmds, idx))
 		})
 	}
+}
+
+func TestGithubEnvWrites(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		script       string
+		wantNames    []string
+		wantReadable bool
+	}{
+		{name: "a quoted value", script: `echo "GOCACHE=$X" >> "$GITHUB_ENV"`, wantNames: []string{"GOCACHE"}, wantReadable: true},
+		{name: "a no-newline option", script: `echo -n X=1 >> $GITHUB_ENV`},
+		{name: "a no-newline option with a fragment", script: `echo -n MAK >> "$GITHUB_ENV"; echo EFLAGS=-n >> "$GITHUB_ENV"`},
+		{name: "a no-newline option with a bash startup fragment", script: `echo -n BAS >> "$GITHUB_ENV"; echo H_ENV=./benv >> "$GITHUB_ENV"`},
+		{name: "a line without a separator", script: `echo MAK >> "$GITHUB_ENV"`},
+		{name: "a line without a separator before its completion", script: `echo MAK >> "$GITHUB_ENV"; echo EFLAGS=-n >> "$GITHUB_ENV"`},
+		{name: "a name that is not literal before a separator", script: `echo 'MAK EFLAGS=-n' >> "$GITHUB_ENV"`},
+		{name: "a second line without a separator", script: "echo \"A=1\nMAK\" >> \"$GITHUB_ENV\""},
+		{name: "a separator after the name and a space", script: `echo 'A =1' >> "$GITHUB_ENV"`},
+		{name: "an empty name", script: `echo '=1' >> "$GITHUB_ENV"`},
+		{name: "an interpreting option", script: `echo -e X=1 >> "$GITHUB_ENV"`, wantNames: []string{"X"}, wantReadable: true},
+		{name: "a heredoc before an equals sign", script: `echo 'A<<B=C' >> "$GITHUB_ENV"`, wantNames: []string{"A"}, wantReadable: true},
+		{name: "a braced path and a heredoc name", script: `echo 'B<<EOF' >> "${GITHUB_ENV}"`, wantNames: []string{"B"}, wantReadable: true},
+		{name: "an overwrite", script: `echo X=1 > "$GITHUB_ENV"`, wantNames: []string{"X"}, wantReadable: true},
+		{name: "a name joined from quotes", script: `echo "MAKE""FLAGS=-n" >> "$GITHUB_ENV"`, wantNames: []string{"MAKEFLAGS"}, wantReadable: true},
+		{name: "a dotted name", script: `echo ".SHELLFLAGS=-nc" >> "$GITHUB_ENV"`, wantNames: []string{".SHELLFLAGS"}, wantReadable: true},
+		{name: "two writes", script: "echo A=1 >> \"$GITHUB_ENV\"\necho B=2 >> \"$GITHUB_ENV\"", wantNames: []string{"A", "B"}, wantReadable: true},
+		{name: "a script that does not write the file", script: "echo A=1\n# $GITHUB_ENV", wantReadable: true},
+		{name: "printf", script: `printf 'X=1\n' >> "$GITHUB_ENV"`},
+		{name: "a computed name", script: `echo "$N=1" >> "$GITHUB_ENV"`},
+		{name: "a backslash newline", script: `echo 'A=1\nB=2' >> "$GITHUB_ENV"`},
+		{name: "a copy of the path", script: `f=$GITHUB_ENV`},
+		{name: "a redirection before the command", script: `>>"$GITHUB_ENV" echo X=1`},
+		{name: "an expression name", script: `echo "${{ matrix.n }}=1" >> "$GITHUB_ENV"`},
+		{name: "a second line without a name", script: "echo \"A=1\n-x\" >> \"$GITHUB_ENV\""},
+		{name: "a path among the operands", script: `echo "$GITHUB_ENV" X=1 >> "$GITHUB_ENV"`},
+		{name: "a file that is not the target", script: `echo X=1 >> out "$GITHUB_ENV"`},
+		{name: "tee", script: `echo A=1 | tee -a "$GITHUB_ENV"`},
+		{name: "a brace group", script: `{ echo A=1; } >> "$GITHUB_ENV"`},
+		{name: "a leading assignment", script: `X=1 echo A=1 >> "$GITHUB_ENV"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			names, readable := githubEnvWrites(tt.script)
+			require.Equal(t, tt.wantReadable, readable)
+			if readable {
+				require.Equal(t, tt.wantNames, names)
+			}
+		})
+	}
+}
+
+func FuzzGithubEnvWrites(f *testing.F) {
+	for _, seed := range []string{
+		`echo "GOCACHE=$X" >> "$GITHUB_ENV"`,
+		`echo -n X=1 >> $GITHUB_ENV`,
+		`echo 'B<<EOF' >> "${GITHUB_ENV}"`,
+		`echo "MAKE""FLAGS=-n" >> "$GITHUB_ENV"`,
+		`echo 'A=1\nB=2' >> "$GITHUB_ENV"`,
+		"echo \"A=1\nB=2\" >> \"$GITHUB_ENV\"",
+		`printf 'X=1\n' >> "$GITHUB_ENV"`,
+		`f=$GITHUB_ENV; echo X=1 >> "$f"`,
+		`echo A=1 | tee -a "$GITHUB_ENV"`,
+		`>>"$GITHUB_ENV" echo X=1`,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, script string) {
+		names, readable := githubEnvWrites(script)
+		again, readableAgain := githubEnvWrites(script)
+		require.Equal(t, names, again)
+		require.Equal(t, readable, readableAgain)
+		if !readable {
+			return
+		}
+		for _, name := range names {
+			require.Regexp(t, githubEnvName, name)
+		}
+		if !strings.Contains(script, "GITHUB_ENV") {
+			require.Empty(t, names)
+		}
+	})
 }
 
 func FuzzWorkflowCommands(f *testing.F) {

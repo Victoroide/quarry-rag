@@ -423,9 +423,12 @@ func casePatternEnd(word string) int {
 
 // commandControlVariables returns the variables that cmd sets and that may be
 // make control variables (mayNameMakeControlVariable), through a leading
-// assignment, an env wrapper or a declaration builtin, and reports whether cmd
-// runs make. dash reads "&>" as "&" and a redirection, so the words from an
-// "&>" word on are read as a command too.
+// assignment, an env wrapper, a declaration builtin, read, printf -v, getopts,
+// for, select or a ${NAME:=value} expansion, and reports whether cmd runs make.
+// Code the guard does not read before make (eval, source, ., alias, a mapfile
+// callback, a nameref or a trap that may run before the shell exits) is
+// reported as "a variable through" that command. dash reads "&>" as "&" and a
+// redirection, so the words from an "&>" word on are read as a command too.
 func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
 	var assigned []string
 	for _, word := range cmd.assigns {
@@ -434,6 +437,20 @@ func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
 	}
 	command, wrapped, _ := unwrapCommandAssignments(trimShellPrefix(cmd.words))
 	assigned = append(assigned, wrapped...)
+	for _, word := range slices.Concat(cmd.assigns, cmd.words) {
+		for _, match := range assignedExpansion.FindAllStringSubmatch(word, -1) {
+			assigned = append(assigned, match[1])
+		}
+	}
+	assigned = append(assigned, namedSettings(command)...)
+	for _, word := range slices.Concat(cmd.assigns, cmd.words) {
+		if indirectAssignedExpansion.MatchString(word) {
+			// The name it assigns is the value of a variable, which the guard
+			// does not read.
+			names = append(names, fmt.Sprintf("a variable through %q", "${!...}"))
+			break
+		}
+	}
 	if len(command) > 0 && slices.Contains(shellDeclarations, command[0]) {
 		for _, word := range command[1:] {
 			name, ok := makeVariableName(word)
@@ -452,6 +469,9 @@ func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
 			names = append(names, name)
 		}
 	}
+	if through := indirectSetting(command); through != "" {
+		names = append(names, fmt.Sprintf("a variable through %q", through))
+	}
 	// dash reads "&>" as a background "&" and a redirection, so the words from
 	// there on are a command of their own.
 	if k := slices.IndexFunc(cmd.words[min(1, len(cmd.words)):], func(word string) bool {
@@ -462,6 +482,145 @@ func commandControlVariables(cmd shellCommand) (names []string, runsMake bool) {
 		runsMake = runsMake || runs
 	}
 	return names, runsMake || isMakeCommand(command)
+}
+
+// assignedExpansion matches the ${NAME=value} and ${NAME:=value} expansions,
+// which assign value to NAME.
+var assignedExpansion = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*):?=`)
+
+// indirectAssignedExpansion matches the ${!NAME=value} and ${!NAME:=value}
+// expansions, which assign value to the variable that NAME names; NAME may be a
+// positional parameter or have a subscript. ${!NAME}, ${!NAME:-value} and
+// ${!NAME[@]} assign nothing.
+var indirectAssignedExpansion = regexp.MustCompile(`\$\{![A-Za-z0-9_]+(\[[^\]]*\])?:?=`)
+
+// indirectSetting returns the command through which command runs shell code
+// that the guard does not read, with its option where one decides it (a
+// nameref, a mapfile callback), or "". A trap counts only when it may run
+// before the shell exits.
+func indirectSetting(command []string) string {
+	if len(command) == 0 {
+		return ""
+	}
+	switch command[0] {
+	case "eval", "source", ".":
+		return command[0]
+	case "trap":
+		if trapRunsBeforeExit(command[1:]) {
+			return "trap"
+		}
+		return ""
+	case "declare", "typeset", "local":
+		for _, word := range command[1:] {
+			if word == "--" || !strings.HasPrefix(word, "-") {
+				break
+			}
+			if strings.Contains(word, "n") {
+				return command[0] + " -n"
+			}
+		}
+		return ""
+	case "mapfile", "readarray":
+		if runsCodeArgs(command) {
+			return command[0] + " -C"
+		}
+		return ""
+	}
+	if runsCodeArgs(command) {
+		return command[0]
+	}
+	return ""
+}
+
+// trapRunsBeforeExit reports whether the arguments of trap set an action that
+// may run before the shell exits: an action other than "" or "-" for a
+// condition other than EXIT or 0, such as a signal, DEBUG or ERR.
+func trapRunsBeforeExit(args []string) bool {
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "-" {
+		option := args[0]
+		args = args[1:]
+		if option == "--" {
+			break
+		}
+	}
+	if len(args) < 2 || args[0] == "" || args[0] == "-" {
+		return false
+	}
+	return slices.ContainsFunc(args[1:], func(condition string) bool {
+		upper := strings.ToUpper(condition)
+		return upper != "EXIT" && upper != "SIGEXIT" && upper != "0"
+	})
+}
+
+// readValueOptions are the letters of the read options that take a value.
+const readValueOptions = "adinNptu"
+
+// namedSettings returns the names that read, printf -v, getopts, for and select
+// set. The values of the read options a, d, i, n, N, p, t and u and every
+// redirection with its target are no names; read -a stores an array, which no
+// shell exports, so its array name is skipped too. A name ends at a redirection
+// glued to it, as in "read NAME<file".
+func namedSettings(command []string) []string {
+	if len(command) < 2 {
+		return nil
+	}
+	var names []string
+	switch command[0] {
+	case "for", "select":
+		if !strings.HasPrefix(command[1], "(") {
+			names = append(names, command[1])
+		}
+	case "getopts":
+		operands := command[1:]
+		if operands[0] == "--" {
+			operands = operands[1:]
+		}
+		if len(operands) > 1 {
+			names = append(names, operands[1])
+		}
+	case "printf":
+		for i := 1; i < len(command); i++ {
+			word := command[i]
+			if word == "--" || !strings.HasPrefix(word, "-") {
+				break
+			}
+			if name, ok := strings.CutPrefix(word, "-v"); ok {
+				if name == "" && i+1 < len(command) {
+					name = command[i+1]
+				}
+				names = append(names, name)
+				break
+			}
+		}
+	case "read":
+		options := true
+		for i := 1; i < len(command); i++ {
+			word := command[i]
+			switch {
+			case isRedirectionWord(word):
+				if redirectionTakesNextWord(word) {
+					i++
+				}
+			case options && word == "--":
+				options = false
+			case options && len(word) > 1 && word[0] == '-':
+				if k := strings.IndexAny(word[1:], readValueOptions); k >= 0 && k+2 == len(word) {
+					// The value is the next word.
+					i++
+				}
+			default:
+				options = false
+				names = append(names, word)
+			}
+		}
+	}
+	// A redirection glued to a name ends it.
+	for i, name := range names {
+		if end := strings.IndexAny(name, "<>&"); end >= 0 {
+			names[i] = name[:end]
+		}
+	}
+	return names
 }
 
 // controlSetting is a make control variable and the first command of a script
@@ -1996,6 +2155,21 @@ func TestMakeTargetCommandsRefuseControlVariables(t *testing.T) {
 		{name: "a recipe with an export after a background job", makefile: "ci:\n\ttrue & export MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
 		{name: "a recipe with an export after &> as dash reads it", makefile: "ci:\n\ttrue &>/dev/null export MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
 		{name: "a recipe with an export after a redirection", makefile: "ci:\n\t>/dev/null export MAKEFLAGS=-n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with eval", makefile: "ci:\n\teval 'export MAKEFLAGS=-n'; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: `a variable through "eval"`},
+		{name: "a recipe that sources a file", makefile: "ci:\n\t. ./vars.sh; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: `a variable through "."`},
+		{name: "a recipe with a loop variable", makefile: "ci:\n\tfor MAKEFLAGS in -n; do :; done; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with read", makefile: "ci:\n\tread MAKEFLAGS < flags; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with printf -v", makefile: "ci:\n\tprintf -v MAKEFLAGS -- -n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an assigning expansion", makefile: "ci:\n\t: $${MAKEFLAGS:=-n}; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with getopts after the end of the options", makefile: "ci:\n\tgetopts -- n MAKEFLAGS -n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MAKEFLAGS"},
+		{name: "a recipe with an indirect assigning expansion", makefile: "ci:\n\tr=MAKEFLAGS; : $${!r:=-n}; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: `a variable through "${!...}"`},
+		{name: "a recipe with an indirect assignment in a prefix", makefile: "ci:\n\tr=MAKEFLAGS; FOO=$${!r:=-n} $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: `a variable through "${!...}"`},
+		{name: "a recipe with a name glued to a redirection", makefile: "ci:\n\tread GNUMAKEFLAGS<flags; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "GNUMAKEFLAGS"},
+		{name: "a recipe with printf -v glued to a redirection", makefile: "ci:\n\tprintf -vMFLAGS>/dev/null -- -n; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: "MFLAGS"},
+		{name: "a recipe with a non-assigning indirect expansion", makefile: "ci:\n\tr=FOO; : $${!r:-x} $${!r}; $(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a recipe with a trap on a signal", makefile: "ci:\n\ttrap 'export MAKEFLAGS=-n' DEBUG; $(MAKE) vet\nvet:\n\tgo vet ./...\n", wantVariable: `a variable through "trap"`},
+		{name: "a recipe with a trap on exit", makefile: "ci:\n\ttrap 'rm -rf \"$$dir\"' EXIT; $(MAKE) vet\nvet:\n\tgo vet ./...\n"},
+		{name: "a recipe with read of an array", makefile: "ci:\n\tread -r -a targets <<< \"$$TARGETS\"; $(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a plain variable", makefile: "FUZZTIME ?= 30s\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a plain export", makefile: "export FUZZTIME\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
 		{name: "a bare export", makefile: "export\nci:\n\t$(MAKE) vet\nvet:\n\tgo vet ./...\n"},
@@ -2087,6 +2261,132 @@ func TestTrimShellPrefixDropsRedirections(t *testing.T) {
 				return
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestNamedSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		command string
+		want    []string
+	}{
+		{name: "read names", command: "read a b c", want: []string{"a", "b", "c"}},
+		{name: "read with raw and no-split options", command: "read -r -s line", want: []string{"line"}},
+		{name: "read with a prompt value", command: "read -p prompt line", want: []string{"line"}},
+		{name: "read with a clustered prompt", command: "read -rp prompt line", want: []string{"line"}},
+		{name: "read with an attached prompt", command: "read -rpprompt line", want: []string{"line"}},
+		{name: "read with an attached count", command: "read -n1 line", want: []string{"line"}},
+		{name: "read with a separate count", command: "read -n 1 line", want: []string{"line"}},
+		{name: "read with an empty delimiter", command: "read -d '' line", want: []string{"line"}},
+		{name: "read of an array", command: "read -r -a targets", want: nil},
+		{name: "read of an array in a cluster", command: "read -ra targets", want: nil},
+		{name: "read after the end of the options", command: "read -r -- -x y", want: []string{"-x", "y"}},
+		{name: "read with a redirection and its target", command: "read -r < flags line", want: []string{"line"}},
+		{name: "read with a glued redirection", command: "read -r line <flags", want: []string{"line"}},
+		{name: "read with a here-string", command: "read line <<< -n", want: []string{"line"}},
+		{name: "read with a descriptor duplication", command: "read line 2>&1", want: []string{"line"}},
+		{name: "read with a descriptor", command: "read -u 3 line", want: []string{"line"}},
+		{name: "read without a name", command: "read -r", want: nil},
+		{name: "printf with a name", command: "printf -v name -- x", want: []string{"name"}},
+		{name: "printf with an attached name", command: "printf -vname -- x", want: []string{"name"}},
+		{name: "printf without -v", command: "printf '%s' x", want: nil},
+		{name: "printf after the end of the options", command: "printf -- -v name", want: nil},
+		{name: "getopts", command: "getopts ab: opt -a", want: []string{"opt"}},
+		{name: "getopts without a name", command: "getopts ab:", want: nil},
+		{name: "getopts after the end of the options", command: "getopts -- ab: opt -a", want: []string{"opt"}},
+		{name: "getopts after the end of the options without a name", command: "getopts -- ab:", want: nil},
+		{name: "getopts with only the end of the options", command: "getopts --", want: nil},
+		{name: "getopts with a name glued to a redirection", command: "getopts ab: opt>/dev/null -a", want: []string{"opt"}},
+		{name: "read with a name glued to a redirection", command: "read GNUMAKEFLAGS<flags", want: []string{"GNUMAKEFLAGS"}},
+		{name: "read with a name glued to a here-string", command: "read -r BASH_ENV<<<x", want: []string{"BASH_ENV"}},
+		{name: "read with a name glued to a descriptor", command: "read a b2>/dev/null", want: []string{"a", "b2"}},
+		{name: "read with a name glued to both streams", command: "read GNUMAKEFLAGS&>/dev/null", want: []string{"GNUMAKEFLAGS"}},
+		{name: "printf with an attached name and a redirection", command: "printf -vGNUMAKEFLAGS>/dev/null -- x", want: []string{"GNUMAKEFLAGS"}},
+		{name: "printf with a name and a redirection", command: "printf -v MFLAGS>/dev/null -- x", want: []string{"MFLAGS"}},
+		{name: "for with a name", command: "for SHELL in x", want: []string{"SHELL"}},
+		{name: "for", command: "for d in a b", want: []string{"d"}},
+		{name: "for with an arithmetic header", command: "for ((i", want: nil},
+		{name: "select", command: "select d in a b", want: []string{"d"}},
+		{name: "another command", command: "echo read x", want: nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, namedSettings(gatePatterns(tt.command)[0]))
+		})
+	}
+}
+
+func TestIndirectSetting(t *testing.T) {
+	for _, tt := range []struct {
+		command string
+		want    string
+	}{
+		{command: "eval x", want: "eval"},
+		{command: "source f", want: "source"},
+		{command: ". f", want: "."},
+		{command: "alias x=y", want: "alias"},
+		{command: "mapfile -C cb x", want: "mapfile -C"},
+		{command: "readarray -tC cb x", want: "readarray -C"},
+		{command: "mapfile -t x", want: ""},
+		{command: "declare -n r=x", want: "declare -n"},
+		{command: "typeset -xn r=x", want: "typeset -n"},
+		{command: "local -n r=x", want: "local -n"},
+		{command: "declare -x r=x", want: ""},
+		{command: "declare -- n", want: ""},
+		{command: "declare -x -- -n", want: ""},
+		{command: "export -n r", want: ""},
+		{command: "trap cb DEBUG", want: "trap"},
+		{command: "trap cb ERR", want: "trap"},
+		{command: "trap cb USR1", want: "trap"},
+		{command: "trap cb EXIT USR1", want: "trap"},
+		{command: "trap -- cb USR1", want: "trap"},
+		{command: "trap cb EXIT", want: ""},
+		{command: "trap cb exit", want: ""},
+		{command: "trap cb 0", want: ""},
+		{command: "trap cb SIGEXIT", want: ""},
+		{command: "trap - USR1", want: ""},
+		{command: "trap '' USR1", want: ""},
+		{command: "trap -p", want: ""},
+		{command: "trap -l", want: ""},
+		{command: "trap", want: ""},
+		{command: "echo eval", want: ""},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			require.Equal(t, tt.want, indirectSetting(gatePatterns(tt.command)[0]))
+		})
+	}
+	require.Equal(t, "", indirectSetting(nil))
+}
+
+func TestIndirectAssignedExpansion(t *testing.T) {
+	for _, tt := range []struct {
+		word string
+		want bool
+	}{
+		{word: "${!r:=-n}", want: true},
+		{word: "${!r=-n}", want: true},
+		{word: "${!r[0]:=-n}", want: true},
+		{word: "${!r[i+1]=-n}", want: true},
+		{word: "${!1:=-n}", want: true},
+		{word: "FOO=${!r:=-n}", want: true},
+		{word: `"${!r:=-n}"`, want: true},
+		{word: "x${!r:=-n}y", want: true},
+		{word: "${!r}"},
+		{word: "${!r:-x}"},
+		{word: "${!r:+x}"},
+		{word: "${!r:?x}"},
+		{word: "${!r#=}"},
+		{word: "${!r%=}"},
+		{word: "${!r/=/x}"},
+		{word: "${!r[@]}"},
+		{word: "${!prefix*}"},
+		{word: "${r:=x}"},
+		{word: "${r=x}"},
+		{word: "$!r=x"},
+		{word: "${!}"},
+	} {
+		t.Run(tt.word, func(t *testing.T) {
+			require.Equal(t, tt.want, indirectAssignedExpansion.MatchString(tt.word))
 		})
 	}
 }
