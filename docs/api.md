@@ -768,6 +768,7 @@ Error Status Codes:
 | `503 Service Unavailable` | `overloaded` | Query admission exceeded `QUERY_QUEUE_TIMEOUT`: `too many concurrent queries`; `Retry-After: 1` |
 | `503 Service Unavailable` | `upstream_throttled` | Upstream throttling or exhausted quota: `upstream service is busy`; `Retry-After: 2` |
 | `502 Bad Gateway` | `synthesis` | Synthesis returned no text (`answer synthesis returned no text`) or strict counting failed or exhausted its attempts before confirming a fit (`synthesis input counting failed`) |
+| `502 Bad Gateway` | `model_rejected` | The synthesis model provider refused the request: `model provider rejected the synthesis request`. Usual causes are a model identifier, request parameter, output limit, credential or permission that the provider does not accept. Do not retry: the same query fails until the operator changes the configuration |
 | `502 Bad Gateway` | `embedding_model_limit` | The provider reports a model-window violation with an input profile enabled |
 | `500 Internal Server Error` | `pipeline` | An unsupported strict input capability, evidence that changed before synthesis, or another pipeline failure: `query processing failed`; internal error details are recorded only in server logs |
 
