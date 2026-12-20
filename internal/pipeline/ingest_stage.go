@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -103,16 +102,6 @@ func NewEmbedStage(emb domain.EmbeddingProvider, concurrency int) *EmbedStage {
 // ID returns the stage identifier.
 func (s *EmbedStage) ID() StageID { return StageEmbed }
 
-const (
-	// maxThrottleWait is the longest wait a provider can ask for. A longer one, such
-	// as a daily quota, ends the attempt.
-	maxThrottleWait = 2 * time.Minute
-	// maxIdleWaits bounds the waits in a row in which the provider accepts nothing
-	// for any document. Without Retry-After they add up to 63 seconds, which covers
-	// a limit for each minute.
-	maxIdleWaits = 6
-)
-
 // Run generates embeddings for all chunks. When the provider limits the rate, it
 // keeps the embeddings it has, waits with no request in flight and continues with
 // the chunks that are left.
@@ -137,7 +126,7 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 			batch = pending
 			continue
 		}
-		wait, ok := throttleWait(ctx, err, idle)
+		wait, ok := domain.ThrottleWait(ctx, err, idle)
 		if !ok {
 			return err
 		}
@@ -209,23 +198,6 @@ func (s *EmbedStage) embed(ctx context.Context, ic *IngestContext, batch []int, 
 		return err
 	}
 	return throttled
-}
-
-// throttleWait returns how long to wait before the next request, and false when err
-// is not a throttled request or waiting cannot help this attempt.
-func throttleWait(ctx context.Context, err error, idle int) (time.Duration, bool) {
-	if !errors.Is(err, domain.ErrUpstreamThrottled) || idle >= maxIdleWaits {
-		return 0, false
-	}
-	wait := max(domain.ThrottledWait(err), time.Second<<idle)
-	if wait > maxThrottleWait {
-		return 0, false
-	}
-	wait += time.Duration(rand.Int64N(int64(time.Second))) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
-		return 0, false
-	}
-	return wait, true
 }
 
 // sleep waits for d or until ctx ends.
