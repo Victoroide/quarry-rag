@@ -439,8 +439,19 @@ checks relevant decoded streams against a cumulative 8 MiB budget before text
 parsing; JPEG images are validated without decoding and do not use that budget.
 It also bounds source reads to 64 MiB per document (including JPEG image data,
 cached per stream offset), page count, font count, Unicode font-map size and
-declarations, and stream nesting. It honors the caller's deadline and
-otherwise applies a 30-second default. Extraction-limit failures use HTTP 422.
+declarations, and stream nesting. A Unicode map can give at most 8 bytes of
+UTF-16 text for one character code, in hexadecimal or literal notation, and can
+open at most 16 resources. A content stream or Unicode map can have at most 8
+filters. A document that exceeds one of these limits fails with HTTP 422
+`unparseable`.
+
+A PDF page can hold at most 8 MiB more text than the text limit, the room left
+for removed control characters and blank lines; a page with more fails the
+document with HTTP 422 `too_large`. This also applies within one text operator:
+where a character code can stand for more than one character, a string is decoded
+in pieces of about 64 bytes, and the page text and the deadline are checked for
+each piece. PDF extraction honors the caller's deadline and otherwise applies a
+30-second default. Extraction-limit failures use HTTP 422.
 
 Failure-status updates use a separate five-second context after task cancellation. Deletion treats missing vector namespaces as completed operations, allowing partial deletions to be retried before metadata is removed.
 
