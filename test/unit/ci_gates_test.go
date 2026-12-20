@@ -393,7 +393,7 @@ type dockerInstruction struct {
 // reads them, each split by dockerSplitInstruction. Heredoc bodies and
 // delimiter lines are not instructions.
 func dockerfileInstructions(stage string) []dockerInstruction {
-	_, joined, _ := scanDockerfile(dockerLines(stage))
+	_, joined, _, _ := scanDockerfile(dockerLines(stage))
 
 	var instructions []dockerInstruction
 	for _, instr := range joined {
@@ -1072,6 +1072,16 @@ func TestGateCommandPatterns(t *testing.T) {
 			{name: "a forward reference does not read the later stage", dockerfile: "FROM later AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\nFROM golang AS later\nSHELL [\"/bin/zsh\", \"-c\"]\n", wantMatched: 1, want: rootOnly},
 			{name: "an earlier stage of a repeated name is the parent", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nFROM base AS test\nRUN go vet ./...\nFROM golang AS base\n", wantMatched: 1, want: rootOnly},
 			{name: "a stage name in capitals is found in lower case", dockerfile: "FROM golang AS Base\nWORKDIR /app\nCOPY . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
+			{name: "a lower-case later stage of the target name is built", dockerfile: rootCopy + "RUN go vet ./...\nfrom golang as test\nRUN true\n"},
+			{name: "an indented later stage of the target name is built", dockerfile: rootCopy + "RUN go vet ./...\n FROM golang AS test\nRUN true\n"},
+			{name: "a lower-case parent stage is read", dockerfile: "from golang as base\nSHELL [\"/bin/sh\", \"-n\", \"-c\"]\nFROM base AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a no-break space before a stage header is dropped", dockerfile: rootCopy + "RUN go vet ./...\n\u00a0FROM golang AS test\nRUN true\n"},
+			{name: "a stage header continued before its name is read", dockerfile: rootCopy + "RUN go vet ./...\nFROM golang \\\n# note\n  AS test\nRUN true\n"},
+			{name: "a stage keyword split by a continuation is read", dockerfile: rootCopy + "RUN go vet ./...\nFR\\\nOM golang AS test\nRUN true\n"},
+			{name: "vertical tabs separate the words of a stage header", dockerfile: rootCopy + "RUN go vet ./...\nFROM golang\vAS\vtest\nRUN true\n"},
+			{name: "a byte order mark before the first stage header is dropped", dockerfile: "\ufeffFROM golang AS base\nSHELL [\"/bin/sh\", \"-n\", \"-c\"]\nFROM base AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a stage header inside a continuation starts no stage", dockerfile: "FROM golang AS test\nRUN true\nFROM golang AS other\nRUN echo \\\nFROM golang AS test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n"},
+			{name: "a stage header in mixed case names the target", dockerfile: "From golang As test\nWORKDIR /app\nCOPY . .\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a parent onbuild copy of the context sets the root", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD COPY . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a parent onbuild add of the context sets the root", dockerfile: "FROM golang AS base\nWORKDIR /app\nONBUILD ADD . .\nFROM base AS test\nRUN go vet ./...\n", wantMatched: 1, want: rootOnly},
 			{name: "a parent onbuild run counts for the child", dockerfile: "FROM golang AS base\nWORKDIR /app\nCOPY . .\nONBUILD RUN go vet ./...\nFROM base AS test\n", wantMatched: 1, want: rootOnly},
