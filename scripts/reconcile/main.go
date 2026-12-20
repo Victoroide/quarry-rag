@@ -521,18 +521,19 @@ func (c *indexChecker) FetchPresentVectorIDs(ctx context.Context, namespace stri
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	res, err := c.nsConn(namespace).FetchVectors(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	if res == nil {
-		return nil, nil
-	}
 	var present []string
-	for _, id := range ids {
-		if res.Vectors[id] != nil {
-			present = append(present, id)
+	if err := pcstore.FetchVectorsSplit(ctx, c.nsConn(namespace).FetchVectors, ids, func(_ int, part []string, res *pinecone.FetchVectorsResponse) error {
+		if res == nil {
+			return nil
 		}
+		for _, id := range part {
+			if res.Vectors[id] != nil {
+				present = append(present, id)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, pageFetchError(err)
 	}
 	return present, nil
 }

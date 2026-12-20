@@ -400,7 +400,12 @@ The listing page size defaults to 100 and accepts 1–1000. Listing stops at the
 end of the default namespace or when the selection budget is full; healthy
 vectors do not consume that budget. Pod-based indexes that do not support
 vector listing report the limitation on stderr and reconcile namespaces only.
-Other read errors stop the command before deletion.
+A metadata or presence fetch whose reply exceeds the receive limit is split into
+smaller exact-ID fetches, which can add billed requests. A scanned record that
+exceeds the limit by itself stops the command before it deletes orphans. A
+retired vector that does so defers its revision and appears in `sweep_error`.
+Any other read error in the scan also stops the command before it deletes
+orphans.
 
 After reviewing the dry run, explicitly enable deletion with the same bounds:
 
