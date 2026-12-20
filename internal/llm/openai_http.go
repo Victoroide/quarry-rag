@@ -83,7 +83,11 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 			case "/chat/completions":
 				err = markRejected(err)
 			case "/embeddings":
-				err = domain.RejectedEmbedding(err)
+				if refusedInput(response) {
+					err = domain.RefusedEmbeddingInput(err)
+				} else {
+					err = domain.RejectedEmbedding(err)
+				}
 			}
 		}
 		return nil, err
@@ -132,6 +136,17 @@ func openAIStatusError(ctx context.Context, response *http.Response, embeddingEr
 		return fmt.Errorf("openai: HTTP status %d", code)
 	}
 	return openAIFailure(fmt.Sprintf("openai: HTTP status %d", code))
+}
+
+// refusedInput reports whether the provider refused the content of a request, so
+// that the same content is refused again. A server announces a temporary refusal
+// with Retry-After.
+func refusedInput(response *http.Response) bool {
+	switch response.StatusCode {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return response.Header.Get("Retry-After") == ""
+	}
+	return false
 }
 
 // openAIFailure reports a request that brought no usable answer.

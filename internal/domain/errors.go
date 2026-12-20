@@ -18,6 +18,10 @@ var ErrModelRejected = errors.New("model provider rejected the request")
 // ErrEmbeddingRejected is the ErrModelRejected of an embedding request.
 var ErrEmbeddingRejected = fmt.Errorf("embedding: %w", ErrModelRejected)
 
+// ErrEmbeddingInputRefused is the ErrEmbeddingRejected of a request whose input the
+// provider does not accept, so the same input is refused again.
+var ErrEmbeddingInputRefused = fmt.Errorf("input: %w", ErrEmbeddingRejected)
+
 // ErrModelFailed indicates that a request to a model provider brought no usable
 // answer, for a reason that does not depend on the request.
 var ErrModelFailed = errors.New("request to the model provider failed")
@@ -32,6 +36,10 @@ func (e classified) Unwrap() []error { return []error{e.class, e.error} }
 // RejectedEmbedding marks err with ErrEmbeddingRejected. The text does not change,
 // because ingestion stores it as the failure reason of the document.
 func RejectedEmbedding(err error) error { return classified{err, ErrEmbeddingRejected} }
+
+// RefusedEmbeddingInput marks err with ErrEmbeddingInputRefused. The text does not
+// change, because ingestion stores it as the failure reason of the document.
+func RefusedEmbeddingInput(err error) error { return classified{err, ErrEmbeddingInputRefused} }
 
 // ModelFailed marks err with ErrModelFailed without changing its text.
 func ModelFailed(err error) error { return classified{err, ErrModelFailed} }

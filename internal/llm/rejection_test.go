@@ -246,30 +246,42 @@ func TestOpenAISynthesisRejections(t *testing.T) {
 func TestOpenAIEmbeddingRejections(t *testing.T) {
 	const window = `{"error":{"code":"context_length_exceeded","message":"private provider detail"}}`
 	for _, tc := range []struct {
-		status   int
-		body     string
-		rejected bool
+		status     int
+		body       string
+		retryAfter string
+		rejected   bool
+		// refused is whether the same input is refused again: 400, 413 and 422 without Retry-After.
+		refused bool
 		// text is the error text with and without embedding error handling.
 		text, textWithErrors string
 	}{
-		{400, "", true, "openai: HTTP status 400", "openai: HTTP status 400"},
-		{400, window, true, "openai: HTTP status 400", domain.ErrEmbeddingModelLimit.Error()},
-		{401, "", true, "openai: HTTP status 401", domain.ErrEmbeddingDenied.Error()},
-		{403, "", true, "openai: HTTP status 403", domain.ErrEmbeddingDenied.Error()},
-		{404, "", true, "openai: HTTP status 404", "openai: HTTP status 404"},
-		{413, "", true, "openai: HTTP status 413", "openai: HTTP status 413"},
-		{422, "", true, "openai: HTTP status 422", "openai: HTTP status 422"},
-		{408, "", false, "openai: HTTP status 408: upstream service timed out", "openai: HTTP status 408: upstream service timed out"},
-		{409, "", false, "openai: HTTP status 409", "openai: HTTP status 409"},
-		{424, "", false, "openai: HTTP status 424", "openai: HTTP status 424"},
-		{429, "", false, "openai: HTTP status 429: upstream service is busy", "openai: HTTP status 429: upstream service is busy"},
-		{500, "", false, "openai: HTTP status 500", "openai: HTTP status 500"},
-		{503, "", false, "openai: HTTP status 503: upstream service is busy", "openai: HTTP status 503: upstream service is busy"},
-		{504, "", false, "openai: HTTP status 504: upstream service timed out", "openai: HTTP status 504: upstream service timed out"},
+		{400, "", "", true, true, "openai: HTTP status 400", "openai: HTTP status 400"},
+		{400, "", "5", true, false, "openai: HTTP status 400", "openai: HTTP status 400"},
+		{400, window, "", true, true, "openai: HTTP status 400", domain.ErrEmbeddingModelLimit.Error()},
+		{401, "", "", true, false, "openai: HTTP status 401", domain.ErrEmbeddingDenied.Error()},
+		{402, "", "", true, false, "openai: HTTP status 402", "openai: HTTP status 402"},
+		{403, "", "", true, false, "openai: HTTP status 403", domain.ErrEmbeddingDenied.Error()},
+		{404, "", "", true, false, "openai: HTTP status 404", "openai: HTTP status 404"},
+		{413, "", "", true, true, "openai: HTTP status 413", "openai: HTTP status 413"},
+		{413, "", "5", true, false, "openai: HTTP status 413", "openai: HTTP status 413"},
+		{413, "", "Wed, 21 Oct 2026 07:28:00 GMT", true, false, "openai: HTTP status 413", "openai: HTTP status 413"},
+		{415, "", "", true, false, "openai: HTTP status 415", "openai: HTTP status 415"},
+		{422, "", "", true, true, "openai: HTTP status 422", "openai: HTTP status 422"},
+		{422, "", "5", true, false, "openai: HTTP status 422", "openai: HTTP status 422"},
+		{408, "", "", false, false, "openai: HTTP status 408: upstream service timed out", "openai: HTTP status 408: upstream service timed out"},
+		{409, "", "", false, false, "openai: HTTP status 409", "openai: HTTP status 409"},
+		{424, "", "", false, false, "openai: HTTP status 424", "openai: HTTP status 424"},
+		{429, "", "", false, false, "openai: HTTP status 429: upstream service is busy", "openai: HTTP status 429: upstream service is busy"},
+		{500, "", "", false, false, "openai: HTTP status 500", "openai: HTTP status 500"},
+		{503, "", "", false, false, "openai: HTTP status 503: upstream service is busy", "openai: HTTP status 503: upstream service is busy"},
+		{504, "", "", false, false, "openai: HTTP status 504: upstream service timed out", "openai: HTTP status 504: upstream service timed out"},
 	} {
 		for _, embeddingErrors := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%d/errors=%t/%d", tc.status, embeddingErrors, len(tc.body)), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d/errors=%t/%d/%q", tc.status, embeddingErrors, len(tc.body), tc.retryAfter), func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
 					w.WriteHeader(tc.status)
 					_, _ = fmt.Fprint(w, tc.body)
 				}))
@@ -281,6 +293,7 @@ func TestOpenAIEmbeddingRejections(t *testing.T) {
 				require.Error(t, err)
 				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrEmbeddingRejected), "%v", err)
 				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				require.Equal(t, tc.refused, errors.Is(err, domain.ErrEmbeddingInputRefused), "%v", err)
 				want := tc.text
 				if embeddingErrors {
 					want = tc.textWithErrors
@@ -289,6 +302,21 @@ func TestOpenAIEmbeddingRejections(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestOpenAIChatRejectionIsNotARefusedEmbeddingInput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key")
+	require.NoError(t, err)
+	var result struct{}
+	err = client.Decode(t.Context(), "/chat/completions", map[string]string{"model": "chat"}, &result)
+	require.Error(t, err)
+	require.ErrorIs(t, err, domain.ErrModelRejected)
+	require.NotErrorIs(t, err, domain.ErrEmbeddingInputRefused)
+	require.NotErrorIs(t, err, domain.ErrEmbeddingRejected)
 }
 
 func TestCountErrorsAreNotModelRejections(t *testing.T) {
