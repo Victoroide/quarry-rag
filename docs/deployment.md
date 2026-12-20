@@ -1210,6 +1210,30 @@ retry layer.
   and on the foundation model ARN in the source Region and every destination
   Region for that source Region.
 
+#### Bedrock Sampling Parameters
+
+Answer synthesis asks for temperature 0.2, and top_p 0.9 where the model
+accepts both. `BEDROCK_PRIMARY_SAMPLING` and `BEDROCK_FALLBACK_SAMPLING` choose
+what each model receives:
+
+| Value | Sent |
+|---|---|
+| `auto` | Chosen from the model identifier, as described below |
+| `temperature_top_p` | `temperature` and `topP` |
+| `temperature` | `temperature` only |
+| `none` | Neither; the model uses its own defaults |
+
+With `auto`, an identifier that names an Anthropic Claude model gets
+`temperature` only before Claude 4.7. It gets neither parameter from Claude 4.7
+on, or when the identifier gives no version. Model IDs, inference profile IDs
+and their ARNs name the model through `anthropic.claude-`. Any other identifier
+gets both, as the default Nova and Llama models do. An application inference
+profile or Provisioned Throughput ARN does not name its model, so `auto` sends
+both; set the variable for the role that uses it when its model accepts fewer.
+Startup logs the parameters chosen for each reachable synthesis model, and warns
+when `auto` sends both to an ARN. Startup and readiness do not call the model,
+so a model that rejects its parameters fails each query.
+
 #### Bedrock Guardrails
 
 Create the guardrail with its prompt-attack and contextual grounding policies
