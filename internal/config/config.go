@@ -146,6 +146,10 @@ type Config struct {
 
 	// SynthesisContextTokens bounds the estimated tokens in excerpt bodies.
 	SynthesisContextTokens int
+	// SynthesisMaxOutputTokens bounds the output tokens of one answer, including
+	// the reasoning tokens of models that count them against the limit. 0, as in a
+	// Config built without Load, means 1024.
+	SynthesisMaxOutputTokens int
 	// SynthesisRelativeScoreFloor sets the minimum score relative to the best match.
 	SynthesisRelativeScoreFloor float64
 	// SynthesisContextPolicy selects ranked or diverse synthesis excerpt packing.
@@ -346,6 +350,9 @@ func Load() (*Config, error) {
 	}
 	var err error
 	if cfg.SynthesisContextTokens, err = envIntOrDefault("SYNTHESIS_CONTEXT_TOKENS", 2400); err != nil {
+		return nil, err
+	}
+	if cfg.SynthesisMaxOutputTokens, err = envIntOrDefault("SYNTHESIS_MAX_OUTPUT_TOKENS", 1024); err != nil {
 		return nil, err
 	}
 	if cfg.SynthesisRelativeScoreFloor, err = envFloat64OrDefault("SYNTHESIS_RELATIVE_SCORE_FLOOR", 0.55); err != nil {
@@ -648,6 +655,9 @@ func (c *Config) validate() error {
 
 	if c.SynthesisContextTokens < 256 || c.SynthesisContextTokens > 100000 {
 		return fmt.Errorf("config: SYNTHESIS_CONTEXT_TOKENS must be between 256 and 100000")
+	}
+	if c.SynthesisMaxOutputTokens < 1024 || c.SynthesisMaxOutputTokens > 128000 {
+		return fmt.Errorf("config: SYNTHESIS_MAX_OUTPUT_TOKENS must be between 1024 and 128000")
 	}
 	if math.IsNaN(c.SynthesisRelativeScoreFloor) || math.IsInf(c.SynthesisRelativeScoreFloor, 0) || c.SynthesisRelativeScoreFloor < 0 || c.SynthesisRelativeScoreFloor > 1 {
 		return fmt.Errorf("config: SYNTHESIS_RELATIVE_SCORE_FLOOR must be between 0 and 1 and finite")

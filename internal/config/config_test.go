@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +65,59 @@ func TestLoadSynthesisBudgetDefaultsAndBounds(t *testing.T) {
 			}
 			if cfg.SynthesisContextTokens != tc.wantTokens || cfg.SynthesisRelativeScoreFloor != tc.wantFloor || cfg.SynthesisContextPolicy != tc.wantPolicy {
 				t.Fatalf("unexpected synthesis budget: tokens=%d floor=%g policy=%q", cfg.SynthesisContextTokens, cfg.SynthesisRelativeScoreFloor, cfg.SynthesisContextPolicy)
+			}
+		})
+	}
+}
+
+func TestSynthesisMaxOutputTokens(t *testing.T) {
+	const bounds = "config: SYNTHESIS_MAX_OUTPUT_TOKENS must be between 1024 and 128000"
+	for _, tc := range []struct {
+		name, value string
+		unset       bool
+		want        int
+		wantErr     string
+	}{
+		{name: "unset", unset: true, want: 1024},
+		{name: "empty", value: "", want: 1024},
+		{name: "default", value: "1024", want: 1024},
+		{name: "reasoning room", value: "25000", want: 25000},
+		{name: "upper bound", value: "128000", want: 128000},
+		{name: "below lower bound", value: "1023", wantErr: bounds},
+		{name: "zero is not the default", value: "0", wantErr: bounds},
+		{name: "negative", value: "-1", wantErr: bounds},
+		{name: "above upper bound", value: "128001", wantErr: bounds},
+		{name: "fraction", value: "1024.5", wantErr: "SYNTHESIS_MAX_OUTPUT_TOKENS"},
+		{name: "text", value: "many", wantErr: "SYNTHESIS_MAX_OUTPUT_TOKENS"},
+		{name: "overflow", value: "99999999999999999999999", wantErr: "SYNTHESIS_MAX_OUTPUT_TOKENS"},
+		{name: "padded", value: " 2048", wantErr: "SYNTHESIS_MAX_OUTPUT_TOKENS"},
+		{name: "unit suffix", value: "2048k", wantErr: "SYNTHESIS_MAX_OUTPUT_TOKENS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			awsConfigEnvironment(t)
+			if tc.unset {
+				t.Setenv("SYNTHESIS_MAX_OUTPUT_TOKENS", "")
+				if err := os.Unsetenv("SYNTHESIS_MAX_OUTPUT_TOKENS"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("SYNTHESIS_MAX_OUTPUT_TOKENS", tc.value)
+			}
+			cfg, err := Load()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Load() error = %v, want %q", err, tc.wantErr)
+				}
+				if tc.wantErr == bounds && err.Error() != bounds {
+					t.Fatalf("Load() error = %q, want exactly %q without the value", err, bounds)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.SynthesisMaxOutputTokens != tc.want {
+				t.Fatalf("SynthesisMaxOutputTokens = %d, want %d", cfg.SynthesisMaxOutputTokens, tc.want)
 			}
 		})
 	}
@@ -230,7 +284,7 @@ func baseValidConfig() *Config {
 		ShutdownDrainDelay: 5 * time.Second, HealthCacheTTL: 10 * time.Second,
 		QueryTimeout: time.Minute, SynthesisTimeout: 45 * time.Second, QueryConcurrency: 32, QueryQueueTimeout: 2 * time.Second,
 		HTTPReadTimeout: time.Minute, HTTPWriteTimeout: 75 * time.Second, HTTPIdleTimeout: time.Minute,
-		SynthesisContextTokens: 2400, SynthesisRelativeScoreFloor: .55,
+		SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: 1024, SynthesisRelativeScoreFloor: .55,
 		RerankTimeout: 5 * time.Second,
 	}
 }
