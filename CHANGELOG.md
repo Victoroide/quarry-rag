@@ -12,6 +12,7 @@ Notable changes are grouped by release.
 
 - Without `HOSTED_VISIBILITY_REFILL`, explicit `local` requests and legacy `LOCAL` routes count only the routed document's visible chunks when deciding whether to top up from the authorized scope. Before, a routed document whose hits were mostly outdated vectors could give a short or empty result although other visible chunks were available. Queries that lose chunks this way make one more vector search and one more visibility check.
 - DOC extraction keeps superscript and subscript digits apart from the text around them, with the marks that DOCX extraction uses, so 10 with a raised 2 reads `10^2` instead of `102` and a raised -19 reads `10^-19`. Uploading an affected DOC file again under its existing `document_id` returns 409.
+- AWS credentials that STS or SSO refuses are no longer reported as a missing S3 bucket. The server logs a warning, with the credential service's answer unless identifiers are redacted, and starts, as it already did for other credential failures, instead of exiting with `s3: bucket unavailable`. File storage works once the credentials can be obtained; until then `GET /health` reports `s3` as `unreachable`. A 403 or 404 from S3 itself still prevents startup.
 
 ## [0.3.0] - 2026-12-21
 

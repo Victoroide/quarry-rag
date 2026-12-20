@@ -1327,7 +1327,7 @@ Before raising it:
 
 - Set `S3_BUCKET` to a bucket you control. Use `S3_EXPECTED_BUCKET_OWNER` to
   verify ownership when needed.
-- **Startup Verification**: Client initialization and `HeadBucket` share a 10-second deadline. Access denied (403), a missing bucket (404), or an expected-owner mismatch prevents startup. Transient errors log a warning and allow startup to continue; an initialized client remains available for later requests.
+- **Startup Verification**: Client initialization and `HeadBucket` share a 10-second deadline. An answer from S3 that access is denied (403), that the bucket is missing (404), or that its owner is not the expected one prevents startup. Transient errors, and AWS credentials that cannot be obtained from STS, SSO, the instance metadata service or a container credential endpoint, log a warning and allow startup to continue; an initialized client remains available for later requests.
 - S3 stores originals for [accepted multipart uploads](api.md#variant-b-multipart-form-upload),
   including recognized plain-text files and binary documents. Clients request
   [presigned GET URLs for downloads](api.md#get-documentsdoc_idfile). Temporary
