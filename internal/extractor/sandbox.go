@@ -106,6 +106,8 @@ type childResponse struct {
 	Pages     json.RawMessage `json:"pages,omitempty"`
 	Error     string          `json:"error,omitempty"`
 	ErrorKind childErrorKind  `json:"error_kind,omitempty"`
+	// UndecodablePages counts PDF pages that show text of which none decodes.
+	UndecodablePages int `json:"undecodable_pages,omitempty"`
 }
 
 type childErrorKind string
@@ -201,6 +203,7 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 	if err := json.Unmarshal(stdout.buffer.Bytes(), &response); err != nil {
 		return childResponse{}, ErrExtractionFailed
 	}
+	logUndecodablePDFPages(ctx, response.UndecodablePages)
 	if response.Error != "" {
 		switch response.ErrorKind {
 		case childErrorEOF:
@@ -287,9 +290,12 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		return runPDFPages(ctx, stdout, data)
 	}
 	var text string
+	undecodable := 0
 	switch {
 	case hook != nil:
 		text, err = hook()
+	case header.Type == FileTypePDF:
+		text, undecodable, err = extractPDFText(ctx, bytes.NewReader(data))
 	default:
 		extractCtx := ctx
 		if header.Type == FileTypeDOCX {
@@ -300,7 +306,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 1
 	}
-	return writeChildResponse(stdout, text, err)
+	return writeTextResponse(stdout, text, undecodable, err)
 }
 
 func runPDFPages(ctx context.Context, stdout io.Writer, data []byte) int {
@@ -322,7 +328,13 @@ func runPDFPages(ctx context.Context, stdout io.Writer, data []byte) int {
 }
 
 func writeChildResponse(stdout io.Writer, text string, err error) int {
-	response := childResponse{Text: &text}
+	return writeTextResponse(stdout, text, 0, err)
+}
+
+// writeTextResponse also reports PDF pages without decodable text, which the
+// parent logs, so the child writes no log entry.
+func writeTextResponse(stdout io.Writer, text string, undecodable int, err error) int {
+	response := childResponse{Text: &text, UndecodablePages: undecodable}
 	if err != nil {
 		response.Text, response.Error = nil, err.Error()
 		switch {

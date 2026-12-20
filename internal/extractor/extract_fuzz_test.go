@@ -134,3 +134,43 @@ func fuzzPDF(t testing.TB, compressed bool) []byte {
 	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
 	return out.Bytes()
 }
+
+// FuzzPDFContent places the input in a page and compares the default text with
+// the page-aware text wherever the page-aware path reads the page as text.
+func FuzzPDFContent(f *testing.F) {
+	for _, seed := range []string{
+		pdfArchiveText,
+		pdfSafetyNotice,
+		"/Heading Do " + pdfArchiveText,
+		"BT /F1 12 Tf 14 TL (First line) Tj (Second line) ' 2 1 (Third line) \" [(Archive) -250 (hours)] TJ ET",
+		"BT /F1 12 Tf (Before) Tj ET q 8 0 0 8 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 ID \x00\x01[(<EI Q\nEI Q BT /F1 12 Tf (After the logo) Tj ET",
+		"/Scan Do /Missing Do /GS1 gs 1 w 0 0 m 1 1 l S /P <</MCID 0 /A [1 [2 3]]>> BDC EMC " + pdfArchiveText,
+		"BT /F9 12 Tf (Undefined font name) Tj /F1 12 Tf (Known font text) Tj ET",
+		"q q q " + pdfArchiveText + " Q Q Q Q",
+	} {
+		f.Add([]byte(seed))
+	}
+	form := []byte("<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length 45 >>\nstream\nBT /F1 12 Tf (Quarterly revenue form) Tj ET\nendstream")
+	f.Fuzz(func(t *testing.T, content []byte) {
+		if len(content) > 64<<10 {
+			t.Skip()
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		data := testutil.PDFWithPageResources([]string{string(content)}, "/Heading 5 0 R", [][]byte{form})
+		text, err := New(FileTypePDF).Extract(ctx, bytes.NewReader(data))
+		pages, pagesErr := ExtractPDFPages(ctx, bytes.NewReader(data))
+		if err == nil && (!utf8.ValidString(text) || strings.ContainsRune(text, 0) || len(text) > domain.MaxContentBytes) {
+			t.Fatalf("default extraction returned invalid text (%d bytes)", len(text))
+		}
+		if pagesErr != nil || len(pages) != 1 || pages[0].Evidence == domain.PDFUnreadable || len(pages.Text()) < domain.MinPDFTextBytes {
+			return
+		}
+		if err != nil {
+			t.Fatalf("page-aware text %q, default error %v", pages.Text(), err)
+		}
+		if text != pages.Text() {
+			t.Fatalf("default text %q, page-aware text %q", text, pages.Text())
+		}
+	})
+}
