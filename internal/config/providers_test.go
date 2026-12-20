@@ -88,6 +88,113 @@ func TestOpenAIRejectsBedrockGuardrails(t *testing.T) {
 	}
 }
 
+func TestBedrockSamplingSettings(t *testing.T) {
+	variables := []string{"BEDROCK_PRIMARY_SAMPLING", "BEDROCK_FALLBACK_SAMPLING"}
+
+	t.Run("defaults to auto", func(t *testing.T) {
+		for _, empty := range []bool{false, true} {
+			awsConfigEnvironment(t)
+			for _, name := range variables {
+				if empty {
+					t.Setenv(name, "")
+				}
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.BedrockPrimarySampling != BedrockSamplingAuto || cfg.BedrockFallbackSampling != BedrockSamplingAuto {
+				t.Fatalf("empty=%v: settings = %q, %q; want auto", empty, cfg.BedrockPrimarySampling, cfg.BedrockFallbackSampling)
+			}
+		}
+	})
+
+	t.Run("accepts each value", func(t *testing.T) {
+		for _, name := range variables {
+			for _, value := range []string{BedrockSamplingAuto, BedrockSamplingTemperatureTopP, BedrockSamplingTemperature, BedrockSamplingNone} {
+				t.Run(name+"/"+value, func(t *testing.T) {
+					awsConfigEnvironment(t)
+					t.Setenv(name, value)
+					cfg, err := Load()
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := cfg.BedrockPrimarySampling
+					if name == "BEDROCK_FALLBACK_SAMPLING" {
+						got = cfg.BedrockFallbackSampling
+					}
+					if got != value {
+						t.Fatalf("%s = %q, want %q", name, got, value)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("rejects other values", func(t *testing.T) {
+		for _, name := range variables {
+			for _, value := range []string{"Temperature", "top_p", "both", " none", "none ", "AUTO"} {
+				t.Run(name+"/"+value, func(t *testing.T) {
+					awsConfigEnvironment(t)
+					t.Setenv(name, value)
+					_, err := Load()
+					want := "config: " + name + " must be auto, temperature_top_p, temperature or none"
+					if err == nil || err.Error() != want {
+						t.Fatalf("error = %v, want %q (without the rejected value)", err, want)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("requires bedrock", func(t *testing.T) {
+		for _, name := range variables {
+			providerEnvironment(t)
+			t.Setenv(name, "none")
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LLM_PROVIDER") || !strings.Contains(err.Error(), name) {
+				t.Fatalf("%s: expected provider error naming the variable, got %v", name, err)
+			}
+			t.Setenv(name, "auto")
+			if _, err := Load(); err != nil {
+				t.Fatalf("%s=auto with openai: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("openai still rejects an unknown value", func(t *testing.T) {
+		providerEnvironment(t)
+		t.Setenv("BEDROCK_FALLBACK_SAMPLING", "both")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "BEDROCK_FALLBACK_SAMPLING") {
+			t.Fatalf("expected an error naming the variable, got %v", err)
+		}
+	})
+
+	t.Run("one model has one setting", func(t *testing.T) {
+		awsConfigEnvironment(t)
+		t.Setenv("BEDROCK_PRIMARY_MODEL", "x")
+		t.Setenv("BEDROCK_FALLBACK_MODEL", "x")
+		t.Setenv("BEDROCK_PRIMARY_SAMPLING", "none")
+		t.Setenv("BEDROCK_FALLBACK_SAMPLING", "temperature")
+		_, err := Load()
+		if err == nil || !strings.Contains(err.Error(), "BEDROCK_PRIMARY_SAMPLING") || !strings.Contains(err.Error(), "BEDROCK_FALLBACK_SAMPLING") {
+			t.Fatalf("expected an error naming both variables, got %v", err)
+		}
+		t.Setenv("BEDROCK_FALLBACK_SAMPLING", "none")
+		if _, err := Load(); err != nil {
+			t.Fatalf("equal settings rejected: %v", err)
+		}
+	})
+
+	t.Run("different models may differ", func(t *testing.T) {
+		awsConfigEnvironment(t)
+		t.Setenv("BEDROCK_PRIMARY_SAMPLING", "none")
+		t.Setenv("BEDROCK_FALLBACK_SAMPLING", "temperature")
+		if _, err := Load(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestMixedProviderConfiguration(t *testing.T) {
 	for _, provider := range []string{"chat", "embedding"} {
 		t.Run(provider, func(t *testing.T) {
