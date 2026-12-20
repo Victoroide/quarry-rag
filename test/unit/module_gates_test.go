@@ -24,7 +24,7 @@ import (
 
 // shellCommand is one tokenized shell command together with its stripped
 // leading NAME=value assignments and the list or pipeline operators immediately
-// preceding and following it ("", "\n", ";", "&&", "||", "|", or "|&"). An
+// preceding and following it ("", "\n", ";", "&", "&&", "||", "|", or "|&"). An
 // assignment-only command has nil words and non-empty assigns. unsure marks a
 // command from which on the tokenizer cannot follow the script's structure.
 // nested reports that the command's first word starts inside a command
@@ -36,14 +36,21 @@ type shellCommand struct {
 	words   []string
 	prevOp  string
 	nextOp  string
+	// shape holds the assignments and words in order, with "_" for each byte
+	// that is quoted, escaped or part of an expansion's name, so that a quoted
+	// "(" or "if" opens no group.
+	shape []string
 }
 
 // tokenizeShellCommands tokenizes a shell script into commands with their words,
 // leading NAME=value assignments, and surrounding operators. It joins
 // backslash-newline continuations outside single quotes, honors single and
 // double quotes, skips shell comments, splits commands on newline, ";", "|",
-// "|&", "&&" and "||", and moves leading NAME=value environment assignments
-// into assigns (keeping assignment-only commands with nil words). Outside quotes
+// "|&", "&&", "||" and a lone "&" (the background operator, not the "&" of "&>",
+// "&>>" or a descriptor duplication such as "2>&1", nor one inside "${...}"),
+// reads the "&" of the case terminators ";&" and ";;&" with their ";", and moves
+// leading NAME=value environment assignments into assigns (keeping
+// assignment-only commands with nil words). Outside quotes
 // it counts parentheses, except inside "${" expansions, and backquotes, and marks
 // commands unsure once a substitution, array or "${" expansion spans a line, a
 // "case" opens inside a substitution, or a parenthesis closes that was never
@@ -60,7 +67,12 @@ func tokenizeShellCommands(script string) []shellCommand {
 	var commands []shellCommand
 	var cmd []string
 	var cmdNested []bool
-	var word strings.Builder
+	var word, shape strings.Builder
+	var cmdShape []string
+	// mask covers the bytes of word that the shape does not hold yet.
+	mask := func() {
+		shape.WriteString(strings.Repeat("_", word.Len()-shape.Len()))
+	}
 	inWord := false
 	inSingle := false
 	inDouble := false
@@ -69,6 +81,9 @@ func tokenizeShellCommands(script string) []shellCommand {
 	parens, braces := 0, 0
 	backquoted := false
 	unsure := false
+	// redirectEnd is the word length right after an unquoted ">" or "<", so
+	// that an "&" there duplicates a descriptor (2>&1, >&2, <&-).
+	redirectEnd := -1
 
 	flushWord := func() {
 		if inWord {
@@ -78,8 +93,12 @@ func tokenizeShellCommands(script string) []shellCommand {
 			}
 			cmd = append(cmd, text)
 			cmdNested = append(cmdNested, startNested)
+			mask()
+			cmdShape = append(cmdShape, shape.String())
 			word.Reset()
+			shape.Reset()
 			inWord = false
+			redirectEnd = -1
 		}
 	}
 	flushCmd := func(op string) {
@@ -108,8 +127,10 @@ func tokenizeShellCommands(script string) []shellCommand {
 				nextOp:  op,
 				unsure:  unsure,
 				nested:  nested,
+				shape:   cmdShape,
 			})
 			cmd = nil
+			cmdShape = nil
 			cmdNested = nil
 		}
 		if hadWords {
@@ -203,6 +224,10 @@ func tokenizeShellCommands(script string) []shellCommand {
 			flushCmd("\n")
 		case ';':
 			flushCmd(";")
+			// The "&" of the case terminators ";&" and ";;&" ends the arm.
+			if i+1 < len(s) && s[i+1] == '&' {
+				i++
+			}
 		case '|':
 			switch {
 			case i+1 < len(s) && s[i+1] == '|':
@@ -215,12 +240,19 @@ func tokenizeShellCommands(script string) []shellCommand {
 				flushCmd("|")
 			}
 		case '&':
-			if i+1 < len(s) && s[i+1] == '&' {
+			switch {
+			case i+1 < len(s) && s[i+1] == '&':
 				flushCmd("&&")
 				i++
-			} else {
+			case i+1 < len(s) && s[i+1] == '>', inWord && word.Len() == redirectEnd, braces > 0:
+				// bash's "&>" and "&>>", a descriptor duplication, or text
+				// inside "${...}".
+				mask()
 				word.WriteByte(c)
+				shape.WriteByte(c)
 				inWord = true
+			default:
+				flushCmd("&")
 			}
 		case '$':
 			if i+1 < len(s) && s[i+1] == '\'' {
@@ -269,8 +301,13 @@ func tokenizeShellCommands(script string) []shellCommand {
 			case c == '`':
 				backquoted = !backquoted
 			}
+			mask()
 			word.WriteByte(c)
+			shape.WriteByte(c)
 			inWord = true
+			if c == '>' || c == '<' {
+				redirectEnd = word.Len()
+			}
 		}
 	}
 	flushCmd("")
@@ -523,6 +560,8 @@ type stepCommand struct {
 //     helper. A target whose Makefile shell is not known, or that make may run
 //     with a recipe from another rule (makeRecipesKnown), runs in an unknown
 //     directory, as does any target it follows.
+//   - A command in an and-or list backgrounded with "&" runs in an unknown
+//     directory, and its make call is not expanded.
 //   - A run step that runs make and sets a make control variable, in its
 //     script or through an env or an earlier $GITHUB_ENV write, is a problem
 //     for each variable, and its make calls run no command.
@@ -673,6 +712,12 @@ func resolveShellCommands(
 			commands = append(commands, stepCommand{dir: "", words: words})
 			continue
 		}
+		if andOrListBackgrounded(cmds, i) {
+			// A backgrounded list's exit status is lost, so its commands count
+			// for no module and its make calls are not followed.
+			commands = append(commands, stepCommand{dir: "", words: words})
+			continue
+		}
 		if expandMake != nil && words[0] == "make" && dir == "." {
 			expanded, makeProblems := expandMake(dir, words)
 			commands = append(commands, expanded...)
@@ -694,7 +739,7 @@ func resolveShellCommands(
 func isPlainCDPlacement(cmds []shellCommand, idx int, afterKnownCD bool) bool {
 	cmd := cmds[idx]
 	switch cmd.prevOp {
-	case "", "\n", ";":
+	case "", "\n", ";", "&":
 	case "&&":
 		if !afterKnownCD {
 			return false
@@ -730,29 +775,123 @@ func isPlainCDPlacement(cmds []shellCommand, idx int, afterKnownCD bool) bool {
 	}
 }
 
-// andOrListBackgrounded reports whether the and-or list containing cmds[idx]
-// runs in the background. The tokenizer keeps a lone "&" inside the words and
-// leading assignments, so any control-operator "&" from cmds[idx] to the end
-// of its list counts.
+// andOrListBackgrounded reports whether cmds[idx] runs in the background: its
+// and-or list ends with "&", or a group that holds it (a brace group, a
+// subshell, an if, a loop or a case) is part of an and-or list that does. The
+// tokenizer ends a backgrounded list with the operator "&"; a word may still
+// hold a ">&" that hasControlAmpersand counts conservatively.
 func andOrListBackgrounded(cmds []shellCommand, idx int) bool {
+	if listBackgrounded(cmds, idx) {
+		return true
+	}
+	// Walk on to the commands that close a group holding cmds[idx]. A group that
+	// opens and closes after cmds[idx] holds nothing of it; one more closer than
+	// opener ends a group that does, and the walk goes on for the outer groups.
+	depth := 0
+	for j := idx + 1; j < len(cmds); j++ {
+		depth += groupDelta(cmds[j])
+		if depth >= 0 {
+			continue
+		}
+		if listBackgrounded(cmds, j) {
+			return true
+		}
+		depth = 0
+	}
+	return false
+}
+
+// listBackgrounded reports whether the and-or list that starts at cmds[idx]
+// ends with "&". A group that opens in the list is followed to the command that
+// closes it, whose operator goes on with the list.
+func listBackgrounded(cmds []shellCommand, idx int) bool {
 	for j := idx; j < len(cmds); j++ {
-		for _, assign := range cmds[j].assigns {
-			if hasControlAmpersand(assign) {
+		if j > idx && groupDelta(cmds[j]) > 0 {
+			if j = groupEnd(cmds, j); j < 0 {
+				// A group the commands never close cannot be followed.
 				return true
 			}
 		}
-		for _, word := range cmds[j].words {
+		for _, word := range slices.Concat(cmds[j].assigns, cmds[j].words) {
 			if hasControlAmpersand(word) {
 				return true
 			}
 		}
 		switch cmds[j].nextOp {
+		case "&":
+			return true
 		case "&&", "||", "|", "|&":
 		default:
 			return false
 		}
 	}
 	return false
+}
+
+// groupEnd returns the index of the command that closes the groups that
+// cmds[idx] leaves open, or -1.
+func groupEnd(cmds []shellCommand, idx int) int {
+	depth := groupDelta(cmds[idx])
+	for j := idx + 1; j < len(cmds); j++ {
+		if depth += groupDelta(cmds[j]); depth <= 0 {
+			return j
+		}
+	}
+	return -1
+}
+
+// groupOpeners are the keywords that open a group, and groupClosers the
+// keywords that close one. A subshell is read from its parentheses.
+var (
+	groupOpeners = []string{"{", "if", "while", "until", "for", "select", "case"}
+	groupClosers = []string{"}", "fi", "done", "esac"}
+)
+
+// groupToken matches a parenthesis, a redirection with its target when glued,
+// or a plain part of a word.
+var groupToken = regexp.MustCompile(`[()]|(?:\d+|&)?[<>]+[&|-]?[^()<>]*|[^()<>]+`)
+
+// groupDelta returns the number of groups that cmd opens minus the number that
+// it closes, read from its unquoted text: every parenthesis, and the keywords
+// where the shell reads a command name. Redirections are skipped wherever they
+// stand, so "}>log" and "true) >log 2>&1" close their group. A ")" that ends a
+// case pattern counts as a closer too, which only widens the search for an "&".
+func groupDelta(cmd shellCommand) int {
+	delta := 0
+	command := true
+	previous := ""
+	skip := false
+	for _, word := range cmd.shape {
+		for _, token := range groupToken.FindAllString(word, -1) {
+			switch {
+			case token == "(":
+				delta++
+			case token == ")":
+				// A function header, a subshell or a case pattern ends here, and a
+				// keyword may follow.
+				delta--
+				command = true
+			case isRedirectionWord(token):
+				skip = redirectionTakesNextWord(token)
+				continue
+			case skip:
+				skip = false
+				continue
+			case !command:
+			case previous == "function", slices.Contains([]string{"!", "then", "do", "else", "elif", "time", "function"}, token):
+			case slices.Contains(groupClosers, token):
+				delta--
+			case slices.Contains(groupOpeners, token):
+				delta++
+				command = !slices.Contains([]string{"for", "select", "case"}, token)
+			default:
+				command = false
+			}
+			skip = false
+			previous = token
+		}
+	}
+	return delta
 }
 
 // hasControlAmpersand reports whether word contains an "&" that may act as a
@@ -2295,7 +2434,10 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 				{name: "cd or exit", script: "cd tools/diagrams || exit 1\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
 				{name: "here-string before cd", script: "read -r -a x <<< \"$Y\"; cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
 				{name: "background job before cd", script: "sleep 0 &\ncd tools/diagrams\ngo vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
-				{name: "background go after plain cd", script: "cd tools/diagrams; go vet ./... &\nwait", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "cd after a background job on the same line", script: "sleep 0 & cd tools/diagrams; go vet ./...", want: "tools/diagrams", bash: "tools/diagrams"},
+				{name: "background go after plain cd", script: "cd tools/diagrams; go vet ./... &\nwait", want: "", bash: "tools/diagrams"},
+				{name: "background go after a descriptor duplication", script: "cd tools/diagrams; go vet ./... 2>&1 &\nwait", want: "", bash: "tools/diagrams"},
+				{name: "cd in a fall-through case arm", script: "case x in y) true;& x) cd tools/diagrams;; esac; go vet ./...", want: "", bash: "tools/diagrams", minBash: 4},
 				{name: "command substitution", script: "x=$(cd tools/diagrams && pwd); go vet ./...", want: ".", bash: "."},
 				{name: "quoted command substitution", script: "echo \"$(cd tools/diagrams && pwd)\"; go vet ./...", want: ".", bash: "."},
 				{name: "backquote substitution", script: "echo `cd tools/diagrams`; go vet ./...", want: ".", bash: "."},
@@ -2943,7 +3085,7 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 
 	t.Run("tokenizeShellCommands preserves surrounding operators", func(t *testing.T) {
 		script := "a && b | c |& d ||\n  e; FOO=1\nf"
-		got := tokenizeShellCommands(script)
+		got := withoutShapes(tokenizeShellCommands(script))
 		want := []shellCommand{
 			{words: []string{"a"}, prevOp: "", nextOp: "&&"},
 			{words: []string{"b"}, prevOp: "&&", nextOp: "|"},
@@ -2956,6 +3098,40 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		require.Equal(t, want, got)
 		require.Equal(t, [][]string{{"a"}, {"b"}, {"c"}, {"d"}, {"e"}, {"f"}}, gatePatterns(script))
 		require.Nil(t, gatePatterns("FOO=1"))
+	})
+
+	t.Run("tokenizeShellCommands ends a command at a lone &", func(t *testing.T) {
+		require.Equal(t, []shellCommand{
+			{words: []string{"a"}, prevOp: "", nextOp: "&"},
+			{words: []string{"b"}, prevOp: "&", nextOp: ""},
+		}, withoutShapes(tokenizeShellCommands("a & b")))
+		require.Equal(t, []shellCommand{
+			{words: []string{"a"}, prevOp: "", nextOp: "&"},
+			{words: []string{"b"}, prevOp: "&", nextOp: ""},
+		}, withoutShapes(tokenizeShellCommands("a&b")))
+		// A descriptor duplication, bash's "&>" and "&>>", and text inside "${...}"
+		// hold an "&" that starts no background job.
+		require.Equal(t, []shellCommand{
+			{words: []string{"a", "2>&1", ">&2", "<&-", "&>f", "&>>g"}},
+		}, withoutShapes(tokenizeShellCommands("a 2>&1 >&2 <&- &>f &>>g")))
+		require.Equal(t, []shellCommand{
+			{words: []string{"a", "${x//y/&}", "b"}},
+		}, withoutShapes(tokenizeShellCommands("a ${x//y/&} b")))
+		// A redirection in an earlier word does not make a later "&" one.
+		require.Equal(t, []shellCommand{
+			{words: []string{":>", "xy"}, prevOp: "", nextOp: "&"},
+			{words: []string{"b"}, prevOp: "&", nextOp: ""},
+		}, withoutShapes(tokenizeShellCommands(":> xy& b")))
+		// The "&" of ";&" and ";;&" belongs to the case terminator.
+		for _, cmd := range tokenizeShellCommands("case x in y) a;& z) b;;& w) c;; esac") {
+			require.NotEqual(t, "&", cmd.prevOp, "%v", cmd)
+			require.NotEqual(t, "&", cmd.nextOp, "%v", cmd)
+		}
+		arms := tokenizeShellCommands("case x in y) a;& z) b;;& w) c;; esac")
+		require.Equal(t, []string{"z)", "b"}, arms[1].words)
+		require.Equal(t, ";", arms[1].prevOp)
+		require.Equal(t, []string{"w)", "c"}, arms[2].words)
+		require.Equal(t, ";", arms[2].prevOp)
 	})
 
 	t.Run("tokenizeShellCommands marks commands after a substitution that spans a line", func(t *testing.T) {
@@ -3133,6 +3309,11 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			{name: "shell flags env", job: steps(map[string]any{"run": "make vet", "env": env(".SHELLFLAGS")}), variable: ".SHELLFLAGS"},
 			{name: "GITHUB_ENV from an earlier step", job: steps(run(`echo "MAKEFLAGS=-n" >> "$GITHUB_ENV"`), run("make vet")), variable: "MAKEFLAGS"},
 			{name: "GITHUB_ENV with a dotted name", job: steps(run(`echo ".SHELLFLAGS=-nc" >> "$GITHUB_ENV"`), run("make vet")), variable: ".SHELLFLAGS"},
+			{name: "after a background job", job: steps(run("true & export MAKEFLAGS=-n; make vet")), variable: "MAKEFLAGS"},
+			{name: "in an arm after ;&", job: steps(run("case x in y) true;& x) export MAKEFLAGS=-n;; esac; make vet")), variable: "MAKEFLAGS"},
+			{name: "in an arm after ;;&", job: steps(run("case x in x) true;;& x) export MAKEFLAGS=-n;; esac; make vet")), variable: "MAKEFLAGS"},
+			{name: "after &> as dash reads it", job: steps(run("true &>/dev/null export MAKEFLAGS=-n; make vet")), variable: "MAKEFLAGS"},
+			{name: "after a redirection", job: steps(run(">/dev/null export MAKEFLAGS=-n; make vet")), variable: "MAKEFLAGS"},
 			{name: "recipe", job: steps(run("make ci")), makefile: "ci:\n\tMAKEFLAGS=-n $(MAKE) vet\nvet:\n\tgo vet ./...\n", variable: "MAKEFLAGS"},
 			{name: "Makefile", job: steps(run("make vet")), makefile: "MAKEFLAGS += -n\n" + makefile, variable: "MAKEFLAGS"},
 		}
@@ -3170,6 +3351,71 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		})
 	})
 
+	t.Run("a backgrounded command counts for no module", func(t *testing.T) {
+		const makefile = "vet:\n\tgo vet ./...\n"
+		resolve := func(script string) ([]stepCommand, []string) {
+			return workflowCommands(nil, map[string]any{"steps": []any{map[string]any{"run": script, "working-directory": "."}}}, makefile)
+		}
+		commands, problems := resolve("make vet &\nwait")
+		require.Empty(t, problems)
+		require.Equal(t, []stepCommand{
+			{dir: "", words: []string{"make", "vet"}},
+			{dir: ".", words: []string{"wait"}},
+		}, commands)
+		_, matched := extractCommandPatterns(commandsInDir(commands, "."), isGoVetCommand, false)
+		require.Zero(t, matched, "a backgrounded make call is expanded")
+
+		commands, problems = resolve("go vet ./... &\nwait")
+		require.Empty(t, problems)
+		require.Equal(t, []string{"go", "vet", "./..."}, commands[0].words)
+		require.Equal(t, "", commands[0].dir)
+
+		commands, problems = resolve("sleep 1 & go vet ./...")
+		require.Empty(t, problems)
+		require.Equal(t, []stepCommand{
+			{dir: "", words: []string{"sleep", "1"}},
+			{dir: ".", words: []string{"go", "vet", "./..."}},
+		}, commands)
+
+		commands, problems = resolve("go vet ./... 2>&1")
+		require.Empty(t, problems)
+		require.Equal(t, []stepCommand{{dir: ".", words: []string{"go", "vet", "./...", "2>&1"}}}, commands)
+
+		for _, script := range []string{
+			"{ make vet; } &",
+			"{ make vet; } & wait",
+			"(make vet; true) &",
+			"{ { make vet; }; } &",
+			"{ make vet; } && true &",
+			"make vet && { true; } &",
+			"{ go vet ./...; } &",
+			"{ go vet ./...; } && true &",
+			"(go vet ./...; true) &",
+			"(true; go vet ./...; true) &",
+			"{ cd tools/diagrams; go vet ./...; } &",
+			"(make vet; true) >log 2>&1 &",
+			"(make vet; x=1) &",
+			"{ make vet; }>log &",
+			"{ make vet; echo \"(\"; } &",
+		} {
+			commands, problems = resolve(script)
+			require.Empty(t, problems, script)
+			_, matched = extractCommandPatterns(commandsInDir(commands, "."), isGoVetCommand, false)
+			require.Zero(t, matched, script)
+		}
+		commands, problems = resolve("make vet && (true; true) >log; true")
+		require.Empty(t, problems)
+		_, matched = extractCommandPatterns(commandsInDir(commands, "."), isGoVetCommand, false)
+		require.Equal(t, 1, matched, "a redirected subshell after make vet in the foreground does not hide it")
+
+		commands, problems = resolve("true & make vet")
+		require.Empty(t, problems)
+		require.Equal(t, []stepCommand{
+			{dir: "", words: []string{"true"}},
+			{dir: ".", words: []string{"go", "vet", "./..."}},
+		}, commands)
+	})
+
 	t.Run("step overrides unknown workflow default and malformed go -C fails closed", func(t *testing.T) {
 		workflow := map[string]any{
 			"defaults": map[string]any{
@@ -3195,6 +3441,91 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 	})
 }
 
+// withoutShapes returns cmds without the shape that only groupDelta reads.
+func withoutShapes(cmds []shellCommand) []shellCommand {
+	for i := range cmds {
+		cmds[i].shape = nil
+	}
+	return cmds
+}
+
+func TestAndOrListBackgrounded(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		script string
+		want   bool
+	}{
+		{name: "a simple list", script: "mark &", want: true},
+		{name: "a list ahead of a background job", script: "mark; true &"},
+		{name: "a background job ahead of the list", script: "true & mark"},
+		{name: "an and-or list", script: "true && mark || true &", want: true},
+		{name: "a pipeline", script: "mark | cat &", want: true},
+		{name: "a descriptor duplication", script: "mark 2>&1; true"},
+		{name: "a brace group", script: "{ mark; } &", want: true},
+		{name: "a brace group on lines", script: "{\nmark\n} &", want: true},
+		{name: "a brace group that is waited for", script: "{ mark; } & wait", want: true},
+		{name: "a brace group that runs here", script: "{ mark; }; true &"},
+		{name: "a brace group before a background job", script: "{ mark; } && true"},
+		{name: "a subshell", script: "(mark; true) &", want: true},
+		{name: "a subshell that ends the command", script: "(true; mark) &", want: true},
+		{name: "a subshell that runs here", script: "(mark; true); true &"},
+		{name: "a one-command subshell", script: "(mark) &", want: true},
+		{name: "a subshell with a redirection", script: "(mark; true) >log 2>&1 &", want: true},
+		{name: "a subshell with a spaced redirection", script: "(mark; true) > log &", want: true},
+		{name: "a subshell with a glued redirection", script: "(mark; true)>log &", want: true},
+		{name: "a subshell with both streams redirected", script: "(mark; true) &>log &", want: true},
+		{name: "a subshell on lines with a redirection", script: "(\nmark\n) >log 2>&1 &", want: true},
+		{name: "a subshell that ends in an assignment", script: "(mark; x=1) &", want: true},
+		{name: "a brace group with a glued redirection", script: "{ mark; }>log &", want: true},
+		{name: "a loop with a glued redirection", script: "while read l; do mark; done<f &", want: true},
+		{name: "a redirected subshell in a group", script: "{ mark; (true; true) >log; } &", want: true},
+		{name: "a quoted parenthesis in a group", script: "{ mark; echo \"(\"; } &", want: true},
+		{name: "a subshell that ends a brace group", script: "{ (mark; true) } &", want: true},
+		{name: "a redirected subshell that runs here", script: "(mark; true) >log 2>&1; true &"},
+		{name: "a redirected subshell after an operator that runs here", script: "mark && (true; true) >log; true"},
+		{name: "a nested brace group", script: "{ { mark; }; } &", want: true},
+		{name: "a subshell in a brace group", script: "{ (mark; true); } &", want: true},
+		{name: "an inner group that runs here", script: "{ { mark; }; true; }; true &"},
+		{name: "a group in an and-or list", script: "{ mark; } && true &", want: true},
+		{name: "a group in a pipeline", script: "{ mark; } | cat &", want: true},
+		{name: "a group after an and-or operator", script: "mark && { true; } &", want: true},
+		{name: "a group after a pipe", script: "mark | { cat; } &", want: true},
+		{name: "a group after an operator that runs here", script: "mark && { true; }; true &"},
+		{name: "a nested group after an operator", script: "mark || { { true; }; } &", want: true},
+		{name: "an if", script: "if true; then mark; fi &", want: true},
+		{name: "an if condition", script: "if mark; then true; fi &", want: true},
+		{name: "an else branch", script: "if false; then true; else mark; fi &", want: true},
+		{name: "an if that runs here", script: "if true; then mark; fi; true &"},
+		{name: "a for loop", script: "for i in 1; do mark; done &", want: true},
+		{name: "a while loop", script: "while false; do mark; done &", want: true},
+		{name: "an until loop", script: "until true; do mark; done &", want: true},
+		{name: "a select loop", script: "select i in 1; do mark; done &", want: true},
+		{name: "a loop that runs here", script: "for i in 1; do mark; done; true &"},
+		{name: "a case", script: "case x in x) mark;; esac &", want: true},
+		{name: "a case on lines", script: "case x in\nx)\nmark\n;;\nesac &", want: true},
+		{name: "a case that runs here", script: "case x in x) mark;; esac; true &"},
+		{name: "a group that holds an if", script: "{ mark; if true; then true; fi; } &", want: true},
+		{name: "a group that holds a loop", script: "{ mark; for i in 1; do true; done; } &", want: true},
+		{name: "a group that holds a case", script: "{ mark; case x in x) true;; esac; } &", want: true},
+		{name: "a group that holds a case on lines", script: "{ mark; case x in\nx)\ntrue;;\nesac; } &", want: true},
+		{name: "a group that holds a background job", script: "{ mark; true & }"},
+		{name: "a negated group", script: "! { mark; } &", want: true},
+		{name: "a function body", script: "f() { mark; } &", want: true},
+		{name: "a group inside a substitution", script: "echo $(true; mark) &", want: true},
+		{name: "a command after the group", script: "{ true; }; mark &", want: true},
+		{name: "a group that is not backgrounded and an inner one that is", script: "{ mark; { true; } & }"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmds := tokenizeShellCommands(tt.script)
+			idx := slices.IndexFunc(cmds, func(cmd shellCommand) bool {
+				return slices.ContainsFunc(cmd.words, func(word string) bool { return strings.Trim(word, "()") == "mark" })
+			})
+			require.GreaterOrEqual(t, idx, 0)
+			require.Equal(t, tt.want, andOrListBackgrounded(cmds, idx))
+		})
+	}
+}
+
 func FuzzWorkflowCommands(f *testing.F) {
 	for _, seed := range []struct {
 		wd     string
@@ -3215,6 +3546,10 @@ func FuzzWorkflowCommands(f *testing.F) {
 		{".", "cd tools/diagrams && go vet ./... &\nwait\ngo vet ./..."},
 		{".", "cd tools/diagrams && go vet ./... &wait\nwait\ngo vet ./..."},
 		{".", "cd tools/diagrams && FOO=1&\nwait\ngo vet ./..."},
+		{".", "true & cd tools/diagrams && go vet ./..."},
+		{".", "case x in y) true;& x) cd tools/diagrams;; esac; go vet ./..."},
+		{".", "cd tools/diagrams; go vet ./... 2>&1 &\nwait"},
+		{".", "echo ${x//a/&}; cd tools/diagrams; go vet ./..."},
 		{".", "cat <<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
 		{".", "FOO=x<<EOF\ncd tools/diagrams\nEOF\ngo vet ./..."},
 		{".", "X=$(\ncd tools/diagrams\n)\ngo vet ./..."},

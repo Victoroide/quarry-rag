@@ -1252,8 +1252,9 @@ func checkQuotedCommands(t *testing.T, source string, scripts []string, makefile
 // ./... (or, for golangci-lint, any pattern) is a targeted run and is not
 // checked. Wrappers and subshells are removed with unwrapCommand first. A
 // script that runs make and sets a make control variable is a problem for each
-// variable, and its make targets cover no gate. gates reports the gates the
-// commands cover.
+// variable, and its make targets cover no gate. A make call or gate command that
+// runs in the background is a problem and covers no gate. gates reports the gates
+// the commands cover.
 func quotedCommandProblems(source string, scripts []string, makefile string, required []string, moduleWideOnly bool) (gates map[string]bool, problems []string) {
 	gates = map[string]bool{
 		"build":           false,
@@ -1287,7 +1288,7 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 				problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, set.command, controlVariableProblem(set.name)))
 			}
 		}
-		for _, cmd := range commands {
+		for i, cmd := range commands {
 			written := cmd.words
 			if len(written) == 0 {
 				continue
@@ -1299,6 +1300,14 @@ func quotedCommandProblems(source string, scripts []string, makefile string, req
 				continue
 			}
 			if len(words) == 0 {
+				continue
+			}
+			if andOrListBackgrounded(commands, i) {
+				// The exit status of a backgrounded command is lost, so it covers no
+				// gate; any other backgrounded command, such as a server, is skipped.
+				if gate, _ := quotedGateCommand(words, required, moduleWideOnly); gate != "" || words[0] == "make" {
+					problems = append(problems, fmt.Sprintf("%s quotes %q: %s", source, quoted, backgroundProblem))
+				}
 				continue
 			}
 			if words[0] != "make" {
@@ -1858,6 +1867,51 @@ func TestCheckQuotedCommands(t *testing.T) {
 		{name: "refused f ( ){ export MAKEFLAGS=-n; }; f; make vet", scripts: []string{"f ( ){ export MAKEFLAGS=-n; }; f; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused f()(export MAKEFLAGS; make vet); f", scripts: []string{"f()(export MAKEFLAGS; make vet); f"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
 		{name: "refused if true; then(export MAKEFLAGS=-n; make vet); fi", scripts: []string{"if true; then(export MAKEFLAGS=-n; make vet); fi"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused true & export MAKEFLAGS=-n; make vet", scripts: []string{"true & export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused true& export MAKEFLAGS=-n; make vet", scripts: []string{"true& export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused :> xy& export MAKEFLAGS=-n; make vet", scripts: []string{":> xy& export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in y) true;& x) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in y) true;& x) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused case x in x) true;;& x) export MAKEFLAGS=-n;; esac; make vet", scripts: []string{"case x in x) true;;& x) export MAKEFLAGS=-n;; esac; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused true &>/dev/null export MAKEFLAGS=-n; make vet", scripts: []string{"true &>/dev/null export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused >/dev/null export MAKEFLAGS=-n; make vet", scripts: []string{">/dev/null export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused 2>/dev/null export MAKEFLAGS=-n; make vet", scripts: []string{"2>/dev/null export MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused 2>/dev/null MAKEFLAGS=-n make vet", scripts: []string{"2>/dev/null MAKEFLAGS=-n make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "refused make vet &", scripts: []string{"make vet &"}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: "refused make vet & wait", scripts: []string{"make vet & wait"}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: "refused go vet ./... ./.github/scripts/testreport &", scripts: []string{"go vet ./... ./.github/scripts/testreport &"}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: `refused { make vet; } &`, scripts: []string{`{ make vet; } &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { make vet; } & wait`, scripts: []string{`{ make vet; } & wait`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused (make vet; true) &`, scripts: []string{`(make vet; true) &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { { make vet; }; } &`, scripts: []string{`{ { make vet; }; } &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { make vet; } && true &`, scripts: []string{`{ make vet; } && true &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { make vet; } | cat &`, scripts: []string{`{ make vet; } | cat &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused make vet && { true; } &`, scripts: []string{`make vet && { true; } &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused make vet || { true; } &`, scripts: []string{`make vet || { true; } &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused (true; make vet; true) &`, scripts: []string{`(true; make vet; true) &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { true; (make vet; true); } &`, scripts: []string{`{ true; (make vet; true); } &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { make vet / } &`, scripts: []string{"{ make vet\n} &"}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused { go vet ./... ./.github/scripts/testreport; } &`, scripts: []string{`{ go vet ./... ./.github/scripts/testreport; } &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `refused (go vet ./... ./.github/scripts/testreport; true) &`, scripts: []string{`(go vet ./... ./.github/scripts/testreport; true) &`}, makefile: makefile, wantProblem: `runs in the background, so its exit status is lost`, wantNoGates: []string{"vet"}},
+		{name: `guard: { make vet; }`, scripts: []string{`{ make vet; }`}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: `guard: { make vet; }; sleep 1 &`, scripts: []string{`{ make vet; }; sleep 1 &`}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: `guard: { make vet; } && true`, scripts: []string{`{ make vet; } && true`}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: `guard: true & { make vet; }`, scripts: []string{`true & { make vet; }`}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: `guard: (make vet; true); sleep 1 &`, scripts: []string{`(make vet; true); sleep 1 &`}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: `guard: { sleep 1 & }; make vet`, scripts: []string{`{ sleep 1 & }; make vet`}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "refused { make vet; if true; then true; fi; } &", scripts: []string{`{ make vet; if true; then true; fi; } &`}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: "refused { make vet; for i in 1; do true; done; } &", scripts: []string{`{ make vet; for i in 1; do true; done; } &`}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: "refused { make vet; case x in x) true;; esac; } &", scripts: []string{`{ make vet; case x in x) true;; esac; } &`}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: "refused { make vet; while false; do true; done; } &", scripts: []string{`{ make vet; while false; do true; done; } &`}, makefile: makefile, wantProblem: "runs in the background, so its exit status is lost", wantNoGates: []string{"vet"}},
+		{name: "refused export &>/dev/null MAKEFLAGS=-n; make vet", scripts: []string{"export &>/dev/null MAKEFLAGS=-n; make vet"}, makefile: makefile, wantProblem: "sets MAKEFLAGS, which the guard does not read", wantNoGates: []string{"vet"}},
+		{name: "guard: true 2>&1; make vet", scripts: []string{"true 2>&1; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "guard: true >&2; make vet", scripts: []string{"true >&2; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "a background job before make: true & make vet", scripts: []string{"true & make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "guard: echo $(( 6 & 3 )); make vet", scripts: []string{"echo $(( 6 & 3 )); make vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "guard: a gate command ahead of a background server is not backgrounded", scripts: []string{"go vet ./... ./.github/scripts/testreport; sleep 1 &"}, wantGates: []string{"vet"}},
+		{name: "guard: a backgrounded server before the checks", scripts: []string{"sleep 1 & go vet ./... ./.github/scripts/testreport"}, wantGates: []string{"vet"}},
+		{name: "guard: a backgrounded command that is no gate", scripts: []string{"sleep 1 &\nmake vet"}, makefile: makefile, wantGates: []string{"vet"}},
+		{name: "make vet 2>&1 keeps the unknown target", scripts: []string{"make vet 2>&1"}, makefile: makefile, wantProblem: `unknown make target "2>&1"`, wantGates: []string{"vet"}},
+		{name: "make vet &> log keeps the unknown targets", scripts: []string{"make vet &> log"}, makefile: makefile, wantProblem: `unknown make target "&>"`, wantGates: []string{"vet"}},
 		{name: "a plain variable before make", scripts: []string{"FOO=bar make vet"}, makefile: makefile, wantGates: []string{"vet"}},
 		{name: "an unset make variable", scripts: []string{"env -u MAKEFLAGS make vet"}, makefile: makefile, wantGates: []string{"vet"}},
 		{name: "a plain export before make", scripts: []string{"export FOO=1; unset MAKEFLAGS; make vet"}, makefile: makefile, wantGates: []string{"vet"}},
