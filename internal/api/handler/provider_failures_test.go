@@ -402,7 +402,11 @@ type unusableAnswer struct {
 	serve func(http.ResponseWriter)
 	// events are the event names of a streamed answer that reached its first event.
 	events []string
-	want   providerAnswer
+	// maxOutput is SYNTHESIS_MAX_OUTPUT_TOKENS, when the case changes it.
+	maxOutput int
+	// deltaBytes is the size of the text that a streamed answer sent before it failed.
+	deltaBytes int
+	want       providerAnswer
 	// noCredentials removes the AWS credentials, so that nothing is sent.
 	noCredentials bool
 	requests      int
@@ -432,6 +436,14 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 	}
 	delta := `data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}` + "\n\n"
 	withDelta := []string{"context", "delta", "error"}
+	// A server that ignores the output limit streams 512 KiB deltas. The client
+	// forwards eight of them, which is the whole bound of 4 MiB, and fails on the ninth.
+	oversizedDelta := `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("a", 512<<10) + `"}}]}` + "\n\n"
+	oversizedAnswer := []string{"context"}
+	for range 8 {
+		oversizedAnswer = append(oversizedAnswer, "delta")
+	}
+	oversizedAnswer = append(oversizedAnswer, "error")
 	withoutDelta := []string{"context", "error"}
 	for _, tc := range []unusableAnswer{
 		{name: "redirect", provider: "openai", call: "synthesis", serve: redirect, want: answerFailed, requests: 1},
@@ -442,6 +454,7 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 		{name: "stream error event", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta + `data: {"error":{"message":"private provider detail"}}` + "\n\n"), events: withDelta, want: answerFailed, requests: 1},
 		{name: "stream ends early", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta), events: withDelta, want: answerFailed, requests: 1},
 		{name: "stream invalid event", provider: "openai", call: "synthesis", stream: true, serve: eventStream("data: {\n\n"), events: withoutDelta, want: answerFailed, requests: 1},
+		{name: "stream answer above the size bound", provider: "openai", call: "synthesis", stream: true, serve: eventStream(strings.Repeat(oversizedDelta, 10)), events: oversizedAnswer, maxOutput: 25_000, deltaBytes: 4 << 20, want: answerFailed, requests: 1},
 		{name: "HTML", provider: "openai", call: "embedding", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
 		{name: "body cut", provider: "openai", call: "embedding", serve: bodyCut, want: answerFailed, requests: 1},
 		{name: "HTML", provider: "bedrock", call: "synthesis", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
@@ -487,6 +500,9 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 				t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 			}
 			h := failureHandlerWith(t, tc.provider, tc.call, server.URL, 1, func(cfg *config.Config) {
+				if tc.maxOutput != 0 {
+					cfg.SynthesisMaxOutputTokens = tc.maxOutput
+				}
 				if tc.noCredentials {
 					cfg.AWSAccessKeyID, cfg.AWSSecretKey = "", ""
 				}
@@ -497,10 +513,19 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 			requireProviderAnswer(t, rec, tc.want, streamed)
 			if streamed {
 				var names []string
+				var sent int
 				for _, event := range recordedEvents(t, rec.Body.String()) {
 					names = append(names, event.name)
+					if event.name == "delta" {
+						var text string
+						require.NoError(t, json.Unmarshal(event.data["text"], &text))
+						sent += len(text)
+					}
 				}
 				require.Equal(t, tc.events, names)
+				if tc.deltaBytes != 0 {
+					require.Equal(t, tc.deltaBytes, sent)
+				}
 			}
 			require.Len(t, endpoint.requests(), tc.requests)
 			require.Equal(t, wantedCode(t, tc.want), loggedAPIError(t, logs))

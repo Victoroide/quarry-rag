@@ -565,20 +565,47 @@ func TestOpenAICountIgnoresRequestParameters(t *testing.T) {
 	}
 }
 
-// reasoningStream serves a stream of reasoning chunks of 238 bytes each, then
-// an answer, as a server that streams its reasoning does.
-func reasoningStream(chunks int) http.HandlerFunc {
+// writeReasoning writes chunks of reasoning of 238 bytes each, as a server that
+// streams its reasoning does. It reports whether the client is still reading.
+func writeReasoning(w io.Writer, chunks int) bool {
 	const prefix, suffix = `data: {"choices":[{"index":0,"delta":{"reasoning_content":"`, "\"}}]}\n\n"
 	const size = 238
 	chunk := prefix + strings.Repeat("r", size-len(prefix)-len(suffix)) + suffix
+	for range chunks {
+		if _, err := io.WriteString(w, chunk); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// reasoningStream serves a stream of reasoning chunks, then an answer.
+func reasoningStream(chunks int) http.HandlerFunc {
+	return answerStream(chunks, "answer")
+}
+
+// answerStream serves reasoning chunks, then each part as one content delta of
+// the answer, then the finish event.
+func answerStream(reasoningChunks int, parts ...string) http.HandlerFunc {
+	events := make([]string, len(parts))
+	for i, part := range parts {
+		encoded, err := json.Marshal(part)
+		if err != nil {
+			panic(err)
+		}
+		events[i] = `data: {"choices":[{"index":0,"delta":{"content":` + string(encoded) + "}}]}\n\n"
+	}
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		for range chunks {
-			if _, err := io.WriteString(w, chunk); err != nil {
+		if !writeReasoning(w, reasoningChunks) {
+			return
+		}
+		for _, event := range events {
+			if _, err := io.WriteString(w, event); err != nil {
 				return
 			}
 		}
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}
 }
 
@@ -618,5 +645,91 @@ func TestOpenAIStreamCapFollowsOutputLimit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// splitText cuts text into parts of at most size bytes.
+func splitText(text string, size int) []string {
+	var parts []string
+	for len(text) > size {
+		parts = append(parts, text[:size])
+		text = text[size:]
+	}
+	return append(parts, text)
+}
+
+func TestOpenAIStreamAnswerLimit(t *testing.T) {
+	const limit, raised = maxOpenAIResponseBytes, 25_000
+	for _, tc := range []struct {
+		name  string
+		parts []string
+		fail  bool
+	}{
+		{"small chunks, exactly the bound", splitText(strings.Repeat("a", limit), 1<<10), false},
+		{"small chunks, one byte over", splitText(strings.Repeat("a", limit+1), 1<<10), true},
+		{"large chunks, exactly the bound", splitText(strings.Repeat("a", limit), 512<<10), false},
+		{"large chunks, one byte over", splitText(strings.Repeat("a", limit+1), 512<<10), true},
+		{"one large step over the bound", append(splitText(strings.Repeat("a", limit-512<<10), 512<<10), strings.Repeat("a", 512<<10+1)), true},
+		{"multi-byte text counts bytes, exactly", splitText(strings.Repeat("é", limit/2), 512<<10), false},
+		{"multi-byte text counts bytes, over", splitText(strings.Repeat("é", limit/2+1), 512<<10), true},
+		{"escaped text counts decoded bytes", splitText(strings.Repeat("\n", limit), 256<<10), false},
+		{"empty deltas add nothing", append(splitText(strings.Repeat("a", limit), 512<<10), "", ""), false},
+	} {
+		for _, field := range []string{config.OpenAIChatTokenLimitMaxTokens, config.OpenAIChatTokenLimitMaxCompletionTokens} {
+			t.Run(field+"/"+tc.name, func(t *testing.T) {
+				server := httptest.NewServer(answerStream(0, tc.parts...))
+				t.Cleanup(server.Close)
+				client, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat", OpenAIChatTokenLimitField: field})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := chatRequest()
+				request.MaxTokens = raised
+				var forwarded int
+				out, err := client.Stream(context.Background(), request, func(s string) error { forwarded += len(s); return nil })
+				if forwarded > limit {
+					t.Fatalf("the callback received %d bytes, above the bound of %d", forwarded, limit)
+				}
+				if tc.fail {
+					if err == nil || err.Error() != "openai: answer exceeds size limit" {
+						t.Fatalf("Stream error = %v", err)
+					}
+					if !errors.Is(err, domain.ErrModelFailed) {
+						t.Fatalf("the failure is not marked as a model failure: %v", err)
+					}
+					if out != nil {
+						t.Fatalf("a failed stream returned a response: %d bytes of text", len(out.Text))
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out.Text != strings.Join(tc.parts, "") || out.StopReason != StopEndTurn || forwarded != len(out.Text) {
+					t.Fatalf("unexpected result: %d bytes of text, stop %q, %d bytes forwarded", len(out.Text), out.StopReason, forwarded)
+				}
+			})
+		}
+	}
+}
+
+// Reasoning chunks are read and discarded, so only the answer counts towards the bound.
+func TestOpenAIStreamAnswerLimitIgnoresReasoning(t *testing.T) {
+	const reasoningChunks = 23_000 // 5.2 MiB, above the bound for answer text
+	answer := strings.Repeat("a", 3<<20)
+	server := httptest.NewServer(answerStream(reasoningChunks, splitText(answer, 512<<10)...))
+	t.Cleanup(server.Close)
+	client, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := chatRequest()
+	request.MaxTokens = 25_000
+	out, err := client.Stream(context.Background(), request, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Text != answer || out.StopReason != StopEndTurn {
+		t.Fatalf("unexpected result: %d bytes of text, stop %q", len(out.Text), out.StopReason)
 	}
 }
