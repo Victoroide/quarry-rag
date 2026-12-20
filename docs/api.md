@@ -339,17 +339,25 @@ alongside `word/document.xml`.
 
 Paragraphs are separated by a blank line and line breaks within a paragraph by
 a newline. Cells of one table row are separated by tabs, and each row starts a
-new paragraph. Paragraphs within a cell, nested tables and text boxes keep
-their own paragraphs. Positional tabs become tab characters. Equations are
-extracted as linear text in document order: `/` separates a numerator from its
-denominator, `^` and `_` introduce superscripts and subscripts, `√` precedes a
-radicand after any degree, delimiters and n-ary operators keep their
-characters, matrix cells are separated by spaces, and matrix and
-equation-array rows by `; `. An argument without text adds no separator, and a
-structure removed by a tracked deletion adds nothing. A space keeps the digits
-of neighboring parts apart, so one and a half reads `1 1/2`. Accents, bars and
-other formatting are not reproduced, and compound arguments are not
-parenthesized, so the quadratic formula reads `x=-b±√b^2-4ac/2a`.
+new paragraph. An empty cell adds nothing to its row. Paragraphs within a cell,
+nested tables and text boxes keep their own paragraphs. Positional tabs become
+tab characters. Equations are extracted as linear text in document order: `/`
+separates a numerator from its denominator, `^` and `_` introduce superscripts
+and subscripts, `√` precedes a radicand after any degree, delimiters and n-ary
+operators keep their characters, matrix cells are separated by spaces, and
+matrix and equation-array rows by `; `. An argument without text adds no
+separator, and a structure removed by a tracked deletion adds nothing. A space
+keeps the digits of neighboring parts apart, so one and a half reads `1 1/2`.
+Accents, bars and other formatting are not reproduced, and compound arguments
+are not parenthesized, so the quadratic formula reads `x=-b±√b^2-4ac/2a`.
+Superscript and subscript formatting set on a run uses the same marks. A
+superscript that starts with a digit or sign is preceded by `^` when it
+directly follows other text, and such a subscript is preceded by `_` only after
+a digit, so 10 with a raised 2 reads `10^2`, a note mark after 1998 reads
+`1998^1` and a raised -19 reads `10^-19`. Subscripts after letters and scripts
+that start with a letter keep their written form, as in `H2O`, `1st` and `2e`,
+and digits on either side of a script stay apart. Alignment inherited from a
+style and raised or lowered text are not read.
 
 Headers and footers come from section references. The parser includes a shared
 part once, in order of first reference within each story type. Comment
@@ -394,6 +402,8 @@ Paragraph marks and page or section breaks become a blank line, and
 consecutive empty paragraphs yield one. Line breaks become newlines. Table
 cell and row-end marks become tabs, because the text does not distinguish a
 row end from an empty cell, so the rows of a table share one paragraph.
+Superscript and subscript formatting is not read, so 10 with a raised 2 reads
+`102`.
 
 Changes to `DOC_STORIES` apply to subsequent uploads. Existing documents continue
 to serve their indexed text. If the extracted text is identical after a profile
