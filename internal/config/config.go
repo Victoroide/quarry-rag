@@ -40,6 +40,16 @@ const (
 	BedrockSamplingNone            = "none"
 )
 
+// OpenAI chat settings choose the sampling parameter and the token limit field
+// that OpenAI-compatible chat requests carry.
+const (
+	OpenAIChatSamplingTemperature = "temperature"
+	OpenAIChatSamplingNone        = "none"
+
+	OpenAIChatTokenLimitMaxTokens           = "max_tokens"
+	OpenAIChatTokenLimitMaxCompletionTokens = "max_completion_tokens"
+)
+
 // PDF OCR modes control which pages can trigger text detection.
 const (
 	OCRPDFImageOnly = "image_only"
@@ -70,7 +80,12 @@ type Config struct {
 	OpenAIBaseURL          string
 	OpenAIAPIKey           string
 	OpenAIChatModel        string
-	OpenAIEmbeddingModel   string
+	// OpenAIChatSampling and OpenAIChatTokenLimitField choose whether chat
+	// requests carry a temperature and which field carries the token limit.
+	// Each is one of the OpenAIChat constants.
+	OpenAIChatSampling        string
+	OpenAIChatTokenLimitField string
+	OpenAIEmbeddingModel      string
 
 	AWSRegion      string
 	AWSAccessKeyID string
@@ -291,6 +306,8 @@ func Load() (*Config, error) {
 	cfg.OpenAIBaseURL = os.Getenv("OPENAI_BASE_URL")
 	cfg.OpenAIAPIKey = os.Getenv("OPENAI_API_KEY")
 	cfg.OpenAIChatModel = os.Getenv("OPENAI_CHAT_MODEL")
+	cfg.OpenAIChatSampling = envOrDefault("OPENAI_CHAT_SAMPLING", OpenAIChatSamplingTemperature)
+	cfg.OpenAIChatTokenLimitField = envOrDefault("OPENAI_CHAT_TOKEN_LIMIT_FIELD", OpenAIChatTokenLimitMaxTokens)
 	cfg.OpenAIEmbeddingModel = os.Getenv("OPENAI_EMBEDDING_MODEL")
 	cfg.BedrockGuardrailID = os.Getenv("BEDROCK_GUARDRAIL_ID")
 	cfg.BedrockGuardrailVersion = os.Getenv("BEDROCK_GUARDRAIL_VERSION")
@@ -847,6 +864,29 @@ func (c *Config) validateBedrockSampling() error {
 	return nil
 }
 
+// validateOpenAIChatRequest checks the OpenAI chat request settings. A value
+// other than the default requires LLM_PROVIDER=openai, because only the chat
+// client reads it.
+func (c *Config) validateOpenAIChatRequest() error {
+	for _, setting := range []struct {
+		name, value, fallback, other, valid string
+	}{
+		{"OPENAI_CHAT_SAMPLING", c.OpenAIChatSampling, OpenAIChatSamplingTemperature, OpenAIChatSamplingNone, "temperature or none"},
+		{"OPENAI_CHAT_TOKEN_LIMIT_FIELD", c.OpenAIChatTokenLimitField, OpenAIChatTokenLimitMaxTokens, OpenAIChatTokenLimitMaxCompletionTokens, "max_tokens or max_completion_tokens"},
+	} {
+		switch setting.value {
+		case "", setting.fallback:
+		case setting.other:
+			if c.LLMProvider != "openai" {
+				return fmt.Errorf("config: %s requires LLM_PROVIDER=openai", setting.name)
+			}
+		default:
+			return fmt.Errorf("config: %s must be %s", setting.name, setting.valid)
+		}
+	}
+	return nil
+}
+
 // samplingOrAuto reads an empty setting, as in a Config built without Load, as auto.
 func samplingOrAuto(setting string) string {
 	if setting == "" {
@@ -871,6 +911,9 @@ func (c *Config) validateProviders() error {
 		return fmt.Errorf("config: Bedrock guardrails require LLM_PROVIDER=bedrock")
 	}
 	if err := c.validateBedrockSampling(); err != nil {
+		return err
+	}
+	if err := c.validateOpenAIChatRequest(); err != nil {
 		return err
 	}
 	if c.LLMProvider != "openai" && c.EmbeddingProvider != "openai" {
