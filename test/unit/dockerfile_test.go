@@ -94,6 +94,51 @@ func dockerParentStage(stages []dockerNamedStage, index int, image string) (int,
 	return 0, false
 }
 
+// dockerFromInstruction is a FROM instruction of a Dockerfile as dockerFromArgs
+// reads its arguments. line is the index of the line it starts on, and stage is
+// empty when it names no stage.
+type dockerFromInstruction struct {
+	line  int
+	flags []string
+	image string
+	stage string
+	ok    bool
+}
+
+// dockerFroms returns the FROM instructions of the lines of a Dockerfile in file
+// order, as scanDockerfile reads instructions and dockerSplitInstruction names
+// them: FROM in any letter case after any leading white space, with
+// continuation lines joined and heredoc bodies skipped.
+func dockerFroms(lines []string) []dockerFromInstruction {
+	_, instructions, starts := scanDockerfile(lines)
+	var froms []dockerFromInstruction
+	for i, instruction := range instructions {
+		name, args := dockerSplitInstruction(instruction)
+		if !strings.EqualFold(name, "FROM") {
+			continue
+		}
+		flags, image, stage, ok := dockerFromArgs(args)
+		froms = append(froms, dockerFromInstruction{line: starts[i], flags: flags, image: image, stage: stage, ok: ok})
+	}
+	return froms
+}
+
+// dockerFromArgs reads the arguments of a FROM instruction as BuildKit does: its
+// flags (dockerFlags), then words split at blanks (dockerNameEnd). BuildKit
+// accepts one word, the image, or three: the image, AS in any letter case and
+// the stage name. ok is false for any other form, which fails the build.
+func dockerFromArgs(args string) (flags []string, image, stage string, ok bool) {
+	flags, rest := dockerFlags(args)
+	words := dockerNameEnd.Split(rest, -1)
+	switch {
+	case len(words) == 1 && words[0] != "":
+		return flags, words[0], "", true
+	case len(words) == 3 && strings.EqualFold(words[1], "as"):
+		return flags, words[0], words[2], true
+	}
+	return flags, "", "", false
+}
+
 // dockerLines splits a Dockerfile into its lines without their line endings or
 // a leading byte order mark.
 func dockerLines(text string) []string {
@@ -106,13 +151,14 @@ func dockerLines(text string) []string {
 
 // dockerHeredocLines marks the lines of a Dockerfile that belong to a heredoc.
 func dockerHeredocLines(lines []string) []bool {
-	inHeredoc, _ := scanDockerfile(lines)
+	inHeredoc, _, _ := scanDockerfile(lines)
 	return inHeredoc
 }
 
 // scanDockerfile reads the lines of a Dockerfile as BuildKit does. It returns
-// the instructions, each joined with its continuation lines, and marks the
-// lines that belong to a heredoc.
+// the instructions, each joined with its continuation lines, with the index of
+// the line each starts on, and marks the lines that belong to a heredoc. An
+// instruction starts on its first line that is neither blank nor a comment.
 //
 // Comment lines and blank lines are skipped, also inside a continuation. A line
 // continues when it ends in one backslash, which blanks may follow; after two
@@ -129,17 +175,21 @@ func dockerHeredocLines(lines []string) []bool {
 // read: all after a RUN, COPY or ADD instruction that holds "<<" and an
 // expansion other than "${name}", and all of a file that changes the escape
 // character.
-func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
+func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string, starts []int) {
 	inHeredoc = make([]bool, len(lines))
 	if !dockerDefaultEscape(lines) {
 		markAll(inHeredoc)
-		return inHeredoc, nil
+		return inHeredoc, nil, nil
 	}
 	var instruction strings.Builder
+	start := -1
 	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
+		}
+		if start < 0 {
+			start = i
 		}
 		if head, ok := strings.CutSuffix(strings.TrimRight(lines[i], " \t"), `\`); ok && !strings.HasSuffix(head, `\`) {
 			instruction.WriteString(head)
@@ -149,6 +199,8 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
 		text := instruction.String()
 		instruction.Reset()
 		instructions = append(instructions, text)
+		starts = append(starts, start)
+		start = -1
 
 		if !slices.Contains([]string{"RUN", "COPY", "ADD"}, dockerHeredocInstruction(text)) {
 			continue
@@ -156,7 +208,7 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
 		words, closed := dockerWords(text, true)
 		if strings.Contains(text, "<<") && strings.Count(text, "${") != len(dockerPlainExpansion.FindAllString(text, -1)) {
 			markAll(inHeredoc[i+1:])
-			return inHeredoc, instructions
+			return inHeredoc, instructions, starts
 		}
 		if !closed {
 			continue
@@ -186,8 +238,9 @@ func scanDockerfile(lines []string) (inHeredoc []bool, instructions []string) {
 	// The file may end inside a continuation.
 	if instruction.Len() > 0 {
 		instructions = append(instructions, instruction.String())
+		starts = append(starts, start)
 	}
-	return inHeredoc, instructions
+	return inHeredoc, instructions, starts
 }
 
 // dockerSplitInstruction splits an instruction into its name and arguments as
@@ -779,6 +832,70 @@ func TestDockerParentStage(t *testing.T) {
 
 			require.Equal(t, tt.wantOK, ok)
 			require.Equal(t, tt.want, parent)
+		})
+	}
+}
+
+func TestDockerFromArgs(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   string
+		flags  []string
+		image  string
+		stage  string
+		wantOK bool
+	}{
+		{name: "an image", args: "golang", image: "golang", wantOK: true},
+		{name: "a named stage", args: "golang AS test", image: "golang", stage: "test", wantOK: true},
+		{name: "as in any letter case", args: "golang aS test", image: "golang", stage: "test", wantOK: true},
+		{name: "a platform flag", args: "--platform=$BUILDPLATFORM golang AS b", flags: []string{"--platform=$BUILDPLATFORM"}, image: "golang", stage: "b", wantOK: true},
+		{name: "an escaped flag name", args: `--plat\form=x golang`, flags: []string{"--platform=x"}, image: "golang", wantOK: true},
+		{name: "vertical tabs separate words", args: "golang\vAS\vtest", image: "golang", stage: "test", wantOK: true},
+		{name: "a no-break space does not separate words", args: "golang\u00a0AS test"},
+		{name: "no image", args: ""},
+		{name: "two words", args: "golang AS"},
+		{name: "four words", args: "golang AS test x"},
+		{name: "a middle word other than as", args: "golang IS test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags, image, stage, ok := dockerFromArgs(tt.args)
+
+			require.Equal(t, tt.flags, flags)
+			require.Equal(t, tt.image, image)
+			require.Equal(t, tt.stage, stage)
+			require.Equal(t, tt.wantOK, ok)
+		})
+	}
+}
+
+func TestDockerFroms(t *testing.T) {
+	tests := []struct {
+		name       string
+		dockerfile string
+		want       []dockerFromInstruction
+	}{
+		{
+			name:       "lines, flags and letter case",
+			dockerfile: "ARG V\n\nFROM --platform=$BUILDPLATFORM golang:1 AS base\n# note\nfrom base\n",
+			want: []dockerFromInstruction{
+				{line: 2, flags: []string{"--platform=$BUILDPLATFORM"}, image: "golang:1", stage: "base", ok: true},
+				{line: 4, image: "base", ok: true},
+			},
+		},
+		{name: "a continued from starts on its first line", dockerfile: "RUN true\nFROM \\\n# note\n  golang AS base\n", want: []dockerFromInstruction{{line: 1, image: "golang", stage: "base", ok: true}}},
+		{name: "a continuation that starts with a lone backslash", dockerfile: "RUN true\n\\\nFROM golang\n", want: []dockerFromInstruction{{line: 1, image: "golang", ok: true}}},
+		{name: "a from keyword split by a continuation", dockerfile: "FR\\\nOM golang\n", want: []dockerFromInstruction{{line: 0, image: "golang", ok: true}}},
+		{name: "an indented from", dockerfile: "\u00a0\tFROM golang\n", want: []dockerFromInstruction{{line: 0, image: "golang", ok: true}}},
+		{name: "a from at the end of a file inside a continuation", dockerfile: "RUN true\nFROM golang \\\n", want: []dockerFromInstruction{{line: 1, image: "golang", ok: true}}},
+		{name: "a heredoc body line is no from", dockerfile: "RUN <<EOF\nFROM golang AS x\nEOF\nFROM golang\n", want: []dockerFromInstruction{{line: 3, image: "golang", ok: true}}},
+		{name: "a from line inside a continuation is no from", dockerfile: "RUN echo \\\nFROM golang AS x\n"},
+		{name: "another escape character reads no instruction", dockerfile: "# escape=`\nFROM golang\n"},
+		{name: "a from that BuildKit refuses", dockerfile: "FROM golang AS\n", want: []dockerFromInstruction{{line: 0}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, dockerFroms(dockerLines(tt.dockerfile)))
 		})
 	}
 }

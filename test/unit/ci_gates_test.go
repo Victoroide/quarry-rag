@@ -393,7 +393,7 @@ type dockerInstruction struct {
 // reads them, each split by dockerSplitInstruction. Heredoc bodies and
 // delimiter lines are not instructions.
 func dockerfileInstructions(stage string) []dockerInstruction {
-	_, joined := scanDockerfile(dockerLines(stage))
+	_, joined, _ := scanDockerfile(dockerLines(stage))
 
 	var instructions []dockerInstruction
 	for _, instr := range joined {
@@ -492,12 +492,8 @@ func resolveDockerStage(stages []dockerNamedStage, index int) (dockerStageState,
 			return state, commands
 		}
 		state = dockerStageState{shellKnown: true}
-		_, args := dockerFlags(instr.args)
-		fields := strings.Fields(args)
-		if len(fields) == 0 {
-			continue
-		}
-		parent, ok := dockerParentStage(stages, index, fields[0])
+		_, image, _, _ := dockerFromArgs(instr.args)
+		parent, ok := dockerParentStage(stages, index, image)
 		if !ok {
 			continue
 		}
