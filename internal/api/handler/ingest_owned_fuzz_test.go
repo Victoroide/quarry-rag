@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -56,6 +57,41 @@ func FuzzOwnedIngestFields(f *testing.F) {
 			if req.Owner == nil || req.Owner.Principal != h.principal {
 				t.Fatal("acceptance is not bound to the verified principal")
 			}
+		}
+	})
+}
+
+// FuzzUploadQueryRefusal checks the query string rule for both upload paths: a
+// query string is refused exactly when it cannot be parsed or names an upload
+// field, and the message names the first such field in a fixed order.
+func FuzzUploadQueryRefusal(f *testing.F) {
+	for _, seed := range []string{
+		"", "a=1", "document_id=", "doc_type", "collection=x&metadata=y", "doc%5Ftype=x",
+		"a=1;b=2", "%zz", "document_id=%zz", "DOC_TYPE=x", "doc_type_hint=1", "&&=&", "metadata=%7B%7D&collection",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, rawQuery string) {
+		if len(rawQuery) > 1<<16 {
+			t.Skip()
+		}
+		message := uploadQueryRefusal(rawQuery)
+		values, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			if message != "invalid query parameters" {
+				t.Fatalf("unparseable query %q: %q", rawQuery, message)
+			}
+			return
+		}
+		want := ""
+		for _, name := range uploadFieldNames {
+			if values.Has(name) {
+				want = name + " must be sent as a form field"
+				break
+			}
+		}
+		if message != want {
+			t.Fatalf("query %q: message %q, want %q", rawQuery, message, want)
 		}
 	})
 }

@@ -264,13 +264,13 @@ func TestMetadataLimits(t *testing.T) {
 
 func TestMultipartCollectionSource(t *testing.T) {
 	for _, tc := range []struct {
-		name, query, collection string
-		values                  []string
-		status                  int
+		name, collection string
+		values           []string
+		status           int
 	}{
-		{"body_over_query", "query", "body", []string{"body"}, http.StatusAccepted},
-		{"query_only", "query", "", nil, http.StatusAccepted},
-		{"repeated", "", "", []string{"first", "second"}, http.StatusBadRequest},
+		{"body", "body", []string{"body"}, http.StatusAccepted},
+		{"absent", "", nil, http.StatusAccepted},
+		{"repeated", "", []string{"first", "second"}, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body bytes.Buffer
@@ -283,7 +283,7 @@ func TestMultipartCollectionSource(t *testing.T) {
 				require.NoError(t, mw.WriteField("collection", value))
 			}
 			require.NoError(t, mw.Close())
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest?collection="+tc.query, &body)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest", &body)
 			r.Header.Set("Content-Type", mw.FormDataContentType())
 			store := &validationAcceptStore{}
 			rec := httptest.NewRecorder()
@@ -335,14 +335,32 @@ func TestMultipartFieldsComeOnlyFromTheBody(t *testing.T) {
 		docType      string
 	}{
 		{name: "query id with body id", target: "/ingest?document_id=" + queryID, parts: [][2]string{file, {"document_id", bodyID}},
-			status: http.StatusAccepted, documentID: bodyID, supplied: true},
+			status: http.StatusBadRequest, message: "document_id must be sent as a form field"},
 		{name: "query id without body id", target: "/ingest?document_id=" + queryID, parts: [][2]string{file},
-			status: http.StatusAccepted},
+			status: http.StatusBadRequest, message: "document_id must be sent as a form field"},
 		{name: "empty query id with body id", target: "/ingest?document_id=", parts: [][2]string{file, {"document_id", bodyID}},
-			status: http.StatusAccepted, documentID: bodyID, supplied: true},
+			status: http.StatusBadRequest, message: "document_id must be sent as a form field"},
 		{name: "query type with body type", target: "/ingest?doc_type=invoice", parts: [][2]string{file, {"doc_type", "report"}},
-			status: http.StatusAccepted, docType: "report"},
+			status: http.StatusBadRequest, message: "doc_type must be sent as a form field"},
 		{name: "query type without body type", target: "/ingest?doc_type=invoice", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "doc_type must be sent as a form field"},
+		{name: "empty query type", target: "/ingest?doc_type=", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "doc_type must be sent as a form field"},
+		{name: "query collection", target: "/ingest?collection=team", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "collection must be sent as a form field"},
+		{name: "query metadata", target: "/ingest?metadata=%7B%7D", parts: [][2]string{file, {"metadata", "{}"}},
+			status: http.StatusBadRequest, message: "metadata must be sent as a form field"},
+		{name: "query name without a value", target: "/ingest?collection", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "collection must be sent as a form field"},
+		{name: "escaped query name", target: "/ingest?doc%5Ftype=invoice", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "doc_type must be sent as a form field"},
+		{name: "repeated query name", target: "/ingest?doc_type=a&doc_type=b", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "doc_type must be sent as a form field"},
+		{name: "first listed query name wins", target: "/ingest?metadata=%7B%7D&document_id=" + queryID, parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "document_id must be sent as a form field"},
+		{name: "unrelated query parameter", target: "/ingest?trace=1&doc_type_hint=invoice", parts: [][2]string{file, {"doc_type", "report"}},
+			status: http.StatusAccepted, docType: "report"},
+		{name: "query name in another case", target: "/ingest?Doc_Type=invoice", parts: [][2]string{file},
 			status: http.StatusAccepted},
 		{name: "repeated document_id", target: "/ingest", parts: [][2]string{file, {"document_id", bodyID}, {"document_id", queryID}},
 			status: http.StatusBadRequest, message: "document_id must be supplied at most once"},
