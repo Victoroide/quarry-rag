@@ -42,8 +42,8 @@ The table below lists the environment variables recognized by the service:
 | `EMBED_CONCURRENCY` | integer | `10` | 1 to 50 | Maximum number of concurrent embedding requests dispatched to the selected provider. |
 | `EMBED_TIMEOUT` | duration | `15s` | 1s to 2m | Deadline for each embedding call after acquiring a concurrency slot, including the retries of the AWS SDK. The caller context also bounds waiting for a slot. An earlier caller deadline takes precedence. |
 | `EXTRACT_CONCURRENCY` | integer | `2` | 1 to 64 | Maximum concurrent multipart handlers, including upload reads and extraction. |
-| `EXTRACT_ISOLATION` | boolean | `true` | Boolean | Extract PDF, DOCX and DOC text in a separate process. Disabling this removes crash isolation and the child process limits. |
-| `EXTRACT_MEMORY_LIMIT_MB` | integer | `512` | 64 to 8192 | Soft Go memory limit per extraction child in MiB. This is not a hard process memory cap. |
+| `EXTRACT_ISOLATION` | boolean | `true` | Boolean | Extract PDF, DOCX and DOC text in a separate process. Disabling this runs extraction in the server process without crash isolation or a forced end at `EXTRACT_TIMEOUT`. Without isolation no memory limit applies to extraction; use it only for trusted documents. |
+| `EXTRACT_MEMORY_LIMIT_MB` | integer | `512` | 64 to 8192 | Go memory limit per extraction child in MiB. On Linux the child also has a hard limit; [Document Extraction Processes](deployment.md#document-extraction-processes) gives the container memory it needs. Keep it at least three times `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return 422 `unparseable`, and the server logs a warning at startup. |
 | `EXTRACT_QUEUE_TIMEOUT` | duration | `5s` | 0s to 60s | Maximum wait for an upload slot; zero rejects immediately when full. |
 | `EXTRACT_TIMEOUT` | duration | `30s` | 1s to 10m | Maximum wall-clock time for each isolated extraction. |
 | `GO_RAG_FAKE_MODE` | boolean | `false` | Boolean (`true`, `false`, `1`, `0`) | Runs the service in offline fake mode using an in-memory vector store and mock model generators without AWS or Pinecone credentials. Never enable in production deployments. |
