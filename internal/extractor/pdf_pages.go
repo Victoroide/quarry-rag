@@ -115,7 +115,8 @@ func pdfFontEncoder(font pdf.Value) pdf.TextEncoding {
 	if font.IsNull() || font.Key("Subtype").Name() == "Type0" && font.Key("ToUnicode").Kind() != pdf.Stream {
 		return nil
 	}
-	return pdf.Font{V: font}.Encoder()
+	f := pdf.Font{V: font}
+	return f.Encoder()
 }
 
 // pdfExtGState holds the parameters of a graphics state dictionary that the
