@@ -296,18 +296,8 @@ type docxParagraph struct {
 	splitDigit bool
 	flow       int
 	carry      docxTail
-	align      docxAlign
+	align      wordAlign
 }
-
-// docxAlign is the vertical alignment of a Word run, read from the run's own
-// properties.
-type docxAlign uint8
-
-const (
-	docxBaseline docxAlign = iota
-	docxSuperscript
-	docxSubscript
-)
 
 // docxTail is what a paragraph inherits from the text it continues: the last
 // rune written, whether the next visible text must keep its digits apart, and
@@ -315,7 +305,7 @@ const (
 type docxTail struct {
 	last  rune
 	split bool
-	align docxAlign
+	align wordAlign
 }
 
 // last returns the rune that precedes the next text of the paragraph.
@@ -329,7 +319,7 @@ func (paragraph *docxParagraph) last() rune {
 
 // alignment returns the vertical alignment of the text that precedes the next
 // text of the paragraph.
-func (paragraph *docxParagraph) alignment() docxAlign {
+func (paragraph *docxParagraph) alignment() wordAlign {
 	if paragraph.text.Len() == 0 {
 		return paragraph.carry.align
 	}
@@ -364,7 +354,7 @@ type docxStoryParser struct {
 	deletions      int
 	// aligns holds the alignment of the open Word run at each depth, and
 	// runProperties the depth of that run's open properties, or zero.
-	aligns        [maxDOCXXMLDepth]docxAlign
+	aligns        [maxDOCXXMLDepth]wordAlign
 	runProperties int
 }
 
@@ -637,7 +627,7 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	}
 	switch element.Name.Local {
 	case "r":
-		p.aligns[depth-1] = docxBaseline
+		p.aligns[depth-1] = wordBaseline
 	case "p":
 		paragraph := docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1], flow: p.flowDepths[depth-1]}
 		if joined, ok := p.joins[paragraph.flow]; ok {
@@ -807,25 +797,22 @@ func (p *docxStoryParser) separateDigits(next []byte) error {
 }
 
 // docxAlignment maps a vertAlign value. Any other value is the baseline.
-func docxAlignment(value string) docxAlign {
+func docxAlignment(value string) wordAlign {
 	switch value {
 	case "superscript":
-		return docxSuperscript
+		return wordSuperscript
 	case "subscript":
-		return docxSubscript
+		return wordSubscript
 	}
-	return docxBaseline
+	return wordBaseline
 }
 
-// alignText marks where the alignment of visible text changes, before next is
-// written by the run at index run. A superscript that starts with a digit or
-// sign is preceded by ^ after any visible character, and such a subscript by _
-// only after a digit, as in 10^2, m^2, 30.^1 and 1010_2, while H2O, 1st and 2e
-// keep their written form, and the superscript of an equation already has its ^.
-// Digits on both sides of any change stay apart.
+// alignText writes the scriptMark where the alignment of visible text changes,
+// before next is written by the run at index run. Digits on both sides of any
+// change stay apart.
 func (p *docxStoryParser) alignText(run int, next []byte) error {
 	paragraph := &p.paragraphs[len(p.paragraphs)-1]
-	align := docxBaseline
+	align := wordBaseline
 	if docxElementIs(p.elements[run], "r") {
 		align = p.aligns[run]
 	}
@@ -839,15 +826,9 @@ func (p *docxStoryParser) alignText(run int, next []byte) error {
 	last := paragraph.last()
 	paragraph.splitDigit = true
 	first, _ := utf8.DecodeRune(next)
-	if align == docxBaseline || !unicode.IsDigit(first) && !strings.ContainsRune("+-−±", first) {
+	mark := scriptMark(align, last, first)
+	if mark == 0 {
 		return nil
-	}
-	if last == 0 || last == '^' || unicode.IsSpace(last) || align == docxSubscript && !unicode.IsDigit(last) {
-		return nil
-	}
-	mark := byte('^')
-	if align == docxSubscript {
-		mark = '_'
 	}
 	if err := p.text.addBytes(1); err != nil {
 		return err
