@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/wordprocessingml"
 )
@@ -282,10 +284,39 @@ func isDOCXRun(name xml.Name) bool {
 	return name.Local == "r" && (isDOCXWordNamespace(name.Space) || isDOCXMathNamespace(name.Space))
 }
 
+// docxParagraph is an open paragraph. Its digits stay apart when an argument
+// set off the baseline, such as a numerator or a script, lies between them. A
+// paragraph that continues one whose mark was deleted starts with the tail of
+// that text, so the same rule applies across the joined mark.
 type docxParagraph struct {
-	text     *strings.Builder
-	joinNext bool
-	cell     docxCell
+	text       *strings.Builder
+	joinNext   bool
+	cell       docxCell
+	splitDigit bool
+	flow       int
+	carry      docxTail
+}
+
+// docxTail is what a paragraph inherits from the text it continues: the last
+// rune written and whether the next visible text must keep its digits apart.
+type docxTail struct {
+	last  rune
+	split bool
+}
+
+// last returns the rune that precedes the next text of the paragraph.
+func (paragraph *docxParagraph) last() rune {
+	if paragraph.text.Len() == 0 {
+		return paragraph.carry.last
+	}
+	last, _ := utf8.DecodeLastRuneInString(paragraph.text.String())
+	return last
+}
+
+// splitting reports whether the next visible text must keep its digits apart
+// from the preceding ones.
+func (paragraph *docxParagraph) splitting() bool {
+	return paragraph.splitDigit || paragraph.text.Len() == 0 && paragraph.carry.split
 }
 
 type docxStoryParser struct {
@@ -304,6 +335,33 @@ type docxStoryParser struct {
 	paragraphs     []docxParagraph
 	joins          map[int]docxParagraph
 	contexts       [maxDOCXXMLDepth]docxCell
+	math           [maxDOCXXMLDepth]docxMathFrame
+	mathPending    [maxDOCXXMLDepth]docxMathMark
+	mathPendings   int
+	deletions      int
+}
+
+// docxMathFrame is the state of one open math element. A structure records
+// whether an argument has started and one has written text, the deletions seen
+// before it, its fraction type, and the delimiter and n-ary characters read
+// from its properties. A set character of zero writes nothing.
+type docxMathFrame struct {
+	argument, opened, written      bool
+	deletions                      int
+	noBar                          bool
+	beg, sep, end, chr             rune
+	begSet, sepSet, endSet, chrSet bool
+}
+
+// docxMathMark is the separator or character that precedes the text of the
+// math element at depth. It stays pending until that element writes visible
+// text, so an argument without text writes none. Each open element has at most
+// one mark, which belongs to the paragraph the element started in.
+type docxMathMark struct {
+	depth, paragraph int
+	separator        string
+	character        rune
+	spaceAfterWord   bool
 }
 
 func (p *docxPackage) readStory(ctx context.Context, name, root, label string, refs *docxStoryReferences, text *docxText, capture bool) error {
@@ -336,6 +394,7 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 			}
 		case xml.EndElement:
 			if depth == p.skipDepth {
+				p.dropMathMarks(depth)
 				p.skipDepth, p.skipDeleted, p.skipProperties = 0, false, false
 			}
 		}
@@ -348,6 +407,11 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 		if depth == p.textDepth {
 			p.textDepth = 0
 		}
+		if isDOCXMathNamespace(element.Name.Space) {
+			if err := p.endMath(element.Name.Local, depth); err != nil {
+				return err
+			}
+		}
 		if p.capture {
 			if err := p.flushJoin(depth); err != nil {
 				return err
@@ -358,6 +422,14 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 		}
 	case xml.CharData:
 		if p.textDepth != 0 && depth == p.textDepth {
+			if len(bytes.TrimSpace(element)) > 0 {
+				if err := p.writeMathMarks(); err != nil {
+					return err
+				}
+				if err := p.separateDigits(element); err != nil {
+					return err
+				}
+			}
 			if err := p.text.addBytes(len(element)); err != nil {
 				return err
 			}
@@ -371,11 +443,13 @@ func (p *docxStoryParser) finishParagraph(flowDepth int) error {
 	index := len(p.paragraphs) - 1
 	paragraph := p.paragraphs[index]
 	p.paragraphs = p.paragraphs[:index]
+	tail := docxTail{last: paragraph.last(), split: paragraph.splitting()}
 	if joined, ok := p.joins[flowDepth]; ok {
 		joined.text.WriteString(paragraph.text.String())
 		paragraph.text, paragraph.cell = joined.text, joined.cell
 	}
 	if paragraph.joinNext {
+		paragraph.carry, paragraph.splitDigit = tail, false
 		if p.joins == nil {
 			p.joins = make(map[int]docxParagraph)
 		}
@@ -392,6 +466,13 @@ func (p *docxStoryParser) flushJoin(flowDepth int) error {
 		return nil
 	}
 	delete(p.joins, flowDepth)
+	// The joined text is written as a paragraph of its own, so the open
+	// paragraph of this flow no longer continues it.
+	for i := range p.paragraphs {
+		if p.paragraphs[i].flow == flowDepth {
+			p.paragraphs[i].carry = docxTail{}
+		}
+	}
 	return p.emitParagraph(joined.text, joined.cell)
 }
 
@@ -455,6 +536,13 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		}
 		p.contexts[depth-1] = cell
 	}
+	if isDOCXMathNamespace(element.Name.Space) {
+		p.math[depth-1] = docxMathFrame{}
+		if p.capture && len(p.paragraphs) > 0 {
+			p.startMath(element, depth)
+		}
+		return nil
+	}
 	if !isDOCXWordNamespace(element.Name.Space) {
 		return nil
 	}
@@ -465,7 +553,11 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	}
 	switch element.Name.Local {
 	case "del", "moveFrom", "cellDel":
+		p.deletions++
 		p.skipDepth, p.skipDeleted = depth, true
+		if structure := p.deletedMathStructure(depth); structure != 0 {
+			p.skipDepth = structure
+		}
 		if docxElementIs(parent, "trPr") && docxElementIs(grandparent, "tr") && element.Name.Local == "del" ||
 			docxElementIs(parent, "tcPr") && docxElementIs(grandparent, "tc") && element.Name.Local == "cellDel" {
 			p.skipDepth = depth - 2
@@ -497,19 +589,28 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	}
 	switch element.Name.Local {
 	case "p":
-		p.paragraphs = append(p.paragraphs, docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1]})
+		paragraph := docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1], flow: p.flowDepths[depth-1]}
+		if joined, ok := p.joins[paragraph.flow]; ok {
+			paragraph.carry = joined.carry
+		}
+		p.paragraphs = append(p.paragraphs, paragraph)
 	case "t":
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
 			p.textDepth = depth
 		}
-	case "tab", "br", "cr", "noBreakHyphen":
+	case "tab", "ptab", "br", "cr", "noBreakHyphen":
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
+			if element.Name.Local == "noBreakHyphen" {
+				if err := p.writeMathMarks(); err != nil {
+					return err
+				}
+			}
 			if err := p.text.addBytes(1); err != nil {
 				return err
 			}
 			separator := byte('\n')
 			switch element.Name.Local {
-			case "tab":
+			case "tab", "ptab":
 				separator = '\t'
 			case "noBreakHyphen":
 				separator = '-'
@@ -517,6 +618,271 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 			_ = p.paragraphs[len(p.paragraphs)-1].text.WriteByte(separator)
 		}
 	}
+	return nil
+}
+
+// deletedMathStructure returns the depth of the math structure whose control
+// character the deletion at depth marks as deleted, or zero. The mark is a
+// child of the control properties, directly or inside a tracked insertion.
+func (p *docxStoryParser) deletedMathStructure(depth int) int {
+	control := depth - 1
+	if control > 0 && docxElementIs(p.elements[control-1], "ins") {
+		control--
+	}
+	if control < 3 {
+		return 0
+	}
+	structure, properties, name := p.elements[control-3], p.elements[control-2], p.elements[control-1]
+	if name.Local != "ctrlPr" || !isDOCXMathNamespace(name.Space) || !isDOCXMathNamespace(properties.Space) || !isDOCXMathNamespace(structure.Space) {
+		return 0
+	}
+	if suffix, ok := strings.CutPrefix(properties.Local, structure.Local); !ok || suffix != "Pr" {
+		return 0
+	}
+	return control - 2
+}
+
+// startMath writes equations as linear text: each argument of a math structure
+// is preceded by a short separator that depends on the structure.
+func (p *docxStoryParser) startMath(element xml.StartElement, depth int) {
+	p.math[depth-1].deletions = p.deletions
+	parent := p.elements[depth-2]
+	if !isDOCXMathNamespace(parent.Space) {
+		return
+	}
+	switch element.Name.Local {
+	case "t":
+		if parent.Local == "r" {
+			p.textDepth = depth
+		}
+		return
+	case "type", "begChr", "sepChr", "endChr", "chr":
+		if isDOCXMathNamespace(p.elements[depth-3].Space) {
+			p.math[depth-3].setProperty(parent.Local, element)
+		}
+		return
+	case "oMath":
+		if parent.Local != "oMathPara" {
+			return
+		}
+	case "e", "num", "den", "sub", "sup", "deg", "lim", "fName", "mr":
+	default:
+		return
+	}
+	structure := &p.math[depth-2]
+	if !structure.opened {
+		structure.opened = true
+		switch parent.Local {
+		case "d":
+			p.addMathMark(docxMathMark{depth: depth - 1, character: docxMathCharacter(structure.beg, structure.begSet, '(')})
+		case "nary":
+			p.addMathMark(docxMathMark{depth: depth - 1, character: docxMathCharacter(structure.chr, structure.chrSet, '∫')})
+		}
+	}
+	p.math[depth-1].argument = true
+	if docxMathOffBaseline(parent.Local, element.Name.Local) {
+		p.paragraphs[len(p.paragraphs)-1].splitDigit = true
+	}
+	mark := structure.mark(parent.Local, element.Name.Local)
+	mark.depth = depth
+	p.addMathMark(mark)
+}
+
+// endMath drops the mark of an argument without text and closes delimiters. A
+// structure whose only text was deleted writes none of its own characters.
+func (p *docxStoryParser) endMath(name string, depth int) error {
+	frame := &p.math[depth-1]
+	pending := p.mathPendings > 0 && p.mathPending[p.mathPendings-1].depth == depth
+	if frame.argument {
+		if pending {
+			p.mathPendings--
+		} else {
+			p.math[depth-2].written = true
+			if docxMathOffBaseline(p.elements[depth-2].Local, name) {
+				p.paragraphs[len(p.paragraphs)-1].splitDigit = true
+			}
+		}
+		return nil
+	}
+	if !frame.opened || name != "d" && name != "nary" {
+		return nil
+	}
+	if pending {
+		if p.deletions != frame.deletions {
+			p.mathPendings--
+			return nil
+		}
+		if err := p.writeMathMarks(); err != nil {
+			return err
+		}
+	}
+	if name == "d" {
+		return p.writeMathRune(docxMathCharacter(frame.end, frame.endSet, ')'))
+	}
+	return nil
+}
+
+// docxMathOffBaseline reports whether an argument is displayed above, below or
+// inside its structure, so its digits never continue a neighboring number.
+func docxMathOffBaseline(structure, argument string) bool {
+	switch argument {
+	case "num", "den", "sub", "sup", "deg", "lim":
+		return true
+	case "e":
+		return structure == "rad" || structure == "mr" || structure == "eqArr"
+	}
+	return false
+}
+
+// separateDigits writes a space where text set off the baseline would
+// otherwise join two numbers, as in 1 1/2 or log_2 8.
+func (p *docxStoryParser) separateDigits(next []byte) error {
+	paragraph := &p.paragraphs[len(p.paragraphs)-1]
+	if !paragraph.splitting() {
+		return nil
+	}
+	last := paragraph.last()
+	paragraph.splitDigit, paragraph.carry.split = false, false
+	first, _ := utf8.DecodeRune(next)
+	if !unicode.IsDigit(last) || !unicode.IsDigit(first) {
+		return nil
+	}
+	if err := p.text.addBytes(1); err != nil {
+		return err
+	}
+	return paragraph.text.WriteByte(' ')
+}
+
+func (frame *docxMathFrame) setProperty(properties string, element xml.StartElement) {
+	value := docxAttr(element, "val", isDOCXMathNamespace)
+	// Only the first rune counts, and only when it is visible.
+	character, _ := utf8.DecodeRuneInString(value)
+	if character == utf8.RuneError || character == ' ' || !unicode.IsPrint(character) {
+		character = 0
+	}
+	switch properties {
+	case "fPr":
+		if element.Name.Local == "type" {
+			frame.noBar = value == "noBar"
+		}
+	case "dPr":
+		switch element.Name.Local {
+		case "begChr":
+			frame.beg, frame.begSet = character, true
+		case "sepChr":
+			frame.sep, frame.sepSet = character, true
+		case "endChr":
+			frame.end, frame.endSet = character, true
+		}
+	case "naryPr":
+		if element.Name.Local == "chr" {
+			frame.chr, frame.chrSet = character, true
+		}
+	}
+}
+
+// mark returns what precedes an argument of the structure. Scripts and
+// radicands have a prefix. Other separators stand between arguments with text.
+// A numerator and a degree start after a space when a word or number precedes
+// them, as function names do.
+func (frame *docxMathFrame) mark(structure, argument string) docxMathMark {
+	if argument == "num" || argument == "deg" {
+		return docxMathMark{spaceAfterWord: true}
+	}
+	switch structure {
+	case "sSup", "sSub", "sSubSup", "sPre", "nary":
+		switch argument {
+		case "sub":
+			return docxMathMark{separator: "_"}
+		case "sup":
+			return docxMathMark{separator: "^"}
+		}
+		if structure != "nary" {
+			return docxMathMark{}
+		}
+	case "rad":
+		if argument == "e" {
+			return docxMathMark{separator: "√"}
+		}
+		return docxMathMark{}
+	case "func":
+		if argument == "fName" {
+			return docxMathMark{spaceAfterWord: true}
+		}
+	}
+	if !frame.written {
+		return docxMathMark{}
+	}
+	switch structure {
+	case "f":
+		if !frame.noBar {
+			return docxMathMark{separator: "/"}
+		}
+	case "d":
+		return docxMathMark{character: docxMathCharacter(frame.sep, frame.sepSet, '|')}
+	case "m", "eqArr":
+		return docxMathMark{separator: "; "}
+	case "oMathPara":
+		return docxMathMark{separator: "\n"}
+	}
+	return docxMathMark{separator: " "}
+}
+
+func docxMathCharacter(value rune, set bool, fallback rune) rune {
+	if set {
+		return value
+	}
+	return fallback
+}
+
+func (p *docxStoryParser) addMathMark(mark docxMathMark) {
+	mark.paragraph = len(p.paragraphs)
+	p.mathPending[p.mathPendings] = mark
+	p.mathPendings++
+}
+
+// dropMathMarks removes the marks of skipped elements at or below depth.
+func (p *docxStoryParser) dropMathMarks(depth int) {
+	for p.mathPendings > 0 && p.mathPending[p.mathPendings-1].depth >= depth {
+		p.mathPendings--
+	}
+}
+
+// writeMathMarks writes the pending marks of the current paragraph. Marks of an
+// enclosing paragraph wait for that paragraph's own text.
+func (p *docxStoryParser) writeMathMarks() error {
+	first := p.mathPendings
+	for first > 0 && p.mathPending[first-1].paragraph == len(p.paragraphs) {
+		first--
+	}
+	for _, mark := range p.mathPending[first:p.mathPendings] {
+		separator := mark.separator
+		if mark.spaceAfterWord {
+			last := p.paragraphs[len(p.paragraphs)-1].last()
+			if unicode.IsLetter(last) || unicode.IsDigit(last) {
+				separator = " "
+			}
+		}
+		if err := p.text.addBytes(len(separator)); err != nil {
+			return err
+		}
+		_, _ = p.paragraphs[len(p.paragraphs)-1].text.WriteString(separator)
+		if err := p.writeMathRune(mark.character); err != nil {
+			return err
+		}
+	}
+	p.mathPendings = first
+	return nil
+}
+
+func (p *docxStoryParser) writeMathRune(value rune) error {
+	if value == 0 {
+		return nil
+	}
+	if err := p.text.addBytes(utf8.RuneLen(value)); err != nil {
+		return err
+	}
+	_, _ = p.paragraphs[len(p.paragraphs)-1].text.WriteRune(value)
 	return nil
 }
 
