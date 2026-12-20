@@ -113,7 +113,7 @@ func (c *Client) Converse(ctx context.Context, messages []brtypes.Message) (*bed
 		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("llm: converse: %w", err)
+		return nil, fmt.Errorf("llm: converse: %w", bedrockError(err))
 	}
 	return output, nil
 }
@@ -145,7 +145,7 @@ func (c *Client) ConverseWithModelAndSystem(ctx context.Context, modelID, system
 		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("llm: converse (model=%s): %w", modelID, err)
+		return nil, fmt.Errorf("llm: converse (model=%s): %w", modelID, bedrockError(err))
 	}
 	return output, nil
 }

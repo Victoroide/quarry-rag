@@ -8,6 +8,10 @@ var ErrDocumentExists = errors.New("document already exists")
 // ErrUpstreamThrottled indicates temporary capacity exhaustion at a provider.
 var ErrUpstreamThrottled = errors.New("upstream service is busy")
 
+// ErrModelRejected indicates that the synthesis model provider refused the
+// request itself, so the same request fails until the configuration changes.
+var ErrModelRejected = errors.New("model provider rejected the request")
+
 // ErrEmbeddingModelLimit indicates that the provider reported an input window violation.
 var ErrEmbeddingModelLimit = errors.New("embedding model rejected the input length")
 
