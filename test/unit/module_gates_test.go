@@ -529,11 +529,12 @@ type stepCommand struct {
 //     Ubuntu or macOS label, runs in an unknown directory.
 //   - A run step whose environment may set a shell startup name
 //     (shellStartupNames: an env at any level, the job container's options, or
-//     an earlier step writing $GITHUB_ENV), or whose shell template passes
-//     options other than those posixShellOptionsKnown allows, resolves every
-//     command to unknown.
+//     an earlier step writing $GITHUB_ENV), or after an earlier step that
+//     writes $GITHUB_ENV other than with echo and a literal name, or whose
+//     shell template passes options other than those posixShellOptionsKnown
+//     allows, resolves every command to unknown.
 //   - A plain list-member "cd <path>" with a safe relative path (preceded by
-//     start of script, newline, ";", or "&&" directly after another resolved
+//     start of script, newline, ";", "&", or "&&" directly after another resolved
 //     cd, followed by end of script, newline, ";", "&&", or "|| exit"/
 //     "|| return", in an and-or list that is not backgrounded with "&") updates
 //     the directory for the rest of the script; any other cd placement, pushd,
@@ -1333,8 +1334,10 @@ func containerEnvNames(container map[string]any) (names []string, known bool) {
 // get from its workflow, job, job container and step env, from the job
 // container's options (containerEnvNames), and from earlier run steps of the
 // job that write $GITHUB_ENV (every NAME= and NAME<< in such a script, and every
-// shell startup name it mentions). known is false when one of those env fields
-// is not a map or the container options cannot be read.
+// shell startup name it mentions, and the names githubEnvWrites reads). known is
+// false when one of those env fields is not a map or the container options
+// cannot be read, or when such a script writes $GITHUB_ENV in a way
+// githubEnvWrites cannot read.
 func stepEnvNames(workflow, job, step map[string]any, earlierRuns []string) (names []string, known bool) {
 	container, _ := job["container"].(map[string]any)
 	known = true

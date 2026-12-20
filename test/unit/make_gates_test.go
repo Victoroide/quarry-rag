@@ -896,9 +896,11 @@ func makeTakesNumberWord(word, name string) bool {
 // commands of its prerequisites that are targets of the makefile, then those
 // of its recipe, with each recursive make call replaced by the commands of the
 // targets it names. Problems report an unknown target, a target that runs
-// itself, a make call that reads another directory or makefile and a make
+// itself, a make call that reads another directory or makefile, a recursive
+// make call that runs in the background, whose exit status is lost, and a make
 // control variable set by a recipe or by the makefile. A recipe that sets one
 // has no commands, and neither has any target of a makefile that sets one. A
+// recipe command that runs in the background is left out of the commands. A
 // makefile whose shell makefileShellKnown cannot vouch for is a problem, led by
 // the shell, and none of its commands is returned; a control variable that also
 // makes the shell unknown is reported once, as the control variable.
