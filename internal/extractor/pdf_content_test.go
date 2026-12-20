@@ -75,27 +75,32 @@ func TestPDFContentArrays(t *testing.T) {
 	}
 }
 
-// TestPDFKeepsTextOfDamagedContent reads every page that the parser can read
-// and leaves out only a page it cannot.
+// TestPDFKeepsTextOfDamagedContent reads the text of damaged content that the
+// parser can still read, and fails on a page that it cannot read.
 func TestPDFKeepsTextOfDamagedContent(t *testing.T) {
 	const first, second = "Archive operating hours.", "Second page with text"
 	image := "q 612 0 0 792 0 0 cm BI /W 16 /H 32 /BPC 1 /CS /G ID " + strings.Repeat("\x81\x86\x8b\x90", 16)
 	for _, tc := range []struct {
-		name, text, pagesText, pagesError string
-		data                              []byte
+		name, text, textError, pagesText, pagesError string
+		data                                         []byte
 	}{
-		{"word after the last operator", first, "", "begin", testutil.PDFWithPageStreams(pdfArchiveText, "BT /F1 12 Tf (Second page with text) Tj ET begin")},
-		{"image data before its end marker", first, "", "inline image", testutil.PDFWithPageStreams(pdfArchiveText, image+"EI\nQ\n")},
-		{"unfinished dictionary", first + "\n\n" + second, first + "\n\n" + second, "", testutil.PDFWithPageStreams(pdfArchiveText, "BT /F1 12 Tf (Second page with text) Tj ET /Span << /Lang (en)")},
-		{"unfinished string on the only page", first, first, "", testutil.PDFWithPageStreams(pdfArchiveText + "BT (trunc")},
-		{"unfinished string on a later page", first + "\n\n" + second, first + "\n\n" + second, "", testutil.PDFWithPageStreams(pdfArchiveText, "BT /F1 12 Tf (Second page with text) Tj ET BT (trunc")},
-		{"graphics states across streams", first, "", "maximum graphics state nesting", pdfWithContentArray(strings.Repeat("q ", 70)+"q", pdfArchiveText, strings.Repeat("Q ", 71))},
-		{"missing font across streams", first, "", "", pdfWithContentArray("q", "BT /F9 12 Tf (Archive operating hours.) Tj ET", "Q")},
+		{"word after the last operator", "", "invalid page 2: invalid content: cannot begin", "", "begin", testutil.PDFWithPageStreams(pdfArchiveText, "BT /F1 12 Tf (Second page with text) Tj ET begin")},
+		{"image data before its end marker", "", "invalid page 2: inline image", "", "inline image", testutil.PDFWithPageStreams(pdfArchiveText, image+"EI\nQ\n")},
+		{"image data with its end marker", first, "", "", "inline image", testutil.PDFWithPageStreams(pdfArchiveText, image+"\nEI\nQ\n")},
+		{"unfinished dictionary", first + "\n\n" + second, "", first + "\n\n" + second, "", testutil.PDFWithPageStreams(pdfArchiveText, "BT /F1 12 Tf (Second page with text) Tj ET /Span << /Lang (en)")},
+		{"unfinished string on the only page", first, "", first, "", testutil.PDFWithPageStreams(pdfArchiveText + "BT (trunc")},
+		{"unfinished string on a later page", first + "\n\n" + second, "", first + "\n\n" + second, "", testutil.PDFWithPageStreams(pdfArchiveText, "BT /F1 12 Tf (Second page with text) Tj ET BT (trunc")},
+		{"graphics states across streams", first, "", "", "maximum graphics state nesting", pdfWithContentArray(strings.Repeat("q ", 70)+"q", pdfArchiveText, strings.Repeat("Q ", 71))},
+		{"missing font across streams", first, "", "", "", pdfWithContentArray("q", "BT /F9 12 Tf (Archive operating hours.) Tj ET", "Q")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := extractPDFBothPaths(t, tc.data)
-			require.Empty(t, got.Error)
 			require.Equal(t, tc.text, got.Text)
+			if tc.textError == "" {
+				require.Empty(t, got.Error)
+			} else {
+				require.Contains(t, got.Error, tc.textError)
+			}
 			require.Equal(t, tc.pagesText, got.PagesText)
 			if tc.pagesError == "" {
 				require.Empty(t, got.PagesError)
@@ -106,29 +111,32 @@ func TestPDFKeepsTextOfDamagedContent(t *testing.T) {
 	}
 }
 
-func readPDFPlainText(t *testing.T, data string, limit int) (string, error) {
+func readPDFTextOnly(t *testing.T, data string, limit int) (string, error) {
 	t.Helper()
 	content := &pdfContent{}
 	content.file.WriteString(pdfContentHead + data + "\n")
-	return pdfPlainText(t.Context(), content, pdf.Value{}, limit)
+	paint := pdfPaint{textOnly: true, limit: limit}
+	budget := int64(8 << 20)
+	err := paint.inspect(t.Context(), content, pdf.Value{}, &budget, 0, paint.pageState())
+	return paint.text.String(), err
 }
 
-func TestPDFPlainTextStopsAtLimit(t *testing.T) {
-	_, err := readPDFPlainText(t, "BT (abc) Tj (def) Tj (ghi) Tj ET", 6)
+func TestPDFTextOnlyStopsAtLimit(t *testing.T) {
+	_, err := readPDFTextOnly(t, "BT (abc) Tj (def) Tj (ghi) Tj ET", 6)
 	require.ErrorIs(t, err, ErrContentTooLarge)
-	_, err = readPDFPlainText(t, "BT [(abc) (def) (ghi)] TJ ET", 6)
+	_, err = readPDFTextOnly(t, "BT [(abc) (def) (ghi)] TJ ET", 6)
 	require.ErrorIs(t, err, ErrContentTooLarge)
-	text, err := readPDFPlainText(t, "BT (abc) Tj (def) Tj ET", 7)
+	text, err := readPDFTextOnly(t, "BT (abc) Tj (def) Tj ET", 7)
 	require.NoError(t, err)
 	require.Equal(t, "\nabcdef", text)
 }
 
-func TestPDFPlainTextReadsTextOperators(t *testing.T) {
-	text, err := readPDFPlainText(t, `BT (a) Tj T* (b) ' 0 0 (c) " [(d) -250 (e)] TJ ET`, maxPDFPageText)
+func TestPDFTextOnlyReadsTextOperators(t *testing.T) {
+	text, err := readPDFTextOnly(t, `BT (a) Tj T* (b) ' 0 0 (c) " [(d) -250 (e)] TJ ET`, maxPDFPageText)
 	require.NoError(t, err)
-	require.Equal(t, "\na\nbcde", text)
-	for _, content := range []string{`BT 0 (a) " ET`, `BT /F1 0 (a) " ET`, `BT (a) (b) Tj ET`, `BT 12 Tf ET`} {
-		_, err = readPDFPlainText(t, content, maxPDFPageText)
+	require.Equal(t, "\na\n\nb\ncde", text)
+	for _, content := range []string{`BT 0 (a) " ET`, `BT /F1 0 (a) " ET`, `BT (a) (b) Tj ET`, `BT 12 Tf ET`, `BT Tj ET`, `BT (a) (b) TJ ET`} {
+		_, err = readPDFTextOnly(t, content, maxPDFPageText)
 		require.ErrorContains(t, err, "invalid", content)
 	}
 }

@@ -90,15 +90,13 @@ func TestPDFTextLimitWithinOperator(t *testing.T) {
 				c.file.WriteString(pdfContentHead + content)
 				return c
 			}
-			text, err := pdfPlainText(t.Context(), read(), mapped, limit)
-			require.ErrorIs(t, err, ErrContentTooLarge)
-			require.LessOrEqual(t, len(text), limit+pieceText)
-
-			budget := int64(1 << 20)
-			paint := pdfPaint{limit: limit}
-			err = paint.inspect(t.Context(), read(), mapped, &budget, 0, pdfGraphics{width: 1, scale: 1})
-			require.ErrorIs(t, err, ErrContentTooLarge)
-			require.LessOrEqual(t, paint.text.Len(), limit+pieceText)
+			for _, textOnly := range []bool{true, false} {
+				budget := int64(1 << 20)
+				paint := pdfPaint{textOnly: textOnly, limit: limit}
+				err := paint.inspect(t.Context(), read(), mapped, &budget, 0, paint.pageState())
+				require.ErrorIs(t, err, ErrContentTooLarge)
+				require.LessOrEqual(t, paint.text.Len(), limit+pieceText)
+			}
 		})
 	}
 }

@@ -482,3 +482,20 @@ func TestSandboxRedactsFailedChildDiagnostics(t *testing.T) {
 		require.Equal(t, !redact, strings.Contains(logs.String(), "synthetic-extraction-child-diagnostic"))
 	}
 }
+
+func TestSandboxReportsUndecodablePages(t *testing.T) {
+	var logs bytes.Buffer
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+	data := pdfTextFixture("", nil, "BT /F1 12 Tf (First page text) Tj ET", "BT /F3 12 Tf <00410042> Tj ET", "BT /F3 12 Tf <0043> Tj ET")
+	text, err := uploadSandbox(t, 5*time.Second).Extract(t.Context(), FileTypePDF, data)
+	require.NoError(t, err)
+	require.Equal(t, "First page text", text)
+	require.Equal(t, 1, strings.Count(logs.String(), "pdf pages have no decodable text"), logs.String())
+	require.Contains(t, logs.String(), `"pages":2`)
+	require.NotContains(t, logs.String(), "First page text")
+
+	logs.Reset()
+	_, err = uploadSandbox(t, 5*time.Second).Extract(t.Context(), FileTypePDF, sandboxPDF(""))
+	require.NoError(t, err)
+	require.NotContains(t, logs.String(), "pdf pages have no decodable text")
+}
