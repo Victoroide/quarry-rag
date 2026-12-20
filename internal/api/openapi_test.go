@@ -357,8 +357,8 @@ func TestOpenAPIMultipartFields(t *testing.T) {
 	ast.Inspect(sourceFunction(t, "handler/ingest.go", "handleFileIngest"), func(node ast.Node) bool {
 		switch expr := node.(type) {
 		case *ast.CallExpr:
-			if sel, ok := expr.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"FormFile", "FormValue", "PostFormValue"}, sel.Sel.Name) {
-				fields[literalString(t, expr.Args[0])] = true
+			if ident, ok := expr.Fun.(*ast.Ident); ok && ident.Name == "formField" {
+				fields[literalString(t, expr.Args[1])] = true
 			}
 		case *ast.IndexExpr:
 			if sel, ok := expr.X.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Value" || sel.Sel.Name == "File") {
@@ -370,6 +370,39 @@ func TestOpenAPIMultipartFields(t *testing.T) {
 	schemas := openAPISchemas(t, readOpenAPI(t))
 	properties := openAPIObject(t, openAPIObject(t, schemas["MultipartIngestRequest"])["properties"])
 	require.Equal(t, slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(properties)), "multipart fields differ")
+}
+
+// TestHandlersReadNoURLFormValues keeps request fields out of the URL query:
+// Request.Form, FormValue and FormFile merge or parse query parameters.
+func TestHandlersReadNoURLFormValues(t *testing.T) {
+	files, err := filepath.Glob("handler/*.go")
+	require.NoError(t, err)
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file := parseAPISource(t, path)
+		packages := map[string]bool{}
+		for _, spec := range file.Imports {
+			name, unquoteErr := strconv.Unquote(spec.Path.Value)
+			require.NoError(t, unquoteErr)
+			if spec.Name != nil {
+				name = spec.Name.Name
+			}
+			packages[name[strings.LastIndex(name, "/")+1:]] = true
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			sel, ok := node.(*ast.SelectorExpr)
+			if !ok || !slices.Contains([]string{"Form", "PostForm", "FormValue", "PostFormValue", "FormFile", "ParseForm"}, sel.Sel.Name) {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && packages[pkg.Name] {
+				return true
+			}
+			t.Errorf("%s reads %s", path, sel.Sel.Name)
+			return true
+		})
+	}
 }
 
 // TestDocumentPathIDsHaveOneReader keeps the raw doc_id path text out of

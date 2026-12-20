@@ -8,6 +8,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -207,6 +208,17 @@ func formField(form *multipart.Form, name string) (value string, present bool, a
 	return values[0], true, nil
 }
 
+// uploadQueryValid refuses a multipart upload whose query string cannot be
+// parsed. The multipart parser reads the query as well, and no field is ever
+// taken from it.
+func uploadQueryValid(rw http.ResponseWriter, r *http.Request) bool {
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "invalid query parameters")
+		return false
+	}
+	return true
+}
+
 type ownedFields struct {
 	suppliedID string
 	collection string
@@ -260,6 +272,9 @@ func parseOwnedFields(form *multipart.Form) (ownedFields, *APIError) {
 }
 
 func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
+	if !uploadQueryValid(rw, r) {
+		return
+	}
 	if o.opts.limiter != nil {
 		release, err := o.opts.limiter.Acquire(r.Context())
 		if err != nil {

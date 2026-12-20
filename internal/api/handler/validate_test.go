@@ -300,6 +300,88 @@ func TestMultipartCollectionSource(t *testing.T) {
 	}
 }
 
+// multipartParts builds an upload whose parts are written in the given order, so
+// a field can appear more than once.
+func multipartParts(t *testing.T, target string, parts [][2]string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for _, part := range parts {
+		if part[0] == "file" {
+			file, err := mw.CreateFormFile("file", part[1])
+			require.NoError(t, err)
+			_, err = file.Write([]byte("%PDF-1.4\nuploaded bytes"))
+			require.NoError(t, err)
+			continue
+		}
+		require.NoError(t, mw.WriteField(part[0], part[1]))
+	}
+	require.NoError(t, mw.Close())
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	return r
+}
+
+func TestMultipartFieldsComeOnlyFromTheBody(t *testing.T) {
+	const bodyID, queryID = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	file := [2]string{"file", "report.pdf"}
+	for _, tc := range []struct {
+		name, target string
+		parts        [][2]string
+		status       int
+		message      string
+		documentID   string
+		supplied     bool
+		docType      string
+	}{
+		{name: "query id with body id", target: "/ingest?document_id=" + queryID, parts: [][2]string{file, {"document_id", bodyID}},
+			status: http.StatusAccepted, documentID: bodyID, supplied: true},
+		{name: "query id without body id", target: "/ingest?document_id=" + queryID, parts: [][2]string{file},
+			status: http.StatusAccepted},
+		{name: "empty query id with body id", target: "/ingest?document_id=", parts: [][2]string{file, {"document_id", bodyID}},
+			status: http.StatusAccepted, documentID: bodyID, supplied: true},
+		{name: "query type with body type", target: "/ingest?doc_type=invoice", parts: [][2]string{file, {"doc_type", "report"}},
+			status: http.StatusAccepted, docType: "report"},
+		{name: "query type without body type", target: "/ingest?doc_type=invoice", parts: [][2]string{file},
+			status: http.StatusAccepted},
+		{name: "repeated document_id", target: "/ingest", parts: [][2]string{file, {"document_id", bodyID}, {"document_id", queryID}},
+			status: http.StatusBadRequest, message: "document_id must be supplied at most once"},
+		{name: "repeated doc_type", target: "/ingest", parts: [][2]string{file, {"doc_type", "a"}, {"doc_type", "b"}},
+			status: http.StatusBadRequest, message: "doc_type must be supplied at most once"},
+		{name: "repeated metadata", target: "/ingest", parts: [][2]string{file, {"metadata", "{}"}, {"metadata", "{}"}},
+			status: http.StatusBadRequest, message: "metadata must be supplied at most once"},
+		{name: "repeated collection", target: "/ingest", parts: [][2]string{file, {"collection", "a"}, {"collection", "b"}},
+			status: http.StatusBadRequest, message: "collection must be supplied at most once"},
+		{name: "repeated file", target: "/ingest", parts: [][2]string{file, {"file", "second.pdf"}},
+			status: http.StatusBadRequest, message: "file field is required"},
+		{name: "unparseable query escape", target: "/ingest?doc_type=%zz", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "invalid query parameters"},
+		{name: "unparseable query separator", target: "/ingest?a=1;b=2", parts: [][2]string{file},
+			status: http.StatusBadRequest, message: "invalid query parameters"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &validationAcceptStore{}
+			rec := httptest.NewRecorder()
+			validationIngestHandler(store)(rec, multipartParts(t, tc.target, tc.parts))
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			if tc.status == http.StatusBadRequest {
+				require.JSONEq(t, `{"error":"validation","message":"`+tc.message+`"}`, rec.Body.String())
+				require.Empty(t, store.accepted)
+				return
+			}
+			require.Len(t, store.accepted, 1)
+			accepted := store.accepted[0]
+			require.Equal(t, tc.supplied, accepted.CallerSupplied)
+			require.Equal(t, tc.docType, accepted.DocType)
+			if tc.supplied {
+				require.Equal(t, domain.DocumentID(tc.documentID), accepted.Document.ID)
+			} else {
+				require.NotEqual(t, domain.DocumentID(queryID), accepted.Document.ID, "a generated ID, not the query value")
+			}
+		})
+	}
+}
+
 func TestMultipartLabelsRequireUTF8(t *testing.T) {
 	for _, tc := range []struct {
 		field, message string
