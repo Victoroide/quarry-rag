@@ -215,3 +215,32 @@ func TestVisibleLocalTopUpKeepsResponseLimitBelowTopK(t *testing.T) {
 		require.Contains(t, call, " k=5 ")
 	}
 }
+
+func TestVisibleLocalTopUpSkipsRepeatedSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		hidden  []string
+		budget  int
+		want    []string
+		calls   []string
+	}{
+		{"only the routed document", []string{"contract"}, nil, 0, []string{"contract-0", "contract-1"},
+			[]string{"candidates k=4 docs=[contract]"}},
+		{"another document allowed", []string{"contract", "manual"}, nil, 0, []string{"contract-0", "contract-1", "manual-0"},
+			[]string{"candidates k=4 docs=[contract]", "candidates k=4 docs=[contract manual]"}},
+		{"removed chunk without allowance", []string{"contract"}, []string{"contract-0"}, 0, []string{"contract-1"},
+			[]string{"candidates k=4 docs=[contract]", "candidates k=5 docs=[contract]"}},
+		{"wider search already covered the scope", []string{"contract"}, []string{"contract-0"}, 1, []string{"contract-1"},
+			[]string{"candidates k=4 docs=[contract]", "budgeted k=8 docs=[contract]"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &rankedStore{corpus: []domain.ScoredChunk{scored("manual", 0, .80), scored("contract", 0, .70), scored("contract", 1, .60)}}
+			result, err := NewRetriever(wideRefillStore{refillRankedStore{store}}, nil, .7, 10).RetrieveVisibleWithEmbedding(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 4, domain.VectorFilter{DocumentIDs: tc.allowed}, tc.budget, hideChunks(tc.hidden...))
+			require.NoError(t, err)
+			require.Equal(t, RetrievalModeLocal, result.Mode)
+			require.Equal(t, tc.want, chunkIDs(result.Chunks))
+			require.Equal(t, tc.calls, store.calls)
+		})
+	}
+}

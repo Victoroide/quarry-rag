@@ -6,9 +6,10 @@ Notable changes are grouped by release.
 
 ### Changed
 
-- Explicit `local` requests and legacy `LOCAL` routes list the routed document's chunks first when its matching chunks are topped up from the authorized scope. Before, higher-scoring chunks of other documents could move ahead of them or push them out of the result at any `max_chunks`. The order of these results and, when `max_chunks` trims the top-up, the chunks they contain can change. The number of searches does not.
+- Explicit `local` requests and legacy `LOCAL` routes list the routed document's chunks first when its matching chunks are topped up from the authorized scope. Before, higher-scoring chunks of other documents could move ahead of them or push them out of the result at any `max_chunks`. The order of these results and, when `max_chunks` trims the top-up, the chunks they contain can change. That change adds no search.
 - When an OpenAI-compatible embedding server asks for a longer wait than an ingestion attempt can spend, the next attempt starts after that wait, up to one hour, instead of after 5 to 40 seconds. Documents that meet an exhausted hourly quota can be completed after it resets instead of being marked `failed` after about 80 seconds. Documents that meet a longer quota are marked `failed` after about four hours with the default `INGEST_MAX_ATTEMPTS`.
 - A query that answers `503` `upstream_throttled` forwards the wait that an OpenAI-compatible provider asks for in `Retry-After`, from 2 to 120 seconds, instead of always 2. Bedrock errors and providers that name no wait keep 2, and a streamed query that has already started reports the error without a wait, as before.
+- Explicit `local` requests and legacy `LOCAL` routes no longer repeat the vector search when `allowed_document_ids` names only the routed document and the search already covered it. A sparse document queried this way costs one vector search less; the results stay the same.
 
 ### Fixed
 
