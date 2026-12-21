@@ -71,7 +71,8 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 	toppedUp := mode == RetrievalModeLocal && len(chunks) < share
 	if toppedUp {
 		baseline := len(mergeChunks(raw)) < share
-		batch, err = search.topUpVisible(ctx, batch, localDocID, baseline, filter)
+		lost := max(removedChunks(raw, current), removedChunks(batch.candidates, batch.visible))
+		batch, err = search.topUpVisible(ctx, batch, localDocID, baseline, r.topUpLimit(topK, lost), filter)
 		if err != nil {
 			return nil, err
 		}
@@ -176,17 +177,45 @@ func sortVisibilityHits(chunks []domain.ScoredChunk) {
 	})
 }
 
-func (s *visibilitySearch) topUpVisible(ctx context.Context, local visibilityBatch, localDocID string, baseline bool, filter domain.VectorFilter) (visibilityBatch, error) {
+// removedChunks counts the hits that the visibility check removed. A hit that
+// several searches returned counts once; revisions of one chunk count apart.
+func removedChunks(candidates, visible []domain.ScoredChunk) int {
+	type hit struct {
+		id                          domain.ChunkID
+		manifest, revision, attempt string
+	}
+	key := func(sc domain.ScoredChunk) hit {
+		revision, _ := sc.Chunk.Metadata[domain.VectorRevisionKey].(string)
+		attempt, _ := sc.Chunk.Metadata[domain.VectorAttemptKey].(string)
+		return hit{sc.Chunk.ID, sc.Chunk.RevisionID, revision, attempt}
+	}
+	lost := make(map[hit]int, len(candidates))
+	for _, sc := range candidates {
+		lost[key(sc)]++
+	}
+	for _, sc := range visible {
+		lost[key(sc)]--
+	}
+	count := 0
+	for _, left := range lost {
+		if left > 0 {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *visibilitySearch) topUpVisible(ctx context.Context, local visibilityBatch, localDocID string, baseline bool, limit int, filter domain.VectorFilter) (visibilityBatch, error) {
 	var raw []domain.ScoredChunk
 	var err error
 	completed := true
 	if baseline {
-		raw, err = s.store.QueryCandidates(ctx, s.embedding, s.topK, filter)
+		raw, err = s.store.QueryCandidates(ctx, s.embedding, limit, filter)
 		if err != nil {
 			return visibilityBatch{}, fmt.Errorf("retriever: top up: %w", err)
 		}
 	} else {
-		raw, completed, err = s.optionalQuery(ctx, min(s.topK, s.store.VisibilityRefillLimit()), filter)
+		raw, completed, err = s.optionalQuery(ctx, min(limit, s.store.VisibilityRefillLimit()), filter)
 		if err != nil {
 			return visibilityBatch{}, err
 		}

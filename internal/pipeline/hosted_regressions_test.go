@@ -167,11 +167,11 @@ func TestHostedRefillKeepsBothLocalBodiesUntilFinalCheck(t *testing.T) {
 	completedTopUp := false
 	store := refillIndex{search: func(call hostedSearch) ([]domain.ScoredChunk, int, error) {
 		switch {
-		case call.topK == 5:
-			return []domain.ScoredChunk{fresh}, 1, nil
 		case call.filter.DocumentIDs == nil:
 			completedTopUp = true
 			return nil, 0, nil
+		case call.topK == 5:
+			return []domain.ScoredChunk{fresh}, 1, nil
 		default:
 			return []domain.ScoredChunk{old, stale}, 0, nil
 		}
