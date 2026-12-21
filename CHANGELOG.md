@@ -18,6 +18,7 @@ Notable changes are grouped by release.
 - DOC extraction skips text that a tracked change deleted or moved away, and notes and comments whose reference was deleted, as DOCX extraction does. A document in which 10 was replaced by 20 reads `20` instead of `1020`. Documents already stored keep the deleted text until they are deleted and uploaded again; uploading an affected DOC file under its existing `document_id` returns 409, and a file with only deleted text returns 422 `no_text`.
 - HTML removal no longer leaves tags between backticks that Markdown does not read as code, after a `script` or `style` element or an escaped or malformed comment in the same paragraph. Only newly ingested chunks change.
 - Markdown code blocks indented by four spaces or a tab are kept when a document also contains HTML, if the text also holds a backtick or a `~~~` fence. Indented text at the start of a document or after an HTML block is processed as before when only code comes between them. Only newly ingested chunks change.
+- With `HOSTED_VISIBILITY_REFILL`, the `LOCAL` top-up requests as many extra hits as the visibility check removed from the routed document, within the hosted response limit. Before, the outdated vectors that caused the top-up could fill it again, and the query returned a short or empty result although other documents had visible chunks. This change adds no search and does not change how `HOSTED_VISIBILITY_EXTRA_REQUESTS` is spent.
 
 ## [0.3.0] - 2026-12-21
 

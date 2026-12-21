@@ -273,9 +273,11 @@ original authorized filters for that top-up. Each partition and transport
 attempt counts against the additional request allowance for the wider search
 and for top-ups caused by visibility filtering. A search that cannot fit one
 attempt per partition is skipped. The routing probe and top-ups that would
-have run based on raw counts use their ordinary limits. The combined LOCAL
-and top-up recheck can trigger the wider search using the top-up scope if no
-wider search has already been attempted.
+have run based on raw counts do not use that allowance. The top-up of an
+explicit or legacy `LOCAL` route requests top-K plus the number of local hits
+that the check removed, within the response size limit, so that those hits do
+not take the place of visible ones. The combined LOCAL and top-up recheck can trigger the wider
+search using the top-up scope if no wider search has already been attempted.
 
 An optional search that fails leaves the service with previously verified
 hits that still pass PostgreSQL checks. Retrieval shares the query deadline,
