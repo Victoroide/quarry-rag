@@ -108,6 +108,13 @@ func awaitConfigurationReader(t *testing.T, fifo string, finished <-chan struct{
 		case <-finished:
 			t.Fatal("the command exited before reading the configuration file")
 		case <-timer.C:
+			fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			if err == nil {
+				return fd
+			}
+			if !errors.Is(err, unix.ENXIO) {
+				t.Fatalf("could not rendezvous with the configuration reader: %v", err)
+			}
 			t.Fatal("the command did not read the configuration file")
 		case <-ticker.C:
 		}

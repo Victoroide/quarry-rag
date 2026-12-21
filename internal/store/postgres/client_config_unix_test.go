@@ -162,26 +162,36 @@ func TestNewClientStalledConfigurationConcurrent(t *testing.T) {
 }
 
 // releaseConfigurationReads unblocks every read of fifo until parsed closes.
-// pgx parses a connection string twice, so one writer is not enough.
+// pgx parses a connection string twice, so one writer is not enough. It fails
+// when parsing ended without a read of fifo.
 func releaseConfigurationReads(t *testing.T, fifo string, parsed <-chan struct{}) {
 	t.Helper()
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
+	opened := false
 	for {
 		fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		switch {
 		case err == nil:
+			opened = true
 			_ = unix.Close(fd)
 		case !errors.Is(err, unix.ENXIO):
 			t.Fatalf("could not release the configuration reader: %v", err)
 		}
 		select {
 		case <-parsed:
+			require.True(t, opened, "the configuration file was never read")
 			return
 		case <-timeout.C:
-			t.Fatal("the configuration reader never finished")
+			select {
+			case <-parsed:
+				require.True(t, opened, "the configuration file was never read")
+				return
+			default:
+				t.Fatal("the configuration reader never finished")
+			}
 		case <-ticker.C:
 		}
 	}
