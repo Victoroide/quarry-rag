@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -670,69 +669,6 @@ var awsCredentialFailures = []awsCredentialFailure{
 	{"sts", 503, "ServiceUnavailable", "StatusCode: 503"},
 }
 
-// credentialService starts a local credential service that answers with the
-// failure and points the default credential chain at it. It returns the number
-// of requests the service received.
-func credentialService(t *testing.T, failure awsCredentialFailure) *atomic.Int32 {
-	t.Helper()
-	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_ENDPOINT_URL_STS", "AWS_EC2_METADATA_SERVICE_ENDPOINT"} {
-		t.Setenv(name, "")
-	}
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		switch failure.source {
-		case "metadata":
-			switch r.URL.Path {
-			case "/latest/api/token":
-				w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
-				_, _ = io.WriteString(w, "token")
-			case "/latest/meta-data/iam/security-credentials/":
-				w.WriteHeader(failure.status)
-				if failure.status == http.StatusOK {
-					_, _ = io.WriteString(w, "role")
-				}
-			case "/latest/meta-data/iam/security-credentials/role":
-				_, _ = fmt.Fprintf(w, `{"Code":%q,"Message":%q}`, failure.code, privateProviderDetail)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		case "sts":
-			w.Header().Set("Content-Type", "text/xml")
-			w.WriteHeader(failure.status)
-			_, _ = fmt.Fprintf(w, `<ErrorResponse><Error><Type>Sender</Type><Code>%s</Code><Message>%s</Message></Error><RequestId>1</RequestId></ErrorResponse>`, failure.code, privateProviderDetail)
-		default:
-			if failure.code != "" {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(failure.status)
-				_, _ = fmt.Fprintf(w, `{"code":%q,"message":%q}`, failure.code, privateProviderDetail)
-				return
-			}
-			w.WriteHeader(failure.status)
-			_, _ = io.WriteString(w, privateProviderDetail)
-		}
-	}))
-	t.Cleanup(server.Close)
-	switch failure.source {
-	case "metadata":
-		t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
-		t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", server.URL)
-		if failure.status == 0 {
-			server.Close()
-		}
-	case "container":
-		t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", server.URL+"/credentials")
-	case "sts":
-		token := filepath.Join(t.TempDir(), "token")
-		require.NoError(t, os.WriteFile(token, []byte("token"), 0o600))
-		t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
-		t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/role")
-		t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
-	}
-	return &requests
-}
-
 // loggedErrorText returns the error attribute of the failure log.
 func loggedErrorText(t *testing.T, logs string) string {
 	t.Helper()
@@ -753,13 +689,14 @@ func TestQueryCredentialFailures(t *testing.T) {
 		for _, failure := range awsCredentialFailures {
 			for _, stream := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/stream=%t", call, failure, stream), func(t *testing.T) {
-					credentialRequests := credentialService(t, failure)
+					credentials := credentialService(t, failure)
 					bedrock := &rejectionEndpoint{}
 					model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						bedrock.record(r)
 						w.WriteHeader(http.StatusInternalServerError)
 					}))
 					t.Cleanup(model.Close)
+					credentials.closeAfter(t, model)
 					h := failureHandlerWith(t, "bedrock", call, model.URL, 1, func(cfg *config.Config) {
 						cfg.AWSAccessKeyID, cfg.AWSSecretKey = "", ""
 					})
@@ -772,7 +709,10 @@ func TestQueryCredentialFailures(t *testing.T) {
 					require.NotContains(t, logged, domain.ErrEmbeddingDenied.Error())
 					require.NotContains(t, logged, domain.ErrModelRejected.Error())
 					if failure.status != 0 {
-						require.NotZero(t, credentialRequests.Load(), "the credential service was asked")
+						require.NotZero(t, credentials.requests.Load(), "the credential service was asked")
+					}
+					if credentials.unreachable {
+						require.Zero(t, credentials.requests.Load(), "the closed metadata service gets no request")
 					}
 				})
 			}
