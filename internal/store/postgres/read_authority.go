@@ -57,7 +57,20 @@ func (g GrantReader) DeriveReadScope(ctx context.Context, principal domain.Princ
 		relation, setPredicate = "grant_catalog_document_set_readable", " AND g.set_id=$7::uuid"
 		args = append(args, set.ID)
 	}
-	rows, err := tx.Query(ctx, readScopeSQL(relation, setPredicate, req.Membership > 0), args...)
+	query := readScopeSQL(relation, setPredicate, req.Membership > 0)
+	if req.Membership <= 0 && set == nil {
+		// Without a label the first readable document answers the check. A label
+		// can match few documents or none, and parallel workers then share the
+		// reading. The deferred rollback ends the settings.
+		unlabeled := req.Collection == "" && req.DocType == ""
+		if unlabeled {
+			query, args = anyReadableSQL(relation), []any{principal.TenantID, principal.ID, ids, limit}
+		}
+		if err = stopEarly(ctx, tx, unlabeled); err != nil {
+			return domain.ReadScope{}, fmt.Errorf("postgres: derive read scope: %w", err)
+		}
+	}
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return domain.ReadScope{}, fmt.Errorf("postgres: derive read scope: %w", err)
 	}
@@ -90,13 +103,27 @@ func readScopeSQL(relation, setPredicate string, ordered bool) string {
 	if ordered {
 		order = "\nORDER BY g.document_id"
 	}
+	return readableRowsSQL(relation, setPredicate) + `
+  AND ($4='' OR g.collection=$4) AND ($5='' OR g.doc_type=$5)` + order + `
+LIMIT $6`
+}
+
+// anyReadableSQL is the emptiness check without a label, up to the limit in $4.
+// It runs under other planner settings than the check with a label, and the
+// server caches one plan for each statement text, so the two texts must differ.
+func anyReadableSQL(relation string) string {
+	return readableRowsSQL(relation, "") + `
+LIMIT $4`
+}
+
+// readableRowsSQL selects the documents that the principal in $2 may read,
+// limited to those in $3 unless it is null.
+func readableRowsSQL(relation, setPredicate string) string {
 	return `
 SELECT g.document_id::text, g.incarnation::text
 FROM ` + relation + ` g
 WHERE g.tenant_id=$1::uuid AND g.principal_id=$2::uuid` + setPredicate + `
-  AND ($3::uuid[] IS NULL OR g.document_id=ANY($3::uuid[]))
-  AND ($4='' OR g.collection=$4) AND ($5='' OR g.doc_type=$5)` + order + `
-LIMIT $6`
+  AND ($3::uuid[] IS NULL OR g.document_id=ANY($3::uuid[]))`
 }
 
 // ReadState reports whether the principal is still active and the policy revision.
