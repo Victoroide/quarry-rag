@@ -16,8 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const stalledConfigurationDeadline = 100 * time.Millisecond
-
 // stalledConfiguration describes a startup whose configuration file is a named
 // pipe without a writer. A nonzero env names the variable that points at it.
 type stalledConfiguration struct {
@@ -71,23 +69,24 @@ func TestNewClientStalledConfiguration(t *testing.T) {
 			}
 			probe := newStartupProbe(t)
 			parsed := make(chan struct{})
-			parse := func(dsn string) (*pgxpool.Config, error) {
-				defer close(parsed)
-				return poolConfig(dsn)
-			}
-
 			var ctx context.Context
 			var cancel context.CancelFunc
 			want, text := context.DeadlineExceeded, expiredConfigError
 			if tc.canceled {
 				ctx, cancel = context.WithCancel(t.Context())
-				stop := time.AfterFunc(stalledConfigurationDeadline, cancel)
-				defer stop.Stop()
 				want, text = context.Canceled, canceledConfigError
 			} else {
-				ctx, cancel = context.WithTimeout(t.Context(), stalledConfigurationDeadline)
+				base, stop := context.WithCancel(t.Context())
+				ctx, cancel = expiringContext{Context: base}, stop
 			}
 			defer cancel()
+
+			// End the context inside parse so newClient cannot see it expired before parsing starts.
+			parse := func(dsn string) (*pgxpool.Config, error) {
+				cancel()
+				defer close(parsed)
+				return poolConfig(dsn)
+			}
 
 			started := time.Now()
 			var (
@@ -135,10 +134,13 @@ func TestNewClientStalledConfigurationConcurrent(t *testing.T) {
 		started.Add(1)
 		go func(c *call) {
 			defer started.Done()
-			ctx, cancel := context.WithTimeout(t.Context(), stalledConfigurationDeadline)
+			base, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			ctx := expiringContext{Context: base}
+			// End the context inside this caller's parse so it cannot expire before parsing starts.
 			_, c.err = newClient(ctx, probe.dsn("sslmode=disable passfile='"+c.fifo+"'"),
 				func(dsn string) (*pgxpool.Config, error) {
+					cancel()
 					defer close(c.parsed)
 					return poolConfig(dsn)
 				}, []Option{probe.option()})
