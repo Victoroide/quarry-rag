@@ -374,6 +374,14 @@ func TestCodeRegionsReadBoundedWork(t *testing.T) {
 		{"inherited mixed openers", func(n int) string {
 			return "a <!-- b\n\n" + strings.Repeat("c <!-- <? <![CDATA[ <!X <a t=\"` ", n/32) + "\n\n-->"
 		}},
+		{"indented lines", func(n int) string { return "a\n\n" + strings.Repeat("    <b>\n", n/8) }},
+		{"indented blocks", func(n int) string { return rep("a\n\n    <b>\n\n", n) }},
+		{"indented backticks", func(n int) string { return "a\n\n" + strings.Repeat("    ` <b> `\n", n/12) }},
+		{"lines indented by tabs", func(n int) string { return "a\n\n" + strings.Repeat("\t<\n", n/3) }},
+		{"indented lines in a deep list", func(n int) string {
+			return strings.Repeat("- ", 100) + "a\n\n" + strings.Repeat(strings.Repeat(" ", 204)+"<b>\n", n/208)
+		}},
+		{"indented lines after HTML blocks", func(n int) string { return rep("<div>\n\n    <b>\n\na\n\n    <b>\n\n", n) }},
 		{"script from prose over fences", func(n int) string { return "a <script> b\n\n" + rep("```\nx\n```\n", n) + "</script>" }},
 	}
 	for _, tt := range tests {
@@ -579,4 +587,67 @@ func TestStripHTMLRemovesMarkupThatCrossesBlocks(t *testing.T) {
 	got := stripHTML(htmlIntro + "x <!-- a\n\n```\n--> <b title='MARK'>\n```\n\n```\n<i>KEEP</i>\n```")
 	assert.NotContains(t, got, "MARK")
 	assert.Contains(t, got, "```\n<i>KEEP</i>\n```")
+}
+
+// Indented code is kept in text that holds a backtick or a "~~~" fence, if a block that
+// is neither indented nor a closed fence comes before it, after the last HTML block.
+func TestStripHTMLKeepsIndentedCode(t *testing.T) {
+	const intro = "Install<br>\n\nRun `make` first.\n\n"
+	const block = "<div id=\"app\">&amp;</div>"
+	for name, tt := range map[string]struct{ text, want string }{
+		"after a code span":            {intro + "    " + block + "\n\nDone.", "    " + block + "\n\nDone."},
+		"before a code span":           {"Install<br>\n\n    " + block + "\n\nRun `make`.", "    " + block + "\n\nRun `make`."},
+		"with a tilde fence":           {"Install<br>\n\n    " + block + "\n\n~~~\na\n~~~", "    " + block + "\n\n~~~"},
+		"indented by a tab":            {intro + "\t" + block + "\n\nDone.", "\t" + block + "\n\nDone."},
+		"blank line between lines":     {intro + "    <b>&lt;\n\n    " + block, "    <b>&lt;\n\n    " + block},
+		"blank line after a CRLF":      {intro + "    <b>&lt;\r\n\r\n    " + block, "    " + block},
+		"deeper second line":           {intro + "    <ul>\n      <li>&amp;</li>\n    </ul>", "    <ul>\n      <li>&amp;</li>\n    </ul>"},
+		"after a heading":              {intro + "# Page\n    " + block, "# Page\n    " + block},
+		"after a setext heading":       {intro + "Page\n===\n    " + block, "===\n    " + block},
+		"after a fence":                {intro + "```\na\n```\n    " + block, "```\n    " + block},
+		"in a quote":                   {intro + "> a\n>\n>     " + block, ">     " + block},
+		"in a list item":               {intro + "- a\n\n      " + block, "      " + block},
+		"first in a list item":         {intro + "-     " + block, "-     " + block},
+		"after an HTML block and text": {intro + "<div>\n\n    <p>x</p>\n\n</div>\n\nText\n\n    " + block, "Text\n\n    " + block},
+		"holding a comment opener":     {intro + "    <!-- a\n\nText <i>b</i> -->", "    <!-- a\n\nText b -->"},
+		"at the end of the text":       {intro + "    " + block, "    " + block},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, stripHTML(tt.text), tt.want)
+		})
+	}
+	for name, text := range map[string]string{
+		"line that continues a paragraph":              intro + "Text\n    <b>MARK</b>",
+		"line that continues a quote":                  intro + "> Text\n    <b>MARK</b>",
+		"second paragraph of a list item":              intro + "- a\n\n    <b>MARK</b>",
+		"paragraph of a nested list item":              intro + "- a\n  - b\n\n    <b>MARK</b>",
+		"three spaces":                                 intro + "   <b>MARK</b>",
+		"tags after an HTML block":                     intro + "<div>\n\n    <b>MARK</b>\n\n</div>",
+		"second tag after an HTML block":               intro + "<div>\n\n    <i>a</i>\n\n    <b>MARK</b>\n\n</div>",
+		"page that begins with indentation":            "    <div>\n\n    <b>MARK</b>\n\n    </div>\n\nRun `make`.",
+		"tags after a comment that holds a blank line": "<div>\n  <!-- `a`\n\n  b -->\n\n    <b>MARK</b>\n</div>",
+		"tags after an HTML block and a closed fence":  "<hr>\n\n```\na\n```\n\n    <b>MARK</b>",
+		"text without a backtick or fence":             "Install<br>\n\n    <b>MARK</b>\n\nDone.",
+	} {
+		t.Run("removes the markup of a "+name, func(t *testing.T) {
+			got := stripHTML(text)
+			assert.Contains(t, got, "MARK")
+			assert.NotContains(t, got, "<b>MARK")
+			assert.NotContains(t, got, "MARK</b>")
+		})
+	}
+	t.Run("removes a comment that started earlier", func(t *testing.T) {
+		got := stripHTML(intro + "Text <!-- a\n\n    <b>MARK</b> --> b")
+		assert.NotContains(t, got, "MARK")
+		assert.Contains(t, got, "Text  b")
+	})
+	t.Run("ends a script that started earlier", func(t *testing.T) {
+		got := stripHTML(intro + "Text <script>a()\n\n    </script> b")
+		assert.NotContains(t, got, "script")
+		assert.NotContains(t, got, "a()")
+		assert.Contains(t, got, "Text  b")
+	})
+	t.Run("keeps a declared document as HTML", func(t *testing.T) {
+		assert.NotContains(t, stripHTML("<!doctype html>\n"+intro+"    <b>MARK</b>"), "<b>")
+	})
 }

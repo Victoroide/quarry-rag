@@ -36,7 +36,10 @@ const openerWindow = len("<\u017fcript") + 1
 // region is a byte range of a text.
 type region struct{ start, end int }
 
-// codeRegions returns the Markdown code spans and closed fences of s, in order.
+// codeRegions returns the Markdown code spans, closed fences and lines of indented
+// code of s, in order. HTML is often indented too, so indented code counts only in
+// text with a backtick or "~~~", and only when a block that is neither indented nor a
+// closed fence comes before it, after the last HTML block.
 // The construct that starts first wins: code inside markup is not a region, and
 // markup inside a region is code.
 func codeRegions(s string) []region {
@@ -244,6 +247,7 @@ func (c *codeScanner) closeTo(n int) {
 
 func (c *codeScanner) scan() {
 	paragraph, fences := -1, true
+	prose := false // a block that is neither indented nor a closed fence came after the last HTML block
 	flush := func(end int) {
 		if paragraph >= 0 {
 			c.scanParagraph(paragraph, end)
@@ -309,9 +313,15 @@ func (c *codeScanner) scan() {
 			fences = false
 		}
 		if last, ok := htmlBlock(l, false); ok {
-			pos = c.skipHTMLBlock(l, last)
+			pos, prose = c.skipHTMLBlock(l, last), false
 			continue
 		}
+		if prose && l.indented() && l.pos >= c.covered {
+			c.regions = append(c.regions, region{l.pos, l.end})
+			pos = l.next
+			continue
+		}
+		prose = prose || !l.indented() && l.pos >= c.covered
 		paragraph = l.pos
 		pos = l.next
 		if l.indented() || l.isRule() || headingRe.MatchString(l.rest()) {
