@@ -400,7 +400,10 @@ text in its collection.
 
 `.doc` extraction supports the Word 97–2003 format and its Word 2007 binary
 revision. Word 6/95 and encrypted documents
-return 422. By default, extraction returns body text. Optional stories selected
+return 422. Files that macOS writes with an allocation table of up to 108
+sectors that omits the last sectors are read; any other file whose text or
+directory leaves the table returns 422. By default, extraction returns body
+text. Optional stories selected
 through [`DOC_STORIES`](configuration.md#environment-variables) appear in
 labeled sections after the body. Empty stories are omitted. Repeated headers
 and footers appear once per section label. Comments require explicit opt-in.
