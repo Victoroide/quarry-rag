@@ -98,6 +98,7 @@ func extractorFuzzSeeds(t testing.TB) []struct {
 		{"document.docx", testdata("tracked.docx")},
 		{"document.doc", docMalformedScripts(t, func(page []byte) { page[511] = 102 })},
 		{"document.doc", docMalformedScripts(t, func(page []byte) { page[4*4+1] = 1 })},
+		{"document.doc", docShortTableFixture(t)},
 		{"document.txt", []byte("Plain text 世界 🌍")},
 		{"document.md", []byte("# Document\nReadable text with a paragraph.")},
 		{"document.txt", []byte("\xef\xbb\xbfReadable plain text")},

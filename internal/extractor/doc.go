@@ -39,7 +39,7 @@ func (e *docExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 		return "", fmt.Errorf("extractor: doc: read: %w", err)
 	}
 
-	doc, err := mscfb.New(bytes.NewReader(data))
+	doc, err := mscfb.New(bytes.NewReader(completeDOCTable(data)))
 	if err != nil {
 		return "", errDOCCorrupt
 	}
