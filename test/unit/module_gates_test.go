@@ -1292,11 +1292,40 @@ func mentionedShellStartupNames(text string) []string {
 	return names
 }
 
+// optionQuotes are the characters that quote part of a container option.
+const optionQuotes = `"'\`
+
+// shortValueOptions are the short options of the container CLI, other than -e,
+// that take a value: the rest of a cluster after one of them is its value.
+const shortValueOptions = "achlmpuvw"
+
+// shortEnvOption reads a single-dash word of container options as a cluster of
+// short options, such as -ie, -eNAME=x or -e=NAME=x. set reports whether the
+// cluster sets a variable, and assignment is the text after its e, empty when
+// the next word holds it. known is false when a quote comes before an e, which
+// the guard does not tell from a value.
+func shortEnvOption(word string) (assignment string, set, known bool) {
+	for i := 1; i < len(word); i++ {
+		rest := word[i+1:]
+		switch {
+		case word[i] == 'e':
+			return strings.TrimPrefix(strings.Trim(rest, optionQuotes), "="), true, true
+		case strings.IndexByte(optionQuotes, word[i]) >= 0:
+			return "", false, !strings.Contains(rest, "e")
+		case word[i] == '=' || strings.IndexByte(shortValueOptions, word[i]) >= 0:
+			return "", false, true
+		}
+	}
+	return "", false, true
+}
+
 // containerEnvNames returns the names a job container's options set with --env
-// or -e, and every shell startup name they mention, which covers combined short
-// options such as -ie. known is false for options that are not a string, hold an
-// expression, read an env file (--env-file), or write a name with a quote inside
-// or a reference, which the guard cannot read.
+// or -e, alone or in a cluster of short options such as -ie, and every shell
+// startup name they mention. The value of another option is read as an option
+// too, which can only add names. known is false for options that are not a
+// string, hold an expression, read an env file (--env-file), quote part of an
+// option's own name, or write a name with a quote inside or a reference, which
+// the guard cannot read.
 func containerEnvNames(container map[string]any) (names []string, known bool) {
 	raw, set := container["options"]
 	if !set || raw == nil {
@@ -1308,18 +1337,29 @@ func containerEnvNames(container map[string]any) (names []string, known bool) {
 	}
 	words := strings.Fields(options)
 	for i, word := range words {
-		var assignment string
+		flag, assignment, _ := strings.Cut(word, "=")
+		bare := strings.TrimLeft(flag, optionQuotes)
 		switch {
-		case word == "--env" || word == "-e":
-			if i+1 < len(words) {
-				assignment = words[i+1]
+		case flag == "--env":
+		case strings.HasPrefix(bare, "--") || bare != flag && strings.HasPrefix(bare, "-"):
+			if strings.ContainsAny(flag, optionQuotes) {
+				return nil, false
 			}
-		case strings.HasPrefix(word, "--env="):
-			assignment = strings.TrimPrefix(word, "--env=")
-		case strings.HasPrefix(word, "-e") && !strings.HasPrefix(word, "--"):
-			assignment = strings.TrimPrefix(word, "-e")
+			continue
+		case strings.HasPrefix(flag, "-"):
+			var isEnv, readable bool
+			assignment, isEnv, readable = shortEnvOption(word)
+			if !readable {
+				return nil, false
+			}
+			if !isEnv {
+				continue
+			}
 		default:
 			continue
+		}
+		if assignment == "" && i+1 < len(words) {
+			assignment = words[i+1]
 		}
 		name, _, _ := strings.Cut(strings.Trim(assignment, `"'`), "=")
 		if strings.ContainsAny(name, "\"'$`\\") {
@@ -2057,7 +2097,15 @@ func TestContainerEnvNames(t *testing.T) {
 		{name: "a quoted name", container: map[string]any{"options": `--env "E=5" -e 'F=6'`}, want: []string{"E", "F"}, known: true},
 		{name: "a name without a value", container: map[string]any{"options": "--env G"}, want: []string{"G"}, known: true},
 		{name: "other options", container: map[string]any{"options": "--cpus 2 --entrypoint x --env H=1"}, want: []string{"H"}, known: true},
-		{name: "a startup name in combined short options", container: map[string]any{"options": "-ie BASH_ENV=x"}, want: []string{"BASH_ENV"}, known: true},
+		{name: "a startup name in combined short options", container: map[string]any{"options": "-ie BASH_ENV=x"}, want: []string{"BASH_ENV", "BASH_ENV"}, known: true},
+		{name: "-e with an equals sign", container: map[string]any{"options": "-e=A=1 -e B=2"}, want: []string{"A", "B"}, known: true},
+		{name: "-e with an equals sign and a quoted value", container: map[string]any{"options": `-e="A=1" -e"=B=2"`}, want: []string{"A", "B"}, known: true},
+		{name: "a cluster that ends in e", container: map[string]any{"options": "-ie A=1 -tie B=2"}, want: []string{"A", "B"}, known: true},
+		{name: "a cluster that holds the assignment", container: map[string]any{"options": "-ieA=1 -tie=B=2"}, want: []string{"A", "B"}, known: true},
+		{name: "a cluster without e", container: map[string]any{"options": "-it -e A=1"}, want: []string{"A"}, known: true},
+		{name: "an e in the value of a short option", container: map[string]any{"options": "-we A=1 -v/home:/e -u=me -i=false -i=yes"}, known: true},
+		{name: "a short option with a value before -e", container: map[string]any{"options": "-w /e -e A=1"}, want: []string{"A"}, known: true},
+		{name: "a quoted word that is no option", container: map[string]any{"options": `--health-cmd "pg_isready -q" -e A=1`}, want: []string{"A"}, known: true},
 		{name: "a name with a quote inside", container: map[string]any{"options": "--env BASH'_ENV'=x"}},
 		{name: "a name with a reference", container: map[string]any{"options": "--env $N=x"}},
 		{name: "an env file", container: map[string]any{"options": "--env-file x"}},
@@ -2077,7 +2125,7 @@ func TestContainerEnvNames(t *testing.T) {
 
 func FuzzContainerEnvNames(f *testing.F) {
 	for _, seed := range []string{
-		"", "--env A=1 -e B=2", "--env=BASH_ENV=x", "-eCDPATH=/", "-ie SHELLOPTS=x", `--env "A=1"`, "--env-file x", "${{ x }}", "--env", "-e",
+		"", "--env A=1 -e B=2", "--env=BASH_ENV=x", "-eCDPATH=/", "-ie SHELLOPTS=x", "-e=A=1", "-tie A=1", "-we A=1", `-i"e" A=1`, `--env "A=1"`, "--env-file x", "${{ x }}", "--env", "-e",
 	} {
 		f.Add(seed)
 	}
@@ -3381,6 +3429,9 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 			{name: "computed step env name", job: steps(map[string]any{"run": "make vet", "env": env("${{ matrix.name }}")}), variable: "${{ matrix.name }}"},
 			{name: "step env", job: steps(map[string]any{"run": "make vet", "env": env("MAKEFLAGS")}), variable: "MAKEFLAGS"},
 			{name: "a job container option", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"image": "golang", "options": "--env MAKEFLAGS=-n"}, "steps": []any{run("make vet")}}, variable: "MAKEFLAGS"},
+			{name: "a job container option with an equals sign", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"image": "golang", "options": "-e=MAKEFLAGS=-n"}, "steps": []any{run("make vet")}}, variable: "MAKEFLAGS"},
+			{name: "a job container option in a cluster", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"image": "golang", "options": "-ie MAKEFLAGS=-n"}, "steps": []any{run("make vet")}}, variable: "MAKEFLAGS"},
+			{name: "a job container option in a longer cluster", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"image": "golang", "options": "-tie GNUMAKEFLAGS=-n"}, "steps": []any{run("make vet")}}, variable: "GNUMAKEFLAGS"},
 			{name: "job env", job: map[string]any{"runs-on": "ubuntu-latest", "env": env("GNUMAKEFLAGS"), "steps": []any{run("make vet")}}, variable: "GNUMAKEFLAGS"},
 			{name: "workflow env", workflow: map[string]any{"env": env("MAKEFILES")}, job: steps(run("make vet")), variable: "MAKEFILES"},
 			{name: "container env", job: map[string]any{"runs-on": "ubuntu-latest", "container": map[string]any{"env": env("MAKE")}, "steps": []any{run("make vet")}}, variable: "MAKE"},
@@ -3421,9 +3472,10 @@ func TestWorkflowCommandsResolveDirectories(t *testing.T) {
 		}
 
 		for name, job := range map[string]map[string]any{
-			"a plain command-line variable":       steps(run("make vet FUZZTIME=5s")),
-			"a make variable without a make call": steps(map[string]any{"run": "go vet ./...", "env": env("MAKEFLAGS")}),
-			"a plain environment":                 steps(map[string]any{"run": "make vet", "env": env("FUZZTIME")}),
+			"a plain command-line variable":            steps(run("make vet FUZZTIME=5s")),
+			"a make variable without a make call":      steps(map[string]any{"run": "go vet ./...", "env": env("MAKEFLAGS")}),
+			"a job container option cluster without e": {"runs-on": "ubuntu-latest", "container": map[string]any{"image": "golang", "options": "-it --cpus 2"}, "steps": []any{run("make vet")}},
+			"a plain environment":                      steps(map[string]any{"run": "make vet", "env": env("FUZZTIME")}),
 		} {
 			t.Run(name, func(t *testing.T) {
 				commands, problems := workflowCommands(nil, job, makefile)
