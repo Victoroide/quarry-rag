@@ -123,8 +123,9 @@ func TestDedicatedSessionsOmitConnectValues(t *testing.T) {
 
 func TestConnectDedicatedJoinsHostClasses(t *testing.T) {
 	isolatePostgresEnv(t)
-	refused := closedPort(t)
 	rejected := rejectedLogin(t)
+	refused := closedPort(t)
+	require.NotEqual(t, refused, rejected.port)
 	config, err := pgx.ParseConfig(connectDSN(connectLoopback+","+connectLoopback, refused+","+rejected.port, "sslmode=disable"))
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), connectDeadline)
@@ -199,8 +200,9 @@ func TestConnectDedicatedKeepsSchemaRefusal(t *testing.T) {
 
 func TestConnectDedicatedKeepsRetrySemantics(t *testing.T) {
 	isolatePostgresEnv(t)
-	refused := closedPort(t)
 	stalled := newConnectFake(t, silentServer)
+	refused := closedPort(t)
+	require.NotEqual(t, refused, stalled.port)
 	for _, tc := range []struct {
 		name, dsn string
 	}{

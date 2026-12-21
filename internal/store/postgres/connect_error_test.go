@@ -83,7 +83,9 @@ func newConnectFake(t *testing.T, handle func(conn net.Conn)) *connectFake {
 	return fake
 }
 
-// closedPort returns a loopback port that nothing listens on.
+// closedPort returns a loopback port that nothing listens on. Any listener
+// that stays open during the test must be started first so it cannot bind the
+// freed port.
 func closedPort(t *testing.T) string {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(connectLoopback, "0"))
@@ -299,10 +301,11 @@ func TestConnectFailureClasses(t *testing.T) {
 	})
 
 	t.Run("mixed", func(t *testing.T) {
-		refused := closedPort(t)
 		fake := newConnectFake(t, startupError(pgproto3.ErrorResponse{
 			Severity: "FATAL", Code: "28P01", Message: "password authentication failed for user \"" + configTestUser + "\"",
 		}))
+		refused := closedPort(t)
+		require.NotEqual(t, refused, fake.port)
 		err := connectClient(t, connectDSN(connectLoopback+","+connectLoopback, refused+","+fake.port, "sslmode=disable"))
 		requireValueFreeFailure(t, err, "connection refused; server error SQLSTATE 28P01", refused, fake.port)
 		var pgErr *pgconn.PgError
