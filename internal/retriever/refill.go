@@ -32,6 +32,7 @@ type visibilitySearch struct {
 type visibilityBatch struct {
 	candidates []domain.ScoredChunk
 	visible    []domain.ScoredChunk
+	searched   int // hits requested by the widest completed search
 }
 
 // RetrieveVisibleWithEmbedding retrieves current evidence and optionally widens
@@ -62,7 +63,7 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 	if err != nil {
 		return nil, err
 	}
-	batch, err := search.recover(ctx, visibilityBatch{candidates: raw, visible: current}, removed, firstFilter)
+	batch, err := search.recover(ctx, visibilityBatch{candidates: raw, visible: current, searched: topK}, removed, firstFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -72,11 +73,13 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 	if toppedUp {
 		baseline := len(mergeChunks(raw)) < share
 		lost := max(removedChunks(raw, current), removedChunks(batch.candidates, batch.visible))
-		batch, err = search.topUpVisible(ctx, batch, localDocID, baseline, r.topUpLimit(topK, lost), filter)
-		if err != nil {
-			return nil, err
+		if limit := r.topUpLimit(topK, lost); !repeatsSearch(firstFilter, filter, batch.searched, limit) {
+			batch, err = search.topUpVisible(ctx, batch, localDocID, baseline, limit, filter)
+			if err != nil {
+				return nil, err
+			}
+			chunks = mergeChunks(batch.visible)
 		}
-		chunks = mergeChunks(batch.visible)
 	}
 	sortVisibilityHits(chunks)
 	if toppedUp {
@@ -253,14 +256,15 @@ func (s *visibilitySearch) recover(ctx context.Context, batch visibilityBatch, r
 	if err != nil {
 		return visibilityBatch{}, err
 	}
-	candidates := batch.visible
+	candidates, searched := batch.visible, batch.searched
 	if completed {
+		searched = expandedK
 		// Retain the first-pass bodies in case a document completed while
 		// the wider search ran. Verify both batches before merging IDs.
 		candidates = slices.Concat(batch.candidates, extra)
 	}
 	visible, _, err := s.check(ctx, candidates, filter)
-	return visibilityBatch{candidates: candidates, visible: visible}, err
+	return visibilityBatch{candidates: candidates, visible: visible, searched: searched}, err
 }
 
 func (s *visibilitySearch) check(ctx context.Context, chunks []domain.ScoredChunk, filter domain.VectorFilter) ([]domain.ScoredChunk, bool, error) {

@@ -406,7 +406,11 @@ func localRuleOracle(corpus []domain.ScoredChunk, target string, allowed []strin
 	}
 	topUp := slices.DeleteFunc(rank(allowed, limit), func(sc domain.ScoredChunk) bool { return string(sc.Chunk.DocumentID) == target })
 	merged := slices.Concat(local, topUp)
-	return chunkIDs(merged[:min(limit, len(merged))]), RetrievalModeLocal, 2
+	searches = 2
+	if len(allowed) == 1 {
+		searches = 1 // the scope holds only the routed document
+	}
+	return chunkIDs(merged[:min(limit, len(merged))]), RetrievalModeLocal, searches
 }
 
 func TestLocalTopUpRuleOverGeneratedCorpora(t *testing.T) {
@@ -571,6 +575,28 @@ func TestLocalSparseTopUpKeepsOneLookup(t *testing.T) {
 	require.Equal(t, []string{"contract-0", "manual-0"}, chunkIDs(result.Chunks))
 	require.Len(t, store.filters, 2)
 	require.Equal(t, 1, lookups)
+}
+
+func TestLocalTopUpLooksPastRemovedChunksOfOnlyDocument(t *testing.T) {
+	var corpus []domain.ScoredChunk
+	for i := range 6 {
+		corpus = append(corpus, scored("contract", i, .9-float64(i)/100))
+	}
+	for _, exact := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exact=%t", exact), func(t *testing.T) {
+			store := &rankedStore{corpus: corpus}
+			var vs domain.VectorStore = store
+			kind := "filtered"
+			if exact {
+				vs, kind = exactRankedStore{store}, "exact"
+			}
+			lookups := 0
+			result, err := NewRetriever(vs, nil, .7, 10).RetrieveWithVisibility(t.Context(), []float32{1}, RetrievalModeLocal, "contract", 4, domain.VectorFilter{DocumentIDs: []string{"contract"}}, hideRouted(&lookups, "contract-0", "contract-1"))
+			require.NoError(t, err)
+			require.Equal(t, []string{"contract-2", "contract-3", "contract-4", "contract-5"}, chunkIDs(result.Chunks))
+			require.Equal(t, []string{kind + " k=4 docs=[contract]", kind + " k=6 docs=[contract]"}, store.calls)
+		})
+	}
 }
 
 func TestLocalTopUpChecksEveryReturnedChunk(t *testing.T) {

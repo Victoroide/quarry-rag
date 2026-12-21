@@ -304,12 +304,14 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 		}
 	}
 	if toppedUp {
-		extra, scopeExact, topUpErr := r.queryFiltered(ctx, embedding, r.topUpLimit(topK, removed), filter, visible != nil)
-		if topUpErr != nil {
-			return nil, fmt.Errorf("retriever: top up: %w", topUpErr)
+		if limit := r.topUpLimit(topK, removed); !repeatsSearch(queryFilter, filter, topK, limit) {
+			extra, scopeExact, topUpErr := r.queryFiltered(ctx, embedding, limit, filter, visible != nil)
+			if topUpErr != nil {
+				return nil, fmt.Errorf("retriever: top up: %w", topUpErr)
+			}
+			exact = exact && scopeExact
+			chunks = slices.Concat(chunks, extra)
 		}
-		exact = exact && scopeExact
-		chunks = slices.Concat(chunks, extra)
 	}
 	if visible != nil && !checked {
 		chunks, err = visible(ctx, chunks)
@@ -369,6 +371,13 @@ func (r *Retriever) topUpLimit(topK, removed int) int {
 		limit = max(topK, min(limit, store.VisibilityRefillLimit()))
 	}
 	return limit
+}
+
+// repeatsSearch reports whether a top-up would only repeat the routed search:
+// the scope selects the same document and the routed search already asked for
+// at least as many hits. Every other part of the two filters is the same.
+func repeatsSearch(routed, scope domain.VectorFilter, searched, limit int) bool {
+	return limit <= searched && slices.Equal(routed.DocumentIDs, scope.DocumentIDs)
 }
 
 // routedFirst moves the routed document's chunks ahead of the top-up hits and
