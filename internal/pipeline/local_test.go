@@ -267,7 +267,8 @@ func (order scriptedReranker) Rerank(_ context.Context, _ string, in []domain.Sc
 }
 
 // A sparse routed document reaches the model context even when every top-up
-// chunk outscores it, with the same context as automatic evidence routing.
+// chunk outscores it, with the same context as automatic evidence routing,
+// unless reranking places other chunks first and it stays below the floor.
 func TestSparseLocalContextKeepsRoutedDocument(t *testing.T) {
 	passage := func(doc string, i int, score float64, text string) domain.ScoredChunk {
 		return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(fmt.Sprintf("%s-%d", doc, i)), DocumentID: domain.DocumentID(doc), Index: i, Text: text}, Score: score}
@@ -289,6 +290,9 @@ func TestSparseLocalContextKeepsRoutedDocument(t *testing.T) {
 			passage("acme-contract", 0, .60, "Either party may terminate with sixty days notice."),
 			passage("acme-contract", 1, .55, "Outstanding invoices fall due at termination."),
 		}, nil, []domain.ChunkID{"acme-contract-0", "acme-contract-1"}},
+		// Reranking takes the leading place, and with it the floor exception.
+		{"reranked after the top-up and below the floor", []domain.ScoredChunk{passage("acme-contract", 0, .40, "Either party may terminate with sixty days notice.")},
+			scriptedReranker{"warehouse-manual-0", "warehouse-manual-1", "acme-contract-0"}, []domain.ChunkID{"warehouse-manual-0", "warehouse-manual-1"}},
 		{"reranked after the top-up", []domain.ScoredChunk{passage("acme-contract", 0, .60, "Either party may terminate with sixty days notice.")},
 			scriptedReranker{"warehouse-manual-0", "warehouse-manual-1", "acme-contract-0"}, []domain.ChunkID{"acme-contract-0"}},
 	} {
@@ -317,6 +321,7 @@ func TestSparseLocalContextKeepsRoutedDocument(t *testing.T) {
 				}
 				want := excerpts(retriever.RoutingPolicyEvidence, "auto")
 				require.Subset(t, want, tc.want)
+				require.Equal(t, slices.Contains(tc.want, "acme-contract-0"), slices.Contains(want, "acme-contract-0"))
 				require.Equal(t, want, excerpts(retriever.RoutingPolicyLegacy, "local"))
 				require.Equal(t, want, excerpts(retriever.RoutingPolicyLegacy, "auto"))
 				require.Equal(t, want, excerpts(retriever.RoutingPolicyEvidence, "local"))

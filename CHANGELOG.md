@@ -4,6 +4,10 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+### Documentation
+
+- State in the API reference that reranking can leave the routed document out of the synthesis context of a `LOCAL` query.
+
 ### Changed
 
 - Explicit `local` requests and legacy `LOCAL` routes list the routed document's chunks first when its matching chunks are topped up from the authorized scope. Before, higher-scoring chunks of other documents could move ahead of them or push them out of the result at any `max_chunks`. The order of these results and, when `max_chunks` trims the top-up, the chunks they contain can change. That change adds no search.
