@@ -72,7 +72,7 @@ func TestRawLabelLimitCoversEveryCodePoint(t *testing.T) {
 		if len(char) > size {
 			t.Errorf("%U is longer than its parts", []rune(char))
 		}
-		if norm.NFC.IsNormalString(char) && size > maxRawLabelBytes/maxLabelBytes*len(char) {
+		if norm.NFC.IsNormalString(char) && size > MaxRawLabelBytes/maxLabelBytes*len(char) {
 			t.Errorf("%U can have %d bytes before normalization", []rune(char), size)
 		}
 	})

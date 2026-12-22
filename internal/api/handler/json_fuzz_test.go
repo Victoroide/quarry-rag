@@ -30,6 +30,14 @@ func FuzzDecodeJSONObject(f *testing.F) {
 	})
 }
 
+func decodeJSONObject(body []byte, dst any) error {
+	values, err := readJSONObject(bytes.NewReader(body), dst)
+	if err != nil {
+		return err
+	}
+	return values.decode(dst)
+}
+
 func checkJSONObjectRoundTrip[T any](t *testing.T, body []byte) {
 	t.Helper()
 	var value T

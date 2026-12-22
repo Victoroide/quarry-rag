@@ -11,8 +11,9 @@ import (
 
 const (
 	maxLabelBytes = 128
+	// MaxRawLabelBytes limits a trimmed label before it is normalized.
 	// Normalization shortens no text by a factor of four.
-	maxRawLabelBytes = 4 * maxLabelBytes
+	MaxRawLabelBytes = 4 * maxLabelBytes
 )
 
 // NormalizeLabel canonicalizes a service label and validates its character and byte limits.
@@ -21,7 +22,7 @@ func NormalizeLabel(value string) (string, error) {
 		return "", errors.New("must be valid UTF-8")
 	}
 	value = strings.TrimSpace(value)
-	if len(value) <= maxRawLabelBytes {
+	if len(value) <= MaxRawLabelBytes {
 		value = norm.NFC.String(value)
 	}
 	if len(value) > maxLabelBytes {

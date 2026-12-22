@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"strings"
 
@@ -56,7 +57,8 @@ func decodeFormMetadata(raw string) (map[string]any, *APIError) {
 		return nil, &APIError{Error: "validation", Message: metadataTooLarge}
 	}
 	var metadata map[string]any
-	if decodeJSONObject([]byte(raw), &metadata) != nil {
+	err := walkJSONObject(strings.NewReader(raw), func(bool) {}, func(decoder *jsontext.Decoder, _, _ string) error { return skipJSONValue(decoder) })
+	if err != nil || json.Unmarshal([]byte(raw), &metadata) != nil {
 		return nil, &APIError{Error: "validation", Message: "metadata must be a JSON object without duplicate keys or trailing data"}
 	}
 	return metadata, validateMetadata(metadata)

@@ -121,11 +121,13 @@ type APIError struct {
 	Message string `json:"message"`
 }
 
+const maxQueryBytes = 10_000
+
 func validateQueryRequest(req *QueryRequest) *APIError {
 	if strings.TrimSpace(req.Query) == "" {
 		return &APIError{Error: "validation", Message: "query is required"}
 	}
-	if len(req.Query) > 10000 {
+	if len(req.Query) > maxQueryBytes {
 		return &APIError{Error: "validation", Message: "query exceeds maximum length of 10000 bytes"}
 	}
 	if req.PreserveCode && !req.IncludeCitations {

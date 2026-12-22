@@ -1,8 +1,8 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -23,12 +23,17 @@ type fieldError struct{ message string }
 
 func (e fieldError) Error() string { return e.message }
 
+// decodeJSON reads the body into dst, or writes the refusal and reports false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	body, err := io.ReadAll(r.Body)
+	values, err := readJSONObject(r.Body, dst)
+	// A refusal waits for the end of the body, so a client that is still sending
+	// can read it, and the size of the body is checked first.
+	if _, readErr := io.Copy(io.Discard, r.Body); readErr != nil {
+		err = readErr
+	}
 	if err == nil {
-		err = decodeJSONObject(body, dst)
-		if err == nil {
+		if err = values.decode(dst); err == nil {
 			return true
 		}
 	}
@@ -51,127 +56,139 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bo
 	return false
 }
 
-// maxRawFieldNameBytes has room for every known name with each character escaped.
-const maxRawFieldNameBytes = 512
-
-var (
-	metadataField = foldJSONField("metadata")
-	errPastLimit  = errors.New("JSON value exceeds its limit")
-)
-
-// jsonBody passes a body to a decoder up to limit. The decoder reads a whole
-// string before it returns it, so checking its offset alone would be too late.
-type jsonBody struct {
-	data        []byte
-	read, limit int
+// jsonValue is a field of a body: a long text, or JSON that is decoded once the
+// body is complete.
+type jsonValue struct {
+	field int
+	text  *string
+	raw   []byte
 }
 
-func (b *jsonBody) Read(p []byte) (int, error) {
-	if b.read == len(b.data) {
-		return 0, io.EOF
+type jsonValues []jsonValue
+
+func (values jsonValues) decode(dst any) (err error) {
+	target := reflect.ValueOf(dst).Elem()
+	for _, value := range values {
+		field := target.Field(value.field)
+		if value.text != nil {
+			field.SetString(*value.text)
+		} else if fieldErr := json.Unmarshal(value.raw, field.Addr().Interface()); err == nil {
+			err = fieldErr
+		}
 	}
-	if b.read >= b.limit {
-		return 0, errPastLimit
+	return err
+}
+
+// readJSONObject reads an object with the fields of the struct dst.
+func readJSONObject(body io.Reader, dst any) (values jsonValues, err error) {
+	source := newJSONReader(body)
+	defer func() {
+		if source.refused != nil {
+			err = source.refused
+		}
+	}()
+	target := reflect.TypeOf(dst).Elem()
+	fields := make(map[string]int, target.NumField())
+	for i := range target.NumField() {
+		fields[foldJSONField(jsonName(target.Field(i)))] = i
 	}
-	n := copy(p, b.data[b.read:b.limit])
-	b.read += n
-	return n, nil
+	names := func(next bool) {
+		source.beginValue("")
+		if next {
+			source.beginName()
+		}
+	}
+	err = walkJSONObject(source, names, func(decoder *jsontext.Decoder, name, folded string) error {
+		index, known := fields[folded]
+		if !known {
+			return fmt.Errorf("json: unknown field %q", name)
+		}
+		source.beginValue(jsonName(target.Field(index)))
+		value := jsonValue{field: index}
+		kind, want := decoder.PeekKind(), target.Field(index).Type.Kind()
+		refused := kind == '{' && want != reflect.Map || kind == '[' && want != reflect.Slice
+		if refused {
+			// Every such value is refused, so an empty one stands for it.
+			value.raw = []byte{byte(kind), byte(kind) + 2}
+			source.stopKeeping()
+		}
+		if readErr := skipJSONValue(decoder); readErr != nil {
+			return readErr
+		}
+		if value.text = source.text; value.text == nil && !refused {
+			value.raw = source.keptValue(len(decoder.UnreadBuffer()))
+		}
+		values = append(values, value)
+		return nil
+	})
+	return values, err
 }
 
-// passed reports whether the decoder needed more than limit for its last token.
-func (b *jsonBody) passed(decoder *json.Decoder, err error) bool {
-	return errors.Is(err, errPastLimit) || decoder.InputOffset() > int64(b.limit)
+func jsonName(field reflect.StructField) string {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	return name
 }
 
-func decodeJSONObject(body []byte, dst any) error {
-	_, ingest := dst.(*IngestRequest)
-	source := &jsonBody{data: body, limit: len(body)}
-	decoder := json.NewDecoder(source)
-	token, err := decoder.Token()
+// skipJSONValue reads a value token by token and checks what encoding/json
+// checks in a token: its syntax and the range of a number.
+func skipJSONValue(decoder *jsontext.Decoder) error {
+	depth := decoder.StackDepth()
+	for {
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return err
+		}
+		if token.Kind() == '0' {
+			if _, err = token.Float(); err != nil {
+				return err
+			}
+		}
+		if decoder.StackDepth() == depth {
+			return nil
+		}
+	}
+}
+
+// walkJSONObject calls value for each field of an object, with its name as sent
+// and folded, and checks that no field is repeated and that nothing follows. It
+// calls names where a field name can follow, and again where none can.
+func walkJSONObject(body io.Reader, names func(next bool), value func(decoder *jsontext.Decoder, name, folded string) error) error {
+	decoder := jsontext.NewDecoder(body, json.DefaultOptionsV1())
+	token, err := decoder.ReadToken()
 	if err != nil {
 		return err
 	}
-	if token != json.Delim('{') {
+	if token.Kind() != '{' {
 		return errors.New("JSON body must be an object")
 	}
-	// For a struct the names are fixed.
-	seen := jsonFields(dst)
-	fixed := len(seen) != 0
-	for decoder.More() {
-		name := bytes.TrimLeft(body[decoder.InputOffset():], " \t\r\n,")
-		if fixed && len(name) > maxRawFieldNameBytes {
-			source.limit = len(body) - len(name) + maxRawFieldNameBytes
+	names(true)
+	seen := make(map[string]bool)
+	for decoder.PeekKind() == '"' {
+		if token, err = decoder.ReadToken(); err != nil {
+			return err
 		}
-		key, tokenErr := decoder.Token()
-		if source.passed(decoder, tokenErr) {
-			return fmt.Errorf("json: unknown field %q", name[1:maxRawFieldNameBytes])
+		name := token.String()
+		folded := foldJSONField(name)
+		if seen[folded] {
+			return fmt.Errorf("duplicate field %q", name)
 		}
-		if tokenErr != nil {
-			return tokenErr
+		seen[folded] = true
+		if valueErr := value(decoder, name, folded); valueErr != nil {
+			return valueErr
 		}
-		source.limit = len(body)
-		field, ok := key.(string)
-		if !ok {
-			return errors.New("invalid JSON object key")
-		}
-		foldedField := foldJSONField(field)
-		repeated, known := seen[foldedField]
-		if fixed && !known {
-			return fmt.Errorf("json: unknown field %q", field)
-		}
-		if repeated {
-			return fmt.Errorf("duplicate field %q", field)
-		}
-		seen[foldedField] = true
-		if ingest && foldedField == metadataField {
-			value := bytes.TrimLeft(body[decoder.InputOffset():], " \t\r\n:")
-			source.limit = min(len(body), len(body)-len(value)+maxRawMetadataBytes)
-		}
-		depth := 0
-		for {
-			value, valueErr := decoder.Token()
-			if source.passed(decoder, valueErr) {
-				return fieldError{metadataTooLarge}
-			}
-			if valueErr != nil {
-				return valueErr
-			}
-			if delim, isDelim := value.(json.Delim); isDelim {
-				switch delim {
-				case '{', '[':
-					depth++
-				case '}', ']':
-					depth--
-				}
-			}
-			if depth == 0 {
-				break
-			}
-		}
-		source.limit = len(body)
+		names(true)
 	}
-	if _, err = decoder.Token(); err != nil {
+	if token, err = decoder.ReadToken(); err != nil {
 		return err
 	}
-	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
+	if token.Kind() != '}' {
+		return errors.New("invalid JSON object key")
+	}
+	names(false)
+	if _, err = decoder.ReadToken(); !errors.Is(err, io.EOF) {
 		return errors.New("trailing JSON data")
 	}
-	return json.Unmarshal(body, dst)
-}
-
-// jsonFields returns the folded names of the fields that dst accepts. A map
-// accepts every name, so the result is empty.
-func jsonFields(dst any) map[string]bool {
-	fields := make(map[string]bool)
-	target := reflect.TypeOf(dst).Elem()
-	if target.Kind() != reflect.Struct {
-		return fields
-	}
-	for field := range target.Fields() {
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		fields[foldJSONField(name)] = false
-	}
-	return fields
+	return nil
 }
 
 func foldJSONField(field string) string {
