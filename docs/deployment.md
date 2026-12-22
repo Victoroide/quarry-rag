@@ -2,7 +2,7 @@
 
 ## Logging
 
-The service emits JSON logs to stderr at the minimum severity set by [`LOG_LEVEL`](configuration.md#environment-variables). Each access log includes `method`, `path` (without query string), `status`, `bytes` (response body bytes written), `duration_ms` (elapsed handling time in milliseconds), `remote_addr` (connecting peer including port) and `request_id`.
+The service emits JSON logs to stderr at the minimum severity set by [`LOG_LEVEL`](configuration.md#environment-variables). Each access log includes `method`, `path` (without query string), `status`, `bytes` (response body bytes written), `duration_ms` (elapsed handling time in milliseconds), `remote_addr` (connecting peer including port) and `request_id`. A method longer than 32 bytes or a path longer than 512 bytes is cut and followed by its size, as in `...[600 bytes]`.
 
 The `X-Request-ID` response header carries the correlation value. Logs written with a request context include `request_id`; startup and other context-free logs omit it. In `AUTHZ_MODE=grants`, access logs record route templates (such as `/documents/{doc_id}` or `unmatched`) instead of raw path UUIDs, and query and ingestion logs omit document IDs, S3 keys, signed URLs, prompts and text excerpts.
 

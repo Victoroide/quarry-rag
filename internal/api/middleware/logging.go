@@ -2,14 +2,23 @@
 package middleware
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
+)
+
+// Escaping in a log line can expand each byte sixfold.
+const (
+	maxLoggedMethodBytes = 32
+	maxLoggedPathBytes   = 512
 )
 
 // Logging wraps an http.Handler and logs each request's method, path,
-// status code, bytes written, duration, and remote address.
+// status code, bytes written, duration, and remote address. A long method or
+// path is cut.
 func Logging(next http.Handler) http.Handler {
 	return loggingHandler(next, false)
 }
@@ -30,8 +39,20 @@ func loggingHandler(next http.Handler, routeTemplates bool) http.Handler {
 		if routeTemplates {
 			path = routeTemplate(r.Pattern)
 		}
-		slog.InfoContext(r.Context(), "http request", "method", r.Method, "path", path, "status", rw.statusCode, "bytes", rw.bytes, "duration_ms", float64(time.Since(start))/float64(time.Millisecond), "remote_addr", r.RemoteAddr)
+		slog.InfoContext(r.Context(), "http request", "method", logged(r.Method, maxLoggedMethodBytes), "path", logged(path, maxLoggedPathBytes), "status", rw.statusCode, "bytes", rw.bytes, "duration_ms", float64(time.Since(start))/float64(time.Millisecond), "remote_addr", r.RemoteAddr)
 	})
+}
+
+// logged returns value, or its start and its size if it has more than limit bytes.
+func logged(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	end := limit
+	for end > limit-utf8.UTFMax+1 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return fmt.Sprintf("%s...[%d bytes]", value[:end], len(value))
 }
 
 func routeTemplate(pattern string) string {
