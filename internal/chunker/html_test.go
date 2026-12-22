@@ -298,6 +298,39 @@ func TestStripHTMLKeepsGenericsInPlainText(t *testing.T) {
 	}
 }
 
+func TestStripHTMLKeepsTextAfterComparisons(t *testing.T) {
+	for _, tt := range []struct{ name, input, want string }{
+		{"list", "# Rules\n\n<ul>\n<li>if a <b</li>\n<li>give 12 mg</li>\n<li>stop when c > 5</li>\n</ul>", "# Rules\n\nif a <b\n\ngive 12 mg\n\nstop when c > 5"},
+		{"paragraphs", "<p>a <b</p><p>5 > 3</p>", "a <b\n\n5 > 3"},
+		{"line breaks", "if a <b<br>12 mg<br>dose > 5", "if a <b 12 mg dose > 5"},
+		{"headings", "<h2>x <i</h2>\n<h3>7</h3>\n<h2>y > 2</h2>", "x <i\n\n7\n\ny > 2"},
+		{"rows", "<table><tr><td>q <s<tr><td>7<tr><td>r > 1</table>", "q <s\n\n7\n\nr > 1"},
+		{"no closing tags", "<p>a <b<p>7<p>c > 5", "a <b\n\n7\n\nc > 5"},
+		{"empty blocks", "<div>a <b<p></p><br/></div><div>c > 5</div>", "a <b\n\nc > 5"},
+		{"declared document", "<html><p>a <b</p><p>5 > 3</p></html>", "a <b\n\n5 > 3"},
+		{"next to code", "Text `<p>` a <b<br>12 mg `x`<br>5 > 3", "Text `<p>` a <b 12 mg `x` 5 > 3"},
+		{"spaced comparison", "<p>a < b</p><p>x <y</p><p>5 > 3</p>", "a < b\n\nx <y\n\n5 > 3"},
+		{"tag in a tag", "Text <a <p> href='x'>link</a>", "Text <a\n\nhref='x'>link"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.NormalizeForIngest(stripHTML(tt.input)))
+		})
+	}
+	for _, tag := range []string{
+		"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "section", "article", "header", "footer",
+	} {
+		for _, edge := range []string{"<" + tag + ">", "</" + strings.ToUpper(tag) + ">", "<" + tag + " class='x'/>"} {
+			assert.Equal(t, "a <b\n\n5 > 3", stripHTML("<i></i>a <b"+edge+"5 > 3"), edge)
+		}
+	}
+	for _, edge := range []string{"<br>", "</br>", "<BR clear='all' />"} {
+		assert.Equal(t, "a <b\n5 > 3", stripHTML("a <b"+edge+"5 > 3"), edge)
+	}
+	chunks := NewChunker(512, 64).Chunk(domain.DocumentID("rules"), "<ul>\n<li>if a <b</li>\n<li>give 12 mg</li>\n<li>stop when c > 5</li>\n</ul>")
+	require.Len(t, chunks, 1)
+	assert.Contains(t, chunks[0].Text, "give 12 mg")
+}
+
 func TestStripHTMLRemovesMarkupAsBefore(t *testing.T) {
 	for name, input := range map[string]string{
 		"blog page":           "<!DOCTYPE html><html><head><title>Post</title><style>p{color:red}</style><script>var t=`<b>${x}</b>`;</script></head><body><nav><a href=\"/\">Home</a></nav><article><h1>Title</h1><p>Use the <code>grep</code> tool &amp; friends.</p><svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"/><g><circle r=\"1\"></circle></g></svg><my-widget data-x=\"1\">Widget</my-widget><math><mi>x</mi><mo>=</mo></math></article><!-- footer --></body></html>",

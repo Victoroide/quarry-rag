@@ -16,8 +16,6 @@ var (
 	htmlCommentRe    = regexp.MustCompile(`(?s)<!--.*?-->`)
 	htmlScriptRe     = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
 	htmlStyleRe      = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
-	htmlBlockTagRe   = regexp.MustCompile(`(?i)</?(?:p|div|li|tr|h[1-6]|table|ul|ol|section|article|header|footer)(?:\s[^<>]*)?/?>`)
-	htmlBreakTagRe   = regexp.MustCompile(`(?i)</?br(?:\s[^<>]*)?/?>`)
 	htmlElementRe    = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>`)
 
 	htmlDeclarationRe = regexp.MustCompile(`(?i)^<(?:!doctype\s+html|html)[\s>]`)
@@ -37,8 +35,8 @@ th thead time title tr track u ul var video wbr
 acronym applet basefont bgsound big blink center dir font frame frameset isindex keygen listing marquee menuitem
 multicol nextid nobr noembed noframes param plaintext rb rtc spacer strike tt xmp`
 
-// htmlSectionNames are elements that a browser shows as a block of their own and
-// that the block pass does not read.
+// htmlSectionNames are further elements that a browser shows as a block of their own.
+// Their names also occur as words in angle brackets.
 const htmlSectionNames = `
 address aside blockquote caption center details dialog dl fieldset figcaption figure form hgroup legend main menu nav
 optgroup pre search summary title`
@@ -111,24 +109,6 @@ func removeHidden(s string) string {
 	s = htmlCommentRe.ReplaceAllString(s, "")
 	s = htmlScriptRe.ReplaceAllString(s, "")
 	return htmlStyleRe.ReplaceAllString(s, "")
-}
-
-// replaceTags replaces the tags that markup accepts. The passes stay separate: a
-// tag interrupted by another tag is complete only after the earlier pass.
-func replaceTags(s string, markup func(tag string) bool) string {
-	s = markEmptyCells(s, markup)
-	for _, pass := range []struct {
-		tag  *regexp.Regexp
-		with string
-	}{{htmlBlockTagRe, "\n\n"}, {htmlBreakTagRe, "\n"}} {
-		s = pass.tag.ReplaceAllStringFunc(s, func(tag string) string {
-			if markup(tag) {
-				return pass.with
-			}
-			return tag
-		})
-	}
-	return removeElements(s, markup)
 }
 
 // cellContent is what a table cell or a table holds, from least to most.
@@ -240,11 +220,13 @@ func markEmptyCells(s string, markup func(tag string) bool) string {
 	return b.String()
 }
 
-// removeElements removes the remaining tags and writes what keeps the text on both
-// sides apart: a space for a cell tag, a paragraph break for the tag of a section,
-// and else the tagSeparator. These tags have no earlier pass, because an unfinished
+// replaceTags replaces the tags that markup accepts by what keeps the text on both
+// sides apart: line breaks for the tag of a block or line break, a space for a cell
+// tag, a paragraph break for the tag of a section, and else the tagSeparator. All
+// tags are found in the text as it was. If some were replaced earlier, an unfinished
 // tag such as "a <b" would then reach a ">" in a later element.
-func removeElements(s string, markup func(tag string) bool) string {
+func replaceTags(s string, markup func(tag string) bool) string {
+	s = markEmptyCells(s, markup)
 	closed := closingNames(s)
 	var b strings.Builder
 	last := 0
@@ -288,6 +270,11 @@ func removeElements(s string, markup func(tag string) bool) string {
 		last = loc[1]
 		name, closing := tagName(tag)
 		switch name {
+		case "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "section", "article",
+			"header", "footer":
+			write("\n\n")
+		case "br":
+			write("\n")
 		case "td", "th", "dt", "dd", "option":
 			write(" ")
 		case "hr":

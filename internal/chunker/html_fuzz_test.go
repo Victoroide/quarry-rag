@@ -26,6 +26,7 @@ const (
 
 var (
 	passSpaceEndRe = regexp.MustCompile(`\s*$`)
+	passBlocks     = strings.Fields("p div li tr h1 h2 h3 h4 h5 h6 table ul ol section article header footer")
 	passSections   = strings.Fields(`address aside blockquote caption center details dialog dl fieldset figcaption figure
 		form hgroup legend main menu nav optgroup pre search summary title`)
 )
@@ -64,6 +65,10 @@ func stripHTMLPasses(s string) string {
 		}
 		name = strings.TrimPrefix(name, "/")
 		switch {
+		case name == "br":
+			return "\n"
+		case slices.Contains(passBlocks, name):
+			return "\n\n"
 		case !slices.Contains(closed, "/"+name):
 			return ""
 		case name == "button" || name == "label":
@@ -83,15 +88,13 @@ func stripTagsOnly(s string) string {
 	return stripPasses(s, func(s string) string { return s }, func(string, []string) string { return "" })
 }
 
-// stripPasses calls element with each tag of the last pass and the names of the
-// closing tags.
+// stripPasses calls element with each tag that the text holds without its comments,
+// scripts and styles, and with the names of the closing tags.
 func stripPasses(s string, mark func(string) string, element func(tag string, closed []string) string) string {
 	s = htmlCommentRe.ReplaceAllString(s, "")
 	s = htmlScriptRe.ReplaceAllString(s, "")
 	s = htmlStyleRe.ReplaceAllString(s, "")
 	s = mark(s)
-	s = htmlBlockTagRe.ReplaceAllString(s, "\n\n")
-	s = htmlBreakTagRe.ReplaceAllString(s, "\n")
 	var closed []string
 	for _, tag := range htmlElementRe.FindAllString(s, -1) {
 		if name := passName(tag); name[0] == '/' {
@@ -385,6 +388,8 @@ func FuzzStripHTMLMatchesPlainHTML(f *testing.F) {
 	}
 	f.Add([]byte{4, 46, 8})          // a closing tag inside an unfinished tag
 	f.Add([]byte{52, 36, 35, 48, 8}) // a comparison in each of two cells
+	f.Add([]byte{52, 14, 13, 48, 8}) // and of two paragraphs
+	f.Add([]byte{52, 15, 48, 8})     // and of two lines
 	for i := range pieces {
 		f.Add([]byte{byte(i), 22, 14, byte(i), 14})
 		f.Add([]byte{48, 65, 19, byte(i), 55, 48})             // white space around a break
