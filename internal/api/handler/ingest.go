@@ -185,6 +185,10 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 	header := files[0]
+	if nameErr := validateFileName(header.Filename); nameErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, nameErr.Error, nameErr.Message)
+		return
+	}
 	file, err := header.Open()
 	if err != nil {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "failed to read file")

@@ -39,7 +39,16 @@ const (
 	// JSON escaping can expand each byte sixfold.
 	maxRawMetadataBytes = 6 * maxMetadataBytes
 	metadataTooLarge    = "metadata exceeds maximum size of 65536 bytes"
+	// maxFileNameBytes has room for 255 characters of four bytes.
+	maxFileNameBytes = 1024
 )
+
+func validateFileName(name string) *APIError {
+	if len(name) > maxFileNameBytes {
+		return &APIError{Error: "validation", Message: "file name exceeds maximum size of 1024 bytes"}
+	}
+	return nil
+}
 
 // decodeFormMetadata decodes and checks the metadata field of an upload.
 func decodeFormMetadata(raw string) (map[string]any, *APIError) {

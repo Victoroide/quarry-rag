@@ -15,6 +15,7 @@ import (
 const (
 	rawMetadataLimit     = 393216
 	metadataLimitMessage = "metadata exceeds maximum size of 65536 bytes"
+	fileNameLimitMessage = "file name exceeds maximum size of 1024 bytes"
 )
 
 // ingestInBothModes serves a request in service mode and in grants mode, and
@@ -119,5 +120,67 @@ func TestMetadataOverTheRawLimitIsNotDecoded(t *testing.T) {
 				require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(3*len(value)))
 			})
 		}
+	}
+}
+
+func TestUploadFileNameLimit(t *testing.T) {
+	named := func(size int) string { return strings.Repeat("a", size-len(".txt")) + ".txt" }
+	for _, tc := range []struct {
+		label, name string
+		refused     bool
+	}{
+		{label: "at the limit", name: named(1024)},
+		{label: "over the limit", name: named(1025), refused: true},
+		{label: "over the limit in bytes only", name: strings.Repeat("語", 341) + ".txt", refused: true},
+		{label: "255 Latin characters", name: strings.Repeat("a", 251) + ".txt"},
+		{label: "255 accented characters", name: strings.Repeat("é", 251) + ".txt"},
+		{label: "255 Cyrillic characters", name: strings.Repeat("ж", 251) + ".txt"},
+		{label: "255 Han characters", name: strings.Repeat("語", 251) + ".txt"},
+		{label: "255 characters outside the basic plane", name: strings.Repeat("𠀀", 251) + ".txt"},
+		{label: "directories do not count", name: strings.Repeat("d", 2000) + "/notes.txt"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			request := func(t *testing.T) *http.Request { return ownedUploadFile(t, true, tc.name, []byte(ownedBody)) }
+			ingestInBothModes(t, request, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, authorized int) {
+				if tc.refused {
+					requireLimitMessage(t, rec, fileNameLimitMessage)
+					require.Empty(t, accepted)
+					require.Zero(t, authorized)
+					return
+				}
+				require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+				require.Len(t, accepted, 1)
+				want := tc.name[strings.LastIndex(tc.name, "/")+1:]
+				require.Equal(t, want, *accepted[0].Document.FileName)
+				require.Equal(t, want, accepted[0].Document.Metadata["source_file"])
+			})
+		})
+	}
+}
+
+func TestMetadataLimitIncludesTheFileName(t *testing.T) {
+	const name = "notes.txt"
+	// The stored object is {"source_file":"notes.txt","v":"..."}.
+	room := 65536 - len(`{"source_file":"`+name+`","v":""}`)
+	for _, tc := range []struct {
+		label   string
+		size    int
+		refused bool
+	}{{"at the limit", room, false}, {"over the limit", room + 1, true}} {
+		t.Run(tc.label, func(t *testing.T) {
+			request := func(t *testing.T) *http.Request {
+				return ownedUploadFile(t, true, name, []byte(ownedBody), uploadPart{"metadata", `{"v":"` + strings.Repeat("x", tc.size) + `"}`})
+			}
+			ingestInBothModes(t, request, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, authorized int) {
+				if tc.refused {
+					requireLimitMessage(t, rec, metadataLimitMessage)
+					require.Empty(t, accepted)
+					require.Zero(t, authorized)
+					return
+				}
+				require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+				require.Len(t, accepted, 1)
+			})
+		})
 	}
 }
