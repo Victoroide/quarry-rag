@@ -223,6 +223,7 @@ Uploads are identified by content:
 
 - **PDF**: A file starting with a PDF header is a PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the file is not plain text or ends with the PDF end-of-file marker, so text can quote one; a PDF whose header is not at the first byte is identified but cannot be read and returns 422.
 - **DOCX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. DOC files must contain a WordDocument entry.
+- **Protected files**: A DOCX, XLSX, PPTX or DOC file that needs a password to open returns 422 (`encrypted`), whatever its extension is.
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 

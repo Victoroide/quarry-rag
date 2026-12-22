@@ -262,3 +262,47 @@ func TestResolveContextHonorsCancellation(t *testing.T) {
 		t.Fatalf("canceled detection: %v", err)
 	}
 }
+
+// Word, Excel and PowerPoint store a file that needs a password for opening as
+// a compound file with these two streams, whatever the extension is.
+func TestResolveNamesProtectedPackages(t *testing.T) {
+	protected := buildCFB(t, []cfbStream{{name: "EncryptionInfo"}, {name: "EncryptedPackage"}}, cfbOptions{})
+	for _, name := range []string{"report.docx", "report", "report.bin", "report.xlsx", "report.doc", "report.pdf"} {
+		if _, err := Resolve(name, protected); !errors.Is(err, ErrEncryptedDocument) {
+			t.Errorf("%s: %v, want %v", name, err, ErrEncryptedDocument)
+		}
+	}
+	if got := Sniff(protected); got != "" {
+		t.Errorf("protected package identified as %q", got)
+	}
+
+	other := buildCFB(t, []cfbStream{{name: "Workbook"}, {name: "EncryptionInfo"}}, cfbOptions{})
+	for _, name := range []string{"report.docx", "report"} {
+		if _, err := Resolve(name, other); !errors.Is(err, ErrUnsupportedType) {
+			t.Errorf("other compound file %s: %v, want %v", name, err, ErrUnsupportedType)
+		}
+	}
+
+	// A DOC file can hold a protected package as an embedded object.
+	document := []cfbStream{{name: "WordDocument"}}
+	object := cfbOptions{embedded: []cfbStream{{name: "EncryptedPackage"}}}
+	if got, err := Resolve("report.doc", buildCFB(t, document, object)); err != nil || got != FileTypeDOC {
+		t.Errorf("document with a protected object: %q, %v", got, err)
+	}
+	reversed := buildCFB(t, []cfbStream{{name: "EncryptedPackage"}, {name: "WordDocument"}}, cfbOptions{})
+	if got, err := Resolve("report.doc", reversed); err != nil || got != FileTypeDOC {
+		t.Errorf("document after a protected object: %q, %v", got, err)
+	}
+
+	storage := bytes.Clone(protected)
+	name := docUnicodePiece("EncryptedPackage").data
+	storage[bytes.Index(storage, name)+66] = 1
+	if _, err := Resolve("report.docx", storage); !errors.Is(err, ErrUnsupportedType) {
+		t.Errorf("storage with the name of the stream: %v", err)
+	}
+	broken := bytes.Clone(protected)
+	binary.LittleEndian.PutUint32(broken[48:], 0xfffffffe)
+	if _, err := Resolve("report.docx", broken); !errors.Is(err, ErrUnsupportedType) {
+		t.Errorf("broken directory: %v", err)
+	}
+}

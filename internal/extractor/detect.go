@@ -22,45 +22,44 @@ var (
 // Sniff identifies a supported format from its content, or returns an empty type.
 func Sniff(data []byte) FileType {
 	var work uint64
-	return sniff(context.Background(), data, &work)
+	ft, _ := sniff(context.Background(), data, &work)
+	return ft
 }
 
-func sniff(ctx context.Context, data []byte, docxWork *uint64) FileType {
+// sniff is Sniff with the reason why a file has no supported format.
+func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error) {
 	if bytes.HasPrefix(data, []byte("%PDF-")) {
-		return FileTypePDF
+		return FileTypePDF, nil
 	}
 	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err == nil {
 			if docxPart(zr, docxDefaultMainPart) != nil {
-				return FileTypeDOCX
+				return FileTypeDOCX, nil
 			}
 			main, err := docxRelatedMainPart(ctx, docxPart(zr, docxPackageRelationships), docxWork)
 			if err == nil && main != "" {
-				return FileTypeDOCX
+				return FileTypeDOCX, nil
 			}
 		}
-		return ""
+		return "", ErrUnsupportedType
 	}
 	if bytes.HasPrefix(data, []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}) {
-		if sniffWordDocument(data) {
-			return FileTypeDOC
-		}
-		return ""
+		return sniffCompoundFile(data)
 	}
 	isText := sampleIsText(data)
 	// Text can quote a PDF header, so a later one counts only in a file that is
 	// not text or that also ends as a PDF does.
 	if bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) && (!isText || endsAsPDF(data)) {
-		return FileTypePDF
+		return FileTypePDF, nil
 	}
 	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
-		return FileTypeText
+		return FileTypeText, nil
 	}
 	if isText {
-		return FileTypeText
+		return FileTypeText, nil
 	}
-	return ""
+	return "", ErrUnsupportedType
 }
 
 // sampleIsText reports whether the first 8 KiB are valid UTF-8 without NUL.
@@ -87,14 +86,17 @@ func endsAsPDF(data []byte) bool {
 	return bytes.HasSuffix(bytes.TrimRight(tail, "\x00\t\n\f\r "), []byte("%%EOF"))
 }
 
-// Read only allocation tables and directory records, without traversing storage trees.
-func sniffWordDocument(data []byte) bool {
+// sniffCompoundFile returns ErrEncryptedDocument for a protected package, in which
+// Office stores the encrypted file as one stream. A DOC file can contain such a
+// package as an object, so its own stream counts first. Only allocation tables and
+// directory records are read, without traversing storage trees.
+func sniffCompoundFile(data []byte) (FileType, error) {
 	if len(data) < 512 {
-		return false
+		return "", ErrUnsupportedType
 	}
 	shift := binary.LittleEndian.Uint16(data[30:])
 	if shift != 9 && shift != 12 {
-		return false
+		return "", ErrUnsupportedType
 	}
 	sectorWidth := uint32(1) << shift
 	sectorSize := int(sectorWidth)
@@ -108,7 +110,7 @@ func sniffWordDocument(data []byte) bool {
 	}
 	fatCount := binary.LittleEndian.Uint32(data[44:])
 	if fatCount == 0 || uint64(fatCount) > uint64(max(sectorCount, 0)) {
-		return false
+		return "", ErrUnsupportedType
 	}
 	fatSectors := make([]uint32, 0)
 	addFAT := func(table []byte) bool {
@@ -125,50 +127,69 @@ func sniffWordDocument(data []byte) bool {
 		return true
 	}
 	if !addFAT(data[76:512]) {
-		return false
+		return "", ErrUnsupportedType
 	}
 	difat := binary.LittleEndian.Uint32(data[68:])
 	difatCount := binary.LittleEndian.Uint32(data[72:])
 	if uint64(difatCount) > uint64(max(sectorCount, 0)) {
-		return false
+		return "", ErrUnsupportedType
 	}
 	seen := make(map[uint32]bool)
 	for i := uint32(0); uint64(len(fatSectors)) < uint64(fatCount) && i < difatCount; i++ {
 		part := sector(difat)
 		if part == nil || seen[difat] {
-			return false
+			return "", ErrUnsupportedType
 		}
 		seen[difat] = true
 		if !addFAT(part[:sectorSize-4]) {
-			return false
+			return "", ErrUnsupportedType
 		}
 		difat = binary.LittleEndian.Uint32(part[sectorSize-4:])
 	}
 	if uint64(len(fatSectors)) != uint64(fatCount) {
-		return false
+		return "", ErrUnsupportedType
 	}
 	directory := binary.LittleEndian.Uint32(data[48:])
 	clear(seen)
+	protected := false
 	for directory != 0xfffffffe {
 		part := sector(directory)
 		if part == nil || seen[directory] {
-			return false
+			return "", ErrUnsupportedType
 		}
 		seen[directory] = true
 		for offset := 0; offset < sectorSize; offset += 128 {
 			entry := part[offset : offset+128]
-			if entry[66] == 2 && binary.LittleEndian.Uint16(entry[64:]) == 26 && bytes.Equal(entry[:26], []byte("W\x00o\x00r\x00d\x00D\x00o\x00c\x00u\x00m\x00e\x00n\x00t\x00\x00\x00")) {
-				return true
+			if isDirectoryStream(entry, "WordDocument") {
+				return FileTypeDOC, nil
 			}
+			protected = protected || isDirectoryStream(entry, "EncryptedPackage")
 		}
 		fatIndex := uint64(directory) / uint64(sectorWidth/4)
 		if fatIndex >= uint64(len(fatSectors)) {
-			return false
+			return "", ErrUnsupportedType
 		}
 		fat := sector(fatSectors[fatIndex])
 		directory = binary.LittleEndian.Uint32(fat[int(directory)%(sectorSize/4)*4:])
 	}
-	return false
+	if protected {
+		return "", ErrEncryptedDocument
+	}
+	return "", ErrUnsupportedType
+}
+
+// isDirectoryStream reports whether a directory record is a stream with an ASCII
+// name, which the record stores in UTF-16 with a terminator.
+func isDirectoryStream(entry []byte, name string) bool {
+	if entry[66] != 2 || int(binary.LittleEndian.Uint16(entry[64:])) != 2*len(name)+2 {
+		return false
+	}
+	for i := range len(name) {
+		if entry[2*i] != name[i] || entry[2*i+1] != 0 {
+			return false
+		}
+	}
+	return entry[2*len(name)] == 0 && entry[2*len(name)+1] == 0
 }
 
 // Resolve reconciles a filename extension with the detected content format.
@@ -208,12 +229,12 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 		return "", 0, err
 	}
 	var work uint64
-	sniffed := sniff(ctx, data, &work)
+	sniffed, sniffErr := sniff(ctx, data, &work)
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
-	if sniffed == "" {
-		return "", 0, ErrUnsupportedType
+	if sniffErr != nil {
+		return "", 0, sniffErr
 	}
 	var extension FileType
 	switch strings.ToLower(filepath.Ext(filename)) {
