@@ -313,6 +313,15 @@ func (s *FakeVectorStore) DeleteByRevision(_ context.Context, docID, revision st
 	return s.deleteDocumentVectors(docID, revision, "")
 }
 
+// DeleteEarlierAttempts removes the stored vectors of one document incarnation in a single step. No
+// other worker can claim the job before the context of its claim ends.
+func (s *FakeVectorStore) DeleteEarlierAttempts(ctx context.Context, docID, revision string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.DeleteByRevision(ctx, docID, revision)
+}
+
 // DeleteByAttempt removes vectors belonging to one worker claim.
 func (s *FakeVectorStore) DeleteByAttempt(_ context.Context, docID, revision, attempt string) error {
 	if revision == "" || attempt == "" {

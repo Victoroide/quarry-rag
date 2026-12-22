@@ -571,6 +571,9 @@ func (*tracedMembershipGrantStore) DeleteByRevision(context.Context, string, str
 func (*tracedMembershipGrantStore) DeleteByAttempt(context.Context, string, string, string) error {
 	return nil
 }
+func (*tracedMembershipGrantStore) DeleteEarlierAttempts(context.Context, string, string) error {
+	return nil
+}
 func (*tracedMembershipGrantStore) UpsertWithVisibility(context.Context, string, []domain.Chunk) (domain.VisibilityProbe, error) {
 	return nil, nil
 }

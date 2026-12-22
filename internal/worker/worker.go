@@ -670,7 +670,7 @@ func (w *Worker) run(ctx context.Context, job domain.Job, ic *pipeline.IngestCon
 		if w.hostedManifestEnabled() {
 			delErr = w.deleteAttemptVectors(ctx, job, nil)
 		} else {
-			delErr = w.removeJobVectors(ctx, job)
+			delErr = w.removeEarlierVectors(ctx, job)
 		}
 		if delErr != nil {
 			return fmt.Errorf("remove previous vectors: %w", delErr)
@@ -765,16 +765,35 @@ func (w *Worker) deleteVectors(ctx context.Context, job domain.Job, chunks []dom
 	w.logStateError(cleanupCtx, job, w.removeJobVectors(cleanupCtx, job), nil)
 }
 
-func (w *Worker) removeJobVectors(ctx context.Context, job domain.Job) error {
-	remove := func(ctx context.Context) error {
-		if job.ScopedVectors {
-			vectors, ok := w.vectors.(domain.AttemptVectorDeleter)
-			if !ok {
-				return errors.New("revision vector cleanup is unavailable")
-			}
-			return vectors.DeleteByAttempt(ctx, string(job.Document.ID), job.Incarnation, job.LeaseToken)
+// removeEarlierVectors removes what earlier attempts left, before this attempt writes.
+func (w *Worker) removeEarlierVectors(ctx context.Context, job domain.Job) error {
+	return w.removeVectors(ctx, job, func(ctx context.Context) error {
+		vectors, ok := w.vectors.(domain.EarlierAttemptsVectorDeleter)
+		if !ok {
+			return errors.New("cleanup of earlier attempts is unavailable")
 		}
-		return w.vectors.DeleteByDocID(ctx, string(job.Document.ID))
+		return vectors.DeleteEarlierAttempts(ctx, string(job.Document.ID), job.Incarnation)
+	})
+}
+
+// removeJobVectors removes the vectors of this attempt after its final failure. They can be so new that
+// a listing does not show them yet, so they are matched by the token of the attempt instead.
+func (w *Worker) removeJobVectors(ctx context.Context, job domain.Job) error {
+	return w.removeVectors(ctx, job, func(ctx context.Context) error {
+		vectors, ok := w.vectors.(domain.AttemptVectorDeleter)
+		if !ok {
+			return errors.New("attempt vector cleanup is unavailable")
+		}
+		return vectors.DeleteByAttempt(ctx, string(job.Document.ID), job.Incarnation, job.LeaseToken)
+	})
+}
+
+// removeVectors runs one cleanup under the claim of the job. Untagged vectors have the same IDs in
+// every attempt, so they are always removed by document.
+func (w *Worker) removeVectors(ctx context.Context, job domain.Job, removeTagged func(context.Context) error) error {
+	remove := removeTagged
+	if !job.ScopedVectors {
+		remove = func(ctx context.Context) error { return w.vectors.DeleteByDocID(ctx, string(job.Document.ID)) }
 	}
 	if guard, ok := w.store.(domain.JobVectorGuard); ok {
 		return guard.MutateJobVectors(ctx, job, func(ctx context.Context) error {

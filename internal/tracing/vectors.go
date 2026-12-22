@@ -399,3 +399,15 @@ func (s revisionDeletes) DeleteByAttempt(ctx context.Context, docID, revision, a
 	RecordError(ctx, span, err)
 	return err
 }
+
+func (s revisionDeletes) DeleteEarlierAttempts(ctx context.Context, docID, revision string) error {
+	ctx, span := s.store.begin(ctx, "delete", "tool")
+	defer span.End()
+	deleter, ok := s.revisions.(domain.EarlierAttemptsVectorDeleter)
+	if !ok {
+		return errors.New("earlier attempt vector cleanup is unavailable")
+	}
+	err := deleter.DeleteEarlierAttempts(ctx, docID, revision)
+	RecordError(ctx, span, err)
+	return err
+}

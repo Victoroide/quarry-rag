@@ -208,6 +208,9 @@ func (*wirePineconeStore) DeleteByRevision(context.Context, string, string) erro
 func (*wirePineconeStore) DeleteByAttempt(context.Context, string, string, string) error {
 	return nil
 }
+func (*wirePineconeStore) DeleteEarlierAttempts(context.Context, string, string) error {
+	return nil
+}
 func (*wirePineconeStore) UpsertWithVisibility(context.Context, string, []domain.Chunk) (domain.VisibilityProbe, error) {
 	return nil, nil
 }

@@ -76,6 +76,13 @@ func IsTrackedVectorMutation(ctx context.Context) bool {
 	return ctx.Value(trackedVectorMutation{}) != nil
 }
 
+// EarlierAttemptsVectorDeleter removes the vectors that earlier attempts of one incarnation stored.
+// An adapter for a remote index lists them and then deletes the listed IDs. It must not delete by a
+// filter on the incarnation: a request that arrives late would also match the vectors of a later attempt.
+type EarlierAttemptsVectorDeleter interface {
+	DeleteEarlierAttempts(ctx context.Context, documentID, revision string) error
+}
+
 // AttemptVectorDeleter removes only the vectors written by one worker claim.
 type AttemptVectorDeleter interface {
 	DeleteByAttempt(ctx context.Context, documentID, revision, attempt string) error
