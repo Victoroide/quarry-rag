@@ -4,9 +4,30 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-22
+
+### Added
+
+- Run the service with PostgreSQL and pgvector on your machine with one command. `docker-compose.local.yml` listens only on `127.0.0.1:8081` and refuses to start without `QUARRY_POSTGRES_PASSWORD` and `QUARRY_SERVICE_TOKEN`; the README and the deployment guide describe it.
+
+### Changed
+
+- Metadata is refused by size before it is decoded. As sent, including escaping and white space, it can have at most 393,216 bytes. The limit of 65,536 bytes when serialized is unchanged.
+- Uploads refuse file names longer than 1,024 bytes. In grants mode, metadata that fits only without the file name is now refused, as it already was in service mode. In grants mode, these checks and the check for NUL in a file name now come before the authorization: such an upload gets 400 instead of 403 or 404 and leaves no denial in the audit trail.
+- `POST /ingest` and `POST /query` refuse an unknown or repeated field where it appears in the body. A field name longer than 512 bytes as sent is cut in the message.
+- If a body of `POST /ingest` or `POST /query` has several errors, the message can name a different one than before. An unknown field now comes before a wrong type or a malformed `document_set_id`, and before errors that follow it. The metadata limit now comes before messages such as `content is required`. The status is still 400.
+- The length of `doc_type`, `filter_doc_type` and `collection` is checked before they are normalized. The same labels are accepted as before.
+
 ### Fixed
 
 - The OpenAPI file gives the bounds of `limit` for `GET /documents`, the accepted query modes and the `404` answer of `POST /ingest`, so generated clients match the service.
+- Default routing and explicit `local` mode no longer select a document because of one shared general word such as "policy" or "manual". A query must contain the document's title, at least two consecutive words of it, or one capitalized word inside a sentence that no other probed document has in its title. One lower-case word, or one word at the start of a sentence, no longer selects a document.
+- The title is read from the first line of the document, so a title further down is no longer found.
+- In default routing, a name that fits several documents, the middle or end of a title with a different word in front of it, or a name after a word such as "excluding" now selects `GLOBAL`.
+- For the queries of the three entries above, `mode`, the returned chunks and the `reason` label of `quarry_query_route_reason_total` can change. No setting, migration or new embeddings are needed. Use `allowed_document_ids` to select a document reliably.
+- Ingestion and the staging of `make reindex` wait when Bedrock limits the rate of embedding requests, as they already do for OpenAI-compatible servers: the document keeps its embeddings and continues when the limit allows. Before, a limit that lasted a minute failed the document, and each attempt paid for its embeddings again. No setting or migration is needed. Upload documents that failed this way again.
+- When the next retry of a Bedrock embedding call no longer fits into `EMBED_TIMEOUT`, the call ends with the error of Bedrock. `POST /query` then answers `503 upstream_throttled` or `502 model_failed` instead of `504 timeout`. With the default settings this needs slow answers as well.
+- Each retried or failed ingestion attempt writes one log line with its cause, without document ID or error text in grants mode. A reason caused by `INGEST_JOB_TIMEOUT` names that setting, and the cleanup of old vectors records why a delete failed.
 
 ## [0.4.1] - 2026-12-22
 
