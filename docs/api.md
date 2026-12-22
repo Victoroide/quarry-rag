@@ -13,7 +13,7 @@ The API uses `Content-Type: application/json` by default. See [Streamed query an
 
 File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs.
 
-JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. Trailing data after the object also returns 400.
+JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400.
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
