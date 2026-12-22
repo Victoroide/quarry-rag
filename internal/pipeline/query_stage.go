@@ -975,6 +975,10 @@ func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 			if errors.As(err, &apiErr) {
 				attrs = append(attrs, "error_code", apiErr.ErrorCode())
 			}
+			var statusErr *llm.RerankStatusError
+			if errors.As(err, &statusErr) {
+				attrs = append(attrs, "http_status", statusErr.Status)
+			}
 		}
 		slog.WarnContext(rerankCtx, "reranking failed; retaining vector order", attrs...)
 		metrics.FromContext(ctx).Rerank.WithLabelValues("fallback").Inc()

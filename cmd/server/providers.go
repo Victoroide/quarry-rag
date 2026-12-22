@@ -8,6 +8,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
@@ -16,6 +17,20 @@ func newEmbeddingProvider(ctx context.Context, cfg *config.Config) (domain.Embed
 		return embedder.NewOpenAIEmbedder(cfg)
 	}
 	return embedder.NewBedrockEmbedder(ctx, cfg)
+}
+
+// newReranker returns nil when reranking is not configured or offline mode is on.
+func newReranker(ctx context.Context, cfg *config.Config) (retriever.Reranker, error) {
+	switch {
+	case cfg.FakeMode:
+		return nil, nil
+	case cfg.RerankBaseURL != "":
+		return retriever.NewHTTPReranker(cfg)
+	case cfg.RerankModelARN != "":
+		return retriever.NewBedrockReranker(ctx, cfg)
+	default:
+		return nil, nil
+	}
 }
 
 func newSynthesisProvider(ctx context.Context, cfg *config.Config) (*llm.Ambassador, error) {

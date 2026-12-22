@@ -232,12 +232,9 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	// Initialize retriever.
 	ret := queryDeps.retriever
 
-	var reranker retriever.Reranker
-	if !cfg.FakeMode && cfg.RerankModelARN != "" {
-		reranker, err = retriever.NewBedrockReranker(startupCtx, cfg)
-		if err != nil {
-			return fatalReranker, fmt.Errorf("startup: reranker: %w", err)
-		}
+	reranker, err := newReranker(startupCtx, cfg)
+	if err != nil {
+		return fatalReranker, fmt.Errorf("startup: reranker: %w", err)
 	}
 
 	// Build ingestion pipeline stages.
