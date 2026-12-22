@@ -294,9 +294,17 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			ForceGlobalRoute:     forceGlobal,
 		}
 
+		// recordRefusal records an access failure that ends an admitted query.
+		recordRefusal := func(ctx context.Context, err error) {
+			if authorization != nil {
+				rev := authorization.PolicyRevision()
+				recordQueryPostAdmissionAudit(ctx, options.audit, &subject, &rev, err)
+			}
+		}
 		var stream *queryStream
 		if acceptsQueryStream(r) {
 			stream = newQueryStream(ctx, w, r, qc)
+			stream.refused = recordRefusal
 		}
 
 		if authz != nil {
@@ -337,11 +345,9 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			err = ctx.Err()
 		}
 		err = boundedFailure(err, authorization)
-		if err != nil && authorization != nil {
-			rev := authorization.PolicyRevision()
-			recordQueryPostAdmissionAudit(r.Context(), options.audit, &subject, &rev, err)
-		}
-		if err == nil {
+		if err != nil {
+			recordRefusal(r.Context(), err)
+		} else {
 			slog.DebugContext(r.Context(), "query completed", "mode", qc.RetrievalMode, "chunks", len(qc.RetrievedChunks), "duration", time.Since(start))
 		}
 		if stream != nil {

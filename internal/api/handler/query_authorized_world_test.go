@@ -578,8 +578,8 @@ func newGrantRig(t *testing.T, kind domain.GrantScopeKind, tune func(*config.Con
 }
 
 // newGrantRigWith also lets a test change the store before the handler reads
-// its capabilities, and wrap the authority the handler is given.
-func newGrantRigWith(t *testing.T, kind domain.GrantScopeKind, tune func(*config.Config), prepare func(*grantRig), wrap func(*grantWorld) domain.ReadAuthority) *grantRig {
+// its capabilities, wrap the authority the handler is given and add options.
+func newGrantRigWith(t *testing.T, kind domain.GrantScopeKind, tune func(*config.Config), prepare func(*grantRig), wrap func(*grantWorld) domain.ReadAuthority, opts ...QueryOption) *grantRig {
 	t.Helper()
 	w := newGrantWorld()
 	rig := &grantRig{w: w, store: &grantStore{w: w, kind: kind}, embedder: &grantEmbedder{w: w}, converser: &grantConverser{w: w}}
@@ -614,7 +614,7 @@ func newGrantRigWith(t *testing.T, kind domain.GrantScopeKind, tune func(*config
 	if wrap != nil {
 		authority = wrap(w)
 	}
-	rig.handler = QueryHandler(ret, amb, cfg, nil, WithReranker(reranker), WithAuthorizedRetrieval(authority))
+	rig.handler = QueryHandler(ret, amb, cfg, nil, append([]QueryOption{WithReranker(reranker), WithAuthorizedRetrieval(authority)}, opts...)...)
 	return rig
 }
 
