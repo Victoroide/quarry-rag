@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -369,11 +370,12 @@ func TestPDFDefaultReadsUnicodeEncodedCompositeFonts(t *testing.T) {
 }
 
 // pdfMappedFontFixture returns one page whose simple font decodes A and B
-// through its Unicode map only.
-func pdfMappedFontFixture() []byte {
-	const cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap " +
-		"1 begincodespacerange <00> <FF> endcodespacerange " +
-		"2 beginbfchar <41> <4E2D> <42> <6587> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+// through its Unicode map only. The map has the given number of filters.
+func pdfMappedFontFixture(t *testing.T, mapFilters int) []byte {
+	t.Helper()
+	cmap := pdfASCII85(t, mapFilters, "/CIDInit /ProcSet findresource begin 12 dict begin begincmap "+
+		"1 begincodespacerange <00> <FF> endcodespacerange "+
+		"2 beginbfchar <41> <4E2D> <42> <6587> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end")
 	const content = "BT /F5 12 Tf (ABABABABABAB) Tj ET"
 	return testutil.PDFWithObjects([][]byte{
 		[]byte("<< /Type /Catalog /Pages 2 0 R >>"),
@@ -381,7 +383,7 @@ func pdfMappedFontFixture() []byte {
 		[]byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F5 5 0 R >> >> >>"),
 		fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
 		[]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Mapped /ToUnicode 6 0 R >>"),
-		fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(cmap), cmap),
+		fmt.Appendf(nil, "<< /Length %d /Filter [%s] >>\nstream\n%s\nendstream", len(cmap), strings.Repeat("/ASCII85Decode", mapFilters), cmap),
 	})
 }
 
@@ -389,16 +391,16 @@ func pdfMappedFontFixture() []byte {
 // until a path succeeds. A read that fails inside the parser, which then treats
 // a font map as missing, must fail the document instead of changing its text.
 func TestPDFFailsWhenSourceBudgetRunsOut(t *testing.T) {
-	data := pdfMappedFontFixture()
+	data := pdfMappedFontFixture(t, 0)
 	for _, pageAware := range []bool{false, true} {
 		t.Run(fmt.Sprint("page aware ", pageAware), func(t *testing.T) {
-			wantPages, wantText, _, err := extractPDF(t.Context(), bytes.NewReader(data), pageAware, pdfSourceBudget)
+			wantPages, wantText, _, err := extractPDF(t.Context(), bytes.NewReader(data), pageAware, pdfSourceBudget, pdf.Limits{})
 			require.NoError(t, err)
 			if !pageAware {
 				require.Equal(t, strings.Repeat("中文", 6), wantText)
 			}
 			for budget := int64(0); budget < pdfSourceBudget; budget++ {
-				pages, text, _, err := extractPDF(t.Context(), bytes.NewReader(data), pageAware, budget)
+				pages, text, _, err := extractPDF(t.Context(), bytes.NewReader(data), pageAware, budget, pdf.Limits{})
 				if err != nil {
 					continue
 				}
