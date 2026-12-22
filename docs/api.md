@@ -1,11 +1,8 @@
 # API Reference
 
-The [OpenAPI 3.1 description](openapi.yaml) provides machine-readable routes and
-payload schemas. This reference owns endpoint behavior and limits.
+The [OpenAPI 3.1 description](openapi.yaml) provides machine-readable routes and payload schemas. This reference owns endpoint behavior and limits.
 
-The API uses `Content-Type: application/json` by default. See
-[Streamed query answers](#streamed-query-answers) for the event-stream contract.
-The standard JSON error envelope has this structure.
+The API uses `Content-Type: application/json` by default. See [Streamed query answers](#streamed-query-answers) for the event-stream contract. The standard JSON error envelope has this structure.
 
 ```json
 {
@@ -14,35 +11,17 @@ The standard JSON error envelope has this structure.
 }
 ```
 
-File content verification and extraction errors also include a stable `code`
-field. Their messages are fixed; parser details are recorded in service logs.
+File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs.
 
-JSON request bodies must be objects. Unknown request fields and duplicate
-top-level keys return 400 with `unknown field "<name>"` or
-`duplicate field "<name>"`. Trailing data after the object also returns 400.
+JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. Trailing data after the object also returns 400.
 
-Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid
-UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes,
-and must contain no control or Unicode format characters, including NUL. An
-empty `doc_type` uses the default `document`; an empty query filter imposes no
-document type restriction. On ingestion, an omitted or empty `collection` selects
-the default collection (`""`); on queries and listings it imposes no collection
-restriction.
+Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
-Metadata is stored only in PostgreSQL. Its serialized JSON representation is
-limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight
-nested object or array levels counting the root object as level one. Keys and
-string values must contain no NUL characters. Arbitrary metadata keys are
-accepted; they do not become vector search filters.
+Metadata is stored only in PostgreSQL. Its serialized JSON representation is limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight nested object or array levels counting the root object as level one. Keys and string values must contain no NUL characters. Arbitrary metadata keys are accepted; they do not become vector search filters.
 
 ## Request IDs
 
-Send an optional `X-Request-ID` header to correlate a request with its logs. The
-service accepts 1 to 128 ASCII letters, digits, periods, underscores, colons or
-hyphens (`^[A-Za-z0-9._:-]{1,128}$`). Missing or invalid values are replaced with
-a generated UUIDv7. Every response echoes the accepted or generated value in
-`X-Request-ID`, including authentication errors and probe responses. Access logs
-and recovered panic logs include the same value as `request_id`.
+Send an optional `X-Request-ID` header to correlate a request with its logs. The service accepts 1 to 128 ASCII letters, digits, periods, underscores, colons or hyphens (`^[A-Za-z0-9._:-]{1,128}$`). Missing or invalid values are replaced with a generated UUIDv7. Every response echoes the accepted or generated value in `X-Request-ID`, including authentication errors and probe responses. Access logs and recovered panic logs include the same value as `request_id`.
 
 ## Authentication
 
@@ -122,47 +101,21 @@ A document's `status` becomes `completed` after its vectors and chunks are store
 
 #### Document identity
 
-A supplied `document_id` is retained in canonical UUID form. Reusing it with
-the same content and collection follows the [retry rules](#queue-admission-and-retries).
-Reusing an ID with different content or collection returns 409 `conflict`
-with message `document_id already exists with different content`.
-Existing documents are never overwritten.
+A supplied `document_id` is retained in canonical UUID form. Reusing it with the same content and collection follows the [retry rules](#queue-admission-and-retries). Reusing an ID with different content or collection returns 409 `conflict` with message `document_id already exists with different content`. Existing documents are never overwritten.
 
-When a release changes how a file format is extracted, existing documents keep
-their stored text, chunks and vectors and are not extracted or embedded again.
-Uploading an affected file again under its existing `document_id` returns 409,
-also when retrying a failed document, and an upload without an ID is stored as
-a new document. Upload it with a new ID and delete the old document once the
-replacement has completed. Deleting first and reusing the ID can return 409,
-because a deletion can keep the ID
-[reserved](#id-only-deletion-across-activation).
+When a release changes how a file format is extracted, existing documents keep their stored text, chunks and vectors and are not extracted or embedded again. Uploading an affected file again under its existing `document_id` returns 409, also when retrying a failed document, and an upload without an ID is stored as a new document. Upload it with a new ID and delete the old document once the replacement has completed. Deleting first and reusing the ID can return 409, because a deletion can keep the ID [reserved](#id-only-deletion-across-activation).
 
-When `document_id` is empty or omitted, a deployment using the default
-`collection` policy may return the ID of a document registered for shared
-matching with the same content and collection. With `off`, each accepted
-upload without an explicit ID receives a new UUID. Documents accepted with
-`off` remain excluded from content matching when the policy changes.
-Document lookup or acceptance failures return 503 `unavailable`.
+When `document_id` is empty or omitted, a deployment using the default `collection` policy may return the ID of a document registered for shared matching with the same content and collection. With `off`, each accepted upload without an explicit ID receives a new UUID. Documents accepted with `off` remain excluded from content matching when the policy changes. Document lookup or acceptance failures return 503 `unavailable`.
 
 #### Queue admission and retries
 
-New documents and retries of failed documents each require a slot in the
-[persisted ingestion queue](configuration.md#environment-variables). At or above
-the queue limit, either request returns 503 with error category
-`queue` and `Retry-After: 30`. A rejected retry leaves the failed document and
-its stored error intact. When a slot opens, a successful retry returns 202 and
-requeues the same document UUID.
+New documents and retries of failed documents each require a slot in the [persisted ingestion queue](configuration.md#environment-variables). At or above the queue limit, either request returns 503 with error category `queue` and `Retry-After: 30`. A rejected retry leaves the failed document and its stored error intact. When a slot opens, a successful retry returns 202 and requeues the same document UUID.
 
-In-flight duplicates return 202 `processing` and completed duplicates return
-200 `already_ingested`, both with the existing UUID, even when the queue is full.
+In-flight duplicates return 202 `processing` and completed duplicates return 200 `already_ingested`, both with the existing UUID, even when the queue is full.
 
 #### Writer pause
 
-While an operator [freezes writers](deployment.md#changing-models-or-vector-stores)
-for a vector migration, every ingestion and deletion request returns 503 with
-error category `frozen` and `Retry-After: 30`. An ingestion request stores
-nothing, including a duplicate, and removes an upload's source object; a
-deletion removes nothing. Queries, listings and downloads continue.
+While an operator [freezes writers](deployment.md#changing-models-or-vector-stores) for a vector migration, every ingestion and deletion request returns 503 with error category `frozen` and `Retry-After: 30`. An ingestion request stores nothing, including a duplicate, and removes an upload's source object; a deletion removes nothing. Queries, listings and downloads continue.
 
 #### Variant A: JSON Request
 
@@ -243,55 +196,19 @@ Form fields:
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
 | `metadata` | JSON object string | no | Optional metadata with the same limits as JSON ingestion; duplicate top-level keys and trailing data return 400. The stored object includes `source_file` set to the uploaded filename, overriding a caller value, and must still fit the size limit |
 
-Fields come only from the multipart body, and each field, including `file`, may
-appear once; a repeated field returns 400. A query parameter named
-`document_id`, `doc_type`, `collection` or `metadata` returns 400 with
-`<field> must be sent as a form field`, even with an empty value, and so does a
-query string that cannot be parsed. Other query parameters are ignored. The
-check runs before the upload takes a slot, with a service token alone and with
-a subject.
+Fields come only from the multipart body, and each field, including `file`, may appear once; a repeated field returns 400. A query parameter named `document_id`, `doc_type`, `collection` or `metadata` returns 400 with `<field> must be sent as a form field`, even with an empty value, and so does a query string that cannot be parsed. Other query parameters are ignored. The check runs before the upload takes a slot, with a service token alone and with a subject.
 
-Uploads are identified by content. A file that starts with a PDF header is a
-PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the
-file is not plain text or ends with the PDF end-of-file marker, so text can
-quote one; a PDF whose header is not at the first byte is identified but cannot
-be read, and returns 422. DOCX packages must contain a main document part or an
-officeDocument relationship; DOC files must contain a WordDocument entry.
-Plain text requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM.
-Known extensions must match the detected format; mismatches return 415. Files
-with no extension or an unknown extension use the detected format. Content
-that cannot be identified returns 415.
+Uploads are identified by content. A file that starts with a PDF header is a PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the file is not plain text or ends with the PDF end-of-file marker, so text can quote one; a PDF whose header is not at the first byte is identified but cannot be read, and returns 422. DOCX packages must contain a main document part or an officeDocument relationship; DOC files must contain a WordDocument entry. Plain text requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Content that cannot be identified returns 415.
 
-Plain text is decoded in process. Extraction strips a UTF-8 BOM, decodes
-BOM-marked UTF-16, replaces invalid encoding sequences, removes NUL and trims
-surrounding whitespace. The decoded text must fit the 1,000,000-byte limit.
-Decoding is a single pass that keeps at most that much text, whatever the size
-of the upload.
-PDF, DOCX and DOC extraction uses an isolated process.
+Plain text is decoded in process. Extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, replaces invalid encoding sequences, removes NUL and trims surrounding whitespace. The decoded text must fit the 1,000,000-byte limit. Decoding is a single pass that keeps at most that much text, whatever the size of the upload. PDF, DOCX and DOC extraction uses an isolated process.
 
-Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis)
-modes, PDF text includes the text of forms that a page draws, and images,
-including inline images, are skipped. A page that cannot be interpreted fails
-the whole upload with `unparseable`. Text in composite fonts that have neither
-a Unicode map nor a Unicode-based predefined encoding cannot be decoded and is
-left out; when that is all the text of a page, the server logs a warning with
-the number of such pages.
+Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis) modes, PDF text includes the text of forms that a page draws, and images, including inline images, are skipped. A page that cannot be interpreted fails the whole upload with `unparseable`. Text in composite fonts that have neither a Unicode map nor a Unicode-based predefined encoding cannot be decoded and is left out; when that is all the text of a page, the server logs a warning with the number of such pages.
 
 DOCX uploads use the deployment's [story selection](#docx-story-selection).
 
 See [Word binary extraction](#word-binary-extraction) for `.doc` support.
 
-Multipart uploads follow the same [document identity rules](#document-identity),
-using extracted text or a PDF source identity in [image-only](#image-only-pdf-ocr)
-or [mixed](#mixed-pdf-ocr) OCR mode.
-A configured source store must accept the original file before a new document
-is accepted. In collection mode, the service can resolve an explicit UUID or a
-shared match before uploading a source. Each PUT uses a unique object key.
-Cleanup uses best-effort deletion for objects confirmed unused and retains
-objects when ownership is uncertain. The response is sent before that
-cleanup, with `Connection: close`. With the
-[source upload journal](deployment.md#source-upload-journal), an upload that
-acceptance never adopts is reclaimed later instead of being retained.
+Multipart uploads follow the same [document identity rules](#document-identity), using extracted text or a PDF source identity in [image-only](#image-only-pdf-ocr) or [mixed](#mixed-pdf-ocr) OCR mode. A configured source store must accept the original file before a new document is accepted. In collection mode, the service can resolve an explicit UUID or a shared match before uploading a source. Each PUT uses a unique object key. Cleanup uses best-effort deletion for objects confirmed unused and retains objects when ownership is uncertain. The response is sent before that cleanup, with `Connection: close`. With the [source upload journal](deployment.md#source-upload-journal), an upload that acceptance never adopts is reclaimed later instead of being retained.
 
 Error Status Codes:
 
@@ -326,8 +243,7 @@ Content verification and extraction error codes:
 | `unsupported_version` | 422 | `document version is not supported` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 
-With OCR disabled, a PDF without a readable text layer returns 422 with
-`{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
+With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
 
 Example:
 
@@ -341,250 +257,57 @@ curl -X POST localhost:8081/ingest \
 
 #### DOCX story selection
 
-The service extracts selected stories from transitional and strict Open XML
-documents. Body extraction includes text boxes. The parser follows internal
-relationships to related stories, including renamed notes. For older packages
-without a main-part relationship table, it also recognizes conventional notes
-alongside `word/document.xml`.
+The service extracts selected stories from transitional and strict Open XML documents. Body extraction includes text boxes. The parser follows internal relationships to related stories, including renamed notes. For older packages without a main-part relationship table, it also recognizes conventional notes alongside `word/document.xml`.
 
-Paragraphs are separated by a blank line and line breaks within a paragraph by
-a newline. Cells of one table row are separated by tabs, and each row starts a
-new paragraph. An empty cell adds nothing to its row. Paragraphs within a cell,
-nested tables and text boxes keep their own paragraphs. Positional tabs become
-tab characters. Equations are extracted as linear text in document order: `/`
-separates a numerator from its denominator, `^` and `_` introduce superscripts
-and subscripts, `√` precedes a radicand after any degree, delimiters and n-ary
-operators keep their characters, matrix cells are separated by spaces, and
-matrix and equation-array rows by `; `. An argument without text adds no
-separator, and a structure removed by a tracked deletion adds nothing. A space
-keeps the digits of neighboring parts apart, so one and a half reads `1 1/2`.
-Accents, bars and other formatting are not reproduced, and compound arguments
-are not parenthesized, so the quadratic formula reads `x=-b±√b^2-4ac/2a`.
-Superscript and subscript formatting set on a run uses the same marks. A
-superscript that starts with a digit or sign is preceded by `^` when it
-directly follows other text, and such a subscript is preceded by `_` only after
-a digit, so 10 with a raised 2 reads `10^2`, a note mark after 1998 reads
-`1998^1` and a raised -19 reads `10^-19`. Subscripts after letters and scripts
-that start with a letter keep their written form, as in `H2O`, `1st` and `2e`,
-and digits on either side of a script stay apart. Alignment inherited from a
-style and raised or lowered text are not read.
+Paragraphs are separated by a blank line and line breaks within a paragraph by a newline. Cells of one table row are separated by tabs, and each row starts a new paragraph. An empty cell adds nothing to its row. Paragraphs within a cell, nested tables and text boxes keep their own paragraphs. Positional tabs become tab characters. Equations are extracted as linear text in document order: `/` separates a numerator from its denominator, `^` and `_` introduce superscripts and subscripts, `√` precedes a radicand after any degree, delimiters and n-ary operators keep their characters, matrix cells are separated by spaces, and matrix and equation-array rows by `; `. An argument without text adds no separator, and a structure removed by a tracked deletion adds nothing. A space keeps the digits of neighboring parts apart, so one and a half reads `1 1/2`. Accents, bars and other formatting are not reproduced, and compound arguments are not parenthesized, so the quadratic formula reads `x=-b±√b^2-4ac/2a`. Superscript and subscript formatting set on a run uses the same marks. A superscript that starts with a digit or sign is preceded by `^` when it directly follows other text, and such a subscript is preceded by `_` only after a digit, so 10 with a raised 2 reads `10^2`, a note mark after 1998 reads `1998^1` and a raised -19 reads `10^-19`. Subscripts after letters and scripts that start with a letter keep their written form, as in `H2O`, `1st` and `2e`, and digits on either side of a script stay apart. Alignment inherited from a style and raised or lowered text are not read.
 
-Headers and footers come from section references. The parser includes a shared
-part once, in order of first reference within each story type. Comment
-selection follows live anchors in the body, section headers and footers, and
-referenced notes, even when their prose is excluded from the output. Tracked
-deletions, moved-from content and notes referenced only by deleted text are
-skipped. Unknown ignorable markup contributes content only when its children
-are marked for processing, and an element or selected branch that must
-understand a namespace the parser does not support fails the upload. Deleted
-and moved-away paragraph marks join adjacent paragraphs through content
-controls and other wrappers, but not across a table, table cell, text box,
-note or comment boundary. Output groups body, footnotes, endnotes, headers,
-footers and comments in that order. Each readable header, footer and comment
-has its own text block labeled `[DOCX header]`, `[DOCX footer]` or
-`[DOCX comment]`. Comment authors, initials, dates and IDs are excluded. Enable
-comments only where annotations are intended for indexing.
+Headers and footers come from section references. The parser includes a shared part once, in order of first reference within each story type. Comment selection follows live anchors in the body, section headers and footers, and referenced notes, even when their prose is excluded from the output. Tracked deletions, moved-from content and notes referenced only by deleted text are skipped. Unknown ignorable markup contributes content only when its children are marked for processing, and an element or selected branch that must understand a namespace the parser does not support fails the upload. Deleted and moved-away paragraph marks join adjacent paragraphs through content controls and other wrappers, but not across a table, table cell, text box, note or comment boundary. Output groups body, footnotes, endnotes, headers, footers and comments in that order. Each readable header, footer and comment has its own text block labeled `[DOCX header]`, `[DOCX footer]` or `[DOCX comment]`. Comment authors, initials, dates and IDs are excluded. Enable comments only where annotations are intended for indexing.
 
-An absent optional story is skipped. An unsafe or conflicting relationship,
-a missing target part, an unresolved reference to a selected comment or
-malformed XML fails extraction before the document is accepted.
+An absent optional story is skipped. An unsafe or conflicting relationship, a missing target part, an unresolved reference to a selected comment or malformed XML fails extraction before the document is accepted.
 
-Changes to [`DOCX_STORIES`](configuration.md#environment-variables) apply to
-new uploads. To reprocess an existing document under a different selection,
-upload the original file again. If the extracted text changes, use a new
-document ID or delete the old document before reusing its ID. The
-[document identity rules](#document-identity) apply to the newly extracted
-text in its collection.
+Changes to [`DOCX_STORIES`](configuration.md#environment-variables) apply to new uploads. To reprocess an existing document under a different selection, upload the original file again. If the extracted text changes, use a new document ID or delete the old document before reusing its ID. The [document identity rules](#document-identity) apply to the newly extracted text in its collection.
 
 #### Word binary extraction
 
-`.doc` extraction supports the Word 97–2003 format and its Word 2007 binary
-revision. Word 6/95 and encrypted documents
-return 422. Files that macOS writes with an allocation table of up to 108
-sectors that omits the last sectors are read; any other file whose text or
-directory leaves the table returns 422. By default, extraction returns body
-text. Optional stories selected
-through [`DOC_STORIES`](configuration.md#environment-variables) appear in
-labeled sections after the body. Empty stories are omitted. Repeated headers
-and footers appear once per section label. Comments require explicit opt-in.
-All selected text and section headings share the extraction limit. Separator
-stories, text boxes, comment author metadata, and field instructions are omitted.
-Selecting stories also requires a recognized document version and consistent
-story indexes, so a document accepted with the default profile can return 422.
-Paragraph marks and page or section breaks become a blank line, and
-consecutive empty paragraphs yield one. Line breaks become newlines. Table
-cell and row-end marks become tabs, because the text does not distinguish a
-row end from an empty cell, so the rows of a table share one paragraph.
-Text removed by a tracked deletion or moved away is skipped, as are notes and
-comments whose reference was deleted; inserted text is kept. A deleted paragraph
-mark, section break or page break joins two paragraphs, except where the next
-mark ends a table cell, and a deleted table row leaves its tabs. When the first
-cell of the table holds several paragraphs, the text before the table still
-joins it.
-Superscript and subscript formatting set on characters uses the marks of
-[DOCX extraction](#docx-story-selection), so 10 with a raised 2 reads `10^2`.
-Alignment from a character style, formatting and deletions stored by fast saves,
-and raised or lowered text are not read. When the character properties cannot be
-read, the text is extracted as written, including deleted text.
+`.doc` extraction supports the Word 97–2003 format and its Word 2007 binary revision. Word 6/95 and encrypted documents return 422. Files that macOS writes with an allocation table of up to 108 sectors that omits the last sectors are read; any other file whose text or directory leaves the table returns 422. By default, extraction returns body text. Optional stories selected through [`DOC_STORIES`](configuration.md#environment-variables) appear in labeled sections after the body. Empty stories are omitted. Repeated headers and footers appear once per section label. Comments require explicit opt-in. All selected text and section headings share the extraction limit. Separator stories, text boxes, comment author metadata, and field instructions are omitted. Selecting stories also requires a recognized document version and consistent story indexes, so a document accepted with the default profile can return 422. Paragraph marks and page or section breaks become a blank line, and consecutive empty paragraphs yield one. Line breaks become newlines. Table cell and row-end marks become tabs, because the text does not distinguish a row end from an empty cell, so the rows of a table share one paragraph. Text removed by a tracked deletion or moved away is skipped, as are notes and comments whose reference was deleted; inserted text is kept. A deleted paragraph mark, section break or page break joins two paragraphs, except where the next mark ends a table cell, and a deleted table row leaves its tabs. When the first cell of the table holds several paragraphs, the text before the table still joins it. Superscript and subscript formatting set on characters uses the marks of [DOCX extraction](#docx-story-selection), so 10 with a raised 2 reads `10^2`. Alignment from a character style, formatting and deletions stored by fast saves, and raised or lowered text are not read. When the character properties cannot be read, the text is extracted as written, including deleted text.
 
-Changes to `DOC_STORIES` apply to subsequent uploads. Existing documents continue
-to serve their indexed text. If the extracted text is identical after a profile
-change, the upload follows the existing [identity rules](#document-identity).
-If the text changes, an upload using the old UUID returns 409. Use a new UUID
-for explicitly addressed reingestion. For uploads that omit `document_id`, see
-[document identity](#document-identity). Keep the existing document and source
-until the desired replacement has completed, then delete the old UUID if it is
-no longer needed.
+Changes to `DOC_STORIES` apply to subsequent uploads. Existing documents continue to serve their indexed text. If the extracted text is identical after a profile change, the upload follows the existing [identity rules](#document-identity). If the text changes, an upload using the old UUID returns 409. Use a new UUID for explicitly addressed reingestion. For uploads that omit `document_id`, see [document identity](#document-identity). Keep the existing document and source until the desired replacement has completed, then delete the old UUID if it is no longer needed.
 
 #### Image-only PDF OCR
 
-With [OCR enabled](configuration.md#environment-variables), a PDF whose parser
-returns `no_text` (fewer than 10 bytes of embedded text after trimming
-whitespace) qualifies for OCR. Newly accepted OCR jobs return HTTP 202
-`processing` after the source file is saved to S3. Duplicate requests follow
-the [document identity rules](#document-identity). PDFs with at least 10 bytes of trimmed embedded text,
-including partly scanned documents, are ingested from that text without OCR.
-PostgreSQL initially stores empty content and `text_source = 'ocr_pending'`.
-The original PDF bytes determine content identity even after text detection.
-When acceptance requires an original that cannot be stored, the API returns
-503 `storage`.
+With [OCR enabled](configuration.md#environment-variables), a PDF whose parser returns `no_text` (fewer than 10 bytes of embedded text after trimming whitespace) qualifies for OCR. Newly accepted OCR jobs return HTTP 202 `processing` after the source file is saved to S3. Duplicate requests follow the [document identity rules](#document-identity). PDFs with at least 10 bytes of trimmed embedded text, including partly scanned documents, are ingested from that text without OCR. PostgreSQL initially stores empty content and `text_source = 'ocr_pending'`. The original PDF bytes determine content identity even after text detection. When acceptance requires an original that cannot be stored, the API returns 503 `storage`.
 
-During ingestion, Textract text detection runs against that original while the
-job lease is renewed. All result pages are read; detected lines are ordered by
-page, then top and left position, and joined with newlines. The detected content
-and preview are saved with `text_source = 'ocr'` before chunking, embedding and
-indexing. A retry uses saved text when available, and retries before persistence
-reuse the detection request for that S3 object. A requeued failed document
-reuses the same original and request, so a failed detection can return the same
-result; delete the document and upload it again to request a new detection. Empty results fail ingestion with
-`last_error = 'no_text'`; partial or failed detection and document or decoded-text
-limit errors also fail ingestion. Poll [document status](#get-documentsdoc_id)
-for the outcome. The decoded-text limit above still applies; provider limits,
-permissions and billing are described in [deployment](deployment.md#optional-pdf-ocr).
+During ingestion, Textract text detection runs against that original while the job lease is renewed. All result pages are read; detected lines are ordered by page, then top and left position, and joined with newlines. The detected content and preview are saved with `text_source = 'ocr'` before chunking, embedding and indexing. A retry uses saved text when available, and retries before persistence reuse the detection request for that S3 object. A requeued failed document reuses the same original and request, so a failed detection can return the same result; delete the document and upload it again to request a new detection. Empty results fail ingestion with `last_error = 'no_text'`; partial or failed detection and document or decoded-text limit errors also fail ingestion. Poll [document status](#get-documentsdoc_id) for the outcome. The decoded-text limit above still applies; provider limits, permissions and billing are described in [deployment](deployment.md#optional-pdf-ocr).
 
 #### Mixed PDF OCR
 
-In [mixed mode](configuration.md#environment-variables), the isolated parser
-checks every page before a source is accepted. Clean digital PDFs, including
-text in Form XObjects, fonts selected through graphics-state dictionaries and
-simple layout rules, go directly to ingestion. When
-any page needs detection, Textract receives the full original. Raw, Flate and
-ASCII85 samples—including the default Flate predictor with or without an explicit
-setting—are decoded and checked against the declared dimensions and the
-decoded-stream budget in the
-[extraction limits](architecture.md#extraction-boundaries). Baseline, extended
-and progressive JPEG images with `DCTDecode` as the only filter (optionally with
-`ColorTransform` 0 or 1), 8-bit samples and one, three or four components are
-checked without decoding pixels: Quarry verifies the marker structure through
-the end-of-image marker—skipping bounded runs of extraneous non-marker bytes
-between segments (up to 64 bytes per gap and 256 bytes per image)—and requires
-the frame's dimensions and components to match the image dictionary. Device, indexed (non-JPEG) and ICC-based color
-spaces with one, three or four components are supported. Inline images, JPEG in
-encrypted PDFs, arithmetic, lossless, hierarchical and 12-bit JPEG, JPEG 2000,
-JBIG2, CCITT and other unverifiable streams return an extraction error before
-submission.
+In [mixed mode](configuration.md#environment-variables), the isolated parser checks every page before a source is accepted. Clean digital PDFs, including text in Form XObjects, fonts selected through graphics-state dictionaries and simple layout rules, go directly to ingestion. When any page needs detection, Textract receives the full original. Raw, Flate and ASCII85 samples—including the default Flate predictor with or without an explicit setting—are decoded and checked against the declared dimensions and the decoded-stream budget in the [extraction limits](architecture.md#extraction-boundaries). Baseline, extended and progressive JPEG images with `DCTDecode` as the only filter (optionally with `ColorTransform` 0 or 1), 8-bit samples and one, three or four components are checked without decoding pixels: Quarry verifies the marker structure through the end-of-image marker—skipping bounded runs of extraneous non-marker bytes between segments (up to 64 bytes per gap and 256 bytes per image)—and requires the frame's dimensions and components to match the image dictionary. Device, indexed (non-JPEG) and ICC-based color spaces with one, three or four components are supported. Inline images, JPEG in encrypted PDFs, arithmetic, lossless, hierarchical and 12-bit JPEG, JPEG 2000, JBIG2, CCITT and other unverifiable streams return an extraction error before submission.
 
-Quarry selects at most one text source per page and preserves page order. An
-embedded page is considered readable with at least 10 trimmed UTF-8 bytes and
-four Unicode letters after excluding running page labels. This applies across
-scripts. Decoding loss leaves the readable portions available and marks the
-page unresolved. Printable free-text annotations with nonblank text and no
-appearance stream also leave the page unresolved. Their detected text can
-contribute with partial coverage. Hidden annotations and blank pages contribute
-no text.
+Quarry selects at most one text source per page and preserves page order. An embedded page is considered readable with at least 10 trimmed UTF-8 bytes and four Unicode letters after excluding running page labels. This applies across scripts. Decoding loss leaves the readable portions available and marks the page unresolved. Printable free-text annotations with nonblank text and no appearance stream also leave the page unresolved. Their detected text can contribute with partial coverage. Hidden annotations and blank pages contribute no text.
 
-Quarry keeps usable embedded text on pages with ambiguous imagery and reports
-partial coverage. These pages alone do not trigger a Textract request. A sparse
-overlay can use substantive OCR text while retaining partial coverage. Detection
-that returns only running page labels also leaves coverage partial. A page with
-no recognized lines can include unsupported handwriting. The stored page
-result distinguishes it from a blank page, a missing provider page, or a provider
-warning.
+Quarry keeps usable embedded text on pages with ambiguous imagery and reports partial coverage. These pages alone do not trigger a Textract request. A sparse overlay can use substantive OCR text while retaining partial coverage. Detection that returns only running page labels also leaves coverage partial. A page with no recognized lines can include unsupported handwriting. The stored page result distinguishes it from a blank page, a missing provider page, or a provider warning.
 
-Selected [document summaries](#get-documents) report `pdf_coverage` for documents
-accepted under mixed PDF OCR or [PDF layout analysis](#pdf-layout-analysis).
-`pending` means extraction has yet to be saved, `complete` means all pages
-resolved cleanly, `partial` means some pages remain unresolved under mixed OCR
-or were flagged during layout analysis (rotated text beyond 10° or vertical
-baselines, unlinked lines, unmatched layout tables, ambiguous table spans,
-missing or unrecognized pages, or provider warnings), and `failed` means
-extraction ended without a saved result. Per-page statuses and reasons are
-persisted in `document_pdf_extractions` and are not returned in API responses.
-Ingestion can complete with usable partial text. It fails with `no_text` when
-the selected text has fewer than 10 trimmed UTF-8 bytes. Coverage describes
-extraction evidence, and the ingestion status separately tracks indexing.
+Selected [document summaries](#get-documents) report `pdf_coverage` for documents accepted under mixed PDF OCR or [PDF layout analysis](#pdf-layout-analysis). `pending` means extraction has yet to be saved, `complete` means all pages resolved cleanly, `partial` means some pages remain unresolved under mixed OCR or were flagged during layout analysis (rotated text beyond 10° or vertical baselines, unlinked lines, unmatched layout tables, ambiguous table spans, missing or unrecognized pages, or provider warnings), and `failed` means extraction ended without a saved result. Per-page statuses and reasons are persisted in `document_pdf_extractions` and are not returned in API responses. Ingestion can complete with usable partial text. It fails with `no_text` when the selected text has fewer than 10 trimmed UTF-8 bytes. Coverage describes extraction evidence, and the ingestion status separately tracks indexing.
 
-The collection, original bytes and versioned extraction policy determine mixed
-PDF identity. Matching explicit UUID retries work across both modes on updated
-replicas. Quarry checks the stored collection and policy, using original bytes
-for mixed or legacy OCR identities and bounded legacy extraction for historical
-parser identities.
-For collection-wide uploads without a UUID, mixed mode matches existing mixed
-or legacy OCR identities by original bytes before inspecting the PDF. On a miss
-for a clean digital PDF, Quarry checks the
-historical identity using the bounded legacy parser. If that parser fails for any
-reason other than finding no text, the request returns the extraction error
-before any source or document is stored, and the upload can be retried. To
-upgrade an existing completed document, delete it and submit the source again.
+The collection, original bytes and versioned extraction policy determine mixed PDF identity. Matching explicit UUID retries work across both modes on updated replicas. Quarry checks the stored collection and policy, using original bytes for mixed or legacy OCR identities and bounded legacy extraction for historical parser identities. For collection-wide uploads without a UUID, mixed mode matches existing mixed or legacy OCR identities by original bytes before inspecting the PDF. On a miss for a clean digital PDF, Quarry checks the historical identity using the bounded legacy parser. If that parser fails for any reason other than finding no text, the request returns the extraction error before any source or document is stored, and the upload can be retried. To upgrade an existing completed document, delete it and submit the source again.
 
-Automatic retries reuse the same object and provider token for up to seven days
-from the first start intent. Completed detection is saved before indexing, so
-an indexing retry uses the saved text. Resubmit the same PDF and its existing
-`document_id` to retry a terminal detection failure. When the prior result
-expires, the retry creates a fresh provider token. Quarry measures this expiry
-from the first acknowledged start, or uses the latest possible start when the
-provider response is unknown. An unusable partial result or expired automatic
-window returns 409 until this later expiry and an explicit UUID retry.
+Automatic retries reuse the same object and provider token for up to seven days from the first start intent. Completed detection is saved before indexing, so an indexing retry uses the saved text. Resubmit the same PDF and its existing `document_id` to retry a terminal detection failure. When the prior result expires, the retry creates a fresh provider token. Quarry measures this expiry from the first acknowledged start, or uses the latest possible start when the provider response is unknown. An unusable partial result or expired automatic window returns 409 until this later expiry and an explicit UUID retry.
 
 #### PDF layout analysis
 
-Set [`PDF_LAYOUT_MODE=textract`](configuration.md#environment-variables) to
-extract reading-order paragraphs and structured tables from eligible new PDFs,
-including born-digital pages (all-blank PDFs are rejected with `422` before
-object storage). Offline execution (`GO_RAG_FAKE_MODE=true`) invokes neither S3
-nor Textract.
+Set [`PDF_LAYOUT_MODE=textract`](configuration.md#environment-variables) to extract reading-order paragraphs and structured tables from eligible new PDFs, including born-digital pages (all-blank PDFs are rejected with `422` before object storage). Offline execution (`GO_RAG_FAKE_MODE=true`) invokes neither S3 nor Textract.
 
-The worker submits one Textract `StartDocumentAnalysis` operation with `LAYOUT`
-and `TABLES` features using the persisted seven-day `ClientRequestToken` window
-and never starts `StartDocumentTextDetection` for layout jobs. Paginated
-responses are collected into a bounded block graph before resolving
-cross-page relationships and rejecting missing block IDs, dangling
-relationships, cycles, repeated pagination tokens, over-limit spans and
-decoded bytes, or decode work beyond a budget proportional to the size of the
-response.
+The worker submits one Textract `StartDocumentAnalysis` operation with `LAYOUT` and `TABLES` features using the persisted seven-day `ClientRequestToken` window and never starts `StartDocumentTextDetection` for layout jobs. Paginated responses are collected into a bounded block graph before resolving cross-page relationships and rejecting missing block IDs, dangling relationships, cycles, repeated pagination tokens, over-limit spans and decoded bytes, or decode work beyond a budget proportional to the size of the response.
 
-Layout reconstruction emits paragraphs in provider reading order, skips running
-page-number labels, preserves captions and table titles/footers, and formats
-tables as labeled rows with resolved column headers (including merged headers)
-while preserving the input language, normalizing untrusted cell text, and
-escaping cell boundaries (`\` and `|`). Text rotated more than 10° from
-horizontal (or with vertical baselines), unlinked lines, unmatched layout
-tables, ambiguous table spans, and provider warnings mark the affected page
-`partial` with a stored reason. Extractor profile `quarry.pdf.layout.v1` and
-page provenance persist in `document_pdf_extractions` (`pdf_coverage`), and
-chunks carry document-scoped `pages`, `table_ids`, and `row_ids` coordinates in
-vector metadata and query responses across the in-memory, Pinecone, and
-PostgreSQL (`VECTOR_STORE=postgres`) vector stores. Legacy rows and non-layout
-documents leave these fields unset and omit them from responses.
+Layout reconstruction emits paragraphs in provider reading order, skips running page-number labels, preserves captions and table titles/footers, and formats tables as labeled rows with resolved column headers (including merged headers) while preserving the input language, normalizing untrusted cell text, and escaping cell boundaries (`\` and `|`). Text rotated more than 10° from horizontal (or with vertical baselines), unlinked lines, unmatched layout tables, ambiguous table spans, and provider warnings mark the affected page `partial` with a stored reason. Extractor profile `quarry.pdf.layout.v1` and page provenance persist in `document_pdf_extractions` (`pdf_coverage`), and chunks carry document-scoped `pages`, `table_ids`, and `row_ids` coordinates in vector metadata and query responses across the in-memory, Pinecone, and PostgreSQL (`VECTOR_STORE=postgres`) vector stores. Legacy rows and non-layout documents leave these fields unset and omit them from responses.
 
-Existing documents continue serving their previously indexed text. Reprocessing
-an existing document under `PDF_LAYOUT_MODE=textract` requires deleting the
-document first or uploading with a new `document_id`; reusing an existing
-`document_id` from a different extraction profile returns `409 Conflict`.
+Existing documents continue serving their previously indexed text. Reprocessing an existing document under `PDF_LAYOUT_MODE=textract` requires deleting the document first or uploading with a new `document_id`; reusing an existing `document_id` from a different extraction profile returns `409 Conflict`.
 
 ---
 
 ### POST /query
 
-Executes vector similarity search and returns a grounded answer or selected excerpts.
-Before routing or selecting evidence, PostgreSQL checks each hit against the
-current completed document, caller scope, chunk identity and text. New Pinecone
-and memory vectors carry the document incarnation at write time. Historical untagged
-hits are accepted only for a document version whose untagged state PostgreSQL had
-committed before searching.
-pgvector reads the incarnation with the score. The service rechecks the accepted
-incarnations before releasing evidence. Responses identify chunks by their
-logical IDs.
+Executes vector similarity search and returns a grounded answer or selected excerpts. Before routing or selecting evidence, PostgreSQL checks each hit against the current completed document, caller scope, chunk identity and text. New Pinecone and memory vectors carry the document incarnation at write time. Historical untagged hits are accepted only for a document version whose untagged state PostgreSQL had committed before searching. pgvector reads the incarnation with the score. The service rechecks the accepted incarnations before releasing evidence. Responses identify chunks by their logical IDs.
 
 - **Method**: `POST`
 - **Path**: `/query`
@@ -716,66 +439,25 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `excerpt` | int | One-based selection index. Omitted for chunks outside the selection |
 | `truncated` | bool | True when the context budget cuts the selected excerpt body. Omitted otherwise |
 
-Layout fields are optional and are omitted individually when absent or empty.
-For Pinecone records, a malformed list or element causes its entire layout field
-to be omitted. The chunk and its other valid fields remain available.
+Layout fields are optional and are omitted individually when absent or empty. For Pinecone records, a malformed list or element causes its entire layout field to be omitted. The chunk and its other valid fields remain available.
 
 #### Evidence-only queries
 
-Set `answer_mode: "evidence"` to return selected excerpts. The service uses
-generated answers when the field is omitted under `QUERY_ANSWER_POLICY=both`.
-Under `QUERY_ANSWER_POLICY=evidence_only`, omission selects evidence and an
-explicit request for `generated` returns HTTP 403 `forbidden`.
-`include_citations: true` requires generated answers and returns HTTP 400 in
-evidence mode.
+Set `answer_mode: "evidence"` to return selected excerpts. The service uses generated answers when the field is omitted under `QUERY_ANSWER_POLICY=both`. Under `QUERY_ANSWER_POLICY=evidence_only`, omission selects evidence and an explicit request for `generated` returns HTTP 403 `forbidden`. `include_citations: true` requires generated answers and returns HTTP 400 in evidence mode.
 
-Evidence mode uses the same retrieval scope, relevance floor and adaptive
-context selection as generated answers. It embeds the question without calling
-an external reranker, answer model or citation checker. Selected excerpts
-preserve retrieval order under `ranked`, while under `diverse` the
-selected excerpts and therefore evidence-mode `scored_chunks` follow selection
-order. Hosted vector search receives the embedding and scope filters.
-Deployments that export trace contents apply their existing egress policy.
+Evidence mode uses the same retrieval scope, relevance floor and adaptive context selection as generated answers. It embeds the question without calling an external reranker, answer model or citation checker. Selected excerpts preserve retrieval order under `ranked`, while under `diverse` the selected excerpts and therefore evidence-mode `scored_chunks` follow selection order. Hosted vector search receives the embedding and scope filters. Deployments that export trace contents apply their existing egress policy.
 
-With selected evidence, `scored_chunks` lists only the selected excerpts
-using the [scored chunk fields](#scored-chunks).
-`chunks_used` counts the candidates that passed filtering, and
-`context_chunks` counts the returned excerpts. Synthesis usage is zero and
-citations are omitted. Excerpts can contain misleading claims, markup, links
-or instructions. Render them as escaped plain text and treat them as
-untrusted data when passing them to downstream models.
+With selected evidence, `scored_chunks` lists only the selected excerpts using the [scored chunk fields](#scored-chunks). `chunks_used` counts the candidates that passed filtering, and `context_chunks` counts the returned excerpts. Synthesis usage is zero and citations are omitted. Excerpts can contain misleading claims, markup, links or instructions. Render them as escaped plain text and treat them as untrusted data when passing them to downstream models.
 
-Before sending JSON or each successful SSE frame, the service
-rechecks the retrieval and routing candidates and their document categories. It recomputes routes that used document previews from the
-same PostgreSQL snapshot as the release check. A scope change detected before
-the response starts returns a pipeline error. After streaming starts, the
-service terminates the stream with an error. Previously delivered evidence
-remains with the recipient. With no evidence after filtering, both modes use
-the same localized response above.
+Before sending JSON or each successful SSE frame, the service rechecks the retrieval and routing candidates and their document categories. It recomputes routes that used document previews from the same PostgreSQL snapshot as the release check. A scope change detected before the response starts returns a pipeline error. After streaming starts, the service terminates the stream with an error. Previously delivered evidence remains with the recipient. With no evidence after filtering, both modes use the same localized response above.
 
-The same response-time checks apply to generated answers when
-[hosted visibility refill](architecture.md#hosted-visibility-refill) is enabled.
-The service rechecks current evidence before sending it to reranking or
-generation, including later Bedrock rerank pages and SDK retries. For streamed
-generation, it checks again after flushing the context frame and before
-dispatch. A failed check stops the query. A partial hosted search uses the
-ordinary response fields with the verified chunks it could recover.
+The same response-time checks apply to generated answers when [hosted visibility refill](architecture.md#hosted-visibility-refill) is enabled. The service rechecks current evidence before sending it to reranking or generation, including later Bedrock rerank pages and SDK retries. For streamed generation, it checks again after flushing the context frame and before dispatch. A failed check stops the query. A partial hosted search uses the ordinary response fields with the verified chunks it could recover.
 
 #### Streamed query answers
 
-Send `Accept: text/event-stream` to receive server-sent events. An explicit
-`text/event-stream` preference with no `q` parameter or with `0 < q <= 1`
-selects streaming regardless of other listed types and weights. Requests
-without a qualifying preference receive JSON, including when `Accept` is
-omitted, contains only wildcards, or gives `text/event-stream` a weight of zero.
+Send `Accept: text/event-stream` to receive server-sent events. An explicit `text/event-stream` preference with no `q` parameter or with `0 < q <= 1` selects streaming regardless of other listed types and weights. Requests without a qualifying preference receive JSON, including when `Accept` is omitted, contains only wildcards, or gives `text/event-stream` a weight of zero.
 
-The first frame commits HTTP 200 with `Content-Type: text/event-stream`,
-`Cache-Control: no-cache` and `X-Accel-Buffering: no`. Each event is framed as
-`event: <name>`, a `data: <JSON>` line, and a blank line. Text, including
-newlines, is escaped inside JSON. Each frame is flushed. Bedrock generation
-uses ConverseStream, OpenAI-compatible generation uses the [streaming chat
-API](deployment.md#openai-compatible-providers), and offline generation emits
-words incrementally.
+The first frame commits HTTP 200 with `Content-Type: text/event-stream`, `Cache-Control: no-cache` and `X-Accel-Buffering: no`. Each event is framed as `event: <name>`, a `data: <JSON>` line, and a blank line. Text, including newlines, is escaped inside JSON. Each frame is flushed. Bedrock generation uses ConverseStream, OpenAI-compatible generation uses the [streaming chat API](deployment.md#openai-compatible-providers), and offline generation emits words incrementally.
 
 | Event | Payload | When |
 |---|---|---|
@@ -788,20 +470,9 @@ The context event uses the scored chunk fields above, including `excerpt` and `t
 
 A no-evidence response sends `context`, one localized `delta`, and `done`, with zero token usage and context counts, `early_exit: true`, and `finish_reason: "no_evidence"`. Its `Content-Language` header follows the language selection described above.
 
-A successful evidence-only stream with selected excerpts sends `context`
-followed by `done` with `finish_reason: "evidence_only"`. The context frame
-contains the same excerpts as the JSON response.
+A successful evidence-only stream with selected excerpts sends `context` followed by `done` with `finish_reason: "evidence_only"`. The context frame contains the same excerpts as the JSON response.
 
-Both formats use the same JSON request body and service-token permissions.
-Validation, body and authorization limits, admission, deadlines, metrics and
-tracing apply to both. Errors sent before the first frame use
-`Content-Type: application/json` and the HTTP status codes below. Once
-streaming starts, the status stays at 200 and the terminal event reports the
-outcome. A client disconnect cancels generation, closes the upstream stream
-and can prevent delivery of the terminal event. If the connection closes
-before either `done` or `error` arrives, treat the answer as interrupted.
-Discard partial answers from failed or interrupted streams. To retry, send a
-new query request.
+Both formats use the same JSON request body and service-token permissions. Validation, body and authorization limits, admission, deadlines, metrics and tracing apply to both. Errors sent before the first frame use `Content-Type: application/json` and the HTTP status codes below. Once streaming starts, the status stays at 200 and the terminal event reports the outcome. A client disconnect cancels generation, closes the upstream stream and can prevent delivery of the terminal event. If the connection closes before either `done` or `error` arrives, treat the answer as interrupted. Discard partial answers from failed or interrupted streams. To retry, send a new query request.
 
 For example, add `-N -H "Accept: text/event-stream"` to the query command to display frames as they arrive:
 
@@ -878,12 +549,7 @@ Optional query parameters:
 
 Without pagination parameters, PostgreSQL streams the full listing without buffering every row. The response writes `documents` before `count`; an empty listing is `{"documents":[],"count":0}`. If a stream fails after it begins, its JSON is incomplete; discard the partial result and retry. Stores without summary support retain the reference listing and return an empty array when no documents exist.
 
-In grants mode, a changed caller policy refreshes a paginated result before
-release. An inactive principal receives `403` before any rows are sent, and
-four consecutive policy mismatches return `503` before the response starts.
-After a stream starts with `200`, a later batch that observes a policy change
-or inactive principal ends the response with partial JSON and no final `count`.
-Unrelated policy commits do not cause retries.
+In grants mode, a changed caller policy refreshes a paginated result before release. An inactive principal receives `403` before any rows are sent, and four consecutive policy mismatches return `503` before the response starts. After a stream starts with `200`, a later batch that observes a policy change or inactive principal ends the response with partial JSON and no final `count`. Unrelated policy commits do not cause retries.
 
 Response fields (200 OK):
 
@@ -925,10 +591,7 @@ Document summary fields:
 | `writes_indexed` | Pinecone reported index progress through every acknowledged write batch in the namespace. Subsequent operations may have already updated or deleted those records. |
 | `transactional` | PostgreSQL committed the vectors with document completion. |
 
-Observations describe one point in time. Completion can include any of these
-outcomes. Status and inventory requests read the stored values from PostgreSQL.
-The Go client exposes both fields on `DocumentSummary` through
-`ListOptions.IncludeIndexVisibility` and `GetDocumentWithIndexVisibility`.
+Observations describe one point in time. Completion can include any of these outcomes. Status and inventory requests read the stored values from PostgreSQL. The Go client exposes both fields on `DocumentSummary` through `ListOptions.IncludeIndexVisibility` and `GetDocumentWithIndexVisibility`.
 
 Error Status Codes:
 
@@ -990,16 +653,9 @@ Response fields (200 OK):
 | `url` | string | Presigned GET URL generated for the S3 object |
 | `expires_in` | int | Requested lifetime in seconds (900 seconds, or 15 minutes). This is the upper bound for starting a download. |
 
-If the signing credentials have 60 seconds left when the URL is signed, S3
-can accept new download requests for at most 60 seconds even though
-`expires_in` is 900. See the [S3 deployment guidance](deployment.md#aws-s3-original-file-storage)
-for credential and policy limits.
+If the signing credentials have 60 seconds left when the URL is signed, S3 can accept new download requests for at most 60 seconds even though `expires_in` is 900. See the [S3 deployment guidance](deployment.md#aws-s3-original-file-storage) for credential and policy limits.
 
-S3 must still be able to serve the object when the download starts. Deletion
-or lifecycle expiration can make it unavailable sooner. An object retained
-beyond the requested lifetime still needs a fresh URL. To obtain one, call
-this endpoint again with a currently authorized service token. The new URL
-is subject to the current S3 permissions and object availability.
+S3 must still be able to serve the object when the download starts. Deletion or lifecycle expiration can make it unavailable sooner. An object retained beyond the requested lifetime still needs a fresh URL. To obtain one, call this endpoint again with a currently authorized service token. The new URL is subject to the current S3 permissions and object availability.
 
 Error Status Codes:
 
@@ -1023,10 +679,7 @@ curl localhost:8081/documents/8a3e792c-5df6-4b6e-a612-4f7db4959db2/file \
 
 Deletes a document and all related artifacts across Pinecone, S3, and PostgreSQL.
 
-Once a checkpointed intent commits, cleanup continues after the caller
-disconnects, with a separate 60-second deadline. When a stored file exists but
-file storage is missing from the configuration, deletion returns `503 Service Unavailable` before
-removing any vectors or metadata.
+Once a checkpointed intent commits, cleanup continues after the caller disconnects, with a separate 60-second deadline. When a stored file exists but file storage is missing from the configuration, deletion returns `503 Service Unavailable` before removing any vectors or metadata.
 
 - **Method**: `DELETE`
 - **Path**: `/documents/{doc_id}`
@@ -1036,28 +689,15 @@ removing any vectors or metadata.
 
 #### Grants mode
 
-An active owner must read the document with `include_incarnation=true` and send its
-original `X-Document-Incarnation` on every attempt, including retries of an open
-intent or after a lost response. Go callers can use `Client.DeleteDocumentIncarnation`.
-An empty, repeated, zero or malformed header returns `400`. For an authorized
-live or deleting document, an unset deletion activation marker returns `412`.
-Once active, omission returns `428` and a different incarnation returns `412`. The presence of `release_held` is unsupported and returns
-`412`.
+An active owner must read the document with `include_incarnation=true` and send its original `X-Document-Incarnation` on every attempt, including retries of an open intent or after a lost response. Go callers can use `Client.DeleteDocumentIncarnation`. An empty, repeated, zero or malformed header returns `400`. For an authorized live or deleting document, an unset deletion activation marker returns `412`. Once active, omission returns `428` and a different incarnation returns `412`. The presence of `release_held` is unsupported and returns `412`.
 
-An active principal who cannot delete the document receives the same private
-`404` as for an absent UUID, with or without a valid qualifier. An absent UUID
-returns `200` only when the qualifier matches a finalized receipt for that active
-owner. If the UUID has a live replacement, the request is evaluated against the
-replacement and cannot acknowledge the earlier receipt. Missing or expired
-credentials return `401`, and disabled principals receive `403`.
+An active principal who cannot delete the document receives the same private `404` as for an absent UUID, with or without a valid qualifier. An absent UUID returns `200` only when the qualifier matches a finalized receipt for that active owner. If the UUID has a live replacement, the request is evaluated against the replacement and cannot acknowledge the earlier receipt. Missing or expired credentials return `401`, and disabled principals receive `403`.
 
 #### Service mode
 
 `release_held` accepts zero or one literal `true` or `false` query value. `release_held=true` selects verified hold release on the offline service that owns the in-memory index (requires a canonical `X-Document-Incarnation`, never removes a live document, and works in either activation mode without activating the database); `release_held=false` or omission selects ordinary deletion under its usual preconditions. Malformed query encoding, empty values, noncanonical spellings and duplicate `release_held` parameters return `400 Bad Request` without touching storage. `X-Document-Incarnation` is reserved, including empty values, until the database activates [checkpointed deletion](#checkpointed-deletion). During a mixed rollout, older endpoints may ignore these selectors. Keep the originally observed incarnation on every attempt of an incarnation-qualified operation and send it only to an endpoint that enforces the qualifier. An ID-only DELETE addresses the document currently stored under `doc_id`.
 
-An active [evaluation fixture](development.md#evidence-evaluation) returns
-`412 Precondition Failed` before removing any data. Use the receipt-qualified
-fixture endpoint for these IDs.
+An active [evaluation fixture](development.md#evidence-evaluation) returns `412 Precondition Failed` before removing any data. Use the receipt-qualified fixture endpoint for these IDs.
 
 Deletion proceeds in this order.
 
