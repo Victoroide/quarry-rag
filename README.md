@@ -178,6 +178,7 @@ The service reads configuration only from environment variables. [Configuration]
 | [MCP Server](docs/mcp.md) | Local stdio command, client setup, tools and Go client package |
 | [Configuration](docs/configuration.md) | Environment variables, validation constraints, default parameters, and database schema migrations |
 | [Deployment](docs/deployment.md) | Container image build, non-root user execution, external service requirements, and token rotation |
+| [Backup and Restore](docs/backup-restore.md) | What to save, how to restore it, what is lost, and how to practise the restore safely |
 | [Development](docs/development.md) | Repository directory structure, unit and integration test suites, continuous integration workflows, operational scripts, and fake mode mechanics |
 
 ## Contributing
