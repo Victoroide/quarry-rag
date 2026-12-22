@@ -454,7 +454,7 @@ func configureFatalStartupTest(t *testing.T) {
 		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false",
 		"NO_EVIDENCE_CATALOG_FILE":                           "", "CITATION_SUPPORT_MODEL": "",
 		"CITATION_SUPPORT_ENDPOINT": "", "CITATION_SUPPORT_TOKEN": "", "CITATION_SUPPORT_CALIBRATION_FILE": "",
-		"S3_BUCKET": "", "RERANK_MODEL_ARN": "", "OCR_PROVIDER": "none", "METRICS_ADDR": "",
+		"S3_BUCKET": "", "RERANK_MODEL_ARN": "", "RERANK_BASE_URL": "", "RERANK_MODEL": "", "RERANK_API_KEY": "", "OCR_PROVIDER": "none", "METRICS_ADDR": "",
 	} {
 		t.Setenv(name, value)
 	}
