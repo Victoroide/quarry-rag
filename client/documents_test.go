@@ -1,7 +1,10 @@
 package client_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,47 +114,72 @@ func TestGetDocumentWithOptionsSendsOnlyTheRequestedFields(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000001"
 	const incarnation = "2d43ca14-76bc-4f72-bf85-e7a607a1197d"
 	observedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	for _, tc := range []struct {
-		name  string
-		opts  client.DocumentOptions
-		query string
-	}{
-		{"none", client.DocumentOptions{}, ""},
-		{"incarnation", client.DocumentOptions{IncludeIncarnation: true}, "include_incarnation=true"},
-		{"visibility", client.DocumentOptions{IncludeIndexVisibility: true}, "include_index_visibility=true"},
-		{"coverage", client.DocumentOptions{IncludePDFCoverage: true}, "include_pdf_coverage=true"},
-		{"incarnation and visibility", client.DocumentOptions{IncludeIncarnation: true, IncludeIndexVisibility: true}, "include_incarnation=true&include_index_visibility=true"},
-		{"incarnation and coverage", client.DocumentOptions{IncludeIncarnation: true, IncludePDFCoverage: true}, "include_incarnation=true&include_pdf_coverage=true"},
-		{"visibility and coverage", client.DocumentOptions{IncludeIndexVisibility: true, IncludePDFCoverage: true}, "include_index_visibility=true&include_pdf_coverage=true"},
-		{"all", client.DocumentOptions{IncludeIncarnation: true, IncludeIndexVisibility: true, IncludePDFCoverage: true}, "include_incarnation=true&include_index_visibility=true&include_pdf_coverage=true"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	metadata := map[string]any{
+		"doc_type":    "guide",
+		"source_file": "handbook.md",
+		"owner":       map[string]any{"name": "Ada", "tier": float64(2)},
+		"tags":        []any{"ops", "v2"},
+	}
+	for mask := range 16 {
+		opts := client.DocumentOptions{
+			IncludeIncarnation:     mask&1 != 0,
+			IncludeIndexVisibility: mask&2 != 0,
+			IncludePDFCoverage:     mask&4 != 0,
+			IncludeMetadata:        mask&8 != 0,
+		}
+		var parts []string
+		if opts.IncludeIncarnation {
+			parts = append(parts, "include_incarnation=true")
+		}
+		if opts.IncludeIndexVisibility {
+			parts = append(parts, "include_index_visibility=true")
+		}
+		if opts.IncludeMetadata {
+			parts = append(parts, "include_metadata=true")
+		}
+		if opts.IncludePDFCoverage {
+			parts = append(parts, "include_pdf_coverage=true")
+		}
+		query := strings.Join(parts, "&")
+		name := query
+		if name == "" {
+			name = "none"
+		}
+		t.Run(name, func(t *testing.T) {
 			var requests int
 			c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				assert.Equal(t, http.MethodGet, r.Method)
 				assert.Equal(t, "/api/documents/"+id, r.URL.Path)
-				assert.Equal(t, tc.query, r.URL.RawQuery)
+				assert.Equal(t, query, r.URL.RawQuery)
 				summary := map[string]any{"document_id": id, "status": "completed"}
-				if tc.opts.IncludeIncarnation {
+				if opts.IncludeIncarnation {
 					summary["incarnation"] = incarnation
 				}
-				if tc.opts.IncludeIndexVisibility {
+				if opts.IncludeIndexVisibility {
 					summary["index_visibility"] = "writes_indexed"
 					summary["index_visibility_observed_at"] = observedAt
 				}
-				if tc.opts.IncludePDFCoverage {
+				if opts.IncludePDFCoverage {
 					summary["pdf_coverage"] = "pending"
+				}
+				if opts.IncludeMetadata {
+					summary["metadata"] = metadata
 				}
 				writeJSON(t, w, summary)
 			})
-			got, err := c.GetDocumentWithOptions(t.Context(), id, tc.opts)
+			got, err := c.GetDocumentWithOptions(t.Context(), id, opts)
 			require.NoError(t, err)
 			require.Equal(t, 1, requests)
 			assert.Equal(t, id, got.ID)
-			assert.Equal(t, tc.opts.IncludeIncarnation, got.Incarnation == incarnation)
-			assert.Equal(t, tc.opts.IncludeIndexVisibility, got.IndexVisibility == "writes_indexed")
-			assert.Equal(t, tc.opts.IncludePDFCoverage, got.PDFCoverage == "pending")
+			assert.Equal(t, opts.IncludeIncarnation, got.Incarnation == incarnation)
+			assert.Equal(t, opts.IncludeIndexVisibility, got.IndexVisibility == "writes_indexed")
+			assert.Equal(t, opts.IncludePDFCoverage, got.PDFCoverage == "pending")
+			if opts.IncludeMetadata {
+				assert.Equal(t, metadata, got.Metadata)
+			} else {
+				assert.Nil(t, got.Metadata)
+			}
 		})
 	}
 }
@@ -159,11 +187,145 @@ func TestGetDocumentWithOptionsSendsOnlyTheRequestedFields(t *testing.T) {
 func TestGetDocumentWithOptionsAgainstAServerThatIgnoresTheField(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000001"
 	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "include_incarnation=true", r.URL.RawQuery)
+		assert.Equal(t, "include_incarnation=true&include_metadata=true", r.URL.RawQuery)
 		writeJSON(t, w, map[string]any{"document_id": id, "status": "completed"})
 	})
-	got, err := c.GetDocumentWithOptions(t.Context(), id, client.DocumentOptions{IncludeIncarnation: true})
+	got, err := c.GetDocumentWithOptions(t.Context(), id, client.DocumentOptions{IncludeIncarnation: true, IncludeMetadata: true})
 	require.NoError(t, err)
 	assert.Equal(t, id, got.ID)
 	assert.Empty(t, got.Incarnation)
+	assert.Nil(t, got.Metadata)
+}
+
+func TestListDocumentsWithMetadata(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	const secondID = "00000000-0000-4000-8000-000000000002"
+	nested := map[string]any{
+		"doc_type": "guide",
+		"owner":    map[string]any{"name": "José", "count": float64(7)},
+		"labels":   []any{"alpha", true},
+	}
+	t.Run("zero limit defaults to 100 and round trips nested and empty metadata", func(t *testing.T) {
+		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Equal(t, "/api/documents", r.URL.Path)
+			assert.Equal(t, "include_metadata=true&limit=100", r.URL.RawQuery)
+			writeJSON(t, w, map[string]any{
+				"documents": []map[string]any{
+					{"document_id": id, "status": "completed", "metadata": nested},
+					{"document_id": secondID, "status": "completed", "metadata": map[string]any{}},
+				},
+				"count":      2,
+				"next_after": secondID,
+			})
+		})
+		page, err := c.ListDocuments(t.Context(), client.ListOptions{IncludeMetadata: true})
+		require.NoError(t, err)
+		require.Len(t, page.Documents, 2)
+		assert.Equal(t, nested, page.Documents[0].Metadata)
+		require.NotNil(t, page.Documents[1].Metadata)
+		assert.Empty(t, page.Documents[1].Metadata)
+		require.NotNil(t, page.NextAfter)
+		assert.Equal(t, secondID, *page.NextAfter)
+
+		emptyEncoded, err := json.Marshal(page.Documents[1])
+		require.NoError(t, err)
+		assert.Contains(t, string(emptyEncoded), `"metadata":{}`)
+	})
+
+	t.Run("list with incarnation combines metadata query", func(t *testing.T) {
+		const incarnation = "2d43ca14-76bc-4f72-bf85-e7a607a1197d"
+		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "include_incarnation=true&include_metadata=true&limit=25", r.URL.RawQuery)
+			writeJSON(t, w, map[string]any{
+				"documents":  []map[string]any{{"document_id": id, "incarnation": incarnation, "metadata": nested}},
+				"count":      1,
+				"next_after": id,
+			})
+		})
+		page, err := c.ListDocumentsWithIncarnation(t.Context(), client.ListOptions{Limit: 25, IncludeMetadata: true})
+		require.NoError(t, err)
+		require.Len(t, page.Documents, 1)
+		assert.Equal(t, incarnation, page.Documents[0].Incarnation)
+		assert.Equal(t, nested, page.Documents[0].Metadata)
+	})
+
+	t.Run("older server omits metadata", func(t *testing.T) {
+		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "include_metadata=true&limit=10", r.URL.RawQuery)
+			writeJSON(t, w, map[string]any{
+				"documents":  []map[string]any{{"document_id": id, "status": "completed"}},
+				"count":      1,
+				"next_after": nil,
+			})
+		})
+		page, err := c.ListDocuments(t.Context(), client.ListOptions{Limit: 10, IncludeMetadata: true})
+		require.NoError(t, err)
+		require.Len(t, page.Documents, 1)
+		assert.Nil(t, page.Documents[0].Metadata)
+
+		encoded, err := json.Marshal(page.Documents[0])
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), `"metadata"`)
+	})
+}
+
+func TestListDocumentsSendsTheExactQueryForEveryMetadataCombination(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	for mask := range 8 {
+		for _, withIncarnation := range []bool{false, true} {
+			opts := client.ListOptions{
+				Limit:                  7,
+				After:                  id,
+				Collection:             "tenant-a",
+				IncludeIndexVisibility: mask&1 != 0,
+				IncludePDFCoverage:     mask&2 != 0,
+				IncludeMetadata:        mask&4 != 0,
+			}
+			parts := []string{"after=" + id, "collection=tenant-a", "limit=7"}
+			if withIncarnation {
+				parts = append(parts, "include_incarnation=true")
+			}
+			if opts.IncludeIndexVisibility {
+				parts = append(parts, "include_index_visibility=true")
+			}
+			if opts.IncludePDFCoverage {
+				parts = append(parts, "include_pdf_coverage=true")
+			}
+			if opts.IncludeMetadata {
+				parts = append(parts, "include_metadata=true")
+			}
+			slices.Sort(parts)
+			query := strings.Join(parts, "&")
+			t.Run(query, func(t *testing.T) {
+				var requests int
+				c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+					requests++
+					assert.Equal(t, query, r.URL.RawQuery)
+					writeJSON(t, w, map[string]any{"documents": []any{}, "count": 0, "next_after": nil})
+				})
+				var err error
+				if withIncarnation {
+					_, err = c.ListDocumentsWithIncarnation(t.Context(), opts)
+				} else {
+					_, err = c.ListDocuments(t.Context(), opts)
+				}
+				require.NoError(t, err)
+				assert.Equal(t, 1, requests)
+			})
+		}
+	}
+}
+
+func TestDocumentMetadataIntegerBeyondTwoToTheFiftyThreeLosesPrecision(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, err := w.Write([]byte(`{"document_id":"` + id + `","status":"completed","metadata":{"exact":9007199254740992,"rounded":9007199254740993}}`))
+		assert.NoError(t, err)
+	})
+	got, err := c.GetDocumentWithOptions(t.Context(), id, client.DocumentOptions{IncludeMetadata: true})
+	require.NoError(t, err)
+	assert.Equal(t, float64(9007199254740992), got.Metadata["exact"])
+	assert.Equal(t, float64(9007199254740992), got.Metadata["rounded"])
 }
