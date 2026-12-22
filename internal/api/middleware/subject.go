@@ -3,12 +3,14 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/subjectauth"
+	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
 // SubjectResolver resolves a verified external identity in the active catalog.
@@ -135,13 +137,20 @@ func recordSubjectAudit(ctx context.Context, auditor domain.SecurityAuditRecorde
 	}
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_ = auditor.RecordSecurityAudit(auditCtx, domain.SecurityAuditEvent{
+	const action = "subject_auth"
+	err := auditor.RecordSecurityAudit(auditCtx, domain.SecurityAuditEvent{
 		TenantID:    tenantID,
 		PrincipalID: principalID,
-		Action:      "subject_auth",
+		Action:      action,
 		Outcome:     outcome,
 		Reason:      reason,
 	})
+	if err != nil {
+		// The store's error can quote the values it failed to insert.
+		redacted := tracing.WithRedactIdentifiers(ctx, true)
+		slog.WarnContext(redacted, "record security audit event", "action", action, "outcome", outcome, "reason", reason,
+			"error", tracing.ErrorForTelemetry(redacted, err))
+	}
 }
 
 func bearerToken(values []string) string {
