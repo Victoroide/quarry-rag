@@ -334,6 +334,8 @@ The local stdio command reads these variables separately from the HTTP service. 
 
 Application connections default to `pool_max_conns=16`, `statement_timeout=30000` (milliseconds) and `client_encoding=UTF8`. Explicit settings in `DATABASE_URL` override the pool size and the timeout, including `statement_timeout=0` to disable the timeout.
 
+After startup, each new pooled connection has 10 seconds for each address of the database host, not counting name resolution. Set `connect_timeout` in `DATABASE_URL`, or `PGCONNECT_TIMEOUT`, to a number of seconds to replace this limit, for example when the database needs longer to wake from a pause; `0` selects the pgx limit of two minutes. By default, the first connection at startup may use the whole startup time.
+
 Server startup and one-shot commands such as reindex and reconcile accept `pool_health_check_period` in URI or keyword format as a positive Go duration such as `30s`. If omitted, pgx defaults to one minute.
 
 Set `synchronous_commit=on` in `DATABASE_URL` to opt in to the [writer journal durability policy](deployment.md#postgresql-writer-journal-durability). PostgreSQL otherwise supplies the effective commit mode. The DSN settings are applied when opening both pooled and dedicated sessions.
