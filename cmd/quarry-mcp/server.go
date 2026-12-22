@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/url"
 	"runtime/debug"
 	"strings"
@@ -45,8 +48,52 @@ func readAnnotations() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)}
 }
 
-func writeAnnotations(destructive bool) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: new(false)}
+// ingestAnnotations does not call ingestion idempotent: whether a repeated call
+// stores a second document depends on the service's deduplication policy.
+func ingestAnnotations() *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)}
+}
+
+func deleteAnnotations() *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(false)}
+}
+
+// The advice after an ingestion call whose outcome is unknown. A text has no
+// file name and lists are ordered by random IDs, so it cannot be found again.
+const (
+	repeatWithID = "the service may have accepted the document. Repeating this call with the same document_id is safe"
+	repeatText   = "the service may have accepted the text, which has no name to find it by in quarry_list_documents. Sending it again can store a second copy, so ask the user first"
+	repeatFile   = "the service may have accepted the file. Look for its file_name and a recent created_at on every page of quarry_list_documents. If it is not there, ask the user before sending it again, because that can store a second copy"
+)
+
+// ingestionError adds the advice for a repeated call to a failed ingestion.
+type ingestionError struct {
+	error
+	advice string
+}
+
+func (e ingestionError) Unwrap() error { return e.error }
+
+func ingestionResult(response *client.IngestResponse, err error, documentID, advice string) (*client.IngestResponse, error) {
+	if err == nil {
+		return response, nil
+	}
+	if documentID != "" {
+		advice = repeatWithID
+	}
+	return nil, ingestionError{err, advice}
+}
+
+// outcomeUnknown reports whether the service may have acted on a failed request:
+// the request may have been sent, and no complete answer arrived.
+func outcomeUnknown(err error) bool {
+	var transportErr *url.Error
+	var networkErr *net.OpError
+	var certificateErr *tls.CertificateVerificationError
+	if errors.As(err, &certificateErr) || errors.As(err, &networkErr) && (networkErr.Op == "dial" || networkErr.Op == "proxyconnect") {
+		return false
+	}
+	return errors.As(err, &transportErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func addAPITool[In, Out any](s *mcp.Server, tool *mcp.Tool, token string, call func(context.Context, In) (Out, error)) {
@@ -83,6 +130,10 @@ func toolErrorMessage(err error, token string) string {
 		message = "request canceled"
 	case errors.As(err, &transportErr):
 		message = "service unreachable: " + transportErr.Err.Error()
+	}
+	var ingestion ingestionError
+	if errors.As(err, &ingestion) && outcomeUnknown(err) {
+		message += "; " + ingestion.advice
 	}
 	if token != "" {
 		message = strings.ReplaceAll(message, token, "[redacted]")

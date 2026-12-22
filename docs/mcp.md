@@ -66,6 +66,14 @@ The `quarry_query` filters are document type and collection, and the allowlist h
 
 `QUARRY_MCP_FILE_ROOTS` and `QUARRY_MCP_READ_ONLY` select which tools are registered; see [MCP server environment](configuration.md#mcp-server-environment). See the [HTTP API reference](api.md) for request fields, ingestion lifecycle and error semantics. API errors are tool results marked as errors, including HTTP status, service message and any retry delay. Calls are never retried automatically.
 
+A repeated ingestion call can store a second document, for example when the service runs with `INGEST_CONTENT_DEDUP=off`, so neither ingestion tool sets `idempotentHint`. After a timeout or a lost connection, the document may have been accepted, and the tool error says what is safe:
+
+- **With `document_id`**: Repeat the call with the same ID. Outside grants mode, you can choose a new UUID for the first attempt.
+- **A file without `document_id`**: Look for its `file_name` and `created_at` on every page of `quarry_list_documents`. If it is not there, ask the user before sending it again.
+- **A text without `document_id`**: It has no name to find it by, so ask the user before sending it again.
+
+Repeating `quarry_delete_document` with the same arguments has no further effect, unless a new document was stored under that ID and the call has no `incarnation`.
+
 For collection-scoped ingestion, pass a `collection` argument to either ingestion tool. The [ingestion contract](api.md#post-ingest) defines its scope, default and validation. For example, call `quarry_ingest_text` with:
 
 ```json
