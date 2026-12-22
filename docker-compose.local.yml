@@ -1,0 +1,54 @@
+name: quarry-local
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${QUARRY_POSTGRES_PASSWORD:?set QUARRY_POSTGRES_PASSWORD in .env.local}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rag -d rag"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8081:8081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      VECTOR_STORE: postgres
+      DATABASE_URL: postgres://rag:${QUARRY_POSTGRES_PASSWORD:?set QUARRY_POSTGRES_PASSWORD in .env.local}@db:5432/rag?sslmode=disable
+      SERVICE_TOKEN: ${QUARRY_SERVICE_TOKEN:?set QUARRY_SERVICE_TOKEN in .env.local}
+      # The settings come only from QUARRY_ names, so variables exported in the
+      # shell for other tools cannot change this stack. Both model names are
+      # required when offline mode is off.
+      LLM_PROVIDER: ${QUARRY_OPENAI_CHAT_MODEL:+openai}
+      EMBEDDING_PROVIDER: ${QUARRY_OPENAI_EMBEDDING_MODEL:+openai}
+      GO_RAG_FAKE_MODE: ${QUARRY_FAKE_MODE:-true}
+      OPENAI_BASE_URL: ${QUARRY_OPENAI_BASE_URL:-http://host.docker.internal:11434/v1}
+      OPENAI_CHAT_MODEL: ${QUARRY_OPENAI_CHAT_MODEL:-}
+      OPENAI_EMBEDDING_MODEL: ${QUARRY_OPENAI_EMBEDDING_MODEL:-}
+      OPENAI_API_KEY: ${QUARRY_OPENAI_API_KEY:-}
+      EMBEDDING_DIMENSIONS: ${QUARRY_EMBEDDING_DIMENSIONS:-1024}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
