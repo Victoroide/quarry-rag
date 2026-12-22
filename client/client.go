@@ -50,7 +50,8 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
-// WithTimeout overrides the HTTP timeout; zero disables it. Context deadlines still apply.
+// WithTimeout overrides the HTTP timeout of 90 seconds; zero disables it. Context deadlines still apply.
+// Keep it above the service's QUERY_QUEUE_TIMEOUT + QUERY_TIMEOUT, or a slow query fails here before its answer arrives.
 func WithTimeout(timeout time.Duration) Option {
 	return func(o *options) error {
 		if timeout < 0 {

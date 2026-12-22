@@ -26,6 +26,8 @@ type IngestResponse struct {
 
 // FileUpload supplies an original file and its ingestion attributes, including collection.
 // Reader is streamed and remains owned by the caller, who must close it when needed.
+// IngestFile can return while Reader is still in use, for example after a
+// cancellation: open the source again for a new attempt instead of rewinding it.
 type FileUpload struct {
 	Reader     io.Reader
 	Filename   string
