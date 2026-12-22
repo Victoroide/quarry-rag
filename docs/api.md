@@ -479,7 +479,7 @@ Document visibility is checked against PostgreSQL before answer generation. Olde
 
 `MIN_RELEVANCE_SCORE=0` disables the absolute relevance floor; positive values remove lower-scoring chunks before synthesis trimming.
 
-Optional [Bedrock reranking](configuration.md#environment-variables) applies after retrieval and before synthesis context selection:
+Optional reranking, through [Bedrock](configuration.md#environment-variables) or an [HTTP endpoint](configuration.md#http-reranking), applies after retrieval and before synthesis context selection:
 
 - Submits the original question and up to 100 authorized, visible candidate texts, sorting candidates by descending relevance while ties retain retrieval order.
 - Under `LOCAL`, this order applies to the routed document and chunks added from other documents alike, so synthesis context can omit the routed document when reranking places other chunks first; `mode` stays `LOCAL`.
@@ -547,7 +547,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `doc_type` | string | Document category label |
 | `chunk_index` | int | Position index of the chunk within the source document |
 | `score` | float64 | Cosine similarity score |
-| `rerank_score` | float64 | Bedrock relevance score, including zero; omitted when reranking is disabled or fails. Does not replace `score` |
+| `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the `SYNTHESIS_CONTEXT_TOKENS` context budget |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |

@@ -958,6 +958,7 @@ components:
         rerank_score:
           type: number
           format: double
+          description: Relevance score from the reranker, on a scale specific to its model. Omitted when reranking is disabled or fails.
         text:
           type: string
         kind:

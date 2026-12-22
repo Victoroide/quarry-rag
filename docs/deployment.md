@@ -193,7 +193,7 @@ Optional features add these prerequisites:
 
 - **Stored originals**: private [S3 bucket](#aws-s3-original-file-storage) and [AWS access](#aws-credentials).
 - **Image-only PDF OCR**: [Textract](#optional-pdf-ocr) and the S3 source bucket.
-- **Reranking**: [AWS access to the reranking model](#bedrock-reranking), even when chat and embeddings use compatible providers.
+- **Reranking**: [AWS access to the reranking model](#bedrock-reranking), even when chat and embeddings use compatible providers, or a [compatible rerank server](#http-reranking), which needs no AWS access.
 - **Guardrails**: [Bedrock chat and guardrail permissions](#bedrock-guardrails); pairing a guardrail with `LLM_PROVIDER=openai` fails configuration validation even if embeddings use Bedrock.
 
 For `GO_RAG_FAKE_MODE=true`, provision only PostgreSQL; see the [offline setup](../README.md#offline-fake-mode).
@@ -668,6 +668,10 @@ Synthesis requests the temperature in [Bedrock sampling parameters](#bedrock-sam
 | `OPENAI_CHAT_TOKEN_LIMIT_FIELD` | `max_tokens` | The limit in `max_tokens` |
 
 Requests never send `top_p` or reasoning effort, so reasoning models use their default effort. Which parameters a model accepts depends on the model and, for reasoning models, on that effort. A compatible server may accept only one of the two limit fields. Set both variables to match what the server and model accept (`max_completion_tokens` includes reasoning tokens; see [synthesis output limit](#synthesis-output-limit)). Startup and readiness do not call the model, so rejected parameters fail each query with [`model_rejected`](api.md#post-query).
+
+#### HTTP Reranking
+
+Run a compatible rerank server and set `RERANK_BASE_URL` and `RERANK_MODEL`. It can be a different server from `OPENAI_BASE_URL`, with its own key. [HTTP reranking](configuration.md#http-reranking) describes the request, the text the server receives and when to use HTTPS. [Upstream provider retention](#identity-keys-retention-and-storage-boundaries) applies to this server too.
 
 ### Synthesis Output Limit
 
