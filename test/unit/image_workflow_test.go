@@ -100,7 +100,7 @@ func TestImageJobCompilesPackagesOnlyOutsideSourceAnalysis(t *testing.T) {
 	triggers, ok := codeql["on"].(map[string]any)
 	require.True(t, ok, "expected named workflow triggers")
 	for _, event := range []string{"push", "pull_request"} {
-		require.Equal(t, map[string]any{"branches": []any{"main"}}, triggers[event], event)
+		require.Equal(t, map[string]any{"branches": []any{"main", "release/*"}}, triggers[event], event)
 	}
 
 	analysis := workflowSteps(t, workflowJob(t, codeql, "analyze"))

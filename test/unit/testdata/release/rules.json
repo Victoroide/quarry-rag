@@ -1,0 +1,42 @@
+[
+  [
+    {
+      "type": "deletion",
+      "ruleset_id": 25800446
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "Lint",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test with race detection",
+            "integration_id": 15368
+          },
+          {
+            "context": "Build service and runtime image",
+            "integration_id": 15368
+          },
+          {
+            "context": "Check reachable vulnerabilities",
+            "integration_id": 15368
+          },
+          {
+            "context": "Analyze Go",
+            "integration_id": 15368
+          },
+          {
+            "context": "Review dependency changes",
+            "integration_id": 15368
+          }
+        ]
+      },
+      "ruleset_id": 25800446
+    }
+  ]
+]

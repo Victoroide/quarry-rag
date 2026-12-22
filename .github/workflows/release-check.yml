@@ -104,3 +104,33 @@ jobs:
           .github/scripts/check-release.sh inventory inventories/release-archive-inventory-first/expected.txt \
             "inventories/release-archive-inventory-first/$manifest" \
             "inventories/release-archive-inventory-second/$manifest"
+
+  # Runs the release scripts with the real API and token. It refuses the newest
+  # release after main gets a new required check, until the next release.
+  release-gate:
+    name: Check the newest release commit
+    needs: changes
+    if: ${{ needs.changes.outputs.preflight == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the release scripts on the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_WAIT_SECONDS: 0
+          PULL_REQUEST_CHECKS: |
+            Review dependency changes
+            Check release archives
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          .github/scripts/check-tagged-commit.sh "$GITHUB_REPOSITORY" "$tag" "$commit"
+          newest=$(.github/scripts/newest-version.sh "$GITHUB_REPOSITORY" "$tag")
+          test "$newest" = true
