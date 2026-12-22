@@ -510,8 +510,9 @@ func (d *docTextDecoder) flush(r rune) error {
 // cleanDOCText returns the visible text with its paragraphs and cells. changes
 // holds the points where the format of text changes. Where the alignment of
 // visible text changes, it writes the scriptMark, or a space between two digits.
-// Deleted text is not visible, but its field characters and cell marks still
-// count, so a field never shows its instruction and neighboring cells never join.
+// Deleted and hidden text are not visible, but their field characters and cell
+// marks still count, so a field never shows its instruction and neighboring cells
+// never join. A hidden paragraph mark also still ends its paragraph.
 func cleanDOCText(ctx context.Context, text string, changes []docFormatChange, completeFields bool) (string, error) {
 	var result strings.Builder
 	var last rune // Last rune written, with the alignment it has.
@@ -568,6 +569,9 @@ func cleanDOCText(ctx context.Context, text string, changes []docFormatChange, c
 				next := strings.IndexAny(rest, "\r\f\a")
 				paragraphBreak = paragraphBreak || result.Len() > 0 && next >= 0 && rest[next] == 0x07
 			}
+			continue
+		}
+		if format.hidden && character != 0x07 && character != 0x0D && character != 0x0C {
 			continue
 		}
 		switch character {

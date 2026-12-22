@@ -21,6 +21,8 @@ const (
 // Property modifiers (Sprm).
 const (
 	docModifierDeleted         = 0x0800 // sprmCFRMarkDel
+	docModifierHidden          = 0x083C // sprmCFVanish
+	docModifierStyle           = 0x4A30 // sprmCIstd
 	docModifierScript          = 0x2A48 // sprmCIss
 	docModifierSymbol          = 0x6A09 // sprmCSymbol
 	docModifierSpecial         = 0x0855 // sprmCFSpec
@@ -28,11 +30,20 @@ const (
 	docModifierTabChanges      = 0xC615 // sprmPChgTabs
 )
 
+// Operands of a toggle.
+const (
+	docToggleOff     = 0x00
+	docToggleOn      = 0x01
+	docStyleValue    = 0x80
+	docStyleOpposite = 0x81
+)
+
 // docFormat holds the character properties that change the extracted text. The
 // zero value is current text at the baseline.
 type docFormat struct {
 	align   wordAlign
 	deleted bool // Removed by a tracked change that was not accepted.
+	hidden  bool // Neither shown nor printed by default.
 	special bool // Not text when the character has a special meaning.
 	symbol  rune // Shown in place of each docSymbolMark, or zero.
 }
@@ -51,11 +62,14 @@ type docFormatRun struct {
 // readDOCFormatRuns returns the format runs of the document, sorted by offset, or
 // none when the property data cannot be read. Only a context error is returned.
 func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]docFormatRun, error) {
+	fonts, styles := readDOCFontNames(table, fib), readDOCStyles(table, fib)
+	hidden, err := readDOCHiddenParagraphs(ctx, word, table, fib, styles)
+	if err != nil {
+		return nil, err
+	}
 	var runs []docFormatRun
-	fonts := readDOCFontNames(table, fib)
-	ok, err := readDOCCharacterRuns(ctx, word, table, fib, func(start, end uint32, modifiers []byte) bool {
-		format := readDOCFormat(modifiers, fonts)
-		if format == (docFormat{}) || start == end {
+	add := func(start, end uint32, format docFormat) bool {
+		if format == (docFormat{}) {
 			return true
 		}
 		if last := len(runs) - 1; last >= 0 && runs[last].end == start && runs[last].docFormat == format {
@@ -67,6 +81,27 @@ func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]d
 		}
 		runs = append(runs, docFormatRun{start: start, end: end, docFormat: format})
 		return true
+	}
+	ok, err := readDOCCharacterRuns(ctx, word, table, fib, func(start, end uint32, modifiers []byte) bool {
+		// A run can span paragraphs with different styles.
+		for start < end {
+			for len(hidden) > 0 && hidden[0].end <= start {
+				hidden = hidden[1:]
+			}
+			inHidden, stop := false, end
+			if len(hidden) > 0 {
+				if inHidden = hidden[0].start <= start; inHidden {
+					stop = min(end, hidden[0].end)
+				} else {
+					stop = min(end, hidden[0].start)
+				}
+			}
+			if !add(start, stop, readDOCFormat(modifiers, fonts, styles, inHidden)) {
+				return false
+			}
+			start = stop
+		}
+		return true
 	})
 	if err != nil || !ok {
 		return nil, err
@@ -77,8 +112,17 @@ func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]d
 // docDeletedAt reports whether the character that starts at a byte offset of the
 // WordDocument stream is deleted.
 func docDeletedAt(runs []docFormatRun, offset uint64) bool {
+	return docFormatAt(runs, offset).deleted
+}
+
+// docFormatAt returns the format of the character that starts at a byte offset of
+// the WordDocument stream.
+func docFormatAt(runs []docFormatRun, offset uint64) docFormat {
 	i := sort.Search(len(runs), func(i int) bool { return uint64(runs[i].end) > offset })
-	return i < len(runs) && uint64(runs[i].start) <= offset && runs[i].deleted
+	if i == len(runs) || uint64(runs[i].start) > offset {
+		return docFormat{}
+	}
+	return runs[i].docFormat
 }
 
 // readDOCCharacterRuns calls visit for each run of character properties, sorted
@@ -87,8 +131,19 @@ func docDeletedAt(runs []docFormatRun, offset uint64) bool {
 // then must not be used. A document without character properties has no runs.
 func readDOCCharacterRuns(ctx context.Context, word, table []byte, fib docFIB, visit func(start, end uint32, modifiers []byte) bool) (bool, error) {
 	list, ok := fib.tableRange(table, 12) // PlcfBteChpx
-	if !ok || len(list) == 0 {
-		return ok, nil
+	if !ok {
+		return false, nil
+	}
+	return readDOCPropertyPages(ctx, word, list, func(page []byte, previous uint32) (uint32, bool) {
+		return readDOCPropertyPage(page, previous, visit)
+	})
+}
+
+// readDOCPropertyPages calls read for each property page in list with the end of
+// the previous page. It reports false when the list is malformed or read does.
+func readDOCPropertyPages(ctx context.Context, word, list []byte, read func(page []byte, previous uint32) (uint32, bool)) (bool, error) {
+	if len(list) == 0 {
+		return true, nil
 	}
 	if len(list) < 12 || (len(list)-4)%8 != 0 {
 		return false, nil
@@ -110,7 +165,7 @@ func readDOCCharacterRuns(ctx context.Context, word, table []byte, fib docFIB, v
 		if !ok {
 			return false, nil
 		}
-		if end, ok = readDOCPropertyPage(page, end, visit); !ok {
+		if end, ok = read(page, end); !ok {
 			return false, nil
 		}
 	}
@@ -156,13 +211,20 @@ func readDOCPropertyPage(page []byte, previous uint32, visit func(start, end uin
 
 // readDOCFormat returns the format that the modifiers set. The last modifier of
 // each property counts. An unknown alignment is the baseline. No style deletes text
-// or gives it a special meaning.
-func readDOCFormat(modifiers []byte, fonts []string) docFormat {
-	var format docFormat
+// or gives it a special meaning. hidden is whether the style of the paragraph
+// hides the text. A character style replaces what the modifiers before it say
+// about hidden text.
+func readDOCFormat(modifiers []byte, fonts []string, styles docStyles, hidden bool) docFormat {
+	format, styleHidden := docFormat{hidden: hidden}, hidden
 	for modifier, operand := range docModifiers(modifiers) {
 		switch modifier {
 		case docModifierDeleted:
 			format.deleted = docToggle(operand[0], false)
+		case docModifierStyle:
+			styleHidden = styles.hides(binary.LittleEndian.Uint16(operand), docCharacterStyle, hidden)
+			format.hidden = styleHidden
+		case docModifierHidden:
+			format.hidden = docToggle(operand[0], styleHidden)
 		case docModifierSpecial:
 			format.special = docToggle(operand[0], false)
 		case docModifierScript:
@@ -189,11 +251,11 @@ func readDOCFormat(modifiers []byte, fonts []string) docFormat {
 // the value of the style or its opposite. An unknown operand turns it off.
 func docToggle(operand byte, style bool) bool {
 	switch operand {
-	case 0x01:
+	case docToggleOn:
 		return true
-	case 0x80:
+	case docStyleValue:
 		return style
-	case 0x81:
+	case docStyleOpposite:
 		return !style
 	}
 	return false

@@ -228,7 +228,7 @@ func (pieces docPieces) codeUnit(cp uint32) uint16 {
 }
 
 // extract adds the selected stories of a part to out. It skips a story whose
-// reference in refs is deleted.
+// reference in refs is deleted or hidden.
 func (idx docStoryIndex) extract(ctx context.Context, plc, refs []byte, part docCPRange, pieces docPieces, formats []docFormatRun, selected DOCStories, decodedBytes *int, out *docStoryOutput) error {
 	if part.start == part.end {
 		return nil
@@ -261,7 +261,8 @@ func (idx docStoryIndex) extract(ctx context.Context, plc, refs []byte, part doc
 			continue
 		}
 		if len(refs) != 0 {
-			if offset, _ := pieces.byteOffset(docUint32(refs, i)); docDeletedAt(formats, offset) {
+			offset, _ := pieces.byteOffset(docUint32(refs, i))
+			if format := docFormatAt(formats, offset); format.deleted || format.hidden {
 				continue
 			}
 		}

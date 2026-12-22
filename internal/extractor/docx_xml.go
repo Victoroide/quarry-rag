@@ -352,10 +352,32 @@ type docxStoryParser struct {
 	mathPending    [maxDOCXXMLDepth]docxMathMark
 	mathPendings   int
 	deletions      int
-	// aligns holds the alignment of the open Word run at each depth, and
-	// runProperties the depth of that run's open properties, or zero.
-	aligns        [maxDOCXXMLDepth]wordAlign
+	// styleHides holds, at each depth, whether the style of the enclosing
+	// paragraph hides text, runs the state of the open run, and runProperties the
+	// depth of that run's open properties, or zero.
+	styles        *docxStyles
+	styleHides    [maxDOCXXMLDepth]bool
+	runs          [maxDOCXXMLDepth]docxRunState
 	runProperties int
+}
+
+// docxRunState holds the properties of an open run that change the extracted text.
+type docxRunState struct {
+	align         wordAlign
+	documentHides bool       // Of the document defaults.
+	styleHides    bool       // Of the paragraph style.
+	runStyleHides bool       // Of the character style.
+	hidden        docxToggle // Set on the run itself.
+}
+
+// isHidden reports whether Word neither shows nor prints the run by default. The
+// property of the run counts before the styles. Each style whose value differs from
+// that of the document defaults reverses it, so two such styles cancel each other.
+func (run docxRunState) isHidden() bool {
+	if run.hidden != docxToggleUnset {
+		return run.hidden == docxToggleOn
+	}
+	return (run.styleHides != run.runStyleHides) != run.documentHides
 }
 
 // docxMathFrame is the state of one open math element. A structure records
@@ -389,7 +411,7 @@ func (p *docxPackage) readStory(ctx context.Context, name, root, label string, r
 	if part == nil {
 		return fmt.Errorf("missing DOCX part %q", name)
 	}
-	parser := docxStoryParser{root: root, label: label, refs: refs, text: text, capture: capture}
+	parser := docxStoryParser{root: root, label: label, refs: refs, text: text, capture: capture, styles: &p.styles}
 	markup := docxMarkup{visit: parser.visit}
 	return readDOCXPart(part, &p.work, maxDocumentXMLBytes, func(r io.Reader) error {
 		return readDOCXXML(ctx, r, root, func(namespace string) bool {
@@ -520,11 +542,19 @@ func (p *docxStoryParser) emitParagraph(paragraph *strings.Builder, cell docxCel
 func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	p.elements[depth-1] = element.Name
 	if p.runProperties != 0 {
-		// Of a run's properties only its own vertical alignment is read. Every
-		// child is skipped, so formatting recorded before a tracked change is
-		// never read.
-		if docxElementIs(element.Name, "vertAlign") {
-			p.aligns[p.runProperties-2] = docxAlignment(docxAttr(element, "val", isDOCXWordNamespace))
+		// Of a run's properties only its own vertical alignment and hidden text,
+		// also from its style, are read. Every child is skipped, so formatting
+		// recorded before a tracked change is never read.
+		if isDOCXWordNamespace(element.Name.Space) {
+			run := &p.runs[p.runProperties-2]
+			switch element.Name.Local {
+			case "vertAlign":
+				run.align = docxAlignment(docxAttr(element, "val", isDOCXWordNamespace))
+			case "vanish":
+				run.hidden = docxToggleValue(element, "val")
+			case "rStyle":
+				run.runStyleHides = p.styles.hides("character", docxAttr(element, "val", isDOCXWordNamespace))
+			}
 		}
 		p.skipDepth = depth
 		return nil
@@ -546,6 +576,19 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 			p.skipDepth = depth
 			return nil
 		}
+	}
+	if isDOCXRun(p.elements[depth-2]) && !docxElementIs(element.Name, "rPr") && p.runs[depth-2].isHidden() {
+		// Hidden content counts as deleted, together with its notes and comments.
+		if p.root == "document" {
+			p.refs.collectNote(element, p.elements[depth-2], docxDeletedNote)
+		}
+		p.deletions++
+		p.skipDepth, p.skipDeleted = depth, true
+		return nil
+	}
+	p.styleHides[depth-1] = p.styleHides[depth-2]
+	if isDOCXRun(element.Name) {
+		p.runs[depth-1] = docxRunState{documentHides: p.styles.defaults, styleHides: p.styleHides[depth-2], runStyleHides: p.styles.defaults}
 	}
 	if p.capture {
 		flowDepth := p.flowDepths[depth-2]
@@ -605,7 +648,7 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		}
 		return nil
 	case "rPr":
-		if p.capture && len(p.paragraphs) > 0 && docxElementIs(parent, "r") {
+		if isDOCXRun(parent) {
 			p.runProperties = depth
 			return nil
 		}
@@ -615,6 +658,16 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	case "pPrChange", "sectPrChange", "trPrChange", "tcPrChange", "sdtPr", "sdtEndPr":
 		p.skipDepth = depth
 		return nil
+	case "rt":
+		// The reading of a phonetic guide repeats the word it explains.
+		p.skipDepth = depth
+		return nil
+	case "p":
+		p.styleHides[depth-1] = p.styles.defaultHides
+	case "pStyle":
+		if docxElementIs(parent, "pPr") && docxElementIs(grandparent, "p") {
+			p.styleHides[depth-3] = p.styles.hides("paragraph", docxAttr(element, "val", isDOCXWordNamespace))
+		}
 	case "comment", "footnote", "endnote":
 		if depth != 2 || p.root != element.Name.Local+"s" {
 			p.skipDepth = depth
@@ -633,8 +686,6 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		return nil
 	}
 	switch element.Name.Local {
-	case "r":
-		p.aligns[depth-1] = wordBaseline
 	case "p":
 		paragraph := docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1], flow: p.flowDepths[depth-1]}
 		if joined, ok := p.joins[paragraph.flow]; ok {
@@ -812,7 +863,7 @@ func (p *docxStoryParser) alignText(run int, next []byte) error {
 	paragraph := &p.paragraphs[len(p.paragraphs)-1]
 	align := wordBaseline
 	if docxElementIs(p.elements[run], "r") {
-		align = p.aligns[run]
+		align = p.runs[run].align
 	}
 	// The text continues the alignment it inherits across a deleted paragraph
 	// mark, so the paragraph records it even when nothing changes.

@@ -97,13 +97,23 @@ func (e *docxExtractor) extractPackage(ctx context.Context, pkg *docxPackage) (s
 		main = docxDefaultMainPart
 	}
 
+	relationships, relationshipErr := pkg.relationships(ctx, docxRelationshipsName(main))
+	if relationshipErr == nil {
+		if err := pkg.readStyles(ctx, main, relationships); err != nil {
+			return "", err
+		}
+	}
+
 	refs := docxStoryReferences{stories: e.stories}
 	var text docxText
 	if err := pkg.readStory(ctx, main, "document", "", &refs, &text, e.stories&docxBody != 0); err != nil {
 		return "", err
 	}
 	if e.stories&^docxBody != 0 {
-		if err := e.readRelatedStories(ctx, pkg, main, &refs, &text); err != nil {
+		if relationshipErr != nil {
+			return "", relationshipErr
+		}
+		if err := e.readRelatedStories(ctx, pkg, main, relationships, &refs, &text); err != nil {
 			return "", err
 		}
 	}
@@ -116,11 +126,7 @@ func (e *docxExtractor) extractPackage(ctx context.Context, pkg *docxPackage) (s
 	return strings.Join(text.paragraphs, ""), nil
 }
 
-func (e *docxExtractor) readRelatedStories(ctx context.Context, pkg *docxPackage, main string, refs *docxStoryReferences, text *docxText) error {
-	relationships, relationshipErr := pkg.relationships(ctx, docxRelationshipsName(main))
-	if relationshipErr != nil {
-		return relationshipErr
-	}
+func (e *docxExtractor) readRelatedStories(ctx context.Context, pkg *docxPackage, main string, relationships docxRelationships, refs *docxStoryReferences, text *docxText) error {
 	seen := map[string]string{main: "document"}
 	read := func(name, root, label string, capture bool) error {
 		if name == "" {
