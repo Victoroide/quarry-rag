@@ -89,6 +89,11 @@ type Config struct {
 	OpenAIChatSampling        string
 	OpenAIChatTokenLimitField string
 	OpenAIEmbeddingModel      string
+	// OpenAIEmbeddingBaseURL and OpenAIEmbeddingAPIKey select a separate
+	// endpoint for embeddings. Read the effective values through
+	// EmbeddingBaseURL and EmbeddingAPIKey.
+	OpenAIEmbeddingBaseURL string
+	OpenAIEmbeddingAPIKey  string
 
 	AWSRegion      string
 	AWSAccessKeyID string
@@ -345,6 +350,8 @@ func Load() (*Config, error) {
 	cfg.OpenAIChatSampling = envOrDefault("OPENAI_CHAT_SAMPLING", OpenAIChatSamplingTemperature)
 	cfg.OpenAIChatTokenLimitField = envOrDefault("OPENAI_CHAT_TOKEN_LIMIT_FIELD", OpenAIChatTokenLimitMaxTokens)
 	cfg.OpenAIEmbeddingModel = os.Getenv("OPENAI_EMBEDDING_MODEL")
+	cfg.OpenAIEmbeddingBaseURL = os.Getenv("OPENAI_EMBEDDING_BASE_URL")
+	cfg.OpenAIEmbeddingAPIKey = os.Getenv("OPENAI_EMBEDDING_API_KEY")
 	cfg.BedrockGuardrailID = os.Getenv("BEDROCK_GUARDRAIL_ID")
 	cfg.BedrockGuardrailVersion = os.Getenv("BEDROCK_GUARDRAIL_VERSION")
 	if os.Getenv("PINECONE_ENVIRONMENT") != "" {
@@ -511,7 +518,7 @@ func (c *Config) loadEmbeddingInputProfile(path string) error {
 	}
 	target := embeddinginput.Target{Provider: c.EmbeddingProvider, Model: c.BedrockEmbedModel}
 	if c.EmbeddingProvider == "openai" {
-		target.Model, target.BaseURL = c.OpenAIEmbeddingModel, c.OpenAIBaseURL
+		target.Model, target.BaseURL = c.OpenAIEmbeddingModel, c.EmbeddingBaseURL()
 	}
 	var err error
 	c.EmbeddingInputProfile, err = embeddinginput.Load(path, target)
@@ -1056,10 +1063,13 @@ func (c *Config) validateProviders() error {
 	if err := c.validateOpenAIChatRequest(); err != nil {
 		return err
 	}
+	if err := c.validateEmbeddingEndpoint(); err != nil {
+		return err
+	}
 	if c.LLMProvider != "openai" && c.EmbeddingProvider != "openai" {
 		return nil
 	}
-	if !validBaseAddress(c.OpenAIBaseURL) {
+	if (c.LLMProvider == "openai" || c.OpenAIEmbeddingBaseURL == "") && !validBaseAddress(c.OpenAIBaseURL) {
 		return fmt.Errorf("config: OPENAI_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
 	}
 	if strings.ContainsFunc(c.OpenAIAPIKey, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
@@ -1074,6 +1084,46 @@ func (c *Config) validateProviders() error {
 		}
 	}
 	return nil
+}
+
+// validateEmbeddingEndpoint checks the settings of the separate embedding
+// endpoint. Its errors never include a value.
+func (c *Config) validateEmbeddingEndpoint() error {
+	if c.OpenAIEmbeddingBaseURL == "" {
+		if c.OpenAIEmbeddingAPIKey != "" {
+			return fmt.Errorf("config: OPENAI_EMBEDDING_API_KEY requires OPENAI_EMBEDDING_BASE_URL")
+		}
+		return nil
+	}
+	if c.EmbeddingProvider != "openai" {
+		return fmt.Errorf("config: OPENAI_EMBEDDING_BASE_URL requires EMBEDDING_PROVIDER=openai")
+	}
+	if !validBaseAddress(c.OpenAIEmbeddingBaseURL) {
+		return fmt.Errorf("config: OPENAI_EMBEDDING_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
+	}
+	if strings.ContainsFunc(c.OpenAIEmbeddingAPIKey, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return fmt.Errorf("config: OPENAI_EMBEDDING_API_KEY must not contain whitespace or control characters")
+	}
+	return nil
+}
+
+// EmbeddingBaseURL returns the address that embedding requests go to:
+// OPENAI_EMBEDDING_BASE_URL when set, otherwise OPENAI_BASE_URL.
+func (c *Config) EmbeddingBaseURL() string {
+	if c.OpenAIEmbeddingBaseURL != "" {
+		return c.OpenAIEmbeddingBaseURL
+	}
+	return c.OpenAIBaseURL
+}
+
+// EmbeddingAPIKey returns the credential for EmbeddingBaseURL. A separate
+// address never inherits OPENAI_API_KEY, so the key of the answer endpoint is
+// not sent to another host unless the operator repeats it.
+func (c *Config) EmbeddingAPIKey() string {
+	if c.OpenAIEmbeddingBaseURL != "" {
+		return c.OpenAIEmbeddingAPIKey
+	}
+	return c.OpenAIAPIKey
 }
 
 // ActiveVectorGeneration returns the generation this process serves.

@@ -85,8 +85,8 @@ func (c *Config) ActiveEmbeddingProfile() EmbeddingProfile {
 			Model:      c.OpenAIEmbeddingModel,
 			Dimensions: c.EmbeddingDimensions,
 		}
-		if c.OpenAIBaseURL != "" && validModelRevision(c.RoutingEmbeddingRevision) {
-			digest := sha256.Sum256([]byte(strings.TrimRight(c.OpenAIBaseURL, "/")))
+		if base := c.EmbeddingBaseURL(); base != "" && validModelRevision(c.RoutingEmbeddingRevision) {
+			digest := sha256.Sum256([]byte(strings.TrimRight(base, "/")))
 			profile.EndpointSHA256 = hex.EncodeToString(digest[:])
 			profile.ModelRevision = c.RoutingEmbeddingRevision
 		}
