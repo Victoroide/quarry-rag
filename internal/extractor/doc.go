@@ -578,6 +578,10 @@ func cleanDOCText(ctx context.Context, text string, changes []docFormatChange, c
 			continue
 		case 0x1F, 0x01, 0x08:
 			continue
+		case '<', '>':
+			if format.special {
+				continue // The start or end of a content control.
+			}
 		}
 		if paragraphBreak {
 			paragraphBreak = false
