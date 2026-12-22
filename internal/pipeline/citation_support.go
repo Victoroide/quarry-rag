@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/citationsupport"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
 // CitationVerifier assesses a bounded batch for the configured model version.
@@ -414,27 +416,64 @@ func (s *SynthesisStage) finalizeCitations(ctx context.Context, qc *QueryContext
 	verifyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	batch, assessments := s.prepareCitationBatch(qc, citationClaims(answer, qc.Citations, cleanup))
-	if len(batch.Claims) == 0 || verifyCtx.Err() != nil {
+	if len(batch.Claims) == 0 {
 		return ctx.Err()
 	}
+	// The check also fails when the time ran out during the preparation.
 	if err := qc.CheckEvidenceScope(verifyCtx); err != nil {
-		if verifyCtx.Err() != nil {
+		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if timeoutErr := verifyCtx.Err(); timeoutErr != nil {
+			reportCitationSupportFailure(ctx, timeoutErr)
+			return nil
 		}
 		return err
 	}
 	statuses, err := s.citationVerifier.Verify(verifyCtx, batch)
-	if err == nil && verifyCtx.Err() == nil && len(statuses) == len(assessments) {
-		for i, status := range statuses {
-			switch status {
-			case citationsupport.Supported, citationsupport.Contradicted, citationsupport.Insufficient:
-				for _, assessment := range assessments[i] {
-					assessment.Status = status
-				}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, citationsupport.ErrNotCalibrated) {
+		metrics.FromContext(ctx).CitationSupport.WithLabelValues("skipped").Inc()
+		return nil
+	}
+	if err == nil {
+		err = verifyCtx.Err()
+	}
+	if err == nil && len(statuses) != len(assessments) {
+		err = citationsupport.ErrInvalidReply
+	}
+	if err != nil {
+		reportCitationSupportFailure(ctx, err)
+		return nil
+	}
+	metrics.FromContext(ctx).CitationSupport.WithLabelValues("assessed").Inc()
+	for i, status := range statuses {
+		switch status {
+		case citationsupport.Supported, citationsupport.Contradicted, citationsupport.Insufficient:
+			for _, assessment := range assessments[i] {
+				assessment.Status = status
 			}
 		}
 	}
-	return ctx.Err()
+	return nil
+}
+
+// reportCitationSupportFailure counts a failed assessment and logs its
+// reason, chosen from the type of err. The text of err stays out of the log
+// because it can hold the verifier's address or its reply.
+func reportCitationSupportFailure(ctx context.Context, err error) {
+	metrics.FromContext(ctx).CitationSupport.WithLabelValues("failed").Inc()
+	attrs := []any{"reason", "unavailable"}
+	if status, ok := errors.AsType[*citationsupport.StatusError](err); ok {
+		attrs = []any{"reason", "status", "http_status", status.Code}
+	} else if errors.Is(err, citationsupport.ErrInvalidReply) {
+		attrs[1] = "invalid"
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		attrs[1] = "timeout"
+	}
+	slog.WarnContext(ctx, "citation verification failed; citations stay unchecked", attrs...)
 }
 
 // logCodeStructureLimit warns that a preserve_code answer is treated as code

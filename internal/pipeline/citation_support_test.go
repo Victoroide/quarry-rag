@@ -2,17 +2,27 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/citationsupport"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -392,6 +402,329 @@ func TestCitationSupportOutageTimeoutAndQueryCancellation(t *testing.T) {
 			require.Equal(t, citationsupport.Unchecked, qc.Citations[0].Support.Status)
 		})
 	}
+}
+
+// calibratedVerifier returns a verifier whose calibration enables English
+// claims with one English excerpt, so that Verify sends a request.
+func calibratedVerifier(t *testing.T, endpoint string) *citationsupport.Verifier {
+	t.Helper()
+	const model = "verifier@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	profile := citationsupport.PairEvaluation{
+		ClaimLanguage: "en", SourceLanguage: "en", EvidenceMode: citationsupport.Single,
+		Thresholds: &citationsupport.Scores{Supported: .85, Contradicted: .85, Insufficient: .85},
+	}
+	for i := range 30 {
+		for _, sample := range []citationsupport.Sample{
+			{Label: citationsupport.Supported, Category: citationsupport.BilingualParaphrase, Prediction: &citationsupport.Prediction{Scores: &citationsupport.Scores{Supported: .98, Contradicted: .01, Insufficient: .01}}},
+			{Label: citationsupport.Contradicted, Category: citationsupport.BenignContrast, Prediction: &citationsupport.Prediction{Scores: &citationsupport.Scores{Supported: .01, Contradicted: .98, Insufficient: .01}}},
+			{Label: citationsupport.Insufficient, Prediction: &citationsupport.Prediction{Scores: &citationsupport.Scores{Supported: .01, Contradicted: .01, Insufficient: .98}}},
+		} {
+			sample.Documents = []string{fmt.Sprintf("%s-%d", sample.Label, i)}
+			sample.EvidenceCount = 1
+			sample.Prediction.ClaimLanguage, sample.Prediction.EvidenceLanguages = "en", []string{"en"}
+			profile.HeldOut = append(profile.HeldOut, sample)
+		}
+	}
+	data, err := json.Marshal(citationsupport.Calibration{
+		Model: model, BlindedNativeLabels: true, DevelopmentDocuments: []string{"development"},
+		Pairs: []citationsupport.PairEvaluation{profile},
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "calibration.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	verifier, err := citationsupport.New(model, endpoint, "private-token", path)
+	require.NoError(t, err)
+	return verifier
+}
+
+// requireCitationSupportReport checks every attribute of the log, so that no
+// text can be added to a line unnoticed, and the metric family as a whole.
+func requireCitationSupportReport(t *testing.T, logs string, m *metrics.Service, result string, attrs map[string]any) {
+	t.Helper()
+	if attrs == nil {
+		require.Empty(t, logs)
+	} else {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(logs), &line), "want exactly one line: %q", logs)
+		delete(line, "time")
+		want := map[string]any{"level": "WARN", "msg": "citation verification failed; citations stay unchecked"}
+		for key, value := range attrs {
+			want[key] = value
+		}
+		require.Equal(t, want, line)
+	}
+	var output strings.Builder
+	require.NoError(t, m.Registry.WriteText(&output))
+	var samples []string
+	for line := range strings.Lines(output.String()) {
+		if strings.HasPrefix(line, "quarry_citation_support_total") {
+			samples = append(samples, strings.TrimSpace(line))
+		}
+	}
+	if result == "" {
+		require.Empty(t, samples)
+		return
+	}
+	require.Equal(t, []string{fmt.Sprintf("quarry_citation_support_total{result=%q} 1", result)}, samples)
+}
+
+func TestCitationSupportReportsVerifierFailures(t *testing.T) {
+	const answer = "Private claim [1]."
+	hang := func(r *http.Request) { <-r.Context().Done() }
+	for _, tc := range []struct {
+		name          string
+		timeout       time.Duration
+		queryDeadline time.Duration
+		stopped       bool
+		send          func(w http.ResponseWriter, r *http.Request, model string, cancelQuery func())
+		result        string
+		attrs         map[string]any
+		status        citationsupport.Status
+		wantErr       error
+	}{
+		{name: "assessed", send: func(w http.ResponseWriter, _ *http.Request, model string, _ func()) {
+			_, _ = fmt.Fprintf(w, `{"model":%q,"results":[{"claim_language":"en","evidence_languages":["en"],"scores":{"supported":0.98,"contradicted":0.01,"insufficient":0.01}}]}`, model)
+		}, result: "assessed", status: citationsupport.Supported},
+		{name: "assessed with abstention", send: func(w http.ResponseWriter, _ *http.Request, model string, _ func()) {
+			_, _ = fmt.Fprintf(w, `{"model":%q,"results":[{"claim_language":"und","evidence_languages":["en"],"scores":null}]}`, model)
+		}, result: "assessed"},
+		{name: "wrong token", send: func(w http.ResponseWriter, _ *http.Request, _ string, _ func()) {
+			http.Error(w, "private provider text: "+answer, http.StatusUnauthorized)
+		}, result: "failed", attrs: map[string]any{"reason": "status", "http_status": float64(http.StatusUnauthorized)}},
+		{name: "malformed reply", send: func(w http.ResponseWriter, _ *http.Request, _ string, _ func()) {
+			_, _ = io.WriteString(w, "private provider text: "+answer)
+		}, result: "failed", attrs: map[string]any{"reason": "invalid"}},
+		{name: "stopped verifier", stopped: true, result: "failed", attrs: map[string]any{"reason": "unavailable"}},
+		{name: "timeout before the reply", timeout: 50 * time.Millisecond, send: func(_ http.ResponseWriter, r *http.Request, _ string, _ func()) {
+			hang(r)
+		}, result: "failed", attrs: map[string]any{"reason": "timeout"}},
+		{name: "timeout inside the reply", timeout: 200 * time.Millisecond, send: func(w http.ResponseWriter, r *http.Request, _ string, _ func()) {
+			_, _ = io.WriteString(w, "{")
+			_ = http.NewResponseController(w).Flush()
+			hang(r)
+		}, result: "failed", attrs: map[string]any{"reason": "timeout"}},
+		{name: "canceled query", send: func(_ http.ResponseWriter, r *http.Request, _ string, cancelQuery func()) {
+			cancelQuery()
+			hang(r)
+		}, wantErr: context.Canceled},
+		{name: "expired query", queryDeadline: 50 * time.Millisecond, send: func(_ http.ResponseWriter, r *http.Request, _ string, _ func()) {
+			hang(r)
+		}, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+			m := metrics.NewService(nil)
+			ctx, cancel := context.WithCancel(metrics.WithService(t.Context(), m))
+			defer cancel()
+			if tc.queryDeadline > 0 {
+				ctx, cancel = context.WithTimeout(ctx, tc.queryDeadline)
+				defer cancel()
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Model string `json:"model"`
+				}
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &request)
+				tc.send(w, r, request.Model, cancel)
+			}))
+			defer server.Close()
+			verifier := calibratedVerifier(t, server.URL)
+			if tc.stopped {
+				server.Close()
+			}
+			timeout := tc.timeout
+			if timeout == 0 {
+				timeout = 10 * time.Second
+			}
+			qc := &QueryContext{Excerpts: citationEvidence("Private excerpt"), FinalAnswer: answer, IncludeCitations: true}
+			err := NewSynthesisStage(nil, &config.Config{CitationSupportTimeout: timeout}).WithCitationSupport(verifier).finalizeCitations(ctx, qc)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			status := tc.status
+			if status == "" {
+				status = citationsupport.Unchecked
+			}
+			require.Equal(t, answer, qc.FinalAnswer)
+			require.Len(t, qc.Citations, 1)
+			require.True(t, qc.Citations[0].Verified)
+			require.Equal(t, &citationsupport.Assessment{Status: status, Method: citationsupport.Method, Version: verifier.Version(), Evidence: []int{1}}, qc.Citations[0].Support)
+			require.Equal(t, &citationsupport.Coverage{Sentences: 1, CitedSentences: 1}, qc.CitationCoverage)
+			requireCitationSupportReport(t, logs.String(), m, tc.result, tc.attrs)
+		})
+	}
+}
+
+func TestCitationSupportReasonComesFromTheErrorType(t *testing.T) {
+	supported := []citationsupport.Status{citationsupport.Supported}
+	for _, tc := range []struct {
+		name     string
+		late     bool
+		statuses []citationsupport.Status
+		err      error
+		attrs    map[string]any
+	}{
+		{name: "late success", late: true, statuses: supported, attrs: map[string]any{"reason": "timeout"}},
+		{name: "wrong number of statuses", statuses: append(supported, supported...), attrs: map[string]any{"reason": "invalid"}},
+		{name: "misleading text", err: errors.New("timeout, HTTP status 401, invalid, private claim"), attrs: map[string]any{"reason": "unavailable"}},
+		{name: "wrapped status", err: fmt.Errorf("private: %w", &citationsupport.StatusError{Code: http.StatusBadGateway}), attrs: map[string]any{"reason": "status", "http_status": float64(http.StatusBadGateway)}},
+		{name: "wrapped invalid reply", err: fmt.Errorf("private: %w", citationsupport.ErrInvalidReply), attrs: map[string]any{"reason": "invalid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+			m := metrics.NewService(nil)
+			timeout := 10 * time.Second
+			if tc.late {
+				timeout = 10 * time.Millisecond
+			}
+			qc := &QueryContext{Excerpts: citationEvidence("Archive"), FinalAnswer: "Archive [1].", IncludeCitations: true}
+			stage := NewSynthesisStage(nil, &config.Config{CitationSupportTimeout: timeout}).WithCitationSupport(claimVerifier(func(ctx context.Context, _ citationsupport.Batch) ([]citationsupport.Status, error) {
+				if tc.late {
+					<-ctx.Done()
+				}
+				return tc.statuses, tc.err
+			}))
+			require.NoError(t, stage.finalizeCitations(metrics.WithService(t.Context(), m), qc))
+			require.Equal(t, citationsupport.Unchecked, qc.Citations[0].Support.Status)
+			requireCitationSupportReport(t, logs.String(), m, "failed", tc.attrs)
+		})
+	}
+}
+
+func TestCitationSupportWithoutClaimsIsNotCounted(t *testing.T) {
+	var logs strings.Builder
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+	m := metrics.NewService(nil)
+	qc := &QueryContext{Excerpts: citationEvidence("Archive"), FinalAnswer: "Archive.", IncludeCitations: true}
+	stage := NewSynthesisStage(nil, &config.Config{}).WithCitationSupport(claimVerifier(func(context.Context, citationsupport.Batch) ([]citationsupport.Status, error) {
+		t.Fatal("an answer without citations must not be sent")
+		return nil, nil
+	}))
+	require.NoError(t, stage.finalizeCitations(metrics.WithService(t.Context(), m), qc))
+	requireCitationSupportReport(t, logs.String(), m, "", nil)
+}
+
+func TestCitationSupportWithoutCalibrationIsSkipped(t *testing.T) {
+	var logs strings.Builder
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+	m := metrics.NewService(nil)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a verifier without calibration must not be asked")
+	}))
+	defer server.Close()
+	verifier, err := citationsupport.New("verifier@sha256:"+strings.Repeat("0", 64), server.URL, "", "")
+	require.NoError(t, err)
+	qc := &QueryContext{Excerpts: citationEvidence("Archive"), FinalAnswer: "Archive [1].", IncludeCitations: true}
+	require.NoError(t, NewSynthesisStage(nil, &config.Config{}).WithCitationSupport(verifier).finalizeCitations(metrics.WithService(t.Context(), m), qc))
+	require.Equal(t, "Archive [1].", qc.FinalAnswer)
+	require.Len(t, qc.Citations, 1)
+	require.True(t, qc.Citations[0].Verified)
+	require.Equal(t, citationsupport.Unchecked, qc.Citations[0].Support.Status)
+	requireCitationSupportReport(t, logs.String(), m, "skipped", nil)
+}
+
+// slowVersionVerifier delays the preparation of the batch, which reads the version.
+type slowVersionVerifier struct {
+	claimVerifier
+	delay time.Duration
+}
+
+func (v slowVersionVerifier) Version() string {
+	time.Sleep(v.delay)
+	return v.claimVerifier.Version()
+}
+
+func TestCitationSupportReportsTimeoutBeforeTheRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		prepare       time.Duration
+		read          time.Duration
+		answer        string
+		queryDeadline time.Duration
+		cancelQuery   bool
+		hidden        bool
+		result        string
+		wantErr       error
+	}{
+		{name: "slow preparation", prepare: 2 * time.Second, result: "failed"},
+		{name: "slow scope check", read: time.Minute, result: "failed"},
+		{name: "slow preparation without claims", prepare: 2 * time.Second, answer: "Archive."},
+		{name: "query expires in preparation", prepare: 2 * time.Second, queryDeadline: 500 * time.Millisecond, wantErr: context.DeadlineExceeded},
+		{name: "query expires in scope check", read: time.Minute, queryDeadline: 500 * time.Millisecond, wantErr: context.DeadlineExceeded},
+		{name: "query canceled in scope check", read: time.Minute, cancelQuery: true, wantErr: context.Canceled},
+		{name: "scope changed", hidden: true, wantErr: ErrEvidenceScopeChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+			m := metrics.NewService(nil)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(metrics.WithService(t.Context(), m))
+				defer cancel()
+				if tc.queryDeadline > 0 {
+					ctx, cancel = context.WithTimeout(ctx, tc.queryDeadline)
+					defer cancel()
+				}
+				answer := tc.answer
+				if answer == "" {
+					answer = "Archive [1]."
+				}
+				chunks := citationEvidence("Archive")
+				qc := &QueryContext{Excerpts: chunks, RetrievedChunks: chunks, FinalAnswer: answer, IncludeCitations: true}
+				qc.EvidenceVisibility = slowEvidence(func(ctx context.Context, got []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+					if tc.hidden {
+						return nil, nil
+					}
+					if tc.cancelQuery {
+						cancel()
+					}
+					select {
+					case <-ctx.Done():
+						return nil, fmt.Errorf("private database text: %w", ctx.Err())
+					case <-time.After(tc.read):
+						return got, nil
+					}
+				})
+				verifier := slowVersionVerifier{delay: tc.prepare, claimVerifier: func(context.Context, citationsupport.Batch) ([]citationsupport.Status, error) {
+					t.Error("the verifier must not be asked")
+					return nil, nil
+				}}
+				err := NewSynthesisStage(nil, &config.Config{CitationSupportTimeout: time.Second}).WithCitationSupport(verifier).finalizeCitations(ctx, qc)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, answer, qc.FinalAnswer)
+				for _, citation := range qc.Citations {
+					require.True(t, citation.Verified)
+					require.Equal(t, citationsupport.Unchecked, citation.Support.Status)
+				}
+			})
+			var attrs map[string]any
+			if tc.result != "" {
+				attrs = map[string]any{"reason": "timeout"}
+			}
+			requireCitationSupportReport(t, logs.String(), m, tc.result, attrs)
+		})
+	}
+}
+
+// slowEvidence is a visibility read that sees the context of the check.
+type slowEvidence func(context.Context, []domain.ScoredChunk) ([]domain.ScoredChunk, error)
+
+func (v slowEvidence) VisibleEvidence(ctx context.Context, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+	return v(ctx, chunks)
+}
+
+func (v slowEvidence) VisibleEvidenceWithPreviews(ctx context.Context, chunks []domain.ScoredChunk, _ []string) ([]domain.ScoredChunk, map[string]string, error) {
+	got, err := v(ctx, chunks)
+	return got, nil, err
 }
 
 func TestCitationSupportSharesTotalQueryDeadline(t *testing.T) {
