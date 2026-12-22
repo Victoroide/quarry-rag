@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// DocumentSummary describes a document without its content or metadata.
+// DocumentSummary describes a document without its content. Its JSON form omits the metadata.
 type DocumentSummary struct {
 	ID                        string          `json:"document_id"`
 	DocType                   string          `json:"doc_type"`
@@ -24,6 +24,7 @@ type DocumentSummary struct {
 	IndexVisibility           IndexVisibility `json:"index_visibility,omitempty"`
 	IndexVisibilityObservedAt *time.Time      `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               PDFCoverage     `json:"pdf_coverage,omitempty"`
+	Metadata                  json.RawMessage `json:"-"`
 }
 
 type documentSummaryJSON DocumentSummary
@@ -59,6 +60,35 @@ func (d DocumentIncarnationSummary) MarshalJSON() ([]byte, error) {
 	}{d.jsonFields(), d.Incarnation})
 }
 
+// DocumentMetadataSummary encodes explicitly requested metadata with the summary.
+type DocumentMetadataSummary struct {
+	DocumentSummary
+	Incarnation string          `json:"incarnation,omitempty"`
+	Metadata    json.RawMessage `json:"metadata"`
+}
+
+// WithMetadata adds the selected metadata to the summary's JSON projection, and
+// the incarnation when includeIncarnation is set.
+func (d DocumentSummary) WithMetadata(includeIncarnation bool) DocumentMetadataSummary {
+	summary := DocumentMetadataSummary{DocumentSummary: d, Metadata: d.Metadata}
+	if len(summary.Metadata) == 0 {
+		summary.Metadata = json.RawMessage(`{}`)
+	}
+	if includeIncarnation {
+		summary.Incarnation = d.Incarnation
+	}
+	return summary
+}
+
+// MarshalJSON encodes the metadata alongside the standard summary fields.
+func (d DocumentMetadataSummary) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		documentSummaryJSON
+		Incarnation string          `json:"incarnation,omitempty"`
+		Metadata    json.RawMessage `json:"metadata"`
+	}{d.jsonFields(), d.Incarnation, d.Metadata})
+}
+
 // DocumentLister supports ordered document inventory and status lookups.
 type DocumentLister interface {
 	StreamDocuments(context.Context, func(DocumentSummary) error) error
@@ -69,6 +99,13 @@ type DocumentLister interface {
 // DocumentIncarnationLister provides a summary projection that reads document incarnations.
 type DocumentIncarnationLister interface {
 	WithDocumentIncarnations() DocumentLister
+}
+
+// DocumentMetadataLister provides a summary projection that reads stored metadata.
+// It keeps an incarnation projection that is already selected. A page can hold
+// fewer documents than the limit without being the last one.
+type DocumentMetadataLister interface {
+	WithDocumentMetadata() DocumentLister
 }
 
 // CollectionDocumentLister applies a collection predicate before ordering and pagination.

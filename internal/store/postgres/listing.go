@@ -12,14 +12,24 @@ import (
 const summaryColumns = `id::text, doc_type, collection, s3_key, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, last_error, COALESCE(index_visibility,'unknown'), index_visibility_observed_at,
 	COALESCE((SELECT coverage FROM document_pdf_extractions WHERE document_id=documents.id),'')`
 
+// metadataColumn replaces a stored value that is not an object with an empty object.
+const metadataColumn = `CASE WHEN jsonb_typeof(metadata)='object' THEN metadata ELSE '{}'::jsonb END`
+
+// maxMetadataPageBytes limits the metadata text of one page.
+const maxMetadataPageBytes = 8 << 20
+
 var (
-	_ domain.DocumentLister       = (*Client)(nil)
-	_ domain.ScopedDocumentLister = (*Client)(nil)
+	_ domain.DocumentLister         = (*Client)(nil)
+	_ domain.ScopedDocumentLister   = (*Client)(nil)
+	_ domain.DocumentMetadataLister = (*Client)(nil)
+	_ domain.DocumentMetadataLister = documentLister{}
 )
 
 type documentLister struct {
 	pool               *Pool
 	includeIncarnation bool
+	includeMetadata    bool
+	metadataPageBytes  int
 }
 
 // WithDocumentIncarnations returns a lister with the historical UUID fallback.
@@ -27,11 +37,26 @@ func (c *Client) WithDocumentIncarnations() domain.DocumentLister {
 	return documentLister{pool: c.Pool, includeIncarnation: true}
 }
 
+// WithDocumentMetadata returns a lister that also reads the stored metadata.
+func (c *Client) WithDocumentMetadata() domain.DocumentLister {
+	return documentLister{pool: c.Pool}.WithDocumentMetadata()
+}
+
+func (c documentLister) WithDocumentMetadata() domain.DocumentLister {
+	c.includeMetadata = true
+	c.metadataPageBytes = maxMetadataPageBytes
+	return c
+}
+
 func (c documentLister) columns() string {
+	columns := summaryColumns
 	if c.includeIncarnation {
-		return summaryColumns + `, COALESCE(incarnation,id)::text`
+		columns += `, COALESCE(incarnation,id)::text`
 	}
-	return summaryColumns
+	if c.includeMetadata {
+		columns += `, ` + metadataColumn
+	}
+	return columns
 }
 
 func (c documentLister) scanDocumentSummary(row pgx.Row) (*domain.DocumentSummary, error) {
@@ -39,6 +64,9 @@ func (c documentLister) scanDocumentSummary(row pgx.Row) (*domain.DocumentSummar
 	dest := []any{&doc.ID, &doc.DocType, &doc.Collection, &doc.S3Key, &doc.Status, &doc.ChunkCount, &doc.FileName, &doc.FileType, &doc.CreatedAt, &doc.UpdatedAt, &doc.CompletedAt, &doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage}
 	if c.includeIncarnation {
 		dest = append(dest, &doc.Incarnation)
+	}
+	if c.includeMetadata {
+		dest = append(dest, (*[]byte)(&doc.Metadata))
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -101,6 +129,8 @@ func (c documentLister) ListDocumentsPage(ctx context.Context, after string, lim
 	return c.ListDocumentsPageInCollection(ctx, after, limit, "")
 }
 
+// ListDocumentsPageInCollection ends a metadata page early once its metadata
+// text reaches metadataPageBytes.
 func (c documentLister) ListDocumentsPageInCollection(ctx context.Context, after string, limit int, collection string) ([]domain.DocumentSummary, error) {
 	query := `SELECT ` + c.columns() + ` FROM documents WHERE status <> 'deleting' AND ($1::text = '' OR id > NULLIF($1::text, '')::uuid)`
 	args := []any{after, limit}
@@ -114,13 +144,18 @@ func (c documentLister) ListDocumentsPageInCollection(ctx context.Context, after
 	}
 	defer rows.Close()
 	docs := make([]domain.DocumentSummary, 0)
+	size := 0
 	for rows.Next() {
 		doc, err := c.scanDocumentSummary(rows)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: scan document summary: %w", err)
 		}
 		docs = append(docs, *doc)
+		if size += len(doc.Metadata); c.includeMetadata && size >= c.metadataPageBytes {
+			break
+		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("postgres: list documents page: %w", err)
 	}
