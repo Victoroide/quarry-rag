@@ -821,7 +821,7 @@ Run a compatible rerank server and set `RERANK_BASE_URL` and `RERANK_MODEL`. It 
 `SYNTHESIS_MAX_OUTPUT_TOKENS` caps output tokens per answer on Bedrock and OpenAI-compatible servers. Reasoning models spend part — or all — of this budget on reasoning; if no text is emitted, the query fails (outside grants mode, the log names the limit). Answers truncated by the limit end with `finish_reason` `max_tokens` (see [POST /query](api.md#post-query)). Raise the limit for reasoning models after checking:
 
 - **Model maximums**: Every model [`SYNTHESIS_MODEL`](configuration.md#environment-variables) can route to must accept the value. A provider can refuse a limit above the model's maximum, or an input and limit that together exceed its context window; the query then returns [`model_rejected`](api.md#post-query). [Strict synthesis budgets](configuration.md#strict-synthesis-budgets) validate the maximum at startup.
-- **Timeouts**: Raise `SYNTHESIS_TIMEOUT` and `QUERY_TIMEOUT` for longer generations or queries fail with `timeout`.
+- **Timeouts**: Raise `SYNTHESIS_TIMEOUT` and `QUERY_TIMEOUT` for longer generations or queries fail with `timeout`. The Go client and `quarry-mcp` stop after 90 seconds by default, so [raise their limit](configuration.md#mcp-server-environment) as well.
 - **Cost and quota**: Providers bill generated tokens including reasoning; Bedrock reserves the whole limit against token quota at request start, reducing parallel query capacity.
 
 ### AWS S3 Original File Storage

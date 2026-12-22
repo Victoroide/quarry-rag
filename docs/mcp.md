@@ -107,7 +107,9 @@ Pass `client.WithAcceptLanguage` to `Query` to choose the language of the [no-ev
 
 JSON HTTP failures return `*client.APIError` with status, service error code, extraction code, request ID and retry guidance. An `error` event is passed to the callback and then returned as `*client.StreamError` with its category, message and request ID. Unknown event types are ignored; malformed events, events before `context`, duplicate `context` events, frames over 8 MiB and a stream that ends without `done` return errors.
 
-The package does not log or retry requests. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload.
+The package does not log or retry requests. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload. `IngestFile` can return while the reader is still in use, so open the source again for a new attempt instead of rewinding it.
+
+The client stops after 90 seconds by default. Set `client.WithTimeout` by the same rule as [`QUARRY_TIMEOUT`](configuration.md#mcp-server-environment).
 
 Set `IngestRequest.Collection` for JSON ingestion or `FileUpload.Collection` for multipart uploads. Both `ListDocuments` and `GetDocument` return the stored label in `DocumentSummary.Collection`. Set `QueryRequest.Collection` or `ListOptions.Collection` to restrict a query or listing to one collection. Set `QueryRequest.DocumentSetID` to select documents through a [document set](api.md#document-sets). This helper accepts text and returns its initial ingestion summary:
 

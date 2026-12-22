@@ -344,6 +344,8 @@ The local stdio command reads these variables separately from the HTTP service. 
 | `QUARRY_TIMEOUT` | `90s` | Duration, 1s to 10m. HTTP request timeout, including upload and response transfer. |
 | `QUARRY_URL` | Required | HTTP API base address (absolute HTTP/HTTPS, or `host:port` for plain HTTP); no credentials, query or fragment; path prefix preserved. |
 
+Keep `QUARRY_TIMEOUT` above `QUERY_QUEUE_TIMEOUT + QUERY_TIMEOUT` of the service. Otherwise a slow question always ends with `request timed out`, and each new try starts the same work at the model provider again. `QUARRY_TIMEOUT` cannot exceed 10 minutes, so the sum must stay below that for MCP clients.
+
 `QUARRY_MCP_FILE_ROOTS` resolves both roots and file paths through symlinks. Only regular files with `.pdf`, `.docx`, `.doc`, `.txt`, `.md` or `.markdown` extensions are accepted, case-insensitively.
 
 `QUARRY_MCP_READ_ONLY` is parsed with Go's `strconv.ParseBool` and accepts only `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false` and `False`.
