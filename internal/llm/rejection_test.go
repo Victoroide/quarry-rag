@@ -367,6 +367,46 @@ func TestBedrockRejected(t *testing.T) {
 	}
 }
 
+func TestBedrockThrottled(t *testing.T) {
+	response := func(status int, cause error) error {
+		return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: cause}
+	}
+	coded := func(code string) error { return &smithy.GenericAPIError{Code: code} }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain", errors.New("plain"), false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"throttling", coded("ThrottlingException"), true},
+		{"quota", coded("ServiceQuotaExceededException"), true},
+		{"too many requests", coded("TooManyRequestsException"), true},
+		{"model not ready", coded("ModelNotReadyException"), true},
+		{"unavailable", coded("ServiceUnavailableException"), true},
+		{"wrapped", fmt.Errorf("stream: %w", coded("ThrottlingException")), true},
+		{"quota at 400", response(400, coded("ServiceQuotaExceededException")), true},
+		{"429 without a code", response(429, errors.New("busy")), true},
+		{"503 without a code", response(503, errors.New("down")), true},
+		{"validation", response(400, coded("ValidationException")), false},
+		{"denied", response(403, coded("AccessDeniedException")), false},
+		{"408", response(408, coded("ModelTimeoutException")), false},
+		{"424", response(424, coded("ModelErrorException")), false},
+		{"500", response(500, coded("InternalServerException")), false},
+		{"502", response(502, errors.New("gateway")), false},
+		{"504", response(504, errors.New("gateway")), false},
+		{"no answer", response(0, errors.New("connection refused")), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, BedrockThrottled(tc.err))
+			if tc.err != nil {
+				require.False(t, BedrockThrottled(domain.CredentialsUnavailable(tc.err)), "the answer of a credential service is not Bedrock's")
+			}
+		})
+	}
+}
+
 // A credential service answers inside the Bedrock call's error chain. Its answer
 // is neither a refusal nor a failure of Bedrock.
 func TestCredentialFailuresAreNotBedrockAnswers(t *testing.T) {

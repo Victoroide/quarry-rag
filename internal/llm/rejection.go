@@ -54,6 +54,30 @@ func BedrockFailed(err error) bool {
 	return errors.As(err, &response) && !errors.Is(err, domain.ErrEvidenceCheck) && !errors.Is(err, domain.ErrCredentialsUnavailable)
 }
 
+// BedrockThrottled reports whether Bedrock is at capacity, over a quota or not
+// ready yet, so that a later identical request can pass. A response stream reports
+// this as an event without a status, and an exhausted quota can come with status
+// 400, so the error code decides as well. The answer of a credential service is not
+// Bedrock's.
+func BedrockThrottled(err error) bool {
+	if errors.Is(err, domain.ErrCredentialsUnavailable) {
+		return false
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException", "ModelNotReadyException", "ServiceUnavailableException":
+			return true
+		}
+	}
+	var response *smithyhttp.ResponseError
+	if !errors.As(err, &response) {
+		return false
+	}
+	code := response.HTTPStatusCode()
+	return code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable
+}
+
 // BedrockRejected reports whether Bedrock refused the request itself. A response
 // stream carries a validation error as an event, without an HTTP status.
 // Throttling, quota and aborted-request errors can come with status 400 and are
