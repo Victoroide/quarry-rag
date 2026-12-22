@@ -83,7 +83,7 @@ func matchDocumentName(query string, previews map[string]string, order []string)
 	if match.DocumentID != "" || match.Ambiguous || match.Negated {
 		return match
 	}
-	words := capitalisedNameWords(query)
+	words := capitalisedNameWords(query, titles)
 	if len(words) == 0 {
 		return match
 	}
@@ -121,29 +121,110 @@ func matchDocumentName(query string, previews map[string]string, order []string)
 
 // capitalisedNameWords returns the normalized query words whose capital letter
 // marks a name. The first word of a sentence and a query without lower-case
-// letters are capitalised for other reasons.
-func capitalisedNameWords(query string) map[string]bool {
+// letters are capitalised for other reasons, and so are the nouns of a German
+// question.
+func capitalisedNameWords(query string, titles map[string]string) map[string]bool {
 	if !strings.ContainsFunc(query, unicode.IsLower) {
 		return nil
 	}
 	words := make(map[string]bool)
+	language := questionLanguage{titles: titles}
 	for line := range strings.Lines(query) {
 		startsSentence := true
+		beforeQuote, inQuote := language.functionWords, false
+		previous := ""
 		for _, field := range strings.Fields(line) {
 			startsSentence = startsSentence || strings.HasPrefix(field, "¿") || strings.HasPrefix(field, "¡")
+			if first, _ := utf8.DecodeRuneInString(field); !inQuote && strings.ContainsRune("\"'“„«‘‚", first) {
+				beforeQuote, inQuote = language.functionWords, true
+			}
 			word := cleanEntityWord(trimSurroundingPunct(field))
-			if word == "" {
-				continue
-			}
-			if !startsSentence && isCapitalised(word) && utf8.RuneCountInString(word) > 2 {
-				if tokens := tokenizeForEvidenceEntity(word); len(tokens) == 1 && !nameConnectors[tokens[0].norm] {
-					words[tokens[0].norm] = true
+			if word != "" {
+				normalized := ""
+				if tokens := tokenizeForEvidenceEntity(word); len(tokens) == 1 {
+					normalized = tokens[0].norm
 				}
+				switch {
+				case normalized == "":
+				case !isCapitalised(word) || startsSentence && strings.ContainsFunc(word, unicode.IsLower):
+					language.add(previous, normalized)
+				case !startsSentence && utf8.RuneCountInString(word) > 2 && !nameConnectors[normalized]:
+					words[normalized] = true
+				}
+				previous = normalized
+				startsSentence = strings.ContainsAny(field[strings.LastIndex(field, word)+len(word):], ".?!:。！？：")
 			}
-			startsSentence = strings.ContainsAny(field[strings.LastIndex(field, word)+len(word):], ".?!:。！？：")
+			// A quotation can be in another language than the question.
+			if last, _ := utf8.DecodeLastRuneInString(strings.TrimRight(field, ".,;:!?")); inQuote && strings.ContainsRune("\"'”“»’‘", last) {
+				language.functionWords, inQuote = beforeQuote, false
+			}
 		}
 	}
+	if language.german > language.other {
+		return nil
+	}
 	return words
+}
+
+// germanFunctionWords tell a German question from the other languages. The words
+// of sharedFunctionWords are also English, Spanish or Portuguese and tell nothing.
+var germanFunctionWords = foldedWords(
+	"der", "die", "den", "dem", "das", "ein", "eine", "einem", "einen", "einer", "eines",
+	"kein", "keine", "keinen", "keinem", "keiner", "dieser", "diese", "dieses", "diesen", "diesem",
+	"ist", "sind", "wird", "werden", "wurde", "wurden", "habe", "haben", "habt", "gibt",
+	"kann", "können", "darf", "dürfen", "muss", "müssen", "soll", "sollen", "sollte",
+	"und", "oder", "aber", "nicht", "auch", "wenn", "dass", "weil",
+	"für", "mit", "auf", "bei", "beim", "zu", "zum", "zur", "vom", "im", "ins", "nach", "aus", "über",
+	"unter", "durch", "gegen", "ohne", "seit", "zwischen",
+	"wie", "wann", "wer", "wem", "wen", "wo", "woher", "wohin", "warum", "wieso", "weshalb", "wieviel",
+	"welche", "welcher", "welches", "welchen", "welchem",
+	"ich", "wir", "ihr", "sie", "mir", "mich", "euch", "mein", "meine", "meinen", "unser", "unsere")
+
+var sharedFunctionWords = foldedWords("in", "an", "am", "was", "es")
+
+// otherFunctionWords outweigh the German words that are also Portuguese ("das"),
+// Danish, Norwegian and Swedish ("den", "der") or Dutch ("die", "wie").
+var otherFunctionWords = foldedWords(
+	"o", "os", "em", "na", "nas", "nos", "dos", "ao", "aos", "com", "uma",
+	"det", "og", "och", "som", "til", "på", "av", "af", "med", "har", "ved", "vid", "i",
+	"hva", "hvad", "hvem", "hvor", "vad", "vem", "hur",
+	"het", "een", "met", "voor", "naar", "op", "wat", "hoe")
+
+type functionWords struct{ german, other int }
+
+// questionLanguage counts the function words of a question.
+type questionLanguage struct {
+	functionWords
+	titles     map[string]string
+	titleWords map[string]bool // German function words of the titles after their previous word
+}
+
+func (l *questionLanguage) add(previous, word string) {
+	switch {
+	case sharedFunctionWords[word]:
+	case germanFunctionWords[word]:
+		// "Garantie für" in a title is a name in every language.
+		if !l.inTitle(previous, word) {
+			l.german++
+		}
+	case isFunctionWord(word) || otherFunctionWords[word]:
+		l.other++
+	}
+}
+
+func (l *questionLanguage) inTitle(previous, word string) bool {
+	if l.titleWords == nil {
+		l.titleWords = make(map[string]bool)
+		for _, title := range l.titles {
+			tokens := tokenizeForEvidenceEntity(title)
+			for i := 1; i < len(tokens); i++ {
+				if germanFunctionWords[tokens[i].norm] {
+					l.titleWords[tokens[i-1].norm+" "+tokens[i].norm] = true
+				}
+			}
+		}
+	}
+	return l.titleWords[previous+" "+word]
 }
 
 // EntityMatch summarizes evidence-mode entity matching across visible candidate previews.
@@ -428,7 +509,7 @@ func otherNameBefore(query []entityQueryToken, title []string, qStart, tStart in
 	return !same
 }
 
-// isFunctionWord reports the words that belong to no name.
+// isFunctionWord reports the English and Spanish words that belong to no name.
 func isFunctionWord(word string) bool {
 	return stopWords[word] || evidenceStopWords[word] || determiners[word] || nameConnectors[word] ||
 		transparentTokens[word] || objectLinkers[word] || objectBoundaries[word]
