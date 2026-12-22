@@ -11,7 +11,7 @@ In `AUTHZ_MODE=grants`, all six data routes (`POST /ingest`, `POST /query`, `GET
 - Must be an RFC 9068 access token with `at+jwt` media type, an RS256 signature, a local `kid`, and compact size of at most 8 KiB.
 - Must match the configured issuer exactly and carry the configured audience as a string or a single-element array.
 - Must include subject, client ID, token ID, issued-at, and expiry claims with a positive lifetime of at most 5 minutes.
-- Admission checks allow up to 30 seconds of clock skew and honor `nbf` when present; disclosure checks use exact expiry without skew. One valid token can serve multiple requests.
+- The issue time and, when present, `nbf` can be up to 30 seconds in the future. Expiry is always exact: a token is refused from its `exp` on, at admission and before each disclosure. Neither rule has a setting, so keep the clocks of the issuer and the service synchronized. One valid token can serve multiple requests.
 - Reserve the Quarry audience for delegated subject tokens at the issuer, exclude client-credentials grants from issuing tokens for it, and keep issuer subject identifiers stable.
 
 ### Trust key file
