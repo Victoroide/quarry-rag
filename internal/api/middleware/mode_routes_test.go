@@ -183,6 +183,7 @@ func TestGrantsModeRoutesKeepTheirAnswer(t *testing.T) {
 		wantWarn string
 	}{
 		{"mode unreadable", nil, "read corpus authorization mode"},
+		{"principal lookup and audit fail", errOutage, "record security audit event"},
 	} {
 		t.Run(outage.name, func(t *testing.T) {
 			logs := captureWarnings(t)
