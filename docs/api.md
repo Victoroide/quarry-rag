@@ -770,7 +770,7 @@ Returns one document summary with the fields described above. Poll this endpoint
 - **Auth**: Required (`X-Service-Token`)
 - **Response**: The document summary object (200 OK)
 
-Use `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_coverage=true` and `include_metadata=true` as for [inventory](#get-documents). The Go client reads any combination of the first three with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, use `ListOptions.IncludePDFCoverage` with either list method. The MCP tools `quarry_get_document` and `quarry_list_documents` accept the first three as arguments. Older servers may omit these optional fields.
+Use `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_coverage=true` and `include_metadata=true` as for [inventory](#get-documents). The Go client reads any combination of the four with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, set `ListOptions.IncludeIndexVisibility`, `IncludePDFCoverage` or `IncludeMetadata` with either list method. The MCP tool `quarry_get_document` accepts all four arguments; `quarry_list_documents` accepts the first three. Older servers may omit these optional fields.
 
 | Status | Error Category | Condition |
 |---|---|---|
