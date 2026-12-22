@@ -1,14 +1,32 @@
 package middleware
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/tracing"
+)
+
+const (
+	// modeFailureLogInterval spaces the lines of one modeFailureLog, because an
+	// outage refuses every request for the same cause.
+	modeFailureLogInterval = 10 * time.Second
+	// storeRetryAfterSeconds is the delay other document store failures announce.
+	storeRetryAfterSeconds = "30"
 )
 
 // RequireAuthzMode refuses traffic whenever the corpus authorization mode
-// recorded in PostgreSQL disagrees with expected or cannot be verified.
+// recorded in PostgreSQL disagrees with expected or cannot be verified. When the
+// mode cannot be read, only expected selects the answer: service mode names the
+// document store, and every other value reports unavailable authorization.
 func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http.HandlerFunc) http.HandlerFunc {
+	// A caller that left ends its own read, so its line must not take the place of
+	// the line that names the cause of an outage.
+	var failures, departed modeFailureLog
 	return func(w http.ResponseWriter, r *http.Request) {
 		if expected == "grants" {
 			w.Header().Set("Cache-Control", "private, no-store")
@@ -24,7 +42,18 @@ func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http
 		actual, err := reader.CorpusAuthzMode(r.Context())
 		if err != nil {
 			w.Header().Set("Cache-Control", "private, no-store")
-			subjectUnavailable(w)
+			failureLog := &failures
+			if r.Context().Err() != nil {
+				failureLog = &departed
+			}
+			if expected != "service" {
+				failureLog.record(tracing.WithRedactIdentifiers(r.Context(), true), err)
+				subjectUnavailable(w)
+				return
+			}
+			failureLog.record(r.Context(), err)
+			w.Header().Set("Retry-After", storeRetryAfterSeconds)
+			writeJSONErr(w, http.StatusServiceUnavailable, "unavailable", "document store unavailable")
 			return
 		}
 		if actual != expected {
@@ -34,4 +63,26 @@ func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http
 		}
 		next(w, r)
 	}
+}
+
+// modeFailureLog logs at most one failed mode read per interval and counts the
+// failures in between.
+type modeFailureLog struct {
+	mu         sync.Mutex
+	next       time.Time
+	suppressed int
+}
+
+func (l *modeFailureLog) record(ctx context.Context, err error) {
+	l.mu.Lock()
+	now := time.Now()
+	if now.Before(l.next) {
+		l.suppressed++
+		l.mu.Unlock()
+		return
+	}
+	suppressed := l.suppressed
+	l.next, l.suppressed = now.Add(modeFailureLogInterval), 0
+	l.mu.Unlock()
+	slog.WarnContext(ctx, "read corpus authorization mode", "error", tracing.ErrorForTelemetry(ctx, err), "suppressed", suppressed)
 }

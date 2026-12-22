@@ -279,7 +279,7 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
         '503':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/RetryableError'
           description: Inventory unavailable, including four consecutive caller policy mismatches before the response starts.
   /documents/{doc_id}:
     parameters:
@@ -319,7 +319,7 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
         '503':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/RetryableError'
           description: Status unavailable, including four consecutive caller policy mismatches in grants mode.
     delete:
       operationId: deleteDocument
@@ -576,7 +576,7 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
         '503':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/RetryableError'
   /deletion-mode:
     parameters:
       - $ref: '#/components/parameters/RequestID'

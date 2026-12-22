@@ -52,6 +52,8 @@ When `AUTHZ_MODE=grants`, all these routes except `GET /deletion-mode` enforce t
 - Send `Cache-Control: private, no-store` on every response.
 - Return `422 scope_too_large` on `POST /query` when a membership-filtered store scope exceeds `MAX_ALLOWED_DOCUMENT_IDS`.
 
+In service mode, all these routes except `GET /deletion-mode` return `503` `unavailable` with `document store unavailable` and `Retry-After: 30` while the service cannot read the authorization mode from PostgreSQL. The credentials are not the cause: repeat the same request when the database is reachable again. The server log names the cause.
+
 The `GET /livez`, `GET /readyz` and `GET /health` endpoints need no authentication. To change service tokens without downtime, follow [Service Token Rotation](deployment.md#service-token-rotation).
 
 See [subject identity](grant-catalog.md#subject-identity) and [corpus cutover](grant-catalog.md#corpus-cutover-and-security-audit) for delegated credential details.
@@ -624,6 +626,7 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 | `502 Bad Gateway` | `model_rejected` | Embedding or synthesis provider refused the request | Do not retry until config changes |
 | `502 Bad Gateway` | `synthesis` | Synthesis returned no text, or strict counting failed or exhausted its attempts | Check the [output limit](deployment.md#synthesis-output-limit), or retry |
 | `503 Service Unavailable` | `overloaded` | Query admission exceeded `QUERY_QUEUE_TIMEOUT` | Retry after `Retry-After: 1` |
+| `503 Service Unavailable` | `unavailable` | `document store unavailable`: PostgreSQL cannot be read in service mode; see [authentication](#authentication) | Retry after `Retry-After: 30` |
 | `503 Service Unavailable` | `unavailable` | `authorization unavailable`: grants mode cannot check the authorization, or the vector store cannot confine the search to the scope | Retry later; an unsupported store needs a configuration change |
 | `503 Service Unavailable` | `upstream_throttled` | Upstream throttling or exhausted quota, or an embedding or synthesis provider that is temporarily unavailable or whose model is not ready | Retry after `Retry-After` |
 | `504 Gateway Timeout` | `timeout` | A query, synthesis, search or provider deadline expired; details below | Retry later |
@@ -875,7 +878,7 @@ Additional error details for `DELETE /documents/{doc_id}`:
 - `400` `validation`: Covers an invalid `doc_id`, malformed query string, invalid or duplicate `release_held`, or an empty, repeated or non-canonical `X-Document-Incarnation` on hold release or an activated database.
 - `412` `precondition`: Covers incarnation-qualified deletion before activation, a non-matching incarnation, `release_held=true` targeting a live document, non-offline store, wrong owner or unmatched receipt, or an evaluation fixture.
 - `503` `busy`: Nothing was changed; repeat the same request after `Retry-After: 5`. Guarded ID-only deletions over the replica limit return `too many concurrent deletions; retry later` (see [legacy deletion reservations](deployment.md#legacy-deletion-reservations)).
-- `503` `unavailable`: Nothing was changed. Covers unreadable deletion mode or document store, a replica that does not serve the active vector generation (`Retry-After: 30` when the writer check failed), or a scoped request canceled before commit (`document deletion canceled`).
+- `503` `unavailable`: Nothing was changed. Covers unreadable deletion mode or document store, a replica that does not serve the active vector generation (`Retry-After: 30` when the writer check or the authorization mode read failed), or a scoped request canceled before commit (`document deletion canceled`).
 
 Example:
 
