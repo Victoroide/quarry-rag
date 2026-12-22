@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +40,75 @@ func TestOpenAIProviderWiring(t *testing.T) {
 	result, err := amb.Generate(t.Context(), llm.Request{Model: "chat", Messages: []llm.Message{{Role: "user", Content: []llm.Content{{Text: "synthetic"}}}}})
 	require.NoError(t, err)
 	require.Equal(t, "synthetic", result.Text)
+}
+
+// providerRequest is what a test model server saw of one request.
+type providerRequest struct{ path, authorization string }
+
+// recordingProvider answers embeddings and chat requests and records each one.
+func recordingProvider(t *testing.T) (server *httptest.Server, requests func() []providerRequest) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []providerRequest
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, providerRequest{r.URL.Path, r.Header.Get("Authorization")})
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/embeddings":
+			_, _ = fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0.1]}]}`)
+		case "/chat/completions":
+			_, _ = fmt.Fprint(w, `{"choices":[{"index":0,"message":{"content":"synthetic"},"finish_reason":"stop"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, func() []providerRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]providerRequest(nil), seen...)
+	}
+}
+
+func TestEmbeddingEndpointWiring(t *testing.T) {
+	for _, tc := range []struct {
+		name, embeddingKey string
+		separate           bool
+		wantEmbeddingAuth  string
+	}{
+		{"separate address and key", "embedding-key", true, "Bearer embedding-key"},
+		{"separate address without a key", "", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			embeddings, embeddingRequests := recordingProvider(t)
+			answers, answerRequests := recordingProvider(t)
+			cfg := &config.Config{LLMProvider: "openai", EmbeddingProvider: "openai", OpenAIBaseURL: answers.URL, OpenAIAPIKey: "answer-key",
+				OpenAIEmbeddingBaseURL: embeddings.URL, OpenAIEmbeddingAPIKey: tc.embeddingKey,
+				OpenAIChatModel: "chat", OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 1, EmbedConcurrency: 1, EmbedTimeout: time.Second}
+			emb, err := newEmbeddingProvider(t.Context(), cfg)
+			require.NoError(t, err)
+			_, err = emb.Embed(t.Context(), "synthetic")
+			require.NoError(t, err)
+			amb, err := newSynthesisProvider(t.Context(), cfg)
+			require.NoError(t, err)
+			_, err = amb.Generate(t.Context(), llm.Request{Model: "chat", Messages: []llm.Message{{Role: "user", Content: []llm.Content{{Text: "synthetic"}}}}})
+			require.NoError(t, err)
+			require.Equal(t, []providerRequest{{"/embeddings", tc.wantEmbeddingAuth}}, embeddingRequests())
+			require.Equal(t, []providerRequest{{"/chat/completions", "Bearer answer-key"}}, answerRequests())
+		})
+	}
+
+	t.Run("empty address keeps one endpoint", func(t *testing.T) {
+		server, requests := recordingProvider(t)
+		cfg := &config.Config{LLMProvider: "openai", EmbeddingProvider: "openai", OpenAIBaseURL: server.URL, OpenAIAPIKey: "answer-key",
+			OpenAIChatModel: "chat", OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 1, EmbedConcurrency: 1, EmbedTimeout: time.Second}
+		emb, err := newEmbeddingProvider(t.Context(), cfg)
+		require.NoError(t, err)
+		_, err = emb.Embed(t.Context(), "synthetic")
+		require.NoError(t, err)
+		require.Equal(t, []providerRequest{{"/embeddings", "Bearer answer-key"}}, requests())
+	})
 }
 
 func TestRerankerWiring(t *testing.T) {
