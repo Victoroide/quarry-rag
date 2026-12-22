@@ -27,7 +27,7 @@ type OpenAIEmbedder struct {
 
 // NewOpenAIEmbedder creates an embedder with the configured concurrency and deadline.
 func NewOpenAIEmbedder(cfg *config.Config) (*OpenAIEmbedder, error) {
-	transport, err := llm.NewOpenAIHTTPClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+	transport, err := llm.NewOpenAIHTTPClient(cfg.EmbeddingBaseURL(), cfg.EmbeddingAPIKey())
 	if err != nil {
 		return nil, err
 	}
