@@ -49,6 +49,9 @@ type queryStream struct {
 	qc       *pipeline.QueryContext
 	started  bool
 	writeErr error
+	// refused records a failure of the check before the done frame. The caller
+	// has already recorded every earlier failure.
+	refused func(context.Context, error)
 }
 
 func acceptsQueryStream(r *http.Request) bool {
@@ -137,6 +140,9 @@ func (s *queryStream) event(ctx context.Context, name string, value any) error {
 func (s *queryStream) finish(ctx context.Context, err error) {
 	if err == nil {
 		err = s.done()
+		if err != nil && s.refused != nil {
+			s.refused(ctx, err)
+		}
 	}
 	if err != nil {
 		if !s.started {
