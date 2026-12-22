@@ -79,6 +79,142 @@ When the service does not become healthy, `up --wait` prints only that the conta
 - `invalid connection URI` or `host name lookup failed` means the password has characters that a connection address does not allow. Use a hexadecimal password.
 - `RERANK_MODEL requires RERANK_BASE_URL`, `RERANK_API_KEY requires RERANK_BASE_URL` or `RERANK_MODEL must name a model` means the rerank settings are incomplete. Set the address and the model together; the key needs both.
 
+### Local Model Server
+
+This example runs chat and embeddings on your own machine with Ollama, so documents and questions stay there. One Ollama address serves both `/v1/chat/completions` and `/v1/embeddings`, which matches the single `OPENAI_BASE_URL` the service uses. Any server with those two routes works the same way; [OpenAI-compatible providers](#openai-compatible-providers) lists what the service sends.
+
+| Role | Model | Download | Licence |
+|---|---|---|---|
+| Chat | `qwen3:4b-instruct` | 2.5 GB | Apache-2.0 |
+| Embeddings | `qwen3-embedding:0.6b` | 639 MB | Apache-2.0 |
+| Reranking (optional) | `qwen3-reranker-0.6b-q8_0.gguf` | 639 MB | Apache-2.0 |
+
+Use the `0.6b` tag for embeddings: it returns 1024 values, while the `latest` tag is a larger model. With an 8,192-token context window, the chat model takes about 4 GB of memory and the embedding model about 2 GB.
+
+#### Before you start
+
+- Install Ollama 0.40.25 or later. `ollama --version` must print a version.
+- Docker must be running, and ports 8081 and 11434 must be free.
+- Open two terminals at the repository root, one for Ollama and one for every other command. The commands use `curl`, `openssl` and `python3`.
+
+#### Start the model server
+
+Stop any Ollama server that is already running, such as the Ollama app, because a second server cannot use port 11434 and the first keeps the default context window. In the first terminal, start Ollama with an 8,192-token context window and leave it running. It listens on `127.0.0.1:11434`:
+
+```sh
+OLLAMA_CONTEXT_LENGTH=8192 ollama serve
+```
+
+In the second terminal, pull both models once. `ollama pull` needs the running server:
+
+```sh
+ollama pull qwen3-embedding:0.6b
+ollama pull qwen3:4b-instruct
+```
+
+Check the embedding size, load the chat model and read the context window:
+
+```sh
+curl -s 127.0.0.1:11434/v1/embeddings -H 'Content-Type: application/json' -d '{"model":"qwen3-embedding:0.6b","input":"hello","encoding_format":"float"}' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["data"][0]["embedding"]))'
+curl -s 127.0.0.1:11434/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"qwen3:4b-instruct","messages":[{"role":"user","content":"Reply with one word: ready"}],"max_tokens":16}' > /dev/null
+ollama ps
+```
+
+The first command prints `1024`. `ollama ps` lists `qwen3:4b-instruct` with `8192` in the `CONTEXT` column.
+
+#### Start the stack
+
+Create `.env.local` as described in the [README](../README.md#docker-execution).
+
+**Warning:** The next command deletes the database volume and every document in it. Skip it if you have not started the stack before; run it otherwise, because offline mode keeps data that a model server must not inherit.
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local down -v
+```
+
+Add the model settings. `QUARRY_OPENAI_BASE_URL` keeps its default, and `QUARRY_OPENAI_API_KEY` stays empty because Ollama ignores keys:
+
+```sh
+printf 'QUARRY_FAKE_MODE=false\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' >> .env.local
+docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
+```
+
+Ingest a document, wait until it is `completed`, and ask a question. The first command reads the token from `.env.local`; repeat the list command until `status` is no longer `processing`:
+
+```sh
+TOKEN=$(grep '^QUARRY_SERVICE_TOKEN=' .env.local | cut -d= -f2)
+curl -X POST localhost:8081/ingest -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"content": "The storage engine distributes records across replicated partitions for fault tolerance.", "doc_type": "technical_spec"}'
+curl -s localhost:8081/documents -H "X-Service-Token: $TOKEN"
+curl -X POST localhost:8081/query -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"query": "How does the storage engine achieve fault tolerance?", "mode": "auto"}'
+```
+
+A working setup returns an answer and the ingested chunk in `scored_chunks`. Changing the embedding model, or only its output size, needs new vectors; see [Changing Models or Vector Stores](#changing-models-or-vector-stores). If a step fails, see [Troubleshooting](#troubleshooting). When you are done, see [Stop and clean up](#stop-and-clean-up).
+
+#### Context length
+
+Ollama picks its default context window from the memory available to the GPU: 4,096 tokens below 24 GiB, 32k from 24 to 48 GiB and 256k above. A query that fills the default excerpt budget sent about 2,500 input tokens, and the output limit, at least 1,024 tokens, comes on top. That fits in 4,096 with a margin of about 600 tokens; a raised budget or a longer question does not. A prompt that does not fit is rejected with HTTP 400, not truncated, and the service maps a 400 from the chat server to `model_rejected`.
+
+The stack keeps the defaults of `SYNTHESIS_CONTEXT_TOKENS` and `SYNTHESIS_MAX_OUTPUT_TOKENS`. A service started without the stack can raise them, and the window must then grow with them.
+
+#### What listens where
+
+**Warning:** The Ollama documentation states that its local API needs no authentication, and the API includes routes that pull, copy and delete models. Setting `OLLAMA_HOST` to an address beyond loopback, such as `0.0.0.0`, lets anyone who can reach the port run your models and change the model store; `SERVICE_TOKEN` protects only the service routes. Bind to the one address you need and keep the port off shared networks.
+
+- Ollama listens on `127.0.0.1:11434` unless `OLLAMA_HOST` says otherwise. The Compose stack reaches it through `host.docker.internal`, which the Compose file maps to the host; Docker Desktop on macOS connected to a server bound to loopback only.
+- On Docker Engine for Linux, the Docker documentation says `host-gateway` resolves by default to the IPv4 address of the default bridge. A server bound to loopback only does not listen there, so the stack cannot reach it until Ollama listens on an address the container can reach. This guide does not cover that setup.
+- A service started from source listens on every network interface of the machine on `SERVER_PORT` unless [`SERVER_HOST`](configuration.md#environment-variables) names one address. Set `SERVER_HOST=127.0.0.1` for local connections only; in a container leave it empty.
+
+The stack always requires `QUARRY_SERVICE_TOKEN`. In a service started from source, an empty token list leaves the routes open in offline mode; see [Authorization and Tokens](configuration.md#authorization-and-tokens).
+
+#### Reranking
+
+Ollama documents no reranking endpoint. A llama.cpp server can rerank with a reranking model. Install llama.cpp release b13604 or later, which provides `llama-server`, and keep port 8082 free. Download `qwen3-reranker-0.6b-q8_0.gguf` into an empty directory from the `Qwen3-Reranker-0.6B-Q8_0-GGUF` repository of ggml-org on Hugging Face, a conversion of Qwen3-Reranker-0.6B. In a third terminal, start the server from that directory:
+
+```sh
+llama-server -m qwen3-reranker-0.6b-q8_0.gguf --rerank --host 127.0.0.1 --port 8082 -c 4096 -np 1
+```
+
+`-c 4096` is the context in tokens and `-np 1` gives the one slot all of it; a question and a chunk must fit. On Linux a server bound to `127.0.0.1` is not reachable from the container. It has no key unless you pass `--api-key`, so do not bind it to `0.0.0.0` on a shared network.
+
+In the second terminal, pass the address and model name to the stack and recreate the service. `llama-server` ignores the model name, but the service requires one:
+
+```sh
+printf 'QUARRY_RERANK_BASE_URL=http://host.docker.internal:8082/v1\nQUARRY_RERANK_MODEL=qwen3-reranker-0.6b\n' >> .env.local
+docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
+```
+
+In that terminal, ingest a second document and repeat the query:
+
+```sh
+curl -X POST localhost:8081/ingest -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"content": "Each partition keeps copies on three nodes, so one failed node loses no data.", "doc_type": "technical_spec"}'
+curl -s localhost:8081/documents -H "X-Service-Token: $TOKEN"
+curl -X POST localhost:8081/query -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"query": "How does the storage engine achieve fault tolerance?", "mode": "auto"}'
+```
+
+Every chunk in `scored_chunks` carries a `rerank_score`. If the rerank server fails, the query still answers in retrieval order without scores. A bidirectional-encoder reranker such as bge-reranker-v2-m3 must also fit the whole prompt within `--ubatch-size`; the llama.cpp server documentation says causal decoder rerankers, like this one, have no such limit.
+
+#### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| A document ends `failed` with `unexpected dimensions or response cardinality`; queries return HTTP 500; or the service restarts with `embedding dimension mismatch` | `QUARRY_EMBEDDING_DIMENSIONS` differs from the size the model returns, and the database keeps the size of its first start | Append `QUARRY_EMBEDDING_DIMENSIONS=1024` to `.env.local`, run `down -v`, then `up -d --wait`, and ingest again |
+| Chunks in `scored_chunks` have no `rerank_score` | The rerank server is stopped or unreachable, or `-c` is below the token count of the longest question and chunk pair | Run `logs app` and find `reranking failed; retaining vector order`; `http_status` is the server's refusal, none means no connection. Start the server or raise `-c` |
+| Query returns `model_failed` (HTTP 502); a document ends `failed` with `openai: HTTP request failed` | The model server is not running or the service cannot reach it | Start Ollama as in [Start the model server](#start-the-model-server), then run `curl -s 127.0.0.1:11434/api/version` on the host |
+| Query returns `model_rejected`; the Ollama log shows `exceeds the available context size` | The prompt does not fit the context window, for example after raising `SYNTHESIS_CONTEXT_TOKENS` | Raise `OLLAMA_CONTEXT_LENGTH` and restart Ollama |
+| Query returns `model_rejected`; the Ollama log shows `404` for `/v1/chat/completions` | A model name in `.env.local` is mistyped or not pulled | Run `ollama list`, set both model names to match it and run `up -d --wait` |
+| The first request after a pause is slow or times out | Ollama unloads idle models after 5 minutes and loads them again on the next request | Set `OLLAMA_KEEP_ALIVE`. Without the stack, raise `EMBED_TIMEOUT` and keep `SYNTHESIS_TIMEOUT` below `QUERY_TIMEOUT`; see [Environment Variables](configuration.md#environment-variables) |
+
+#### Stop and clean up
+
+**Warning:** The first command deletes the database volume, every document in it and the image the stack built. The PostgreSQL image stays, because the tests of this repository use it.
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local down -v --rmi local
+ollama rm qwen3-embedding:0.6b qwen3:4b-instruct
+rm .env.local
+```
+
+Run `ollama rm` while Ollama still runs. Then press Ctrl-C in the terminals of the rerank server and of Ollama, and quit the Ollama app if you use it. Delete the directory with the rerank model file by hand. This frees about 3 GB for the Ollama models and 639 MB for the rerank file.
 ---
 
 ## Releases

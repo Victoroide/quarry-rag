@@ -99,6 +99,8 @@ To use an OpenAI-compatible model server on the host, first remove the volume wi
 
 If the service does not become healthy, or you change the database password later, see [Local Compose stack](docs/deployment.md#local-compose-stack).
 
+For a complete setup with chat and embeddings on this machine, see [Local Model Server](docs/deployment.md#local-model-server).
+
 To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker-compose up --build -d`.
 
 ## Usage
