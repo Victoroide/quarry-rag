@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -337,6 +338,8 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 	if err == nil || errors.Is(err, domain.ErrJobNotOwned) {
 		return
 	}
+	// The compensation can outlast the deadline of the job, so the cause is taken before it.
+	cause := w.attemptCause(ctx, err)
 	if w.hostedManifestEnabled() {
 		w.compensateDeleted(parent, job, ic.Chunks)
 	}
@@ -349,7 +352,7 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 		owned, confirmErr := w.store.HeartbeatJob(confirmCtx, job, w.opts.Lease)
 		confirmCancel()
 		if confirmErr != nil || !owned {
-			w.logStateError(confirmCtx, job, confirmErr)
+			w.logStateError(confirmCtx, job, confirmErr, cause)
 			if w.hostedManifestEnabled() {
 				w.compensateDeleted(parent, job, ic.Chunks)
 			}
@@ -368,7 +371,7 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 		}
 		stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer stateCancel()
-		message := err.Error()
+		message := cause.Error()
 		switch {
 		case errors.Is(err, ocr.ErrNoText):
 			message = ocr.ErrNoText.Error()
@@ -376,7 +379,10 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 			message = domain.ErrPDFOCRExpired.Error()
 		}
 		failErr := w.store.FailJob(stateCtx, job, message)
-		w.recordOutcome(stateCtx, job, "failed", failErr)
+		w.recordOutcome(stateCtx, job, "failed", failErr, cause)
+		if failErr == nil {
+			w.logAttemptEnd(stateCtx, job, slog.LevelError, "ingestion failed", cause)
+		}
 		if w.hostedManifestEnabled() && errors.Is(failErr, domain.ErrJobNotOwned) {
 			w.compensateDeleted(parent, job, ic.Chunks)
 		}
@@ -392,20 +398,78 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 	wait := domain.ThrottledWait(err)
 	delay = max(min(delay, 5*time.Minute), min(wait, maxThrottledDelay))
 	delay += time.Duration(rand.Int64N(int64(time.Second) + 1)) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
-	if wait > 0 {
-		attrs := []any{"delay_ms", delay.Milliseconds(), "provider_wait_ms", wait.Milliseconds(), "attempt", job.Attempts}
-		if !tracing.RedactIdentifiers(stateCtx) {
-			attrs = append(attrs, "document_id", job.Document.ID)
+	retryErr := w.store.RetryJob(stateCtx, job, delay, cause.Error())
+	w.recordOutcome(stateCtx, job, "retried", retryErr, cause)
+	if retryErr == nil {
+		attrs := []any{"delay_ms", delay.Milliseconds()}
+		if wait > 0 {
+			attrs = append(attrs, "provider_wait_ms", wait.Milliseconds())
 		}
-		slog.WarnContext(stateCtx, "embedding provider asked for a wait", attrs...)
+		w.logAttemptEnd(stateCtx, job, slog.LevelWarn, "ingestion attempt failed, retry scheduled", cause, attrs...)
 	}
-	w.recordOutcome(stateCtx, job, "retried", w.store.RetryJob(stateCtx, job, delay, err.Error()))
+}
+
+// jobTimeoutReasonPrefix starts the reason of an attempt that the time limit of the job ended.
+const jobTimeoutReasonPrefix = "ingestion did not finish within INGEST_JOB_TIMEOUT ("
+
+// jobTimeoutError is the reason of an attempt that the job's own time limit ended. It keeps the
+// deadline in its chain, so redacted telemetry still classifies it as a timeout.
+type jobTimeoutError struct {
+	limit time.Duration
+	cause error
+}
+
+func (e *jobTimeoutError) Error() string {
+	return fmt.Sprintf("%s%s): %s", jobTimeoutReasonPrefix, e.limit, e.cause)
+}
+
+func (e *jobTimeoutError) Unwrap() []error { return []error{context.DeadlineExceeded, e.cause} }
+
+// JobTimeoutReason returns the reason stored for an attempt that cause ended after limit.
+func JobTimeoutReason(limit time.Duration, cause error) error {
+	return &jobTimeoutError{limit: limit, cause: cause}
+}
+
+// WithoutJobTimeoutReason returns the stored reason without the text that names the time limit of
+// the job, so a reader can classify the error that the attempt ended with.
+func WithoutJobTimeoutReason(reason string) string {
+	rest, found := strings.CutPrefix(reason, jobTimeoutReasonPrefix)
+	if !found {
+		return reason
+	}
+	if _, cause, ok := strings.Cut(rest, "): "); ok {
+		return cause
+	}
+	return reason
+}
+
+// attemptCause returns the error to record for a failed attempt. When the time limit of the job
+// ended the attempt, the reason names that setting instead of a bare "context deadline exceeded".
+// A provider that asked for a wait longer than the time left ends the attempt before the limit,
+// so its own error is kept.
+func (w *Worker) attemptCause(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) && !permanent(err) {
+		return JobTimeoutReason(w.opts.JobTimeout, err)
+	}
+	return err
+}
+
+// logAttemptEnd writes the one line that says why an attempt ended in a retry or a failure. Under
+// redaction it names neither the document nor the error text, which can quote a provider or a document.
+func (w *Worker) logAttemptEnd(ctx context.Context, job domain.Job, level slog.Level, message string, cause error, extra ...any) {
+	attrs := append([]any{"attempt", job.Attempts, "max_attempts", w.opts.MaxAttempts}, extra...)
+	if tracing.RedactIdentifiers(ctx) {
+		attrs = append(attrs, "error", tracing.ErrorForTelemetry(ctx, cause))
+	} else {
+		attrs = append(attrs, "document_id", job.Document.ID, "error", cause)
+	}
+	slog.Log(ctx, level, message, attrs...)
 }
 
 func (w *Worker) release(ctx context.Context, job domain.Job) {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	w.recordOutcome(releaseCtx, job, "released", w.store.ReleaseJob(releaseCtx, job))
+	w.recordOutcome(releaseCtx, job, "released", w.store.ReleaseJob(releaseCtx, job), nil)
 }
 
 func (w *Worker) run(ctx context.Context, job domain.Job, ic *pipeline.IngestContext) (err error) {
@@ -508,7 +572,7 @@ func (w *Worker) compensateDeleted(ctx context.Context, job domain.Job, chunks [
 	defer cancel()
 	exists, err := ds.DocumentExists(checkCtx, job.Document.ID)
 	if err != nil {
-		w.logStateError(checkCtx, job, err)
+		w.logStateError(checkCtx, job, err, nil)
 		return
 	}
 	if !exists {
@@ -522,10 +586,10 @@ func (w *Worker) deleteVectors(ctx context.Context, job domain.Job, chunks []dom
 	cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if w.hostedManifestEnabled() {
-		w.logStateError(cleanupCtx, job, w.deleteAttemptVectors(cleanupCtx, job, chunks))
+		w.logStateError(cleanupCtx, job, w.deleteAttemptVectors(cleanupCtx, job, chunks), nil)
 		return
 	}
-	w.logStateError(cleanupCtx, job, w.removeJobVectors(cleanupCtx, job))
+	w.logStateError(cleanupCtx, job, w.removeJobVectors(cleanupCtx, job), nil)
 }
 
 func (w *Worker) removeJobVectors(ctx context.Context, job domain.Job) error {
@@ -578,18 +642,25 @@ func (w *Worker) deleteAttemptVectors(ctx context.Context, job domain.Job, chunk
 	return revDeleter.DeleteByManifestRevision(ctx, string(job.Document.ID), job.RevisionID, knownIDs)
 }
 
-func (w *Worker) logStateError(ctx context.Context, job domain.Job, err error) {
-	if err != nil {
-		if tracing.RedactIdentifiers(ctx) {
-			slog.ErrorContext(ctx, "update ingestion state", "error", tracing.ErrorForTelemetry(ctx, err))
-			return
-		}
-		slog.ErrorContext(ctx, "update ingestion state", "document_id", job.Document.ID, "error", err)
+// logStateError reports a state change that failed. A cause names why the attempt ended, because
+// no other line reports an attempt whose state change was not saved. Under redaction the line has
+// no document ID and both errors are reduced to their category.
+func (w *Worker) logStateError(ctx context.Context, job domain.Job, err, cause error) {
+	if err == nil {
+		return
 	}
+	attrs := []any{"error", tracing.ErrorForTelemetry(ctx, err)}
+	if cause != nil {
+		attrs = append(attrs, "attempt", job.Attempts, "cause", tracing.ErrorForTelemetry(ctx, cause))
+	}
+	if !tracing.RedactIdentifiers(ctx) {
+		attrs = append(attrs, "document_id", job.Document.ID)
+	}
+	slog.ErrorContext(ctx, "update ingestion state", attrs...)
 }
 
-func (w *Worker) recordOutcome(ctx context.Context, job domain.Job, result string, err error) {
-	w.logStateError(ctx, job, err)
+func (w *Worker) recordOutcome(ctx context.Context, job domain.Job, result string, err, cause error) {
+	w.logStateError(ctx, job, err, cause)
 	tracing.RecordError(ctx, trace.SpanFromContext(ctx), err)
 	if err == nil {
 		w.opts.Metrics.IngestJobs.WithLabelValues(result).Inc()
