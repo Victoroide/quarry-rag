@@ -14,6 +14,7 @@ Notable changes are grouped by release.
 - When an OpenAI-compatible embedding server asks for a longer wait than an ingestion attempt can spend, the next attempt starts after that wait, up to one hour, instead of after 5 to 40 seconds. Documents that meet an exhausted hourly quota can be completed after it resets instead of being marked `failed` after about 80 seconds. Documents that meet a longer quota are marked `failed` after about four hours with the default `INGEST_MAX_ATTEMPTS`.
 - A query that answers `503` `upstream_throttled` forwards the wait that an OpenAI-compatible provider asks for in `Retry-After`, from 2 to 120 seconds, instead of always 2. Bedrock errors and providers that name no wait keep 2, and a streamed query that has already started reports the error without a wait, as before.
 - Explicit `local` requests and legacy `LOCAL` routes no longer repeat the vector search when `allowed_document_ids` names only the routed document and the search already covered it. A sparse document queried this way costs one vector search less; the results stay the same.
+- With the grant catalog on pgvector, the check that a principal can read any document, and the count that decides between exact and index search, stop as soon as they have their answer. Principals who can read many documents wait less.
 
 ### Fixed
 

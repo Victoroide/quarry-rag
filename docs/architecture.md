@@ -359,9 +359,13 @@ Disabled and unfiltered queries use a read-only transaction that inherits the
 pool's isolation level. With a positive setting, a filtered search or routing
 probe requires any supplied type and collection labels to match both
 `chunk_vectors` and `documents`. It counts at most `PGVECTOR_EXACT_SCOPE_MAX + 1`
-matching completed rows in a read-only repeatable-read transaction. Within the
-limit, search materializes the candidates and sorts by cosine distance and
-public chunk ID before taking the top results.
+matching completed rows in a read-only repeatable-read transaction. For a search
+limited to one principal's readable documents, without a document set or a
+document list, the count runs with hash joins, merge joins, sequential scans and
+JIT compilation turned off, and PostgreSQL plans it for each call instead of
+reusing a generic plan. These settings end with the count and never apply to
+ranking. Within the limit, search materializes the candidates and sorts by cosine
+distance and public chunk ID before taking the top results.
 
 Larger scopes, disabled mode and unfiltered searches use the HNSW-capable query
 with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL chooses
