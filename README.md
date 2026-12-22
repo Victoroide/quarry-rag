@@ -46,9 +46,7 @@ Quarry (`quarry-rag`) is a domain-agnostic retrieval-augmented generation (RAG) 
 
 ### Offline Fake Mode
 
-Follow the offline entry in the [deployment prerequisites](docs/deployment.md#required-external-services).
-See [offline mode internals](docs/development.md#offline-fake-mode-internals) for
-the local components.
+Follow the offline entry in the [deployment prerequisites](docs/deployment.md#required-external-services). See [offline mode internals](docs/development.md#offline-fake-mode-internals) for the local components.
 
 1. Start a local PostgreSQL instance:
 
@@ -88,11 +86,7 @@ To run the containerized application using Docker Compose:
 cp .env.example .env
 ```
 
-Use the [deployment prerequisite matrix](docs/deployment.md#required-external-services)
-to select and provision the vector store, model providers and optional features.
-Set the selected services' variables in `.env`. For non-fake deployments, also set
-at least one [service token](docs/configuration.md#environment-variables) using
-`SERVICE_TOKEN` or `SERVICE_TOKENS`. Compose starts the application container.
+Use the [deployment prerequisite matrix](docs/deployment.md#required-external-services) to select and provision the vector store, model providers and optional features. Set the selected services' variables in `.env`. For non-fake deployments, also set at least one [service token](docs/configuration.md#environment-variables) using `SERVICE_TOKEN` or `SERVICE_TOKENS`. Compose starts the application container.
 
 2. Start the container in detached mode:
 
