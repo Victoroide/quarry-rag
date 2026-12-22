@@ -10,6 +10,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
+	"github.com/Victoroide/quarry-rag/internal/worker"
 )
 
 const (
@@ -157,7 +158,7 @@ func publicFailureCategory(raw string) string {
 		return "embedding_limit"
 	case strings.Contains(raw, pipeline.ErrNoChunks.Error()):
 		return "no_chunks"
-	case strings.HasPrefix(raw, "ocr:"):
+	case strings.HasPrefix(worker.WithoutJobTimeoutReason(raw), "ocr:"):
 		return "ocr_failed"
 	default:
 		return "processing_failed"

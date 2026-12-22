@@ -1115,16 +1115,16 @@ func TestThrottledAttemptEndedByShutdownRecordsNoRetry(t *testing.T) {
 	require.Zero(t, s.delay, "the wait is not stored when the job is given back")
 }
 
-func TestThrottledRetryWarnsOnceWithTheDelay(t *testing.T) {
+func TestRetryWritesOneLineAndCarriesTheProviderWait(t *testing.T) {
 	const documentID = "11111111-2222-4333-8444-555555555555"
 	tests := []struct {
 		name     string
 		wait     time.Duration
 		redact   bool
-		wantWarn bool
+		wantWait bool
 	}{
-		{name: "wait", wait: 10 * time.Minute, wantWarn: true},
-		{name: "wait with redaction", wait: 10 * time.Minute, redact: true, wantWarn: true},
+		{name: "wait", wait: 10 * time.Minute, wantWait: true},
+		{name: "wait with redaction", wait: 10 * time.Minute, redact: true, wantWait: true},
 		{name: "no wait"},
 	}
 	for _, tc := range tests {
@@ -1136,34 +1136,34 @@ func TestThrottledRetryWarnsOnceWithTheDelay(t *testing.T) {
 			w.opts.RedactTelemetry = tc.redact
 			w.process(t.Context(), domain.Job{Document: domain.Document{ID: documentID, Content: "text"}, Attempts: 2})
 			leaseEvent(t, s, "retry")
-			var warnings []map[string]any
+			var lines []map[string]any
 			for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
 				var record map[string]any
 				if line == "" || json.Unmarshal([]byte(line), &record) != nil {
 					continue
 				}
-				if record["msg"] == "embedding provider asked for a wait" {
-					warnings = append(warnings, record)
+				if record["level"] == "WARN" || record["level"] == "ERROR" {
+					lines = append(lines, record)
 				}
 			}
-			if !tc.wantWarn {
-				require.Empty(t, warnings)
-				return
-			}
-			require.Len(t, warnings, 1)
-			warning := warnings[0]
-			require.Equal(t, "WARN", warning["level"])
-			require.EqualValues(t, tc.wait.Milliseconds(), warning["provider_wait_ms"])
-			require.EqualValues(t, 2, warning["attempt"])
+			require.Len(t, lines, 1, "a retry has one line, with or without a provider wait")
+			line := lines[0]
+			require.Equal(t, "WARN", line["level"])
+			require.EqualValues(t, 2, line["attempt"])
 			s.mu.Lock()
-			require.EqualValues(t, s.delay.Milliseconds(), warning["delay_ms"])
+			require.EqualValues(t, s.delay.Milliseconds(), line["delay_ms"])
 			s.mu.Unlock()
+			if tc.wantWait {
+				require.EqualValues(t, tc.wait.Milliseconds(), line["provider_wait_ms"])
+			} else {
+				require.NotContains(t, line, "provider_wait_ms")
+			}
 			if tc.redact {
-				require.NotContains(t, warning, "document_id")
+				require.NotContains(t, line, "document_id")
 				require.NotContains(t, logs.String(), documentID)
 				return
 			}
-			require.Equal(t, documentID, warning["document_id"])
+			require.Equal(t, documentID, line["document_id"])
 		})
 	}
 }

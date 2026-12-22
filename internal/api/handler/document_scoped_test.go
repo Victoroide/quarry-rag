@@ -17,6 +17,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
 	"github.com/Victoroide/quarry-rag/internal/cleanup"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/worker"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -1129,6 +1130,43 @@ func TestScopedDeletePreconditionResponses(t *testing.T) {
 				require.Empty(t, storage.vectors)
 				require.Empty(t, storage.objects)
 			}
+		})
+	}
+}
+
+// The worker prefixes the reason of an attempt that INGEST_JOB_TIMEOUT ended. A caller in grants
+// mode must still read the same category as without the prefix.
+func TestScopedFailureCategoryIgnoresTheJobTimeoutPrefix(t *testing.T) {
+	const detection = "ocr: detection request: operation error Textract: DetectDocumentText, context deadline exceeded"
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "ocr request interrupted", raw: worker.JobTimeoutReason(15*time.Minute, errors.New(detection)).Error(), want: "ocr_failed"},
+		{name: "ocr request without the prefix", raw: detection, want: "ocr_failed"},
+		{name: "embedding stage", raw: worker.JobTimeoutReason(15*time.Minute, errors.New("pipeline: stage embed failed: context deadline exceeded")).Error(), want: "processing_failed"},
+		{name: "ocr text only inside the cause", raw: worker.JobTimeoutReason(time.Minute, errors.New("embed_stage: ocr: not at the start")).Error(), want: "processing_failed"},
+		{name: "prefix text typed by a provider", raw: "pq: ingestion did not finish within INGEST_JOB_TIMEOUT (1m0s): ocr: x", want: "processing_failed"},
+	}
+	owner := domain.Principal{ID: uuid.NewString(), TenantID: uuid.NewString()}
+	now := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newScopedMockStore(owner)
+			id := uuid.NewString()
+			store.docs[id] = &scopedMemoryEntry{
+				owner:   owner,
+				summary: domain.DocumentSummary{ID: id, Status: "failed", CreatedAt: now, UpdatedAt: now, LastError: &tc.raw, Incarnation: uuid.NewString()},
+			}
+			h := DocumentStatusHandler(store, WithScopedStatus())
+			rec := serveScoped(h, http.MethodGet, "/documents/"+id, &owner, time.Now().Add(time.Minute))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, tc.want, body["last_error"])
+			require.NotContains(t, rec.Body.String(), "Textract")
+			require.NotContains(t, rec.Body.String(), "INGEST_JOB_TIMEOUT")
 		})
 	}
 }
