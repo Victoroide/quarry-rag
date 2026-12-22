@@ -10,9 +10,9 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
+	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
-	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -108,24 +108,9 @@ func throttledRetryAfter(err error) string {
 }
 
 // isUpstreamThrottled reports whether a provider is at capacity, over a quota or
-// not ready yet. A Bedrock stream reports this as an event without a status, and
-// an exhausted quota can come with status 400, so the error code decides as well.
+// not ready yet.
 func isUpstreamThrottled(err error) bool {
-	if errors.Is(err, domain.ErrUpstreamThrottled) {
-		return true
-	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException", "ModelNotReadyException", "ServiceUnavailableException":
-			return true
-		}
-	}
-	switch awsStatus(err) {
-	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		return true
-	}
-	return status.Code(err) == codes.ResourceExhausted
+	return errors.Is(err, domain.ErrUpstreamThrottled) || llm.BedrockThrottled(err) || status.Code(err) == codes.ResourceExhausted
 }
 
 // isUpstreamTimeout reports whether a provider answered that the request took too long.
