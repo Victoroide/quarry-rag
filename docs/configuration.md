@@ -135,23 +135,11 @@ The table below lists the environment variables recognized by the service:
 
 ## Embedding input profiles
 
-Set `EMBEDDING_INPUT_PROFILE` to the path of a UTF-8 JSON file. Mount the profile
-and any tokenizer artifact as read-only files accessible to the service. Startup
-validates both files locally. An empty setting retains estimated chunking.
-Profiles require a configured provider and are unavailable in offline fake mode.
+Set `EMBEDDING_INPUT_PROFILE` to the path of a UTF-8 JSON file. Mount the profile and any tokenizer artifact as read-only files accessible to the service. Startup validates both files locally. An empty setting retains estimated chunking. Profiles require a configured provider and are unavailable in offline fake mode.
 
-Every profile declares `provider`, `model` and `revision`. The first two must match
-the embedding provider and model settings. Use the provider's revision identifier
-when one is available. For a compatible endpoint, bind the revision to the
-deployment that serves the configured model ID and update the profile when the
-deployment changes. Every declared allowance is a positive integer.
-`max_bytes` measures UTF-8 text bytes and `max_characters` counts Unicode code
-points. The service checks every declared allowance.
+Every profile declares `provider`, `model` and `revision`. The first two must match the embedding provider and model settings. Use the provider's revision identifier when one is available. For a compatible endpoint, bind the revision to the deployment that serves the configured model ID and update the profile when the deployment changes. Every declared allowance is a positive integer. `max_bytes` measures UTF-8 text bytes and `max_characters` counts Unicode code points. The service checks every declared allowance.
 
-For Titan Text Embeddings V2, use the published character ceiling or a lower
-allowance. Byte-only profiles still enforce the 50,000-character ceiling. The
-model also has an 8,192-token window. This profile checks characters and
-provides no exact token counts.
+For Titan Text Embeddings V2, use the published character ceiling or a lower allowance. Byte-only profiles still enforce the 50,000-character ceiling. The model also has an 8,192-token window. This profile checks characters and provides no exact token counts.
 
 ```json
 {
@@ -162,16 +150,7 @@ provides no exact token counts.
 }
 ```
 
-For the public OpenAI embeddings endpoint, `text-embedding-3-small`,
-`text-embedding-3-large` and `text-embedding-ada-002` support exact counting with
-`cl100k_base`. Use the published model ID as the revision for these IDs and set
-`max_tokens` to at most 8192. Obtain the published `cl100k_base.tiktoken` vocabulary
-out of band and specify its path, relative to the profile or absolute. Startup
-checks its SHA-256 against the published digest. Exact mode rejects other
-endpoints and model IDs. For a compatible server with documented character or
-byte limits, declare those limits and omit `max_tokens` and the tokenizer.
-Exact profiles include the version of the local Unicode 16 pre-tokenizer in
-their fingerprint.
+For the public OpenAI embeddings endpoint, `text-embedding-3-small`, `text-embedding-3-large` and `text-embedding-ada-002` support exact counting with `cl100k_base`. Use the published model ID as the revision for these IDs and set `max_tokens` to at most 8192. Obtain the published `cl100k_base.tiktoken` vocabulary out of band and specify its path, relative to the profile or absolute. Startup checks its SHA-256 against the published digest. Exact mode rejects other endpoints and model IDs. For a compatible server with documented character or byte limits, declare those limits and omit `max_tokens` and the tokenizer. Exact profiles include the version of the local Unicode 16 pre-tokenizer in their fingerprint.
 
 ```json
 {
@@ -188,57 +167,22 @@ their fingerprint.
 }
 ```
 
-Ingestion applies the profile before embedding or persisting chunks. It splits
-normalized text at Unicode 17 grapheme boundaries, preferring nearby word
-boundaries and omitting overlap when splitting to meet the profile. It can
-revisit earlier boundaries when the first split leaves text that cannot fit.
-Ingestion fails if no valid partition fits the limits and the 10,000-chunk cap,
-or if the provider rejects an input for its model window. A model-window
-rejection ends the attempt without rechunking from the provider response. See
-[query errors](api.md#post-query) for the query response.
+Ingestion applies the profile before embedding or persisting chunks. It splits normalized text at Unicode 17 grapheme boundaries, preferring nearby word boundaries and omitting overlap when splitting to meet the profile. It can revisit earlier boundaries when the first split leaves text that cannot fit. Ingestion fails if no valid partition fits the limits and the 10,000-chunk cap, or if the provider rejects an input for its model window. A model-window rejection ends the attempt without rechunking from the provider response. See [query errors](api.md#post-query) for the query response.
 
-Profiled chunk IDs incorporate the chunking algorithm version, profile
-fingerprint and chunk settings. Activate one profile across all replicas that
-share an ingestion queue. Drain pending and in-flight work before changing
-profile or rolling back so attempts use consistent settings. Existing completed
-documents retain their stored chunks and IDs. To rebuild them, replay stored
-document text into an isolated Quarry deployment with a fresh metadata database
-and vector target. Supply each original document UUID, collection, document
-type and caller metadata. The [document identity rules](api.md#document-identity)
-explain when a submission resolves to an existing document instead of queuing
-new work. Before cutover, check that replacement chunk IDs and vectors are
-present and that queries with citations resolve to the rebuilt chunk indices.
-Copying stored chunks to another vector backend preserves their geometry.
+Profiled chunk IDs incorporate the chunking algorithm version, profile fingerprint and chunk settings. Activate one profile across all replicas that share an ingestion queue. Drain pending and in-flight work before changing profile or rolling back so attempts use consistent settings. Existing completed documents retain their stored chunks and IDs. To rebuild them, replay stored document text into an isolated Quarry deployment with a fresh metadata database and vector target. Supply each original document UUID, collection, document type and caller metadata. The [document identity rules](api.md#document-identity) explain when a submission resolves to an existing document instead of queuing new work. Before cutover, check that replacement chunk IDs and vectors are present and that queries with citations resolve to the rebuilt chunk indices. Copying stored chunks to another vector backend preserves their geometry.
 
 ## Strict synthesis budgets
 
-With `SYNTHESIS_INPUT_PROFILE=strict`, startup checks every reachable synthesis
-model. With the setting empty, queries use the existing excerpt estimate.
+With `SYNTHESIS_INPUT_PROFILE=strict`, startup checks every reachable synthesis model. With the setting empty, queries use the existing excerpt estimate.
 
-For Bedrock, choose an exact model or inference profile ID and source Region
-from the table. Startup sends one synthetic Converse-form `CountTokens`
-request to the regional Bedrock Runtime endpoint for each distinct reachable
-model. The request includes text guardrail blocks when configured. The
-configured deployment must accept that shape and return a valid count before
-the server starts. Custom runtime endpoints are unsupported. Strict mode
-requires replacing the default fallback model. See [Bedrock IAM
-permissions](deployment.md#aws-bedrock-models).
+For Bedrock, choose an exact model or inference profile ID and source Region from the table. Startup sends one synthetic Converse-form `CountTokens` request to the regional Bedrock Runtime endpoint for each distinct reachable model. The request includes text guardrail blocks when configured. The configured deployment must accept that shape and return a valid count before the server starts. Custom runtime endpoints are unsupported. Strict mode requires replacing the default fallback model. See [Bedrock IAM permissions](deployment.md#aws-bedrock-models).
 
 | Bedrock model or inference profile ID | Context window | Maximum output | Source Regions for startup validation | Inference routing |
 |---|---:|---:|---|---|
 | `amazon.nova-micro-v1:0` | 128,000 | 10,000 | `us-east-1`, `eu-west-2`, `ap-southeast-2` | In-Region |
 | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | 200,000 | 64,000 | `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2`, `ca-central-1` | Geographic cross-Region |
 
-For OpenAI-compatible generation, set `SYNTHESIS_OPENAI_DEPLOYMENT` to
-`chatml-v1|<model-revision>|<base-address>` using the exact revision and
-`OPENAI_BASE_URL` with trailing slashes removed. Set this only for a deployment
-whose immutable revision uses the stated tokenizer, window and ChatML v1 text
-framing in both JSON and streaming requests. The deployment must encode roles
-and contents as ordinary text, add three framing tokens per message and three
-assistant priming tokens, and apply no additional input transformations or
-instructions. Local counting uses the pre-tokenization and merge ranks of
-tiktoken 0.14.0. Floating aliases and Bedrock guardrail settings are
-unsupported in this configuration.
+For OpenAI-compatible generation, set `SYNTHESIS_OPENAI_DEPLOYMENT` to `chatml-v1|<model-revision>|<base-address>` using the exact revision and `OPENAI_BASE_URL` with trailing slashes removed. Set this only for a deployment whose immutable revision uses the stated tokenizer, window and ChatML v1 text framing in both JSON and streaming requests. The deployment must encode roles and contents as ordinary text, add three framing tokens per message and three assistant priming tokens, and apply no additional input transformations or instructions. Local counting uses the pre-tokenization and merge ranks of tiktoken 0.14.0. Floating aliases and Bedrock guardrail settings are unsupported in this configuration.
 
 | Model revision | Tokenizer | Context window | Maximum output |
 |---|---|---:|---:|
@@ -246,12 +190,9 @@ unsupported in this configuration.
 | `gpt-4o-2024-08-06` | `o200k_base` | 128,000 | 16,384 |
 | `gpt-4o-mini-2024-07-18` | `o200k_base` | 128,000 | 16,384 |
 
-`SYNTHESIS_MAX_OUTPUT_TOKENS` is reserved from the context window for every
-query, so a larger limit leaves less room for evidence. Startup fails when it
-exceeds the maximum output of a reachable model.
+`SYNTHESIS_MAX_OUTPUT_TOKENS` is reserved from the context window for every query, so a larger limit leaves less room for evidence. Startup fails when it exceeds the maximum output of a reachable model.
 
-See [query stages](architecture.md#query-stages) for fitting and
-[POST /query](api.md#post-query) for the response fields and statuses.
+See [query stages](architecture.md#query-stages) for fitting and [POST /query](api.md#post-query) for the response fields and statuses.
 
 ## No-evidence translation catalog
 
@@ -272,13 +213,7 @@ The server reads the file once at startup. An unreadable or invalid catalog prev
 
 ## Tracing
 
-Tracing is disabled unless a destination is explicitly enabled. Generic OTLP and
-LangSmith can be enabled together. Other OTLP exporter variables (including TLS
-and compression) and batch processor variables
-defined by the OpenTelemetry Go SDK pass through to the generic destination and
-processors respectively. LangSmith uses its own endpoint, headers, system trust
-store, protobuf encoding and 10-second export timeout, independent of generic
-exporter settings.
+Tracing is disabled unless a destination is explicitly enabled. Generic OTLP and LangSmith can be enabled together. Other OTLP exporter variables (including TLS and compression) and batch processor variables defined by the OpenTelemetry Go SDK pass through to the generic destination and processors respectively. LangSmith uses its own endpoint, headers, system trust store, protobuf encoding and 10-second export timeout, independent of generic exporter settings.
 
 | Variable | Type | Default | Constraints | Description |
 |---|---|---|---|---|
@@ -335,10 +270,7 @@ On startup, the runner acquires a PostgreSQL transaction-scoped advisory lock an
 
 Application connections default to `pool_max_conns=16`, `statement_timeout=30000` (milliseconds) and `client_encoding=UTF8`. Explicit settings in `DATABASE_URL` override the pool size and the timeout, including `statement_timeout=0` to disable the timeout; an explicit `client_encoding` is sent as given and must resolve to UTF8. A `statement_timeout` switch in the `options` connection setting or in `PGOPTIONS`, such as `-c statement_timeout=0` or `--statement-timeout=0`, also replaces the default. PostgreSQL splits `options` into words at the spaces of the database's `LC_CTYPE` locale, and some locales count bytes of non-ASCII characters as spaces: UTF-8 locales on macOS count the second byte of `à`. The switch therefore replaces the default only when no such split can change how PostgreSQL reads the switches before it. The default stays when, before the switch, a word, setting name or switch argument starts with a non-ASCII character, a switch letter is one, or a `-` comes right after one, as in `-c application_name=café-api`; other non-ASCII text, such as the value in `-c application_name=Ñandú`, does not matter. Put the switch first, or use the `statement_timeout` setting. When both are given, the `statement_timeout` setting wins, because PostgreSQL applies it after `options`. The service exchanges text as UTF-8: the `client_encoding` startup parameter overrides the defaults of the role and the database, and a connection whose session reports any other client encoding, for example because `DATABASE_URL` sets `client_encoding=LATIN1` or a pooler rewrites it, is refused with `postgres: configure pool: client_encoding is not UTF8 on a new connection; set it to UTF8 or remove it from the connection settings`. The aliases `utf-8` and `unicode` are accepted. With a database whose server encoding is not UTF8, PostgreSQL rejects text that the encoding cannot represent, and byte limits count the server's bytes. Both URI query parameters and keyword connection strings are supported. For example, `host=localhost dbname=rag pool_max_conns=24 statement_timeout=10000` sets 24 connections and a 10-second statement timeout. Server startup and one-shot commands such as reindex and reconcile accept `pool_health_check_period` in either format as a positive Go duration such as `30s`. If omitted, pgx defaults to one minute. An invalid setting stops startup with an error that names it, for example `postgres: configure pool: invalid pool_health_check_period`, without repeating connection string values. A setting name that is not one or more identifiers joined by dots, such as `1abc`, stops startup before any connection, as `postgres: configure pool: invalid setting name; a connection URI must use the postgres or postgresql scheme`. A URI with any other scheme, such as `Postgres://` or `pg://`, gets this error when it contains `=`, because pgx then reads it as keyword/value settings whose first name holds the URI. PostgreSQL accepts setting names in any case, but pgx recognizes connection keywords only in lowercase and would send another spelling to the server as a setting. Startup therefore also stops before any connection when a connection keyword such as `host`, `password`, `sslmode`, `dbname`, `ssl` or a `pool_` setting is written in another case (`postgres: configure pool: invalid setting name; connection keywords are lowercase`), when `statement_timeout`, `client_encoding` or `search_path`, which the service also sets, is written in another case (`... settings that the service also sets are lowercase`), or when one setting reaches the client in two spellings, such as `TimeZone` in `DATABASE_URL` and `timezone` from `PGTZ` (`... a setting is repeated in a different case`). These checks apply to the connection string, a service file and the `PG` environment variables. A well-formed name that the server does not recognize still fails when connecting. A connection that fails when startup opens the pool, in the server or in a one-shot command, reports only its failure class after `postgres: ping:`, for example `postgres: ping: connection refused`, and never the host, port, user, database or password. The class is `canceled`, `timed out`, `host name lookup failed`, `TLS failure`, `authentication failed`, `server rejected by target_session_attrs`, `protocol failure`, `connection refused`, `connection closed by the server`, `network error`, `connection failed`, `server error SQLSTATE` followed by the five-character code, such as `28P01` for a rejected password or `3D000` for a missing database, or `server error` when the server sends no valid code. When `DATABASE_URL` lists several hosts, the distinct classes appear in attempt order, separated by semicolons. Cancellation and deadlines stay matchable as `context.Canceled` and `context.DeadlineExceeded`, and the SQLSTATE stays available as a `*pgconn.PgError` that holds no server message. With `DATABASE_SCHEMA` set, a connection or server failure during the metadata corpus check that follows reports the same classes after `postgres: check the metadata corpus:`. A failure while a new connection reads its current schema is reported the same way, and only a schema that does not resolve first is reported as a metadata schema refusal. A new pooled connection, or a session that the writer barrier, the generation fence, guarded legacy deletion or held deletion release opens outside the pool, is reported the same way when it fails later, after `postgres: ping:` for the readiness probe and after `postgres: connect:` inside other errors. A read or write that fails on a connection that is already open keeps the driver's description, such as `read tcp: read: connection reset by peer`, but never the local or server address or port. Startup stops waiting for password, service and TLS files when its startup deadline expires or startup is interrupted. A file read that never completes, such as a named pipe without a writer, is abandoned, and the process exits with the startup error. The migration transaction disables statement and lock timeouts while waiting for the advisory lock, then uses a 15-second lock timeout when applying SQL. A deadlock or lock timeout rolls the migration back and keeps its PostgreSQL error code; the error tells the schema owner to pause conflicting metadata activity and rerun the migrations. A failed migration, or a failed vector schema initialization under the same lock, has five seconds to roll back. If PostgreSQL does not confirm the rollback in time, the process closes that connection and returns the original error, and PostgreSQL releases the advisory lock and the table locks when the session ends, so replicas waiting for the lock continue. Transaction-local settings do not change application connection settings after commit or rollback.
 
-Set `synchronous_commit=on` in `DATABASE_URL` to opt in to the
-[writer journal durability policy](deployment.md#postgresql-writer-journal-durability).
-PostgreSQL otherwise supplies the effective commit mode. The DSN settings are
-applied when opening both pooled and dedicated sessions.
+Set `synchronous_commit=on` in `DATABASE_URL` to opt in to the [writer journal durability policy](deployment.md#postgresql-writer-journal-durability). PostgreSQL otherwise supplies the effective commit mode. The DSN settings are applied when opening both pooled and dedicated sessions.
 
 When `sslcert` and `sslkey` point to files, keep both files readable after startup so new PostgreSQL connections can pick up rotated client certificates and keys during TLS handshakes.
 
@@ -395,73 +327,29 @@ When `sslcert` and `sslkey` point to files, keep both files readable after start
 | `053_grant_catalog_principal_indexes.sql` | Adds indexes on grant catalog ownership and read grants by principal. Writes to both tables wait while it builds. When it is applied together with migration 052, authorized searches wait as well. |
 | `054_vector_writer_settlement_pages.sql` | Lets a writer settlement pass list the journal after a start position, so it reaches rows past the oldest 1,000. See [settle released operations](deployment.md#settle-released-operations). |
 
-The service can roll back to the previous binary with migration 010 and its
-checksum still recorded. After applying migration 019, 020, 023, 024, 025, 026,
-029, 030, 031, 034, 036 or 037, follow the
-[serving-role upgrade procedure](grant-catalog.md#upgrade-an-existing-serving-role)
-for restricted logins. For deployments with evaluation fixtures, follow the
-[fixture upgrade and rollback order](development.md#evidence-evaluation).
-See [document deletion](api.md#delete-documentsdoc_id) for fixture reservations.
+The service can roll back to the previous binary with migration 010 and its checksum still recorded. After applying migration 019, 020, 023, 024, 025, 026, 029, 030, 031, 034, 036 or 037, follow the [serving-role upgrade procedure](grant-catalog.md#upgrade-an-existing-serving-role) for restricted logins. For deployments with evaluation fixtures, follow the [fixture upgrade and rollback order](development.md#evidence-evaluation). See [document deletion](api.md#delete-documentsdoc_id) for fixture reservations.
 
-The activation marker starts unset. See the [checkpointed deletion upgrade order](deployment.md#upgrade-order)
-and the [grants cutover procedure](deployment.md#grants-cutover). The service never sets the marker. After activation, the admission transaction selects the tagged format from the marker. Drain in-progress worker mutations before rolling back the binary. While production data uses only the untagged format, the additive migrations and their checksums can stay in place. During a vector migration, follow the [rollback rules](deployment.md#changing-models-or-vector-stores). Older binaries ignore the writer freeze and the active-generation pin.
+The activation marker starts unset. See the [checkpointed deletion upgrade order](deployment.md#upgrade-order) and the [grants cutover procedure](deployment.md#grants-cutover). The service never sets the marker. After activation, the admission transaction selects the tagged format from the marker. Drain in-progress worker mutations before rolling back the binary. While production data uses only the untagged format, the additive migrations and their checksums can stay in place. During a vector migration, follow the [rollback rules](deployment.md#changing-models-or-vector-stores). Older binaries ignore the writer freeze and the active-generation pin.
 
 The optional vector schema is initialized separately after base migrations, under the same advisory lock; see the [vector data model](architecture.md#postgresql-vector-schema).
 
 ## Metrics
 
-Set `METRICS_ADDR` to enable `GET /metrics` on a separate listener. The main API
-listener does not serve metrics. See [Metrics](deployment.md#metrics) for listener exposure guidance.
+Set `METRICS_ADDR` to enable `GET /metrics` on a separate listener. The main API listener does not serve metrics. See [Metrics](deployment.md#metrics) for listener exposure guidance.
 
 Metrics use Prometheus text format:
 
 - `quarry_http_requests_total{route,code}` counts HTTP responses. A [streamed query answer](api.md#streamed-query-answers) that fails after its first event keeps code `200`; the failure is logged as `query processing failed`, with the answer's error code in `api_error`.
 - `quarry_http_request_duration_seconds{route}` observes request duration.
-- `quarry_pipeline_stage_duration_seconds{stage}` observes executed ingestion and
-  retrieval stages, including stages that return an error.
-- `quarry_ingest_jobs_total{result}` counts successful `completed`, `retried`,
-  `failed` and `released` transitions made by the ingestion processor. Rejected or
-  failed state updates do not increment counters. Expired-lease cleanup performed
-  by the claim query is outside these processor outcome counters.
-- `quarry_ingest_jobs_pending` counts pending rows in `ingest_jobs`, including
-  delayed retries and excluding running jobs. Concurrent scrapes share a 10-second
-  cache per process, including failed refreshes. A failed refresh retains the last
-  good value, or `NaN` initially. This gauge is shared across replicas through the
-  database; do not sum it across replicas.
-- `quarry_query_mode_total{mode}` counts each routed query once using its effective
-  `LOCAL` or `GLOBAL` mode, including queries that subsequently fail synthesis.
-- `quarry_hosted_visibility_refill_total{result}` counts each applicable outcome
-  once per completed retrieval. `budget_exhausted` means the request allowance
-  prevented an optional partition or retry attempt, `upstream_error` means an
-  optional search failed without hitting that limit, and `underfill` means
-  visibility filtering left fewer than the requested number of chunks after
-  recovery. A retrieval may have multiple outcomes.
-- `quarry_query_route_reason_total{policy,mode,reason}` counts each routed query using
-  its active routing policy (`legacy` or `evidence`), effective mode, and bounded
-  route reason (`empty_scope`, `explicit_global`, `explicit_local`, `probe_failed`,
-  `empty_probe`, `missing_calibration`, `multi_need`, `ambiguous_entities`,
-  `negated_entity`, `named_entity`, `ambiguous_margin`, `score_threshold`,
-  `strong_lead`, `low_score`, `search_budget`).
-- `quarry_rerank_total{result}` counts optional reranking attempts: `reranked` for
-  success and `fallback` for errors, invalid results or an expired `RERANK_TIMEOUT`.
-  Disabled reranking, empty candidate lists and queries canceled or timed out during
-  reranking are not counted.
-- `quarry_index_visibility_waits_total{result}` counts started visibility waits.
-  `visible` means the sample was found. `writes_indexed` and `unknown` are LSN
-  probe outcomes. `timeout` counts expired waits and interrupted worker shutdowns.
-  The `persist` stage duration includes the wait.
-- `quarry_pgvector_search_total{strategy,status}` counts PostgreSQL vector
-  searches by `strategy` (`exact`, `hnsw`, `probe`) and `status` (`ok`,
-  `partial`, `timeout`, `canceled`, `error`). On `hnsw`, `partial` indicates fewer
-  results than `topK`. Explicit caller cancellation is recorded as `canceled`.
-  A PostgreSQL cancellation with an active caller is recorded according to the
-  [query timeout policy](api.md#post-query).
-- `quarry_hosted_vector_cleanups_total{result}` counts retired hosted vector
-  revision sweep outcomes by `result` (`completed`, `deferred`, `unresolved`,
-  `failed`, and `lease_lost`).
+- `quarry_pipeline_stage_duration_seconds{stage}` observes executed ingestion and retrieval stages, including stages that return an error.
+- `quarry_ingest_jobs_total{result}` counts successful `completed`, `retried`, `failed` and `released` transitions made by the ingestion processor. Rejected or failed state updates do not increment counters. Expired-lease cleanup performed by the claim query is outside these processor outcome counters.
+- `quarry_ingest_jobs_pending` counts pending rows in `ingest_jobs`, including delayed retries and excluding running jobs. Concurrent scrapes share a 10-second cache per process, including failed refreshes. A failed refresh retains the last good value, or `NaN` initially. This gauge is shared across replicas through the database; do not sum it across replicas.
+- `quarry_query_mode_total{mode}` counts each routed query once using its effective `LOCAL` or `GLOBAL` mode, including queries that subsequently fail synthesis.
+- `quarry_hosted_visibility_refill_total{result}` counts each applicable outcome once per completed retrieval. `budget_exhausted` means the request allowance prevented an optional partition or retry attempt, `upstream_error` means an optional search failed without hitting that limit, and `underfill` means visibility filtering left fewer than the requested number of chunks after recovery. A retrieval may have multiple outcomes.
+- `quarry_query_route_reason_total{policy,mode,reason}` counts each routed query using its active routing policy (`legacy` or `evidence`), effective mode, and bounded route reason (`empty_scope`, `explicit_global`, `explicit_local`, `probe_failed`, `empty_probe`, `missing_calibration`, `multi_need`, `ambiguous_entities`, `negated_entity`, `named_entity`, `ambiguous_margin`, `score_threshold`, `strong_lead`, `low_score`, `search_budget`).
+- `quarry_rerank_total{result}` counts optional reranking attempts: `reranked` for success and `fallback` for errors, invalid results or an expired `RERANK_TIMEOUT`. Disabled reranking, empty candidate lists and queries canceled or timed out during reranking are not counted.
+- `quarry_index_visibility_waits_total{result}` counts started visibility waits. `visible` means the sample was found. `writes_indexed` and `unknown` are LSN probe outcomes. `timeout` counts expired waits and interrupted worker shutdowns. The `persist` stage duration includes the wait.
+- `quarry_pgvector_search_total{strategy,status}` counts PostgreSQL vector searches by `strategy` (`exact`, `hnsw`, `probe`) and `status` (`ok`, `partial`, `timeout`, `canceled`, `error`). On `hnsw`, `partial` indicates fewer results than `topK`. Explicit caller cancellation is recorded as `canceled`. A PostgreSQL cancellation with an active caller is recorded according to the [query timeout policy](api.md#post-query).
+- `quarry_hosted_vector_cleanups_total{result}` counts retired hosted vector revision sweep outcomes by `result` (`completed`, `deferred`, `unresolved`, `failed`, and `lease_lost`).
 
-The `route` label holds the matched method and path pattern, or `unmatched` for
-requests with no matching pattern. All durations are in seconds. Histograms use
-boundaries 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and 120
-seconds, plus the cumulative positive-infinity bucket. Counters and histograms
-describe the current process and reset on restart.
+The `route` label holds the matched method and path pattern, or `unmatched` for requests with no matching pattern. All durations are in seconds. Histograms use boundaries 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and 120 seconds, plus the cumulative positive-infinity bucket. Counters and histograms describe the current process and reset on restart.
