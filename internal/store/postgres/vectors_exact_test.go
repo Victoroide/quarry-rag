@@ -1819,3 +1819,404 @@ func TestPgvectorReportsRankedVectorIdentity(t *testing.T) {
 		})
 	}
 }
+
+// joinedCountSQL counts candidates by joining documents and the readable
+// relation, both checked in full, as the ranking statements do.
+func joinedCountSQL(filter domain.VectorFilter, limit int) (query string, args []any) {
+	predicates := ""
+	if filter.DocType != "" {
+		args = append(args, filter.DocType)
+		predicates += fmt.Sprintf(" AND v.doc_type=$%[1]d AND d.doc_type=$%[1]d", len(args))
+	}
+	if filter.Collection != "" {
+		args = append(args, filter.Collection)
+		predicates += fmt.Sprintf(" AND v.collection=$%[1]d AND d.collection=$%[1]d", len(args))
+	}
+	args = append(args, filter.Authorized.TenantID, filter.Authorized.PrincipalID, limit)
+	n := len(args)
+	return fmt.Sprintf(`SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN documents d ON d.id=v.document_id AND d.status='completed' JOIN grant_catalog_readable_documents g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
+  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)
+ WHERE TRUE%s
+ LIMIT $%d
+) s`, n-2, n-1, predicates, n), args
+}
+
+func TestCandidateCountMatchesTheFullJoin(t *testing.T) {
+	f := newRetrievalFixture(t)
+	ctx := t.Context()
+	near := []float32{1, 0, 0}
+	report, _ := f.completeLabeled(t, f.owner, "report", "team", "team report text", near, 2)
+	mixed, _ := f.completeLabeled(t, f.owner, "guide", "team", "team guide text", near, 3)
+	replaced, _ := f.complete(t, f.owner, "replaced text", near)
+	unfinished, _ := f.complete(t, f.owner, "unfinished text", near)
+	unready, _ := f.complete(t, f.owner, "unready text", near)
+	reader, stranger, disabled := f.addPrincipal(t, "reader"), f.addPrincipal(t, "stranger"), f.addPrincipal(t, "suspended")
+	for _, doc := range []string{f.own, report, mixed, replaced, unfinished, unready} {
+		f.grantRead(t, f.owner, doc, reader, true)
+		f.grantRead(t, f.owner, doc, disabled, true)
+	}
+	f.setEnabled(t, disabled, "suspended", false)
+
+	count := func(who domain.Principal, docType, collection string, limit int) (counted, joined int) {
+		t.Helper()
+		filter := domain.VectorFilter{DocType: docType, Collection: collection,
+			Authorized: &domain.AuthorizedScope{TenantID: who.TenantID, PrincipalID: who.ID}}
+		query, args := joinedCountSQL(filter, limit)
+		store := &VectorStore{client: f.c, table: "chunk_vectors", dimensions: 3, exactScopeMax: limit - 1}
+		require.NoError(t, pgx.BeginTxFunc(ctx, f.c.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, query, args...).Scan(&joined); err != nil {
+				return err
+			}
+			var err error
+			counted, err = store.countCandidates(ctx, tx, filter)
+			return err
+		}))
+		return counted, joined
+	}
+	counted, joined := count(f.owner, "", "", 100)
+	require.Equal(t, []int{10, 10}, []int{counted, joined}, "every document is readable before the rows are changed")
+
+	// Triggers prevent these states; a count must still exclude them.
+	require.NoError(t, pgx.BeginFunc(ctx, f.c.Pool, func(tx pgx.Tx) error {
+		for _, change := range []struct{ sql, document string }{
+			{`UPDATE documents SET incarnation=gen_random_uuid() WHERE id=$1`, replaced},
+			{`UPDATE documents SET status='processing' WHERE id=$1`, unfinished},
+			{`UPDATE grant_catalog_document_ownership SET ready=FALSE WHERE document_id=$1`, unready},
+			{`UPDATE chunk_vectors SET doc_type='report' WHERE document_id=$1 AND chunk_index=0`, mixed},
+			{`UPDATE chunk_vectors SET collection='' WHERE document_id=$1 AND chunk_index=1`, mixed},
+		} {
+			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, change.sql, change.document)
+			if err != nil {
+				return err
+			}
+			require.EqualValues(t, 1, tag.RowsAffected(), change.sql)
+		}
+		return nil
+	}))
+
+	for _, tc := range []struct {
+		name                string
+		who                 domain.Principal
+		docType, collection string
+		readable            int
+	}{
+		{"owner", f.owner, "", "", 7},
+		{"owner by type", f.owner, "guide", "", 4},
+		{"owner by other type", f.owner, "report", "", 2},
+		{"owner by collection", f.owner, "", "team", 4},
+		{"owner by both labels", f.owner, "guide", "team", 1},
+		{"owner by unused type", f.owner, "memo", "", 0},
+		{"grant reader", reader, "", "", 6},
+		{"grant reader by type", reader, "guide", "", 3},
+		{"grant reader by collection", reader, "", "team", 4},
+		{"grant reader by both labels", reader, "report", "team", 2},
+		{"reader of none", stranger, "", "", 0},
+		{"reader of none by both labels", stranger, "guide", "team", 0},
+		{"disabled principal", disabled, "", "", 0},
+		{"disabled principal by both labels", disabled, "guide", "team", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, limit := range []int{1, tc.readable - 1, tc.readable, tc.readable + 1, 100} {
+				if limit < 1 {
+					continue
+				}
+				counted, joined := count(tc.who, tc.docType, tc.collection, limit)
+				require.Equal(t, joined, counted, "limit %d", limit)
+				require.Equal(t, min(limit, tc.readable), counted, "limit %d", limit)
+			}
+		})
+	}
+}
+
+func TestCandidateCountSettingsNeverReachRanking(t *testing.T) {
+	f := newRetrievalFixture(t)
+	client, tracer, session := singleConnection(t, f.c)
+	vectors, err := NewVectorStore(t.Context(), client, 3)
+	require.NoError(t, err)
+	backend, initial := session()
+	require.True(t, strings.HasPrefix(initial, "on on on on "), "the count must have something to change: %s", initial)
+	require.True(t, strings.HasSuffix(initial, " auto"), "the count must have something to change: %s", initial)
+	early := strings.Replace(strings.Replace(initial, "on on on on", "off off off off", 1), "auto", "force_custom_plan", 1)
+	readable := domain.VectorFilter{Authorized: &domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}}
+	listed := readable
+	listed.DocumentIDs = []string{f.own, f.shared}
+	isCount := func(sql string) bool { return strings.HasPrefix(sql, "SELECT count(*) FROM (") }
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		after, settings := session()
+		require.Equal(t, backend, after, "the search must keep the connection")
+		require.Equal(t, initial, settings, "the settings must end with the count")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		filter   domain.VectorFilter
+		limit    int
+		strategy SearchStrategy
+		counting string
+	}{
+		{"exact", readable, 100, SearchStrategyExact, early},
+		{"index", readable, 1, SearchStrategyHNSW, early},
+		{"listed documents", listed, 100, SearchStrategyExact, initial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vectors.exactScopeMax = tc.limit
+			tracer.statements = nil
+			chunks, report, err := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, tc.filter)
+			require.NoError(t, err)
+			require.NoError(t, tracer.err)
+			require.Len(t, chunks, 2)
+			require.Equal(t, tc.strategy, report.Strategy)
+			var counts, rankings []string
+			for _, statement := range tracer.statements {
+				switch {
+				case isCount(statement.sql):
+					counts = append(counts, statement.settings)
+				case strings.Contains(statement.sql, "<=>"):
+					rankings = append(rankings, statement.settings)
+				}
+			}
+			require.Equal(t, []string{tc.counting}, counts)
+			require.Equal(t, []string{initial}, rankings, "ranking keeps the server's settings")
+			unchanged(t)
+		})
+	}
+
+	vectors.exactScopeMax = 100
+	for _, moment := range []string{"before", "after"} {
+		t.Run("canceled "+moment+" the count", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			counting := false
+			interrupt := func(sql string) {
+				if isCount(sql) {
+					counting = true
+					cancel()
+				}
+			}
+			tracer.started, tracer.ended = nil, interrupt
+			if moment == "before" {
+				tracer.started, tracer.ended = interrupt, nil
+			}
+			_, report, err := vectors.QueryFilteredDetailed(ctx, retrievalQuery, 10, readable)
+			tracer.started, tracer.ended = nil, nil
+			require.True(t, counting)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, SearchStatusCanceled, report.Status)
+			unchanged(t)
+		})
+	}
+
+	t.Run("refused by the server", func(t *testing.T) {
+		_, err := client.Pool.Exec(t.Context(), `SET lock_timeout='50ms'`)
+		require.NoError(t, err)
+		blocker, err := f.c.Pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = blocker.Rollback(context.WithoutCancel(t.Context())) }()
+		_, err = blocker.Exec(t.Context(), `LOCK TABLE chunk_vectors IN ACCESS EXCLUSIVE MODE`)
+		require.NoError(t, err)
+		tracer.statements = nil
+		_, _, err = vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, readable)
+		var refused *pgconn.PgError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, "55P03", refused.Code)
+		require.True(t, slices.ContainsFunc(tracer.statements, func(statement plannedStatement) bool {
+			return isCount(statement.sql) && statement.settings == early
+		}), "the server must refuse the count itself")
+		unchanged(t)
+	})
+}
+
+func TestProbeSQLUsesTheReadableRelationAloneOnlyForReadableDocuments(t *testing.T) {
+	const tenant, principal = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	const set, document = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
+	scope := &domain.AuthorizedScope{TenantID: tenant, PrincipalID: principal}
+	inSet := &domain.AuthorizedScope{TenantID: tenant, PrincipalID: principal, DocumentSet: &domain.DocumentSetRef{ID: set}}
+	for _, tc := range []struct {
+		name   string
+		filter domain.VectorFilter
+		query  string
+		args   []any
+	}{
+		{"readable documents", domain.VectorFilter{Authorized: scope}, `SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN grant_catalog_readable_documents g ON g.tenant_id=$1::uuid AND g.principal_id=$2::uuid
+  AND g.document_id=v.document_id
+ WHERE TRUE
+ LIMIT $3
+) s`, []any{tenant, principal, 101}},
+		{"readable documents by label", domain.VectorFilter{Authorized: scope, DocType: "guide", Collection: "team"}, `SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN grant_catalog_readable_documents g ON g.tenant_id=$3::uuid AND g.principal_id=$4::uuid
+  AND g.document_id=v.document_id
+ WHERE TRUE AND v.doc_type=$1 AND g.doc_type=$1 AND v.collection=$2 AND g.collection=$2
+ LIMIT $5
+) s`, []any{"guide", "team", tenant, principal, 101}},
+		{"labels", domain.VectorFilter{DocType: "guide", Collection: "team"}, `SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN documents d ON d.id=v.document_id AND d.status='completed'
+ WHERE TRUE AND v.doc_type=$1 AND d.doc_type=$1 AND v.collection=$2 AND d.collection=$2
+ LIMIT $3
+) s`, []any{"guide", "team", 101}},
+		{"document list", domain.VectorFilter{DocumentIDs: []string{document}}, `SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN documents d ON d.id=v.document_id AND d.status='completed'
+ WHERE TRUE AND v.document_id=ANY($1::uuid[])
+ LIMIT $2
+) s`, []any{[]string{document}, 101}},
+		{"readable document list", domain.VectorFilter{Authorized: scope, DocumentIDs: []string{document}}, `SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN documents d ON d.id=v.document_id AND d.status='completed' JOIN grant_catalog_readable_documents g ON g.tenant_id=$2::uuid AND g.principal_id=$3::uuid
+  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)` + candidateRestriction(1) + `
+ WHERE TRUE AND v.document_id=ANY($1::uuid[])
+ LIMIT $4
+) s`, []any{[]string{document}, tenant, principal, 101}},
+		{"document set by label", domain.VectorFilter{Authorized: inSet, DocType: "guide"}, `SELECT count(*) FROM (
+ SELECT 1
+ FROM "chunk_vectors" v JOIN documents d ON d.id=v.document_id AND d.status='completed' JOIN grant_catalog_document_set_readable g ON g.tenant_id=$2::uuid AND g.principal_id=$3::uuid
+  AND g.set_id=$4::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)
+ WHERE TRUE AND v.doc_type=$1 AND d.doc_type=$1
+ LIMIT $5
+) s`, []any{"guide", tenant, principal, set, 101}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, args, ok := probeSQL("chunk_vectors", 101, tc.filter)
+			require.True(t, ok)
+			require.Equal(t, tc.query, query)
+			require.Equal(t, tc.args, args)
+		})
+	}
+	for name, invalid := range map[string]*domain.AuthorizedScope{
+		"no principal": {TenantID: tenant}, "no tenant": {PrincipalID: principal}, "malformed": {TenantID: tenant, PrincipalID: "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, ok := probeSQL("chunk_vectors", 101, domain.VectorFilter{Authorized: invalid})
+			require.False(t, ok)
+		})
+	}
+}
+
+// seedReadableVectors gives each document of seedReadableCatalog one chunk.
+func seedReadableVectors(t *testing.T, c *Client) {
+	t.Helper()
+	_, err := c.Pool.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,text,token_count,embedding)
+ SELECT 'plan-'||i,md5('plan document'||i)::uuid,0,'guide','synthetic',1,('[1,'||(i*0.001)||',0]')::vector FROM generate_series(1,$1::int) i`, readableCatalogDocuments)
+	require.NoError(t, err)
+	_, err = c.Pool.Exec(t.Context(), `ANALYZE chunk_vectors`)
+	require.NoError(t, err)
+}
+
+func TestCandidateCountStopsAtItsLimit(t *testing.T) {
+	c, _ := vectorDatabase(t)
+	s := seedReadableCatalog(t, c)
+	seedReadableVectors(t, c)
+	for _, tc := range []struct {
+		name, principal string
+		limit           int
+		maxRead         int64
+	}{
+		// Each candidate is one ownership row and its document twice: the access
+		// view reads its assignment, the readable view its status.
+		{"owner", s.owner, 101, 3 * 101},
+		{"reader", s.reader, 101, 3 * 10},
+	} {
+		for _, docType := range []string{"", "guide"} {
+			t.Run(tc.name+" "+docType, func(t *testing.T) {
+				query, args, ok := probeSQL("chunk_vectors", tc.limit, domain.VectorFilter{DocType: docType,
+					Authorized: &domain.AuthorizedScope{TenantID: s.tenant, PrincipalID: tc.principal}})
+				require.True(t, ok)
+				requireStopsEarly(t, c, false, tc.maxRead, query, args...)
+			})
+		}
+	}
+}
+
+// The best plan of a count depends on who reads and on the labels, and the
+// server caches at most one generic plan for each statement text. Counts that
+// find many candidates must not leave such a plan to the counts that find few.
+func TestCandidateCountPlansDoNotDependOnTheirOrder(t *testing.T) {
+	c, _ := vectorDatabase(t)
+	s := seedReadableCatalog(t, c)
+	seedReadableVectors(t, c)
+	// With few grants, and no space left from deleted ones, a generic plan costs
+	// about as much as the owner's, so the server may keep it.
+	_, err := c.Pool.Exec(t.Context(), `DELETE FROM grant_catalog_document_grants WHERE principal_id<>$1::uuid AND document_id<>md5('plan document1')::uuid`, s.reader)
+	require.NoError(t, err)
+	_, err = c.Pool.Exec(t.Context(), `VACUUM (FULL, ANALYZE) grant_catalog_document_grants`)
+	require.NoError(t, err)
+	type count struct {
+		name, principal, docType string
+		candidates               int
+	}
+	// Each group shares one statement text.
+	for _, group := range []struct {
+		name   string
+		counts []count
+	}{
+		{"principals", []count{
+			{"owner", s.owner, "", 1001},
+			{"reader", s.reader, "", 10},
+			{"stranger", s.stranger, "", 0},
+		}},
+		{"types", []count{
+			{"owner", s.owner, "guide", 1001},
+			{"reader", s.reader, "guide", 10},
+			{"a type that matches nothing", s.owner, "absent", 0},
+		}},
+	} {
+		smallFirst := slices.Clone(group.counts)
+		slices.Reverse(smallFirst)
+		for _, order := range [][]count{group.counts, smallFirst} {
+			t.Run(group.name+", "+order[0].name+" first", func(t *testing.T) {
+				ctx := t.Context()
+				client, tracer, session := singleConnection(t, c)
+				vectors, err := NewVectorStore(ctx, client, 3)
+				require.NoError(t, err)
+				vectors.exactScopeMax = 1000
+				backend, _ := session()
+				for _, tc := range order {
+					var last plannedStatement
+					// The server considers a generic plan from the sixth execution on.
+					for range 10 {
+						tracer.statements = nil
+						tx, beginErr := client.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+						require.NoError(t, beginErr)
+						candidates, countErr := vectors.countCandidates(ctx, tx, domain.VectorFilter{DocType: tc.docType,
+							Authorized: &domain.AuthorizedScope{TenantID: s.tenant, PrincipalID: tc.principal}})
+						require.NoError(t, countErr)
+						require.NoError(t, tx.Rollback(ctx))
+						require.NoError(t, tracer.err)
+						require.Equal(t, tc.candidates, candidates, tc.name)
+						last = tracer.statements[slices.IndexFunc(tracer.statements, func(statement plannedStatement) bool {
+							return strings.HasPrefix(statement.sql, "SELECT count(*) FROM (")
+						})]
+					}
+					tx, beginErr := client.Pool.Begin(ctx)
+					require.NoError(t, beginErr)
+					applyPlannerSettings(t, tx, last.settings)
+					plan, generic := cachedPlan(t, tx, last)
+					require.NoError(t, tx.Rollback(ctx))
+					require.Zero(t, generic, "%s must not run a cached plan", tc.name)
+					require.Contains(t, plan, tc.principal, "%s must be planned for its own values", tc.name)
+					require.NotRegexp(t, `\$\d`, plan, "%s must be planned for its own values", tc.name)
+				}
+				after, _ := session()
+				require.Equal(t, backend, after, "all counts must share the connection")
+			})
+		}
+	}
+}
+
+// applyPlannerSettings gives tx the settings that plannerSettingsSQL read.
+func applyPlannerSettings(t *testing.T, tx pgx.Tx, settings string) {
+	t.Helper()
+	_, err := tx.Exec(t.Context(), `SELECT set_config(name, value, true) FROM unnest(
+ ARRAY['enable_hashjoin','enable_mergejoin','enable_seqscan','jit','max_parallel_workers_per_gather','plan_cache_mode'],
+ $1::text[]) s(name, value)`, strings.Fields(settings))
+	require.NoError(t, err)
+}

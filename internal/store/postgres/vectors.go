@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
@@ -465,10 +466,9 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 
 	if useProbe {
 		report.ProbeAttempted = true
-		probeQuery, probeArgs, _ := probeSQL(s.table, s.exactScopeMax+1, filter)
-		var candidates int
-		if err = tx.QueryRow(ctx, probeQuery, probeArgs...).Scan(&candidates); err != nil {
-			return finishVectorSearch(ctx, report, nil, err)
+		candidates, countErr := s.countCandidates(ctx, tx, filter)
+		if countErr != nil {
+			return finishVectorSearch(ctx, report, nil, countErr)
 		}
 		report.Probed = true
 		report.Candidates = candidates
@@ -492,6 +492,46 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 		report.Status = SearchStatusPartial
 	}
 	return finishVectorSearch(ctx, report, out, err)
+}
+
+// countCandidates counts the filter's candidates in tx, up to one more than the
+// exact scope limit. A count of readable documents runs in a savepoint whose
+// rollback restores the planner settings before ranking. After an error the
+// caller must roll back tx, which restores them as well.
+func (s *VectorStore) countCandidates(ctx context.Context, tx pgx.Tx, filter domain.VectorFilter) (candidates int, err error) {
+	query, args, ok := probeSQL(s.table, s.exactScopeMax+1, filter)
+	if !ok {
+		return 0, nil
+	}
+	if !countsReadableDocuments(filter) {
+		err = tx.QueryRow(ctx, query, args...).Scan(&candidates)
+		return candidates, err
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	err = stopEarly(ctx, savepoint, false)
+	if err != nil {
+		return 0, err
+	}
+	// The best plan depends on how much the principal reads and how rare the
+	// labels are. A generic plan cached after large counts slows small ones.
+	_, err = savepoint.Exec(ctx, `SET LOCAL plan_cache_mode = force_custom_plan`)
+	if err != nil {
+		return 0, err
+	}
+	err = savepoint.QueryRow(ctx, query, args...).Scan(&candidates)
+	if err != nil {
+		return 0, err
+	}
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	err = savepoint.Rollback(rollbackCtx)
+	if err != nil {
+		return 0, fmt.Errorf("restore planner settings: %w", err)
+	}
+	return candidates, nil
 }
 
 func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]domain.ScoredChunk, error) {
@@ -565,13 +605,11 @@ func authorizedJoin(args []any, scope *domain.AuthorizedScope, documents int) (j
 	if scope == nil {
 		return "", args, true
 	}
-	tenant, tenantErr := uuid.Parse(scope.TenantID)
-	principal, principalErr := uuid.Parse(scope.PrincipalID)
-	if tenantErr != nil || principalErr != nil {
+	args, ok := appendReader(args, scope)
+	if !ok {
 		return "", nil, false
 	}
 	if scope.DocumentSet == nil {
-		args = append(args, tenant.String(), principal.String())
 		return fmt.Sprintf(` JOIN grant_catalog_readable_documents g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
   AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-1, len(args)) + candidateRestriction(documents), args, true
 	}
@@ -579,28 +617,49 @@ func authorizedJoin(args []any, scope *domain.AuthorizedScope, documents int) (j
 	if setErr != nil {
 		return "", nil, false
 	}
-	args = append(args, tenant.String(), principal.String(), set.String())
+	args = append(args, set.String())
 	return fmt.Sprintf(` JOIN grant_catalog_document_set_readable g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
   AND g.set_id=$%d::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-2, len(args)-1, len(args)) + candidateRestriction(documents), args, true
+}
+
+// appendReader appends the tenant and the principal of scope, unless one of them
+// is missing or malformed.
+func appendReader(args []any, scope *domain.AuthorizedScope) (next []any, ok bool) {
+	tenant, tenantErr := uuid.Parse(scope.TenantID)
+	principal, principalErr := uuid.Parse(scope.PrincipalID)
+	if tenantErr != nil || principalErr != nil {
+		return nil, false
+	}
+	return append(args, tenant.String(), principal.String()), true
+}
+
+// appendLabelPredicates matches the filter's labels on the chunk and, unless
+// documents is empty, on the relation with that alias too.
+func appendLabelPredicates(args []any, filter domain.VectorFilter, documents string) (predicates string, next []any) {
+	var b strings.Builder
+	for _, label := range []struct{ column, value string }{
+		{"doc_type", filter.DocType},
+		{"collection", filter.Collection},
+	} {
+		if label.value != "" {
+			args = append(args, label.value)
+			fmt.Fprintf(&b, " AND v.%s=$%d", label.column, len(args))
+			if documents != "" {
+				fmt.Fprintf(&b, " AND %s.%s=$%d", documents, label.column, len(args))
+			}
+		}
+	}
+	return b.String(), args
 }
 
 // appendFilterPredicates also reports the position of the document allowlist
 // argument, or zero without one, for authorizedJoin.
 func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumentLabels bool) (predicates string, nextArgs []any, documents int, matches bool) {
-	var b strings.Builder
-	for _, f := range []struct{ vectorCol, docCol, value string }{
-		{"v.doc_type", "d.doc_type", filter.DocType},
-		{"v.collection", "d.collection", filter.Collection},
-	} {
-		if f.value != "" {
-			args = append(args, f.value)
-			n := len(args)
-			fmt.Fprintf(&b, " AND %s=$%d", f.vectorCol, n)
-			if matchDocumentLabels {
-				fmt.Fprintf(&b, " AND %s=$%d", f.docCol, n)
-			}
-		}
+	labeled := ""
+	if matchDocumentLabels {
+		labeled = "d"
 	}
+	predicates, args = appendLabelPredicates(args, filter, labeled)
 	if filter.DocumentIDs != nil {
 		ids := make([]string, 0, len(filter.DocumentIDs))
 		for _, id := range filter.DocumentIDs {
@@ -613,12 +672,23 @@ func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumen
 		}
 		args = append(args, ids)
 		documents = len(args)
-		fmt.Fprintf(&b, " AND v.document_id=ANY($%d::uuid[])", documents)
+		predicates += fmt.Sprintf(" AND v.document_id=ANY($%d::uuid[])", documents)
 	}
-	return b.String(), args, documents, true
+	return predicates, args, documents, true
 }
 
+// countsReadableDocuments reports whether filter selects everything its subject
+// may read, optionally by label. Only then may the count be planned to stop
+// early: a document set or a document list already bounds what is read.
+func countsReadableDocuments(filter domain.VectorFilter) bool {
+	return filter.Authorized != nil && filter.Authorized.DocumentSet == nil && filter.DocumentIDs == nil
+}
+
+// probeSQL counts the filter's candidates up to limit.
 func probeSQL(table string, limit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
+	if countsReadableDocuments(filter) {
+		return readableProbeSQL(table, limit, filter)
+	}
 	predicates, args, documents, ok := appendFilterPredicates(nil, filter, true)
 	if !ok {
 		return "", nil, false
@@ -634,6 +704,26 @@ func probeSQL(table string, limit int, filter domain.VectorFilter) (query string
  WHERE TRUE%s
  LIMIT $%d
 ) s`, pgx.Identifier{table}.Sanitize(), join, predicates, len(args))
+	return query, args, true
+}
+
+// readableProbeSQL is probeSQL for a filter that countsReadableDocuments. The
+// readable relation holds only completed documents at their current incarnation,
+// so it does not join documents a second time.
+func readableProbeSQL(table string, limit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
+	predicates, args := appendLabelPredicates(nil, filter, "g")
+	args, ok := appendReader(args, filter.Authorized)
+	if !ok {
+		return "", nil, false
+	}
+	args = append(args, limit)
+	query = fmt.Sprintf(`SELECT count(*) FROM (
+ SELECT 1
+ FROM %s v JOIN grant_catalog_readable_documents g ON g.tenant_id=$%d::uuid AND g.principal_id=$%d::uuid
+  AND g.document_id=v.document_id
+ WHERE TRUE%s
+ LIMIT $%d
+) s`, pgx.Identifier{table}.Sanitize(), len(args)-2, len(args)-1, predicates, len(args))
 	return query, args, true
 }
 

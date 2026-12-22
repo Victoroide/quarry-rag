@@ -103,9 +103,11 @@ func TestDeriveReadScopeOrdersOnlyMaterializedListings(t *testing.T) {
 	require.True(t, empty.Empty, "an unordered check still reports an empty scope")
 }
 
-// plannerSettingsSQL reads every planner setting that a check may change.
+// plannerSettingsSQL reads every planner setting that a check or a candidate
+// count may change.
 const plannerSettingsSQL = `SELECT concat_ws(' ', current_setting('enable_hashjoin'), current_setting('enable_mergejoin'),
- current_setting('enable_seqscan'), current_setting('jit'), current_setting('max_parallel_workers_per_gather'))`
+ current_setting('enable_seqscan'), current_setting('jit'), current_setting('max_parallel_workers_per_gather'),
+ current_setting('plan_cache_mode'))`
 
 // plannedStatement is a statement and the planner settings it ran under.
 type plannedStatement struct {
@@ -165,7 +167,7 @@ func TestDeriveReadScopeStopsEarlyOnlyForEmptinessChecks(t *testing.T) {
 	set := f.createSet(t, f.owner, "settings", f.own)
 	client, tracer, session := singleConnection(t, f.c)
 	backend, initial := session()
-	workers := initial[strings.LastIndex(initial, " ")+1:]
+	workers := strings.Fields(initial)[4]
 	require.NotEqual(t, "0", workers, "the check without labels must have something to change")
 	reader := GrantReader{Pool: client.Pool}
 	for _, tc := range []struct {
@@ -173,10 +175,10 @@ func TestDeriveReadScopeStopsEarlyOnlyForEmptinessChecks(t *testing.T) {
 		req      domain.ReadScopeRequest
 		settings string
 	}{
-		{"any document", domain.ReadScopeRequest{}, "off off off off 0"},
-		{"any listed document", domain.ReadScopeRequest{DocumentIDs: []string{f.own}}, "off off off off 0"},
-		{"any document of a type", domain.ReadScopeRequest{DocType: "guide"}, "off off off off " + workers},
-		{"any document of a collection", domain.ReadScopeRequest{Collection: "team"}, "off off off off " + workers},
+		{"any document", domain.ReadScopeRequest{}, "off off off off 0 auto"},
+		{"any listed document", domain.ReadScopeRequest{DocumentIDs: []string{f.own}}, "off off off off 0 auto"},
+		{"any document of a type", domain.ReadScopeRequest{DocType: "guide"}, "off off off off " + workers + " auto"},
+		{"any document of a collection", domain.ReadScopeRequest{Collection: "team"}, "off off off off " + workers + " auto"},
 		{"a kept listing", domain.ReadScopeRequest{Membership: 5}, initial},
 		{"any document of a set", domain.ReadScopeRequest{DocumentSetID: set.ID}, initial},
 	} {
