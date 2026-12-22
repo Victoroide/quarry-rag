@@ -19,9 +19,13 @@ type ListOptions struct {
 	IncludeIndexVisibility bool
 	// IncludePDFCoverage requests recorded mixed PDF extraction coverage.
 	IncludePDFCoverage bool
+	// IncludeMetadata requests stored caller metadata. A Limit above 100 is
+	// refused with a 400 *APIError. A page ends once its metadata reaches 8 MiB,
+	// so it can hold fewer documents than Limit; follow NextAfter until it is nil.
+	IncludeMetadata bool
 }
 
-// DocumentSummary describes a document and its collection without content or metadata.
+// DocumentSummary describes a document and its collection without its content.
 type DocumentSummary struct {
 	ID                        string     `json:"document_id"`
 	DocType                   string     `json:"doc_type"`
@@ -38,6 +42,11 @@ type DocumentSummary struct {
 	IndexVisibility           string     `json:"index_visibility,omitempty"`
 	IndexVisibilityObservedAt *time.Time `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               string     `json:"pdf_coverage,omitempty"`
+	// Metadata holds stored caller metadata when requested. Numbers arrive as
+	// float64, so an integer beyond 2^53 loses precision. It is nil when not
+	// requested or omitted by an older server, and an empty non-nil map when
+	// requested and nothing is stored.
+	Metadata map[string]any `json:"metadata,omitzero"`
 }
 
 // DocumentPage contains ordered document summaries and an optional continuation cursor.
@@ -111,6 +120,9 @@ func (c *Client) listDocuments(ctx context.Context, opts ListOptions, includeInc
 	if opts.IncludePDFCoverage {
 		query.Set("include_pdf_coverage", "true")
 	}
+	if opts.IncludeMetadata {
+		query.Set("include_metadata", "true")
+	}
 	return c.jsonRequest(ctx, http.MethodGet, "/documents?"+query.Encode(), nil, response)
 }
 
@@ -148,6 +160,7 @@ type DocumentOptions struct {
 	IncludeIncarnation     bool
 	IncludeIndexVisibility bool
 	IncludePDFCoverage     bool
+	IncludeMetadata        bool
 }
 
 // GetDocumentWithOptions retrieves the status summary with any combination of
@@ -163,6 +176,9 @@ func (c *Client) GetDocumentWithOptions(ctx context.Context, id string, opts Doc
 	}
 	if opts.IncludePDFCoverage {
 		projections = append(projections, "include_pdf_coverage")
+	}
+	if opts.IncludeMetadata {
+		projections = append(projections, "include_metadata")
 	}
 	return c.getDocumentWithIncarnation(ctx, id, projections...)
 }
