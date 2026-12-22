@@ -421,7 +421,7 @@ func TestHostedCleanupErrorsRedactRevisionAndProviderText(t *testing.T) {
 	logs := captureTelemetryLogs(t)
 	task := domain.VectorCleanupTask{RevisionID: "synthetic-retired-revision", VectorIDs: []string{"vector-to-delete"}}
 	store := &telemetrySweepStore{fakeManifestStore: newFakeManifestStore(task), err: errors.New("synthetic-provider-text")}
-	sweeper := NewSweeper(store, &telemetrySweepVectors{}, SweepOptions{Lease: 30 * time.Millisecond})
+	sweeper := NewSweeper(store, &telemetrySweepVectors{}, SweepOptions{Lease: 300 * time.Millisecond})
 	bounded, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	ctx := tracing.WithRedactIdentifiers(bounded, true)
@@ -429,13 +429,15 @@ func TestHostedCleanupErrorsRedactRevisionAndProviderText(t *testing.T) {
 	require.NoError(t, err)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	sweeper.releaseTask(canceled, task)
-	sweeper.deferOnError(canceled, task, "retired", store.err.Error(), &SweepReport{})
+	_, held := holdLease(ctx, time.Hour, time.Now(), nil, nil)
+	defer held.drop()
+	sweeper.releaseTask(canceled, held, task)
+	sweeper.deferOnError(canceled, held, task, "retired", store.err.Error(), &SweepReport{})
 	require.Equal(t, store.err.Error(), store.lastError)
-	for _, message := range []string{"renew vector cleanup lease", "release vector cleanup lease", "defer vector cleanup"} {
+	for _, message := range []string{"renew vector cleanup lease", "vector cleanup ended with its lease", "release vector cleanup lease", "defer vector cleanup"} {
 		require.Contains(t, logs.String(), message)
 	}
-	require.Equal(t, 3, strings.Count(logs.String(), "operation failed"))
+	require.Equal(t, 4, strings.Count(logs.String(), "operation failed"))
 	require.NotContains(t, logs.String(), task.RevisionID)
 	require.NotContains(t, logs.String(), store.err.Error())
 }

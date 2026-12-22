@@ -775,6 +775,200 @@ func (s *slowExistsStore) DocumentExists(context.Context, domain.DocumentID) (bo
 	return true, nil
 }
 
+// leaseCleanupStore is the cleanup queue over a leaseDatabase with one task.
+type leaseCleanupStore struct {
+	*fakeManifestStore
+	db   *leaseDatabase
+	task domain.VectorCleanupTask
+	// claim is how long the answer of a claim takes after the database applied it.
+	claim time.Duration
+}
+
+func (s *leaseCleanupStore) ClaimVectorCleanup(_ context.Context, owner string, _, _ time.Duration) (*domain.VectorCleanupTask, error) {
+	attempt, ok, err := s.db.claimLease(1)
+	if err != nil || !ok {
+		return nil, err
+	}
+	time.Sleep(s.claim)
+	task := s.task
+	task.LeaseOwner, task.Attempts = owner, attempt
+	return &task, nil
+}
+
+func (s *leaseCleanupStore) RenewVectorCleanup(ctx context.Context, task domain.VectorCleanupTask, _ time.Duration) (bool, error) {
+	return s.db.renew(ctx, task.Attempts)
+}
+
+func (s *leaseCleanupStore) AdvanceVectorCleanup(ctx context.Context, _ domain.VectorCleanupTask, _ int) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.db.start("progress")
+	return true, nil
+}
+
+func (s *leaseCleanupStore) DeferVectorCleanup(ctx context.Context, task domain.VectorCleanupTask, state string, _ time.Duration, _ int, _ string) (bool, error) {
+	err := s.db.change(ctx, task.Attempts, state)
+	return err == nil, err
+}
+
+func (s *leaseCleanupStore) ReleaseVectorCleanup(ctx context.Context, task domain.VectorCleanupTask) error {
+	return s.db.change(ctx, task.Attempts, "released")
+}
+
+func (s *leaseCleanupStore) CompleteVectorCleanup(ctx context.Context, task domain.VectorCleanupTask) (bool, error) {
+	err := s.db.change(ctx, task.Attempts, "completed")
+	return err == nil, err
+}
+
+// slowVectors deletes one page in the given time and needs wind to return after its context ended.
+type slowVectors struct {
+	db         *leaseDatabase
+	each, wind time.Duration
+}
+
+func (v *slowVectors) DeleteVectorIDs(ctx context.Context, _ string, _ []string) error {
+	err := v.db.call(ctx, "vector delete", v.each)
+	if err != nil {
+		time.Sleep(v.wind)
+	}
+	return err
+}
+
+func (*slowVectors) FetchPresentVectorIDs(context.Context, string, []string) ([]string, error) {
+	return nil, nil
+}
+
+func (*slowVectors) ListPrefixVectorIDs(context.Context, string, string, int, string) (ids []string, next string, supported bool, err error) {
+	return nil, "", false, nil
+}
+
+func leaseSweeper(db *leaseDatabase, vectors int, claim, wind time.Duration) *Sweeper {
+	store := &leaseCleanupStore{fakeManifestStore: newFakeManifestStore(), db: db, claim: claim,
+		task: domain.VectorCleanupTask{RevisionID: "revision", State: "verifying", VectorIDs: make([]string, vectors)}}
+	return NewSweeper(store, &slowVectors{db: db, each: time.Second, wind: wind},
+		SweepOptions{Owner: "sweeper", Lease: testLease, PageSize: 1, HasWriteFence: true})
+}
+
+func TestCleanupKeepsItsLeaseAfterAFailedRenewal(t *testing.T) {
+	logs := captureJSONLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		db := newLeaseDatabase()
+		db.renewal = failRenewals(1, 2, 3)
+		report, err := leaseSweeper(db, 300, 0, 0).SweepOnce(t.Context())
+		require.NoError(t, err)
+		db.requireNoLateWork(t)
+		require.Equal(t, 1, report.TasksCompleted)
+		require.Equal(t, 300, db.calls)
+		require.Equal(t, []string{"completed"}, db.changes)
+		require.Equal(t, []time.Duration{40 * time.Second, 50 * time.Second, 60 * time.Second, 70 * time.Second, 110 * time.Second}, db.renewals[:5])
+	})
+	require.Len(t, logLines(logs(), "renew vector cleanup lease"), 1)
+}
+
+func TestCleanupStopsBeforeItsLeaseEnds(t *testing.T) {
+	tests := []struct {
+		name    string
+		renewal func(context.Context, int, time.Duration) (bool, error)
+		// from and to bound the time at which the cleanup stops.
+		from, to time.Duration
+		lines    int
+		// level is the level of the line that reports the end.
+		level string
+	}{
+		{name: "every renewal fails", from: testLease - 2*time.Second, to: testLease, lines: 1, level: "ERROR",
+			renewal: func(context.Context, int, time.Duration) (bool, error) { return false, errDatabaseDown }},
+		{name: "every renewal stalls", from: testLease - 2*time.Second, to: testLease, lines: 1, level: "ERROR",
+			renewal: func(ctx context.Context, _ int, _ time.Duration) (bool, error) {
+				<-ctx.Done()
+				return false, ctx.Err()
+			}},
+		{name: "the lease is lost", from: 40 * time.Second, to: 40*time.Second + 1, level: "WARN",
+			renewal: func(context.Context, int, time.Duration) (bool, error) { return false, nil }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureJSONLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				db := newLeaseDatabase()
+				db.renewal = tc.renewal
+				_, err := leaseSweeper(db, 1000, 0, 0).SweepOnce(t.Context())
+				require.NoError(t, err)
+				t.Logf("stopped at %s, last call at %s, renewals at %v", db.at(), db.lastCall, db.renewals)
+				require.GreaterOrEqual(t, db.at(), tc.from)
+				require.Less(t, db.at(), tc.to)
+				db.requireNoLateWork(t)
+				require.Empty(t, db.changes)
+			})
+			require.Len(t, logLines(logs(), "renew vector cleanup lease"), tc.lines)
+			ended := logLines(logs(), "vector cleanup ended with its lease")
+			require.Len(t, ended, 1)
+			require.Equal(t, tc.level, ended[0]["level"])
+		})
+	}
+}
+
+func TestLateCleanupClaimStartsNoWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := newLeaseDatabase()
+		_, err := leaseSweeper(db, 10, testLease+time.Second, 0).SweepOnce(t.Context())
+		require.NoError(t, err)
+		db.requireNoLateWork(t)
+		require.Zero(t, db.calls)
+		require.Empty(t, db.changes)
+	})
+}
+
+func TestCleanupShutdownReleasesOnlyALiveLease(t *testing.T) {
+	for _, tc := range []struct {
+		wind    time.Duration
+		changes []string
+	}{{wind: 0, changes: []string{"released"}}, {wind: testLease}} {
+		t.Run(tc.wind.String(), func(t *testing.T) {
+			logs := captureJSONLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				db := newLeaseDatabase()
+				db.renewal = func(context.Context, int, time.Duration) (bool, error) { return false, errDatabaseDown }
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(85500*time.Millisecond, cancel)
+				_, _ = leaseSweeper(db, 1000, 0, tc.wind).SweepOnce(ctx)
+				db.requireNoLateWork(t)
+				require.Equal(t, tc.changes, db.changes)
+			})
+			require.Empty(t, logLines(logs(), "release vector cleanup lease"), "an ended lease is not released")
+		})
+	}
+}
+
+// stalledReleaseStore never answers a release before its context ends.
+type stalledReleaseStore struct {
+	*leaseCleanupStore
+	stopped time.Duration
+}
+
+func (s *stalledReleaseStore) ReleaseVectorCleanup(ctx context.Context, _ domain.VectorCleanupTask) error {
+	s.db.start("release")
+	<-ctx.Done()
+	s.stopped = s.db.at()
+	return ctx.Err()
+}
+
+func TestStalledCleanupReleaseEndsWithTheLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := newLeaseDatabase()
+		db.renewal = func(context.Context, int, time.Duration) (bool, error) { return false, errDatabaseDown }
+		sweeper := leaseSweeper(db, 1000, 0, 0)
+		store := &stalledReleaseStore{leaseCleanupStore: sweeper.store.(*leaseCleanupStore)}
+		sweeper.store = store
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(117500*time.Millisecond, cancel)
+		_, _ = sweeper.SweepOnce(ctx)
+		db.requireNoLateWork(t)
+		require.Greater(t, store.stopped, 117500*time.Millisecond)
+		require.Less(t, store.stopped, testLease)
+	})
+}
+
 // process runs one attempt whose claim was sent now.
 func (w *Worker) process(ctx context.Context, job domain.Job) {
 	w.processClaimed(ctx, job, time.Now())
