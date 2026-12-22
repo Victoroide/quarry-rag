@@ -69,6 +69,7 @@ Settings come from `.env.local`, passed with `--env-file`, and every name starts
 - `QUARRY_FAKE_MODE` defaults to `true`, which is offline mode.
 - `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither.
 - `QUARRY_OPENAI_BASE_URL` defaults to port 11434 on the host, and `QUARRY_OPENAI_API_KEY` is empty by default.
+- `QUARRY_RERANK_BASE_URL`, `QUARRY_RERANK_MODEL` and `QUARRY_RERANK_API_KEY` are empty by default, which leaves [HTTP reranking](configuration.md#http-reranking) off. Set the address and the model together; the key is optional.
 - `QUARRY_EMBEDDING_DIMENSIONS` defaults to `1024`.
 
 When the service does not become healthy, `up --wait` prints only that the container is unhealthy, and Docker keeps restarting it. Read the cause with `docker compose -f docker-compose.local.yml --env-file .env.local logs app`:
@@ -76,6 +77,7 @@ When the service does not become healthy, `up --wait` prints only that the conta
 - `missing required environment variables: [AWS_REGION]` means offline mode is off and a model name is empty. Set both names.
 - `SQLSTATE 28P01` means the password differs from the one the volume was created with. The database keeps its first password. Restore the old value, or run `down -v` to delete the volume and its data.
 - `invalid connection URI` or `host name lookup failed` means the password has characters that a connection address does not allow. Use a hexadecimal password.
+- `RERANK_MODEL requires RERANK_BASE_URL`, `RERANK_API_KEY requires RERANK_BASE_URL` or `RERANK_MODEL must name a model` means the rerank settings are incomplete. Set the address and the model together; the key needs both.
 
 ---
 
