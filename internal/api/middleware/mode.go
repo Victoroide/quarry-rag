@@ -29,6 +29,13 @@ const (
 // that takes longer than gateReadTimeout has failed; next does not inherit that
 // limit.
 func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http.HandlerFunc) http.HandlerFunc {
+	return RequireAuthzModeWithAudit(expected, reader, nil, next)
+}
+
+// RequireAuthzModeWithAudit is RequireAuthzMode for requests that carry a
+// verified subject. A credential that expires during the read is refused and
+// recorded as such, not as a failure of the database.
+func RequireAuthzModeWithAudit(expected string, reader domain.CorpusModeReader, auditor domain.SecurityAuditRecorder, next http.HandlerFunc) http.HandlerFunc {
 	// A caller that left ends its own read, so its line must not take the place of
 	// the line that names the cause of an outage.
 	var failures, departed modeFailureLog
@@ -44,6 +51,7 @@ func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http
 			next(w, r)
 			return
 		}
+		readStart := time.Now()
 		readCtx, cancel := context.WithTimeout(r.Context(), gateReadTimeout)
 		actual, err := reader.CorpusAuthzMode(readCtx)
 		if err == nil {
@@ -52,6 +60,12 @@ func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http
 		cancel()
 		if err != nil {
 			w.Header().Set("Cache-Control", "private, no-store")
+			if subject, ok := SubjectFromContext(r.Context()); ok && !subject.ValidAt(time.Now()) {
+				recordSubjectAuditWithin(r.Context(), min(subjectAuditTimeout, failedLookupTimeout-time.Since(readStart)), auditor,
+					subject.Principal.TenantID, subject.Principal.ID, "deny", "credential_expired")
+				subjectUnauthorized(w)
+				return
+			}
 			failureLog := &failures
 			if r.Context().Err() != nil {
 				failureLog = &departed

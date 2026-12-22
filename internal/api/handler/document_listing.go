@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -188,12 +190,13 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 			if fetchErr.cause != nil {
 				slog.ErrorContext(r.Context(), "list scoped documents page", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
 			}
-			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", statusAuditOutcome(fetchErr.status), fetchErr.errCode, "", "")
+			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", statusAuditOutcome(fetchErr.status), fetchErr.auditReason(), "", "")
 			writeJSONError(r.Context(), w, fetchErr.status, fetchErr.errCode, fetchErr.message)
 			return
 		}
 		rev := page.CatalogRevision
-		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_list", "authorized", "", "") {
+		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_list", "authorized", "", "") ||
+			refuseExpired(w, r, opts.audit, subject, now(), "document_list", "") {
 			return
 		}
 		var next *string
@@ -230,16 +233,37 @@ func streamScopedDocumentSummaries(
 	count := 0
 	started := false
 	var streamRevision int64
-	for r.Context().Err() == nil {
+	// refuse ends the listing with one record. A started listing stays incomplete.
+	refuse := func(ctx context.Context, failure *scopedFetchError) {
+		if failure.cause != nil {
+			slog.ErrorContext(ctx, "stream scoped documents", "error", tracing.ErrorForTelemetry(ctx, failure.cause))
+		}
+		recordSecurityAuditBestEffort(ctx, audit, &subject, nil, "document_list", statusAuditOutcome(failure.status), failure.auditReason(), "", "")
+		if !started {
+			writeJSONError(ctx, w, failure.status, failure.errCode, failure.message)
+		}
+	}
+	// live reports whether the answer may go on. A client that left is not refused.
+	live := func(ctx context.Context) bool {
+		ended := ctx.Err()
+		switch {
+		case errors.Is(ended, context.Canceled):
+		case !subject.ValidAt(now()):
+			refuse(ctx, scopedCredentialExpired())
+		case ended != nil:
+			refuse(ctx, scopedStoreFailure(ended, subject, now(), "failed to list documents"))
+		default:
+			return true
+		}
+		return false
+	}
+	for {
+		if !live(r.Context()) {
+			return
+		}
 		page, fetchErr := fetchVerifiedScopedPage(r.Context(), lister, subject, now, after, batchSize, collection, projection.incarnation)
 		if fetchErr != nil {
-			if fetchErr.cause != nil {
-				slog.ErrorContext(r.Context(), "stream scoped documents", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
-			}
-			recordSecurityAuditBestEffort(r.Context(), audit, &subject, nil, "document_list", statusAuditOutcome(fetchErr.status), fetchErr.errCode, "", "")
-			if !started {
-				writeJSONError(r.Context(), w, fetchErr.status, fetchErr.errCode, fetchErr.message)
-			}
+			refuse(r.Context(), fetchErr)
 			return
 		}
 		if started && page.Revision != streamRevision {
@@ -258,14 +282,7 @@ func streamScopedDocumentSummaries(
 			break
 		}
 		for _, doc := range page.Documents {
-			if r.Context().Err() != nil {
-				return
-			}
-			if !subject.ValidAt(now()) {
-				recordSecurityAuditBestEffort(r.Context(), audit, &subject, nil, "document_list", "deny", "credential_expired", "", "")
-				if !started {
-					writeJSONError(r.Context(), w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
-				}
+			if !live(r.Context()) {
 				return
 			}
 			encoded, err := json.Marshal(projection.body(redactScopedSummary(doc)))
@@ -295,14 +312,7 @@ func streamScopedDocumentSummaries(
 		}
 		after = page.Documents[len(page.Documents)-1].ID
 	}
-	if r.Context().Err() != nil {
-		return
-	}
-	if !subject.ValidAt(now()) {
-		recordSecurityAuditBestEffort(r.Context(), audit, &subject, nil, "document_list", "deny", "credential_expired", "", "")
-		if !started {
-			writeJSONError(r.Context(), w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
-		}
+	if !live(r.Context()) {
 		return
 	}
 	if !started {

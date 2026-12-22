@@ -273,6 +273,7 @@ Scoped document handlers authorize inventory, status, original-file signing, and
 ### Inventory and status
 
 - Listing and status apply same-tenant ownership or `read` grants inside SQL before ordering, counting, limiting, or streaming. They expose accepted `processing`, `failed`, and `completed` documents plus verified historical assignments, excluding unverified legacy rows and `deleting` documents.
+- A credential that expires during a listing or status lookup returns `401`, or ends an unpaginated listing that has already started with incomplete JSON.
 - Omitted or empty `collection` filters across the caller's tenant without granting default collection access; `after` is an exclusive UUID cursor.
 - Each tenant and principal has an inventory revision starting at zero that advances in the transaction changing identity, activity, effective create rights, grants, ownership, or document visibility. The primary database recheck compares this revision and principal activity before releasing a page, status lookup, or streaming batch; imports, query authorization, and audit still use the catalog-wide revision.
 - Responses omit raw `s3_key` values and map internal `last_error` messages on failed rows to `no_text`, `ocr_result_expired`, `ocr_text_too_large`, `embedding_limit`, `no_chunks`, `ocr_failed`, or `processing_failed`.

@@ -41,8 +41,9 @@ const (
 var ingestValues = semaphore.NewWeighted(maxIngestValueBytes)
 
 // decodeIngest reads a JSON body and reserves room for its values. It writes the
-// refusal and reports false, or returns the function that frees the room.
-func decodeIngest(rw http.ResponseWriter, r *http.Request, req *IngestRequest) (release func(), ok bool) {
+// refusal and reports false, or returns the function that frees the room. expired
+// can answer first when the credential ended the wait; it is nil in service mode.
+func decodeIngest(rw http.ResponseWriter, r *http.Request, req *IngestRequest, expired func() bool) (release func(), ok bool) {
 	release = func() {}
 	defer func() {
 		if !ok {
@@ -54,6 +55,9 @@ func decodeIngest(rw http.ResponseWriter, r *http.Request, req *IngestRequest) (
 		wait, cancel := context.WithTimeout(ctx, ingestQueueTimeout)
 		defer cancel()
 		if ingestValues.Acquire(wait, size) != nil {
+			if expired != nil && expired() {
+				return false
+			}
 			rw.Header().Set("Retry-After", "5")
 			writeJSONError(ctx, rw, http.StatusServiceUnavailable, "busy", "too many concurrent ingestion requests")
 			return false
@@ -146,7 +150,7 @@ func handleJSONIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 	var req IngestRequest
-	release, ok := decodeIngest(rw, r, &req)
+	release, ok := decodeIngest(rw, r, &req, nil)
 	if !ok {
 		return
 	}

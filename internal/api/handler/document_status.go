@@ -148,7 +148,7 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 			if fetchErr.cause != nil {
 				slog.ErrorContext(r.Context(), "look up scoped document summary", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
 			}
-			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_status", statusAuditOutcome(fetchErr.status), fetchErr.errCode, id.String(), "")
+			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_status", statusAuditOutcome(fetchErr.status), fetchErr.auditReason(), id.String(), "")
 			writeJSONError(r.Context(), w, fetchErr.status, fetchErr.errCode, fetchErr.message)
 			return
 		}
@@ -159,7 +159,8 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 			return
 		}
 		docIncarnation := summary.Document.Incarnation
-		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_status", "authorized", id.String(), docIncarnation) {
+		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_status", "authorized", id.String(), docIncarnation) ||
+			refuseExpired(w, r, opts.audit, subject, now(), "document_status", id.String()) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
