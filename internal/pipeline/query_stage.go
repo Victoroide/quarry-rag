@@ -932,8 +932,9 @@ func NewRerankStage(r retriever.Reranker, timeout time.Duration) *RerankStage {
 // ID returns the stage identifier.
 func (s *RerankStage) ID() StageID { return StageRerank }
 
-// Run preserves retrieval order on an upstream rerank failure and propagates
-// evidence-check failures.
+// Run preserves retrieval order on an upstream rerank failure or when the rerank
+// timeout ends before anything is sent. It propagates every other evidence-check
+// failure.
 func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 	if qc.AnswerMode == domain.AnswerModeEvidence || s.reranker == nil || len(qc.RetrievedChunks) == 0 {
 		return nil
@@ -941,17 +942,21 @@ func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 	rerankCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	rerankCtx = qc.withProviderEvidenceCheck(rerankCtx)
-	if scopeErr := domain.CheckEvidenceBeforeSend(rerankCtx); scopeErr != nil &&
-		(qc.HostedVisibilityRefill || ctx.Err() != nil || rerankCtx.Err() == nil || !errors.Is(scopeErr, context.DeadlineExceeded)) {
+	if scopeErr := domain.CheckEvidenceBeforeSend(rerankCtx); scopeErr != nil && !qc.rerankTimeoutEndedCheck(ctx, rerankCtx, scopeErr) {
 		return fmt.Errorf("rerank_stage: %w", scopeErr)
 	}
 	var chunks []domain.ScoredChunk
 	err := rerankCtx.Err()
 	if err == nil {
+		passed := domain.PassedEvidenceChecks(rerankCtx)
 		chunks, err = s.reranker.Rerank(rerankCtx, qc.OriginalQuery, slices.Clone(qc.RetrievedChunks))
 		// The SDK can report cancellation in place of the visibility error.
 		if guardErr := domain.RecordedEvidenceCheckError(rerankCtx); guardErr != nil {
-			return fmt.Errorf("rerank_stage: %w", guardErr)
+			sent := domain.PassedEvidenceChecks(rerankCtx) != passed
+			if sent || !qc.rerankTimeoutEndedCheck(ctx, rerankCtx, guardErr) {
+				return fmt.Errorf("rerank_stage: %w", guardErr)
+			}
+			err = rerankCtx.Err()
 		}
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -987,6 +992,18 @@ func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 	qc.RetrievedChunks = chunks
 	metrics.FromContext(ctx).Rerank.WithLabelValues("reranked").Inc()
 	return nil
+}
+
+// rerankTimeoutEndedCheck reports whether checkErr is only the end of the rerank
+// timeout while the query still has time. With hosted visibility refill, every
+// failed check ends the query.
+func (qc *QueryContext) rerankTimeoutEndedCheck(ctx, rerankCtx context.Context, checkErr error) bool {
+	if qc.HostedVisibilityRefill || ctx.Err() != nil || rerankCtx.Err() == nil || !errors.Is(checkErr, context.DeadlineExceeded) {
+		return false
+	}
+	// When both deadlines end together, ctx can report its own a moment later.
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Now().Before(deadline)
 }
 
 // SynthesisStage synthesizes a final answer from retrieved chunks.
