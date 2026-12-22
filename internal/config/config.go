@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -71,6 +73,7 @@ const (
 // Config holds all operational parameters for the service.
 // Every field is populated from environment variables at startup.
 type Config struct {
+	ServerHost string
 	ServerPort string
 
 	LLMProvider            string
@@ -265,6 +268,26 @@ type Config struct {
 	CitationSupportMaxPairs        int
 }
 
+// ListenAddr returns the TCP address on which the API server listens.
+func (c *Config) ListenAddr() string {
+	return net.JoinHostPort(c.ServerHost, c.ServerPort)
+}
+
+// LocalConnectAddr returns the TCP address that local clients use to reach the API listener.
+func (c *Config) LocalConnectAddr() string {
+	host := c.ServerHost
+	if host == "" {
+		host = "127.0.0.1"
+	} else if addr, err := netip.ParseAddr(host); err == nil && addr.Unmap().IsUnspecified() {
+		if addr.Unmap().Is4() {
+			host = "127.0.0.1"
+		} else {
+			host = "::1"
+		}
+	}
+	return net.JoinHostPort(host, c.ServerPort)
+}
+
 // ConfiguredAuthzMode returns the effective authorization mode before validation.
 func ConfiguredAuthzMode() string {
 	return envOrDefault("AUTHZ_MODE", AuthzModeService)
@@ -276,6 +299,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		AuthzMode:                 ConfiguredAuthzMode(),
 		MetricsAddr:               os.Getenv("METRICS_ADDR"),
+		ServerHost:                os.Getenv("SERVER_HOST"),
 		ServerPort:                envOrDefault("SERVER_PORT", "8081"),
 		BedrockEmbedModel:         envOrDefault("BEDROCK_EMBED_MODEL", "amazon.titan-embed-text-v2:0"),
 		BedrockPrimaryModel:       envOrDefault("BEDROCK_PRIMARY_MODEL", "amazon.nova-micro-v1:0"),
@@ -603,6 +627,9 @@ func (c *Config) validate() error {
 	}
 	if c.EmbedConcurrency < 1 || c.EmbedConcurrency > 50 {
 		return fmt.Errorf("config: EMBED_CONCURRENCY must be between 1 and 50, got %d", c.EmbedConcurrency)
+	}
+	if !validServerHost(c.ServerHost) {
+		return fmt.Errorf("config: SERVER_HOST must be an IP address without brackets or a host name")
 	}
 	port, err := strconv.Atoi(c.ServerPort)
 	if err != nil || port < 1 || port > 65535 {
@@ -944,6 +971,61 @@ func (c *Config) validateHTTPRerank() error {
 		return fmt.Errorf("config: RERANK_API_KEY must not contain whitespace or control characters")
 	}
 	return nil
+}
+
+// validServerHost reports whether host is empty, an IP address without brackets
+// or zone, or an ASCII host name of letters, digits, dots and hyphens.
+func validServerHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	if strings.ContainsFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == ""
+	}
+	return validHostname(host)
+}
+
+func validHostname(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if !isASCIIAlnum(label[0]) || !isASCIIAlnum(label[len(label)-1]) {
+			return false
+		}
+		for i := range len(label) {
+			b := label[i]
+			if !isASCIIAlnum(b) && b != '-' {
+				return false
+			}
+		}
+	}
+	return !isNumericLabel(labels[len(labels)-1])
+}
+
+// isNumericLabel reports whether label is a number in decimal, octal or
+// hexadecimal form, which a resolver may read as an address.
+func isNumericLabel(label string) bool {
+	digits := strings.TrimPrefix(strings.ToLower(label), "0x")
+	isHex := len(digits) < len(label)
+	for i := range len(digits) {
+		b := digits[i]
+		if (b < '0' || b > '9') && (!isHex || b < 'a' || b > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 // validBaseAddress reports whether value is an absolute HTTP or HTTPS address
