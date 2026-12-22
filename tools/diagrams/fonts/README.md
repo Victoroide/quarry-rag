@@ -1,8 +1,6 @@
 # Bundled typefaces
 
-Inter 4.1 release archive, `extras/ttf`: static regular (400) and semibold (600).
-The font name table records version 4.001, revision 9221beed3.
-License: SIL Open Font License 1.1, reproduced verbatim in `OFL.txt`.
+Inter 4.1 release archive, `extras/ttf`: static regular (400) and semibold (600). The font name table records version 4.001, revision 9221beed3. License: SIL Open Font License 1.1, reproduced verbatim in `OFL.txt`.
 
 | File | SHA-256 |
 | --- | --- |
