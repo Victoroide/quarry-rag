@@ -24,6 +24,8 @@ func TestNormalizeForIngestLineBoundaries(t *testing.T) {
 		{"Page 3 Of 48 pallet positions", "Page 3 Of 48 pallet positions", nil},
 		{"\n \tＰａge\r\n\t3\rOf\u202848\u2029  cafe\u0301\n \t\nﬁ\u0085\x00P\x00中文\n\t", "Page 3 Of 48\n\ncafé\n\nfi P 中文", []domain.SourceLineBoundary{line(4), line(6), line(9), paragraph(12), paragraph(19)}},
 		{"documenta-\n  tion\nwrap", "documentation wrap", []domain.SourceLineBoundary{line(13)}},
+		{"Item\n\nDiscount -\n\nTax 5%", "Item\n\nDiscount -\n\nTax 5%", []domain.SourceLineBoundary{paragraph(4), paragraph(16)}},
+		{"runs 2024-\n2026", "runs 2024- 2026", []domain.SourceLineBoundary{line(10)}},
 		{"\u2000\nalpha\u2000 \n\t\u2001beta\n\n\u2000\n\ngamma\n\u2001", "alpha\u2002 \u2003beta\n\n\n\ngamma", []domain.SourceLineBoundary{line(8), paragraph(16), paragraph(18)}},
 		{"\n\t\u2000\n\n", "", nil},
 	} {

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
@@ -19,16 +20,20 @@ import (
 // chunker downstream sees well-formed prose. The order of operations
 // matters and is deliberately conservative:
 //
-//  1. Normalize line endings, then apply NFC and width folding without
-//     changing superscripts, fractions or circled numbers.
+//  1. Normalize line endings, then apply width folding without changing
+//     superscripts, fractions or circled numbers.
 //  2. Fold common ligatures and space variants, remove Unicode format
 //     characters, and replace controls except newlines and tabs with spaces.
 //  3. Fix soft hyphenation across line breaks ("docu-\n  ments" →
 //     "documents"). PDF extractors emit these because the original
-//     document was justified.
+//     document was justified. Only a hyphen that follows a letter and
+//     precedes a lower-case letter is a division; any other hyphen at
+//     the end of a line (an empty table cell, a rule, a number range)
+//     is kept.
 //  4. Collapse runs of decorative ASCII (---, ===, ...) and bullet
 //     character runs (•••, ▪▪) into a single space so they don't dilute
-//     the embedding.
+//     the embedding. Then apply NFC last, so that marks left separate by
+//     the earlier steps are composed.
 //  5. Convert single soft line breaks inside a paragraph to a space.
 //     Two or more consecutive newlines are paragraph separators and are
 //     preserved as a single "\n\n" so the chunker can see structure.
@@ -61,16 +66,55 @@ func NormalizeForIngest(raw string) string {
 func normalizeIngestPrefix(raw string) string {
 	// 1. Preserve line structure before filtering controls.
 	s := ingestLineEndings.Replace(raw)
-	s = norm.NFC.String(s)
 	s = width.Fold.String(s)
 	// 2. Fold selected compatibility characters and filter controls.
 	s = ingestCharacterFolds.Replace(s)
 	s = stripControlExceptStructure(s)
 	// 3. Fix hyphenation across line breaks.
-	s = hyphenLineBreakRe.ReplaceAllString(s, "")
-	// 4. Collapse decorative runs.
+	s = joinDividedWords(s)
+	// 4. Collapse decorative runs, then compose.
 	s = decorationRunRe.ReplaceAllString(s, " ")
-	return bulletRunRe.ReplaceAllString(s, " ")
+	return norm.NFC.String(bulletRunRe.ReplaceAllString(s, " "))
+}
+
+// joinDividedWords removes the hyphen and the white space of a word divided
+// at the end of a line, a paragraph or a page. A letter, possibly followed
+// by combining marks, must precede the hyphen and a lower-case letter must
+// follow the break. Decisions are taken on the original text, so a chain of
+// divisions in a row joins completely.
+func joinDividedWords(s string) string {
+	var out strings.Builder
+	copied := 0
+	for _, m := range hyphenLineBreakRe.FindAllStringIndex(s, -1) {
+		if !endsWithLetter(s[:m[0]]) || !startsWithLower(s[m[1]:]) {
+			continue
+		}
+		out.WriteString(s[copied:m[0]])
+		copied = m[1]
+	}
+	if copied == 0 {
+		return s
+	}
+	out.WriteString(s[copied:])
+	return out.String()
+}
+
+// endsWithLetter reports whether the last base character of s is a letter,
+// looking through combining marks.
+func endsWithLetter(s string) bool {
+	for s != "" {
+		r, size := utf8.DecodeLastRuneInString(s)
+		if !unicode.IsMark(r) {
+			return unicode.IsLetter(r)
+		}
+		s = s[:len(s)-size]
+	}
+	return false
+}
+
+func startsWithLower(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsLower(r)
 }
 
 const paragraphPlaceholder = "\x00P\x00"
@@ -83,7 +127,8 @@ var (
 		"\u00a0", " ", "\u2007", " ", "\u202f", " ", "\u3000", " ",
 	)
 	// hyphenLineBreakRe matches a hyphen at end-of-line followed by
-	// whitespace — the typical PDF-justified word break.
+	// whitespace, which may cross blank lines and page breaks. The
+	// characters around it decide whether it divides a word.
 	hyphenLineBreakRe = regexp.MustCompile(`-\s*\n\s*`)
 	// decorationRunRe matches 3+ of the same decoration char run
 	// (---, ===, ___, ***, ~~~, ...) which never carry meaning.

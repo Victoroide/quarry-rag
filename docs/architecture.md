@@ -120,9 +120,10 @@ Before chunking, documents with recognizable HTML markup undergo cleanup. Change
 Text normalization:
 
 - Converts CRLF, CR, and Unicode line separators to newlines and Unicode paragraph separators to paragraph breaks.
-- Applies NFC, width folding, common Latin ligature expansion, and space-variant folding while preserving superscripts, fractions, and circled numbers.
+- Applies width folding, common Latin ligature expansion, and space-variant folding while preserving superscripts, fractions, and circled numbers.
 - Removes Unicode format characters and turns other controls (except newlines and tabs) into spaces. `textutil.SanitizeForPrompt` removes Unicode format characters and controls except newlines and tabs without otherwise normalizing text.
-- Joins hyphenated line wraps, collapses decoration and bullet runs, turns single line breaks into spaces, and preserves paragraph breaks.
+- Joins a word divided by a hyphen at the end of a line, paragraph or page when a letter precedes the hyphen and a lower-case letter follows the break. Any other hyphen at the end of a line stays.
+- Collapses decoration and bullet runs, turns single line breaks into spaces, preserves paragraph breaks, and applies NFC last.
 
 #### Token estimation and chunk labels
 
