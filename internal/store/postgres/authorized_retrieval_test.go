@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,12 +45,21 @@ func newRetrievalFixture(t *testing.T) *retrievalFixture {
 // complete accepts, indexes and publishes one owned document.
 func (f *retrievalFixture) complete(t *testing.T, owner domain.Principal, text string, embedding []float32) (id, incarnation string) {
 	t.Helper()
-	req := ownedRequest(owner, "", text)
-	req.DocType = "guide"
+	return f.completeLabeled(t, owner, "guide", "", text, embedding, 1)
+}
+
+// completeLabeled publishes one owned document of equal chunks under labels.
+func (f *retrievalFixture) completeLabeled(t *testing.T, owner domain.Principal, docType, collection, text string, embedding []float32, chunkCount int) (id, incarnation string) {
+	t.Helper()
+	req := ownedRequest(owner, collection, text)
+	req.DocType = docType
 	require.Equal(t, domain.AcceptAccepted, f.accept(t, req).Outcome)
 	job := f.claim(t)
-	chunk := domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: req.Document.ID, Text: text, TokenCount: 3, Embedding: embedding}
-	ok, err := f.c.CompleteJob(t.Context(), *job, []domain.Chunk{chunk}, domain.IndexObservation{})
+	chunks := make([]domain.Chunk, chunkCount)
+	for i := range chunks {
+		chunks[i] = domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: req.Document.ID, Index: i, Text: text, TokenCount: 3, Embedding: embedding}
+	}
+	ok, err := f.c.CompleteJob(t.Context(), *job, chunks, domain.IndexObservation{})
 	require.NoError(t, err)
 	require.True(t, ok)
 	return string(req.Document.ID), req.Owner.Incarnation
@@ -209,19 +219,64 @@ func TestVectorSearchFollowsRevocationAndPrincipalState(t *testing.T) {
 	f := newRetrievalFixture(t)
 	ctx := t.Context()
 	filter := domain.VectorFilter{Authorized: &domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}}
-	search := func() []string {
+	search := func(candidates int) []string {
 		t.Helper()
-		chunks, err := f.vectors.QueryFiltered(ctx, retrievalQuery, 10, filter)
+		f.vectors.exactScopeMax = 0
+		unprobed, err := f.vectors.QueryFiltered(ctx, retrievalQuery, 10, filter)
 		require.NoError(t, err)
-		return documentIDs(chunks)
+		f.vectors.exactScopeMax = 100
+		probed, report, err := f.vectors.QueryFilteredDetailed(ctx, retrievalQuery, 10, filter)
+		require.NoError(t, err)
+		require.True(t, report.Probed)
+		require.Equal(t, candidates, report.Candidates)
+		require.Equal(t, documentIDs(unprobed), documentIDs(probed))
+		return documentIDs(probed)
 	}
-	require.Equal(t, []string{f.own, f.shared}, search())
+	require.Equal(t, []string{f.own, f.shared}, search(2))
 	f.grantRead(t, f.peer, f.shared, f.owner, false)
-	require.Equal(t, []string{f.own}, search())
+	require.Equal(t, []string{f.own}, search(1))
 	f.setEnabled(t, f.owner, "owner", false)
-	require.Empty(t, search(), "a disabled principal reads nothing")
+	require.Empty(t, search(0), "a disabled principal reads nothing")
 	f.setEnabled(t, f.owner, "owner", true)
-	require.Equal(t, []string{f.own}, search())
+	require.Equal(t, []string{f.own}, search(1))
+}
+
+func TestVectorSearchRanksTheSnapshotItCounted(t *testing.T) {
+	f := newRetrievalFixture(t)
+	reader := f.addPrincipal(t, "reader")
+	filter := domain.VectorFilter{Authorized: &domain.AuthorizedScope{TenantID: reader.TenantID, PrincipalID: reader.ID}}
+	client, tracer, _ := singleConnection(t, f.c)
+	vectors, err := NewVectorStore(t.Context(), client, 3)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		strategy SearchStrategy
+		limit    int
+	}{{SearchStrategyExact, 100}, {SearchStrategyHNSW, 1}} {
+		t.Run(string(tc.strategy), func(t *testing.T) {
+			vectors.exactScopeMax = tc.limit
+			f.grantRead(t, f.owner, f.own, reader, true)
+			f.grantRead(t, f.peer, f.shared, reader, true)
+			revoked := false
+			tracer.ended = func(sql string) {
+				if !revoked && strings.HasPrefix(sql, "SELECT count(*) FROM (") {
+					revoked = true
+					f.grantRead(t, f.owner, f.own, reader, false)
+					f.grantRead(t, f.peer, f.shared, reader, false)
+				}
+			}
+			chunks, report, err := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, filter)
+			require.NoError(t, err)
+			require.True(t, revoked, "the grants must be revoked between the count and the ranking")
+			require.Equal(t, tc.strategy, report.Strategy)
+			require.Equal(t, 2, report.Candidates)
+			require.Equal(t, []string{f.own, f.shared}, documentIDs(chunks), "ranking keeps the snapshot of the count")
+
+			chunks, report, err = vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, filter)
+			require.NoError(t, err)
+			require.Zero(t, report.Candidates)
+			require.Empty(t, chunks, "the next search sees the revocation")
+		})
+	}
 }
 
 func TestVectorSearchRefusesIncompleteScopes(t *testing.T) {
