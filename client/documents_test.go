@@ -106,3 +106,64 @@ func TestDocumentIncarnationReads(t *testing.T) {
 	require.Equal(t, &summary.ID, page.NextAfter)
 	require.Equal(t, []client.DocumentIncarnationSummary{*summary}, page.Documents)
 }
+
+func TestGetDocumentWithOptionsSendsOnlyTheRequestedFields(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	const incarnation = "2d43ca14-76bc-4f72-bf85-e7a607a1197d"
+	observedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		opts  client.DocumentOptions
+		query string
+	}{
+		{"none", client.DocumentOptions{}, ""},
+		{"incarnation", client.DocumentOptions{IncludeIncarnation: true}, "include_incarnation=true"},
+		{"visibility", client.DocumentOptions{IncludeIndexVisibility: true}, "include_index_visibility=true"},
+		{"coverage", client.DocumentOptions{IncludePDFCoverage: true}, "include_pdf_coverage=true"},
+		{"incarnation and visibility", client.DocumentOptions{IncludeIncarnation: true, IncludeIndexVisibility: true}, "include_incarnation=true&include_index_visibility=true"},
+		{"incarnation and coverage", client.DocumentOptions{IncludeIncarnation: true, IncludePDFCoverage: true}, "include_incarnation=true&include_pdf_coverage=true"},
+		{"visibility and coverage", client.DocumentOptions{IncludeIndexVisibility: true, IncludePDFCoverage: true}, "include_index_visibility=true&include_pdf_coverage=true"},
+		{"all", client.DocumentOptions{IncludeIncarnation: true, IncludeIndexVisibility: true, IncludePDFCoverage: true}, "include_incarnation=true&include_index_visibility=true&include_pdf_coverage=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests int
+			c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/api/documents/"+id, r.URL.Path)
+				assert.Equal(t, tc.query, r.URL.RawQuery)
+				summary := map[string]any{"document_id": id, "status": "completed"}
+				if tc.opts.IncludeIncarnation {
+					summary["incarnation"] = incarnation
+				}
+				if tc.opts.IncludeIndexVisibility {
+					summary["index_visibility"] = "writes_indexed"
+					summary["index_visibility_observed_at"] = observedAt
+				}
+				if tc.opts.IncludePDFCoverage {
+					summary["pdf_coverage"] = "pending"
+				}
+				writeJSON(t, w, summary)
+			})
+			got, err := c.GetDocumentWithOptions(t.Context(), id, tc.opts)
+			require.NoError(t, err)
+			require.Equal(t, 1, requests)
+			assert.Equal(t, id, got.ID)
+			assert.Equal(t, tc.opts.IncludeIncarnation, got.Incarnation == incarnation)
+			assert.Equal(t, tc.opts.IncludeIndexVisibility, got.IndexVisibility == "writes_indexed")
+			assert.Equal(t, tc.opts.IncludePDFCoverage, got.PDFCoverage == "pending")
+		})
+	}
+}
+
+func TestGetDocumentWithOptionsAgainstAServerThatIgnoresTheField(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "include_incarnation=true", r.URL.RawQuery)
+		writeJSON(t, w, map[string]any{"document_id": id, "status": "completed"})
+	})
+	got, err := c.GetDocumentWithOptions(t.Context(), id, client.DocumentOptions{IncludeIncarnation: true})
+	require.NoError(t, err)
+	assert.Equal(t, id, got.ID)
+	assert.Empty(t, got.Incarnation)
+}
