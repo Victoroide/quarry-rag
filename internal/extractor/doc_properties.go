@@ -5,9 +5,10 @@ import (
 	"encoding/binary"
 	"iter"
 	"sort"
+	"unicode/utf16"
 )
 
-// maxDOCFormatRuns bounds the format runs kept for a document, at 12 bytes each.
+// maxDOCFormatRuns bounds the format runs kept for a document, at 16 bytes each.
 const maxDOCFormatRuns = 1 << 20
 
 const (
@@ -21,6 +22,7 @@ const (
 const (
 	docModifierDeleted         = 0x0800 // sprmCFRMarkDel
 	docModifierScript          = 0x2A48 // sprmCIss
+	docModifierSymbol          = 0x6A09 // sprmCSymbol
 	docModifierTableDefinition = 0xD608 // sprmTDefTable
 	docModifierTabChanges      = 0xC615 // sprmPChgTabs
 )
@@ -30,7 +32,12 @@ const (
 type docFormat struct {
 	align   wordAlign
 	deleted bool // Removed by a tracked change that was not accepted.
+	symbol  rune // Shown in place of each docSymbolMark, or zero.
 }
+
+// docSymbolMark is the character that a document stores for a symbol. Its format
+// has the font and the code.
+const docSymbolMark = '('
 
 // docFormatRun is text with a format other than the zero value. The offsets are
 // byte offsets in the WordDocument stream.
@@ -43,8 +50,9 @@ type docFormatRun struct {
 // none when the property data cannot be read. Only a context error is returned.
 func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]docFormatRun, error) {
 	var runs []docFormatRun
+	fonts := readDOCFontNames(table, fib)
 	ok, err := readDOCCharacterRuns(ctx, word, table, fib, func(start, end uint32, modifiers []byte) bool {
-		format := readDOCFormat(modifiers)
+		format := readDOCFormat(modifiers, fonts)
 		if format == (docFormat{}) || start == end {
 			return true
 		}
@@ -148,7 +156,7 @@ func readDOCPropertyPage(page []byte, previous uint32, visit func(start, end uin
 // each property counts. An unknown alignment is the baseline. The deletion mark is
 // a toggle that can also name the value of the style or its opposite. Styles are
 // not read, so their value is "not deleted".
-func readDOCFormat(modifiers []byte) docFormat {
+func readDOCFormat(modifiers []byte, fonts []string) docFormat {
 	var format docFormat
 	for modifier, operand := range docModifiers(modifiers) {
 		switch modifier {
@@ -164,9 +172,48 @@ func readDOCFormat(modifiers []byte) docFormat {
 			default:
 				format.align = wordBaseline
 			}
+		case docModifierSymbol:
+			var font string
+			if index := int(binary.LittleEndian.Uint16(operand)); index < len(fonts) {
+				font = fonts[index]
+			}
+			format.symbol = wordSymbol(font, binary.LittleEndian.Uint16(operand[2:]))
 		}
 	}
 	return format
+}
+
+// readDOCFontNames returns the names of the font table, SttbfFfn, by their index.
+// The names after an entry that cannot be read are missing.
+func readDOCFontNames(table []byte, fib docFIB) []string {
+	const (
+		headerSize = 4  // Entry count and size of the extra data, which is zero.
+		nameOffset = 39 // The name follows the metrics of a font.
+	)
+	data, ok := fib.tableRange(table, 15)
+	if !ok || len(data) < headerSize || binary.LittleEndian.Uint16(data[2:]) != 0 {
+		return nil
+	}
+	count := int(binary.LittleEndian.Uint16(data))
+	data = data[headerSize:]
+	var names []string
+	for range count {
+		if len(data) == 0 || int(data[0]) > len(data)-1 {
+			break
+		}
+		font := data[1:][:data[0]]
+		data = data[1+len(font):]
+		var units []uint16
+		for at := nameOffset; at+1 < len(font); at += 2 {
+			unit := binary.LittleEndian.Uint16(font[at:])
+			if unit == 0 {
+				break
+			}
+			units = append(units, unit)
+		}
+		names = append(names, string(utf16.Decode(units)))
+	}
+	return names
 }
 
 // docModifiers yields each modifier with its operand, without the size byte of a
