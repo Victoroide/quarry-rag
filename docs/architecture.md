@@ -401,13 +401,13 @@ The optional `chunk_vectors` table is created dynamically after base migrations 
 - Indexes: HNSW on `embedding` (`vector_cosine_ops`), B-tree on `document_id` and `collection`, plus `(collection, doc_type, document_id)` and `(doc_type, document_id)` when preparing or enabling exact search. Nullable layout arrays need no index or backfill; migration 039 extends existing dynamic vector tables (omitted from the static diagram).
 - Ranking joins completed documents and returns similarity as `1 - cosine distance`, reading document incarnation and (for tagged documents with a published attempt and no pending mutation) revision and attempt from the same snapshot for evidence validation. Checkpointed deletion on transactional targets uses local mode, cascading vector rows once source cleanup finishes and the document is deleted. Completion replaces vectors in the same transaction as chunks and document status.
 
-At [`PGVECTOR_EXACT_SCOPE_MAX=0`](configuration.md#environment-variables), search preserves its existing ranking and applies supplied labels to `chunk_vectors`. Disabled and unfiltered queries use a read-only transaction inheriting the pool's isolation level.
+At [`PGVECTOR_EXACT_SCOPE_MAX=0`](configuration.md#environment-variables), search does not count its scope first; it runs the query for larger scopes (below) and applies supplied labels only to `chunk_vectors`. Disabled and unfiltered queries use a read-only transaction inheriting the pool's isolation level.
 
 With a positive setting, a filtered search or routing probe matches supplied type and collection labels against both `chunk_vectors` and `documents` and counts at most `PGVECTOR_EXACT_SCOPE_MAX + 1` completed rows in a read-only repeatable-read transaction:
 
 - For one principal's readable documents without a document set or document list, the count disables hash joins, merge joins, sequential scans, and JIT compilation and forces a custom plan per call; these settings end with the count and never apply to ranking.
 - Within the limit, search materializes candidates and sorts by cosine distance and public chunk ID before taking top results. When both `LOCAL` searches select exact ranking, routed chunks and top-up hits preserve PostgreSQL order, including its collation for tied chunk IDs.
-- Larger scopes, disabled mode, and unfiltered searches run the HNSW-capable query with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL selects the scan from statistics and selectivity; under HNSW, `hnsw.max_scan_tuples` is an approximate bound on the tuples visited after the initial scan, strict ordering applies to found rows, and recall can vary.
+- Larger scopes and unfiltered searches run the HNSW-capable query with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL selects the scan from statistics and selectivity; under HNSW, `hnsw.max_scan_tuples` is an approximate bound on the tuples visited after the initial scan, strict ordering applies to found rows, and recall can vary.
 
 ### Vector Generations
 
