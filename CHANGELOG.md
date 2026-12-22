@@ -4,6 +4,8 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-22
+
 ### Documentation
 
 - The deployment, architecture, grant catalog and development guides are shorter, and each default and limit is stated in one guide that the others link to.
