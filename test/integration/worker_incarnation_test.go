@@ -12,7 +12,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/cleanup"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
-	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	pc "github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/worker"
 	"github.com/google/uuid"
@@ -37,6 +37,18 @@ func (terminalRevisionStage) Run(context.Context, *pipeline.IngestContext) error
 	return domain.Permanent(errors.New("terminal test failure"))
 }
 
+// failOnceStage ends the first attempt that reaches it, after its vectors were written.
+type failOnceStage struct{ failed *bool }
+
+func (failOnceStage) ID() pipeline.StageID { return pipeline.StagePersist }
+func (s failOnceStage) Run(context.Context, *pipeline.IngestContext) error {
+	if *s.failed {
+		return nil
+	}
+	*s.failed = true
+	return errors.New("the attempt failed after its write")
+}
+
 // claimSource is the part of the job store that the worker calls to lease work.
 type claimSource interface {
 	ClaimJob(ctx context.Context, owner string, lease time.Duration, maxAttempts int) (*domain.Job, error)
@@ -51,6 +63,14 @@ type observedRevisionJobs struct {
 	claimed     chan domain.Job
 	source      claimSource
 	claimedOnce *bool // Optional guard for a fixture with one claim loop.
+	retryNow    bool  // Retries without the usual delay.
+}
+
+func (s observedRevisionJobs) RetryJob(ctx context.Context, job domain.Job, delay time.Duration, reason string) error {
+	if s.retryNow {
+		delay = 0
+	}
+	return s.Client.RetryJob(ctx, job, delay, reason)
 }
 
 func observeClaims(c *pgstore.Client, claimed chan domain.Job) observedRevisionJobs {
@@ -149,14 +169,25 @@ func TestDelayedWorkerEffectsCannotReachReplacement(t *testing.T) {
 				require.Equal(t, domain.AcceptAccepted, result.Outcome)
 			}
 			accept(&firstKey)
-			index := memory.NewFakeVectorStore()
+			records := pc.NewMemoryIndex(2)
+			index := indexDriver(records)
 			delayed := &delayedRevisionVectors{
-				FakeVectorStore: index,
-				operation:       tc.operation,
-				mode:            tc.mode,
-				entered:         make(chan delayedVectorCall, 1),
-				proceed:         make(chan struct{}),
-				finished:        make(chan delayedVectorResult, 1),
+				MemoryIndex: records,
+				operation:   tc.operation,
+				mode:        tc.mode,
+				entered:     make(chan delayedVectorCall, 1),
+				proceed:     make(chan struct{}),
+				finished:    make(chan delayedVectorResult, 1),
+			}
+			earlierAttempt := uuid.NewString()
+			if tc.operation == startupCleanup {
+				// The cleanup needs a vector of an earlier attempt to delete.
+				var incarnation string
+				require.NoError(t, c.Pool.QueryRow(ctx, `SELECT incarnation::text FROM documents WHERE id=$1`, id).Scan(&incarnation))
+				require.NoError(t, index.Upsert(ctx, "", []domain.Chunk{{
+					ID: domain.ChunkID(uuid.NewString()), DocumentID: id, Text: body, Embedding: []float32{0, 1},
+					Metadata: map[string]any{domain.VectorRevisionKey: incarnation, domain.VectorAttemptKey: earlierAttempt},
+				}}))
 			}
 			unblock := sync.OnceFunc(func() { close(delayed.proceed) })
 			var extra []pipeline.Stage
@@ -168,7 +199,7 @@ func TestDelayedWorkerEffectsCannotReachReplacement(t *testing.T) {
 			// A heartbeat can cancel the call as soon as the SQL row is retired.
 			// Only the replacement worker should be able to claim the reused ID.
 			oldStore.claimedOnce = new(bool)
-			old := newRevisionWorker(oldStore, delayed, revisionEmbedder{0, 1}, extra...)
+			old := newRevisionWorker(oldStore, indexDriver(delayed), revisionEmbedder{0, 1}, extra...)
 			oldCtx, cancelOld := context.WithCancel(ctx)
 			old.Start(oldCtx)
 			defer old.Shutdown()
@@ -178,6 +209,9 @@ func TestDelayedWorkerEffectsCannotReachReplacement(t *testing.T) {
 			require.Equal(t, id, oldJob.Document.ID)
 			oldIdentity := revisionVectorIdentity{documentID: id, revision: oldJob.Incarnation, attempt: oldJob.LeaseToken}
 			expectedCall := delayedVectorCall{operation: tc.operation, identity: oldIdentity}
+			if tc.operation == startupCleanup {
+				expectedCall.identity.attempt = earlierAttempt
+			}
 			require.Equal(t, expectedCall, awaitRevisionEvent(ctx, t, delayed.entered, "vector dispatch"))
 
 			// Retire the source and SQL row while the original vector effect is still in flight.

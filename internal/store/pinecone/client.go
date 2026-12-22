@@ -33,6 +33,10 @@ const (
 // Reserve response space for IDs, scores and protocol framing.
 const cleanupPageSize = 4_000_000 / (maxMetadataBytes + 2048)
 
+// maxQueryIDs is the largest number of results a query may ask for. Without values and metadata they
+// stay below the response limit of 4 MB.
+const maxQueryIDs = 10_000
+
 // Client wraps the official Pinecone Go SDK.
 // All namespaces share one connection.
 type Client struct {
@@ -458,6 +462,78 @@ func (p *Client) DeleteByAttempt(ctx context.Context, docID, revision, attempt s
 	return p.deleteDocumentVectors(ctx, vectorTarget{document: docID, revision: revision, attempt: attempt})
 }
 
+// DeleteEarlierAttempts removes the stored vectors of one incarnation before a new attempt writes.
+//
+// The order is: list, check the claim, delete by ID. A tracked delete checks the lease token in
+// PostgreSQL just before it is sent. When the token is still valid after the listing, no later attempt
+// existed during the listing, so the listed IDs cannot be those of a later attempt, even if the request
+// arrives late. A filter on the incarnation, or a check before the listing only, would lose this.
+func (p *Client) DeleteEarlierAttempts(ctx context.Context, docID, revision string) error {
+	if !validVectorIDPart(docID) || !validVectorIDPart(revision) {
+		return errors.New("pinecone: invalid document revision target")
+	}
+	target := vectorTarget{document: docID, revision: revision}
+	if lister, ok := p.defaultConn.(vectorIDLister); ok {
+		ids, err := p.listRevision(ctx, lister, target)
+		if err == nil {
+			return p.Delete(ctx, "", ids)
+		}
+		if !errors.Is(err, errVectorListingUnsupported) {
+			return err
+		}
+	}
+	ownership, err := p.cleanupOwnership(ctx)
+	if err != nil {
+		return err
+	}
+	filter, _, err := ownership.filter(target)
+	if err != nil {
+		return fmt.Errorf("pinecone: build cleanup filter: %w", err)
+	}
+	if filter == nil {
+		return errors.New("pinecone: cannot find vectors of earlier attempts without an indexed doc_id or prefix listing")
+	}
+	return p.deleteQueriedIDs(ctx, filter, target)
+}
+
+// deleteQueriedIDs replaces the listing on an index that has none. The filter only selects what a query
+// returns. A query without metadata can return the maximum of maxQueryIDs results, so a second page is
+// rare. Vectors that the index still returns after it acknowledged their deletion are skipped.
+func (p *Client) deleteQueriedIDs(ctx context.Context, filter *structpb.Struct, target vectorTarget) error {
+	vector := make([]float32, p.dims)
+	vector[0] = 1
+	req := &pinecone.QueryByVectorValuesRequest{Vector: vector, TopK: maxQueryIDs, MetadataFilter: filter}
+	deleted := make(map[string]struct{})
+	for {
+		matches, err := p.queryMatches(ctx, p.defaultConn, req, nil)
+		if err != nil {
+			return err
+		}
+		ids := make([]string, 0, len(matches))
+		for _, match := range matches {
+			if match == nil || match.Vector == nil {
+				return errors.New("pinecone: cannot verify vector identity for cleanup")
+			}
+			id := match.Vector.Id
+			suffix, belongs := strings.CutPrefix(id, target.prefix())
+			if _, seen := deleted[id]; seen || !belongs || !validListedSuffix(suffix, true) {
+				continue
+			}
+			deleted[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		if err := p.Delete(ctx, "", ids); err != nil {
+			return err
+		}
+		if len(matches) < maxQueryIDs {
+			return nil
+		}
+		if len(ids) == 0 {
+			return errors.New("pinecone: a full page of other results obscures vectors of earlier attempts")
+		}
+	}
+}
+
 type vectorTarget struct {
 	document string
 	revision string
@@ -603,21 +679,11 @@ func (p *Client) deleteRevisionByList(ctx context.Context, lister vectorIDLister
 	tokens := make(map[string]struct{})
 	firstPage := true
 	for {
-		var listed *pinecone.ListVectorsResponse
-		if err := p.do(ctx, min(3, p.maxAttempts), func(callCtx context.Context) error {
-			var listErr error
-			listed, listErr = lister.ListVectors(callCtx, req)
-			return listErr
-		}); err != nil {
-			if firstPage && status.Code(err) == codes.Unimplemented {
-				return errVectorListingUnsupported
-			}
-			return fmt.Errorf("list revision vectors: %w", err)
+		listed, err := p.listVectorPage(ctx, lister, req, firstPage)
+		if err != nil {
+			return err
 		}
 		firstPage = false
-		if listed == nil || len(listed.VectorIds) > int(*req.Limit) {
-			return errors.New("pinecone: missing revision listing")
-		}
 		lastPage := listed.NextPaginationToken == nil || *listed.NextPaginationToken == ""
 		empty := len(listed.VectorIds) == 0 && lastPage
 		if req.PaginationToken == nil && empty {
@@ -626,16 +692,9 @@ func (p *Client) deleteRevisionByList(ctx context.Context, lister vectorIDLister
 		if checkingCompletion {
 			return errors.New("pinecone: revision vectors remain visible after deletion")
 		}
-		ids := make([]string, 0, len(listed.VectorIds))
-		for _, id := range listed.VectorIds {
-			if id == nil {
-				return errors.New("pinecone: missing vector ID in revision listing")
-			}
-			suffix, qualified := strings.CutPrefix(*id, prefix)
-			if !qualified || !validListedSuffix(suffix, target.attempt == "") {
-				return errors.New("pinecone: unexpected vector ID in revision listing")
-			}
-			ids = append(ids, *id)
+		ids, err := listedIDs(listed, target)
+		if err != nil {
+			return err
 		}
 		if !lastPage {
 			token := *listed.NextPaginationToken
@@ -655,6 +714,69 @@ func (p *Client) deleteRevisionByList(ctx context.Context, lister vectorIDLister
 			checkingCompletion = true
 		}
 	}
+}
+
+// listRevision returns the IDs of all vectors under the prefix of target. It deletes nothing meanwhile,
+// so the pages cannot shift.
+func (p *Client) listRevision(ctx context.Context, lister vectorIDLister, target vectorTarget) ([]string, error) {
+	prefix := target.prefix()
+	req := &pinecone.ListVectorsRequest{Prefix: &prefix, Limit: new(uint32(100))}
+	tokens := make(map[string]struct{})
+	var ids []string
+	for {
+		listed, err := p.listVectorPage(ctx, lister, req, req.PaginationToken == nil)
+		if err != nil {
+			return nil, err
+		}
+		page, err := listedIDs(listed, target)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, page...)
+		if listed.NextPaginationToken == nil || *listed.NextPaginationToken == "" {
+			return ids, nil
+		}
+		if _, seen := tokens[*listed.NextPaginationToken]; seen {
+			return nil, errors.New("pinecone: revision listing did not advance")
+		}
+		tokens[*listed.NextPaginationToken] = struct{}{}
+		req.PaginationToken = listed.NextPaginationToken
+	}
+}
+
+// listVectorPage reads one page. Only the first one can show that the index has no listing.
+func (p *Client) listVectorPage(ctx context.Context, lister vectorIDLister, req *pinecone.ListVectorsRequest, firstPage bool) (*pinecone.ListVectorsResponse, error) {
+	var listed *pinecone.ListVectorsResponse
+	if err := p.do(ctx, min(3, p.maxAttempts), func(callCtx context.Context) error {
+		var listErr error
+		listed, listErr = lister.ListVectors(callCtx, req)
+		return listErr
+	}); err != nil {
+		if firstPage && IsListUnsupported(err) {
+			return nil, errVectorListingUnsupported
+		}
+		return nil, fmt.Errorf("list revision vectors: %w", err)
+	}
+	if listed == nil || len(listed.VectorIds) > int(*req.Limit) {
+		return nil, errors.New("pinecone: missing revision listing")
+	}
+	return listed, nil
+}
+
+// listedIDs returns the IDs of a page after checking that each one belongs to target.
+func listedIDs(listed *pinecone.ListVectorsResponse, target vectorTarget) ([]string, error) {
+	ids := make([]string, 0, len(listed.VectorIds))
+	for _, id := range listed.VectorIds {
+		if id == nil {
+			return nil, errors.New("pinecone: missing vector ID in revision listing")
+		}
+		suffix, qualified := strings.CutPrefix(*id, target.prefix())
+		if !qualified || !validListedSuffix(suffix, target.attempt == "") {
+			return nil, errors.New("pinecone: unexpected vector ID in revision listing")
+		}
+		ids = append(ids, *id)
+	}
+	return ids, nil
 }
 
 func validListedSuffix(suffix string, allowAttempt bool) bool {

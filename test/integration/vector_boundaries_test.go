@@ -27,6 +27,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type retiringGenerator struct{ beforeReply func() }
@@ -115,18 +116,28 @@ func TestMalformedProbePreservesCurrentEvidence(t *testing.T) {
 	require.Equal(t, map[string]string{string(ch.DocumentID): ch.Text}, previews)
 }
 
+// unacknowledgedCleanup is an index that gets the first delete request, but answers too late.
 type unacknowledgedCleanup struct {
-	*memory.FakeVectorStore
+	*pc.MemoryIndex
 	delayed func(context.Context) error
 }
 
-func (v *unacknowledgedCleanup) DeleteByAttempt(ctx context.Context, id, rev, attempt string) error {
+func (v *unacknowledgedCleanup) DeleteVectorsByID(ctx context.Context, ids []string) error {
+	return v.remove(ctx, func(ctx context.Context) error { return v.MemoryIndex.DeleteVectorsByID(ctx, ids) })
+}
+
+func (v *unacknowledgedCleanup) DeleteVectorsByFilter(ctx context.Context, filter *structpb.Struct) error {
+	return v.remove(ctx, func(ctx context.Context) error { return v.MemoryIndex.DeleteVectorsByFilter(ctx, filter) })
+}
+
+func (v *unacknowledgedCleanup) remove(ctx context.Context, apply func(context.Context) error) error {
 	if v.delayed == nil {
-		v.delayed = func(ctx context.Context) error { return v.FakeVectorStore.DeleteByAttempt(ctx, id, rev, attempt) }
+		v.delayed = apply
 		return context.DeadlineExceeded
 	}
-	return v.FakeVectorStore.DeleteByAttempt(ctx, id, rev, attempt)
+	return apply(ctx)
 }
+
 func TestDelayedCleanupCannotEraseCompletedRetry(t *testing.T) {
 	c := durableDatabase(t)
 	ctx := t.Context()
@@ -136,8 +147,12 @@ func TestDelayedCleanupCannotEraseCompletedRetry(t *testing.T) {
 	const body = "The archive opens on Monday."
 	_, err = c.AcceptDocument(ctx, domain.AcceptRequest{Document: domain.Document{ID: id, Content: body}, CallerSupplied: true, Fingerprint: chunker.Fingerprint(body), MaxPending: 3, SupportsScopedVectors: true})
 	require.NoError(t, err)
-	v := &unacknowledgedCleanup{FakeVectorStore: memory.NewFakeVectorStore()}
-	w, claims := revisionWorker(c, v, revisionEmbedder{1, 0})
+	index := &unacknowledgedCleanup{MemoryIndex: pc.NewMemoryIndex(2)}
+	v := indexDriver(index)
+	claims := make(chan domain.Job, 1)
+	jobs := observeClaims(c, claims)
+	jobs.retryNow = true
+	w := newRevisionWorker(jobs, v, revisionEmbedder{1, 0}, failOnceStage{failed: new(bool)})
 	bctx, stop := context.WithTimeout(ctx, 18*time.Second)
 	defer stop()
 	w.Start(bctx)
@@ -146,19 +161,22 @@ func TestDelayedCleanupCannotEraseCompletedRetry(t *testing.T) {
 	second := awaitRevisionJob(bctx, t, claims)
 	require.Equal(t, first.Incarnation, second.Incarnation)
 	require.NotEqual(t, first.LeaseToken, second.LeaseToken)
+	// The first attempt leaves its vector, the cleanup of the second gets no answer, the third completes.
+	third := awaitRevisionJob(bctx, t, claims)
 	durableStatus(t, c, string(id), "completed")
 	w.Shutdown()
 	hits, err := v.Query(ctx, "", []float32{1, 0}, 10, "")
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
-	require.NoError(t, v.delayed(ctx))
+	require.NotNil(t, index.delayed)
+	require.NoError(t, index.delayed(ctx))
 	hits, err = v.Query(ctx, "", []float32{1, 0}, 10, "")
 	require.NoError(t, err)
 	var state string
 	var n int
 	var unknown bool
 	require.NoError(t, c.Pool.QueryRow(ctx, "SELECT status,chunk_count,vector_mutation_uncertain FROM documents WHERE id=$1", id).Scan(&state, &n, &unknown))
-	t.Logf("after late cleanup from attempt %d: attempt %d status=%s chunks=%d physical hits=%d uncertain=%v", first.Attempts, second.Attempts, state, n, len(hits), unknown)
+	t.Logf("after late cleanup from attempt %d: attempt %d status=%s chunks=%d physical hits=%d uncertain=%v", second.Attempts, third.Attempts, state, n, len(hits), unknown)
 	if len(hits) != 1 {
 		t.Error("late delete removed completed retry's vector")
 	}

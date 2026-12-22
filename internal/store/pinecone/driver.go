@@ -10,6 +10,8 @@ var (
 	_ domain.VectorStore                   = (*Driver)(nil)
 	_ domain.VectorDeleter                 = (*Driver)(nil)
 	_ domain.RevisionVectorDeleter         = (*Driver)(nil)
+	_ domain.EarlierAttemptsVectorDeleter  = (*Driver)(nil)
+	_ domain.AttemptVectorDeleter          = (*Driver)(nil)
 	_ domain.ManifestRevisionVectorDeleter = (*Driver)(nil)
 	_ domain.VectorPresenceChecker         = (*Driver)(nil)
 )
@@ -122,4 +124,9 @@ func (*Driver) ManagesVectorDispatch() bool { return true }
 // DeleteByAttempt removes vectors written under one worker claim.
 func (d *Driver) DeleteByAttempt(ctx context.Context, docID, revision, attempt string) error {
 	return d.client.DeleteByAttempt(ctx, docID, revision, attempt)
+}
+
+// DeleteEarlierAttempts removes the vectors that earlier attempts of one incarnation stored.
+func (d *Driver) DeleteEarlierAttempts(ctx context.Context, docID, revision string) error {
+	return d.client.DeleteEarlierAttempts(ctx, docID, revision)
 }

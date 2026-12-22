@@ -3,9 +3,14 @@ package integration
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
-	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	pc "github.com/Victoroide/quarry-rag/internal/store/pinecone"
+	"github.com/pinecone-io/go-pinecone/v5/pinecone"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type delayedVectorOperation string
@@ -47,8 +52,10 @@ type delayedVectorResult struct {
 	cause   error
 }
 
+// delayedRevisionVectors is an index that holds back one request of the real adapter: the first upsert,
+// or the first delete. Each request keeps the target that it was sent with.
 type delayedRevisionVectors struct {
-	*memory.FakeVectorStore
+	*pc.MemoryIndex
 	operation          delayedVectorOperation
 	mode               delayedVectorMode
 	entered            chan delayedVectorCall
@@ -56,8 +63,14 @@ type delayedRevisionVectors struct {
 	finished           chan delayedVectorResult
 	dispatched         bool
 	repeatedDispatch   bool
-	deletes            int
 	unqualifiedDeletes int
+}
+
+// indexDriver returns the real adapter for index.
+func indexDriver(index pc.IndexConn) *pc.Driver {
+	return pc.NewDriver(pc.NewClientForIndex(index, &config.Config{
+		PineconeUpsertBatchSize: 100, PineconeTimeout: 10 * time.Second, PineconeMaxAttempts: 1, EmbeddingDimensions: 2,
+	}, "index"))
 }
 
 func (v *delayedRevisionVectors) delay(ctx context.Context, call delayedVectorCall, apply func() error) error {
@@ -80,27 +93,47 @@ func (v *delayedRevisionVectors) delay(ctx context.Context, call delayedVectorCa
 	return err
 }
 
-func (v *delayedRevisionVectors) Upsert(ctx context.Context, ns string, chunks []domain.Chunk) error {
-	if v.operation == upsert && len(chunks) > 0 {
-		call := delayedVectorCall{operation: upsert, identity: chunkVectorIdentity(chunks[0])}
-		return v.delay(ctx, call, func() error { return v.FakeVectorStore.Upsert(ctx, ns, chunks) })
+func (v *delayedRevisionVectors) UpsertVectors(ctx context.Context, vectors []*pinecone.Vector) (uint32, error) {
+	if v.operation != upsert {
+		return v.MemoryIndex.UpsertVectors(ctx, vectors)
 	}
-	return v.FakeVectorStore.Upsert(ctx, ns, chunks)
+	var count uint32
+	err := v.delay(ctx, delayedVectorCall{operation: upsert, identity: idVectorIdentity(vectors[0].Id)}, func() (err error) {
+		count, err = v.MemoryIndex.UpsertVectors(ctx, vectors)
+		return err
+	})
+	return count, err
 }
 
-func (v *delayedRevisionVectors) DeleteByAttempt(ctx context.Context, id, revision, attempt string) error {
-	v.deletes++
-	if (v.operation == startupCleanup && v.deletes == 1) || (v.operation == terminalCleanup && v.deletes == 2) {
-		call := delayedVectorCall{
-			operation: v.operation,
-			identity:  revisionVectorIdentity{documentID: domain.DocumentID(id), revision: revision, attempt: attempt},
-		}
-		return v.delay(ctx, call, func() error { return v.FakeVectorStore.DeleteByAttempt(ctx, id, revision, attempt) })
-	}
-	return v.FakeVectorStore.DeleteByAttempt(ctx, id, revision, attempt)
+func (v *delayedRevisionVectors) DeleteVectorsByID(ctx context.Context, ids []string) error {
+	return v.delayDelete(ctx, idVectorIdentity(ids[0]), func() error { return v.MemoryIndex.DeleteVectorsByID(ctx, ids) })
 }
 
-func (v *delayedRevisionVectors) DeleteByDocID(context.Context, string) error {
-	v.unqualifiedDeletes++
-	return errors.New("tagged worker attempted an unqualified cleanup")
+func (v *delayedRevisionVectors) DeleteVectorsByFilter(ctx context.Context, filter *structpb.Struct) error {
+	equal := func(key string) string {
+		return filter.GetFields()[key].GetStructValue().GetFields()["$eq"].GetStringValue()
+	}
+	identity := revisionVectorIdentity{
+		documentID: domain.DocumentID(equal("doc_id")), revision: equal(domain.VectorRevisionKey), attempt: equal(domain.VectorAttemptKey),
+	}
+	if identity.revision == "" {
+		v.unqualifiedDeletes++
+	}
+	return v.delayDelete(ctx, identity, func() error { return v.MemoryIndex.DeleteVectorsByFilter(ctx, filter) })
+}
+
+func (v *delayedRevisionVectors) delayDelete(ctx context.Context, identity revisionVectorIdentity, apply func() error) error {
+	if v.operation == upsert {
+		return apply()
+	}
+	return v.delay(ctx, delayedVectorCall{operation: v.operation, identity: identity}, apply)
+}
+
+// idVectorIdentity reads the target from an ID of the form document/incarnation/attempt/chunk.
+func idVectorIdentity(id string) revisionVectorIdentity {
+	parts := strings.Split(id, "/")
+	if len(parts) != 4 {
+		return revisionVectorIdentity{}
+	}
+	return revisionVectorIdentity{documentID: domain.DocumentID(parts[0]), revision: parts[1], attempt: parts[2]}
 }

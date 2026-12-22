@@ -261,6 +261,7 @@ In staging, rehearse provider-free mixed-version rollout and primary loss before
 - **Request limits**: Upserts send at most [`PINECONE_UPSERT_BATCH_SIZE`](configuration.md#environment-variables) records per batch and 1.5 MiB (estimated for SDK, serialized size for HTTP). [`PINECONE_TIMEOUT`](configuration.md#environment-variables) bounds each attempt; each tracked worker mutation shares one RPC deadline for its durable claim and transport attempt. Explicit auth/permission rejections are definite outcomes.
 - **Retries**: Untracked writes and deletes try up to [`PINECONE_MAX_ATTEMPTS`](configuration.md#environment-variables) times, and queries up to three, with full-jitter exponential backoff from 200 ms to 5 seconds, stopping on parent cancellation.
 - **Deletion**: Cleanup first discovers the indexed ownership fields in `__default__`; if discovery fails, the next cleanup retries it within `PINECONE_TIMEOUT`. On a selective index it queries indexed `doc_id` and usable ownership predicates in bounded metadata pages, then deletes verified physical IDs; tagged cleanup can verify exact prefixes via listing. An unverified document predicate without prefix listing, remaining matches or an obscured full page leaves cleanup pending for retry.
+- **Deletion before an ingestion attempt**: Cleanup of tagged vectors lists the document's ID prefix and deletes by ID. An index without prefix listing is queried by `doc_id` instead. Vectors that stay visible after their deletion do not end the attempt.
 
 #### Metadata Indexing
 
