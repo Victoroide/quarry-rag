@@ -285,6 +285,56 @@ func TestSweeperRetainsTombstoneOnUnresolvedResidueAndPodIndex(t *testing.T) {
 	require.Empty(t, store.tasks)
 }
 
+// failingSecondDelete accepts the first delete request and refuses the next ones.
+type failingSecondDelete struct {
+	*fakePresenceVectors
+	calls int
+	err   error
+}
+
+func (v *failingSecondDelete) DeleteVectorIDs(ctx context.Context, namespace string, ids []string) error {
+	v.calls++
+	if v.calls > 1 {
+		return v.err
+	}
+	return v.fakePresenceVectors.DeleteVectorIDs(ctx, namespace, ids)
+}
+
+func TestSweeperStoresTheErrorOfTheResidueDelete(t *testing.T) {
+	deleteErr := errors.New("pinecone delete: HTTP status 503: index busy")
+	tests := []struct {
+		name      string
+		deleteErr error
+		want      string
+	}{
+		{name: "delete fails", deleteErr: deleteErr, want: "unresolved residue: 1 vector(s) still present for revision rev-res; delete failed: " + deleteErr.Error()},
+		{name: "delete works", want: "unresolved residue: 1 vector(s) still present for revision rev-res"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			task := domain.VectorCleanupTask{
+				RevisionID: "rev-res", DocumentID: "doc-res", IDPrefix: "doc-res#rev-res#",
+				VectorIDs: []string{"doc-res#rev-res#0"}, State: "pending",
+			}
+			store := newFakeManifestStore(task)
+			base := &fakePresenceVectors{
+				present:  map[string]bool{"doc-res#rev-res#0": true},
+				reappear: map[string]int{"doc-res#rev-res#0": 1},
+			}
+			vecs := &failingSecondDelete{fakePresenceVectors: base, err: tc.deleteErr}
+			sweeper := NewSweeper(store, vecs, SweepOptions{
+				Owner: "sweep-res", PageSize: 10, Budget: 10,
+				RetryBaseDelay: time.Hour, RetryMaxDelay: time.Hour, HasWriteFence: true,
+			})
+			rep, err := sweeper.SweepOnce(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, rep.TasksUnresolved)
+			require.Equal(t, tc.want, rep.LastError)
+			require.Equal(t, tc.want, store.tasks["rev-res"].LastError, "the stored message is the reported one")
+		})
+	}
+}
+
 func TestSweeperClaimsOnlyAfterTheConfiguredDrain(t *testing.T) {
 	task := domain.VectorCleanupTask{
 		RevisionID: "rev-drain",

@@ -285,10 +285,11 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 	}
 
 	if len(present) > 0 {
+		var delErr error
 		for start := 0; start < len(present) && *remaining > 0; {
 			end := min(len(present), start+min(s.opts.PageSize, *remaining))
 			batch := present[start:end]
-			if delErr := s.vectors.DeleteVectorIDs(taskCtx, task.VectorNamespace, batch); delErr != nil {
+			if delErr = s.vectors.DeleteVectorIDs(taskCtx, task.VectorNamespace, batch); delErr != nil {
 				break
 			}
 			*remaining -= len(batch)
@@ -296,6 +297,9 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 			start = end
 		}
 		msg := fmt.Sprintf("unresolved residue: %d vector(s) still present for revision %s", len(present), task.RevisionID)
+		if delErr != nil {
+			msg += "; delete failed: " + delErr.Error()
+		}
 		delay := sweepBackoff(task.Attempts, s.opts.RetryBaseDelay, s.opts.RetryMaxDelay)
 		ok, err := s.store.DeferVectorCleanup(taskCtx, task, "unresolved", delay, 0, msg)
 		if err != nil {
