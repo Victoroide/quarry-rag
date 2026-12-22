@@ -78,21 +78,27 @@ The response is `{"status":"ready"}`.
 
 ### Docker Execution
 
-To run the containerized application using Docker Compose:
-
-1. Copy the example configuration:
+To run the service with PostgreSQL and pgvector on your machine, create `.env.local` with two generated secrets. Use hexadecimal values because the password becomes part of the database connection address. The `umask` keeps the file readable only by you:
 
 ```sh
-cp .env.example .env
+(umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
 ```
 
-Use the [deployment prerequisite matrix](docs/deployment.md#required-external-services) to select and provision the vector store, model providers and optional features. Set the selected services' variables in `.env`. For non-fake deployments, also set at least one [service token](docs/configuration.md#environment-variables) using `SERVICE_TOKEN` or `SERVICE_TOKENS`. Compose starts the application container.
-
-2. Start the container in detached mode:
+Start the stack and wait until it is ready. The service listens only on `127.0.0.1:8081` and the database publishes no port:
 
 ```sh
-docker-compose up --build -d
+docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
 ```
+
+Send the `QUARRY_SERVICE_TOKEN` value from `.env.local` as the `X-Service-Token` header in the examples below. Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect.
+
+Offline mode is the default. It checks the installation and gives sample answers, but it keeps vectors in memory, so after a restart documents still show as completed while queries find nothing.
+
+To use an OpenAI-compatible model server on the host, first remove the volume with `docker compose -f docker-compose.local.yml --env-file .env.local down -v`. Then set `QUARRY_FAKE_MODE=false`, `QUARRY_OPENAI_CHAT_MODEL`, `QUARRY_OPENAI_EMBEDDING_MODEL` and `QUARRY_EMBEDDING_DIMENSIONS` in `.env.local`, and optionally `QUARRY_OPENAI_BASE_URL` and `QUARRY_OPENAI_API_KEY`. Both model names are required when offline mode is off.
+
+If the service does not become healthy, or you change the database password later, see [Local Compose stack](docs/deployment.md#local-compose-stack).
+
+To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker-compose up --build -d`.
 
 ## Usage
 
