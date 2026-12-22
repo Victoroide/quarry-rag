@@ -52,20 +52,27 @@ type queryStream struct {
 }
 
 func acceptsQueryStream(r *http.Request) bool {
-	for _, item := range strings.Split(strings.Join(r.Header.Values("Accept"), ","), ",") {
-		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
-		if err != nil || mediaType != "text/event-stream" {
-			continue
-		}
-		if q, ok := params["q"]; ok {
-			quality, err := strconv.ParseFloat(q, 64)
-			if err != nil || !(quality > 0 && quality <= 1) {
-				continue
+	for _, header := range r.Header.Values("Accept") {
+		for item := range strings.SplitSeq(header, ",") {
+			if acceptsEventStream(item) {
+				return true
 			}
 		}
-		return true
 	}
 	return false
+}
+
+func acceptsEventStream(item string) bool {
+	mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+	if err != nil || mediaType != "text/event-stream" {
+		return false
+	}
+	q, ok := params["q"]
+	if !ok {
+		return true
+	}
+	quality, err := strconv.ParseFloat(q, 64)
+	return err == nil && quality > 0 && quality <= 1
 }
 
 func newQueryStream(ctx context.Context, w http.ResponseWriter, r *http.Request, qc *pipeline.QueryContext) *queryStream {
