@@ -14,7 +14,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `AUTHZ_MODE` | `service` | Authorization mode: `service` or `grants`. See [Authorization and Tokens](#authorization-and-tokens). |
 | `AWS_ACCESS_KEY_ID` | `""` | Optional static AWS access key ID; set with `AWS_SECRET_ACCESS_KEY` or leave both empty to use the default credential chain. |
 | `AWS_MAX_ATTEMPTS` | `4` | Integer, 1 to 10. Maximum AWS request attempts, including the first; see [AWS retries](deployment.md#aws-retries-and-deadlines). |
-| `AWS_REGION` | `""` | Valid AWS region for Bedrock, Bedrock reranking and S3. Required outside offline mode when Bedrock, reranking or S3 is used. |
+| `AWS_REGION` | `""` | Valid AWS region for Bedrock, Bedrock reranking and S3. Required outside offline mode when Bedrock, Bedrock reranking or S3 is used. |
 | `AWS_SECRET_ACCESS_KEY` | `""` | Optional static AWS secret access key; set together with `AWS_ACCESS_KEY_ID`, or leave both empty. |
 | `AWS_SESSION_TOKEN` | `""` | Session token for temporary static AWS credentials. |
 | `BEDROCK_EMBED_MODEL` | `"amazon.titan-embed-text-v2:0"` | Non-empty Bedrock model identifier used for generating text embeddings. |
@@ -106,7 +106,10 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `QUERY_QUEUE_TIMEOUT` | `2s` | Duration, 0s to 60s. Maximum wait for query admission; zero rejects immediately when all slots are occupied. |
 | `QUERY_TIMEOUT` | `60s` | Duration, 5s to 10m. Total query budget after admission; earlier caller deadlines take precedence. |
 | `REQUIRE_DOCUMENT_ALLOWLIST` | `false` | Boolean. Require non-null `allowed_document_ids` on every query; an empty list is accepted and skips embedding and search. |
-| `RERANK_MODEL_ARN` | `""` | Empty or `arn:` value without whitespace or control characters; enables [reranking](api.md#post-query), ignored in fake mode. See [Bedrock permissions](deployment.md#bedrock-reranking). |
+| `RERANK_API_KEY` | `""` | Optional secret bearer credential for `RERANK_BASE_URL`; no whitespace or control characters. |
+| `RERANK_BASE_URL` | `""` | Absolute HTTP/HTTPS base address of a rerank server, with the same rules as `OPENAI_BASE_URL`; enables [HTTP reranking](#http-reranking), ignored in fake mode. |
+| `RERANK_MODEL` | `""` | Reranking model name; required with `RERANK_BASE_URL`; no whitespace or control characters. |
+| `RERANK_MODEL_ARN` | `""` | Empty or `arn:` value, no whitespace or control characters; enables Bedrock [reranking](api.md#post-query), ignored in fake mode; excludes `RERANK_BASE_URL`. See [Bedrock permissions](deployment.md#bedrock-reranking). |
 | `RERANK_TIMEOUT` | `5s` | Duration, 1s to 60s. Reranking call budget, including SDK retries and paginated results; earlier query or caller deadlines win. |
 | `ROUTING_EMBEDDING_REVISION` | `""` | Immutable revision label up to 256 bytes without spaces or control characters, for OpenAI-compatible [profile matching](routing-calibration.md). |
 | `ROUTING_MARGIN` | calibrated profile margin | Float64, 0 to 1, finite. Minimum score lead for `evidence` routing; overrides matching profile when set; ignored under `legacy`. |
@@ -172,6 +175,16 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 - `S3_BUCKET` checks bucket access within 10 seconds at startup: a 403 or 404 prevents startup, while transient errors and unavailable credentials log a warning and startup continues.
 - `SOURCE_UPLOAD_JOURNAL` lets unadopted uploads be [reclaimed](deployment.md#source-upload-journal). Enable only after every replica runs a release with migration 014 and this setting.
 - `VECTOR_GENERATION` selects the served vector generation (empty selects `legacy`). At startup the service binds `legacy` to the configured store and target; after a profile is recorded, startup requires the active generation, recorded target and full profile to match. PostgreSQL uses `chunk_vectors` for legacy and `chunk_vectors_<name>` for a named generation; Pinecone uses the recorded `PINECONE_INDEX_NAME`. Replicas sharing the ingestion queue need the same generation and profile.
+
+### HTTP Reranking
+
+`RERANK_BASE_URL` selects a compatible rerank server in place of Bedrock and needs no AWS setting. Include the version prefix; the service appends `/rerank`. Startup fails if `RERANK_MODEL_ARN` is also set, or if `RERANK_MODEL` or `RERANK_API_KEY` is set without the address.
+
+Each query sends one request with `model`, `query` and `documents`. The response must hold `results` with one `index` and one finite `relevance_score` for each document; other fields are ignored. The llama.cpp server and vLLM document this format. The llama.cpp server needs a reranking model and its reranking option, and its documentation warns that the endpoint may change.
+
+The server receives the question and up to 100 chunk texts, so use HTTPS outside the local machine. `RERANK_API_KEY` is sent only to this address, `OPENAI_API_KEY` is never sent to it, and redirects are refused.
+
+Startup does not contact the server. A response over 4 MiB counts as a failure and causes the [fallback](api.md#reranking-and-visibility). vLLM returns the text of each document, so very large chunks can reach that limit.
 
 ### Query, Document Sets and Routing
 
@@ -522,7 +535,7 @@ Metrics use Prometheus text format:
 - `quarry_query_mode_total{mode}` counts each routed query once using its effective `LOCAL` or `GLOBAL` mode, including queries that subsequently fail synthesis.
 - `quarry_hosted_visibility_refill_total{result}` counts each applicable outcome once per completed retrieval. `budget_exhausted` means the request allowance prevented an optional partition or retry attempt, `upstream_error` means an optional search failed without hitting that limit, and `underfill` means visibility filtering left fewer than the requested number of chunks after recovery. A retrieval may have multiple outcomes.
 - `quarry_query_route_reason_total{policy,mode,reason}` counts each routed query using its active routing policy (`legacy` or `evidence`), effective mode, and bounded route reason (`empty_scope`, `explicit_global`, `explicit_local`, `probe_failed`, `empty_probe`, `missing_calibration`, `multi_need`, `ambiguous_entities`, `negated_entity`, `named_entity`, `ambiguous_margin`, `score_threshold`, `strong_lead`, `low_score`, `search_budget`).
-- `quarry_rerank_total{result}` counts optional reranking attempts: `reranked` for success and `fallback` for errors, invalid results or an expired `RERANK_TIMEOUT`. Disabled reranking, empty candidate lists and queries canceled or timed out during reranking are not counted.
+- `quarry_rerank_total{result}` counts optional reranking attempts: `reranked` for success and `fallback` for errors, invalid results or an expired `RERANK_TIMEOUT`. Disabled reranking, empty candidate lists and queries canceled or timed out during reranking are not counted. Under `AUTHZ_MODE=service`, the fallback warning has `http_status` when an HTTP rerank server answered with a status outside 2xx.
 - `quarry_citation_support_total{result}` counts answers with cited claims for the [citation verifier](#citation-verifier): `assessed` for a usable reply, even if every claim stays `unchecked`, `skipped` when no calibration profile qualifies and no request is sent, and `failed` otherwise. Answers with no claim to assess and queries that were canceled or reached `QUERY_TIMEOUT` are not counted.
 - Each `failed` assessment writes one `citation verification failed` WARN line with a `reason`: `timeout` (`CITATION_SUPPORT_TIMEOUT` expired, also before the request was sent), `status` (any HTTP status but 200, given in `http_status`), `invalid` (unusable reply) or `unavailable` (no HTTP reply, for example a refused connection or an untrusted certificate). The answer is returned and its citations stay `unchecked`.
 - `quarry_index_visibility_waits_total{result}` counts started visibility waits. `visible` means the sample was found. `writes_indexed` and `unknown` are LSN probe outcomes. `timeout` counts expired waits and interrupted worker shutdowns. The `persist` stage duration includes the wait.

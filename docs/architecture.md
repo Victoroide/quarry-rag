@@ -201,7 +201,7 @@ sequenceDiagram
 
     opt Reranking enabled
         Handler->>Rerank: Run(QueryContext)
-        Rerank->>Rerank: Apply Bedrock reranking (see query API)
+        Rerank->>Rerank: Apply Bedrock or HTTP reranking (see query API)
     end
 
     Handler->>Synthesis: Run(QueryContext)
