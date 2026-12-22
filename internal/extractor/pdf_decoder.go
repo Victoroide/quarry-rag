@@ -177,7 +177,7 @@ func parsePDFFontMap(data []byte) (result pdfFontMap) {
 			stack.Pop()
 			stack.Push(value)
 		case "begincodespacerange", "beginbfchar", "beginbfrange":
-			count = int(stack.Pop().Int64())
+			count = stack.Pop().Int()
 		case "endcodespacerange":
 			for ; count > 0 && stack.Len() > 0; count-- {
 				high, low := stack.Pop().RawString(), stack.Pop().RawString()

@@ -245,7 +245,7 @@ func TestUnhex(t *testing.T) {
 func TestDecodeInt(t *testing.T) {
 	cases := []struct {
 		in   []byte
-		want int
+		want int64
 	}{
 		{nil, 0},
 		{[]byte{0x00}, 0},

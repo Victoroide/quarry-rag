@@ -459,16 +459,16 @@ func (b *buffer) readObject() object {
 		return tok
 	}
 
-	if t1, ok := tok.(int64); ok && int64(uint32(t1)) == t1 {
+	if id, ok := objectNumber(tok); ok {
 		tok2 := b.readToken()
-		if t2, ok := tok2.(int64); ok && int64(uint16(t2)) == t2 {
+		if gen, ok := generationNumber(tok2); ok {
 			tok3 := b.readToken()
 			switch tok3 {
 			case keyword("R"):
-				return objptr{uint32(t1), uint16(t2)}
+				return objptr{id, gen}
 			case keyword("obj"):
 				old := b.objptr
-				b.objptr = objptr{uint32(t1), uint16(t2)}
+				b.objptr = objptr{id, gen}
 				obj := b.readObject()
 				if _, ok := obj.(stream); !ok {
 					tok4 := b.readToken()
@@ -478,7 +478,7 @@ func (b *buffer) readObject() object {
 					}
 				}
 				b.objptr = old
-				return objdef{objptr{uint32(t1), uint16(t2)}, obj}
+				return objdef{objptr{id, gen}, obj}
 			}
 			b.unreadToken(tok3)
 		}

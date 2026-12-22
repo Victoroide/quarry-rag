@@ -57,7 +57,7 @@ Search:
 		if depth++; depth > maxPageTreeDepth {
 			return Page{}
 		}
-		count := int(page.Key("Count").Int64())
+		count := page.Key("Count").Int()
 		if count < num {
 			return Page{}
 		}
@@ -65,7 +65,7 @@ Search:
 		for i := 0; i < kids.Len(); i++ {
 			kid := kids.Index(i)
 			if kid.Key("Type").Name() == "Pages" {
-				c := int(kid.Key("Count").Int64())
+				c := kid.Key("Count").Int()
 				if num < c {
 					page = kid
 					continue Search
@@ -87,7 +87,7 @@ Search:
 
 // NumPage returns the number of pages in the PDF file.
 func (r *Reader) NumPage() int {
-	return int(r.Trailer().Key("Root").Key("Pages").Key("Count").Int64())
+	return r.Trailer().Key("Root").Key("Pages").Key("Count").Int()
 }
 
 // GetPlainText returns all the text in the PDF file
@@ -222,12 +222,12 @@ func (f Font) BaseFont() string {
 
 // FirstChar returns the code point of the first character in the font.
 func (f Font) FirstChar() int {
-	return int(f.V.Key("FirstChar").Int64())
+	return f.V.Key("FirstChar").Int()
 }
 
 // LastChar returns the code point of the last character in the font.
 func (f Font) LastChar() int {
-	return int(f.V.Key("LastChar").Int64())
+	return f.V.Key("LastChar").Int()
 }
 
 // Widths returns the widths of the glyphs in the font.
@@ -322,7 +322,7 @@ func (e *dictEncoder) Decode(raw string) (text string) {
 		for j := 0; j < e.v.Len(); j++ {
 			x := e.v.Index(j)
 			if x.Kind() == Integer {
-				n = int(x.Int64())
+				n = x.Int()
 				continue
 			}
 			if x.Kind() == Name {
@@ -513,7 +513,7 @@ func readCmap(toUnicode Value) (result *cmap) {
 		case "endcmap":
 			stk.Pop()
 		case "begincodespacerange":
-			n = int(stk.Pop().Int64())
+			n = stk.Pop().Int()
 		case "endcodespacerange":
 			if n < 0 || !hasOperands(stk, n, 2) {
 				if DebugOn {
@@ -544,7 +544,7 @@ func readCmap(toUnicode Value) (result *cmap) {
 			}
 			n = -1
 		case "beginbfchar":
-			n = int(stk.Pop().Int64())
+			n = stk.Pop().Int()
 		case "endbfchar":
 			if n < 0 || !hasOperands(stk, n, 2) {
 				if DebugOn {
@@ -559,7 +559,7 @@ func readCmap(toUnicode Value) (result *cmap) {
 			}
 			n = -1
 		case "beginbfrange":
-			n = int(stk.Pop().Int64())
+			n = stk.Pop().Int()
 		case "endbfrange":
 			if n < 0 || !hasOperands(stk, n, 3) {
 				if DebugOn {
@@ -1139,7 +1139,7 @@ func (p Page) Content() Content {
 			if len(args) != 1 {
 				panic("bad Tr")
 			}
-			g.Tmode = int(args[0].Int64())
+			g.Tmode = args[0].Int()
 
 		case "Ts": // set text rise
 			if len(args) != 1 {

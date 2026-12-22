@@ -120,7 +120,7 @@ const (
 	maxXrefEntries = 1 << 20
 
 	// maxXrefFieldWidth bounds an entry in an xref stream /W array. The
-	// widths are byte counts that decodeInt accumulates into an int, so a
+	// widths are byte counts that decodeInt accumulates into an int64, so a
 	// field wider than an int64 cannot be represented anyway.
 	maxXrefFieldWidth = 8
 
@@ -478,7 +478,7 @@ func readXrefStreamData(r *Reader, strm stream, table *xrefTable, size int64) (*
 	var w []int
 	for _, x := range ww {
 		i, ok := x.(int64)
-		if !ok || int64(int(i)) != i {
+		if !ok {
 			return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
 		}
 		// A /W entry is a field width in bytes. A negative one slices the
@@ -547,9 +547,13 @@ func readXrefStreamData(r *Reader, strm stream, table *xrefTable, size int64) (*
 			case 0:
 				table.put(x, xref{ptr: objptr{0, 65535}})
 			case 1:
-				table.put(x, xref{ptr: objptr{x, uint16(v3)}, offset: int64(v2)})
+				if g, ok := generationNumber(v3); ok {
+					table.put(x, xref{ptr: objptr{x, g}, offset: v2})
+				}
 			case 2:
-				table.put(x, xref{ptr: objptr{x, 0}, inStream: true, stream: objptr{uint32(v2), 0}, offset: int64(v3)})
+				if id, ok := objectNumber(v2); ok {
+					table.put(x, xref{ptr: objptr{x, 0}, inStream: true, stream: objptr{id, 0}, offset: v3})
+				}
 			default:
 				if DebugOn {
 					fmt.Printf("invalid xref stream type %d: %x\n", v1, buf)
@@ -560,10 +564,10 @@ func readXrefStreamData(r *Reader, strm stream, table *xrefTable, size int64) (*
 	return table, nil
 }
 
-func decodeInt(b []byte) int {
-	x := 0
+func decodeInt(b []byte) int64 {
+	x := int64(0)
 	for _, c := range b {
-		x = x<<8 | int(c)
+		x = x<<8 | int64(c)
 	}
 	return x
 }
@@ -653,11 +657,13 @@ func readXrefTableData(b *buffer, table *xrefTable) (*xrefTable, error) {
 				return nil, fmt.Errorf("malformed xref table")
 			}
 			x := uint32(start + i)
-			if alloc == "n" && table.get(x).offset == 0 {
+			// An entry whose generation number is out of range is left out, because
+			// no reference can name it.
+			if g, ok := generationNumber(gen); ok && alloc == "n" && table.get(x).offset == 0 {
 				if err := table.checkEntries(); err != nil {
 					return nil, err
 				}
-				table.put(x, xref{ptr: objptr{x, uint16(gen)}, offset: int64(off)})
+				table.put(x, xref{ptr: objptr{x, g}, offset: int64(off)})
 			}
 		}
 	}
@@ -989,7 +995,7 @@ func (r *Reader) resolveAt(parent objptr, x interface{}, depth int) Value {
 				if strm.Key("Type").Name() != "ObjStm" {
 					panic("not an object stream")
 				}
-				n := int(strm.Key("N").Int64())
+				n := strm.Key("N").Int()
 				first := strm.Key("First").Int64()
 				if first <= 0 {
 					panic("missing First")
@@ -1008,7 +1014,7 @@ func (r *Reader) resolveAt(parent objptr, x interface{}, depth int) Value {
 					if off < 0 {
 						panic("negative object stream offset")
 					}
-					if uint32(id) == ptr.id {
+					if id == int64(ptr.id) {
 						b.seekForward(first + off)
 						x = b.load()
 						// /First + the entry offset can point past the end of
@@ -1360,7 +1366,7 @@ func okayV4(encrypt dict) bool {
 func cryptKey(key []byte, useAES bool, ptr objptr) []byte {
 	h := md5.New()
 	h.Write(key)
-	h.Write([]byte{byte(ptr.id), byte(ptr.id >> 8), byte(ptr.id >> 16), byte(ptr.gen), byte(ptr.gen >> 8)})
+	h.Write(ptr.keySuffix())
 	if useAES {
 		h.Write([]byte("sAlT"))
 	}
