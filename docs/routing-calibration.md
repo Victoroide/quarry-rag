@@ -9,7 +9,7 @@ With the evidence routing policy, a profile must match the embedding provider, c
 - `metric: "cosine"`
 - `margin`: numeric score margin
 
-OpenAI-compatible profiles also need `endpoint_sha256`, the lowercase hexadecimal SHA-256 of the configured base endpoint after removing trailing slashes, and `model_revision`, the operator's immutable model revision label. Set `ROUTING_EMBEDDING_REVISION` to the same revision. If either deployment identifier is missing or differs, automatic evidence routing uses `GLOBAL`. Include each full profile identity once.
+OpenAI-compatible profiles also need `endpoint_sha256`, the lowercase hexadecimal SHA-256 of the address that embeddings are sent to (`OPENAI_EMBEDDING_BASE_URL`, otherwise `OPENAI_BASE_URL`) after removing trailing slashes, and `model_revision`, the operator's immutable model revision label. Set `ROUTING_EMBEDDING_REVISION` to the same revision. If either deployment identifier is missing or differs, automatic evidence routing uses `GLOBAL`. Include each full profile identity once.
 
 The [published replay profiles](../internal/config/routing_profiles.json) use the replay-only provider and the versioned `quarry-char3-bow-v1` model at 256 and 1024 dimensions. Deployed models need a matching operator-supplied profile for automatic `LOCAL`. Fit it on representative scoped documents. A margin override applies only to a matching profile.
 

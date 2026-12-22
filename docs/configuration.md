@@ -87,10 +87,12 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `OCR_PROVIDER` | `none` | `none` or `textract` (`textract` requires `S3_BUCKET`). Enables PDF OCR; offline fake mode keeps parser-only ingestion. |
 | `OCR_TIMEOUT` | `10m` | Duration, positive; below `INGEST_JOB_TIMEOUT` with OCR enabled. Total Textract start, polling and paging time per attempt; earlier job cancellation wins. |
 | `OPENAI_API_KEY` | `""` | Optional secret bearer credential; no whitespace or control characters. See [Providers](#providers-embeddings-and-synthesis). |
-| `OPENAI_BASE_URL` | `""` | Explicit absolute HTTP/HTTPS API base address; required when either provider is `openai`. See [Providers](#providers-embeddings-and-synthesis). |
+| `OPENAI_BASE_URL` | `""` | Absolute HTTP/HTTPS API base address; required when `openai` serves chat, or embeddings without their own address. See [Providers](#providers-embeddings-and-synthesis). |
 | `OPENAI_CHAT_MODEL` | `""` | Chat completion model name; required when `LLM_PROVIDER=openai`. Replaces Bedrock synthesis routing for this provider. |
 | `OPENAI_CHAT_SAMPLING` | `temperature` | `temperature` or `none` (`none` requires `LLM_PROVIDER=openai`). Controls `temperature` in [OpenAI chat requests](deployment.md#openai-chat-request-parameters). |
 | `OPENAI_CHAT_TOKEN_LIMIT_FIELD` | `max_tokens` | `max_tokens` or `max_completion_tokens` (`max_completion_tokens` requires `LLM_PROVIDER=openai`). Token limit field in [OpenAI chat requests](deployment.md#openai-chat-request-parameters). |
+| `OPENAI_EMBEDDING_API_KEY` | `""` | Optional secret bearer credential for `OPENAI_EMBEDDING_BASE_URL`; no whitespace or control characters; requires `OPENAI_EMBEDDING_BASE_URL`. See [Providers](#providers-embeddings-and-synthesis). |
+| `OPENAI_EMBEDDING_BASE_URL` | `""` | API base address for embeddings only; requires `EMBEDDING_PROVIDER=openai`. Empty uses `OPENAI_BASE_URL`. See [Providers](#providers-embeddings-and-synthesis). |
 | `OPENAI_EMBEDDING_MODEL` | `""` | Embedding model name; required when `EMBEDDING_PROVIDER=openai`. Choose a model and dimensions that the endpoint and the vector index support. |
 | `PDF_LAYOUT_MODE` | `plain` | `plain` or `textract`; controls new PDF upload admissions only. See [Extraction](#extraction-ocr-and-chunking). |
 | `PGVECTOR_EXACT_SCOPE_MAX` | `0` (disabled) | Integer, `0` to `100000`. PostgreSQL vectors only; matching completed chunk limit for exact cosine search. See [Storage](#storage-vectors-and-visibility). |
@@ -163,6 +165,8 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 - `EXTRACTION_CHUNK_VERSION` is combined with the effective chunk size, overlap, OCR provider and Word story selections. See the [profile format](development.md#vector-reindex-scriptsreindex).
 - `OPENAI_API_KEY` is read only from configuration and sent only to the configured endpoint; redirects are rejected. Keep it in secret storage and out of logs.
 - `OPENAI_BASE_URL` must have no credentials, query or fragment and must include its version prefix when required. Endpoint paths are appended to this address; there is no implicit public endpoint. Use HTTPS for remote endpoints.
+- `OPENAI_EMBEDDING_BASE_URL` sends embedding requests, and only those, to a different server, for example when the embedding model and the chat model run in separate processes. `OPENAI_EMBEDDING_API_KEY` is sent only to this address, and `OPENAI_API_KEY` is never sent to it: an address without its own key sends none.
+- Changing `OPENAI_EMBEDDING_BASE_URL` does not change the [embedding profile](development.md#vector-reindex-scriptsreindex) of an existing index, so serve the same model and revision at the new address or reindex. With an [exact input profile](#embedding-input-profiles), startup fails at any address except the public OpenAI one, and changing that profile changes the embedding profile. [Calibrated routing](routing-calibration.md) uses `GLOBAL` until its calibration matches the new address.
 - `SYNTHESIS_CONTEXT_POLICY`: `ranked` keeps candidate order; `diverse` retains complementary passages using vector relevance (or rank weight after reranking or non-positive scores), bounded Unicode shingles, meaning-bearing difference checks and remaining budget. See [SynthesisStage](architecture.md#query-stages).
 - `SYNTHESIS_MODEL`: `"fallback"` uses Llama 4 Maverick, `"primary"` uses Nova Micro, and `"hybrid"` dynamically selects between models based on query complexity.
 
