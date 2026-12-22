@@ -2,8 +2,10 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -112,12 +114,11 @@ func TestMetadataOverTheRawLimitIsNotDecoded(t *testing.T) {
 			},
 		} {
 			t.Run(name+"/"+source, func(t *testing.T) {
-				var before, after runtime.MemStats
-				runtime.ReadMemStats(&before)
-				require.True(t, refused())
-				runtime.ReadMemStats(&after)
+				var ok bool
+				allocated := allocatedBytes(func() { ok = refused() })
+				require.True(t, ok)
 				// The body itself is copied once.
-				require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(3*len(value)))
+				require.Less(t, allocated, uint64(3*len(value)))
 			})
 		}
 	}
@@ -182,5 +183,127 @@ func TestMetadataLimitIncludesTheFileName(t *testing.T) {
 				require.Len(t, accepted, 1)
 			})
 		})
+	}
+}
+
+func allocatedBytes(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+func TestUnknownAndRepeatedFieldsEndTheDecoding(t *testing.T) {
+	var unknown, repeated strings.Builder
+	for i := range 80_000 {
+		fmt.Fprintf(&unknown, `,"k%d":1`, i)
+		repeated.WriteString(`,"collection":""`)
+	}
+	for name, tc := range map[string]struct{ fields, message string }{
+		"unknown":  {unknown.String(), `json: unknown field "k0"`},
+		"repeated": {repeated.String(), `duplicate field "collection"`},
+	} {
+		body := []byte(`{"collection":""` + tc.fields + `}`)
+		if name == "repeated" {
+			body = []byte(`{` + tc.fields[1:] + `}`)
+		}
+		for target, dst := range map[string]any{"ingest": &IngestRequest{}, "query": &QueryRequest{}} {
+			t.Run(name+"/"+target, func(t *testing.T) {
+				var err error
+				allocated := allocatedBytes(func() { err = decodeJSONObject(body, dst) })
+				require.EqualError(t, err, tc.message)
+				require.Less(t, allocated, uint64(64<<10))
+			})
+		}
+	}
+}
+
+func TestIngestNamesTheRefusedField(t *testing.T) {
+	for name, tc := range map[string]struct{ body, message string }{
+		"unknown":                {`{"content":"a","other":1}`, `unknown field "other"`},
+		"unknown, escaped":       {`{"content":"a","oth\u0065r\n":1}`, `unknown field "other\n"`},
+		"unknown and repeated":   {`{"other":1,"other":2,"content":"a"}`, `unknown field "other"`},
+		"repeated":               {`{"content":"a","content":"b"}`, `duplicate field "content"`},
+		"repeated, other letter": {`{"content":"a","CONTENT":"b"}`, `duplicate field "CONTENT"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request { return ownedJSON(t, tc.body) }, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				requireLimitMessage(t, rec, tc.message)
+				require.Empty(t, accepted)
+			})
+		})
+	}
+}
+
+// A field name counts with its quotes and escapes, as it was sent.
+func TestFieldNameLimit(t *testing.T) {
+	const bound = 512
+	for name, tc := range map[string]struct{ sent, repeated string }{
+		"at the bound":            {strings.Repeat("a", bound-2), strings.Repeat("a", bound-2)},
+		"at the bound, escaped":   {strings.Repeat(`\u0061`, 85), strings.Repeat("a", 85)},
+		"over the bound":          {strings.Repeat("a", bound-1), strings.Repeat("a", bound-1)},
+		"over the bound, escaped": {strings.Repeat(`\u0061`, 86), strings.Repeat(`\\u0061`, 85) + `\\`},
+		"long, letters":           {strings.Repeat("a", 8_000_000), strings.Repeat("a", bound-1)},
+		"long, DEL":               {strings.Repeat("\x7f", 8_000_000), strings.Repeat(`\x7f`, bound-1)},
+		"long, less-than":         {strings.Repeat("<", 8_000_000), strings.Repeat("<", bound-1)},
+	} {
+		for position, prefix := range map[string]string{"first": "", "after a long field": `"content":"` + strings.Repeat("a", 600_000) + `",`} {
+			if prefix != "" && len(tc.sent) > 7_000_000 {
+				tc.sent = tc.sent[:7_000_000]
+			}
+			body := `{` + prefix + `"` + tc.sent + `":1}`
+			message := `unknown field "` + tc.repeated + `"`
+			t.Run(name+"/"+position, func(t *testing.T) {
+				ingestInBothModes(t, func(t *testing.T) *http.Request { return ownedJSON(t, body) }, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, authorized int) {
+					require.Less(t, rec.Body.Len(), 4096)
+					requireLimitMessage(t, rec, message)
+					require.Empty(t, accepted)
+					require.Zero(t, authorized)
+				})
+				if prefix != "" {
+					return
+				}
+				for target, dst := range map[string]any{"ingest": &IngestRequest{}, "query": &QueryRequest{}} {
+					var err error
+					allocated := allocatedBytes(func() { err = decodeJSONObject([]byte(body), dst) })
+					require.EqualError(t, err, "json: "+message, target)
+					require.Less(t, allocated, uint64(len(body)+64<<10), target)
+				}
+			})
+		}
+	}
+	t.Run("query", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		validationQueryHandler(10)(rec, validationJSONRequest(t, "/query", `{"query":"a","`+strings.Repeat("<", 1_000_000)+`":1}`))
+		require.Less(t, rec.Body.Len(), 4096)
+		requireLimitMessage(t, rec, `unknown field "`+strings.Repeat("<", bound-1)+`"`)
+	})
+}
+
+// The names known before decoding are the names that encoding/json accepts.
+func TestKnownFieldsMatchTheDecoder(t *testing.T) {
+	for _, dst := range []any{&IngestRequest{}, &QueryRequest{}} {
+		fields := jsonFields(dst)
+		typ := reflect.TypeOf(dst).Elem()
+		require.Len(t, fields, typ.NumField())
+		for field := range typ.Fields() {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			require.Contains(t, fields, foldJSONField(name))
+			decoder := json.NewDecoder(strings.NewReader(`{"` + strings.ToUpper(name) + `":0}`))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(reflect.New(typ).Interface()); err != nil {
+				require.NotContains(t, err.Error(), "unknown field")
+			}
+			var escaped strings.Builder
+			for _, char := range name {
+				fmt.Fprintf(&escaped, `\u%04x`, char)
+			}
+			if err := decodeJSONObject([]byte(`{"`+escaped.String()+`":0}`), reflect.New(typ).Interface()); err != nil {
+				require.NotContains(t, err.Error(), "unknown field")
+			}
+			// Only top-level names are checked, so a nested struct needs its own check.
+			require.NotEqual(t, reflect.Struct, field.Type.Kind())
+		}
 	}
 }
