@@ -1,7 +1,9 @@
 package retriever
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -13,6 +15,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime/types"
 )
+
+// maxRerankCandidates is the number of candidate texts sent for one query.
+const maxRerankCandidates = 100
 
 // Reranker reorders evidence without replacing its vector similarity scores.
 type Reranker interface {
@@ -37,7 +42,7 @@ func NewBedrockReranker(ctx context.Context, cfg *config.Config) (*BedrockRerank
 // Rerank returns candidates in descending relevance order, preserving vector scores.
 // Equal relevance scores retain retrieval order; candidates beyond 100 follow unchanged.
 func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
-	n := min(len(chunks), 100)
+	n := min(len(chunks), maxRerankCandidates)
 	if n == 0 {
 		return chunks, nil
 	}
@@ -58,10 +63,8 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 			},
 		},
 	}
-	out := slices.Clone(chunks)
-	seen := make([]bool, n)
+	ranking := newRerankRanking(chunks, n)
 	tokens := make(map[string]bool)
-	count := 0
 	for {
 		if in.NextToken != nil {
 			if err := domain.CheckEvidenceBeforeSend(ctx); err != nil {
@@ -78,15 +81,9 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 			return nil, fmt.Errorf("rerank: empty response")
 		}
 		for _, result := range page.Results {
-			if result.Index == nil || result.RelevanceScore == nil {
-				return nil, fmt.Errorf("rerank: missing result index or score")
+			if err := addRerankResult(ranking, result.Index, result.RelevanceScore); err != nil {
+				return nil, err
 			}
-			i, score := int(*result.Index), float64(*result.RelevanceScore)
-			if i < 0 || i >= n || seen[i] || math.IsNaN(score) || math.IsInf(score, 0) {
-				return nil, fmt.Errorf("rerank: invalid result index or score")
-			}
-			seen[i], count = true, count+1
-			out[i].RerankScore = &score
 		}
 		token := aws.ToString(page.NextToken)
 		if token == "" {
@@ -98,18 +95,46 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 		tokens[token] = true
 		in.NextToken = aws.String(token)
 	}
-	if count != n {
-		return nil, fmt.Errorf("rerank: incomplete results")
+	return ranking.sorted()
+}
+
+// rerankRanking collects the results of one query under the rules shared by all
+// rerankers. It works on a copy, so a rejected response leaves the input unchanged.
+type rerankRanking struct {
+	chunks []domain.ScoredChunk
+	seen   []bool
+	count  int
+}
+
+// newRerankRanking expects one result for each of the first n chunks.
+func newRerankRanking(chunks []domain.ScoredChunk, n int) *rerankRanking {
+	return &rerankRanking{chunks: slices.Clone(chunks), seen: make([]bool, n)}
+}
+
+// addRerankResult records one result. The index must be in range and new, and the
+// score finite.
+func addRerankResult[I int | int32, S float32 | float64](r *rerankRanking, index *I, relevance *S) error {
+	if index == nil || relevance == nil {
+		return errors.New("rerank: missing result index or score")
 	}
-	slices.SortStableFunc(out[:n], func(a, b domain.ScoredChunk) int {
-		switch {
-		case *a.RerankScore > *b.RerankScore:
-			return -1
-		case *a.RerankScore < *b.RerankScore:
-			return 1
-		default:
-			return 0
-		}
+	i, score := int(*index), float64(*relevance)
+	if i < 0 || i >= len(r.seen) || r.seen[i] || math.IsNaN(score) || math.IsInf(score, 0) {
+		return errors.New("rerank: invalid result index or score")
+	}
+	r.seen[i] = true
+	r.count++
+	r.chunks[i].RerankScore = &score
+	return nil
+}
+
+// sorted returns the scored chunks in descending relevance order, with ties in
+// retrieval order, followed by the chunks that were not sent.
+func (r *rerankRanking) sorted() ([]domain.ScoredChunk, error) {
+	if r.count != len(r.seen) {
+		return nil, errors.New("rerank: incomplete results")
+	}
+	slices.SortStableFunc(r.chunks[:len(r.seen)], func(a, b domain.ScoredChunk) int {
+		return cmp.Compare(*b.RerankScore, *a.RerankScore)
 	})
-	return out, nil
+	return r.chunks, nil
 }

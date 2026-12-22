@@ -23,6 +23,19 @@ const maxOpenAIResponseBytes = 4 << 20
 
 const maxOpenAIErrorBytes = 8 << 10
 
+// RerankPath is the reranking endpoint under the base address.
+const RerankPath = "/rerank"
+
+// RerankStatusError carries the HTTP status of a refused or failed rerank request.
+type RerankStatusError struct {
+	Status int
+	err    error
+}
+
+func (e *RerankStatusError) Error() string { return e.err.Error() }
+
+func (e *RerankStatusError) Unwrap() error { return e.err }
+
 // The embeddings API can return a null code for this error.
 var embeddingWindowMessage = regexp.MustCompile(`^This model's maximum context length is [0-9]+ tokens, however you requested [0-9]+ tokens\b`)
 
@@ -91,6 +104,9 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 					err = domain.RejectedEmbedding(err)
 				}
 			}
+		}
+		if path == RerankPath {
+			err = &RerankStatusError{Status: response.StatusCode, err: err}
 		}
 		return nil, err
 	}
