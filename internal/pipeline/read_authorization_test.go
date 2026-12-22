@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -284,6 +285,34 @@ func TestFilterAuthorizedHitsManifestIncarnation(t *testing.T) {
 	// A relational scope defers verification of the stamp to SQL.
 	scope.Incarnations = nil
 	require.Equal(t, hits, filterAuthorizedHits(scope, hits))
+}
+
+func TestFilterAuthorizedHitsStampedRecord(t *testing.T) {
+	doc, other, unlisted := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	incarnation, otherIncarnation := uuid.NewString(), uuid.NewString()
+	scope := &domain.AuthorizedScope{
+		TenantID: uuid.NewString(), Incarnations: map[string]string{doc: incarnation, other: otherIncarnation},
+	}
+	stamped := func(document, stamp string, metadata map[string]any) domain.ScoredChunk {
+		labels := map[string]any{domain.VectorTenantKey: scope.TenantID}
+		maps.Copy(labels, metadata)
+		return domain.ScoredChunk{Chunk: domain.Chunk{DocumentID: domain.DocumentID(document), VectorIncarnation: stamp, Metadata: labels}}
+	}
+	moved := stamped(doc, incarnation, nil)
+	hits := []domain.ScoredChunk{
+		stamped(doc, incarnation, map[string]any{domain.VectorTenantKey: uuid.NewString()}),
+		stamped(doc, incarnation, map[string]any{domain.VectorTenantKey: ""}),
+		stamped(doc, otherIncarnation, nil),
+		stamped(doc, uuid.NewString(), nil),
+		stamped(doc, "", nil),
+		stamped(unlisted, incarnation, nil),
+		moved,
+		stamped(doc, incarnation, map[string]any{domain.VectorRevisionKey: ""}),
+		stamped(doc, incarnation, map[string]any{domain.VectorRevisionKey: otherIncarnation}),
+		stamped(doc, incarnation, map[string]any{domain.VectorAttemptKey: "attempt"}),
+		stamped(doc, incarnation, map[string]any{domain.VectorAttemptKey: ""}),
+	}
+	require.Equal(t, []domain.ScoredChunk{moved}, filterAuthorizedHits(scope, hits))
 }
 
 func TestStrictEvidenceRechecksManifestRevisionWithinScope(t *testing.T) {

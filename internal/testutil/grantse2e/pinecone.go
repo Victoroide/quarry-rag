@@ -20,6 +20,8 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/testutil/pineconetest"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -51,6 +53,15 @@ func newPinecone(t *testing.T) (*Pinecone, *pineconetest.HTTPIndexConn, string) 
 	endpoint, err := url.Parse(srv.URL)
 	require.NoError(t, err)
 	return fixture, pineconetest.NewHTTPIndexConn(*endpoint, srv.Client(), ""), endpoint.Host
+}
+
+// defaultNamespaceOnly answers the removal of a document's own namespace, which
+// only early releases wrote, as an index does that never had one.
+type defaultNamespaceOnly struct{ pcstore.IndexConn }
+
+// DeleteAllVectorsInNamespace reports that the namespace does not exist.
+func (defaultNamespaceOnly) DeleteAllVectorsInNamespace(context.Context) error {
+	return status.Error(codes.NotFound, "namespace not found")
 }
 
 // Calls returns a snapshot of the data-plane history.
@@ -94,10 +105,16 @@ func (p *Pinecone) Record(t *testing.T, document string) *pinecone.Vector {
 		}
 	}
 	require.Len(t, ids, 1, "document %s", document)
-	got, err := p.index.FetchVectors(t.Context(), ids)
+	return p.Vector(t, ids[0])
+}
+
+// Vector returns the record stored under a physical key.
+func (p *Pinecone) Vector(t *testing.T, id string) *pinecone.Vector {
+	t.Helper()
+	got, err := p.index.FetchVectors(t.Context(), []string{id})
 	require.NoError(t, err)
-	require.Contains(t, got.Vectors, ids[0])
-	return got.Vectors[ids[0]]
+	require.Contains(t, got.Vectors, id)
+	return got.Vectors[id]
 }
 
 // CloneTagged constructs a self-consistent provider record with another lifetime or attempt.
@@ -183,7 +200,7 @@ func (p *Pinecone) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body pineconePayload
 		limit := int64(1 << 20)
 		if path == "/query" {
-			// Scoped queries can carry three lists of 10,000 UUIDs.
+			// Scoped queries can carry four lists of 10,000 UUIDs.
 			limit = 2 << 20
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))

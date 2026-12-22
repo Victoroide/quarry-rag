@@ -88,6 +88,10 @@ type Fixture struct {
 	index            pcstore.IndexConn
 	key              *rsa.PrivateKey
 	issuer, jwksPath string
+
+	cfg         *config.Config
+	objects     *s3store.Client
+	openServing func(context.Context) *pgstore.Client
 }
 
 // New starts the corpus, verifies the service-mode gates, and activates grants.
@@ -152,8 +156,11 @@ func New(t *testing.T, backend string, activateDeletion deletionActivator, setup
 	f.Operator = open(ctx, t, dsn, f.OperatorLogin, password)
 	f.Auditor = open(ctx, t, dsn, roles["quarry_auditor"], password)
 
+	f.openServing = func(ctx context.Context) *pgstore.Client {
+		return open(ctx, t, dsn, roles["quarry_service"], password)
+	}
 	for i := range f.Serving {
-		f.Serving[i] = open(ctx, t, dsn, roles["quarry_service"], password)
+		f.Serving[i] = f.openServing(ctx)
 	}
 	serving := f.Serving[0]
 	serving.SetAuthzMode(config.AuthzModeService)
@@ -163,6 +170,7 @@ func New(t *testing.T, backend string, activateDeletion deletionActivator, setup
 	f.seedLegacy(ctx, t)
 	f.provision(t)
 	s3 := newObjects(ctx, t)
+	f.cfg, f.objects = cfg, s3
 	if backend == "postgres" {
 		f.checkQualifiedServiceDeletion(ctx, t, cfg, s3, activateDeletion)
 	} else {
@@ -262,7 +270,8 @@ func fixtureConfig(backend, serviceToken string) *config.Config {
 		AuthzMode: config.AuthzModeGrants, ServiceToken: serviceToken, S3Bucket: Bucket,
 		VectorStore: backend, VectorGeneration: generation,
 		PineconeIndexName: "fixture-index", PineconeTimeout: 5 * time.Second, PineconeMaxAttempts: 1, PineconeUpsertBatchSize: 100,
-		EmbeddingProvider: domain.EmbeddingProviderBedrock, BedrockEmbedModel: "fixture-embedding",
+		// Reindexing accepts the small fixture dimension only for this provider.
+		EmbeddingProvider: domain.EmbeddingProviderOpenAI, OpenAIEmbeddingModel: "fixture-embedding",
 		EmbeddingModelRevision: "fixture-v1", EmbeddingDimensions: dimensions,
 		ExtractionChunkVersion: "fixture-v1", ChunkTokenSize: 128, ChunkOverlap: 16,
 		BedrockFallbackModel: "fixture-synthesis", IngestContentDedup: domain.ContentDedupOff,
@@ -418,7 +427,7 @@ func (f *Fixture) startReplica(t *testing.T, cfg *config.Config, host string, s3
 	conn := f.Serving[replica]
 	conn.SetAuthzMode(config.AuthzModeGrants)
 	store, target := cfg.VectorTarget()
-	require.NoError(t, conn.PinVectorGeneration(ctx, generation, store, target, host, cfg.EmbeddingSettings()))
+	require.NoError(t, conn.PinVectorGeneration(ctx, cfg.VectorGeneration, store, target, host, cfg.EmbeddingSettings()))
 	vector := f.openVector(ctx, t, cfg, conn)
 	verifier, err := subjectauth.NewVerifierWithObserver(f.issuer, Audience, f.jwksPath, func(event subjectauth.TrustEvent) error {
 		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
@@ -442,6 +451,30 @@ func (f *Fixture) startReplica(t *testing.T, cfg *config.Config, host string, s3
 	server := httptest.NewServer(api.NewRouter(deps))
 	t.Cleanup(server.Close)
 	return server
+}
+
+// MoveToPinecone stops both replicas, lets move fill and activate the hosted
+// generation name, and starts the replicas on it, with document sets enabled.
+// move receives the configuration that served the corpus until now.
+func (f *Fixture) MoveToPinecone(t *testing.T, name string, move func(live *config.Config, index pcstore.IndexConn, host string)) {
+	t.Helper()
+	f.StopReplicas(t)
+	emulator, index, host := newPinecone(t)
+	move(f.cfg, index, host)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cfg := *f.cfg
+	cfg.VectorStore, cfg.VectorGeneration = "pinecone", name
+	cfg.DocumentSetsEnabled, cfg.DocumentSetMaxMembers, cfg.DocumentSetMaxBatches = true, 100, 8
+	f.cfg, f.Backend = &cfg, cfg.VectorStore
+	f.Pinecone, f.index, f.indexHost = emulator, defaultNamespaceOnly{index}, host
+	for i := range f.Servers {
+		f.Serving[i] = f.openServing(ctx)
+		f.Servers[i] = f.startReplica(t, f.cfg, host, f.objects, i)
+		f.workers[i].Start(t.Context())
+		f.VerifyReady(t, i)
+	}
 }
 
 // StopReplicas drains HTTP and workers before a telemetry snapshot.
@@ -471,7 +504,7 @@ func (f *Fixture) openVector(ctx context.Context, t *testing.T, cfg *config.Conf
 
 func (f *Fixture) routerDeps(t *testing.T, cfg *config.Config, conn *pgstore.Client, vector domain.VectorStore, s3 *s3store.Client, replica int) *api.RouterDeps {
 	t.Helper()
-	emb := tracing.WrapEmbedder(fixtureEmbedder{}, "fixture", cfg.BedrockEmbedModel)
+	emb := tracing.WrapEmbedder(fixtureEmbedder{}, "fixture", cfg.OpenAIEmbeddingModel)
 	deleter, ok := vector.(domain.VectorDeleter)
 	require.True(t, ok)
 	amb := llm.NewAmbassador(cfg)

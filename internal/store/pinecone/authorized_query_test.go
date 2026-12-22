@@ -3,6 +3,7 @@ package pinecone
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -72,7 +73,7 @@ func TestAuthorizedQuerySendsTenantAndIncarnationsInEveryRequest(t *testing.T) {
 		}
 		require.Equal(t, scopeTenant, fields[domain.VectorTenantKey].GetStructValue().GetFields()["$eq"].GetStringValue())
 		identity := fields["$or"].GetListValue().GetValues()
-		require.Len(t, identity, 2)
+		require.Len(t, identity, 3)
 		manifest := identity[1].GetStructValue().GetFields()["$and"].GetListValue().GetValues()
 		require.Len(t, manifest, 3)
 		require.Equal(t, map[string]any{"revision_id": map[string]any{"$exists": true}}, manifest[0].GetStructValue().AsMap())
@@ -84,6 +85,11 @@ func TestAuthorizedQuerySendsTenantAndIncarnationsInEveryRequest(t *testing.T) {
 		incarnations := listValues(t, identity[0].GetStructValue(), domain.VectorRevisionKey)
 		require.LessOrEqual(t, len(docs), maxInValues)
 		require.Equal(t, incarnations, listValues(t, stamps[1].GetStructValue(), domain.VectorIncarnationKey))
+		stamped := identity[2].GetStructValue().GetFields()["$and"].GetListValue().GetValues()
+		require.Len(t, stamped, 3)
+		require.Equal(t, map[string]any{"revision_id": map[string]any{"$exists": false}}, stamped[0].GetStructValue().AsMap())
+		require.Equal(t, map[string]any{domain.VectorRevisionKey: map[string]any{"$exists": false}}, stamped[1].GetStructValue().AsMap())
+		require.Equal(t, incarnations, listValues(t, stamped[2].GetStructValue(), domain.VectorIncarnationKey))
 		// Leave headroom for the embedding and request framing on the gRPC transport.
 		require.Less(t, proto.Size(req.MetadataFilter), 2*1024*1024)
 		require.Equal(t, len(docs), len(incarnations), "each predicate describes the same documents")
@@ -381,4 +387,78 @@ func FuzzAuthorizedMembers(f *testing.F) {
 			require.Contains(t, scope.Incarnations, parsed.String())
 		}
 	})
+}
+
+// Reindexing from PostgreSQL vectors writes records that name their document
+// incarnation and carry no revision or attempt.
+func TestStampedRecordMembership(t *testing.T) {
+	client, index := memoryClient(2)
+	scope, ids := memberScope(2)
+	const otherTenant = "00000000-0000-4000-8000-0000000000b0"
+	put := func(id, doc, stamp, tenant string, extra map[string]any) {
+		t.Helper()
+		fields := map[string]any{"doc_id": doc, "text": "text " + id, "collection": "archive", "doc_type": "report"}
+		if stamp != "" {
+			fields[domain.VectorIncarnationKey] = stamp
+		}
+		if tenant != "" {
+			fields[domain.VectorTenantKey] = tenant
+		}
+		maps.Copy(fields, extra)
+		md, err := structpb.NewStruct(fields)
+		require.NoError(t, err)
+		_, err = index.UpsertVectors(t.Context(), []*pinecone.Vector{{Id: id, Values: &[]float32{1, 0}, Metadata: md}})
+		require.NoError(t, err)
+	}
+	put("moved", ids[0], memberIncarnation(0), scopeTenant, nil)
+	put("other-tenant", ids[0], memberIncarnation(0), otherTenant, nil)
+	put("no-tenant", ids[0], memberIncarnation(0), "", nil)
+	put("earlier-incarnation", ids[0], memberIncarnation(7), scopeTenant, nil)
+	put("incarnation-of-another-member", ids[0], memberIncarnation(1), scopeTenant, nil)
+	put("unlisted-document", memberID(8), memberIncarnation(0), scopeTenant, nil)
+	put("no-stamp", ids[0], "", scopeTenant, nil)
+	put("empty-stamp", ids[0], "", scopeTenant, map[string]any{domain.VectorIncarnationKey: ""})
+	put("empty-revision-id", ids[0], memberIncarnation(0), scopeTenant, map[string]any{"revision_id": ""})
+	put("null-revision-id", ids[0], memberIncarnation(0), scopeTenant, map[string]any{"revision_id": nil})
+	put("empty-revision", ids[0], memberIncarnation(0), scopeTenant, map[string]any{domain.VectorRevisionKey: ""})
+	put("attempt-only", ids[0], memberIncarnation(0), scopeTenant, map[string]any{domain.VectorAttemptKey: "attempt"})
+	put("empty-attempt", ids[0], memberIncarnation(0), scopeTenant, map[string]any{domain.VectorAttemptKey: ""})
+
+	kept := func(client *Client) []string {
+		t.Helper()
+		got, err := NewDriver(client).QueryFiltered(t.Context(), []float32{1, 0}, 100, domain.VectorFilter{Authorized: scope, DocumentIDs: ids})
+		require.NoError(t, err)
+		keys := []string{}
+		for _, sc := range got {
+			keys = append(keys, string(sc.Chunk.ID))
+		}
+		return keys
+	}
+	require.Equal(t, []string{"moved"}, kept(client))
+
+	// The adapter does not rely on the provider to apply the filter.
+	unfiltered := testClient(&fakeIndexConn{query: func(ctx context.Context, req *pinecone.QueryByVectorValuesRequest) (*pinecone.QueryVectorsResponse, error) {
+		return index.QueryByVectorValues(ctx, &pinecone.QueryByVectorValuesRequest{Vector: req.Vector, TopK: req.TopK, IncludeMetadata: true})
+	}})
+	require.Equal(t, []string{"moved"}, kept(unfiltered))
+}
+
+// Records that no caller may read must not take the places of the ones that
+// the caller may read.
+func TestStampedRecordsAreFilteredBeforeTopK(t *testing.T) {
+	client, _ := memoryClient(2)
+	scope, ids := memberScope(1)
+	moved := func(id, stamp string, embedding []float32) domain.Chunk {
+		chunk := memoryChunk(id, ids[0], embedding, "report", "archive")
+		chunk.VectorIncarnation = stamp
+		chunk.Metadata[domain.VectorTenantKey] = scopeTenant
+		return chunk
+	}
+	require.NoError(t, client.Upsert(t.Context(), "", []domain.Chunk{
+		moved("earlier", memberIncarnation(5), []float32{1, 0}), moved("current", memberIncarnation(0), []float32{1, 1}),
+	}))
+	kept, err := NewDriver(client).QueryFiltered(t.Context(), []float32{1, 0}, 1, domain.VectorFilter{Authorized: scope, DocumentIDs: ids})
+	require.NoError(t, err)
+	require.Len(t, kept, 1)
+	require.EqualValues(t, "current", kept[0].Chunk.ID)
 }
