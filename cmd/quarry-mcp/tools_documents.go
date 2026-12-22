@@ -25,7 +25,7 @@ type documentInput struct {
 
 type deleteInput struct {
 	documentInput
-	Incarnation *string `json:"incarnation,omitempty" jsonschema:"Incarnation of the document lifetime to delete: one canonical UUID read earlier with include_incarnation on quarry_get_document or quarry_list_documents. Required once the service has activated checkpointed deletion and refused when it has not. An empty or invalid value is rejected and never deletes by document ID alone."`
+	Incarnation *string `json:"incarnation,omitempty" jsonschema:"Incarnation of the document lifetime to delete: one canonical UUID read earlier with include_incarnation on quarry_get_document or quarry_list_documents. Required once the service has activated checkpointed deletion and refused when it has not. An empty or invalid value is rejected and never deletes by document ID alone. If the service answers that the incarnation does not match, the document was replaced: check the new document before deleting it."`
 }
 
 type getDocumentInput struct {
@@ -143,7 +143,7 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config, intege
 		incarnation.Types, incarnation.Type = nil, "string"
 		incarnation.MinLength, incarnation.MaxLength = new(36), new(36)
 		incarnation.Pattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-		addAPITool(s, &mcp.Tool{Name: "quarry_delete_document", Description: "Delete a document and its stored chunks, vectors and original file. Once the service has activated checkpointed deletion, pass the incarnation read with include_incarnation", Annotations: writeAnnotations(true), InputSchema: deleteSchema}, cfg.token, func(ctx context.Context, input deleteInput) (*client.DeleteResponse, error) {
+		addAPITool(s, &mcp.Tool{Name: "quarry_delete_document", Description: "Delete a document and its stored chunks, vectors and original file. Once the service has activated checkpointed deletion, pass the incarnation read with include_incarnation", Annotations: deleteAnnotations(), InputSchema: deleteSchema}, cfg.token, func(ctx context.Context, input deleteInput) (*client.DeleteResponse, error) {
 			if input.Incarnation != nil {
 				return api.DeleteDocumentIncarnation(ctx, input.DocumentID, *input.Incarnation)
 			}

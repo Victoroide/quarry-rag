@@ -242,7 +242,7 @@ func TestToolRegistration(t *testing.T) {
 					assert.False(t, tool.Annotations.ReadOnlyHint)
 					require.NotNil(t, tool.Annotations.DestructiveHint)
 					assert.False(t, *tool.Annotations.DestructiveHint)
-					assert.True(t, tool.Annotations.IdempotentHint)
+					assert.False(t, tool.Annotations.IdempotentHint, "a repeated call can store a second document")
 				case "quarry_delete_document":
 					assert.False(t, tc.readOnly)
 					require.NotNil(t, tool.Annotations.DestructiveHint)
