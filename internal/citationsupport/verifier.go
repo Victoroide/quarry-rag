@@ -30,6 +30,20 @@ const (
 
 var bearerToken = regexp.MustCompile(`^[a-zA-Z0-9._~+/-]+=*$`)
 
+// ErrInvalidReply reports a verifier reply that cannot be read or used.
+var ErrInvalidReply = errors.New("citation support: invalid verifier reply")
+
+// ErrNotCalibrated reports that no calibration profile qualifies, so nothing
+// was sent and every claim stays unchecked.
+var ErrNotCalibrated = errors.New("citation support: no qualifying calibration profile")
+
+// StatusError reports a verifier reply with an HTTP status other than 200.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("citation support: verifier HTTP status %d", e.Code)
+}
+
 // Assessment reports a sentence-level status and its cited excerpt numbers.
 type Assessment struct {
 	Status   Status `json:"status"`
@@ -205,6 +219,7 @@ func encodeBatch(model string, batch Batch) ([]byte, error) {
 }
 
 // Verify assesses one bounded batch using the request's deadline and calibration.
+// Without a qualifying profile it sends nothing and returns ErrNotCalibrated.
 func (v *Verifier) Verify(ctx context.Context, batch Batch) ([]Status, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -218,7 +233,7 @@ func (v *Verifier) Verify(ctx context.Context, batch Batch) ([]Status, error) {
 		results[i] = Unchecked
 	}
 	if len(v.profiles) == 0 {
-		return results, nil
+		return results, ErrNotCalibrated
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -238,15 +253,18 @@ func (v *Verifier) Verify(ctx context.Context, batch Batch) ([]Status, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("citation support: verifier HTTP status %d", resp.StatusCode)
+		return nil, &StatusError{Code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBatchBytes+1))
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil || len(body) > MaxBatchBytes {
-		return nil, errors.New("citation support: unreadable or oversized verifier response")
+		return nil, fmt.Errorf("%w: unreadable or oversized", ErrInvalidReply)
 	}
 	var response verifierResponse
 	if err := json.Unmarshal(body, &response, json.RejectUnknownMembers(true)); err != nil || response.Model != v.model || len(response.Results) != len(results) {
-		return nil, errors.New("citation support: invalid verifier response")
+		return nil, ErrInvalidReply
 	}
 	for i, result := range response.Results {
 		_, results[i] = assessPrediction(v.profiles, &result, len(batch.Claims[i]))
