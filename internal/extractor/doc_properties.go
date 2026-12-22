@@ -23,6 +23,7 @@ const (
 	docModifierDeleted         = 0x0800 // sprmCFRMarkDel
 	docModifierScript          = 0x2A48 // sprmCIss
 	docModifierSymbol          = 0x6A09 // sprmCSymbol
+	docModifierSpecial         = 0x0855 // sprmCFSpec
 	docModifierTableDefinition = 0xD608 // sprmTDefTable
 	docModifierTabChanges      = 0xC615 // sprmPChgTabs
 )
@@ -32,6 +33,7 @@ const (
 type docFormat struct {
 	align   wordAlign
 	deleted bool // Removed by a tracked change that was not accepted.
+	special bool // Not text when the character has a special meaning.
 	symbol  rune // Shown in place of each docSymbolMark, or zero.
 }
 
@@ -153,16 +155,16 @@ func readDOCPropertyPage(page []byte, previous uint32, visit func(start, end uin
 }
 
 // readDOCFormat returns the format that the modifiers set. The last modifier of
-// each property counts. An unknown alignment is the baseline. The deletion mark is
-// a toggle that can also name the value of the style or its opposite. Styles are
-// not read, so their value is "not deleted".
+// each property counts. An unknown alignment is the baseline. No style deletes text
+// or gives it a special meaning.
 func readDOCFormat(modifiers []byte, fonts []string) docFormat {
 	var format docFormat
 	for modifier, operand := range docModifiers(modifiers) {
 		switch modifier {
 		case docModifierDeleted:
-			const on, oppositeOfStyle = 0x01, 0x81
-			format.deleted = operand[0] == on || operand[0] == oppositeOfStyle
+			format.deleted = docToggle(operand[0], false)
+		case docModifierSpecial:
+			format.special = docToggle(operand[0], false)
 		case docModifierScript:
 			switch operand[0] {
 			case 1:
@@ -181,6 +183,20 @@ func readDOCFormat(modifiers []byte, fonts []string) docFormat {
 		}
 	}
 	return format
+}
+
+// docToggle returns the value that the operand of a toggle sets, which can also be
+// the value of the style or its opposite. An unknown operand turns it off.
+func docToggle(operand byte, style bool) bool {
+	switch operand {
+	case 0x01:
+		return true
+	case 0x80:
+		return style
+	case 0x81:
+		return !style
+	}
+	return false
 }
 
 // readDOCFontNames returns the names of the font table, SttbfFfn, by their index.
