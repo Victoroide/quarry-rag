@@ -395,9 +395,19 @@ The reference rule evaluates positive cutoffs of 100, 1,000, 10,000, and 100,000
   - `exact_requirements_not_met`: exact search misses a requirement.
 - A cutoff of 0 for lack of verified HNSW plans means no completed default-threshold sample at k=50 ran on HNSW (due to planner choice or timeouts) and does not show HNSW recall is sufficient. The 50 ms budget is a reference for this fixture; profile the same rule with deployment data and its latency budget.
 
-The reference evaluation on 200,000 documents of Qdrant-FineWeb-10B publishes cutoff 0 with reason `no_verified_hnsw_baseline`: none of the 1,922 default-threshold baseline samples across 62 included cells ran on HNSW, and no sample timed out. The planner chose an exact plan from document-set members through the document index and sorted by distance for both 200-member and 100,000-member sets even with `enable_seqscan` off, so every natural and configured cell was `exact` and every forced cell was `unavailable`.
+The reference evaluation ran twice on 200,000 documents of Qdrant-FineWeb-10B. Both runs publish cutoff 0 with reason `no_verified_hnsw_baseline`: none of the 1,922 default-threshold baseline samples across 62 included cells ran on HNSW, and no sample timed out. The planner chose an exact plan that starts from document-set members, reads their chunks through the document index and sorts by distance. Every natural and configured cell was `exact`, and every forced index cell was `unavailable`. The forced cells switch sequential scans off (`enable_seqscan` off) but leave the exact plan available, so they do not show that no index plan exists.
 
-At k=50 and threshold 0 across both layouts, both sample types, and two runs, exact plans measured: 200 members p50 7 to 8 ms, p95 7 to 19 ms; 2,000 members p95 21 to 37 ms (within 50 ms); 10,000 members p95 79 to 270 ms (above 50 ms); 20,000 members p50 158 to 197 ms, p95 191 to 346 ms; 100,000 members p50 614 to 828 ms, p95 707 to 1,140 ms.
+Both runs measured plan `exact` at k=50 and threshold 0 on both table layouts and on hash and correlated samples. Latency crosses 50 ms p95 between 2,000 and 10,000 members. At a threshold at or above the set size, counting the scope adds cost: 2,000 members took 31.1 to 60.7 ms p95 in the second run at thresholds 10,000 and 100,000.
+
+| Set size (members) | p50 (ms) | p95 (ms) |
+|---|---|---|
+| 1 | 5.0 to 11.3 | 5.4 to 20.3 |
+| 100 | 6.1 to 9.9 | 6.5 to 24.1 |
+| 200 | 6.7 to 8.1 | 7.4 to 19.0 |
+| 2,000 | 19.7 to 23.3 | 20.7 to 37.4 |
+| 10,000 | 73.4 to 95.5 | 78.7 to 269.9 |
+| 20,000 | 157.8 to 197.2 | 190.7 to 345.8 |
+| 100,000 | 613.7 to 828.3 | 706.8 to 1,140.5 |
 
 ## Assign historical documents
 
