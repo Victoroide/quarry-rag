@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
@@ -13,19 +14,228 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
+// Noncharacters that stand for removed tags in stripHTMLPasses.
+const (
+	passSup   = '\uFDD5'
+	passSub   = '\uFDD6'
+	passClose = '\uFDD7'
+	passCell  = '\uFDD8'
+	passBreak = '\uFDD9'
+	passWord  = '\uFDDA'
+)
+
+var (
+	passSpaceEndRe = regexp.MustCompile(`\s*$`)
+	passSections   = strings.Fields(`address aside blockquote caption center details dialog dl fieldset figcaption figure
+		form hgroup legend main menu nav optgroup pre search summary title`)
+)
+
+// passName returns the lower-case name of a tag, with a slash before the name of a
+// closing tag.
+func passName(tag string) string {
+	slash, name := "", tag[1:]
+	if strings.HasPrefix(name, "/") {
+		slash, name = "/", name[1:]
+	}
+	return slash + strings.ToLower(name[:strings.IndexAny(name, " \t\n\f\r/>")])
+}
+
 // stripHTMLPasses removes every tag and decodes every entity, whatever the text
-// around it. It is the reference for text that holds no code.
+// around it. It is the reference for text that holds no code. It removes the same
+// text as stripTagsOnly and then decides what stands between two characters that
+// had tags between them.
 func stripHTMLPasses(s string) string {
 	if !looksLikeHTML(s) {
 		return s
 	}
+	return passSeparators(stripPasses(s, passEmptyCells, func(tag string, closed []string) string {
+		name := passName(tag)
+		switch name {
+		case "td", "/td", "th", "/th", "dt", "/dt", "dd", "/dd", "option", "/option":
+			return string(passCell)
+		case "sup":
+			return string(passSup)
+		case "sub":
+			return string(passSub)
+		case "/sup", "/sub":
+			return string(passClose)
+		case "hr", "/hr":
+			return string(passBreak)
+		}
+		name = strings.TrimPrefix(name, "/")
+		switch {
+		case !slices.Contains(closed, "/"+name):
+			return ""
+		case name == "button" || name == "label":
+			return string(passWord)
+		case slices.Contains(passSections, name):
+			return string(passBreak)
+		}
+		return ""
+	}))
+}
+
+// stripTagsOnly removes tags without a mark or a space in their place.
+func stripTagsOnly(s string) string {
+	if !looksLikeHTML(s) {
+		return s
+	}
+	return stripPasses(s, func(s string) string { return s }, func(string, []string) string { return "" })
+}
+
+// stripPasses calls element with each tag of the last pass and the names of the
+// closing tags.
+func stripPasses(s string, mark func(string) string, element func(tag string, closed []string) string) string {
 	s = htmlCommentRe.ReplaceAllString(s, "")
 	s = htmlScriptRe.ReplaceAllString(s, "")
 	s = htmlStyleRe.ReplaceAllString(s, "")
+	s = mark(s)
 	s = htmlBlockTagRe.ReplaceAllString(s, "\n\n")
 	s = htmlBreakTagRe.ReplaceAllString(s, "\n")
-	s = htmlElementRe.ReplaceAllString(s, "")
-	return html.UnescapeString(s)
+	var closed []string
+	for _, tag := range htmlElementRe.FindAllString(s, -1) {
+		if name := passName(tag); name[0] == '/' {
+			closed = append(closed, name)
+		}
+	}
+	return html.UnescapeString(htmlElementRe.ReplaceAllStringFunc(s, func(tag string) string { return element(tag, closed) }))
+}
+
+// passEmptyCells writes "|" into each cell without content that a cell with text
+// follows in its row. It reads the tables as a tree.
+func passEmptyCells(s string) string {
+	type cell struct {
+		start          int
+		text, embedded bool
+	}
+	tags := htmlElementRe.FindAllStringIndex(s, -1)
+	var marks []int
+	next, last := 0, 0
+	var readTable func(nested bool) (text, embedded bool)
+	readTable = func(nested bool) (text, embedded bool) {
+		var row []cell
+		open := false
+		add := func(isText, isEmbedded bool) {
+			text, embedded = text || isText, embedded || isEmbedded
+			if open {
+				c := &row[len(row)-1]
+				c.text, c.embedded = c.text || isText, c.embedded || isEmbedded
+			}
+		}
+		endRow := func() {
+			for i, c := range row {
+				if !c.text && !c.embedded && slices.ContainsFunc(row[i+1:], func(later cell) bool { return later.text }) {
+					marks = append(marks, c.start)
+				}
+			}
+			row, open = nil, false
+		}
+		defer endRow()
+		for next < len(tags) {
+			tag := tags[next]
+			next++
+			add(strings.TrimSpace(html.UnescapeString(s[last:tag[0]])) != "", false)
+			last = tag[1]
+			switch passName(s[tag[0]:tag[1]]) {
+			case "table":
+				add(readTable(true))
+			case "/table":
+				if nested {
+					return text, embedded
+				}
+				endRow()
+			case "tr", "/tr", "thead", "/thead", "tbody", "/tbody", "tfoot", "/tfoot":
+				endRow()
+			case "td", "th":
+				row, open = append(row, cell{start: tag[1]}), true
+			case "/td", "/th":
+				open = false
+			case "img", "svg", "picture", "video", "audio", "canvas", "iframe", "object", "embed", "input":
+				add(false, true)
+			}
+		}
+		add(strings.TrimSpace(html.UnescapeString(s[last:])) != "", false)
+		last = len(s)
+		return text, embedded
+	}
+	readTable(false)
+	slices.Sort(marks)
+	for _, at := range slices.Backward(marks) {
+		s = s[:at] + "|" + strings.TrimLeftFunc(s[at:], unicode.IsSpace) // the white space of the cell
+	}
+	return s
+}
+
+// passSeparators replaces each run of placeholders by what separates the characters
+// on both sides of it: a space for each cell tag and a paragraph break for each tag of
+// a section, or else the mark of a script, or else a space between two words.
+func passSeparators(s string) string {
+	isTag := func(r rune) bool { return passSup <= r && r <= passWord }
+	runes, out := []rune(s), []rune(nil)
+	wantBreak := false
+	for i := 0; i < len(runes); {
+		end := i
+		for end < len(runes) && isTag(runes[end]) {
+			end++
+		}
+		if end == i {
+			// A break stands before the next word, unless the white space has one.
+			if wantBreak && !strings.ContainsRune("\t\n\f\r ", runes[i]) {
+				space := passSpaceEndRe.FindString(string(out))
+				if len(space) < len(string(out)) && strings.Count(space, "\n") < 2 {
+					out = append(out, '\n', '\n')
+				}
+				wantBreak = false
+			}
+			out = append(out, runes[i])
+			i++
+			continue
+		}
+		tags := runes[i:end]
+		i = end
+		if slices.Contains(tags, passCell) || slices.Contains(tags, passBreak) {
+			wantBreak = wantBreak || slices.Contains(tags, passBreak)
+			out = append(out, []rune(strings.Repeat(" ", strings.Count(string(tags), string(passCell))))...)
+			continue
+		}
+		if len(out) == 0 || end == len(runes) {
+			continue
+		}
+		before, after := out[len(out)-1], runes[end]
+		joins := func(r rune) bool { return !unicode.IsSpace(r) && !unicode.IsPunct(r) }
+		words := slices.Contains(tags, passWord) && joins(before) && joins(after)
+		tags = slices.DeleteFunc(slices.Clone(tags), func(r rune) bool { return r == passWord })
+		if len(tags) == 0 {
+			tags = []rune{passClose}
+		}
+		opened := tags[len(tags)-1] != passClose
+		first := tags[0] // the outermost tag that is still open
+		if n := strings.LastIndex(string(tags), string(passClose)); n >= 0 && opened {
+			first = []rune(string(tags)[n:])[1]
+		}
+		starts := unicode.IsDigit(after) || slices.Contains([]rune{'+', '-', '\u2212', '\u00B1'}, after)
+		switch {
+		case !opened && unicode.IsDigit(before) && unicode.IsDigit(after):
+			out = append(out, ' ')
+		case opened && first == passSup && starts && !unicode.IsSpace(before) && before != '^':
+			out = append(out, '^')
+		case opened && first == passSub && starts && unicode.IsDigit(before):
+			out = append(out, '_')
+		case words:
+			out = append(out, ' ')
+		}
+	}
+	return string(out)
+}
+
+// withoutSeparators removes everything that may stand in place of a tag.
+func withoutSeparators(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || strings.ContainsRune("|^_", r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // fuzzRead holds complete constructs whose comments end where Markdown ends them.
@@ -168,9 +378,19 @@ func FuzzStripHTMLMatchesPlainHTML(f *testing.F) {
 		"<!--", "-->", "<script>", "</script>", "<script ", "<style>", "</style >", "<", ">", "</", "/>", "<a ", "<div ",
 		"<P>", "</p>", "<br/>", "<BR>", "&lt;", "&amp;lt;", " ", "\n", "\n\n", " x", "'", "<!doctype html>", "<html>", "<li>",
 		"<td a=b>", "<span\n", "!--", "script>", "    ", "\r\n", "\r", "&#xFDD0;",
+		"<td>", "</td>", "<TH\n>", "</th >", "<tr>", "<dd>", "</option>", "&nbsp;", "<sup>", "</sup>", "<SUB a>", "</sub\t>",
+		"1", "20", "-", "^", "&minus;",
+		"<b ", "<table>", "</table>", "</tr>", "<td/>", "<img>", "<b></b>", "<dt>", "<tbody>",
+		"<pre>", "</pre>", "<summary a>", "</Summary >", "<hr>", "<button>", "</button>", "<label>", "$", ".",
 	}
+	f.Add([]byte{4, 46, 8})          // a closing tag inside an unfinished tag
+	f.Add([]byte{52, 36, 35, 48, 8}) // a comparison in each of two cells
 	for i := range pieces {
 		f.Add([]byte{byte(i), 22, 14, byte(i), 14})
+		f.Add([]byte{48, 65, 19, byte(i), 55, 48})             // white space around a break
+		f.Add([]byte{35, 47, 36, 35, byte(i), 36, 35, 48, 36}) // a cell between two cells
+		f.Add([]byte{47, 43, byte(i), 47, 44, 48})             // a superscript between digits
+		f.Add([]byte{47, 45, 48, byte(i), 46, 48})             // a subscript between digits
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 64 {
@@ -183,6 +403,9 @@ func FuzzStripHTMLMatchesPlainHTML(f *testing.F) {
 		input := b.String()
 		if got, want := stripHTML(input), stripHTMLPasses(input); got != want {
 			t.Fatalf("input %q\ngot   %q\nwant  %q", input, got, want)
+		}
+		if got, want := withoutSeparators(stripHTML(input)), withoutSeparators(stripTagsOnly(input)); got != want {
+			t.Fatalf("text changed\ninput %q\ngot   %q\nwant  %q", input, got, want)
 		}
 	})
 }

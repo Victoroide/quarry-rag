@@ -53,6 +53,166 @@ func TestBlockTagsBecomeParagraphBreaks(t *testing.T) {
 	assert.Equal(t, "First.\n\nSecond.", chunks[0].Text)
 }
 
+func TestStripHTMLKeepsCellsApart(t *testing.T) {
+	for _, tt := range []struct{ name, input, want string }{
+		{"row", "<table><tr><th>Plan</th><th>Users</th><th>Price</th></tr><tr><td>Basic</td><td>10</td><td>20 EUR</td></tr></table>", "Plan Users Price\n\nBasic 10 20 EUR"},
+		{"attributes and case", `<TR><TD ALIGN="right">2024</TD><Td>150</Td><td class='n'>7</td ></TR>`, "2024 150 7"},
+		{"no closing tags", "<tr><td>1<td>2<tr><td>3<td>4", "1 2\n\n3 4"},
+		{"no letters between", "<tr><td>薬</td><td>10</td><td>20</td></tr>", "薬 10 20"},
+		{"separate lines", "<tr>\n  <td>Basic</td>\n  <td>10</td>\n</tr>", "Basic 10"},
+		{"definitions", "<dl><dt>Weight</dt><dd>5 kg</dd><dt>Height</dt><dd>2 m</dd></dl>", "Weight 5 kg Height 2 m"},
+		{"options", "<select><option>10</option><option value=20>20</option></select>", "10 20"},
+		{"markup in cells", "<tr><td><b>1</b></td><td><a href='#'>2</a></td></tr>", "1 2"},
+		{"declared document", "<html><table><tr><td>10</td><td>20</td></tr></table>", "10 20"},
+
+		{"comparison", "<tr><td>if a <b</td><td>12 mg</td><td>dose > 5</td></tr>", "if a <b 12 mg dose > 5"},
+		{"comparison on separate lines", "<tr>\n<td>x <p</td>\n<td>7</td>\n<td>8</td>\n<td>y > 2</td>\n</tr>", "x <p 7 8 y > 2"},
+		{"comparison in a paragraph", "<tr><td><p>a <b</p></td><td></td><td>7</td><td>c > 5</td></tr>", "a <b\n\n| 7 c > 5"},
+		{"comparison without closing tags", "<tr><td>a <b<td>7<tr><td>c > 5", "a <b 7\n\nc > 5"},
+		{"comparison in definitions", "<dt>rule: q <s</dt><dd>limit 40</dd><dt>r > 1</dt>", "rule: q <s limit 40 r > 1"},
+		{"terms", "<dt>10</dt><dt>20</dt><dd>x</dd>", "10 20 x"},
+
+		{"empty cell", "<tr><td>Basic</td><td></td><td>20 EUR</td></tr>", "Basic | 20 EUR"},
+		{"empty cells", "<tr><td>1</td><td></td><td></td><td>2</td></tr>", "1 | | 2"},
+		{"empty first cell", "<tr><th></th><th>Users</th></tr>", "| Users"},
+		{"empty last cell", "<tr><td>1</td><td></td></tr><tr><td>2</td></tr>", "1\n\n2"},
+		{"empty cell on its own line", "<tr>\n<td>1</td>\n<td>\n\n</td>\n<td>2</td>\n</tr>", "1 | 2"},
+		{"cell of spaces", "<tr><td>1</td><td>&nbsp; &#160;</td><td>2</td></tr>", "1 | 2"},
+		{"cell with a comment", "<tr><td>1</td><td><!-- none --></td><td>2</td></tr>", "1 | 2"},
+		{"cell tag with code stays text", "x <td a=`<`></td><td>2</td>", "x <td a=`<`> 2"},
+		{"cell with an image", "<tr><td><img src='a.png'></td><td>2</td></tr>", "2"},
+		{"empty cells to the end", "<table><tr><td>Total</td><td></td><td></td></tr></table>", "Total"},
+		{"empty cells before an image", "<tr><td>Total</td><td></td><td><img src='a.png'></td></tr>", "Total"},
+		{"only empty cells", "<table><tr><th></th><th></th></tr><tr><td></td><td>&nbsp;</td></tr></table>", ""},
+		{"empty cells of the row before", "<tr><td>1</td><td></td></tr><tr><td></td><td>2</td></tr>", "1\n\n| 2"},
+		{"text after the cells", "<tr><td>1</td><td></td> note", "1 note"},
+		{"empty cell without a closing tag", "<tr><td>Pro<td><td>90 EUR", "Pro | 90 EUR"},
+		{"self-closing cells", "<tr><td>Pro</td><td/><td /><td>90 EUR</td></tr>", "Pro | | 90 EUR"},
+		{"cell of a line break", "<tr><td>1</td><td><br></td><td>2</td></tr>", "1 | 2"},
+		{"cells of empty elements", "<tr><td>1</td><td><span></span></td><td><b> </b></td><td>2</td></tr>", "1 | | 2"},
+		{"cell of an empty paragraph", "<tr><td>1</td><td><p>&nbsp;</p></td><td>2</td></tr>", "1 |\n\n2"},
+		{"table section", "<table><tr><td>1</td><td></td><tbody><td>2</td></table>", "1 2"},
+		{"table in a cell", "<tr><td></td><td><table><tr><td></td><td>1</td></tr></table></td><td></td><td>2</td></tr>", "|\n\n| 1\n\n| 2"},
+		{"text before an empty table in a cell", "<tr><td>1<table><tr><td></td></tr></table></td><td>2</td></tr>", "1\n\n2"},
+		{"unclosed table in a cell", "<tr><td></td><td><table><tr><td>1", "|\n\n1"},
+		{"image between an empty cell and a text", "<tr><td>1</td><td></td><td><img src='a.png'></td><td>2</td></tr>", "1 | 2"},
+		{"empty table in a cell", "<tr><td>1</td><td><table><tr><td></td></tr></table></td></tr>", "1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.NormalizeForIngest(stripHTML(tt.input)))
+		})
+	}
+}
+
+func TestStripHTMLKeepsSectionsApart(t *testing.T) {
+	for _, tag := range []string{
+		"address", "aside", "blockquote", "caption", "center", "details", "dialog", "dl", "fieldset", "figcaption", "figure",
+		"form", "hgroup", "legend", "main", "menu", "nav", "optgroup", "pre", "search", "summary", "title",
+	} {
+		first, second := "<"+tag+">10</"+tag+">", "<"+strings.ToUpper(tag)+" class='x'>20</"+strings.ToUpper(tag)+">"
+		assert.Equal(t, "10\n\n20\n\n30", textutil.NormalizeForIngest(stripHTML(first+second+"30")), tag)
+	}
+	for _, tt := range []struct{ name, input, want string }{
+		{"question", "<details><summary>Can I return it?</summary>Yes</details>", "Can I return it?\n\nYes"},
+		{"comparison", "<summary>a <b</summary>12 mg <pre>c > 5</pre>", "a <b\n\n12 mg\n\nc > 5"},
+		{"rule", "<b>10</b><hr>20<hr/>30", "10\n\n20\n\n30"},
+		{"name as a word", "<br>Write <summary of the issue> and <title> here.", "Write and here."},
+		{"buttons", "<button>Save</button><button>Cancel</button>", "Save Cancel"},
+		{"button before other markup", "<button>Save</button> 5<b>0</b>", "Save 50"},
+		{"label", "<label>Price</label>$20", "Price $20"},
+		{"label and number", "<label>10</label><input><label>20</label>", "10 20"},
+		{"button in a sentence", "Press (<button>Save</button>), <button>Exit</button>.", "Press (Save), Exit."},
+		{"label as a word", "<br>Press<label>Save", "PressSave"},
+		{"label and script", "<label>10<sup>6</sup></label>N and x<label><sup>2</sup></label>", "10^6 N and x^2"},
+		{"code", "<br>\n\n`<pre>a</pre>b`", "`<pre>a</pre>b`"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.NormalizeForIngest(stripHTML(tt.input)))
+		})
+	}
+}
+
+func TestStripHTMLAddsNoSpaceAtTheEnds(t *testing.T) {
+	for _, tag := range []string{"button", "label", "pre", "summary"} {
+		assert.Equal(t, "x", stripHTML("<"+tag+">x</"+tag+">"), tag)
+	}
+	assert.Equal(t, "a \n\nb", stripHTML("<pre>a</pre> <pre>b</pre>"))
+	assert.Equal(t, "a \n\nb", stripHTML("<pre>a</pre> <img></tr>b"))
+	assert.Equal(t, "a \n", stripHTML("<pre>a</pre> <br>"))
+	assert.Equal(t, "a\n\n b\n\nc\n \nd", stripHTML("<pre>a\n\n</pre> <pre>b</pre>\n\n<pre>c\n \n</pre>d"))
+}
+
+func TestStripHTMLReadsTableTagNames(t *testing.T) {
+	for _, tag := range []string{"tr", "thead", "tbody", "tfoot"} {
+		for _, edge := range []string{"<" + tag + ">", "</" + tag + ">"} {
+			assert.Equal(t, "1 2", strings.Join(strings.Fields(stripHTML("<table><td>1</td><td></td>"+edge+"<td>2</td>")), " "), edge)
+		}
+	}
+	for _, tag := range []string{"img", "svg", "picture", "video", "audio", "canvas", "iframe", "object", "embed", "input"} {
+		for _, content := range []string{"<" + tag + ">", "<" + strings.ToUpper(tag) + " a='b'/>"} {
+			assert.Equal(t, "2", strings.TrimSpace(stripHTML("<tr><td>"+content+"</td><td>2</td></tr>")), content)
+		}
+		assert.Equal(t, "| 2", strings.Join(strings.Fields(stripHTML("<tr><td></"+tag+"></td><td>2</td></tr>")), " "), tag)
+	}
+}
+
+func TestStripHTMLKeepsScriptDigitsApart(t *testing.T) {
+	for _, tt := range []struct{ input, want string }{
+		{"<p>The limit is 50<sup>1</sup> mg per day.</p>", "The limit is 50^1 mg per day."},
+		{"<p>The load is 3 x 10<sup>6</sup> N.</p>", "The load is 3 x 10^6 N."},
+		{"10<sup>-19</sup> and 10<sup>&minus;9</sup> and s<SUP class=x>\u22121</SUP>", "10^-19 and 10^\u22129 and s^\u22121"},
+		{"amd64<sup>1, 3</sup>, a word.<sup>2</sup>", "amd64^1, 3, a word.^2"},
+		{"<b>10</b><sup><a href='#n'>1</a></sup>", "10^1"},
+		{"word<sup>1</sup><sup>2</sup>", "word^1^2"},
+		{"10<sup><sub>6</sub></sup>", "10^6"},
+		{"1010<sub>2</sub>", "1010_2"},
+		{"10<sup>6</sup>5 and H<sub>2</sub>0", "10^6 5 and H2 0"},
+		{"x<sub>1</sub><sup>2</sup>", "x1^2"},
+		{"`f`<sup>1</sup>", "`f`^1"},
+		{"<html>10<sup>6</sup>", "10^6"},
+
+		{"x<sup>1</sup> 5<b>0</b> mg", "x^1 50 mg"},
+		{"10<sup>+3</sup> and 10<sup>&plusmn;3</sup>", "10^+3 and 10^\u00B13"},
+		{"10&#0000000032;<sup>6</sup>", "10 6"},
+
+		{"H<sub>2</sub>O and CO<sub>2</sub>", "H2O and CO2"},
+		{"1<sup>st</sup>, 2<sup>e</sup>, Name<sup>TM</sup>", "1st, 2e, NameTM"},
+		{"word<sup>[1]</sup> and <sup>4</sup>&frasl;<sub>5</sub>", "word[1] and 4\u20445"},
+		{"<sup>1</sup> A note", "1 A note"},
+		{"10 <sup>6</sup>, 10&nbsp;<sup>6</sup>, 10<sup> 6</sup>", "10 6, 10 6, 10 6"},
+		{"10^<sup>6</sup>", "10^6"},
+		{"<td>10</td><td><sup>1</sup> note</td>", "10 1 note"},
+		{"<p>10</p><sup>1</sup> note", "10\n\n1 note"},
+		{"10<sup></sup> kg <superb>1</superb>", "10 kg 1"},
+	} {
+		t.Run(tt.input, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.NormalizeForIngest(stripHTML(tt.input)))
+		})
+	}
+}
+
+func TestStripHTMLKeepsCellAndScriptTagsInCode(t *testing.T) {
+	for _, code := range []string{
+		"`<td>1</td><td></td><td>2</td>`", "`10<sup>6</sup>`",
+		"```html\n<tr><td>1</td><td></td><td>2</td></tr>\n10<sup>6</sup>\n```",
+	} {
+		assert.Equal(t, strippedIntro+code, stripHTML(htmlIntro+code))
+	}
+}
+
+func TestChunksKeepCellsAndScriptsApart(t *testing.T) {
+	const input = "# Plans\n\n<table>\n<tr><td>Basic</td><td>10</td><td>20 EUR</td></tr>\n" +
+		"<tr><td>Pro</td><td></td><td>90 EUR<sup>1</sup></td></tr>\n</table>\n\n10<sup>6</sup> units\nper year"
+	const want = "# Plans\n\nBasic 10 20 EUR\n\nPro | 90 EUR^1\n\n10^6 units per year"
+	chunks, err := NewChunker(512, 64).ChunkForEmbeddingWithLineBoundaries(t.Context(), domain.DocumentID("cells"), input, nil)
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+	assert.Equal(t, want, chunks[0].Text)
+	lineBreak := strings.Index(want, " per year")
+	assert.Contains(t, chunks[0].SourceLineBoundaries, domain.SourceLineBoundary{Offset: lineBreak, Kind: domain.SourceLineBreak})
+	assert.True(t, domain.ValidateSourceLineBoundaries(chunks[0].Text, chunks[0].SourceLineBoundaries))
+}
+
 // A tag in the text makes stripHTML run, and the blank line ends its paragraph.
 const (
 	htmlIntro     = "Intro<br>\n\n"
