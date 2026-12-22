@@ -594,6 +594,10 @@ func cleanDOCText(ctx context.Context, text string, changes []docFormatChange, c
 			character = '\t'
 		case 0x1E:
 			character = '-'
+		case docSymbolMark:
+			if format.symbol != 0 {
+				character = format.symbol
+			}
 		default:
 			if character < 0x20 {
 				character = ' '

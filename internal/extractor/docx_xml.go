@@ -443,23 +443,30 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 		}
 	case xml.CharData:
 		if p.textDepth != 0 && depth == p.textDepth {
-			if len(bytes.TrimSpace(element)) > 0 {
-				if err := p.writeMathMarks(); err != nil {
-					return err
-				}
-				if err := p.alignText(p.textDepth-2, element); err != nil {
-					return err
-				}
-				if err := p.separateDigits(element); err != nil {
-					return err
-				}
-			}
-			if err := p.text.addBytes(len(element)); err != nil {
-				return err
-			}
-			_, _ = p.paragraphs[len(p.paragraphs)-1].text.Write(element)
+			return p.writeText(p.textDepth-2, element)
 		}
 	}
+	return nil
+}
+
+// writeText writes the text of the run at index run. Visible text is preceded by
+// the marks and spaces that its position needs.
+func (p *docxStoryParser) writeText(run int, text []byte) error {
+	if len(bytes.TrimSpace(text)) > 0 {
+		if err := p.writeMathMarks(); err != nil {
+			return err
+		}
+		if err := p.alignText(run, text); err != nil {
+			return err
+		}
+		if err := p.separateDigits(text); err != nil {
+			return err
+		}
+	}
+	if err := p.text.addBytes(len(text)); err != nil {
+		return err
+	}
+	_, _ = p.paragraphs[len(p.paragraphs)-1].text.Write(text)
 	return nil
 }
 
@@ -638,27 +645,18 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
 			p.textDepth = depth
 		}
-	case "tab", "ptab", "br", "cr", "noBreakHyphen":
+	case "tab", "ptab", "br", "cr", "noBreakHyphen", "sym":
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
-			if element.Name.Local == "noBreakHyphen" {
-				if err := p.writeMathMarks(); err != nil {
-					return err
-				}
-				if err := p.alignText(depth-2, []byte{'-'}); err != nil {
-					return err
-				}
-			}
-			if err := p.text.addBytes(1); err != nil {
-				return err
-			}
-			separator := byte('\n')
+			text := "\n"
 			switch element.Name.Local {
 			case "tab", "ptab":
-				separator = '\t'
+				text = "\t"
 			case "noBreakHyphen":
-				separator = '-'
+				text = "-"
+			case "sym":
+				text = string(parseWordSymbol(docxAttr(element, "font", isDOCXWordNamespace), docxAttr(element, "char", isDOCXWordNamespace)))
 			}
-			_ = p.paragraphs[len(p.paragraphs)-1].text.WriteByte(separator)
+			return p.writeText(depth-2, []byte(text))
 		}
 	}
 	return nil
