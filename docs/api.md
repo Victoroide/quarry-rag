@@ -370,7 +370,7 @@ The provider bills the analysis before the result is read. A response that excee
 - Tables of at most 1,000 rows and 200 columns, with cells that span at most 100 rows or columns.
 - Grid slots over all tables of the document: twice the number of cells in the response, and at least 20,000. A sparse table counts with its full grid, so it can exceed this limit although it holds few cells.
 
-Layout reconstruction emits paragraphs in provider reading order, skips running page-number labels, preserves captions and table titles/footers, and formats tables as labeled rows with resolved column headers (including merged headers) while preserving the input language, normalizing untrusted cell text, and escaping cell boundaries (`\` and `|`). Pages with the layout problems listed for [`partial`](#mixed-pdf-ocr) keep a stored reason.
+Layout reconstruction emits paragraphs in provider reading order, skips running page-number labels, preserves captions and table titles/footers, and formats tables as labeled rows with resolved column headers (including merged headers; a table without data rows keeps its header rows as rows) while preserving the input language, normalizing untrusted cell text, and escaping cell boundaries (`\` and `|`). Pages with the layout problems listed for [`partial`](#mixed-pdf-ocr) keep a stored reason.
 
 Extractor profile `quarry.pdf.layout.v1` and page provenance persist in `document_pdf_extractions` (`pdf_coverage`). Chunks carry document-scoped `pages`, `table_ids`, and `row_ids` coordinates in vector metadata and query responses across the in-memory, Pinecone, and PostgreSQL (`VECTOR_STORE=postgres`) vector stores. Legacy rows and non-layout documents leave these fields unset and omit them from responses.
 

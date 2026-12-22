@@ -742,12 +742,21 @@ func (g *analysisGraph) decodePage(pageNum int, budget *decodeBudget) (LayoutPag
 		lb := g.blocks[lid]
 		switch lb.BlockType {
 		case types.BlockTypeLayoutTable:
-			if err := g.markBlockLinesAndWords(lid, consumedLines, consumedWords, budget); err != nil {
-				return LayoutPage{}, err
-			}
 			if tid, ok := layoutTableMatch[lid]; ok {
+				// The words of the matching table are consumed here. A line of the
+				// layout table that no cell holds stays unconsumed, so the step for
+				// unlinked lines writes it and marks the page partial.
 				matchedTableUsed[tid] = true
-				for wid := range tableWords[tid] {
+				words, known := tableWords[tid]
+				if !known {
+					// A direct link can name a table of another page, which
+					// tableWords does not hold.
+					var err error
+					if words, err = g.collectWordIDs(tid, budget); err != nil {
+						return LayoutPage{}, err
+					}
+				}
+				for wid := range words {
 					consumedWords[wid] = true
 				}
 				tableSeq++
@@ -765,6 +774,9 @@ func (g *analysisGraph) decodePage(pageNum int, budget *decodeBudget) (LayoutPag
 				}
 			} else {
 				// Fallback to the LAYOUT_TABLE's lines when no TABLE block matched.
+				if err := g.markBlockLinesAndWords(lid, consumedLines, consumedWords, budget); err != nil {
+					return LayoutPage{}, err
+				}
 				page.Partial = true
 				if page.Reason == "" {
 					page.Reason = "unstructured_table"
@@ -1112,6 +1124,9 @@ type tableCellSlot struct {
 	isTitle   bool
 	isFooter  bool
 	populated bool
+	// cell numbers the cell block that wrote the slot, in the order of fillSpan.
+	// Equal texts of different cells share src but not cell.
+	cell int32
 }
 
 // tableTexts interns the distinct cell texts of one table so equal texts share
@@ -1283,7 +1298,9 @@ func (g *analysisGraph) decodeTable(pageNum int, logicalTableID, tableBlockID st
 	}
 	tt := newTableTexts()
 	ambiguous := false
+	var cells int32
 	fillSpan := func(b *types.Block, text string) error {
+		cells++
 		r0 := int(aws.ToInt32(b.RowIndex)) - 1
 		c0 := int(aws.ToInt32(b.ColumnIndex)) - 1
 		rs := max(1, int(aws.ToInt32(b.RowSpan)))
@@ -1310,6 +1327,7 @@ func (g *analysisGraph) decodeTable(pageNum int, logicalTableID, tableBlockID st
 					isTitle:   existing.isTitle || isTitle,
 					isFooter:  existing.isFooter || isFooter,
 					populated: true,
+					cell:      cells,
 				}
 			}
 		}
@@ -1508,24 +1526,32 @@ func (g *analysisGraph) decodeTable(pageNum int, logicalTableID, tableBlockID st
 		sections = append(sections, domain.LayoutSection{Page: pageNum, TableID: logicalTableID, Text: title})
 	}
 
-	dataRowNum := 0
-	for r := range maxRow {
-		if headerRow[r] || titleRow[r] || footerRow[r] {
-			continue
-		}
+	// buildRow joins the cells of one grid row. A labeled row carries the column
+	// header of each cell; with seen set, a cell that an earlier row already
+	// wrote is skipped, so a cell that spans several rows is written once. Two
+	// cells with the same text are two cells.
+	buildRow := func(r int, labeled bool, seen map[int32]struct{}) (string, error) {
 		var row strings.Builder
 		for c := range maxCol {
 			id := grid[r][c].src
 			if id == 0 {
 				continue
 			}
+			if seen != nil {
+				if _, dup := seen[grid[r][c].cell]; dup {
+					continue
+				}
+				seen[grid[r][c].cell] = struct{}{}
+			}
 			escaped, err := tt.escapedText(id, budget)
 			if err != nil {
-				return nil, false, err
+				return "", err
 			}
-			header, err := columnHeader(c)
-			if err != nil {
-				return nil, false, err
+			header := ""
+			if labeled {
+				if header, err = columnHeader(c); err != nil {
+					return "", err
+				}
 			}
 			cellLen := len(escaped)
 			if header != "" {
@@ -1540,7 +1566,7 @@ func (g *analysisGraph) decodeTable(pageNum int, logicalTableID, tableBlockID st
 				cellSep = 3
 			}
 			if sectionSep+row.Len()+cellSep+cellLen > budget.maxOutput-budget.outputBytes {
-				return nil, false, ErrTextLimit
+				return "", ErrTextLimit
 			}
 			if row.Len() > 0 {
 				row.WriteString(" | ")
@@ -1551,12 +1577,16 @@ func (g *analysisGraph) decodeTable(pageNum int, logicalTableID, tableBlockID st
 			}
 			row.WriteString(escaped)
 		}
-		if row.Len() == 0 {
-			continue
+		return row.String(), nil
+	}
+
+	dataRowNum := 0
+	emitRow := func(rowText string) error {
+		if rowText == "" {
+			return nil
 		}
-		rowText := row.String()
 		if err := budget.commitSection(rowText); err != nil {
-			return nil, false, err
+			return err
 		}
 		dataRowNum++
 		sections = append(sections, domain.LayoutSection{
@@ -1565,6 +1595,36 @@ func (g *analysisGraph) decodeTable(pageNum int, logicalTableID, tableBlockID st
 			RowID:   fmt.Sprintf("%s-r%d", logicalTableID, dataRowNum),
 			Text:    rowText,
 		})
+		return nil
+	}
+	for r := range maxRow {
+		if headerRow[r] || titleRow[r] || footerRow[r] {
+			continue
+		}
+		rowText, err := buildRow(r, true, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := emitRow(rowText); err != nil {
+			return nil, false, err
+		}
+	}
+	if dataRowNum == 0 {
+		// Header cells only label data cells. A table without a data row would
+		// lose them, so its header rows are written as rows.
+		seen := make(map[int32]struct{})
+		for r := range maxRow {
+			if !headerRow[r] {
+				continue
+			}
+			rowText, err := buildRow(r, false, seen)
+			if err != nil {
+				return nil, false, err
+			}
+			if err := emitRow(rowText); err != nil {
+				return nil, false, err
+			}
+		}
 	}
 
 	more, footerErr := commitNotes(footers)
