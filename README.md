@@ -65,6 +65,7 @@ docker run --detach --name rag-dev-db \
 export GO_RAG_FAKE_MODE=true
 export DATABASE_URL="host=127.0.0.1 port=5432 user=rag password=rag dbname=rag sslmode=disable"
 export SERVICE_TOKEN="dev-token"
+export SERVER_HOST=127.0.0.1
 go run ./cmd/server
 ```
 

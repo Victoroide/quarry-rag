@@ -337,7 +337,7 @@ make cleanup IDS="--activate-deletion"
 - `--activate-deletion`: Exclusive; activates [checkpointed deletion](deployment.md#activate-checkpointed-deletion) for the configured database once. No other command, test or startup path sets this marker.
 - Bare UUID: Addresses the live document, the only form that works before activating [checkpointed deletion](api.md#checkpointed-deletion).
 - `UUID@incarnation`: Addresses only the lifetime read earlier with `include_incarnation=true`. The incarnation must be one canonical UUID; an empty, repeated or malformed value stops before deletion and is never treated as a bare UUID.
-- `GO_RAG_FAKE_MODE`: Vectors live in the running service, so deletion and `--release-held` forward each request once to that service on `SERVER_PORT` with the configured service token.
+- `GO_RAG_FAKE_MODE`: Vectors live in the running service, so deletion and `--release-held` forward each request once to that service on `SERVER_HOST` and `SERVER_PORT` (mapping empty and `0.0.0.0` to `127.0.0.1`, and the unspecified IPv6 address to `::1`) with the configured service token.
 - Quarantine and hold release: See [quarantine and hold release](deployment.md#quarantine-and-hold-release) for inspecting held receipts, quarantining absent UUIDs and releasing verified holds.
 - Store bindings: PostgreSQL cleanup binds an existing `chunk_vectors` table on first use and refuses if missing; Pinecone cleanup and applied reconciliation require the binding recorded by a serving replica.
 
@@ -701,7 +701,7 @@ go run ./scripts/evidenceeval --annotate-report results.json --reviews labels.js
 
 ### End-to-End Simulation (`scripts/simulate`)
 
-Exercises sequential client interactions against a running instance on port `8081` (health checks, JSON ingestion, upload identity, query modes and deletion), expecting the [`INGEST_CONTENT_DEDUP`](configuration.md#environment-variables) `collection` policy. Scenarios fail if a request cannot be sent, returns an unexpected status or returns an undecodable body:
+Exercises sequential client interactions against a running instance on `localhost:8081` (health checks, JSON ingestion, upload identity, query modes and deletion), expecting the [`INGEST_CONTENT_DEDUP`](configuration.md#environment-variables) `collection` policy. `SERVER_HOST` must be empty or a loopback address. Scenarios fail if a request cannot be sent, returns an unexpected status or returns an undecodable body:
 
 ```sh
 go run ./scripts/simulate/main.go
