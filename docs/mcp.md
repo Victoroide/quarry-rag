@@ -39,18 +39,26 @@ Add the entry to the client's map of stdio servers. Omit `QUARRY_SERVICE_TOKEN` 
 
 ### Subject credential
 
-For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`), point `QUARRY_SUBJECT_TOKEN_FILE` to the current access token for the one subject assigned to this stdio process; all six MCP tools attach both `X-Service-Token` and the subject bearer token. Keep the file outside the allowed upload roots. Use mode `0600` on POSIX. On Windows, use filesystem ACLs to grant read access only to the stdio process identity and the trusted operator who rotates the file. Protect the parent directory from changes by other users. Put one compact JWT in the file with an optional final newline. Replace it atomically when refreshing the same subject's token. Each tool reads the current file before its HTTP request and fails locally if the configured credential is missing, invalid or expired. Use the [trusted transport for subject credentials](grant-catalog.md#subject-identity).
+For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`), point `QUARRY_SUBJECT_TOKEN_FILE` to the current access token for the one subject assigned to this stdio process. All six MCP tools attach both `X-Service-Token` and the subject bearer token. Use the [trusted transport for subject credentials](grant-catalog.md#subject-identity).
+
+- Keep the file outside the allowed upload roots.
+- Use mode `0600` on POSIX. On Windows, use filesystem ACLs to grant read access only to the stdio process identity and the trusted operator who rotates the file.
+- Protect the parent directory from changes by other users.
+- Put one compact JWT in the file with an optional final newline, and replace it atomically when refreshing the same subject's token.
+- Each tool reads the current file before its HTTP request and fails locally if the configured credential is missing, invalid or expired.
 
 ## Tools
 
 | Tool | Input | Output |
 |---|---|---|
-| `quarry_query` | Question, retrieval mode, answer mode, document type, collection, chunk limit, optional citation request with optional code preservation, optional document ID allowlist and optional [document set](api.md#document-sets) reference | Answer, finish reason, mode, chunk counts, token usage, optional strict input count diagnostics (`count_method`, `model_input_tokens`), scored evidence in `chunks` with excerpt numbers, and [requested citations and coverage](api.md#citation-support) |
-| `quarry_list_documents` | Optional collection, page limit, continuation cursor and `include_index_visibility` | Document summaries including collection, and `next_after` |
-| `quarry_get_document` | Document ID and optional `include_index_visibility` | Document summary including collection and ingestion status |
-| `quarry_ingest_text` | Content, optional collection, document type, ID and metadata | Document ID and acceptance status |
-| `quarry_ingest_file` | Local path, optional collection, document type, ID and metadata | Document ID and acceptance status |
 | `quarry_delete_document` | Document ID and optional `incarnation` | Deletion result and document ID |
+| `quarry_get_document` | Document ID and optional `include_index_visibility` | Document summary including collection and ingestion status |
+| `quarry_ingest_file` | Local path, optional collection, document type, ID and metadata | Document ID and acceptance status |
+| `quarry_ingest_text` | Content, optional collection, document type, ID and metadata | Document ID and acceptance status |
+| `quarry_list_documents` | Optional collection, page limit, continuation cursor and `include_index_visibility` | Document summaries including collection, and `next_after` |
+| `quarry_query` | Question, retrieval and answer modes, filters, chunk limit, and optional citation, allowlist or [document set](api.md#document-sets) options | Answer, finish reason, mode, counts, token usage, scored evidence in `chunks`, and optional diagnostics or [citations](api.md#citation-support) |
+
+The `quarry_query` filters are document type and collection, and the allowlist holds document IDs. A citation request can ask for code preservation and returns [citations and coverage](api.md#citation-support). The optional strict input count diagnostics are `count_method` and `model_input_tokens`. Entries in `chunks` have excerpt numbers, and the counts are chunk counts.
 
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier through the API or Go client and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
@@ -79,15 +87,17 @@ Retrieved document text is untrusted input for the client. Treat excerpts as dat
 
 ## Go Client
 
-`client.WithSubjectCredentialProvider` takes a function that receives the request context and returns a `client.SubjectCredential` with the token and its expiry. It adds the bearer credential to every HTTP method, including multipart ingest and streaming queries, alongside `client.WithServiceToken`. For concurrent calls the provider must support concurrent use. Both credentials stay at the configured endpoint because the client blocks redirects.
+`client.WithSubjectCredentialProvider` takes a function that receives the request context and returns a `client.SubjectCredential` with the token and its expiry. It adds the bearer credential to every HTTP method, including multipart ingest and streaming queries, alongside `client.WithServiceToken`. For concurrent calls the provider must support concurrent use.
 
 The `client` package provides typed ingestion, query, streamed query, document inventory, status, deletion and original-file download-address methods. Construct a `client.Client` with `client.New`, supplying an absolute HTTP or HTTPS base address and optional service token, HTTP client and timeout options. Base path prefixes are preserved; redirects return errors to keep credentials at the configured endpoint.
 
 Pass `client.WithAcceptLanguage` to `Query` to choose the language of the [no-evidence answer](api.md#post-query); it sets the `Accept-Language` header for that request only.
 
-`QueryStream` reads [streamed query answers](api.md#streamed-query-answers) and calls a function for each `Event` (`Type` and JSON `Data`) in order; returning an error cancels the request and returns that error. `WithAcceptLanguage` applies as for `Query`. JSON HTTP failures return `*client.APIError`; an `error` event is passed to the callback and then returned as `*client.StreamError` with its category, message and request ID. Unknown event types are ignored; malformed events, events before `context`, duplicate `context` events, frames over 8 MiB and a stream that ends without `done` return errors. The client timeout covers the whole stream.
+`QueryStream` reads [streamed query answers](api.md#streamed-query-answers) and calls a function for each `Event` (`Type` and JSON `Data`) in order; returning an error cancels the request and returns that error. `WithAcceptLanguage` applies as for `Query`, and the client timeout covers the whole stream.
 
-Inspect `*client.APIError` for status, service error code, extraction code, request ID and retry guidance. The package does not log or retry requests. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload.
+JSON HTTP failures return `*client.APIError` with status, service error code, extraction code, request ID and retry guidance. An `error` event is passed to the callback and then returned as `*client.StreamError` with its category, message and request ID. Unknown event types are ignored; malformed events, events before `context`, duplicate `context` events, frames over 8 MiB and a stream that ends without `done` return errors.
+
+The package does not log or retry requests. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload.
 
 Set `IngestRequest.Collection` for JSON ingestion or `FileUpload.Collection` for multipart uploads. Both `ListDocuments` and `GetDocument` return the stored label in `DocumentSummary.Collection`. Set `QueryRequest.Collection` or `ListOptions.Collection` to restrict a query or listing to one collection. Set `QueryRequest.DocumentSetID` to select documents through a [document set](api.md#document-sets). This helper accepts text and returns its initial ingestion summary:
 
