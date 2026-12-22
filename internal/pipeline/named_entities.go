@@ -66,7 +66,8 @@ func isCapitalised(word string) bool {
 // one capitalised query word names a document when no other candidate has that
 // word in its name.
 func matchDocumentName(query string, previews map[string]string, order []string) EntityMatch {
-	match := MatchNamedEntityEvidence(query, previews, order)
+	names := newNameQuery(query)
+	match := matchNamesInQuery(names, previews, order)
 	if match.DocumentID != "" || match.Ambiguous || match.Negated {
 		return match
 	}
@@ -74,7 +75,6 @@ func matchDocumentName(query string, previews map[string]string, order []string)
 	if len(words) == 0 {
 		return match
 	}
-	queryTokens := tokenizeForEvidenceEntity(query)
 	for _, id := range order {
 		for _, phrase := range extractNamedEntityPhrases(previews[id]) {
 			var title []string
@@ -85,11 +85,11 @@ func matchDocumentName(query string, previews map[string]string, order []string)
 				if !words[word] {
 					continue
 				}
-				for q, token := range queryTokens {
-					if token.norm != word || conflictingTitleNumber(queryTokens, title, q, t, 1) {
+				for q, token := range names.tokens {
+					if token.norm != word || conflictingTitleNumber(names.tokens, title, q, t, 1) {
 						continue
 					}
-					if isEntityMatchNegated(queryTokens, q, 1) {
+					if names.excludes(q, q+1) {
 						return EntityMatch{Negated: true}
 					}
 					if match.DocumentID == "" {
@@ -168,8 +168,11 @@ var nameConnectors = map[string]bool{
 // MatchNamedEntityEvidence evaluates named-entity matches over visible candidate previews,
 // handling Unicode spelling variants, mixed scripts, named homonyms and entity exclusion.
 func MatchNamedEntityEvidence(query string, previews map[string]string, order []string) EntityMatch {
-	qTokens := tokenizeForEvidenceEntity(query)
-	if len(qTokens) == 0 || len(order) == 0 || len(previews) == 0 {
+	return matchNamesInQuery(newNameQuery(query), previews, order)
+}
+
+func matchNamesInQuery(query *nameQuery, previews map[string]string, order []string) EntityMatch {
+	if len(query.tokens) == 0 || len(order) == 0 || len(previews) == 0 {
 		return EntityMatch{}
 	}
 
@@ -191,7 +194,7 @@ func MatchNamedEntityEvidence(query string, previews map[string]string, order []
 			continue
 		}
 		for _, phrase := range phrases {
-			hits, excluded := matchPhraseInQuery(id, phrase, qTokens)
+			hits, excluded := matchPhraseInQuery(id, phrase, query)
 			if excluded {
 				return EntityMatch{Negated: true}
 			}
@@ -256,7 +259,8 @@ func betterEntityCandidate(a, b docEntityCandidate) bool {
 	return a.runeLen > b.runeLen
 }
 
-func matchPhraseInQuery(docID, phrase string, qTokens []entityQueryToken) ([]docEntityCandidate, bool) {
+func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCandidate, bool) {
+	qTokens := query.tokens
 	pRaw := tokenizeForEvidenceEntity(phrase)
 	if len(pRaw) < 2 {
 		return nil, false
@@ -276,7 +280,7 @@ func matchPhraseInQuery(docID, phrase string, qTokens []entityQueryToken) ([]doc
 				return
 			}
 		}
-		if isEntityMatchNegated(qTokens, start, length) {
+		if query.excludes(start, start+length) {
 			negated = true
 			return
 		}
@@ -305,6 +309,9 @@ func matchPhraseInQuery(docID, phrase string, qTokens []entityQueryToken) ([]doc
 			}
 			if isVar {
 				variantCount++
+				if variantCount > 1 {
+					break
+				}
 			} else {
 				exactCount++
 			}
@@ -319,36 +326,32 @@ func matchPhraseInQuery(docID, phrase string, qTokens []entityQueryToken) ([]doc
 	}
 
 	// Contiguous 2+ proper-token sub-phrase match for multi-word titles like "Cedar Archive North".
+	// Each run of equal words adds one hit, because its longest sub-phrase
+	// covers the shorter ones. Every sub-phrase still counts for exclusions.
 	if len(pTokens) >= 3 {
-		for subStart := 0; subStart+2 <= len(pTokens); subStart++ {
-			for subEnd := len(pTokens); subEnd >= subStart+2; subEnd-- {
-				if subStart == 0 && subEnd == len(pTokens) {
+		for offset := 1 - len(pTokens); offset < len(qTokens); offset++ {
+			for t := max(0, -offset); t < len(pTokens) && t+offset < len(qTokens); {
+				if qTokens[t+offset].norm != pTokens[t] {
+					t++
 					continue
 				}
-				sub := pTokens[subStart:subEnd]
-				if isNumericComponent(sub[0]) {
+				from := t
+				t++
+				for t < len(pTokens) && t+offset < len(qTokens) && qTokens[t+offset].norm == pTokens[t] &&
+					qTokens[t+offset].clauseID == qTokens[from+offset].clauseID {
+					t++
+				}
+				if t-from < 2 || conflictingTitleNumber(qTokens, pTokens, from+offset, from, t-from) {
 					continue
 				}
-				proper := 0
-				for _, tok := range sub {
-					if !nameConnectors[tok] && !evidenceStopWords[tok] && !stopWords[tok] {
-						proper++
-					}
+				if query.excludesWithin(from+offset, t+offset) {
+					return nil, true
 				}
-				if proper < 2 {
-					continue
+				for from < t && isNumericComponent(pTokens[from]) {
+					from++
 				}
-				for start := 0; start+len(sub) <= len(qTokens); start++ {
-					allExact := true
-					for i, pt := range sub {
-						if qTokens[start+i].norm != pt {
-							allExact = false
-							break
-						}
-					}
-					if allExact && !conflictingTitleNumber(qTokens, pTokens, start, subStart, len(sub)) {
-						trySpan(start, len(sub), 2, false, strings.Join(sub, " "))
-					}
+				if t-from < len(pTokens) && query.properWords(from+offset, t+offset) >= 2 {
+					trySpan(from+offset, t-from, 2, false, strings.Join(pTokens[from:t], " "))
 				}
 			}
 		}
@@ -455,6 +458,10 @@ var exclusionParticiples = map[string]bool{
 	"omitido": true, "omitida": true,
 }
 
+var inclusionParticiples = map[string]bool{
+	"included": true, "incluido": true, "incluida": true,
+}
+
 type inclusionForm int
 
 const (
@@ -529,10 +536,42 @@ var passiveAuxiliaries = map[string]bool{
 	"esta": true, "estan": true, "estaba": true, "estaban": true,
 }
 
-// trailingEntityExclusion checks whether a following participle governs the
+// nameQuery holds the words of one query. The exclusion rules depend only on
+// the position of a name, so their results are prepared at the first match and
+// reused for every name and document.
+type nameQuery struct {
+	tokens   []entityQueryToken
+	prepared bool
+
+	// excludedBefore tells whether the words before a position exclude a name
+	// that starts there. The second value ignores a negator directly before it.
+	excludedBefore [][2]bool
+	// afterModifiers is the position after the modifiers that start at a
+	// position, and negatedAhead tells whether one of them is a negator.
+	afterModifiers []int
+	negatedAhead   []bool
+	// participleAhead tells whether the clause has an exclusion or inclusion
+	// participle at or after a position.
+	participleAhead []bool
+	// properBefore counts the proper name words before a position.
+	properBefore []int
+	// checkedTo is the last end of a sub-phrase that starts at a position and
+	// is known not to be excluded.
+	checkedTo []int
+}
+
+func newNameQuery(query string) *nameQuery {
+	return &nameQuery{tokens: tokenizeForEvidenceEntity(query)}
+}
+
+// trailingExclusion checks whether a following participle governs the
 // name. A perfect auxiliary by itself marks an active subject, even when the
 // auxiliary comes before the subject in a question.
-func trailingEntityExclusion(tokens []entityQueryToken, start, end int) (excluded, negatorBeforeSubject bool) {
+func (n *nameQuery) trailingExclusion(start, end int) (excluded, negatorBeforeSubject bool) {
+	tokens := n.tokens
+	if end >= len(tokens) || !n.participleAhead[end] {
+		return false, false
+	}
 	clause := tokens[start].clauseID
 	token := func(i int) string {
 		if i < 0 || i >= len(tokens) || tokens[i].clauseID != clause {
@@ -561,21 +600,12 @@ func trailingEntityExclusion(tokens []entityQueryToken, start, end int) (exclude
 		}
 	}
 	negative := inverted && preposedNegator
-	// Modifiers can appear on either side of a secondary auxiliary. Keep
-	// scanning within the clause and remember negation for the participle.
+	// Modifiers can appear on either side of a secondary auxiliary. Negation
+	// among them applies to the participle.
 	skipModifiers := func() {
-		for {
-			word := token(i)
-			switch {
-			case word == "not" && startsNotOnly(tokens, i):
-				i++
-			case isNegator(word):
-				negative = true
-			case isPredicateModifier(word):
-			default:
-				return
-			}
-			i++
+		if token(i) != "" {
+			negative = negative || n.negatedAhead[i]
+			i = n.afterModifiers[i]
 		}
 	}
 	skipModifiers()
@@ -595,7 +625,7 @@ func trailingEntityExclusion(tokens []entityQueryToken, start, end int) (exclude
 
 	participle := token(i)
 	exclusion := exclusionParticiples[participle]
-	inclusion := participle == "included" || participle == "incluido" || participle == "incluida"
+	inclusion := inclusionParticiples[participle]
 	if !exclusion && !inclusion {
 		return false, false
 	}
@@ -609,50 +639,158 @@ func trailingEntityExclusion(tokens []entityQueryToken, start, end int) (exclude
 	return passive && exclusion != negative, inverted && preposedNegator
 }
 
-// isEntityMatchNegated reports whether an exclusion governs the name span.
+func (n *nameQuery) prepare() {
+	if n.prepared {
+		return
+	}
+	n.prepared = true
+	size := len(n.tokens)
+	n.excludedBefore = make([][2]bool, size)
+	n.afterModifiers, n.checkedTo = make([]int, size), make([]int, size)
+	n.negatedAhead, n.participleAhead = make([]bool, size), make([]bool, size)
+	n.properBefore = make([]int, size+1)
+
+	// before[linked][adjacent] is the result of a walk that continues, in that
+	// state, before the last word of the clause so far.
+	var before [2][2]bool
+	for i, token := range n.tokens {
+		n.properBefore[i+1] = n.properBefore[i]
+		if !nameConnectors[token.norm] && !evidenceStopWords[token.norm] && !stopWords[token.norm] {
+			n.properBefore[i+1]++
+		}
+		if i == 0 || n.tokens[i-1].clauseID != token.clauseID {
+			before = [2][2]bool{}
+		} else {
+			last := i - 1
+			step := exclusionStepAt(n.tokens, last)
+			excluded := step.next(false, true, before)
+			n.excludedBefore[i] = [2]bool{excluded, excluded}
+			switch word := n.tokens[last].norm; {
+			case isNegator(word):
+				n.excludedBefore[i][0] = true
+			case !step.ends(false, true) && (word == "the" || word == "el" || word == "la") &&
+				last > 0 && n.tokens[last-1].clauseID == token.clauseID && isNegator(n.tokens[last-1].norm):
+				n.excludedBefore[i][0] = true
+			}
+			var walk [2][2]bool
+			for linked := range 2 {
+				for adjacent := range 2 {
+					walk[linked][adjacent] = step.next(linked == 1, adjacent == 1, before)
+				}
+			}
+			before = walk
+		}
+	}
+	for i := size - 1; i >= 0; i-- {
+		word := n.tokens[i].norm
+		more := i+1 < size && n.tokens[i+1].clauseID == n.tokens[i].clauseID
+		n.participleAhead[i] = more && n.participleAhead[i+1] || exclusionParticiples[word] || inclusionParticiples[word]
+		notOnly := startsNotOnly(n.tokens, i)
+		negator := isNegator(word) && !notOnly
+		if !negator && !notOnly && !isPredicateModifier(word) {
+			n.afterModifiers[i] = i
+			continue
+		}
+		n.afterModifiers[i], n.negatedAhead[i] = i+1, negator
+		if more {
+			n.afterModifiers[i] = n.afterModifiers[i+1]
+			n.negatedAhead[i] = negator || n.negatedAhead[i+1]
+		}
+	}
+}
+
+func (n *nameQuery) properWords(start, end int) int {
+	n.prepare()
+	return n.properBefore[end] - n.properBefore[start]
+}
+
+// excludes reports whether an exclusion governs the name span.
 // A marker governs the name only through its own object phrase, so a marker
 // elsewhere in the clause does not discard a name it does not govern.
-func isEntityMatchNegated(qTokens []entityQueryToken, start, length int) bool {
-	excluded, negatorBeforeSubject := trailingEntityExclusion(qTokens, start, start+length)
-	if excluded {
-		return true
+func (n *nameQuery) excludes(start, end int) bool {
+	n.prepare()
+	excluded, negatorBeforeSubject := n.trailingExclusion(start, end)
+	if negatorBeforeSubject {
+		return excluded || n.excludedBefore[start][1]
 	}
-	clause := qTokens[start].clauseID
-	linked, adjacent := false, true
-	for i := start - 1; i >= 0 && qTokens[i].clauseID == clause; i-- {
-		tok := qTokens[i].norm
-		if !negatorBeforeSubject && isNegator(tok) &&
-			(i == start-1 || i == start-2 && (qTokens[i+1].norm == "the" || qTokens[i+1].norm == "el" || qTokens[i+1].norm == "la")) {
-			return true
+	return excluded || n.excludedBefore[start][0]
+}
+
+// excludesWithin reports whether an exclusion governs a sub-phrase of the span
+// that has two proper words and does not start with a number.
+func (n *nameQuery) excludesWithin(start, end int) bool {
+	n.prepare()
+	for from := start; from < end; from++ {
+		if n.checkedTo[from] >= end || isNumericComponent(n.tokens[from].norm) {
+			continue
 		}
-		if form := inclusionVerbs[tok]; form != 0 {
-			if exclusionIsNegated(qTokens, i) {
+		for to := max(from+2, n.checkedTo[from]+1); to <= end; to++ {
+			if n.properWords(from, to) >= 2 && n.excludes(from, to) {
 				return true
 			}
-			if form == inclusionFinite && !followsExclusionMarker(qTokens, i) {
-				break
-			}
 		}
-		if i > 0 && qTokens[i-1].clauseID == clause && exclusionPhrases[qTokens[i-1].norm+" "+tok] {
-			if !exclusionIsNegated(qTokens, i-1) {
-				return true
-			}
-			break
-		}
-		scope := exclusionMarkers[tok]
-		if scope == scopeObject || scope == scopeComplement && !linked || scope == scopeParticiple && adjacent {
-			if !exclusionIsNegated(qTokens, i) {
-				return true
-			}
-			break
-		}
-		if objectBoundaries[tok] {
-			break
-		}
-		linked = linked || objectLinkers[tok]
-		adjacent = adjacent && transparentTokens[tok]
+		n.checkedTo[from] = end
 	}
 	return false
+}
+
+// exclusionStep is the effect of one word on the walk from a name back to an
+// exclusion marker. The walk ends at the word, or continues before it.
+type exclusionStep struct {
+	scope         exclusionScope
+	negated       bool // the marker is negated, as in "do not omit"
+	end, excluded bool // the walk ends here in every state, with this result
+	links, breaks bool // the word links a modifier, or separates the marker
+}
+
+func (s exclusionStep) ends(linked, adjacent bool) bool {
+	return s.end || s.governs(linked, adjacent)
+}
+
+func (s exclusionStep) governs(linked, adjacent bool) bool {
+	return s.scope == scopeObject || s.scope == scopeComplement && !linked || s.scope == scopeParticiple && adjacent
+}
+
+// next returns the result of a walk that reaches the word in the given state,
+// from the results for the word before it.
+func (s exclusionStep) next(linked, adjacent bool, before [2][2]bool) bool {
+	if s.governs(linked, adjacent) {
+		return !s.negated
+	}
+	if s.end {
+		return s.excluded
+	}
+	l, a := 0, 0
+	if linked || s.links {
+		l = 1
+	}
+	if adjacent && !s.breaks {
+		a = 1
+	}
+	return before[l][a]
+}
+
+func exclusionStepAt(tokens []entityQueryToken, i int) exclusionStep {
+	word := tokens[i].norm
+	if form := inclusionVerbs[word]; form != 0 {
+		if exclusionIsNegated(tokens, i) {
+			return exclusionStep{end: true, excluded: true}
+		}
+		if form == inclusionFinite && !followsExclusionMarker(tokens, i) {
+			return exclusionStep{end: true}
+		}
+	}
+	if i > 0 && tokens[i-1].clauseID == tokens[i].clauseID && exclusionPhrases[tokens[i-1].norm+" "+word] {
+		return exclusionStep{end: true, excluded: !exclusionIsNegated(tokens, i-1)}
+	}
+	scope := exclusionMarkers[word]
+	return exclusionStep{
+		scope:   scope,
+		negated: scope != 0 && exclusionIsNegated(tokens, i),
+		end:     objectBoundaries[word],
+		links:   objectLinkers[word],
+		breaks:  !transparentTokens[word],
+	}
 }
 
 func extractNamedEntityPhrases(text string) []string {
