@@ -92,7 +92,7 @@ type leaseTestStage struct{ run func(context.Context) error }
 func (leaseTestStage) ID() pipeline.StageID                                       { return pipeline.StageEmbed }
 func (s leaseTestStage) Run(ctx context.Context, _ *pipeline.IngestContext) error { return s.run(ctx) }
 func leaseWorker(s *leaseTestStore, st pipeline.Stage, workers int) *Worker {
-	return New(s, []pipeline.Stage{st}, nil, Options{Workers: workers, MaxAttempts: 5, Lease: 30 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test"})
+	return New(s, []pipeline.Stage{st}, nil, Options{Workers: workers, MaxAttempts: 5, Lease: 300 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test"})
 }
 func leaseEvent(t *testing.T, s *leaseTestStore, want string) {
 	t.Helper()
@@ -283,7 +283,7 @@ func (v *leaseBlockingVectors) DeleteByDocID(ctx context.Context, _ string) erro
 func TestTerminalCleanupKeepsHeartbeatActive(t *testing.T) {
 	s := &leaseRenewalStore{leaseTestStore: leaseStore(1), renewed: make(chan struct{})}
 	vectors := &leaseBlockingVectors{renewed: s.renewed}
-	w := New(s, []pipeline.Stage{leaseTestStage{func(context.Context) error { return domain.Permanent(errors.New("invalid")) }}}, vectors, Options{Workers: 1, MaxAttempts: 5, Lease: 30 * time.Millisecond, JobTimeout: 5 * time.Millisecond, PollInterval: time.Millisecond, Owner: "renewal"})
+	w := New(s, []pipeline.Stage{leaseTestStage{func(context.Context) error { return domain.Permanent(errors.New("invalid")) }}}, vectors, Options{Workers: 1, MaxAttempts: 5, Lease: 300 * time.Millisecond, JobTimeout: 5 * time.Millisecond, PollInterval: time.Millisecond, Owner: "renewal"})
 	w.Start(t.Context())
 	defer w.Shutdown()
 	leaseEvent(t, s.leaseTestStore, "failed")
@@ -369,7 +369,7 @@ func TestManifestedWorkerTargetsOnlyFencedRevision(t *testing.T) {
 		return domain.Permanent(errors.New("delayed attempt 1 failed"))
 	}}}, vecs, Options{
 		HostedVectorManifest: true, Workers: 1, MaxAttempts: 5,
-		Lease: 50 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test",
+		Lease: 500 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test",
 	})
 	w.process(t.Context(), s.jobs[0])
 	leaseEvent(t, s, "failed")
@@ -517,7 +517,7 @@ func TestManifestedWorkerAbortsUpsertWhenManifestLeaseCheckFails(t *testing.T) {
 		stages := []pipeline.Stage{visibilityEmbedStage{}, pipeline.NewPersistStage(spy)}
 		w := New(s, stages, vecs, Options{
 			HostedVectorManifest: true, Workers: 1, MaxAttempts: 5,
-			Lease: 50 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test",
+			Lease: 500 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test",
 		})
 		w.process(t.Context(), s.jobs[0])
 		leaseEvent(t, base, "retry")
@@ -534,7 +534,7 @@ func TestManifestedWorkerAbortsUpsertWhenManifestLeaseCheckFails(t *testing.T) {
 		stages := []pipeline.Stage{visibilityEmbedStage{}, pipeline.NewPersistStage(spy)}
 		w := New(s, stages, vecs, Options{
 			HostedVectorManifest: true, Workers: 1, MaxAttempts: 5,
-			Lease: 50 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test",
+			Lease: 500 * time.Millisecond, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test",
 		})
 		w.process(t.Context(), s.jobs[0])
 		require.Equal(t, 1, s.persistCalls)

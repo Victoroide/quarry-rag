@@ -49,6 +49,175 @@ const maxThrottledDelay = time.Hour
 var errLeaseLost = errors.New("ingestion lease lost")
 var errShutdown = errors.New("ingestion shutdown")
 
+// stateTimeout bounds one change of a job or a cleanup task in the store.
+const stateTimeout = 5 * time.Second
+
+// lease is the time in which this process may work on a job or a cleanup task that it claimed.
+//
+// Its end is counted on the monotonic clock of this process, from before the last call that
+// PostgreSQL confirmed. PostgreSQL counts the same duration from a later moment, on its own clock, so
+// the work stops first while both clocks run normally, also when they show different times. When a
+// clock jumps or stops, two workers can overlap. The lease token and the lease checks in PostgreSQL
+// then still refuse the writes of the old one.
+type lease struct {
+	cancel context.CancelCauseFunc
+	length time.Duration
+	done   chan struct{}
+
+	mu     sync.Mutex
+	end    time.Time
+	expiry *time.Timer
+	// failure is why the lease was not renewed since its last confirmation.
+	failure error
+}
+
+// holdLease renews a lease of the given length, claimed by a call that started at claimed, until drop
+// is called. The returned context is for the work under the lease. It ends with errLeaseLost when the
+// lease ends or belongs to another owner.
+// report receives the first error of each series of failed renewals.
+func holdLease(parent context.Context, length time.Duration, claimed time.Time, renew func(context.Context) (bool, error), report func(context.Context, error)) (context.Context, *lease) {
+	ctx, cancel := context.WithCancelCause(parent)
+	l := &lease{cancel: cancel, length: length, done: make(chan struct{})}
+	l.end = l.endOf(claimed)
+	l.expiry = time.AfterFunc(time.Until(l.end), l.expire)
+	if l.over() {
+		l.expire()
+	}
+	go l.keep(ctx, claimed, renew, report)
+	return ctx, l
+}
+
+// endOf returns when work must stop under a lease confirmed by a call that started at confirmed. One
+// percent is left for a late timer and for clocks that do not run at the same speed.
+func (l *lease) endOf(confirmed time.Time) time.Time {
+	return confirmed.Add(l.length - l.length/100)
+}
+
+// keep renews the lease every third of its length. An error says nothing about the lease, which stays
+// valid until its end, so the renewal is repeated every twelfth of the length.
+func (l *lease) keep(ctx context.Context, confirmed time.Time, renew func(context.Context) (bool, error), report func(context.Context, error)) {
+	defer close(l.done)
+	next := time.NewTimer(time.Until(confirmed.Add(l.length / 3)))
+	defer next.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-next.C:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		started := time.Now()
+		owned, err := l.try(ctx, renew)
+		if err == nil && !owned {
+			l.lose(domain.ErrJobNotOwned)
+			return
+		}
+		if err == nil && !l.extend(started) {
+			err = errLeaseLost
+		}
+		wait := l.length / 3
+		if err != nil {
+			wait = l.length / 12
+			l.fail(err)
+			// A renewal cut short because the work is done did not fail.
+			if !failing && (ctx.Err() == nil || l.over()) {
+				report(ctx, err)
+			}
+		}
+		failing = err != nil
+		next.Reset(time.Until(started.Add(wait)))
+	}
+}
+
+// try makes one renewal. It may use half of the time left, so a stalled call leaves time for another
+// one, and never runs past the end of the lease.
+func (l *lease) try(ctx context.Context, renew func(context.Context) (bool, error)) (bool, error) {
+	l.mu.Lock()
+	left := time.Until(l.end)
+	l.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, min(left, max(left/2, l.length/12)))
+	defer cancel()
+	return renew(ctx)
+}
+
+// extend moves the end after a renewal that started at confirmed. An answer that arrives after the
+// lease ended does not bring it back, because the work has already stopped.
+func (l *lease) extend(confirmed time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !time.Now().Before(l.end) || !l.expiry.Stop() {
+		return false
+	}
+	l.end = l.endOf(confirmed)
+	l.failure = nil
+	l.expiry.Reset(time.Until(l.end))
+	return true
+}
+
+// fail keeps the error of a renewal. One that comes after the end did not cause it.
+func (l *lease) fail(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if time.Now().Before(l.end) {
+		l.failure = err
+	}
+}
+
+func (l *lease) expire() { l.lose(nil) }
+
+// lose ends the lease now. A nil reason keeps the error of the last renewal as the reason.
+func (l *lease) lose(reason error) {
+	l.mu.Lock()
+	l.end = time.Time{}
+	if reason != nil {
+		l.failure = reason
+	}
+	l.mu.Unlock()
+	l.cancel(errLeaseLost)
+}
+
+// ending returns the level to log the end of the lease at, and why it ended. A job that is no longer owned is a
+// warning, because the deletion of its document has the same effect.
+func (l *lease) ending() (slog.Level, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case l.failure == nil:
+		return slog.LevelError, errLeaseLost
+	case errors.Is(l.failure, domain.ErrJobNotOwned):
+		return slog.LevelWarn, l.failure
+	default:
+		return slog.LevelError, l.failure
+	}
+}
+
+// over reports whether the lease has ended or was lost. It reads the clock, so it also holds after a
+// shutdown has stopped the renewals.
+func (l *lease) over() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !time.Now().Before(l.end)
+}
+
+// stateContext returns the context of one state change. It outlives a canceled parent, but not the
+// lease.
+func (l *lease) stateContext(parent context.Context) (context.Context, context.CancelFunc) {
+	l.mu.Lock()
+	left := time.Until(l.end)
+	l.mu.Unlock()
+	return context.WithTimeout(context.WithoutCancel(parent), min(left, stateTimeout))
+}
+
+// drop stops the renewals and waits for the last one to return.
+func (l *lease) drop() {
+	l.expiry.Stop()
+	l.cancel(nil)
+	<-l.done
+}
+
 // Worker claims and processes persisted ingestion jobs.
 type Worker struct {
 	store            domain.JobStore
@@ -126,6 +295,7 @@ func (w *Worker) loop(ctx context.Context) {
 				return
 			default:
 			}
+			claimed := time.Now()
 			job, err := w.claim(ctx)
 			if err != nil {
 				slog.ErrorContext(ctx, "claim ingestion job", "error", tracing.ErrorForTelemetry(ctx, err))
@@ -134,7 +304,7 @@ func (w *Worker) loop(ctx context.Context) {
 			if job == nil {
 				break
 			}
-			w.process(ctx, *job)
+			w.processClaimed(ctx, *job, claimed)
 		}
 		select {
 		case <-w.stop:
@@ -247,7 +417,8 @@ func persistAttemptManifest(ctx context.Context, ms domain.VectorManifestStore, 
 	})
 }
 
-func (w *Worker) process(parent context.Context, job domain.Job) {
+// processClaimed runs one attempt. The lease is counted from claimed, the time before the claim was sent.
+func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed time.Time) {
 	if w.hostedManifestEnabled() {
 		job.RevisionID = revisionIDForAttempt(job, w.opts.Owner)
 	}
@@ -262,40 +433,18 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 	parent, span := otel.Tracer("github.com/Victoroide/quarry-rag/internal/worker").Start(parent, "ingest.job", trace.WithNewRoot(), trace.WithAttributes(attrs...))
 	defer span.End()
 	parent = metrics.WithService(parent, w.opts.Metrics)
-	timeoutCtx, stop := context.WithTimeout(parent, w.opts.JobTimeout)
-	defer stop()
-	ctx, cancel := context.WithCancelCause(timeoutCtx)
-	defer cancel(nil)
-	leaseCtx, cancelLease := context.WithCancelCause(parent)
-	hbDone, hbStop := make(chan struct{}), make(chan struct{})
-	defer func() { close(hbStop); cancelLease(nil); <-hbDone }()
-	go func() {
-		defer close(hbDone)
-		ticker := time.NewTicker(w.opts.Lease / 3)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-leaseCtx.Done():
-				return
-			case <-hbStop:
-				return
-			case <-ticker.C:
-				ok, err := w.store.HeartbeatJob(leaseCtx, job, w.opts.Lease)
-				if err != nil {
-					if redact {
-						slog.ErrorContext(leaseCtx, "renew ingestion lease", "error", tracing.ErrorForTelemetry(leaseCtx, err))
-					} else {
-						slog.ErrorContext(leaseCtx, "renew ingestion lease", "document_id", job.Document.ID, "error", err)
-					}
-				}
-				if err != nil || !ok {
-					cancelLease(errLeaseLost)
-					cancel(errLeaseLost)
-					return
-				}
-			}
+	leaseCtx, held := holdLease(parent, w.opts.Lease, claimed, func(ctx context.Context) (bool, error) {
+		return w.store.HeartbeatJob(ctx, job, w.opts.Lease)
+	}, func(ctx context.Context, err error) {
+		attrs := []any{"error", tracing.ErrorForTelemetry(ctx, err)}
+		if !redact {
+			attrs = append(attrs, "document_id", job.Document.ID)
 		}
-	}()
+		slog.WarnContext(ctx, "renew ingestion lease", attrs...)
+	})
+	defer held.drop()
+	ctx, stop := context.WithTimeout(leaseCtx, w.opts.JobTimeout)
+	defer stop()
 	ic := pipeline.NewIngestContext(job.Document.ID, job.Document.Content, job.Document.Metadata)
 	ic.FileName = job.Document.FileName
 	ic.FileType = job.Document.FileType
@@ -325,14 +474,18 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 	}
 	err := w.run(ctx, job, ic)
 	tracing.RecordError(ctx, span, err)
-	if parent.Err() != nil {
-		w.release(parent, job)
-		return
-	}
-	if errors.Is(context.Cause(leaseCtx), errLeaseLost) {
+	if held.over() {
+		// Without an error the attempt was completed before its lease ended.
+		if err != nil {
+			w.logLeaseEnd(parent, held, job, err)
+		}
 		if w.hostedManifestEnabled() {
 			w.compensateDeleted(parent, job, ic.Chunks)
 		}
+		return
+	}
+	if parent.Err() != nil {
+		w.release(parent, held, job)
 		return
 	}
 	if err == nil || errors.Is(err, domain.ErrJobNotOwned) {
@@ -343,12 +496,17 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 	if w.hostedManifestEnabled() {
 		w.compensateDeleted(parent, job, ic.Chunks)
 	}
+	// The compensation can also outlast the lease.
+	if held.over() {
+		w.logLeaseEnd(parent, held, job, cause)
+		return
+	}
 	if errors.Is(err, domain.ErrAuthzModeMismatch) {
-		w.release(parent, job)
+		w.release(parent, held, job)
 		return
 	}
 	if permanent(err) || job.Attempts >= w.opts.MaxAttempts {
-		confirmCtx, confirmCancel := context.WithTimeout(leaseCtx, 5*time.Second)
+		confirmCtx, confirmCancel := context.WithTimeout(leaseCtx, stateTimeout)
 		owned, confirmErr := w.store.HeartbeatJob(confirmCtx, job, w.opts.Lease)
 		confirmCancel()
 		if confirmErr != nil || !owned {
@@ -359,17 +517,18 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 			return
 		}
 		w.deleteVectors(leaseCtx, job, ic.Chunks)
-		if parent.Err() != nil {
-			w.release(parent, job)
-			return
-		}
-		if errors.Is(context.Cause(leaseCtx), errLeaseLost) {
+		if held.over() {
+			w.logLeaseEnd(parent, held, job, cause)
 			if w.hostedManifestEnabled() {
 				w.compensateDeleted(parent, job, ic.Chunks)
 			}
 			return
 		}
-		stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		if parent.Err() != nil {
+			w.release(parent, held, job)
+			return
+		}
+		stateCtx, stateCancel := held.stateContext(parent)
 		defer stateCancel()
 		message := cause.Error()
 		switch {
@@ -388,7 +547,7 @@ func (w *Worker) process(parent context.Context, job domain.Job) {
 		}
 		return
 	}
-	stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	stateCtx, stateCancel := held.stateContext(parent)
 	defer stateCancel()
 	delay := 5 * time.Second
 	for i := 1; i < job.Attempts && delay < 5*time.Minute; i++ {
@@ -454,7 +613,7 @@ func (w *Worker) attemptCause(ctx context.Context, err error) error {
 	return err
 }
 
-// logAttemptEnd writes the one line that says why an attempt ended in a retry or a failure. Under
+// logAttemptEnd writes the one line that says why an attempt ended without completion. Under
 // redaction it names neither the document nor the error text, which can quote a provider or a document.
 func (w *Worker) logAttemptEnd(ctx context.Context, job domain.Job, level slog.Level, message string, cause error, extra ...any) {
 	attrs := append([]any{"attempt", job.Attempts, "max_attempts", w.opts.MaxAttempts}, extra...)
@@ -466,8 +625,19 @@ func (w *Worker) logAttemptEnd(ctx context.Context, job domain.Job, level slog.L
 	slog.Log(ctx, level, message, attrs...)
 }
 
-func (w *Worker) release(ctx context.Context, job domain.Job) {
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+// logLeaseEnd writes the one line for an attempt that its lease ended. No state changed, so nothing is
+// counted. The cause is the error of the attempt itself, unless that is only the end of its context.
+func (w *Worker) logLeaseEnd(ctx context.Context, held *lease, job domain.Job, cause error) {
+	level, reason := held.ending()
+	var attrs []any
+	if !errors.Is(cause, context.Canceled) {
+		attrs = append(attrs, "cause", tracing.ErrorForTelemetry(ctx, cause))
+	}
+	w.logAttemptEnd(ctx, job, level, "ingestion attempt ended with its lease", reason, attrs...)
+}
+
+func (w *Worker) release(ctx context.Context, held *lease, job domain.Job) {
+	releaseCtx, cancel := held.stateContext(ctx)
 	defer cancel()
 	w.recordOutcome(releaseCtx, job, "released", w.store.ReleaseJob(releaseCtx, job), nil)
 }
@@ -561,6 +731,9 @@ func permanent(err error) bool {
 	var apiErr smithy.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ValidationException"
 }
+
+// compensateDeleted removes the vectors of this attempt when its document no longer exists. No other
+// worker can own that work, so it is the one cleanup that may run after the lease has ended.
 func (w *Worker) compensateDeleted(ctx context.Context, job domain.Job, chunks []domain.Chunk) {
 	ds, ok := w.store.(interface {
 		DocumentExists(context.Context, domain.DocumentID) (bool, error)
