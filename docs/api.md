@@ -840,7 +840,7 @@ Error Status Codes:
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
 | `404 Not Found` | `not_found` | S3 storage is disabled, the requested document has no stored object key, or its [deletion](#checkpointed-deletion) has begun |
-| `500 Internal Server Error` | `internal` | Database lookup failure or error generating presigned URL |
+| `500 Internal Server Error` | `internal` | Database lookup failure, or signing the URL failed or took longer than 5 seconds |
 | `503 Service Unavailable` | `unavailable` | Grants mode cannot check the authorization or sign the URL: `authorization unavailable`, `document file access is unavailable` or `file signing is unavailable` |
 
 Example:

@@ -26,6 +26,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+// presignTimeout limits one signature. Signing is a local calculation, so only a
+// refresh of the AWS credentials can take this long.
+const presignTimeout = 5 * time.Second
+
 // Client wraps the AWS S3 SDK for file storage.
 type Client struct {
 	s3Client           *s3.Client
@@ -153,6 +157,7 @@ func (c *Client) PresignGet(ctx context.Context, s3Key string) (string, error) {
 }
 
 // PresignGetWithTTL returns a presigned GET URL with a requested lifetime in [1s, 15m].
+// It returns an error when signing takes longer than its own time limit.
 func (c *Client) PresignGetWithTTL(ctx context.Context, s3Key string, ttl time.Duration) (string, error) {
 	if ttl < time.Second || ttl > 15*time.Minute {
 		if tracing.RedactIdentifiers(ctx) {
@@ -165,7 +170,9 @@ func (c *Client) PresignGetWithTTL(ctx context.Context, s3Key string, ttl time.D
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	req, err := c.presigner.PresignGetObject(ctx, &s3.GetObjectInput{
+	signCtx, cancel := context.WithTimeout(ctx, presignTimeout)
+	defer cancel()
+	req, err := c.presigner.PresignGetObject(signCtx, &s3.GetObjectInput{
 		Bucket:                     &c.bucket,
 		Key:                        &s3Key,
 		ResponseContentDisposition: &disposition,
