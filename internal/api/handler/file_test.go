@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/store/postgres"
@@ -200,4 +202,19 @@ func TestFileHandlerAcceptsEveryUUIDSpellingOnPostgreSQL(t *testing.T) {
 			require.Contains(t, rec.Body.String(), "no file stored for this document")
 		})
 	}
+}
+
+func TestScopedFileReportsASigningTimeLimit(t *testing.T) {
+	owner := domain.Principal{ID: uuid.NewString(), TenantID: uuid.NewString()}
+	store := newScopedMockStore(owner)
+	id, key := uuid.NewString(), "documents/report.pdf"
+	store.docs[id] = &scopedMemoryEntry{owner: owner, s3Key: &key, summary: domain.DocumentSummary{ID: id, Status: "completed"}}
+	audit := &auditMock{}
+	signer := &expiringSignerSpy{err: fmt.Errorf("s3: presign failed: %w", context.DeadlineExceeded)}
+	rec := serveScoped(FileHandler(store, signer, WithScopedFile(), WithFileAudit(audit)), http.MethodGet, "/documents/"+id+"/file", &owner, time.Now().Add(time.Minute))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.JSONEq(t, `{"error":"internal","message":"failed to generate download URL"}`, rec.Body.String())
+	require.Len(t, audit.events, 1)
+	require.Equal(t, "error", audit.events[0].Outcome)
+	require.Equal(t, "presign_failed", audit.events[0].Reason)
 }
