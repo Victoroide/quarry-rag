@@ -4,6 +4,17 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+### Upgrade from 0.3.0
+
+This release has no migrations and no new settings. Deploy the new version over 0.3.0; going back to 0.3.0 needs no database change.
+
+- **Clients:** a `503` `upstream_throttled` answer can now carry a `Retry-After` of up to 120 seconds instead of always 2. Check that clients and proxies accept a wait of that length.
+- **Ingestion alerts:** when an OpenAI-compatible embedding server asks for a long wait, a document can stay unfinished for up to about four hours with the default `INGEST_MAX_ATTEMPTS` before it is marked `failed`, instead of about 80 seconds. Adjust alerts that expect a quick failure.
+- **`local` queries:** the order of the results and, at a low `max_chunks`, the chunks they contain can differ from 0.3.0.
+- **Stored documents:** fixes to extraction and chunking apply only to newly ingested documents. To replace a DOC, Markdown or HTML document affected by an entry under Fixed, upload it with a new `document_id` and delete the old document once the new one has completed.
+
 ### Documentation
 
 - State in the API reference that reranking can leave the routed document out of the synthesis context of a `LOCAL` query.
@@ -15,6 +26,7 @@ Notable changes are grouped by release.
 - A query that answers `503` `upstream_throttled` forwards the wait that an OpenAI-compatible provider asks for in `Retry-After`, from 2 to 120 seconds, instead of always 2. Bedrock errors and providers that name no wait keep 2, and a streamed query that has already started reports the error without a wait, as before.
 - Explicit `local` requests and legacy `LOCAL` routes no longer repeat the vector search when `allowed_document_ids` names only the routed document and the search already covered it. A sparse document queried this way costs one vector search less; the results stay the same.
 - With the grant catalog on pgvector, the check that a principal can read any document, and the count that decides between exact and index search, stop as soon as they have their answer. Principals who can read many documents wait less.
+- Updated root Go module dependencies (AWS SDK v2 clients v1.49.1, `github.com/aws/smithy-go` v1.29.0, MCP Go SDK v1.9.1, `github.com/moby/moby/client` v0.6.4, `moby/api` v1.57.1, `golang.org/x/net` v0.65.0, `golang.org/x/text` v0.45.0, `google.golang.org/grpc` v1.86.0 and `go.opentelemetry.io/proto/otlp` v1.12.0) and `tools/diagrams` (`golang.org/x/image` v0.49.0), and updated the `github/codeql-action` pin to v4.39.7.
 
 ### Fixed
 
