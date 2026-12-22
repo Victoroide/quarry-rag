@@ -22,6 +22,10 @@ func (throttled) Unwrap() error { return ErrUpstreamThrottled }
 // or zero when it named none. The text is that of ErrUpstreamThrottled.
 func UpstreamThrottled(wait time.Duration) error { return throttled{max(0, wait)} }
 
+// ModelThrottled marks err with ErrUpstreamThrottled, without a wait and without
+// changing its text.
+func ModelThrottled(err error) error { return classified{err, ErrUpstreamThrottled} }
+
 // ThrottledWait returns the wait a provider asked for in err, or zero.
 func ThrottledWait(err error) time.Duration {
 	var t throttled

@@ -381,6 +381,7 @@ func TestBedrockThrottled(t *testing.T) {
 		{"plain", errors.New("plain"), false},
 		{"deadline", context.DeadlineExceeded, false},
 		{"throttling", coded("ThrottlingException"), true},
+		{"short throttling code at 400", response(400, coded("Throttling")), true},
 		{"quota", coded("ServiceQuotaExceededException"), true},
 		{"too many requests", coded("TooManyRequestsException"), true},
 		{"model not ready", coded("ModelNotReadyException"), true},

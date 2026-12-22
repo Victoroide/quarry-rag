@@ -23,23 +23,30 @@ func TestBedrockEmbeddingRejections(t *testing.T) {
 		code     string
 		message  string
 		rejected bool
+		// throttled is true for a limit that passes, which ingestion waits for.
+		throttled bool
 		// profileCause is what a profile turns the provider error into, if anything.
 		profileCause error
 	}{
-		{400, "ValidationException", private, true, nil},
-		{400, "ValidationException", "Too many input tokens. Max input tokens: 4", true, domain.ErrEmbeddingModelLimit},
-		{401, "UnrecognizedClientException", private, true, nil},
-		{403, "AccessDeniedException", private, true, domain.ErrEmbeddingDenied},
-		{403, "", private, true, nil},
-		{404, "ResourceNotFoundException", private, true, nil},
-		{400, "ServiceQuotaExceededException", private, false, nil},
-		{400, "ThrottlingException", private, false, nil},
-		{429, "ThrottlingException", private, false, nil},
-		{408, "ModelTimeoutException", private, false, nil},
-		{409, "ConflictException", private, false, nil},
-		{424, "ModelErrorException", private, false, nil},
-		{500, "InternalServerException", private, false, nil},
-		{503, "ServiceUnavailableException", private, false, nil},
+		{400, "ValidationException", private, true, false, nil},
+		{400, "ValidationException", "Too many input tokens. Max input tokens: 4", true, false, domain.ErrEmbeddingModelLimit},
+		{401, "UnrecognizedClientException", private, true, false, nil},
+		{403, "AccessDeniedException", private, true, false, domain.ErrEmbeddingDenied},
+		{403, "", private, true, false, nil},
+		{404, "ResourceNotFoundException", private, true, false, nil},
+		{400, "ServiceQuotaExceededException", private, false, true, nil},
+		{400, "ThrottlingException", private, false, true, nil},
+		{400, "Throttling", private, false, true, nil},
+		{429, "ThrottlingException", private, false, true, nil},
+		{408, "ModelTimeoutException", private, false, false, nil},
+		{409, "ConflictException", private, false, false, nil},
+		{424, "ModelErrorException", private, false, false, nil},
+		{500, "InternalServerException", private, false, false, nil},
+		{503, "ServiceUnavailableException", private, false, true, nil},
+		{429, "ModelNotReadyException", private, false, true, nil},
+		{429, "TooManyRequestsException", private, false, true, nil},
+		{429, "", private, false, true, nil},
+		{503, "", private, false, true, nil},
 	} {
 		for _, withProfile := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/%s/profile=%t", tc.status, tc.code, withProfile), func(t *testing.T) {
@@ -61,6 +68,8 @@ func TestBedrockEmbeddingRejections(t *testing.T) {
 				require.Equal(t, int32(1), calls.Load())
 				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrEmbeddingRejected), "%v", err)
 				require.Equal(t, tc.rejected, errors.Is(err, domain.ErrModelRejected), "%v", err)
+				require.Equal(t, tc.throttled, errors.Is(err, domain.ErrUpstreamThrottled), "%v", err)
+				require.Equal(t, !tc.rejected && !tc.throttled, errors.Is(err, domain.ErrModelFailed), "%v", err)
 				require.NotErrorIs(t, err, domain.ErrEmbeddingInputRefused, "Bedrock decides by its error code")
 				if withProfile && tc.profileCause != nil {
 					// The profile hides the provider's response, and the mark does not bring it back.
@@ -76,6 +85,9 @@ func TestBedrockEmbeddingRejections(t *testing.T) {
 					require.Equal(t, tc.code, apiErr.ErrorCode())
 				}
 				require.NotContains(t, err.Error(), "model provider rejected")
+				var operation *smithy.OperationError
+				require.ErrorAs(t, err, &operation)
+				require.Equal(t, "embedder: invoke model: "+operation.Error(), err.Error(), "the marks do not change the reason of a document")
 			})
 		}
 	}
