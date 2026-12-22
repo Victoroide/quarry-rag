@@ -13,8 +13,7 @@ import (
 	"unicode"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
-
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 type pdfExtractor struct{}

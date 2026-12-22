@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 // Font widths in em.

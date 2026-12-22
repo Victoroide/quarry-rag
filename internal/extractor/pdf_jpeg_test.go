@@ -9,8 +9,8 @@ import (
 	"io"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
-	"github.com/ledongthuc/pdf"
 	"github.com/stretchr/testify/require"
 )
 

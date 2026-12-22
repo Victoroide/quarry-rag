@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 const (
