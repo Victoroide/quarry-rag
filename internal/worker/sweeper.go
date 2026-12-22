@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -156,6 +155,7 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepReport, error) {
 			report.BudgetRemaining = remaining
 			return report, err
 		}
+		claimed := time.Now()
 		task, err := s.store.ClaimVectorCleanup(ctx, s.opts.Owner, s.opts.Lease, s.opts.DrainDelay)
 		if err != nil {
 			report.BudgetRemaining = remaining
@@ -165,7 +165,7 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepReport, error) {
 			break
 		}
 		report.TasksClaimed++
-		keepGoing, taskErr := s.runTask(ctx, *task, &remaining, &report)
+		keepGoing, taskErr := s.runTask(ctx, *task, claimed, &remaining, &report)
 		if taskErr != nil {
 			report.BudgetRemaining = remaining
 			return report, taskErr
@@ -178,62 +178,41 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepReport, error) {
 	return report, nil
 }
 
-func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask, remaining *int, report *SweepReport) (bool, error) {
-	taskCtx, cancelTask := context.WithCancelCause(parent)
-	defer cancelTask(nil)
-	leaseCtx, cancelLease := context.WithCancelCause(parent)
-	hbDone, hbStop := make(chan struct{}), make(chan struct{})
-	defer func() { close(hbStop); cancelLease(nil); <-hbDone }()
-	go func() {
-		defer close(hbDone)
-		interval := max(s.opts.Lease/3, time.Millisecond)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-leaseCtx.Done():
-				return
-			case <-hbStop:
-				return
-			case <-ticker.C:
-				ok, err := s.store.RenewVectorCleanup(leaseCtx, task, s.opts.Lease)
-				if err != nil {
-					logCleanupError(leaseCtx, "renew vector cleanup lease", task, err)
-				}
-				if err != nil || !ok {
-					cancelLease(errLeaseLost)
-					cancelTask(errLeaseLost)
-					return
-				}
-			}
-		}
-	}()
+func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask, claimed time.Time, remaining *int, report *SweepReport) (bool, error) {
+	// The renewals run next to the loop below, which moves the offset of its own copy.
+	renewed := task
+	taskCtx, held := holdLease(parent, s.opts.Lease, claimed, func(ctx context.Context) (bool, error) {
+		return s.store.RenewVectorCleanup(ctx, renewed, s.opts.Lease)
+	}, func(ctx context.Context, err error) {
+		logCleanupError(ctx, slog.LevelWarn, "renew vector cleanup lease", renewed, err)
+	})
+	defer held.drop()
 
 	for task.NextOffset < len(task.VectorIDs) && *remaining > 0 {
 		if err := taskCtx.Err(); err != nil {
-			return s.handleTaskInterruption(parent, taskCtx, task)
+			return s.handleTaskInterruption(parent, held, task)
 		}
 		end := min(len(task.VectorIDs), task.NextOffset+min(s.opts.PageSize, *remaining))
 		page := task.VectorIDs[task.NextOffset:end]
 		if err := s.vectors.DeleteVectorIDs(taskCtx, task.VectorNamespace, page); err != nil {
-			if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-				s.recordCleanupMetric("lease_lost")
+			if held.over() {
+				s.endWithLease(parent, held, task)
 				return false, nil
 			}
 			if parent.Err() != nil {
-				s.releaseTask(parent, task)
+				s.releaseTask(parent, held, task)
 				return false, parent.Err()
 			}
-			s.deferOnError(parent, task, task.State, err.Error(), report)
+			s.deferOnError(parent, held, task, task.State, err.Error(), report)
 			return false, nil
 		}
 		ok, err := s.store.AdvanceVectorCleanup(taskCtx, task, end)
 		if err != nil {
-			if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-				s.recordCleanupMetric("lease_lost")
+			if held.over() {
+				s.endWithLease(parent, held, task)
 				return false, nil
 			}
-			s.releaseTask(parent, task)
+			s.releaseTask(parent, held, task)
 			return false, err
 		}
 		if !ok {
@@ -247,18 +226,18 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 	}
 
 	if task.NextOffset < len(task.VectorIDs) {
-		s.releaseTask(parent, task)
+		s.releaseTask(parent, held, task)
 		return false, nil
 	}
 
 	if task.State == "pending" && s.opts.ConvergenceDelay > 0 {
 		ok, err := s.store.DeferVectorCleanup(taskCtx, task, "verifying", s.opts.ConvergenceDelay, 0, "")
 		if err != nil {
-			if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-				s.recordCleanupMetric("lease_lost")
+			if held.over() {
+				s.endWithLease(parent, held, task)
 				return false, nil
 			}
-			s.releaseTask(parent, task)
+			s.releaseTask(parent, held, task)
 			return false, err
 		}
 		if !ok {
@@ -272,15 +251,15 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 
 	present, checkedAll, checkErr := s.findResidualVectors(taskCtx, task)
 	if checkErr != nil {
-		if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-			s.recordCleanupMetric("lease_lost")
+		if held.over() {
+			s.endWithLease(parent, held, task)
 			return false, nil
 		}
 		if parent.Err() != nil {
-			s.releaseTask(parent, task)
+			s.releaseTask(parent, held, task)
 			return false, parent.Err()
 		}
-		s.deferOnError(parent, task, task.State, checkErr.Error(), report)
+		s.deferOnError(parent, held, task, task.State, checkErr.Error(), report)
 		return false, nil
 	}
 
@@ -303,8 +282,8 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 		delay := sweepBackoff(task.Attempts, s.opts.RetryBaseDelay, s.opts.RetryMaxDelay)
 		ok, err := s.store.DeferVectorCleanup(taskCtx, task, "unresolved", delay, 0, msg)
 		if err != nil {
-			if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-				s.recordCleanupMetric("lease_lost")
+			if held.over() {
+				s.endWithLease(parent, held, task)
 				return false, nil
 			}
 			return false, err
@@ -326,15 +305,15 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 	}
 
 	if !checkedAll {
-		s.releaseTask(parent, task)
+		s.releaseTask(parent, held, task)
 		return false, nil
 	}
 
 	if !s.opts.HasWriteFence && task.State == "unresolved" && task.ConvergenceChecks < 1 && s.opts.ConvergenceDelay > 0 {
 		ok, err := s.store.DeferVectorCleanup(taskCtx, task, "verifying", s.opts.ConvergenceDelay, task.ConvergenceChecks+1, "")
 		if err != nil {
-			if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-				s.recordCleanupMetric("lease_lost")
+			if held.over() {
+				s.endWithLease(parent, held, task)
 				return false, nil
 			}
 			return false, err
@@ -350,8 +329,8 @@ func (s *Sweeper) runTask(parent context.Context, task domain.VectorCleanupTask,
 
 	ok, err := s.store.CompleteVectorCleanup(taskCtx, task)
 	if err != nil {
-		if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-			s.recordCleanupMetric("lease_lost")
+		if held.over() {
+			s.endWithLease(parent, held, task)
 			return false, nil
 		}
 		return false, err
@@ -405,30 +384,37 @@ func (s *Sweeper) findResidualVectors(ctx context.Context, task domain.VectorCle
 	return present, true, nil
 }
 
-func (s *Sweeper) handleTaskInterruption(parent, taskCtx context.Context, task domain.VectorCleanupTask) (bool, error) {
-	if errors.Is(context.Cause(taskCtx), errLeaseLost) {
-		s.recordCleanupMetric("lease_lost")
+func (s *Sweeper) handleTaskInterruption(parent context.Context, held *lease, task domain.VectorCleanupTask) (bool, error) {
+	if held.over() {
+		s.endWithLease(parent, held, task)
 		return false, nil
 	}
-	s.releaseTask(parent, task)
+	s.releaseTask(parent, held, task)
 	return false, parent.Err()
 }
 
-func (s *Sweeper) releaseTask(parent context.Context, task domain.VectorCleanupTask) {
-	relCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+// endWithLease records a cleanup that its lease ended.
+func (s *Sweeper) endWithLease(ctx context.Context, held *lease, task domain.VectorCleanupTask) {
+	s.recordCleanupMetric("lease_lost")
+	level, reason := held.ending()
+	logCleanupError(ctx, level, "vector cleanup ended with its lease", task, reason)
+}
+
+func (s *Sweeper) releaseTask(parent context.Context, held *lease, task domain.VectorCleanupTask) {
+	relCtx, cancel := held.stateContext(parent)
 	defer cancel()
 	if err := s.store.ReleaseVectorCleanup(relCtx, task); err != nil {
-		logCleanupError(relCtx, "release vector cleanup lease", task, err)
+		logCleanupError(relCtx, slog.LevelError, "release vector cleanup lease", task, err)
 	}
 }
 
-func (s *Sweeper) deferOnError(parent context.Context, task domain.VectorCleanupTask, state, message string, report *SweepReport) {
+func (s *Sweeper) deferOnError(parent context.Context, held *lease, task domain.VectorCleanupTask, state, message string, report *SweepReport) {
 	delay := sweepBackoff(task.Attempts, s.opts.RetryBaseDelay, s.opts.RetryMaxDelay)
-	deferCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	deferCtx, cancel := held.stateContext(parent)
 	defer cancel()
 	ok, err := s.store.DeferVectorCleanup(deferCtx, task, state, delay, 0, message)
 	if err != nil {
-		logCleanupError(deferCtx, "defer vector cleanup", task, err)
+		logCleanupError(deferCtx, slog.LevelError, "defer vector cleanup", task, err)
 		return
 	}
 	if !ok {
@@ -455,10 +441,10 @@ func sweepBackoff(attempts int, base, maxDelay time.Duration) time.Duration {
 	return delay + time.Duration(rand.Int64N(int64(time.Second)+1)) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
 }
 
-func logCleanupError(ctx context.Context, message string, task domain.VectorCleanupTask, err error) {
+func logCleanupError(ctx context.Context, level slog.Level, message string, task domain.VectorCleanupTask, err error) {
 	if tracing.RedactIdentifiers(ctx) {
-		slog.ErrorContext(ctx, message, "error", tracing.ErrorForTelemetry(ctx, err))
+		slog.Log(ctx, level, message, "error", tracing.ErrorForTelemetry(ctx, err))
 		return
 	}
-	slog.ErrorContext(ctx, message, "revision_id", task.RevisionID, "error", err)
+	slog.Log(ctx, level, message, "revision_id", task.RevisionID, "error", err)
 }
