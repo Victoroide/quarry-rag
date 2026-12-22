@@ -16,7 +16,7 @@ import (
 
 const (
 	rawMetadataLimit     = 393216
-	metadataLimitMessage = "metadata exceeds maximum size of 65536 bytes"
+	metadataSizeMessage  = "metadata exceeds maximum size of 65536 bytes"
 	fileNameLimitMessage = "file name exceeds maximum size of 1024 bytes"
 )
 
@@ -80,7 +80,7 @@ func TestRawMetadataLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ingestInBothModes(t, metadataRequest(tc.form, tc.prefix, tc.raw), func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, authorized int) {
 				if tc.refused {
-					requireLimitMessage(t, rec, metadataLimitMessage)
+					requireLimitMessage(t, rec, metadataSizeMessage)
 					require.Empty(t, accepted)
 					require.Zero(t, authorized)
 					return
@@ -174,7 +174,7 @@ func TestMetadataLimitIncludesTheFileName(t *testing.T) {
 			}
 			ingestInBothModes(t, request, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, authorized int) {
 				if tc.refused {
-					requireLimitMessage(t, rec, metadataLimitMessage)
+					requireLimitMessage(t, rec, metadataSizeMessage)
 					require.Empty(t, accepted)
 					require.Zero(t, authorized)
 					return

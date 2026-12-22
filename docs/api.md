@@ -681,7 +681,8 @@ Optional query parameters:
 | `include_incarnation` | bool | Send a single literal `true` to include the incarnation in each summary |
 | `include_index_visibility` | bool | Send a single literal `true` to include the index visibility observation in each summary |
 | `include_pdf_coverage` | bool | Send a single literal `true` to include recorded PDF coverage in each summary. Can be combined with `include_incarnation` |
-| `limit` | int | Page size from 1 to 1000 |
+| `include_metadata` | bool | Send a single literal `true` to include the stored [metadata](#document-metadata) in each summary |
+| `limit` | int | Page size from 1 to 1000, or from 1 to 100 with `include_metadata` |
 
 Without pagination parameters, PostgreSQL streams the full listing without buffering every row. The response writes `documents` before `count`; an empty listing is `{"documents":[],"count":0}`. If a stream fails after it begins, its JSON is incomplete; discard the partial result and retry. Stores without summary support retain the reference listing and return an empty array when no documents exist.
 
@@ -693,7 +694,7 @@ Response fields (200 OK):
 |---|---|---|
 | `count` | int | Number of documents returned in this response |
 | `documents` | array | Document summaries; always an array, including when empty |
-| `next_after` | string or null | Present for paginated responses; last UUID when the page contains `limit` documents, otherwise null |
+| `next_after` | string or null | Present for paginated responses; last UUID when the page contains `limit` documents, or any document with `include_metadata`; otherwise null |
 
 Use `next_after` as the next request's `after` value and keep the same `limit` and `collection`. A full final page may lead to one empty page before `next_after` becomes null. Each request reads the current inventory; concurrent ingestion and deletion can change later pages.
 
@@ -713,6 +714,7 @@ Document summary fields:
 | `index_visibility` | string | Opt-in evidence recorded for indexing during ingestion |
 | `index_visibility_observed_at` | string | RFC 3339 timestamp included with a recorded observation when opted in |
 | `last_error` | string | Last ingestion error, included only for failed documents when recorded |
+| `metadata` | object | Opt-in [stored metadata](#document-metadata) |
 | `pdf_coverage` | string | Opt-in coverage (`pending`, `complete`, `partial`, or `failed`) from [mixed PDF OCR](#mixed-pdf-ocr) or [PDF layout analysis](#pdf-layout-analysis) |
 | `s3_key` | string | S3 object key for the original upload, omitted when no original was stored |
 | `status` | string | Ingestion state: `processing`, `completed` or `failed` |
@@ -735,7 +737,7 @@ Error Status Codes:
 
 | Status | Error Category | Condition |
 |---|---|---|
-| `400 Bad Request` | `validation` | Invalid `limit`, `after` or `collection`; duplicate pagination or `collection` parameters; `after` without `limit`; or a malformed query string |
+| `400 Bad Request` | `validation` | Invalid `limit`, `after`, `collection` or [`include_metadata`](#document-metadata) request; duplicate pagination or `collection` parameters; `after` without `limit`; or a malformed query string |
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
 | `500 Internal Server Error` | `internal` | Database query failure |
@@ -751,20 +753,28 @@ curl 'localhost:8081/documents?limit=100&after=8a3e792c-5df6-4b6e-a612-4f7db4959
   -H "X-Service-Token: dev-token"
 ```
 
+#### Document metadata
+
+`include_metadata=true` adds the metadata object stored in PostgreSQL and can be combined with the other `include_` parameters. The listing requires `limit` from 1 to 100, so the unpaginated form never returns metadata. A page ends once its metadata text reaches 8 MiB, so it can hold fewer than `limit` documents; follow `next_after` until it is null.
+
+The service sets `doc_type` on every ingested document and `source_file` on file uploads, replacing caller values under the same names. The object is `{}` when nothing is stored. Key order and duplicate keys are not preserved. Ingestion reads numbers as 64-bit floating point, so an integer beyond 2^53 can change; send long identifiers as strings.
+
+In grants mode, both routes answer 400 `include_metadata is unavailable with AUTHZ_MODE=grants`.
+
 ---
 
 ### GET /documents/{doc_id}
 
-Returns one document summary with the fields described above. Poll this endpoint after ingestion to observe completion or failure. Document content and caller metadata are excluded.
+Returns one document summary with the fields described above. Poll this endpoint after ingestion to observe completion or failure. Document content is excluded, and metadata is returned only on request.
 
 - **Auth**: Required (`X-Service-Token`)
 - **Response**: The document summary object (200 OK)
 
-Use `include_incarnation=true`, `include_index_visibility=true` and `include_pdf_coverage=true` as for [inventory](#get-documents). The Go client reads any combination with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, use `ListOptions.IncludePDFCoverage` with either list method. The MCP tools `quarry_get_document` and `quarry_list_documents` accept all three as arguments. Older servers may omit these optional fields.
+Use `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_coverage=true` and `include_metadata=true` as for [inventory](#get-documents). The Go client reads any combination of the first three with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, use `ListOptions.IncludePDFCoverage` with either list method. The MCP tools `quarry_get_document` and `quarry_list_documents` accept the first three as arguments. Older servers may omit these optional fields.
 
 | Status | Error Category | Condition |
 |---|---|---|
-| `400 Bad Request` | `validation` | `doc_id` is not a UUID |
+| `400 Bad Request` | `validation` | `doc_id` is not a UUID, or `include_metadata` is requested in grants mode |
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode |
 | `404 Not Found` | `not_found` | The document does not exist or its [deletion](#checkpointed-deletion) has begun |

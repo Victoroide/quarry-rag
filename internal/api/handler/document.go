@@ -423,8 +423,18 @@ func ListDocumentsHandler(cs domain.ChunkStore, opts ...DocumentListOption) http
 			return
 		}
 		projection := documentSummaryOptions(query)
-		if lister, ok := selectDocumentLister(cs, projection.incarnation); ok {
+		if projection.metadata {
+			if _, valid := pageLimit(query, maxMetadataPageLimit); !valid {
+				writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", metadataLimitMessage)
+				return
+			}
+		}
+		if lister, ok := selectDocumentLister(cs, projection); ok {
 			listDocumentSummaries(w, r, lister, query, collection, projection)
+			return
+		}
+		if projection.metadata {
+			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "document metadata is unavailable")
 			return
 		}
 		if projection.incarnation {
