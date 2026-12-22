@@ -285,6 +285,78 @@ jobs:
           docker buildx build --builder "$BUILDER" --target verify-runtime \
             --build-context "runtime-output=$RUNNER_TEMP/runtime-image" \
             --output type=cacheonly --progress plain .
+      - name: Check local Compose stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "local Compose check failed at line $LINENO" >&2' ERR
+          project="quarry-local-ci"
+          env_file="$RUNNER_TEMP/local.env"
+          no_token_env="$RUNNER_TEMP/no-token.env"
+          no_password_env="$RUNNER_TEMP/no-password.env"
+          password=$(openssl rand -hex 24)
+          token=$(openssl rand -hex 32)
+          printf 'QUARRY_POSTGRES_PASSWORD=%s\n' "$password" > "$no_token_env"
+          printf 'QUARRY_SERVICE_TOKEN=%s\n' "$token" > "$no_password_env"
+          printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$password" "$token" > "$env_file"
+          if err=$(docker compose -f docker-compose.local.yml --env-file "$no_token_env" -p "$project" config 2>&1); then
+            echo "expected compose to fail without QUARRY_SERVICE_TOKEN" >&2
+            exit 1
+          fi
+          grep -q 'QUARRY_SERVICE_TOKEN' <<< "$err"
+          if err=$(docker compose -f docker-compose.local.yml --env-file "$no_password_env" -p "$project" config 2>&1); then
+            echo "expected compose to fail without QUARRY_POSTGRES_PASSWORD" >&2
+            exit 1
+          fi
+          grep -q 'QUARRY_POSTGRES_PASSWORD' <<< "$err"
+          stopped=0
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              docker compose -f docker-compose.local.yml --env-file "$env_file" -p "$project" logs --no-color || true
+            fi
+            if [ "$stopped" -eq 0 ]; then
+              docker compose -f docker-compose.local.yml --env-file "$env_file" -p "$project" down -v || true
+            fi
+            rm -f "$env_file" "$no_token_env" "$no_password_env"
+          }
+          trap cleanup EXIT
+          docker compose -f docker-compose.local.yml --env-file "$env_file" -p "$project" up --build -d --wait
+          app_cid=$(docker compose -f docker-compose.local.yml --env-file "$env_file" -p "$project" ps -q app)
+          db_cid=$(docker compose -f docker-compose.local.yml --env-file "$env_file" -p "$project" ps -q db)
+          test "$(docker port "$app_cid")" = "8081/tcp -> 127.0.0.1:8081"
+          test -z "$(docker port "$db_cid")"
+          ready_code=$(curl -sS -o /dev/null -w '%{http_code}' 127.0.0.1:8081/readyz)
+          test "$ready_code" = "200"
+          unauth_code=$(curl -sS -o /dev/null -w '%{http_code}' 127.0.0.1:8081/documents)
+          test "$unauth_code" = "401"
+          text="Quarry stores records across replicated partitions for fault tolerance."
+          doc_id=$(curl -fsS -X POST 127.0.0.1:8081/ingest \
+            -H "X-Service-Token: $token" \
+            -H 'Content-Type: application/json' \
+            -d "{\"content\":\"$text\",\"doc_type\":\"technical_spec\"}" |
+            jq -er '.document_id')
+          doc_status=""
+          for _ in $(seq 1 30); do
+            doc_status=$(curl -fsS "127.0.0.1:8081/documents/$doc_id" -H "X-Service-Token: $token" | jq -er '.status')
+            if [ "$doc_status" = "completed" ]; then
+              break
+            fi
+            if [ "$doc_status" = "failed" ]; then
+              echo "document ingestion failed" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          test "$doc_status" = "completed"
+          chunks=$(curl -fsS -X POST 127.0.0.1:8081/query \
+            -H "X-Service-Token: $token" \
+            -H 'Content-Type: application/json' \
+            -d "{\"query\":\"$text\",\"mode\":\"auto\"}" |
+            jq -er '.scored_chunks | length')
+          test "$chunks" -ge 1
+          docker compose -f docker-compose.local.yml --env-file "$env_file" -p "$project" down -v
+          stopped=1
 
   docker-stages:
     name: Build Docker ${{ matrix.stage }} stage
