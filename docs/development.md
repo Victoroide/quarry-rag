@@ -1,6 +1,6 @@
 # Development
 
-For contribution guidelines, environment setup, Conventional Commits formatting, and pull request procedures, refer to CONTRIBUTING.md. For vulnerability reporting procedures, refer to SECURITY.md.
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for environment setup, commits and pull requests, and [SECURITY.md](../SECURITY.md) for vulnerability reporting.
 
 ---
 
@@ -11,22 +11,20 @@ For contribution guidelines, environment setup, Conventional Commits formatting,
   <img alt="Repository layout, from the directory listing to depth three. client/ Go client for the HTTP API. cmd/ Executable entry points. cmd/quarry-mcp/ Local MCP server over stdio. cmd/server/ Wiring and graceful shutdown. docs/ Service documentation. docs/diagrams/ Architecture, schema and layout. docs/diagrams/src/ Diagram placement sources. internal/ Private service packages. internal/api/ HTTP router. internal/api/handler/ Request handlers. internal/api/middleware/ Authentication, logs and metrics. internal/awsconf/ AWS credentials and retry policy. internal/chunker/ Text windows and fingerprints. internal/citationsupport/ Citation verifier. internal/cleanup/ Document deletion across stores. internal/config/ Configuration and validation. internal/credential/ Token files and JWT parsing. internal/domain/ Shared types and interfaces. internal/embedder/ Titan V2 and offline embeddings. internal/embeddinginput/ Model input profiles. internal/evaluation/ Versioned corpus and evidence labels. internal/extractor/ File parsing and process isolation. internal/llm/ Answer routing and Converse. internal/logctx/ Request log attributes. internal/metrics/ Prometheus text metrics. internal/ocr/ Asynchronous PDF text detection. internal/pipeline/ Ingestion and query stages. internal/retriever/ LOCAL and GLOBAL retrieval. internal/store/ Storage adapters. internal/store/memory/ Offline vector index. internal/store/pinecone/ Hosted vector index. internal/store/postgres/ Documents, chunks and durable jobs. internal/store/s3/ Original files and signed downloads. internal/subjectauth/ Delegated access token verification. internal/testutil/ Test support. internal/testutil/docxtest/ Word package fixtures. internal/testutil/grantse2e/ Grants integration fixtures. internal/testutil/pgtest/ Disposable test databases. internal/testutil/pineconetest/ Pinecone test transport. internal/textutil/ Unicode normalization. internal/tracing/ OpenTelemetry export and span helpers. internal/wordprocessingml/ Word schema identifiers. internal/worker/ Leased ingestion and retry handling. scripts/ Operational commands. scripts/citationsupport/ Calibration. scripts/cleanup/ Delete selected documents. scripts/document-sets/ Create subject-bound sets. scripts/evidenceeval/ Scoped evidence and visibility checks. scripts/fuzz/ Discover and exercise Go fuzz targets. scripts/grant-catalog/ Import tenant grants. scripts/langeval/ Answer language and latency checks. scripts/postgres-durability/ Writer journal checks. scripts/reconcile/ Find and remove orphan vectors. scripts/reindex/ Stage and verify vector generations. scripts/simulate/ Exercise the service API. scripts/validate/ Check retrieval behavior. test/ Service test suites. test/integration/ Database and API integration. test/smoke/ Opt-in live service checks. test/unit/ Package behavior checks. tools/ Repository tools. tools/diagrams/ Vector image sources and checks. tools/diagrams/fonts/ Bundled typefaces and license. tools/imagecheck/ Runtime image and license verification. The highlight follows cmd/server, internal/api, internal/pipeline, internal/retriever, internal/llm and internal/store." src="diagrams/repository-layout-light.svg">
 </picture>
 
-The tree includes directories containing tracked files through depth three and omits `.git`, `.github`, `vendor` and `testdata`. The highlight follows the request path through the entry point, API, pipeline, retrieval, answer synthesis and storage packages.
+The tree lists directories with tracked files through depth three and omits `.git`, `.github`, `vendor` and `testdata`. The highlight traces the request path through the entry point, API, pipeline, retrieval, synthesis and storage packages.
 
-Regenerate and check the images after changing routes, schema or tracked directories:
+Regenerate and check the diagrams after changing routes, schema or tracked directories:
 
 ```sh
 make diagrams
 make diagrams-check
 ```
 
-Placement is recorded in `docs/diagrams/src/`, with content and validation in `tools/diagrams/`. Each placement file contains one JSON object with unique member names at every level. The generator rejects unknown fields. The checks cover source drift, geometry, text, contrast and reproducible output. The outlined images respect the reader's reduced-motion preference.
+Placement files live under `docs/diagrams/src/`, with content and validation in `tools/diagrams/`. Each placement file holds one JSON object with unique member names at every level, and the generator rejects unknown fields. Checks verify source drift, geometry, text, contrast and reproducible output. Outlined images respect the reader's reduced-motion preference.
 
 ---
 
 ## Test Suites
-
-The tests are organized into four suites:
 
 Host targets mirror the full validation path:
 
@@ -37,66 +35,102 @@ make test
 make ci
 ```
 
-`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without requiring a nested Docker daemon. Every vet, lint, race-suite and vulnerability-scan command in the Makefile, the CI workflow and the Dockerfile, and the package builds in the CI and CodeQL workflows, name each root-module package that `./...` skips (directories beginning with `.` or `_`), such as `.github/scripts/testreport`, and a unit test fails when one is missing. The same rule covers every command block and checklist item (including `shell` and `zsh` blocks and plain items nested under a checklist item; a `console` block, an indented code block, an HTML `pre` block, a code block inside a block quote, an HTML comment without its `-->` and an HTML tag left open are refused) in the checks of `CONTRIBUTING.md` and the pull request template and every module-wide command quoted under Test Suites in this guide; it follows `make` targets through their recipes and requires `-race -count=1` on a quoted `go test`; it sees through `time`, `env`, `nice`, `command`, `exec` and subshells, and refuses a gate command or `make` call that runs in the background with `&`, also inside a brace group, subshell, `if`, loop or `case` that `&` backgrounds, a `make` call that runs no recipe, such as `make -n`, that marks a file old or new with `-o`, `-W` or their long forms, that asks for more than 1,024 jobs, that reads makefile text with `--eval`, `-E` or `--temp-stdin`, or that uses an option or option value GNU make rejects, such as the ambiguous `make --q` or `make -j0`, or that sets, for itself or through the Makefile, a recipe or a workflow step, a variable make reads to choose its options, makefiles, shell or recursive `make` command, such as `MAKEFLAGS=-n make vet` or `make SHELL=/bin/true vet` (a `SHELL`, `.SHELLFLAGS` or shell input named below that the Makefile assigns counts as a shell setting instead), or that sets one through `read`, `printf -v`, `getopts`, `for`, `${NAME:=value}` or `${!NAME:=value}`, or runs code the guard does not read before it: `eval`, `source`, `.`, a nameref, an `alias`, a `mapfile` callback or a `trap` on a condition other than `EXIT`. Each nested module, such as `tools/diagrams`, has the same rule for its CodeQL build and its CI vet, lint, test and vulnerability-scan commands, which may run through a step's working directory, `cd` or `go -C`. Root-module commands in the Makefile and the Dockerfile are resolved the same way, from the repository root for each recipe line and from the stage's `WORKDIR` for each `RUN`, after the `ONBUILD` instructions of the stage its `FROM` names, and a run step without a `shell` on a runner other than Ubuntu or macOS counts for no module. So does a command that runs in the background with `&`, and every command of a run step after one that writes `$GITHUB_ENV` other than with `echo` and a literal name. So does every command of a job whose container `options` hold an expression, name an env file or quote part of an option name or a variable name, because the variables they set are not known. So does a command whose shell may run other code first, run nothing at all or move a relative `cd`: one with `BASH_ENV`, `SHELLOPTS`, `BASHOPTS`, `CDPATH` or a `BASH_FUNC_` function set, or one whose workflow `shell`, Dockerfile `SHELL` or make `.SHELLFLAGS` passes options other than `-e`, `-u`, `-x`, `-v`, `-o` with `errexit`, `nounset`, `xtrace`, `verbose` or `pipefail` (alone or combined, after `-` or `+`), `--noprofile` and `--norc` before its script. The host suite checks that the build context includes the Go test files and repository files they name with literal paths. Add a `.dockerignore` exception when a test needs another file from `docs/`.
+`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without a nested Docker daemon.
+
+### Command Guard Rules
+
+Every vet, lint, race-suite and vulnerability-scan command in the Makefile, the CI workflow and the Dockerfile, and the package builds in the CI and CodeQL workflows, name each root-module package that `./...` skips (directories beginning with `.` or `_`), such as `.github/scripts/testreport`, and a unit test fails when one is missing.
+
+The same rule covers every command block and checklist item in the checks of `CONTRIBUTING.md`, the pull request template, and every module-wide command quoted under Test Suites in this guide:
+
+- Accepted forms include `shell` and `zsh` blocks and plain items nested under a checklist item. Refused forms are `console` blocks, indented code blocks, HTML `pre` blocks, code blocks inside block quotes, unclosed HTML comments (missing `-->`) and unclosed HTML tags.
+- The guard follows `make` targets through their recipes, requires `-race -count=1` on quoted `go test`, and sees through `time`, `env`, `nice`, `command`, `exec` and subshells.
+- It refuses any gate command or `make` call backgrounded with `&`, including inside a brace group, subshell, `if`, loop or `case` that `&` backgrounds.
+- It refuses `make` calls that run no recipe (such as `make -n`), mark a file old or new (`-o`, `-W` or their long forms), request over 1,024 jobs, read makefile text (`--eval`, `-E`, `--temp-stdin`), or pass options or values GNU make rejects (such as `make --q` or `make -j0`).
+- It refuses `make` calls that set a make control variable (for options, makefiles, shell or recursive `make`, such as `MAKEFLAGS=-n make vet` or `make SHELL=/bin/true vet`) on its own command line or environment, or through the Makefile, a recipe, a workflow step, `read`, `printf -v`, `getopts`, `for`, `${NAME:=value}` or `${!NAME:=value}`. A `SHELL`, `.SHELLFLAGS` or shell input assigned by the Makefile counts as a shell setting instead (the shell inputs are listed under [Module resolution and exclusions](#module-resolution-and-exclusions)).
+- It refuses commands that run unread code beforehand: `eval`, `source`, `.`, a nameref, an `alias`, a `mapfile` callback or a `trap` on any condition other than `EXIT`.
+
+#### Module resolution and exclusions
+
+Nested modules (such as `tools/diagrams`) follow the same rule for CodeQL builds and CI vet, lint, test and vulnerability-scan commands, resolved through a step's working directory, `cd` or `go -C`. Root-module commands in the Makefile and Dockerfile resolve from the repository root per recipe line and from the stage's `WORKDIR` per `RUN`, after any `ONBUILD` instructions from the stage's `FROM`.
+
+A command counts for no module when any of these apply:
+
+- It runs in a workflow step without a `shell` on a runner other than Ubuntu or macOS, or runs in the background with `&`.
+- It follows a command in the same run step that writes `$GITHUB_ENV` other than with `echo` and a literal name.
+- Its job container `options` contain an expression, name an env file, or quote part of an option or variable name, because resulting variables are unknown.
+- Its shell may run other code first, run nothing, or alter relative `cd`. This holds when `BASH_ENV`, `SHELLOPTS`, `BASHOPTS`, `CDPATH` or a `BASH_FUNC_` function is set. It also holds when its workflow `shell`, Dockerfile `SHELL` or make `.SHELLFLAGS` passes options before its script other than `-e`, `-u`, `-x`, `-v`, `-o` with `errexit`, `nounset`, `xtrace`, `verbose` or `pipefail` (alone or combined, after `-` or `+`), `--noprofile` and `--norc`.
+
+The host suite checks that the Docker build context includes Go test files and repository files referenced by literal paths. Add a `.dockerignore` exception when a test needs another file from `docs/`.
 
 ### 1. Unit Tests
 
-Unit tests cover domain functions, data parsing, HTTP behavior and pipeline logic using local implementations. They live beside the packages under `internal/` as well as in `test/unit/`. The short suite runs these tests and skips database-backed integration tests:
+Unit tests cover domain logic, parsing, HTTP behavior and pipeline stages using local implementations. They live beside the packages under `internal/` as well as in `test/unit/`. The short suite runs them:
 
 ```sh
 go test -short -race -count=1 ./... ./.github/scripts/testreport
 ```
 
-The `internal/api/handler` tests use `awaitSignal` to wait for asynchronous events up to the test deadline. The stream disconnect fixture waits for the provider to acknowledge readiness before canceling the client. Queue and health probe concurrency checks and the Pinecone attempt-deadline visibility check use `testing/synctest`, so their timers do not depend on runner speed; the visibility check serves requests through an in-memory transport.
-
-Tests that replace the default logger use `testutil.SetDefaultLogger` or `testutil.RestoreDefaultLogger`, which also restore the `log` package's writer and flags, and a unit test rejects direct swaps, including through a `log.Default()` value stored in a variable, struct field or function result anywhere in the same package, in test files and in the non-test files of test helper packages (the subpackages of `internal/testutil`, `test/`, and any file that imports `testing`). These tests must not run in parallel with tests that log.
-
-Packages whose tests load configuration call `testutil.ClearTelemetryEnv` from `TestMain`, which removes inherited `OTEL_` and `LANGSMITH_` variables, because configuration loading validates them and a container image build exports some of them to every step. A unit test requires the call in each package that calls `config.Load` or sets or reads one of those variables; tests that exercise the variables set them with `t.Setenv`.
+- `internal/api/handler` tests use `awaitSignal` to wait for asynchronous events up to the test deadline; the stream disconnect fixture waits for provider readiness before canceling the client.
+- Queue and health probe concurrency checks and the Pinecone attempt-deadline visibility check use `testing/synctest` so timers do not depend on runner speed; the visibility check uses an in-memory transport.
+- Tests replacing the default logger must use `testutil.SetDefaultLogger` or `testutil.RestoreDefaultLogger` (which also restore `log`'s writer and flags) and must not run in parallel with logging tests.
+- A unit test rejects direct swaps, including through a `log.Default()` value stored in a variable, struct field or function result anywhere in the same package, in test files and in the non-test files of test helper packages (the subpackages of `internal/testutil`, `test/`, and any file that imports `testing`).
+- Packages that call `config.Load` or read or set `OTEL_` or `LANGSMITH_` variables must call `testutil.ClearTelemetryEnv` from `TestMain`, enforced by a unit test. It removes inherited `OTEL_` and `LANGSMITH_` variables, because configuration loading validates them and a container image build exports some of them to every step. Tests that exercise the variables set them with `t.Setenv`.
 
 Scope of unit tests:
-- **Chat token counting (`internal/llm/chat_pretokenization_test.go`)**: Compares both `cl100k_base` and `o200k_base` split boundaries and per-piece counts with a corpus recorded from tiktoken 0.14.0 (`internal/llm/testdata/chat_pretokenization.json`), regenerated with `internal/llm/testdata/chat_pretokenization.py` when the reference version changes.
-- **Chunker**: Validates word window boundaries, token estimates, HTML sanitization, and SHA-256 fingerprints. `bounds_test.go` checks the clamp result for each raw window and checks aggregate bytes and chunk count for each effective window and text family.
-- **Extractor (`test/unit/extractor_test.go`, `internal/extractor/*_test.go`, `internal/api/handler/ingest_detect_test.go`)**: Covers synthetic PDF, DOCX and plain text, content detection and extension mismatches, stable extraction error codes, decoded-text and XML limits, parser isolation, and cancellation.
+
+- **Chat token counting (`internal/llm/chat_pretokenization_test.go`)**: Compares `cl100k_base` and `o200k_base` split boundaries and per-piece counts against a corpus recorded from tiktoken 0.14.0 (`internal/llm/testdata/chat_pretokenization.json`, regenerated with `internal/llm/testdata/chat_pretokenization.py` when the reference version changes).
+- **Chunker**: Checks word window boundaries, token estimates, HTML sanitization and SHA-256 fingerprints; `bounds_test.go` verifies clamping per raw window and aggregate bytes and chunk counts per effective window and text family.
+- **Extractor (`test/unit/extractor_test.go`, `internal/extractor/*_test.go`, `internal/api/handler/ingest_detect_test.go`)**: Covers synthetic PDF, DOCX and plain text, content detection, extension mismatches, stable extraction error codes, decoded-text and XML limits, parser isolation and cancellation.
 - **DOC (`internal/extractor/doc_test.go`, `internal/extractor/doc_properties_test.go`)**: Covers Word 97–2003 piece tables, Windows-1252 and UTF-16 text, nested field codes, superscripts, subscripts, tracked deletions, corrupt structures, encrypted and older files, and decoded-text limits.
-- **Fake Mode (`fakemode_test.go`)**: Verifies deterministic in-memory vector storage, mock embeddings, and fake converser outputs.
-- **Named Entities (`named_entity_test.go`)**: Tests proper noun phrase extraction, stop-word filtering, and Unicode capitalization handling.
-- **Retriever (`test/unit/retriever_test.go`, `internal/retriever/retriever_test.go`, `internal/pipeline/local_test.go`)**: Covers scoped retrieval, document selection, similarity thresholds and the LOCAL top-up rule and result order at small and default limits.
-- **Router (`router_test.go`)**: Validates model selection decisions across task types, context token thresholds, and synthesis modes.
+- **Fake Mode (`fakemode_test.go`)**: Checks deterministic in-memory vector storage, mock embeddings and fake converser outputs.
+- **Named Entities (`named_entity_test.go`)**: Tests proper noun phrase extraction, stop-word filtering and Unicode capitalization.
+- **Retriever (`test/unit/retriever_test.go`, `internal/retriever/retriever_test.go`, `internal/pipeline/local_test.go`)**: Covers scoped retrieval, document selection, similarity thresholds, the LOCAL top-up rule and result order at small and default limits.
+- **Router (`router_test.go`)**: Checks model selection across task types, context token thresholds and synthesis modes.
 
 ### 2. Integration Tests
 
-Integration tests verify database persistence, transactional rollbacks, schema migrations, and pipeline execution. Database-backed tests receive an empty database from `internal/testutil/pgtest`.
+Integration tests verify database persistence, transactional rollbacks, schema migrations and pipeline execution using empty databases from `internal/testutil/pgtest`:
 
 ```sh
 go test -race -count=1 ./test/integration/...
 go test -race -count=1 ./internal/store/postgres/...
 ```
 
-Database-backed tests skip under `go test -short` even when shared services are configured. `pgtest.Start` and `pgtest.StartVector` apply this skip, so a test requests its database before other setup instead of checking `testing.Short()` itself. CI runs the full suite. By default, each fixture starts a disposable Testcontainers container and requires Docker. The cleanup container that Testcontainers starts exits, by default, after a test process has had no database container for ten seconds. `internal/testutil/pgtest` gives each test process its own cleanup container, unless `TESTCONTAINERS_SESSION_ID` is set, so that concurrent packages cannot end each other's. It also waits up to a minute for Docker to finish removing an exited one and starts the database again, so a test that begins during the removal does not fail.
+Database-backed tests skip under `go test -short` even with shared services configured. `pgtest.Start` and `pgtest.StartVector` enforce this skip, so tests request their database before other setup instead of checking `testing.Short()`. CI runs the full suite.
 
-To reuse running services instead, set both `QUARRY_TEST_POSTGRES_ADMIN_DSN` and `QUARRY_TEST_PGVECTOR_ADMIN_DSN` to PostgreSQL URLs for superusers on an ordinary PostgreSQL 16 server and on a server where the `vector` extension and the `es_ES.utf8` system locale are available. Each URL must specify a host and an administrator, either in the user info or the `user` query parameter. An omitted maintenance database defaults to `postgres`. Set a database in the path or use the `dbname` or `database` query parameter to override it. A single host defaults to port 5432.
+By default, each fixture starts a disposable Testcontainers container and requires Docker. By default, Testcontainers' cleanup container exits after a test process has had no database container for ten seconds. `internal/testutil/pgtest` assigns each test process its own cleanup container unless `TESTCONTAINERS_SESSION_ID` is set, so concurrent packages cannot end each other's. It also waits up to one minute for Docker to finish removing an exited cleanup container and starts the database again, so a test that begins during the removal does not fail.
 
-Each test then gets a new empty database, created from `template0` with a random name and dropped when the test ends, even if its setup failed, together with the databases and roles the test requested through `pgtest.Sibling`, `pgtest.SiblingLatin1` and `pgtest.Role`. Connections that outlive the test are closed by the drop. Setting only one variable, an invalid URL or an unreachable service fails the test. Only the two test settings supply administrator addresses. Tests that touch cluster-wide state take their role names from `pgtest.Role` and scope lock observations to their own database. The advisory-lock count probe counts a fixture-local holder and excludes a sibling database holding the same key.
+The offline query test ingests through HTTP, polls status until completion, and verifies cited evidence and document restrictions through the router.
 
-Selected PostgreSQL store tests call `parallelDatabaseTest` before creating their fixtures. That helper switches to parallel scheduling when both shared service addresses are set and `QUARRY_TEST_SHARED_DB_PARALLEL=1`. Use it for tests whose database, roles, and lock or activity observations are fixture-scoped.
+#### Shared test databases
 
-When opting in locally, choose an explicit `-parallel` that fits the smaller server's capacity after allowing for other packages using the services concurrently. Budget for fixture setup and cleanup, connection pools, and extra sessions held by the tests. When both addresses use one server, count their combined usage. For example, if the servers can accommodate two concurrent tests, run the following after setting both addresses.
+To reuse running services instead of Testcontainers, set both `QUARRY_TEST_POSTGRES_ADMIN_DSN` (ordinary PostgreSQL 16) and `QUARRY_TEST_PGVECTOR_ADMIN_DSN` (PostgreSQL with the `vector` extension and `es_ES.utf8` locale) to superuser PostgreSQL URLs:
+
+- Each URL must give a host and administrator (in user info or the `user` query parameter). Maintenance database defaults to `postgres` (override via path, `dbname` or `database`), and a single host defaults to port `5432`.
+- Setting only one variable, an invalid URL or an unreachable service fails the test; only these two settings supply administrator addresses.
+- Each test receives a fresh empty database cloned from `template0` with a random name, dropped on test exit even after setup failure along with any `pgtest.Sibling`, `pgtest.SiblingLatin1` and `pgtest.Role` objects. Surviving connections are closed by the drop.
+- Tests touching cluster-wide state take role names from `pgtest.Role` and scope lock observations to their own database; the advisory-lock count probe counts a fixture-local holder and excludes sibling databases holding the same key.
+
+#### Parallel runs and sharding
+
+Selected PostgreSQL store tests call `parallelDatabaseTest` before creating fixtures, enabling parallel scheduling when both shared addresses are set and `QUARRY_TEST_SHARED_DB_PARALLEL=1`. Use it only for tests with fixture-scoped databases, roles and lock or activity observations.
+
+Locally, pick an explicit `-parallel` that fits the smaller server's capacity after budgeting for concurrent packages, fixture setup/cleanup, connection pools and extra sessions (combining both addresses if they share one server). For two concurrent tests with both addresses set:
 
 ```sh
 QUARRY_TEST_SHARED_DB_PARALLEL=1 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
 ```
 
-`QUARRY_TEST_POSTGRES_STORE_SHARD=<index>/<count>` runs one of `count` disjoint shards of the PostgreSQL store tests, chosen by a hash of each top-level test name, as the CI race jobs do. A run that already selects tests with `-run`, `-skip`, `-list`, `-bench` or `-fuzz` keeps its own selection, so tests that start the test binary again with `-run` reach their target. A value outside `1/1` to `999/999`, or an index above the count, fails the package with status 2 before any test runs. To reproduce the second CI shard with both services set:
+`QUARRY_TEST_POSTGRES_STORE_SHARD=<index>/<count>` runs one of `count` disjoint shards chosen by hashing top-level test names, matching CI race jobs. Runs specifying `-run`, `-skip`, `-list`, `-bench` or `-fuzz` keep their own selection so subprocess `-run` invocations reach their target. Values outside `1/1` to `999/999` or with `<index>` above `<count>` exit with status `2` before any test runs. To reproduce the second CI shard:
 
 ```sh
 QUARRY_TEST_SHARED_DB_PARALLEL=1 QUARRY_TEST_POSTGRES_STORE_SHARD=2/3 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
 ```
 
-The offline query test ingests through HTTP, polls document status until completion, and verifies cited evidence and document restrictions through the router.
-
 #### Grants-mode router and MCP integration
 
-The router tests use real PostgreSQL roles, grant imports, token verification, ingestion workers, and two independent connection pools. pgvector stores the local embeddings. The Pinecone driver uses a local data plane that applies metadata filters before ranking. Models and the S3 endpoint use deterministic local fixtures. The MCP tests start the stdio server in a subprocess and connect it to the same fixture.
+Router tests exercise real PostgreSQL roles, grant imports, token verification, ingestion workers and two connection pools, with pgvector for local embeddings, a local Pinecone data plane applying metadata filters before ranking, and deterministic local model and S3 fixtures. MCP tests start the stdio server in a subprocess against the same fixture:
 
 ```sh
 go test -race -count=1 ./internal/api -run "^TestGrants(Postgres|Pinecone)"
@@ -105,14 +139,22 @@ go test -race -count=1 ./cmd/quarry-mcp -run "^TestMCPStdioGrantsThroughPostgres
 
 ### pgvector document-set recall
 
-The opt-in evaluation uses precomputed embeddings and an empty, isolated pgvector test database. It makes no embedding or retrieval-provider calls. Allow up to three hours, several gigabytes of scratch storage, and enough database memory for a serial index build with a 1 GiB maintenance budget. Use a disposable fixture or the test services described above. The fixture owner loads data and builds the indexes. A restricted serving role runs the comparisons.
+This opt-in evaluation uses precomputed embeddings on an empty, isolated pgvector test database with no external provider calls. Allow up to three hours, several gigabytes of scratch storage, and database memory for a serial index build with a 1 GiB maintenance budget. Use a disposable fixture or the shared test services; the fixture owner loads data and builds indexes while a restricted serving role runs comparisons.
 
 #### Prepare the reference inputs
 
-1. Use Qdrant-FineWeb-10B v1.1 (catalog ID `Qdrant/FineWeb-10B`), published by Qdrant under ODC-BY-1.0, at revision `3aea0b8d5f98741e343d07f067ce0f49dca1ccd2`. Resolve Parquet files under `data/` at that revision, sort their paths lexicographically (starting with `data/00/train-part0__0047.parquet`), and read in physical row order. Project only `id` and `dense_embedding`. Keep the first occurrence of each ID.
-2. Take the first 200,000 distinct rows for the corpus and the next 32 for the held-out query file. Keep the original component values and their order. Use the first held-out row to select correlated document sets and the remaining 31 to measure them. These are document-shaped queries.
-3. Write each file as UTF-8 JSON Lines. Write the same header in both files with `version` set to 1, `source` set to `Qdrant-FineWeb-10B`, `source_revision` set to the full revision above, `encoder` set to `Alibaba-NLP/gte-multilingual-base`, and `dimensions` set to 768. Each subsequent object has only `key` (the string ID, 1–256 UTF-8 bytes) and `embedding` (768 finite float32 numbers). The squared norm in each file must be between 768 times the smallest normal float32 and one quarter of the largest float32, inclusive. This keeps pgvector's float32 cosine accumulators in range without changing the supplied components. Use one LF or CRLF between objects and keep each line within 128 KiB. For byte-for-byte repetition, use the stated field order, compact JSON with Unicode preserved, and a final LF.
-4. Keep both JSONL files in trusted local directories outside the checkout. Each input must be a readable regular file. The loader pins the parent directory where supported and follows only relative symlinks that stay within it. On Unix, it rejects a substituted named pipe (FIFO) without waiting for a writer. Filesystem calls and regular-file reads are subject to ordinary OS I/O. Record the dataset attribution, revision, paths of the source shards used, export settings, and the SHA-256 digest of each JSONL file alongside the report.
+1. Resolve the reference rows of Qdrant-FineWeb-10B v1.1 (catalog ID `Qdrant/FineWeb-10B`, ODC-BY-1.0, published by Qdrant) at revision `3aea0b8d5f98741e343d07f067ce0f49dca1ccd2`:
+   - Fetch the dataset at that revision and resolve the Parquet files under `data/`.
+   - Sort the paths lexicographically, starting with `data/00/train-part0__0047.parquet`.
+   - Read the rows in physical row order and project only `id` and `dense_embedding`.
+   - Keep the first occurrence of each ID.
+2. Take the first 200,000 distinct rows as the corpus and the next 32 as the held-out query file, preserving component values and order. Use the first held-out row to select correlated document sets and the remaining 31 document-shaped queries to measure them.
+3. Write both files as UTF-8 JSON Lines using one LF or CRLF between objects, lines at most 128 KiB, and (for byte-for-byte repetition) the stated field order, compact JSON with Unicode preserved and a final LF:
+   - Header object (same in both files): `version` (`1`), `source` (`Qdrant-FineWeb-10B`), `source_revision` (the full revision above), `encoder` (`Alibaba-NLP/gte-multilingual-base`) and `dimensions` (`768`).
+   - Subsequent objects: only `key` (1–256 UTF-8 bytes) and `embedding` (768 finite float32 numbers). Each squared norm must be between 768 times the smallest normal float32 and one quarter of the largest float32, inclusive, keeping pgvector's float32 cosine accumulators in range without altering components.
+4. Store both JSONL files in trusted local directories outside the checkout as readable regular files, and record dataset attribution, revision, source shard paths, export settings and each JSONL file's SHA-256 digest alongside the report.
+   - Where supported, the loader pins the parent directory and follows only relative symlinks staying within it.
+   - On Unix, it rejects a substituted named pipe (FIFO) without waiting for a writer; filesystem calls and regular-file reads remain subject to ordinary OS I/O.
 
 #### Run the evaluation
 
@@ -124,37 +166,67 @@ QUARRY_DOCUMENT_SET_RECALL_REPORT=/absolute/path/recall-report.json \
 go test ./internal/store/postgres -run '^TestDocumentSetRecallReport$' -count=1 -timeout=195m -v
 ```
 
-The evaluation ends 15 minutes before the `-timeout` deadline so that it can clean up and publish, and it refuses to start without one. The results for the reference inputs are under [Tune pgvector exact search](grant-catalog.md#tune-pgvector-exact-search).
+The evaluation refuses to start without `-timeout` and stops 15 minutes before the deadline to clean up and publish. Reference results live under [Tune pgvector exact search](grant-catalog.md#tune-pgvector-exact-search).
 
-Use a new destination on a local filesystem that supports exclusive rename (Linux and macOS) or hard links (other platforms). Omit the report variable for a test-log summary. The JSON is published only after the evaluation finishes and an existing destination is preserved. Repeat with a different destination and compare the input digests and the layout, index, sample, set size, k and setting labels. Builds, timings and approximate recall can vary. The report identifies the database build, extension version and effective SQL settings. On a separate database host, record its CPU and memory alongside the report.
+Use a new report path on a local filesystem supporting exclusive rename (Linux, macOS) or hard links (other platforms), or omit `QUARRY_DOCUMENT_SET_RECALL_REPORT` for a test-log summary. The JSON publishes only on completion and preserves existing files. Repeat with a new destination to compare input digests and layout, index, sample, set size, k and setting labels; builds, timings and approximate recall can vary. The report records database build, extension version and effective SQL settings; record a separate database host's CPU and memory alongside it.
 
-The reference starts with one chunk per document. In a second layout the first document of each block of ten receives another chunk using the next document's embedding. Zero-based ordinal groups 0 and 1 modulo 4 go to the evaluated owner, group 2 to a different owner in the same tenant, and group 3 to a different tenant. The matrix covers an empty set and sets of 1, 100, 200, 2,000, 10,000, 20,000 and 100,000 members. Each nonempty size uses a SHA-256 sample of source keys and a cosine-correlated sample ordered by distance to the first held-out query and then ordinal. Member ratios use the document count. Eligible-chunk ratios use the indexed live chunk count.
+#### Evaluation matrix
 
-The report compares recall at 5, 10 and 50 against exhaustive cosine order over the same scope. Strict recall uses chunk ID to break exact ties. Tie-aware recall credits interchangeable chunks only in slots at the raw cutoff distance. Both use the smaller of k and the eligible chunk count as the denominator. Empty scopes have null recall. The report records returned counts, fill rates, query status, timeouts and the observed access path. Each cell also gets a plan class from its completed samples: `ann` when every one used the index under evaluation, `exact` when every one ran exact search, through the configured exact strategy or a plan without the index, `unavailable` when no forced sample had an index plan, `mixed` when any two of these occur, and `unmeasured` when every sample timed out. A timed-out sample has no plan and does not change the class, so read the class with the cell's timeout count. A sample on a plan without the index must have tie-aware recall 1, because production breaks distance ties at rank k arbitrarily, and configured exact search must have strict recall 1. Otherwise the evaluation fails, and its error names the held-out query, the cell's k and ANN settings or configured threshold, the observed path and the recall values. Recall in an `exact` cell describes exact search, not the index, so quote ANN recall only from the index path and with its verified sample count. Before it measures the sets of an index, the evaluation runs `EXPLAIN` on the production search statement without scope predicates, with sequential scans and sorts disabled, and fails unless the plan uses that index. Each index then reports `verified_ann_samples`, the samples on the index path with a recall, and an `ann_plan_status` that does not fail the evaluation: `verified` with at least one such sample, `not_chosen` with none and no timed-out sample outside configured exact search, and `undetermined` otherwise. `not_chosen` means that no set-scoped sample with eligible chunks used a working index. It does not show why. An unavailable forced path or timed-out sample has no metric. Each held-out query has five minutes of cumulative time to prepare or reopen its shared exhaustive snapshot, with one retry per preparation. If preparation times out, the remaining comparisons for that query are recorded as timeouts. Configured strategy timings include the probe when used, omit one warm-up and use nearest-rank p50 and p95 from the held-out queries. The fixture uses fresh bound plans for the timed SQL and matching EXPLAIN. All thresholds share a fixture with the exact-scope support indexes installed.
+- **Layouts**: Reference has one chunk per document; the second layout adds a second chunk to the first document of each block of ten using the next document's embedding.
+- **Ownership**: Zero-based ordinal groups `0` and `1` modulo 4 belong to the evaluated owner, `2` to another owner in the same tenant, and `3` to another tenant.
+- **Set sizes**: Empty set and 1, 100, 200, 2,000, 10,000, 20,000 and 100,000 members.
+- **Sampling and ratios**: Each nonempty size uses a SHA-256 sample of source keys and a cosine-correlated sample ordered by distance to the first held-out query then ordinal. Member ratios use document count; eligible-chunk ratios use indexed live chunk count.
+
+#### Report metrics and plan classes
+
+Recall compares results at k = 5, 10 and 50 against exhaustive cosine order over the same scope, using `min(k, eligible chunks)` as denominator (empty scopes report null recall):
+
+- **Strict recall**: Breaks exact distance ties by chunk ID; configured exact search must achieve strict recall `1`.
+- **Tie-aware recall**: Credits interchangeable chunks only in slots at the raw cutoff distance; a plan without the index must achieve tie-aware recall `1` because production breaks rank-k ties arbitrarily.
+- **Recall failures**: Any violation fails the evaluation with the held-out query, k, ANN settings or configured threshold, observed path and recall values.
+- **Per-cell fields**: Returned counts, fill rates, query status, timeouts and observed access path. An unavailable forced path or timed-out sample records no metric.
+
+Each cell receives a plan class from its completed samples (timed-out samples have no plan and do not change the class, so read class alongside timeout count):
+
+- `ann`: Every completed sample used the index under evaluation. Quote ANN recall only from the index path with its verified sample count.
+- `exact`: Every completed sample ran exact search (via configured exact strategy or a plan without the index); its recall describes exact search, not the index.
+- `unavailable`: No forced sample had an index plan.
+- `mixed`: Any two of the above occurred.
+- `unmeasured`: Every sample timed out.
+
+Before measuring an index's sets, the evaluation runs `EXPLAIN` on the production search statement without scope predicates (with sequential scans and sorts disabled) and fails unless the plan uses that index. Each index then reports `verified_ann_samples` (index-path samples with recall) and a non-failing `ann_plan_status`:
+
+- `verified`: At least one verified ANN sample.
+- `not_chosen`: Zero verified samples and no timed-out sample outside configured exact search (no set-scoped eligible sample used a working index; does not explain why).
+- `undetermined`: Otherwise.
+
+Snapshot and timing rules:
+
+- Each held-out query has five minutes cumulative to prepare or reopen its shared exhaustive snapshot (one retry per preparation); a timeout records remaining comparisons for that query as timeouts.
+- Configured strategy timings include the probe when used, omit one warm-up, and report nearest-rank p50 and p95 across held-out queries.
+- Fresh bound plans are used for timed SQL and matching `EXPLAIN`, and all thresholds share a fixture with exact-scope support indexes installed.
 
 ### 3. Smoke Tests
 
-Smoke tests run against live, deployed instances and external cloud services (AWS Bedrock, Pinecone, PostgreSQL, and S3). Smoke tests are excluded by default to avoid unexpected cloud consumption or accidental mutation of configured datasets. The checks that write documents need a target that has activated checkpointed deletion, and they clean up through the service. The [staging procedure](deployment.md#smoke-testing-a-staging-deployment) owns the prerequisites and the invocation, including the read-only checks that run before activation.
-
-To opt in to smoke testing against a configured, activated service:
+Smoke tests run against live deployments and cloud services (AWS Bedrock, Pinecone, PostgreSQL and S3) and are excluded by default to avoid cloud cost or data mutation. Write checks require a target with checkpointed deletion activated and clean up through the service. See the [staging procedure](deployment.md#smoke-testing-a-staging-deployment) for prerequisites and read-only pre-activation checks:
 
 ```sh
 RUN_SMOKE=1 go test ./test/smoke/... -count=1 -v -timeout 120s
 ```
 
-The versioned-bucket check writes and deletes objects under `documents/smoke/` in `S3_BUCKET`, so it also requires `SMOKE_S3_VERSIONED=1` and a disposable bucket with versioning enabled. It verifies that a write reports a version, that a plain delete leaves the version behind a marker, and that deleting by version ID removes both, which [source upload reclamation](#source-upload-reclamation-scriptsreconcile) relies on.
+The versioned-bucket check writes and deletes under `documents/smoke/` in `S3_BUCKET`, requiring `SMOKE_S3_VERSIONED=1` and a disposable versioned bucket. It verifies that writes report a version, plain deletes leave the version behind a marker, and version-ID deletes remove both, as required by [source upload reclamation](#source-upload-reclamation-scriptsreconcile).
 
 ### 4. Fuzz Tests
 
-The full race suite executes each fuzz target's seed corpus on pull requests and pushes to `main`. The targets cover chat token counting, Unicode entity matching, calibration profile parsing, Pinecone write receipt header parsing, Markdown link extraction and PDF page content. To exercise generated inputs locally, use `make fuzz`. It discovers targets from active test files in the root module, including the CI reporter under `.github/scripts/testreport`, which Go's `./...` pattern omits, and applies the `FUZZTIME` budget to each target. The default is 30 seconds per target.
+The full race suite executes each fuzz target's seed corpus on pull requests and pushes to `main`. Targets cover chat token counting, Unicode entity matching, calibration profile parsing, Pinecone write receipt header parsing, Markdown link extraction, PDF page content and the object keys accepted by reclamation in source-upload reconciliation.
 
-The source-upload reconciliation target exercises the object keys accepted by reclamation.
+Run generated inputs locally with `make fuzz`, which discovers targets in active root-module test files including `.github/scripts/testreport` and applies `FUZZTIME` (default 30 seconds per target):
 
 ```sh
 make fuzz FUZZTIME=2m
 ```
 
-Failing inputs are saved under the affected package's `testdata/fuzz/<Target>/` directory. `make fuzz` minimizes each new interesting input, including a failing one, for at most ten executions (`FUZZMINIMIZETIME=10x`), so the budget goes to new inputs; set `FUZZMINIMIZETIME=60s` on the run that finds a failure to use Go's default minimization, because Go does not minimize an input that is already saved under `testdata/fuzz`. Keep each reproducer with its fix so ordinary tests also check that regression.
+Failing inputs save under the package's `testdata/fuzz/<Target>/` directory. `make fuzz` sets `FUZZMINIMIZETIME=10x` to minimize each new interesting input, including a failing one, for at most ten executions so budget goes to new inputs; pass `FUZZMINIMIZETIME=60s` on a failure-finding run for Go's default minimization, because Go does not minimize inputs already saved under `testdata/fuzz`. Keep each reproducer with its fix as a regression test.
 
 ---
 
@@ -162,24 +234,41 @@ Failing inputs are saved under the affected package's `testdata/fuzz/<Target>/` 
 
 | Workflow | Trigger | Checks |
 |---|---|---|
-| [CI](../.github/workflows/ci.yml) | Pushes to `main` and pull requests | Lint, and test the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit; Test with race detection, which passes when the module race job and two PostgreSQL store shard jobs pass, each against its own PostgreSQL and pgvector services; Build service and runtime image for both published platforms and check them; Build the Docker `test` and `lint` stages; Check reachable vulnerabilities; Check vector diagrams. |
-| [CodeQL](../.github/workflows/codeql.yml) | Pushes to `main`, pull requests targeting `main` and a daily schedule at 04:31 UTC | Analyze Go for security issues in the root module and in each nested module, such as `tools/diagrams`. A unit test fails when a nested module has no build step in the analysis. |
-| [Dependency review](../.github/workflows/dependency-review.yml) | Pull requests | Review dependency changes; reject vulnerabilities of high severity or above. |
-| [Scorecard](../.github/workflows/scorecard.yml) | Pushes to `main`, weekly, branch protection changes and manual dispatch | Publish Scorecard results, retain the SARIF artifact for five days and upload it to code scanning. |
-| [Release](../.github/workflows/release.yml) | Version tags matching `v*.*.*` | Builds archives and the runtime image, signs provenance, and publishes the release only after both builds and attestations succeed. |
-| [Release check](../.github/workflows/release-check.yml) | Pull requests | Checks [release packaging](#releases) when release inputs may have changed. Cancels superseded checks for the same pull request. |
-| [Fuzz](../.github/workflows/fuzz.yml) | Daily and manual dispatch | Exercise every discovered target for five seconds per target, with two minutes per target on Mondays and by default on manual dispatch. Longer campaigns group targets by package and split jobs at the runner time limit. Manual dispatch accepts a per-target duration up to 5h56m. Failing inputs are retained for 14 days. |
+| [CI](../.github/workflows/ci.yml) | Pushes to `main` and pull requests | Lint and extraction sandbox; race jobs (module and two store shards); service and runtime image; Docker stages; reachable vulnerabilities; vector diagrams. |
+| [CodeQL](../.github/workflows/codeql.yml) | Pushes to `main`, pull requests targeting `main`, daily at 04:31 UTC | Analyze Go in root and nested modules (for example `tools/diagrams`); a unit test fails if a nested module lacks a build step. |
 | [Database fixtures](../.github/workflows/fixtures.yml) | Weekly and manual dispatch | Run representative PostgreSQL and pgvector tests with disposable containers, shuffled, in separate invocations. |
+| [Dependency review](../.github/workflows/dependency-review.yml) | Pull requests | Review dependency changes; reject vulnerabilities of high severity or above. |
+| [Fuzz](../.github/workflows/fuzz.yml) | Daily and manual dispatch | Run each target 5s on other days and 2m on Mondays; manual dispatch defaults to 2m and accepts up to 5h56m per target; keep failing inputs 14 days. |
+| [Release](../.github/workflows/release.yml) | Version tags matching `v*.*.*` | Build archives and runtime image, sign provenance, and publish only after both builds and attestations succeed. |
+| [Release check](../.github/workflows/release-check.yml) | Pull requests | Check [release packaging](#releases) when release inputs may have changed; cancel superseded checks for the same pull request. |
+| [Scorecard](../.github/workflows/scorecard.yml) | Pushes to `main`, weekly, branch protection changes, manual dispatch | Publish Scorecard results, retain the SARIF artifact for five days and upload it to code scanning. |
 
-Three race jobs share one service definition and their setup steps. The module job runs `go test -race -count=1 -parallel=4 -timeout=10m -json ./...`, and two more jobs run `./internal/store/postgres` with the same flags. Each job sets `QUARRY_TEST_POSTGRES_STORE_SHARD` to `1/3`, `2/3` or `3/3`, so every other package runs once in the module job and the PostgreSQL store tests run once across the three. The required `Test with race detection` check waits for the three jobs, runs even when one fails or is canceled, and passes only when all three succeed. All three jobs enable shared-service parallelism against PostgreSQL and pgvector services pinned to the images that `pgtest` starts locally. Their databases are discarded with each job, so both servers run with `fsync`, `synchronous_commit` and `full_page_writes` off, and each job checks those values before it runs its tests. Fixture containers that `pgtest` starts without explicit settings already run with `fsync` off. Tests that depend on crash durability start their own servers with explicit settings through `pgtest.StartReplication` or `pgtest.StartIsolated`.
+In `CI`, the lint job also tests the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit. The image job builds the service and the `runtime` image for both published platforms and checks them, as described under [Runtime Image Job](#runtime-image-job), and the `Test Windows fixture ledger` job tests the fixture ledger on Windows. In `Fuzz`, longer campaigns group targets by package and split jobs at the runner time limit.
 
-The suite limits each test binary, including each store shard, to 10 minutes. The workflow limits each race job to 20 minutes, including service setup, compilation, tests, and reporting. Use the elapsed time of `internal/store/postgres` in each job's race summary to measure headroom against the per-binary limit. Each race job prints its runner's CPU model as a `cpu:` line in its first step, `Name the runner CPU`, so each job's time can be matched to its runner class; `cpu: unknown` means the runner named no model. To add a shard, add a job that reuses the shard services and steps, set the count in every job's `QUARRY_TEST_POSTGRES_STORE_SHARD` to the new total, and add the job to the required check's `needs` and result checks. The workflow tests fail until all of them agree.
+### Race Jobs
 
-A separate step tests `.github/scripts/testreport` with race detection before the module job builds it. The same step runs `BenchmarkDiagnosticSpillPeakRSS` once. It fails when the reporter's peak resident set size for a 128 MiB stream exceeds that for a 16 MiB stream by more than 32 MiB. It reports each stream's peak (`KiB_RSS_*`) as the reporter process's own peak resident set size, read from `/proc/self/status` (`VmHWM`), so it does not include the size of the benchmark process that started it. It also reports the bytes the reporter allocates for each stream (`KiB_alloc_16MiB`, `KiB_alloc_128MiB`, `KiB_alloc_delta`), taken in a separate reporter process with the collector off; those counts vary by tens of kilobytes between runs and are the numbers to compare when judging a memory change. The report command fails the job when a package does not build, fails, has no result or reuses a cached one. It detects a cached result only when the package passes and its immediately preceding untyped package output ends with a complete Go cache summary line naming that package. The summary line may span output events. It checks packages listed on the command line for missing results even when another package already accounts for a compiler failure with the same display name. A package observed without a terminal event keeps its incomplete diagnostics and `no result` row even when a compiler failure shares its display name. A standalone build failure in that case gets its own `did not build` row. The reporter prints compiler diagnostic fragments once per full build ID and labels deferred diagnostics with that ID. Its summary lists package results, the slowest tests and subtests separately, skips, packages without test files, fixture setup and cleanup times, and the state of both caches. The `-slowest` flag sets a nonnegative count for each ranking (default 10; 0 omits both tables) and exits with status 2 before reading input when negative. A package enters the list of packages without test files only when an untyped Go `[no test files]` result line names that package, a package-level skip follows, and no event for the package names a test, example, or benchmark. The result line can span consecutive untyped package output events. The module cache and the race build objects are restored under separate keys, and only pushes to `main` save them, so pull requests build cold when no entry matches.
+Three race jobs share one service definition and setup steps: the module job runs `go test -race -count=1 -parallel=4 -timeout=10m -json ./...`, and two shard jobs run `./internal/store/postgres` with the same flags. Each of the three jobs sets `QUARRY_TEST_POSTGRES_STORE_SHARD` to `1/3` (module job), `2/3` or `3/3`, so every other package runs once in the module job and the PostgreSQL store tests run once across the three.
 
-When a package fails or the event stream ends before its result, the reporter writes diagnostics for unfinished tests to standard error. It labels a nested benchmark `UNRESOLVED` when a later run shares its name prefix and the event stream leaves its completion ambiguous. The reporter lists up to 128 unfinished or unresolved tests and benchmarks per package in the order it first saw them. The 512 KiB per-package limit includes their headings, their most recent output fragments and any marker counting omitted output bytes and tests.
+- **Required gate**: `Test with race detection` waits for all three jobs and runs even if one fails or is canceled. It passes only when all three succeed.
+- **Database services**: Each job enables shared-service parallelism against its own PostgreSQL and pgvector services pinned to `pgtest`'s images. Because databases are discarded, servers run with `fsync`, `synchronous_commit` and `full_page_writes` off (verified before tests run). `pgtest` default containers already disable `fsync`; crash-durability tests start explicit servers via `pgtest.StartReplication` or `pgtest.StartIsolated`.
+- **Time limits and CPU**: The `-timeout` above limits each test binary, including each store shard; the workflow limits each race job to 20 minutes including setup, compilation, tests and reporting. Measure headroom against the per-binary limit from the `internal/store/postgres` elapsed time in each job's race summary. Each job's first step, `Name the runner CPU`, prints a `cpu:` line (`cpu: unknown` if unnamed) to match timings to runner class.
+- **Adding a shard**: Add a job reusing the shard services and steps, update the total in every job's `QUARRY_TEST_POSTGRES_STORE_SHARD`, and add it to the required check's `needs` and result checks. Workflow tests fail until all agree.
+- **Caches**: Module cache and race build objects restore under separate keys; only pushes to `main` save them, so pull requests build cold on a miss.
 
-The hosted race jobs enable diagnostic spooling. For direct use, pipe Go's JSONL output into the reporter with `-diagnostic-spill`. The flag defaults to false and the legacy decoder accepts a stream of JSON values. Spill mode accepts one object per nonblank LF or CRLF line, including a final line without a newline. It limits each record to 4 MiB including its line ending, individual names to 8 KiB, package and build identities to 8,192 combined, test occurrences to 65,536, and distinct retained name bytes to 16 MiB.
+### Test Reporter
+
+A separate step tests `.github/scripts/testreport` with race detection before the module job builds it, and runs `BenchmarkDiagnosticSpillPeakRSS` once:
+
+- **Memory benchmark**: Fails if peak RSS (`KiB_RSS_*`, read from the reporter's `/proc/self/status` `VmHWM` excluding the benchmark parent) for a 128 MiB stream exceeds a 16 MiB stream by more than 32 MiB. Also reports GC-off allocations taken in a separate reporter process (`KiB_alloc_16MiB`, `KiB_alloc_128MiB`, `KiB_alloc_delta`), which vary by tens of kilobytes and serve as the comparison metric for memory changes.
+- **Job failures and cache detection**: Fails when any package does not build, fails, has no result or reuses a cached result. Cached results are detected only when a passing package's immediately preceding untyped output ends with a complete Go cache summary line naming that package (which may span output events).
+- **Missing and build failures**: Checks command-line packages for missing results even when another package accounts for a compiler failure with the same display name. An observed package without a terminal event keeps its incomplete diagnostics and `no result` row even alongside a same-name compiler failure; a standalone build failure gets its own `did not build` row. Compiler diagnostic fragments print once per full build ID and label deferred diagnostics with that ID.
+- **Summary and `-slowest`**: Lists package results, slowest tests and subtests separately, skips, packages without test files, fixture setup and cleanup times, and cache states. `-slowest` sets a nonnegative count per ranking (default `10`; `0` omits both tables; negative exits with status `2` before reading input).
+- **Packages without test files**: Listed only when an untyped `[no test files]` line (which may span consecutive untyped output events) names the package, a package-level skip follows, and no event for the package names a test, example or benchmark.
+- **Unfinished diagnostics**: On package failure or premature stream end, writes diagnostics for up to 128 unfinished or `UNRESOLVED` (ambiguous nested benchmark with a later shared-prefix run) tests and benchmarks per package in first-seen order to stderr. A 512 KiB per-package limit covers headings, recent output fragments and omission markers.
+
+#### Diagnostic Spooling
+
+Hosted race jobs enable `-diagnostic-spill` (default `false`; legacy mode decodes a stream of JSON values). For direct use:
 
 ```bash
 set -o pipefail
@@ -187,20 +276,20 @@ go test -race -count=1 -json ./... |
   go run ./.github/scripts/testreport -diagnostic-spill
 ```
 
-The reporter opens one file in the system temporary directory when it first needs diagnostic storage, with owner-only access where Unix permissions apply. Its 512 MiB budget covers the payload, record headers and unused bytes in allocated 512-byte pages. Passed or skipped tests and packages, completed successful benchmarks, and a failed package's test and package output once its diagnostics are written release their storage for reuse; compiler diagnostics stay until the run ends. In both modes, released package output and a failed package's released test output start fresh if later events arrive; later output for a passed or skipped test is not kept. The file can stay at its largest used size until cleanup, within the same 512 MiB limit. Output from tests still in progress and from failures not yet reported, and retained compiler diagnostics, can fill the budget.
-
-If storage fails, the reporter preserves readable output and up to 512 KiB of recent unreleased output shared across all diagnostics, reports omissions and a storage error, and exits with status 1 after attempting the summary. A report write failure also exits with status 1 after attempting output on the other stream. Invalid input stops decoding and emits available diagnostic evidence without a summary. The reporter closes and removes the file on return. Process termination before cleanup can leave the file in the runner's temporary directory.
-
+- **Input limits**: One JSON object per nonblank LF or CRLF line (final newline optional); at most 4 MiB per record (including line ending), 8 KiB per name, 8,192 combined package and build identities, 65,536 test occurrences and 16 MiB of distinct retained name bytes.
+- **Temp file and 512 MiB budget**: Opens one temp file (owner-only permissions on Unix) on first need, budgeted at 512 MiB across payloads, record headers and unused bytes in 512-byte pages. Passed/skipped tests and packages, completed successful benchmarks, and reported failed packages release storage for reuse; compiler diagnostics stay until run end. The file may remain at peak size until cleanup within the 512 MiB limit, and in-progress/unreported output plus compiler diagnostics can fill it.
+- **Late events**: In both modes, released package output and a failed package's released test output start fresh if later events arrive; later output for passed or skipped tests is dropped.
+- **Error handling and cleanup**: On storage failure, preserves readable output and up to 512 KiB of recent unreleased output across all diagnostics, reports omissions and a storage error, and exits with status `1` after attempting the summary. Report write failure also exits `1` after attempting the other stream. Invalid input stops decoding and emits available evidence without a summary. The temp file closes and removes on return; abrupt termination can leave it in the runner's temp directory.
 
 ### Runtime Image Job
 
-The image job builds the `runtime` target for `linux/amd64` and `linux/arm64` without publishing it. It checks the effective filesystem of each image after applying its layers. The server must be the sole entry point, match the target architecture and be executable by UID/GID `10001:10001`. The check also requires CA certificates and timezone data, and compares every installed license and notice against the project's license and the files collected for that target from the pinned build environment.
+The image job builds the `runtime` target for both published platforms (`linux/amd64` and `linux/arm64`) without publishing and verifies each image's effective filesystem: sole entry point is the server matching the target architecture and executable by UID/GID `10001:10001`, CA certificates and timezone data exist, and every installed license and notice matches the project license and the files collected for that target from the pinned build environment.
 
-The job compiles every root-module package, including those that `./...` skips, only for events the CodeQL analysis does not build: pull requests that target another branch and any other trigger. Pushes to `main` and pull requests targeting `main` rely on the CodeQL build, which compiles the same packages.
+It compiles all root-module packages, including those `./...` skips, except on pushes to `main` and pull requests targeting `main`, where the CodeQL build compiles the same packages.
 
-Layers are restored from the `ci-runtime` scope of the GitHub Actions cache on every event and exported to it only by pushes to `main`. Release builds neither read nor write that scope. A separate job builds the Dockerfile `test` and `lint` stages on the runner's own platform with a fresh builder and no cache, so a change to their commands runs before merge. Their layers follow `COPY . .`, so a cache would never be reused.
+Layers restore from the `ci-runtime` GitHub Actions cache scope on every event and export to it only on pushes to `main`; release builds neither read nor write it. A separate job builds the Dockerfile `test` and `lint` stages on the runner's platform with a fresh builder and no cache, so a change to their commands runs before merge. Their layers follow `COPY . .`, so a cache would never be reused.
 
-Run the same check locally with a builder that supports multi-platform OCI exports:
+Run locally with a builder supporting multi-platform OCI exports:
 
 ```sh
 make image-check
@@ -208,18 +297,18 @@ make image-check
 
 ## Releases
 
-Before publishing `vX.Y.Z`, move the entries under `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` and leave a new empty Unreleased section above it. Merge that change, then create and push an annotated tag:
+Before publishing `vX.Y.Z` (semantic version), move `## [Unreleased]` entries in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` (release date) and leave a new empty `Unreleased` section above it. Merge that change, then create and push an annotated tag:
 
 ```sh
 git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The release workflow publishes nothing, neither the image nor the release, for tags whose CHANGELOG section is missing or empty. Tags containing a hyphen publish a prerelease. Asset names and verification commands are documented in [Deployment](deployment.md#releases).
+The release workflow publishes neither image nor release if the tag's changelog section is missing or empty. Tags with a hyphen publish a prerelease. Asset names and verification commands are in [Deployment](deployment.md#releases).
 
-Pull request preflight checks the packaging fixtures once and verifies the real archives in two parallel target groups. Each group checks its archives, checksums, executables, README and target-specific licenses. **Check release archives** checks that the two manifests cover every command and target exactly once. This applies to additions, renames and deletions of packaged inputs such as migrations and license notices, as well as changes whose effect is uncertain.
+Pull request preflight checks packaging fixtures once and verifies real archives in two parallel target groups (archives, checksums, executables, README and target-specific licenses). **Check release archives** verifies that both manifests cover every command and target exactly once, covering additions, renames, deletions and uncertain changes to packaged inputs such as migrations and license notices.
 
-To check packaging locally without publishing:
+Check packaging locally without publishing (append matching `os/arch` arguments to both archive commands for a subset; a version tag uses the full target set):
 
 ```sh
 bash .github/scripts/release-test.sh
@@ -229,17 +318,13 @@ dist=$(mktemp -d)
 actionlint .github/workflows/release.yml .github/workflows/release-check.yml
 ```
 
-To check a subset, append the same `os/arch` arguments to both archive commands. A version tag uses the full target set.
-
 ---
 
 ## Operational Scripts
 
-The `scripts/` directory contains standalone administrative and evaluation tools:
-
 ### Document Cleanup (`scripts/cleanup`)
 
-Accepts document UUIDs to remove records from the configured vector backend, S3 and PostgreSQL, or inspects, quarantines and releases held identities using one shared set of clients:
+Removes records from the configured vector backend, S3 and PostgreSQL by document UUID, or inspects, quarantines and releases held identities with one shared client set:
 
 ```sh
 make cleanup IDS="<document-uuid-1> <document-uuid-2>"
@@ -249,205 +334,289 @@ make cleanup IDS="--release-held <document-uuid> <incarnation-uuid>"
 make cleanup IDS="--activate-deletion"
 ```
 
-`--activate-deletion` is exclusive. It activates [checkpointed deletion](deployment.md#activate-checkpointed-deletion) for the configured database, once, and no other command, test or startup path sets that marker. A bare UUID addresses the live document, which is the only form that works before the database activates [checkpointed deletion](api.md#checkpointed-deletion). `UUID@incarnation` addresses only the lifetime read earlier with `include_incarnation=true`. The incarnation must be one canonical UUID; an empty, repeated or malformed value stops the command before any deletion, and it is never treated as a bare UUID. With `GO_RAG_FAKE_MODE` the vectors live in the running service, so deletion and `--release-held` forward each request once to that service on `SERVER_PORT` with the configured service token.
-
-See [quarantine and hold release](deployment.md#quarantine-and-hold-release) for inspecting held receipts, quarantining absent UUIDs and releasing verified holds.
-
-PostgreSQL cleanup binds an existing `chunk_vectors` table on first use and refuses when it is missing; Pinecone cleanup and applied reconciliation require the binding a serving replica records.
+- `--activate-deletion`: Exclusive; activates [checkpointed deletion](deployment.md#activate-checkpointed-deletion) for the configured database once. No other command, test or startup path sets this marker.
+- Bare UUID: Addresses the live document, the only form that works before activating [checkpointed deletion](api.md#checkpointed-deletion).
+- `UUID@incarnation`: Addresses only the lifetime read earlier with `include_incarnation=true`. The incarnation must be one canonical UUID; an empty, repeated or malformed value stops before deletion and is never treated as a bare UUID.
+- `GO_RAG_FAKE_MODE`: Vectors live in the running service, so deletion and `--release-held` forward each request once to that service on `SERVER_PORT` with the configured service token.
+- Quarantine and hold release: See [quarantine and hold release](deployment.md#quarantine-and-hold-release) for inspecting held receipts, quarantining absent UUIDs and releasing verified holds.
+- Store bindings: PostgreSQL cleanup binds an existing `chunk_vectors` table on first use and refuses if missing; Pinecone cleanup and applied reconciliation require the binding recorded by a serving replica.
 
 ### Orphan Reconciliation (`scripts/reconcile`)
 
-Use the service environment configuration, including `DATABASE_URL`, `PINECONE_API_KEY` and `PINECONE_INDEX_NAME`, with hosted mode enabled. The database must already have its ingestion job migrations applied. Pause ingestion and other index writers during reconciliation so document checks and namespace counts stay valid through deletion. Always run a dry run first:
+Configure hosted mode with `DATABASE_URL`, `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` on a database with ingestion job migrations applied. Pause ingestion and other index writers so document checks and namespace counts stay valid through deletion. Always run a dry run first:
 
 ```sh
 make reconcile
 make reconcile ARGS="-limit=10000 -page=100"
 ```
 
-The command prints JSON with `orphan_vectors`, `orphan_namespaces` and up to 20 sample identifiers prefixed with `vector:`, `namespace:` or `retired:`. Vector counts cover the default namespace. A vector is selected if `doc_id` is missing or invalid, the document row is missing, or its document has status `failed` with no `ingest_jobs` row. Retryable failures and processing documents are preserved. A vector tagged with an active, writing or cleanup-tracked `revision_id` is preserved even if the document row was deleted or reused until its revision cleanup finishes. Only UUID-named legacy namespaces with no document row are selected; other namespace names are ignored.
+Output JSON reports `orphan_vectors`, `orphan_namespaces` and up to 20 sample IDs prefixed with `vector:`, `namespace:` or `retired:`. Vector counts cover the default namespace:
 
-Retired hosted vector revisions appear as `retired_revisions` and `retired_vectors`, with `retired:` samples that name the revision. A revision is unresolved when verification still found residue after every recorded ID was deleted. `unresolved_revisions` counts those, and `unresolved_vectors` counts the IDs the revisions recorded. With `-apply`, `swept_revisions` and `swept_vectors` report the cleanups completed by this run, and `sweep_error` carries the last residue or provider failure the sweep deferred. A deferred cleanup never stops the orphan scan or hides the report. A claim or database failure ends the run with a nonzero exit status.
+- **Selected**: Vectors with missing/invalid `doc_id`, missing document row, or `failed` document with no `ingest_jobs` row; and UUID-named legacy namespaces with no document row (other namespace names are ignored).
+- **Preserved**: Retryable failures, processing documents, and vectors tagged with an active, writing or cleanup-tracked `revision_id` are preserved until revision cleanup finishes. This holds even if the document row was deleted or reused.
+- **Retired revisions**: Reported as `retired_revisions` and `retired_vectors` (`retired:` samples). Revisions with post-delete verification residue count in `unresolved_revisions` and `unresolved_vectors` (recorded IDs). With `-apply`, `swept_revisions` and `swept_vectors` report completed cleanups and `sweep_error` carries the last deferred residue or provider failure without stopping the orphan scan or hiding the report; claim or database failures exit nonzero.
 
-`-limit` defaults to 100000 and bounds selected default-namespace vectors, retired cleanup vectors drained during `-apply`, and the vector counts of whole selected namespaces. A namespace larger than the remaining budget is skipped, and an empty namespace consumes one budget entry. The listing page size defaults to 100 and accepts 1–1000. Listing stops at the end of the default namespace or when the selection budget is full; healthy vectors do not consume that budget. Pod-based indexes that do not support vector listing report the limitation on stderr and reconcile namespaces only. A metadata or presence fetch whose reply exceeds the receive limit is split into smaller exact-ID fetches, which can add billed requests. A scanned record that exceeds the limit by itself stops the command before it deletes orphans. A retired vector that does so defers its revision and appears in `sweep_error`. Any other read error in the scan also stops the command before it deletes orphans.
+Bounds and fetch behavior:
 
-After reviewing the dry run, explicitly enable deletion with the same bounds:
+- `-limit` (default `100000`) bounds selected default-namespace vectors, drained retired vectors under `-apply`, and vector counts of selected namespaces (namespaces exceeding remaining budget are skipped; an empty namespace consumes one entry).
+- `-page` (default `100`, range `1–1000`) sets listing page size. Listing stops at namespace end or full budget; healthy vectors do not consume budget. Pod-based indexes unable to list vectors report the limitation on stderr and reconcile namespaces only.
+- Oversized metadata or presence fetch replies split into smaller exact-ID fetches (which can add billed requests). A single scanned record exceeding the receive limit, or any other scan read error, stops before deleting orphans; a retired vector exceeding the limit defers its revision into `sweep_error`.
+
+After reviewing the dry run, apply deletions with the same bounds:
 
 ```sh
 make reconcile ARGS="-apply -limit=10000 -page=100"
 ```
 
-Default-namespace IDs are deleted in batches of at most 1000. Legacy namespaces are deleted as a whole. PostgreSQL rows and source objects are preserved. A delete error stops further deletions and returns a nonzero exit status; earlier successful deletions remain applied. Rerun the dry run after the index has converged to verify the remaining selections.
+Default-namespace IDs delete in batches of at most 1000, and legacy namespaces delete whole. PostgreSQL rows and source objects stay untouched. A delete error stops further deletions and exits nonzero while keeping earlier deletions. Rerun the dry run after convergence to verify remaining selections.
 
 ### Superseded Bare Vectors (`scripts/reconcile`)
 
-Run `make reconcile ARGS="-superseded-unrevisioned"` to preview bare vectors superseded by an active hosted manifest. The scan uses the configured active Pinecone serverless index and its default namespace. A candidate must have a bare chunk ID, valid document ownership metadata and no revision or attempt identity. Its document must be completed with an active manifest for the current incarnation and have no ingest job, pending vector mutation or deletion reservation. A bare vector can belong to a previous incarnation of that UUID. Use the [superseded vector cleanup procedure](deployment.md#superseded-vector-cleanup) before applying the selection or using the recovery flags `-confirm-sender-stopped` and `-confirm-target-drained`.
+Run `make reconcile ARGS="-superseded-unrevisioned"` to preview bare vectors superseded by an active hosted manifest in the configured active Pinecone serverless index's default namespace:
 
-`-scan-limit` bounds listed entries, including duplicates and ineligible records, and defaults to 100000. It also caps listing requests if the provider returns empty pages with continuation tokens. `-limit` caps selections and `-page` bounds each list, fetch and deletion batch. Resume a bounded scan with `-page-token` set to the reported `next_page_token` from the same bound index and namespace. An empty token means there is no continuation. Pinecone listing and fetch are eventually consistent, and dry-run metadata can change during a pass. After convergence, start again without a token to find any records the previous scan missed or to recover from an invalidated token.
-
-The report includes `superseded_unrevisioned_vectors` selected, `scanned_vectors` listed, `deleted_vectors` acknowledged by Pinecone and a sample of up to 20 selected IDs. Failures stop the command with a nonzero exit status and return progress from the current pass. Existing reconciliation modes keep their own scopes and reports.
+- **Candidate criteria**: Bare chunk ID, valid document ownership metadata, and no revision or attempt identity; its document must be completed with an active manifest for the current incarnation and have no ingest job, pending vector mutation or deletion reservation. A bare vector may belong to a previous incarnation of that UUID.
+- **Apply and recovery**: Follow [superseded vector cleanup](deployment.md#superseded-vector-cleanup) before applying or passing `-confirm-sender-stopped` and `-confirm-target-drained`.
+- **Bounds and pagination**: `-scan-limit` (default `100000`) bounds listed entries (including duplicates, ineligible records and empty-page continuation loops). `-limit` caps selections and `-page` bounds list, fetch and deletion batches. Resume on the same bound index and namespace with `-page-token` set to `next_page_token` (empty means no continuation). Because Pinecone is eventually consistent and dry-run metadata can change mid-pass, rerun without a token after convergence to catch missed records or recover from an invalidated token.
+- **Report**: Prints `superseded_unrevisioned_vectors`, `scanned_vectors`, `deleted_vectors` acknowledged by Pinecone and up to 20 sample IDs. Failures exit nonzero and return pass progress. Other reconciliation modes keep their own scopes and reports.
 
 ### Source Upload Reclamation (`scripts/reconcile`)
 
-Use `-source-uploads` to reclaim original files recorded by [`SOURCE_UPLOAD_JOURNAL`](configuration.md#environment-variables) that no document adopted. Configure `DATABASE_URL`, `S3_BUCKET`, `AWS_REGION` and AWS credentials. Set `S3_EXPECTED_BUCKET_OWNER` to enforce the expected account. The command runs independently of serving and vector configuration and can run during ingestion. Each version listing is scoped to a recorded object key in the configured bucket, and the command matches the full key. Prerequisites and rollout are in the [deployment guide](deployment.md#source-upload-journal).
+Use `-source-uploads` to reclaim unadopted original files recorded by [`SOURCE_UPLOAD_JOURNAL`](configuration.md#environment-variables). Configure `DATABASE_URL`, `S3_BUCKET`, `AWS_REGION` and AWS credentials. Set `S3_EXPECTED_BUCKET_OWNER` to enforce the expected account. It runs independently of serving and vector settings and can run during ingestion, matching full recorded keys per version listing. See [Source Upload Journal](deployment.md#source-upload-journal) for prerequisites and rollout:
 
 ```sh
 make reconcile ARGS="-source-uploads"
 make reconcile ARGS="-source-uploads -apply"
 ```
 
-Without `-apply` the command only reads: it changes no database row and writes or deletes no object. It reads the journal and the recorded keys' versions and retention state, then prints what `-apply` would do. With `-apply` it claims uploads that are unadopted and past their lease and `-min-age`, rechecks that no document or deletion receipt names the key, and deletes every version and delete marker of that key by version ID. A claimed row fences acceptance: a stalled upload that reaches acceptance afterwards fails with `503` and is retried by its caller.
+Without `-apply`, the command only reads: it changes no database row and writes or deletes no object. It reads the journal and the recorded keys' versions and retention state, then prints what `-apply` would do. With `-apply`, it claims unadopted uploads past their lease and `-min-age`, rechecks that no document or deletion receipt names the key, and deletes every version and delete marker by version ID. A claimed row fences acceptance: a stalled upload reaching acceptance afterward fails with `503` for caller retry.
 
-Before dispatching a PUT, the writer marks its journal row as uncertain. When the PUT returns, the writer accounts for each attempt the SDK sent. An attempt is accounted for when S3 acknowledged it, when S3 refused it with a redirect or client error that carries an `x-amz-request-id` header, or when it failed before a connection was established, so none of it was sent. A credential or signing failure sends no attempt. A timeout, a lost response, a server error, a refusal without that header or any other outcome can still produce a version. The writer records the row as settled only when every attempt is accounted for. While the key is empty, reconciliation keeps rechecking it at the pace the reasons below give. It drops the row after a clean recheck at least `-settle` after the claim only when the writer never dispatched a PUT or recorded it as settled.
+Writer PUT accounting and settlement:
 
-A row pending with `unacknowledged_write` never settles on its own. It records a PUT with an unknown outcome and keeps its key under exact-key rechecks. A late version is still found and removed on a later check.
+- Before dispatching a PUT, the writer marks the journal row uncertain and accounts for each SDK attempt on return: accounted for if S3 acknowledged it, refused it with a redirect or client error carrying `x-amz-request-id`, or failed before connecting. Credential or signing failures send no attempt.
+- Timeouts, lost responses, server errors, refusals without `x-amz-request-id` or other outcomes can still create a version. The writer marks the row settled only when every attempt is accounted for.
+- While a key is empty, reconciliation rechecks it per the pending schedule below and drops the row after a clean recheck at least `-settle` after claim only if no PUT was dispatched or the writer marked it settled.
+- A row pending with `unacknowledged_write` never settles automatically; it keeps exact-key rechecks active so any late version is found and removed.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-source-uploads` | off | Selects this mode; it cannot be combined with `-backfill-collections`, `-after` or `-page`. |
-| `-apply` | off | Performs the removals; without it nothing is written. |
-| `-limit` | 1000 | Maximum uploads examined in one run. `limited` in the report is true when more were due. |
-| `-min-age` | `1h` | Uploads younger than this stay untouched, even after their lease. |
+| `-apply` | off | Performs removals; without it nothing is written. |
+| `-batch` | 100 | Uploads claimed per round, `1` to `1000`. |
+| `-limit` | 1000 | Maximum uploads examined per run; `limited` is true when more are due. |
+| `-max-bytes` | 1 GiB | Maximum object bytes deleted per run; a version exceeding it stays pending. |
+| `-min-age` | `1h` | Uploads younger than this stay untouched even after their lease. |
 | `-settle` | `30m` | Minimum time between claim and settlement for accounted-for writes (at least `1m`). |
-| `-max-bytes` | 1 GiB | Maximum object bytes deleted in one run; a version that would exceed it stays pending. |
-| `-batch` | 100 | Uploads claimed per round, 1 to 1000. |
+| `-source-uploads` | off | Selects this mode; cannot combine with `-backfill-collections`, `-backfill-scoped`, `-canonical-document-ids`, `-superseded-unrevisioned`, `-after` or `-page`. |
 
-The command prints JSON: `mode` (`inventory` or `apply`), `examined`, `limited`, `deleted_versions`, `deleted_bytes`, `settled` and `pending`; `uploads`, the first 100 examined uploads with `upload_id`, `key`, `acknowledged`, `write_pending`, `action` (`delete`, `settle` or `pending`), `reason`, `versions`, `removals` and `bytes`; and `journal`, the bucket's rows counted by `state`, `reason`, `acknowledged` and `write_pending` with the oldest creation time. `write_pending` identifies a PUT with at least one possible delivery outstanding, even when `acknowledged` is true. Per-upload `removals` and `bytes` count versions and bytes selected in inventory mode or confirmed deleted in apply mode. Both modes process rows in due-time order and share one byte budget across rows. Apply reserves bytes before sending each delete and keeps the reservation even if the response fails. A partial removal reports its confirmed counts and stays pending with the reason. Inventory leaves the aggregate deletion counters at zero.
+Output JSON and budget rules:
 
-An upload stays `pending`, with one of these reasons, until the uncertainty ends. `awaiting_settlement` rechecks every `-settle`/3. Every other reason retries after `-settle`/3 doubled for up to six steps, at most one day (about 10.7 hours with the default `-settle`).
+- **Top-level fields**: `mode` (`inventory` or `apply`), `examined`, `limited`, `deleted_versions`, `deleted_bytes`, `settled`, `pending`, `uploads` and `journal`.
+- **`uploads`**: First 100 examined uploads with `upload_id`, `key`, `acknowledged`, `write_pending` (a PUT with a possible outstanding delivery even when `acknowledged` is true), `action` (`delete`, `settle` or `pending`), `reason`, `versions`, `removals` and `bytes` (selected in inventory or confirmed deleted in apply).
+- **`journal`**: Bucket rows counted by `state`, `reason`, `acknowledged` and `write_pending`, with oldest creation time.
+- **Ordering and budget**: Both modes walk rows in due-time order sharing one byte budget. Apply reserves bytes before each delete and keeps the reservation on failure; partial removals report confirmed counts and stay pending with the reason. Inventory leaves aggregate deletion counters at zero.
+
+An upload stays `pending` until uncertainty ends: `awaiting_settlement` rechecks every `-settle`/3; every other reason retries after `-settle`/3 doubled for up to six steps, at most one day (about 10.7 hours with the default `-settle`).
 
 | Reason | Meaning |
 |---|---|
-| `awaiting_settlement` | The object was removed or is absent; a clean recheck can drop the row when its writes are accounted for. |
-| `unacknowledged_write` | The object is absent, and at least one PUT could still land. |
+| `awaiting_settlement` | Object removed or absent; a clean recheck drops the row once writes are accounted for. |
+| `byte_limit` | Next version would exceed `-max-bytes`. |
+| `delete_failed`, `delete_failed:<code>` | Delete returned an error; a later check reinspects the key. |
 | `legal_hold`, `retention_until=<time>` | A version is protected; no version of the key is deleted. |
-| `versions_unlisted`, `versions_truncated` | The key's version history could not be read, its listing was indeterminate, or it exceeded 100 entries. |
-| `version_id_missing` | A version or delete marker lacks an ID, so the entire key stays pending. |
-| `version_size_invalid` | A data version has a missing or negative size, so the entire key stays pending. |
-| `lock_unknown` | The protection of a version could not be read; nothing is deleted. |
-| `delete_failed`, `delete_failed:<code>` | A delete returned an error. A later check reinspects the key. |
-| `byte_limit` | The next version would exceed `-max-bytes`. |
-| `referenced_by_document` | A document or deletion receipt names the key; it is never deleted. |
-| `unrecognized_key` | The key does not match its row in either supported format, `documents/{type}/{document}/{upload}/{file}` or `documents/{type}/{document}/{incarnation}/{upload}/{file}`. The incarnation uses canonical UUID spelling. |
+| `lock_unknown` | Version protection could not be read; nothing is deleted. |
+| `referenced_by_document` | A document or deletion receipt names the key; never deleted. |
+| `unacknowledged_write` | Object is absent and at least one PUT could still land. |
+| `unrecognized_key` | Key does not match either supported format for its row; see below. |
+| `version_id_missing` | A version or delete marker lacks an ID; the entire key stays pending. |
+| `version_size_invalid` | A data version has a missing or negative size; the entire key stays pending. |
+| `versions_unlisted`, `versions_truncated` | Version history could not be read, listing was indeterminate, or it exceeded 100 entries. |
 
-A database error stops the command with a nonzero status; an S3 error leaves the affected upload pending. Rerun the inventory until `journal` shows no `staged` or `claimed` rows beyond uploads that are legitimately in flight, protected or pending with `unacknowledged_write`.
+Supported key formats for `unrecognized_key` are `documents/{type}/{document}/{upload}/{file}` and `documents/{type}/{document}/{incarnation}/{upload}/{file}` with canonical UUID incarnation spelling.
+
+Database errors exit nonzero; S3 errors leave the upload pending. Rerun inventory until `journal` shows no `staged` or `claimed` rows outside uploads legitimately in flight, protected or pending with `unacknowledged_write`.
 
 ### Collection Metadata Backfill
 
-For documents ingested with a collection before collection filtering was available, label their existing default-namespace vectors once after upgrading. Until then, collection-filtered queries omit those documents without an error, while collection-filtered listings, which read PostgreSQL, already include them. Pause ingestion and other index writers, then inspect the selected documents:
+For documents ingested with a collection before collection filtering was available, label existing default-namespace vectors once after upgrading. Until then, collection-filtered queries omit them without error, while collection-filtered listings (which read PostgreSQL) include them. Pause ingestion and other index writers, then inspect the selected documents with a dry run before applying:
 
 ```sh
 make reconcile ARGS="-backfill-collections"
 make reconcile ARGS="-backfill-collections -apply"
 ```
 
-This mode skips orphan cleanup. It selects documents with non-empty collections in ascending UUID order and prints their `document_id` and `collection` in a `documents` array, plus `updated_documents`. A dry run reads only PostgreSQL and makes no index calls. With `-apply`, each document updates vectors whose `doc_id` exactly matches its identifier, setting only the `collection` metadata key. The `-limit` flag bounds documents in this mode (100000 by default); `-page` has no effect. Each run stops after 30 minutes. To continue after `-limit`, an interruption or an error, pass `-after` with the last printed `document_id` or the value named in the error; without it, a run starts at the first identifier. Reapplying the same label is idempotent.
+This mode skips orphan cleanup and walks documents with non-empty collections in ascending UUID order, printing `documents` (`document_id`, `collection`) and `updated_documents`. Dry run reads only PostgreSQL with no index calls; `-apply` updates vectors whose `doc_id` exactly matches each document's ID, setting only `collection` (idempotent).
+
+`-limit` defaults to `100000` documents, `-page` has no effect, and each run stops after 30 minutes. Pass `-after` with the last printed `document_id` or error cursor to continue; omitting it starts from the first identifier.
 
 ### Document Key Canonicalization
 
-Vectors written into a hosted index by external tools can store `doc_id` in a UUID format other than the canonical lower-case form. Until those keys are rewritten, allowlisted queries, `DeleteByDocID`, `-backfill-collections` and `-backfill-scoped` do not match them, while collection-only queries still see them. Run this mode before `-backfill-collections` and `-backfill-scoped`, which match `doc_id` exactly:
+External tools can write hosted vectors with non-canonical `doc_id` UUID spellings. Until rewritten, allowlisted queries, `DeleteByDocID`, `-backfill-collections` and `-backfill-scoped` miss them while collection-only queries still see them. Run this mode before `-backfill-collections` and `-backfill-scoped`:
 
 ```sh
 make reconcile ARGS="-canonical-document-ids"
 make reconcile ARGS="-canonical-document-ids -apply"
 ```
 
-This mode skips orphan cleanup and requires a configured Pinecone index in both dry run and apply. An index that does not index `doc_id` for filtering rejects the first request and stops the run. Without `-apply`, each request sends a provider dry-run request (`DryRun: true`) that counts matching vectors without changing them. With `-apply`, the command pins the active vector generation, holds the writer barrier, and sets only `doc_id` to the canonical lower-case UUID, leaving `collection`, `doc_type`, text and ownership fields unchanged.
+This mode skips orphan cleanup and requires a configured Pinecone index in both dry run and apply. An index that does not index `doc_id` for filtering rejects the first request and stops the run. Dry run sends provider `DryRun: true` requests to count matches without changes. `-apply` pins the active vector generation, holds the writer barrier, and rewrites only `doc_id` to canonical lowercase UUID, preserving `collection`, `doc_type`, text and ownership fields.
 
-For each document in PostgreSQL in ascending UUID order, regardless of status, the command matches the nine uniform-case non-canonical spellings that UUID parsers accept: upper-case hyphenated, braced lower and upper case, `urn:uuid:` and `URN:UUID:` prefixes with lower- and upper-case digits, and 32-digit lower and upper case without hyphens. Mixed-case hex digits are not enumerated and stay unchanged, though the orphan reconciler still maps them to their document.
+Walking every PostgreSQL document in ascending UUID order regardless of status, it matches the nine uniform-case non-canonical spellings accepted by UUID parsers: uppercase hyphenated, braced lower/upper case, `urn:uuid:` and `URN:UUID:` prefixes with lower/upper digits, and 32-digit lower/upper hex without hyphens. Mixed-case hex digits are not enumerated and stay unchanged, though orphan reconciliation still maps them.
 
-The command prints JSON with `mode` (`inventory` or `apply`), `examined_documents`, `matched_vectors`, `updated_documents`, `documents` (the first 100 matching documents with `document_id`, `matched_vectors`, and `capped` when a document reaches the provider's 100,000-record per-request limit), and `resume_after`. `-limit` bounds examined documents (100000 by default); `-page` is rejected. Each run stops after 30 minutes. Pass `-after` with `resume_after` or the cursor named in an error to continue. Any provider error stops further updates with a nonzero exit status; earlier updates remain applied. Metadata updates are eventually consistent, so rerun the dry run until `matched_vectors` is zero. To verify against a serverless staging index in an isolated namespace, run `QUARRY_PINECONE_STAGING_INDEX=<index> PINECONE_API_KEY=<key> go test -v -run TestStagingCanonicalDocumentKeys ./scripts/reconcile`.
+- **Report**: JSON with `mode` (`inventory` or `apply`), `examined_documents`, `matched_vectors`, `updated_documents`, `documents` (first 100 matching documents with `document_id`, `matched_vectors`, and `capped` at the provider's 100,000-record per-request limit) and `resume_after`.
+- **Bounds and continuation**: `-limit` defaults to `100000` examined documents, `-page` is rejected, and each run stops after 30 minutes. Pass `-after` with `resume_after` or the error cursor to resume.
+- **Errors and verification**: Any provider error stops further updates and exits nonzero while keeping earlier updates. Because metadata updates are eventually consistent, rerun dry run until `matched_vectors` is zero. To verify against an isolated namespace on a serverless staging index, run `QUARRY_PINECONE_STAGING_INDEX=<index> PINECONE_API_KEY=<key> go test -v -run TestStagingCanonicalDocumentKeys ./scripts/reconcile`.
 
 ### Scoped Metadata Backfill
 
-Documents assigned through the [grant catalog](grant-catalog.md#assign-historical-documents) stay unreadable until their stored data is verified. Pause ingestion and other index writers, then run the command with the operator login and the backfill grants for the configured store:
+Documents assigned through the [grant catalog](grant-catalog.md#assign-historical-documents) stay unreadable until verified. Pause ingestion and other index writers, then run with the operator login and backfill grants for the configured store:
 
 ```sh
 make reconcile ARGS="-backfill-scoped"
 make reconcile ARGS="-backfill-scoped -apply"
 ```
 
-This mode skips orphan cleanup. It walks completed, assigned documents that are not yet readable in ascending UUID order and prints only counts: `examined`, `verified`, `quarantined` and `changed`, plus `resume_after`, the last document it finished. A document with an unresolved vector mutation is skipped until the mutation settles. A dry run reads only PostgreSQL. With `-apply`, both the PostgreSQL and hosted paths pin the configured `VECTOR_GENERATION` and target profile against PostgreSQL's active binding. The hosted path keeps its writer barrier for the pass. PostgreSQL takes the barrier in each publication transaction and checks the freeze and active generation before publishing. On `VECTOR_STORE=postgres`, the pinned vector table must hold exactly the current chunks. Pinecone backfill uses only the default namespace. It takes the exact vector IDs and their ordered chunk bindings from the active PostgreSQL manifest, even if `HOSTED_VECTOR_MANIFEST` is off. With no active manifest intent, it uses the historical bare or attempt-tagged IDs. An invalid manifest leaves the document quarantined.
+This mode skips orphan cleanup and walks completed, assigned, unreadable documents in ascending UUID order, printing counts (`examined`, `verified`, `quarantined`, `changed`) and `resume_after`. Documents with unresolved vector mutations are skipped until settled. Dry run reads only PostgreSQL.
 
-Pinecone apply requires a fresh catalog assignment and verifies all current records before labeling any of them. It writes `tenant_id` and `document_incarnation` on manifested and bare records, and `tenant_id` on attempt-tagged records. It reads back the records and labels, then publishes readiness only if the assignment, current chunks and manifest binding still match. A replacement during verification can leave labels on a retired revision. Scoped reads still require the active revision and incarnation.
-
-Verification failures count as `quarantined`. A stale assignment or a snapshot that changes before publication counts as `changed`. Both stay unreadable. Refresh stale assignments using the current catalog source. If readback has yet to converge, rerun from before the quarantined document after the metadata updates propagate. Re-ingest and refresh the assignment if the stored records are incomplete or inconsistent.
-
-The `-limit` flag bounds documents (100000 by default) and `-page` has no effect. A provider or database error stops the command with a nonzero exit status and reports the previous completed UUID. Pass that UUID to `-after` to retry the interrupted document. Successful labels remain applied and the retry repeats the same updates safely.
+- **Apply pinning**: Both stores pin `VECTOR_GENERATION` and target profile against PostgreSQL's active binding. Hosted keeps its writer barrier for the pass; PostgreSQL takes it per publication transaction, checking freeze and active generation before publishing.
+- **Store verification**: On `VECTOR_STORE=postgres`, the pinned vector table must hold exactly the current chunks. Pinecone uses only the default namespace, reading exact vector IDs and ordered chunk bindings from the active PostgreSQL manifest even if `HOSTED_VECTOR_MANIFEST` is off (falling back to historical bare or attempt-tagged IDs with no active manifest intent; invalid manifests quarantine the document).
+- **Pinecone labeling**: Requires a fresh catalog assignment and verifies all current records before labeling any. Writes `tenant_id` and `document_incarnation` on manifested and bare records, and `tenant_id` on attempt-tagged records; reads back records and labels, publishing readiness only if assignment, current chunks and manifest binding still match. A concurrent replacement can leave labels on a retired revision; scoped reads still require active revision and incarnation.
+- **Unreadable outcomes**: Verification failures count as `quarantined`; stale assignments or pre-publication snapshot changes count as `changed`. Refresh stale assignments from the catalog source. Rerun from before quarantined documents if readback had not converged. Re-ingest and refresh if records are incomplete or inconsistent.
+- **Bounds and retries**: `-limit` defaults to `100000` documents and `-page` has no effect. Provider or database errors exit nonzero and report the previous completed UUID; pass it to `-after` to retry safely while earlier labels stay applied.
 
 ### Citation Verifier Calibration
 
-Quarry ships with zero enabled language pairs. Before enabling a production profile, publish a digest-pinned evaluation with blinded native-speaker labels. Split development and held-out data by document before fitting thresholds. Freeze the verifier protocol, language identification, thresholds and evidence selection, including body truncation, before collecting held-out predictions. Use equal counts of `supported`, `contradicted`, and `insufficient` labels within each candidate reference pair. Include closely matched factual contrasts, such as different numbers or negations with otherwise identical wording, and bilingual paraphrases for cross-language profiles.
+Quarry ships with zero enabled language pairs. Before enabling a production profile, publish a digest-pinned evaluation with blinded native-speaker labels:
 
-The calibration file contains `model`, `blinded_native_labels`, `development_documents`, and `pairs`. Group every eligible held-out example by its reference `claim_language`, `source_language`, and `evidence_mode` (`single` or `set`). Include reference pairs without candidate `thresholds` so their misroutes can count against the profiles that issue predictions. Use opaque IDs for each underlying document, including translated or duplicate copies. Keep held-out documents disjoint across samples in the replay and from development.
+- Split development and held-out data by document before fitting thresholds, and freeze the verifier protocol, language identification, thresholds and evidence selection (including body truncation) before collecting held-out predictions.
+- Include equal counts of `supported`, `contradicted` and `insufficient` labels per candidate reference pair, plus closely matched factual contrasts (for example different numbers or negations) and bilingual paraphrases for cross-language profiles.
+- **Calibration file**: Contains `model`, `blinded_native_labels`, `development_documents` and `pairs`. Group eligible held-out examples by reference `claim_language`, `source_language` and `evidence_mode` (`single` or `set`). Include reference pairs without candidate `thresholds` so their misroutes count against issuing profiles. Use opaque IDs per underlying document (including translated or duplicate copies), disjoint across replay samples and from development.
+- **`held_out` entries**: Include `documents`, actual request `evidence_count`, optional `label` and optional `category` (`benign_contrast`, `bilingual_paraphrase`). Preserve raw verifier results in `prediction` (`claim_language`, `evidence_languages`, `scores`), including wrong language IDs; omit `prediction` when no usable result returned. Unlabeled examples may still have a prediction.
 
-Each `held_out` entry has `documents`, the actual `evidence_count` from the request, an optional `label` and an optional `category`. Use `benign_contrast` and `bilingual_paraphrase` for the corresponding labeled examples. Preserve each raw verifier result in `prediction` with its predicted `claim_language`, `evidence_languages`, and `scores`, including results with incorrect language identification. Omit the prediction when the verifier returned no usable result. An unlabeled example can still have a prediction.
+Run `go run ./scripts/citationsupport -input /path/to/calibration.json` and publish the output with the frozen evaluation:
 
-Run `go run ./scripts/citationsupport -input /path/to/calibration.json` and publish the output with the frozen evaluation. The gate requires labels and in-profile assessments for at least half the eligible examples in the reference group. For each candidate profile, `confirmed_supported_precision` counts every supported prediction issued by that profile, including incoming language misroutes. `reference_confirmed_supported_precision` counts only those it issued on the matching reference languages and evidence mode. Both metrics count every supported prediction in their population as a trial, including unlabeled examples, and count only confirmed supports as successes. Each one-sided 95% exact lower bound must reach 0.90. The report also publishes the issuer's labeled supported count, assessed coverage and per-class recall for the qualified live policy by reference pair. Keep profiles disabled when the evidence is missing or fails qualification.
+- The gate requires labels and in-profile assessments for at least half the eligible examples in each reference group.
+- `confirmed_supported_precision` counts all supported predictions issued by a candidate profile (including incoming language misroutes); `reference_confirmed_supported_precision` counts only those issued on matching reference languages and evidence mode. Both treat every supported prediction (including unlabeled examples) as a trial and only confirmed supports as successes; each one-sided 95% exact lower bound must reach `0.90`.
+- The report also publishes the issuer's labeled supported count, assessed coverage and per-class recall for the qualified live policy per reference pair. Keep profiles disabled when evidence is missing or fails qualification.
 
 ### Vector Reindex (`scripts/reindex`)
 
-Moves completed documents to a new vector target, a vector generation, without changing document or chunk identities. PostgreSQL stays the source of truth: the command reads documents, chunks, document types and collections from it and never writes the `documents`, `chunks`, `document_fingerprints` or `ingest_jobs` tables. The [deployment guide](deployment.md#changing-models-or-vector-stores) gives the order of operations; this section is the command reference.
+Moves completed documents to a new vector generation without changing document or chunk identities. PostgreSQL remains the source of truth: the command reads documents, chunks, document types and collections and never writes `documents`, `chunks`, `document_fingerprints` or `ingest_jobs`. Follow [Changing Models or Vector Stores](deployment.md#changing-models-or-vector-stores) for the rollout procedure and [vector reindex database privileges](deployment.md#vector-reindex-database-privileges) for non-owner maintenance logins.
 
-Use the live deployment's `DATABASE_URL`, `VECTOR_STORE`, `VECTOR_GENERATION` and Pinecone settings to identify the source. For staging with model calls, configure the embedding provider for the target profile. The database must already have migration 016 and an active target binding. Without `-apply` every mode only reads. The command reports JSON on stdout and exits with a nonzero status on errors. On Unix, a closed output pipe is a write error: the command logs it to stderr and exits with status 1 instead of ending on SIGPIPE. When a later step fails after `-freeze -apply`, `-thaw -apply` or `-verify -apply` changed state, stderr gives the command's own error and names the freeze, the thaw, or the revoked or newly recorded approval. When the report cannot be written, stderr also names staging progress with the next `-after` and `-prune-after` values, an attestation or an activation. See [vector reindex database privileges](deployment.md#vector-reindex-database-privileges) when running with a non-owner maintenance login.
+Configure the live deployment's `DATABASE_URL`, `VECTOR_STORE`, `VECTOR_GENERATION` and Pinecone settings for the source, plus the target embedding provider when staging with model calls. The database must already have migration 016 and an active target binding. Without `-apply`, every mode only reads. Output is JSON on stdout with nonzero exit on error; on Unix, a closed output pipe logs a write error to stderr and exits `1` instead of dying on SIGPIPE.
+
+If a later step fails after `-freeze -apply`, `-thaw -apply` or `-verify -apply` changed state, stderr gives the error and names the freeze, thaw, or revoked/recorded approval. When the report cannot be written, stderr also names staging progress (`next_after`, `next_prune_after`), an attestation or an activation.
 
 ```sh
 make reindex ARGS="-generation g2 -profile profile.json"
 make reindex ARGS="-generation g2 -profile profile.json -apply -max-embed-calls 50000"
 ```
 
-**Target.** `-generation` accepts 1 to 24 lowercase letters, digits or underscores, starting with a letter. A PostgreSQL target uses its own `chunk_vectors_<generation>` table. Pinecone needs `-target-store pinecone` and `-target-index` naming an existing, ready cosine index of the profile's dimension. `-target-store` defaults to `VECTOR_STORE`. The command protects the live target recorded in PostgreSQL, even when the legacy profile is unknown, and requires the configured source to match it. Each generation keeps one store, target and profile.
+#### Target
 
-**Profile.** `-profile` names a JSON object. Unknown, duplicate and missing fields are rejected.
+A PostgreSQL target uses `chunk_vectors_<generation>`. Pinecone needs `-target-store pinecone` and `-target-index`. The command protects the live target recorded in PostgreSQL (even when the legacy profile is unknown) and requires the configured source to match it. Each generation keeps one store, target and profile.
+
+#### Profile
+
+`-profile` names a JSON object; unknown, duplicate and missing fields are rejected.
 
 | Field | Meaning |
 |---|---|
-| `provider` | `bedrock` or `openai`. |
-| `model` | Model identifier as sent to the provider. |
-| `model_revision` | Full versioned Bedrock foundation model ID, or the immutable deployment assertion in `EMBEDDING_MODEL_REVISION`. |
-| `dimensions` | 256, 512 or 1024 for Bedrock; 1 to 4096 for OpenAI-compatible providers; at most 2000 for PostgreSQL. |
+| `dimensions` | `256`, `512` or `1024` for Bedrock; `1` to `4096` for OpenAI-compatible; at most `2000` for PostgreSQL. |
+| `extraction_chunk_version` | Configured text identity string; see format below. |
 | `metric` | `cosine`. |
-| `extraction_chunk_version` | Configured text identity, formed as `<EXTRACTION_CHUNK_VERSION>/size=<CHUNK_TOKEN_SIZE>/overlap=<CHUNK_OVERLAP>/ocr=<OCR_PROVIDER>/doc=<mask>/docx=<mask>`. When configured, the embedding input profile appends an `/input=` fingerprint of its limits and tokenizer. Inventory reports the expected identity when it differs from the profile. A known profile with different text settings requires a separate re-extraction from the original files. |
+| `model` | Model identifier as sent to the provider. |
+| `model_revision` | Full versioned Bedrock foundation model ID, or the immutable assertion in `EMBEDDING_MODEL_REVISION`. |
+| `provider` | `bedrock` or `openai`. |
 
-The story masks sum the selected story values. For DOC, footnotes, endnotes, headers, footers and comments have values 1, 2, 4, 8 and 16. The DOC body is always included and contributes zero. For DOCX, body, footnotes, endnotes, headers, footers and comments have values 1, 2, 4, 8, 16 and 32. The default masks are DOC 0 and DOCX 7.
+`extraction_chunk_version` has the form `<EXTRACTION_CHUNK_VERSION>/size=<CHUNK_TOKEN_SIZE>/overlap=<CHUNK_OVERLAP>/ocr=<OCR_PROVIDER>/doc=<mask>/docx=<mask>`, appending an `/input=` fingerprint of limits and tokenizer when an embedding input profile is configured. Inventory reports the expected identity on mismatch; a known profile with different text settings requires separate re-extraction from original files.
 
-**Modes.**
+Story masks sum the selected values: for DOC, footnotes = 1, endnotes = 2, headers = 4, footers = 8 and comments = 16 (body is always included and adds 0; default mask `0`); for DOCX, body = 1, footnotes = 2, endnotes = 4, headers = 8, footers = 16 and comments = 32 (default mask `7`).
+
+#### Modes
+
+At most one mode flag may be passed, and every write requires `-apply`.
 
 | Invocation | Effect |
 |---|---|
-| none | Inventory: counts documents, chunks and checkpoints, reports blockers and the embedding calls staging could need. Opens no vector store and constructs no embedding provider. |
-| `-apply` | Stage: register the generation, create the target table when PostgreSQL, and write vectors. |
-| `-verify` | Compare the target with PostgreSQL and the current target. With `-apply` and the freeze, record a passing result. |
-| `-freeze` | Pause admission, job claims, deletions and maintenance. With `-apply`, wait until the freeze settles. |
-| `-thaw` | Resume writers. |
 | `-activate` | Make a verified generation the one every replica must serve. |
+| `-apply` | Stage: register the generation, create the target table on PostgreSQL, and write vectors. |
 | `-attest-source` | Record the profile the operator states for the legacy target. |
-| `-settle-writers` | Settle released writer journal rows that their recorded evidence proves settled; see [Settle released operations](deployment.md#settle-released-operations). Lists only, unless `-apply`. `-settle-after` continues after a reported `next_settle_after`. |
+| `-freeze` | Pause admission, job claims, deletions and maintenance. With `-apply`, wait until settled. |
+| `-settle-writers` | Settle released writer journal rows proved settled; lists unless `-apply`. See [Settle released operations](deployment.md#settle-released-operations). |
+| `-thaw` | Resume writers. |
+| `-verify` | Compare target with PostgreSQL and current target; with `-apply` under freeze, record passing approval. |
+| `none` | Inventory: counts documents, chunks and checkpoints, reports blockers and needed embed calls; opens no vector store or embedder. |
 
-At most one of the mode flags can be given, and each write needs `-apply`.
+#### Flags
 
-**Copy or compute.** Reuse requires a recorded or attested source profile in the same embedding space and a retrievable, finite, nonzero vector of the declared dimension for the same document, position and text. When source vectors are unavailable or unsuitable, staging can recompute them from the stored chunks within the embedding budget. A source fetch whose reply exceeds the receive limit is split, not treated as unavailable; a single record that exceeds the limit stops staging without using the budget. Each charged Bedrock call uses one transport attempt. Both attestation and model calls require the full profile to match the configured deployment. Document type and collection come from PostgreSQL. Pinecone generations record the resolved physical host alongside the index name. Inventory displays the recorded host without opening the index. A credential rotation may retain the same host. Reusing or replacing an index name at a different host fails the identity check.
+Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-sample-size`, `-min-recall`, `-max-p95`) have no defaults and must be declared for `-verify`.
 
-Pinecone records qualify for copy and target coverage only when `chunk_index` is an explicit number representing an integer from 0 through 2147483647 and matches PostgreSQL. An invalid source position may require embedding budget. Rerun applied verification with the corrected command before activating a target staged with an older version.
+| Flag | Default | Meaning and bounds |
+|---|---|---|
+| `-after` | none | Continue staging after this canonical document UUID. |
+| `-batch` | `100` | Vectors per target write, `1` to `1000`. |
+| `-confirm-target-drained` | none | Canonical lowercase nonzero UUID of a settled pending target write; staging with `-apply` only, supplied once. |
+| `-generation` | none | Target generation name: 1 to 24 lowercase letters, digits or underscores starting with a letter. |
+| `-max-bytes` | `128 MiB` | Positive maximum stored chunk text bytes loaded into the command. |
+| `-max-chunks` | `100000` | Positive maximum chunks loaded, written or key-scanned per run. |
+| `-max-documents` | `1000` | Positive maximum documents scanned per run (including current checkpoints) and orphan cleanup limit. |
+| `-max-embed-calls` | `0` | Nonnegative maximum embedding provider calls; `0` forbids them. |
+| `-max-p95` | none | Positive maximum 95th-percentile target query latency; required for `-verify`. |
+| `-min-recall` | none | Minimum mean overlap with the current target's results (above `0`, at most `1`); required for `-verify`. |
+| `-page` | `100` | Documents per source page, `1` to `1000`. |
+| `-profile` | none | Path to JSON embedding profile of target (or source with `-attest-source`). |
+| `-prune-after` | none | Continue frozen rollback target-key scan from `next_prune_after`; staging with `-apply` only. |
+| `-query-fixtures` | none | Path to JSON query vector fixtures for different spaces or unattested source; `-verify` only. |
+| `-quiesce` | `60s` | Settling wait after freeze before activation; at least 60 seconds. |
+| `-sample-size` | none | Deterministic matched-query sample count, `1` to `100000`; required for `-verify`. |
+| `-scope-documents` | `5` | Positive total documents per matched query's allowed scope (chunk's document plus others of its collection). |
+| `-settle-after` | none | Continue `-settle-writers` after reported `next_settle_after` position; supplied once. |
+| `-target-index` | none | Existing, ready cosine Pinecone index of the profile's dimension; required for `-target-store pinecone`. |
+| `-target-store` | `VECTOR_STORE` | Target store: `postgres` or `pinecone`. |
+| `-timeout` | `30m` | Positive maximum duration of the run. |
+| `-top-k` | `10` | Results compared per matched query, `1` to `100`. |
 
-**Bounds and cost.** `-max-embed-calls` defaults to 0. Staging stops before writing a document that exceeds the available budget. When an OpenAI-compatible embedding server answers HTTP 429 or 503, staging waits and continues the document with the rules described for ingestion in [OpenAI-compatible providers](deployment.md#openai-compatible-providers), and logs each wait to stderr. Each refused request counts against `-max-embed-calls`, so leave headroom: about one call for each wait when the server sends `Retry-After`, and up to six for each minute of waiting without it; a run whose remaining chunks no longer fit stops with `embedding call budget`. Waits count against `-timeout`: a document needs about as many minutes as its missing chunks divided by the server's limit for each minute. A run that ends inside a document stages that document again from its first chunk. `-max-documents` (1000) counts scanned documents, including current checkpoints, and limits orphan cleanup. An inventory reports `truncated` when eligible documents remain after the scanned ones. Its `chunks`, `plan`, inconsistent, tagged and manifested document counts, and current, stale and missing checkpoint counts cover only the scanned documents. Its other document counts, `text_bytes` and orphaned-checkpoint count cover the whole corpus. `-max-chunks` (100000) bounds chunk loads, writes and key scans. `-max-bytes` (128 MiB) bounds stored chunk text loaded into the command. `-batch` (100), `-page` (100) and `-timeout` (30 minutes) bound requests and elapsed time. For staging, pass the returned `next_after` as `-after`. If the frozen rollback key scan stopped, also pass `next_prune_after` as `-prune-after` during the same freeze. Verification requires all checks to fit within one invocation.
+#### Copy or compute
 
-**Checkpoints.** Every staged document has a ledger row keyed to the generation and a source revision, which hashes the document's incarnation, type, collection, owning tenant when assigned, active hosted vector revision when manifested, and chunk keys, positions, token counts and text. The row records the intent before the first write, so an interruption never strands a key; vectors are upserted under their target keys: the chunk key, `<docID>#<revisionID>#<index>` with `revision_id` and `chunk_id` metadata on a Pinecone target when the document has an active hosted revision, or the revision- and attempt-qualified key with its ownership tags on a Pinecone target when the document is stored in the tagged vector format; stale keys of a changed document are removed; and completion is recorded last. A document deleted, failed, being deleted or held is pruned from the target. A document deleted and recreated under the same UUID has a new incarnation and is restaged. A document whose `chunk_count` differs from its stored chunks is reported as inconsistent and blocks completion. Staged Pinecone records name the document incarnation, which retrieval requires, and carry `tenant_id` when the document is assigned in the grant catalog; a source record that names another incarnation or tenant is recomputed. For a tagged document, staging reads the published revision and attempt from PostgreSQL and its source revision includes the attempt, so a re-published document is staged again; a tagged document whose published attempt cannot be determined, for example while a vector mutation is in progress, blocks staging and verification. A document with an active hosted revision keeps its manifest keys whether or not it is also tagged. PostgreSQL targets store tagged documents under bare chunk keys. An active hosted revision blocks staging and verification on PostgreSQL. Copying a hosted tagged vector requires its qualified key, published revision, attempt and tenant to agree with PostgreSQL. A supplied incarnation tag must match the document, and a document that requires this tag cannot reuse a vector without it. Otherwise staging recomputes the vector within the embedding budget. Documents without stored original files are counted in the inventory; the command never reads them.
+- **Reuse**: Requires a recorded or attested source profile in the same embedding space and a retrievable, finite, nonzero vector of the declared dimension for the same document, position and text. Otherwise staging recomputes from stored chunks within `-max-embed-calls`.
+- **Fetches and calls**: Oversized source fetch replies split rather than counting as unavailable; a single record exceeding the receive limit stops staging without using budget. Each charged Bedrock call uses one transport attempt. Attestation and model calls require the full profile to match the configured deployment. Document type and collection come from PostgreSQL.
+- **Pinecone identity**: Pinecone generations record the resolved physical host alongside the index name (displayed by inventory without opening the index). Credential rotation may keep the same host; reusing or replacing an index name at another host fails identity checks.
+- **Pinecone positions**: Records qualify for copy and coverage only when `chunk_index` is an explicit integer from `0` through `2147483647` matching PostgreSQL; invalid positions may need embedding budget. Rerun applied verification with the corrected command before activating a target staged with an older version.
 
-Staging, applied verification and activation have exclusive ownership of a target while they run. Use a PostgreSQL connection that preserves the server session for those operations. If a mutation remains pending, staging and verification print its UUID and generation. Follow the settlement procedure in the deployment guide, then resume that generation with `-apply -confirm-target-drained=<uuid>`. The confirmation must match the current pending write. Use the last successful `-after` or `-prune-after` cursor to replay from the beginning of the incomplete document or key page. If settlement evidence is unavailable, stage a fresh isolated target.
+#### Bounds and cost
 
-**Verification.** Counts alone prove nothing, so `-verify` walks every eligible document and requires, for every expected target key, a target record with the profile's dimension and PostgreSQL's document, chunk, position, text, token count, type and collection (and, on Pinecone, the document incarnation, the active hosted revision when manifested, the published revision and attempt in the record key and tags when tagged, and the owning tenant when assigned), and no record outside the expected set. It then runs matched queries: for a deterministic sample of `-sample-size` stored chunks it queries the current target and the staged target with vectors independent of the staged records, scoped to the chunk's document and up to `-scope-documents` (5) others of its collection, and compares the top `-top-k` (10) results. It never sends an unscoped query. Thresholds have no defaults and must be declared: `-sample-size`, `-min-recall` (mean overlap with the current target's results) and `-max-p95` (95th percentile target query latency). The target passes only with 100% key and profile coverage, no out-of-scope record, no result outside a query's scope, the declared recall and latency, and a full sample. A target that cannot list its keys, such as a pod-based Pinecone index, cannot pass. A hosted index may lag its writes, so allow it to converge before verifying. The report lists every failure.
+- **Embedding budget and rate limits**: Staging stops before writing a document exceeding `-max-embed-calls`. On OpenAI-compatible HTTP `429` or `503`, staging waits per [OpenAI-compatible providers](deployment.md#openai-compatible-providers) and logs waits to stderr. Each refused request consumes `-max-embed-calls` (leave about one call per wait with `Retry-After`, or up to six per wait minute without it; running out stops with `embedding call budget`). Waits count against `-timeout` (roughly missing chunks divided by per-minute limit). Ending mid-document restages from chunk one.
+- **Inventory truncation**: Inventory reports `truncated` when eligible documents remain past `-max-documents`. `chunks`, `plan`, inconsistent, tagged and manifested document counts, and current/stale/missing checkpoint counts cover scanned documents; other document counts, `text_bytes` and orphaned-checkpoint count cover the whole corpus.
+- **Cursors and verification**: Continue staging with `-after` set to `next_after`, and pass `next_prune_after` to `-prune-after` during the same freeze if the frozen rollback key scan stopped. Verification must fit within one invocation.
 
-For recorded profiles in the same embedding space, verification uses a vector from the current target on both stores. Seed selection applies the same source identity check as staging and layout verification. The record fetched by the expected source key must agree with the canonical document, logical chunk, position, text and active revision. A supplied incarnation must match, and hosted records must carry a separate incarnation stamp when the document requires it. Bare and manifested records can retain historical missing or empty tenant labels. A supplied nonempty label must match, and malformed labels are rejected. Hosted tagged records must also match the published revision and attempt tags and the document's tenant. Verification skips a rejected seed without querying either store for that selection. The resulting incomplete sample cannot pass.
+#### Checkpoints
 
-For different spaces or an unattested legacy target, run verification without `-apply` to get `sample.chunk_ids`, `sample.source_profile_hash` and `profile_hash`. When the legacy profile is unknown, run verification with the live replicas' serving encoder settings, including the exact model revision and effective text settings. The resulting `sample.source_profile_query_only` means the hash identifies the query encoder. The baseline still queries the bound live target, and all current staging checkpoints must show that every vector was recomputed.
+- **Ledger**: Each staged document has a ledger row keyed to the generation and a source revision hashing incarnation, type, collection, assigned owning tenant, active manifested hosted vector revision, and chunk keys, positions, token counts and text. Intent records before the first write so interruptions never strand keys; stale keys of changed documents are removed; completion records last.
+- **Target keys**: Vectors upsert under the chunk key. On Pinecone, manifested documents use `<docID>#<revisionID>#<index>` with `revision_id` and `chunk_id` metadata, and tagged documents use revision- and attempt-qualified keys with ownership tags.
+- **Lifecycle and inconsistency**: Deleted, failed, deleting or held documents are pruned; recreated UUIDs get a new incarnation and restage. A document whose `chunk_count` differs from stored chunks is reported inconsistent and blocks completion. Documents lacking stored original files are counted in inventory; reindex never reads them.
+- **Pinecone tags and manifests**: Staged Pinecone records carry document incarnation (required by retrieval) and `tenant_id` when assigned; mismatched source records recompute. Tagged documents include the published PostgreSQL attempt in source revision, so a re-published document is staged again, and block staging/verification if undeterminable (such as during an active vector mutation). Manifested documents keep manifest keys even when tagged.
+- **Copying hosted tagged vectors**: Requires a matching qualified key, published revision, attempt and tenant. A supplied incarnation tag must match the document, and a document that requires the tag cannot reuse a vector without it. Otherwise staging recomputes within budget.
+- **PostgreSQL targets**: Store tagged documents under bare chunk keys. An active hosted revision blocks staging and verification on PostgreSQL.
+- **Exclusive ownership and recovery**: Staging, applied verification and activation require a session-preserving PostgreSQL connection for exclusive target ownership. If a mutation stays pending, staging and verification print its UUID and generation: follow the deployment guide's settlement procedure, then resume with `-apply -confirm-target-drained=<uuid>` matching the pending write and the last successful `-after` or `-prune-after` cursor to replay from the start of the incomplete document or key page. If settlement evidence is unavailable, stage a fresh isolated target.
 
-Embed each selected chunk's stored text independently with the source query encoder and the recorded target encoder. Supply the results as a JSON object via `-query-fixtures`. Set `source_profile_hash` and `target_profile_hash` to the reported hashes, and key `queries` by chunk ID. Each entry contains `text_sha256` (the lowercase hex SHA-256 of the stored text) and the numeric `source` and `target` embeddings. Verification bounds the fixture file by `-max-bytes` and makes no provider calls. If the sample changes during catch-up, regenerate the fixtures for the new sample before recording approval.
+#### Verification
 
-**Freeze and activation.** `-freeze -apply -generation g2` drains admitted work at the admission, claim, deletion and maintenance barriers before recording the freeze. The command then waits until no job holds a live lease, no deletion receipt is open and `-quiesce` (at least 60 seconds) has elapsed. When open receipts remain, inventory, `-freeze -apply` timeouts, `-activate` previews and activation errors report up to 20 document IDs (`open_deletion_ids`, with `+<N> more` when truncated; inventory does not block live staging). See [Changing Models or Vector Stores](deployment.md#changing-models-or-vector-stores) for the open deletion recovery procedure. An applied verification first runs its read-only checks and opens the target and the current target; when one of them fails, the previous approval stays in place. It then revokes the previous approval before the scan. When the reply to the commit that revokes the approval, or to the commit that records a passing result, is lost, the command says that the change may already have taken effect; inventory reports the generation's state as `target.state`. Each sampled query needs usable scoped results from the current target, and approval requires a complete scan and sample under the same freeze. If an earlier CLI recorded a same-space approval, rerun `-verify -apply` with the updated CLI for the same frozen generation before switching. `-activate -apply` requires a current approval and the same digest of every eligible document and revision. Traffic moves when replicas start with `VECTOR_GENERATION` naming the new generation.
+`-verify` walks every eligible document and requires every expected target key to exist with the profile's dimension and PostgreSQL's document, chunk, position, text, token count, type and collection, with no unexpected records. On Pinecone, records must also carry document incarnation, active hosted revision for manifested documents, published revision and attempt in key and tags for tagged documents, and owning tenant for assigned documents.
+
+It then runs matched queries for a deterministic sample of `-sample-size` stored chunks using vectors independent of the staged records, scoped to the chunk's document plus up to `-scope-documents` minus one others of its collection (`-scope-documents` total), comparing the top `-top-k` results without ever sending an unscoped query. Passing requires 100% key and profile coverage, zero out-of-scope records or query results, declared `-min-recall` and `-max-p95`, and a full sample. Targets that cannot list keys (such as pod-based Pinecone indexes) cannot pass. Wait for hosted write convergence before verifying; the report lists every failure.
+
+- **Same embedding space**: Uses a current-target vector on both stores with the same source identity checks as staging: fetched records must match canonical document, logical chunk, position, text, active revision, supplied incarnation (and separate hosted incarnation stamp when required), nonempty tenant and hosted tagged revision/attempt/tenant. Malformed tenant labels are rejected. Bare and manifested records may keep historical empty labels. Rejected seeds skip without querying, leaving an incomplete sample that fails.
+- **Different space or unattested legacy target**: Run `-verify` without `-apply` to obtain `sample.chunk_ids`, `sample.source_profile_hash` and `profile_hash`. For an unknown legacy profile, run with live replicas' serving encoder settings (exact model revision and effective text settings); `sample.source_profile_query_only` marks a query-encoder hash while baseline still queries the bound live target and checkpoints must show all vectors recomputed.
+- **Query fixtures**: Embed each selected chunk's stored text independently with source query and target encoders into a JSON file passed to `-query-fixtures` (bounded by `-max-bytes`, no provider calls) containing `source_profile_hash`, `target_profile_hash` and `queries` keyed by chunk ID (`text_sha256` lowercase hex SHA-256 of stored text, numeric `source` and `target` embeddings). Regenerate fixtures if catch-up changes the sample.
+
+#### Freeze and activation
+
+- **`-freeze -apply -generation g2`**: Drains admitted work at admission, claim, deletion and maintenance barriers before recording the freeze, then waits until no live job lease or open deletion receipt remains and `-quiesce` has elapsed.
+- **Open deletion receipts**: Inventory, `-freeze -apply` timeouts, `-activate` previews and activation errors list up to 20 document IDs (`open_deletion_ids`, with `+<N> more` if truncated; inventory does not block live staging). See [Changing Models or Vector Stores](deployment.md#changing-models-or-vector-stores) for open deletion recovery.
+- **Applied verification**: Runs read-only checks and opens both targets first (failures preserve prior approval), then revokes prior approval before scanning. If a revoke or approval commit reply is lost, the command warns the change may have taken effect. Check `target.state` via inventory. Approval needs usable scoped baseline results per sampled query and a complete scan and sample under the same freeze. Rerun `-verify -apply` with the updated CLI under the same freeze if an earlier CLI recorded same-space approval.
+- **Activation**: `-activate -apply` requires current approval and an unchanged digest of eligible documents and revisions. Traffic switches when replicas start with `VECTOR_GENERATION` set to the new generation.
 
 ### Language Evaluation (`scripts/langeval`)
 
-Measures whether generated answers match the language of the input question (e.g., English or Spanish) across a fixed evaluation query set, recording token usage and latency:
+Measures whether generated answers match the input question's language (for example, English or Spanish) across a fixed query set, recording token usage and latency:
 
 ```sh
 go run ./scripts/langeval
@@ -458,18 +627,20 @@ go run ./scripts/langeval -compare baseline,after
 
 ### Evidence Evaluation
 
-`go run ./scripts/evidenceeval` replays the frozen, purpose-written fixture in `internal/evaluation`. It prints JSON and uses no deployment or credentials. Version 1 has four documents and six queries, including two English–Spanish pairs and two no-answer queries. One document repeats the title and text of another in a separate collection. The empty-scope query grants access to zero documents.
+`go run ./scripts/evidenceeval` replays the frozen fixture in `internal/evaluation` without deployment or credentials, printing JSON. Version 1 has four documents and six queries (including two English–Spanish pairs, two no-answer queries, one document duplicating another's title and text in a separate collection, and one empty-scope query granting zero documents).
 
-For a hosted comparison, select staging deployments with real model providers and equal retrieval settings where possible. Freeze the model revisions, embedding dimensions, chunking, relevance and context limits, reranking, output limit and seed where configurable. Record the deployment configuration revision with each target. Provide a JSON array of objects with these fields:
+#### Hosted targets
+
+Select staging deployments with real model providers and matching retrieval settings where possible, freezing model revisions, embedding dimensions, chunking, relevance and context limits, reranking, output limit and seed where configurable, and recording each target's configuration revision. Supply a JSON array of target objects:
 
 | Field | Value |
 | --- | --- |
-| `name`, `base_url` | Unique lowercase target name and absolute API base address. |
-| `token_env` | Name of the environment variable holding the service token. Leave empty for an unauthenticated staging instance. |
+| `answer_provider`, `answer_models` | Synthesis provider and all routed model identifiers or revisions. |
 | `backend` | `postgres` or `pinecone`. |
 | `embedding_provider`, `embedding_model`, `dimensions` | Embedding provider, exact model identifier or revision, and output dimensions. |
-| `answer_provider`, `answer_models` | Synthesis provider and all routed model identifiers or revisions. |
-| `reranker`, `settings_revision` | Reranking model identifier or `off`, and a reference to the frozen deployment settings. |
+| `name`, `base_url` | Unique lowercase target name and absolute API base address. |
+| `reranker`, `settings_revision` | Reranking model identifier or `off`, and a reference to frozen deployment settings. |
+| `token_env` | Environment variable holding the service token; empty for unauthenticated staging. |
 
 ```sh
 RUN_SMOKE=1 go run ./scripts/evidenceeval --live --create --delete \
@@ -477,68 +648,81 @@ RUN_SMOKE=1 go run ./scripts/evidenceeval --live --create --delete \
   --ledger-dir ./evaluation-ledgers --max-requests 120 --instrument
 ```
 
-`--k` sets how many ranked results each query requests and scores, from 1 to the request maximum of 100 `max_chunks`. A deployment returns at most its own `MAX_CHUNKS_PER_QUERY`. Offline replays use 3.
+`--k` sets ranked results requested and scored per query, from `1` to `100` (`max_chunks`); deployments return at most their `MAX_CHUNKS_PER_QUERY`, and offline replays use `3`.
 
-Set `EVALUATION_COLLECTION_PREFIX` to the selected prefix on the staging deployment. The evaluator derives fixture IDs from a fresh namespace per target and scopes every query by collection and document allowlist. Keep the ledger directory private. Each ledger has an exclusive process lock and stores an invocation receipt and pending identity before submission.
+Set `EVALUATION_COLLECTION_PREFIX` to the chosen prefix on staging. The evaluator derives fixture IDs from a fresh namespace per target and scopes every query by collection and document allowlist. Keep the ledger directory private; each ledger holds an exclusive process lock and records an invocation receipt and pending identity before submission.
 
-The authenticated `/evaluation/fixtures` routes require `X-Quarry-Evaluation-Fixture` and `X-Quarry-Evaluation-Receipt`. An older server returns an ordinary route error. The fixture routes accept only the built-in JSON fixtures. PostgreSQL creates a reservation and receipt with the admitted document in the same transaction. Fixture UUIDs remain reserved after deletion so delayed operations cannot target a replacement. Before enabling fixture admission, upgrade every API replica, ingest worker and operator cleanup binary that shares the stores. Older binaries can bypass the fixture guards. Clean up active fixtures before rolling back an upgraded writer.
+#### Fixture routes and lifecycle
 
-Apply the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role) after migration 019. Grant the staging deployment's serving login receipt access only in the database that sets `EVALUATION_COLLECTION_PREFIX`:
+Authenticated `/evaluation/fixtures` routes require `X-Quarry-Evaluation-Fixture` and `X-Quarry-Evaluation-Receipt` (older servers return an ordinary route error) and accept only built-in JSON fixtures. PostgreSQL creates the reservation and receipt with the admitted document in one transaction, and fixture UUIDs stay reserved after deletion so delayed operations cannot hit a replacement.
+
+**Warning:** Before enabling fixture admission, upgrade every API replica, ingest worker and operator cleanup binary sharing the stores, because older binaries can bypass fixture guards. Clean up active fixtures before rolling back an upgraded writer.
+
+Apply the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role) after migration 019, and grant the staging deployment's serving login receipt access only in the database that sets `EVALUATION_COLLECTION_PREFIX`:
 
 ```sql
 GRANT SELECT, INSERT, UPDATE ON public.evaluation_fixtures TO quarry_service;
 ```
 
-Status uses `X-Quarry-Evaluation-State` to distinguish missing, borrowed, owned, retired and durably deleted fixtures. An owned or deleted response carries its `X-Document-Incarnation`. The evaluator pins that revision and supplies it with the receipt on DELETE. Running ingestion defers cleanup. Workers and cleanup use the vector store bound at fixture admission, including the resolved Pinecone index and its default namespace. Cleanup deletes only that namespace's entries for the fixture ID and never sweeps a namespace named after the document. If cleanup reports `store_mismatch`, restore the original vector configuration and retry. Offline fake mode refuses fixture admission, because its memory vectors cannot outlive the admitting process. Use PostgreSQL vectors or Pinecone.
+- **Status and deletion**: `X-Quarry-Evaluation-State` distinguishes missing, borrowed, owned, retired and durably deleted fixtures. Owned or deleted responses include `X-Document-Incarnation`, which the evaluator pins and sends with the receipt on `DELETE`. Running ingestion defers cleanup.
+- **Bound vector store**: Workers and cleanup use the store bound at fixture admission (including the resolved Pinecone index and its default namespace), deleting only that namespace's entries for the fixture ID and never sweeping a namespace named after the document. On `store_mismatch`, restore the original vector configuration and retry. Offline fake mode refuses fixture admission because memory vectors cannot outlive the process; use PostgreSQL vectors or Pinecone.
+- **Recovery**: Lost or failed replies retain the ID until receipt-qualified recovery confirms the outcome. For an absent or borrowed pending submission, the evaluator sends `X-Quarry-Evaluation-Reconcile: absent` without an incarnation, retiring admission atomically without affecting an ordinary document at that ID and blocking delayed admission. If admission already won, recovery records the owned incarnation for later deletion.
 
-A lost or failed reply retains the ID until receipt-qualified recovery confirms the outcome. When a pending submission appears absent or borrowed, the evaluator uses `X-Quarry-Evaluation-Reconcile: absent` without an incarnation. The service retires fixture admission atomically without affecting any ordinary document that occupies that ID. A delayed admission cannot create a fixture after retirement. If admission already won, recovery records the owned incarnation for deletion on a later attempt.
-
-`--delete` uses the remaining shared cap. The report includes the ledger path and IDs still pending or accepted. A later cleanup takes a target file with just the matching deployment and its own explicit cap:
+`--delete` uses the remaining shared cap, and the report lists the ledger path and IDs still pending or accepted. For later cleanup, pass a target file containing only the matching deployment and its own explicit cap (`<ledger-file>` is the recorded ledger path):
 
 ```sh
 RUN_SMOKE=1 go run ./scripts/evidenceeval --delete \
   --targets cleanup-target.json --cleanup <ledger-file> --max-requests 16
 ```
 
-Each preflight, ingest, status check, query, and delete consumes one operation before dispatch. The client uses fresh HTTP/1 connections and makes no automatic retries. Check polling uses `--poll-deadline` (30 seconds by default) per accepted document and shares the absolute cap. Provider calls, retries and prices inside the deployment are unmeasured. The response's synthesis usage is reported separately when available. Supplying `--max-tokens` or `--max-spend` with a positive value stops before dispatch because the full provider charge cannot be bounded through the API.
+#### Request budget and diagnostics
 
-The staging diagnostic is available on generated JSON responses with [the configured collection prefix](configuration.md#environment-variables). The evaluator requests excerpt matches with `--instrument` and supplies its fixture namespace and invocation receipt. For a nonempty explicit fixture allowlist, the service verifies that every ID has an active reservation for that receipt and current incarnation, then checks retained chunks in the same snapshot. It returns `X-Quarry-Evaluation-Evidence` when verification succeeds. An empty allowlist discloses no matches. Its value is unpadded base64url JSON with span IDs, 1-based excerpt numbers and retained excerpt lengths in runes. An empty array represents an observed response with no matching span. An absent or invalid observation leaves coverage unmeasured. The diagnostic never includes snippet text.
+Each preflight, ingest, status check, query and delete consumes one operation before dispatch over fresh HTTP/1 connections with no automatic retries. Polling uses `--poll-deadline` (default `30s`) per accepted document within the absolute cap. Deployment-side provider calls, retries and prices are unmeasured (response synthesis usage is reported separately when available); positive `--max-tokens` or `--max-spend` stops before dispatch because full provider cost cannot be bounded through the API.
 
-A hosted result requires a successful scoped answer, matching `X-Quarry-Evaluation-Execution` and `X-Quarry-Evaluation-Upstreams` from the staging service over certificate-verified TLS. The second header records the authenticated TLS origins used for both embedding and synthesis. The service recognizes the public OpenAI and standard regional Bedrock Runtime origins. Compatible endpoints without recognized provenance are labeled `live_unverified`. Fake deployments are labeled `offline`.
+With [`EVALUATION_COLLECTION_PREFIX`](configuration.md#environment-variables) set, the staging diagnostic is available on generated JSON responses. `--instrument` requests excerpt matches by supplying the fixture namespace and invocation receipt. For a nonempty explicit fixture allowlist, the service verifies active reservation, receipt and current incarnation for every ID, checks retained chunks in the same snapshot, and returns `X-Quarry-Evaluation-Evidence` (never including snippet text); an empty allowlist discloses no matches.
 
-The report includes these measurements per target and query slice:
+`X-Quarry-Evaluation-Evidence` is unpadded base64url JSON with span IDs, 1-based excerpt numbers and retained excerpt lengths in runes. An empty array indicates an observed response with no matching span; an absent or invalid observation leaves coverage unmeasured.
 
-- Gold-document recall at K counts unique relevant documents among the first K returned chunks in service order. Preview span recall counts verbatim labeled spans visible in those public previews. Post-trim coverage uses only the staging observation, including matches beyond the public preview.
-- Reported p50 and p95 use completed requests. Visibility uses a current scoped chunk that matches the fixture body. Completed fixtures remain eligible for quality queries when their visibility check fails or is censored. Client-observed delay starts at the first completed status response. Completion-event bounds add the age of the completion on the PostgreSQL clock and bound uncertainty by the status request's client round trip. The report includes separate censor bounds and marks event timing unmeasured when the clock observation is unavailable.
-- Rates include numerators, denominators and descriptive Wilson intervals. Error and result counts show which queries contribute to those denominators. For comparisons, publish the planned sample size, per-target result counts and the matched-query baseline before drawing conclusions. The paired queries and this small corpus limit generalization. Paired rates for coverage and human judgments use the shared measured queries for each metric, with a separate sample count.
+Hosted results require a successful scoped answer and matching `X-Quarry-Evaluation-Execution` and `X-Quarry-Evaluation-Upstreams` (authenticated TLS origins for embedding and synthesis) over certificate-verified TLS. Public OpenAI and standard regional Bedrock Runtime origins are recognized; compatible endpoints without recognized provenance are labeled `live_unverified`, and fake deployments `offline`.
 
-To label generated claims, opt in with `--include-snippets`. Review each answer against its authorized passages and the accepted answers in the frozen fixture. Count atomic factual claims and mark claims without support in the available evidence. Independently record whether the answer meets the gold answer or abstention in the requested language. Omit an observation when the available evidence is insufficient to judge it. Save the labels as a JSON array with `target`, `query`, `response_sha256`, `claims`, `unsupported`, and `accepted` for each reviewed observation:
+#### Report metrics and annotation
+
+Per target and query slice, the report includes:
+
+- **Retrieval and coverage**: Gold-document recall at K (unique relevant documents in the first K returned chunks in service order), preview span recall (verbatim labeled spans in public previews) and post-trim coverage (staging observation only, including matches beyond the public preview).
+- **Latency and visibility**: p50 and p95 from completed requests; visibility requires a current scoped chunk matching the fixture body (failed or censored visibility still leaves completed fixtures eligible for quality queries). Client-observed delay starts at the first completed status response; completion-event bounds add PostgreSQL completion age bounded by status round trip, with separate censor bounds and unmeasured event timing when clock observation is unavailable.
+- **Rates and comparisons**: Numerators, denominators, descriptive Wilson intervals, and error/result counts showing denominator membership. Publish planned sample size, per-target result counts and matched-query baseline before drawing conclusions (paired queries and the small corpus limit generalization). Paired coverage and human-judgment rates use shared measured queries with a separate sample count.
+
+To label generated claims, opt in with `--include-snippets` (required on output commands for raw answers and previews). Review each answer against authorized passages and frozen accepted answers, counting atomic factual claims, marking unsupported claims, independently recording gold-answer or abstention match in the requested language, and omitting observations lacking sufficient evidence. Save a JSON array with `target`, `query`, `response_sha256`, `claims`, `unsupported` and `accepted` for each reviewed observation, then update the reported human-label rates without contacting the deployment:
 
 ```sh
 go run ./scripts/evidenceeval --annotate-report results.json --reviews labels.json
 ```
 
-This updates the reported human-label rates without contacting the deployment. Raw answers and previews require `--include-snippets` on the output command.
-
 ### End-to-End Simulation (`scripts/simulate`)
 
-Simulates a sequential series of client interactions against a running instance on port 8081, verifying health checks, JSON ingestion, upload identity, vector query modes, and document deletion. The simulator expects the default `collection` policy. A scenario fails when a request it relies on cannot be sent, answers with a status the scenario does not expect, or returns a body that does not decode.
+Exercises sequential client interactions against a running instance on port `8081` (health checks, JSON ingestion, upload identity, query modes and deletion), expecting the [`INGEST_CONTENT_DEDUP`](configuration.md#environment-variables) `collection` policy. Scenarios fail if a request cannot be sent, returns an unexpected status or returns an undecodable body:
 
 ```sh
 go run ./scripts/simulate/main.go
 ```
 
-Set the expected policy when the service uses `off`. The simulation verifies the additional upload gets its own ID and deletes that document.
+When the service uses `off`, pass `INGEST_CONTENT_DEDUP=off` so the simulation verifies the additional upload gets its own ID and deletes it:
 
 ```sh
 INGEST_CONTENT_DEDUP=off go run ./scripts/simulate/main.go
 ```
 
-When the `.env` file in the working directory defines `DATABASE_URL`, the simulation also checks the stored status and `doc_type` of the ingested documents through the service's PostgreSQL client. When `.env` also defines `DATABASE_SCHEMA`, the check binds to that schema as the maintenance commands do and reads its `documents` table; a schema that is invalid or does not hold a migrated corpus fails the run, and process environment `DATABASE_SCHEMA` is ignored. The simulation reads `.env` statements as Compose does, skipping the values of other keys including quoted values that span lines; it removes one pair of matching single or double quotes, and inside single quotes a backslash before a quote; it ignores a UTF-8 byte order mark at the start of the file; it stops with an error for an unclosed quote anywhere in the file, an `export` followed only by whitespace other than a line break at the end of the file, a key name that Compose rejects (a character other than a letter, digit, `_`, `.`, `-`, `[` or `]`, such as a quote left after a closing quote, or a space inside the name), a `DATABASE_URL` or `DATABASE_SCHEMA` value that spans lines or has text after its closing quote, repeated keys, a key followed by `:` or written without `=`, spaces around `=`, including any whitespace Compose skips after it, such as a tab, vertical tab or no-break space, inline comments, or `$` and `\` outside single quotes. An invalid connection setting, such as a zero or negative `pool_health_check_period`, or an unreachable database fails the run. A document still missing after one wait fails the run as `document not found in DB`, a failed read fails it as `document query failed` with the failure class and SQLSTATE, or the scan failure, and never the server's message or connection settings, and a document with a status other than `completed` is read once more after a wait. Without `DATABASE_URL` the check is skipped.
+When `.env` in the working directory defines `DATABASE_URL`, the simulation also verifies stored status and `doc_type` via PostgreSQL (without `DATABASE_URL`, the check is skipped):
+
+- **Schema and query errors**: If `.env` also defines `DATABASE_SCHEMA`, the check binds to that schema like maintenance commands and reads its `documents` table (invalid or unmigrated schemas fail; process env `DATABASE_SCHEMA` is ignored). Invalid connection settings (for example zero or negative `pool_health_check_period`) or unreachable databases fail.
+- **Document check retries and errors**: A status other than `completed` is re-read once after a wait; a still-missing document fails as `document not found in DB`, and a failed read fails as `document query failed` with failure class and SQLSTATE (or scan failure), never server message or connection settings.
+- **`.env` parsing**: Follows Compose rules, skipping other keys' values (including multi-line quoted values), stripping one pair of matching single/double quotes and `\'` inside single quotes, and ignoring a leading UTF-8 byte order mark.
+- **Rejected `.env` syntax**: Unclosed quotes anywhere; trailing `export` followed only by non-newline whitespace at EOF; invalid key characters outside letters, digits, `_`, `.`, `-`, `[` or `]` (such as a leftover quote or space); multi-line or trailing-text `DATABASE_URL` or `DATABASE_SCHEMA`; repeated keys; keys followed by `:` or without `=`; spaces around `=` (including tab, vertical tab or no-break space); inline comments; and `$` or `\` outside single quotes.
 
 ### Retrieval Validation (`scripts/validate`)
 
-Dispatches predefined queries to a running instance to verify that routing logic correctly assigns LOCAL or GLOBAL retrieval modes and returns non-empty result sets:
+Dispatches predefined queries to a running instance to verify routing assigns LOCAL or GLOBAL modes and returns non-empty results:
 
 ```sh
 go run ./scripts/validate/main.go
@@ -553,11 +737,11 @@ Start the service with the [offline quick start](../README.md#offline-fake-mode)
 ### Implementation Architecture
 
 - `memory.FakeVectorStore` keeps vectors in a thread-safe Go map and computes cosine similarity in memory.
-- `embedder.FakeEmbedder` hashes the input text to produce deterministic embeddings with the configured `EMBEDDING_DIMENSIONS`. Its constructor falls back to 1,024 for nonpositive arguments. Server startup validates the configured dimension before calling the constructor.
+- `embedder.FakeEmbedder` hashes input text to produce deterministic embeddings at the configured `EMBEDDING_DIMENSIONS` (constructor falls back to 1,024 for nonpositive arguments; server startup validates the dimension first).
 - `llm.FakeConverser` returns local responses.
-- Multipart ingestion decodes recognized plain text in process. PDF, DOCX and DOC use the [isolated parser](architecture.md#extraction-boundaries) by default. Offline ingestion skips OCR and retains no original files.
+- Multipart ingestion decodes recognized plain text in process; PDF, DOCX and DOC use the [isolated parser](architecture.md#extraction-boundaries) by default. Offline ingestion skips OCR and retains no original files.
 - The service applies its normal migrations to the [metadata database](deployment.md#postgresql-metadata-and-chunk-store).
 
-Durable ingestion tests use disposable PostgreSQL databases and the offline vector store to cover restart recovery, terminal failures, deletion during processing, NUL handling and source upload failures. Lease and atomic acceptance tests live in `internal/store/postgres/jobs_test.go`; the short suite skips database-backed tests.
+Durable ingestion tests use disposable PostgreSQL databases and the offline vector store to cover restart recovery, terminal failures, deletion during processing, NUL handling and source upload failures; lease and atomic acceptance tests live in `internal/store/postgres/jobs_test.go`.
 
-The offline vector store enforces the hosted index's per-record limits: flat metadata values must be strings, numbers, booleans or lists of strings, serialized vector metadata must fit within 40,960 bytes, and vector identifiers must fit within 512 bytes. The metadata size includes chunk text and the required fields sent by the hosted adapter. The first stored embedding fixes the index dimension across all namespaces; later embeddings must match. Filtered queries accept at most 10,000 results. Upserts have no per-call batch limit because the hosted adapter batches requests. Offline writes are immediately consistent; the hosted index is eventually consistent.
+The offline vector store enforces hosted per-record limits: flat metadata values must be strings, numbers, booleans or string lists; serialized metadata (including chunk text and required hosted fields) must fit within 40,960 bytes; and vector IDs must fit within 512 bytes. The first stored embedding fixes the index dimension across all namespaces, filtered queries accept at most 10,000 results, and upserts have no per-call batch limit because the hosted adapter batches requests. Offline writes are immediately consistent; the hosted index is eventually consistent.
