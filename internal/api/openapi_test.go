@@ -591,6 +591,38 @@ func TestOpenAPIQueryMaxChunksBounds(t *testing.T) {
 	assert.EqualValues(t, domain.MaxQueryChunks, maxChunks["maximum"])
 }
 
+func TestOpenAPILimitsModesAndMissingAnswers(t *testing.T) {
+	doc := readOpenAPI(t)
+	paths := openAPIObject(t, doc["paths"])
+
+	documents := openAPIObject(t, openAPIObject(t, paths["/documents"])["get"])
+	parameters, ok := documents["parameters"].([]any)
+	require.True(t, ok)
+	var limit map[string]any
+	for _, value := range parameters {
+		parameter := resolveOpenAPIObject(t, doc, value)
+		if parameter["name"] == "limit" {
+			limit = openAPIObject(t, parameter["schema"])
+			break
+		}
+	}
+	require.NotNil(t, limit)
+	assert.EqualValues(t, 1, limit["minimum"])
+	assert.EqualValues(t, 1000, limit["maximum"])
+
+	schemas := openAPISchemas(t, doc)
+	queryRequest := openAPIObject(t, schemas["QueryRequest"])
+	mode := openAPIObject(t, openAPIObject(t, queryRequest["properties"])["mode"])
+	require.NotContains(t, mode, "enum")
+	description := strings.ToLower(mode["description"].(string))
+	for _, value := range []string{"auto", "local", "global", "empty"} {
+		require.Contains(t, description, value)
+	}
+
+	ingest := openAPIObject(t, openAPIObject(t, paths["/ingest"])["post"])
+	require.Contains(t, openAPIObject(t, ingest["responses"]), "404")
+}
+
 func checkOpenAPIContent(t *testing.T, object map[string]any, name string) {
 	t.Helper()
 	content := openAPIObject(t, object["content"])

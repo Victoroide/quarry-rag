@@ -4,6 +4,10 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+### Fixed
+
+- The OpenAPI file gives the bounds of `limit` for `GET /documents`, the accepted query modes and the `404` answer of `POST /ingest`, so generated clients match the service.
+
 ## [0.4.1] - 2026-12-22
 
 ### Documentation
