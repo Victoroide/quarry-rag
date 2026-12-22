@@ -4,6 +4,32 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Documentation
+
+- The deployment guide now has a "Local Model Server" section that sets up chat, embeddings and optional reranking on your own machine with the Compose stack.
+
+### Added
+
+- Optional reranking through a compatible HTTP endpoint, without AWS (`RERANK_BASE_URL`, `RERANK_MODEL`, `RERANK_API_KEY`). It is off by default and cannot be combined with `RERANK_MODEL_ARN`. The endpoint receives the question and up to 100 chunk texts; a failed, slow or invalid response keeps retrieval order.
+- `GET /documents/{doc_id}` and `GET /documents` accept `include_metadata=true` and return the metadata stored with each document, including the `doc_type` and `source_file` keys that the service sets. The listing requires `limit` between 1 and 100 with this parameter, and a page is limited to 8 MiB of metadata; follow `next_after` until it is null. With `AUTHZ_MODE=grants` both routes refuse the parameter with a validation error.
+- The local Compose stack passes `QUARRY_RERANK_BASE_URL`, `QUARRY_RERANK_MODEL` and `QUARRY_RERANK_API_KEY` to the service; all three are empty by default.
+- The Go client reads stored caller metadata with `DocumentOptions.IncludeMetadata` and `ListOptions.IncludeMetadata`, which fill `DocumentSummary.Metadata`, and `quarry_get_document` accepts an optional `include_metadata` argument (default false). Calls without the option are unchanged, `quarry_list_documents` does not return metadata, and grants mode refuses the option with a `400` tool error.
+- Set `SERVER_HOST` to make the API listen on one address, for example `127.0.0.1` for local connections only. Empty, the default, keeps listening on every interface. A malformed value stops the startup. Offline `make cleanup` connects to the same address, with the unspecified address replaced by loopback.
+- `OPENAI_EMBEDDING_BASE_URL` and `OPENAI_EMBEDDING_API_KEY` send embedding requests to a different OpenAI-compatible server than answers. Both are empty by default, which keeps one server for both. `OPENAI_API_KEY` is never sent to the separate address. `OPENAI_BASE_URL` is not required when only embeddings use an OpenAI-compatible server and they have their own address. The local Compose stack reads them as `QUARRY_OPENAI_EMBEDDING_BASE_URL` and `QUARRY_OPENAI_EMBEDDING_API_KEY`.
+- `POST /query` accepts `include_file_name` and returns the stored `file_name`, if there is one of at most 1,024 bytes, with each scored chunk, in JSON and in the `context` event, also with `AUTHZ_MODE=grants`. The Go client and `quarry_query` support it. Upgrade the server first, because older servers reject the option. Without the option, responses do not change.
+
+### Changed
+
+- The Go client types `DocumentSummary` and `DocumentIncarnationSummary` now contain a map, so code that compares them with `==` no longer compiles; use `reflect.DeepEqual` or compare the fields.
+- The release workflow publishes a tag only if its commit is on `main`, or on the `release/X.Y` branch of its version, and every check that `main` requires succeeded on it.
+
+### Fixed
+
+- A query continues in retrieval order and counts one rerank `fallback` when `RERANK_TIMEOUT` ends during the evidence check directly before the first rerank request. Previously the query failed. Queries that use hosted visibility refill still end on a failed check.
+- The image tag `latest` and the latest GitHub release no longer move back when a fix for an older version is published.
+
 ## [0.4.3] - 2026-12-22
 
 ### Changed
