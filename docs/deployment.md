@@ -343,7 +343,7 @@ For `GO_RAG_FAKE_MODE=true`, provision only PostgreSQL; see the [offline setup](
 
 ### PostgreSQL Metadata and Chunk Store
 
-Set `DATABASE_URL` to a PostgreSQL 14 or later database. It stores document records, ingestion status, chunk text and token counts, and SHA-256 content fingerprints. [Startup migrations](configuration.md#schema-migrations) create the schema and enable `pgcrypto`.
+Set `DATABASE_URL` to a PostgreSQL 14 or later database. It stores document records, ingestion status, chunk text and token counts, and SHA-256 content fingerprints. [Startup migrations](configuration.md#schema-migrations) create the schema and enable `pgcrypto`. [Backup and Restore](backup-restore.md) describes what to save and how to restore it.
 
 #### PostgreSQL metadata schema
 
