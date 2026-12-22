@@ -142,6 +142,31 @@ func (c *Client) getDocument(ctx context.Context, id string, projections ...stri
 	return &response, nil
 }
 
+// DocumentOptions selects the optional fields of one document read. Each
+// field is requested only when it is true.
+type DocumentOptions struct {
+	IncludeIncarnation     bool
+	IncludeIndexVisibility bool
+	IncludePDFCoverage     bool
+}
+
+// GetDocumentWithOptions retrieves the status summary with any combination of
+// the optional fields. Incarnation is empty unless it was requested and the
+// service returned it.
+func (c *Client) GetDocumentWithOptions(ctx context.Context, id string, opts DocumentOptions) (*DocumentIncarnationSummary, error) {
+	var projections []string
+	if opts.IncludeIncarnation {
+		projections = append(projections, "include_incarnation")
+	}
+	if opts.IncludeIndexVisibility {
+		projections = append(projections, "include_index_visibility")
+	}
+	if opts.IncludePDFCoverage {
+		projections = append(projections, "include_pdf_coverage")
+	}
+	return c.getDocumentWithIncarnation(ctx, id, projections...)
+}
+
 // GetDocumentWithIncarnation retrieves the status summary and its incarnation.
 func (c *Client) GetDocumentWithIncarnation(ctx context.Context, id string) (*DocumentIncarnationSummary, error) {
 	return c.getDocumentWithIncarnation(ctx, id, "include_incarnation")
