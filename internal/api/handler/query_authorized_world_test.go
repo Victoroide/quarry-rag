@@ -49,6 +49,7 @@ type grantSet struct {
 
 type grantDocument struct {
 	id, incarnation, tenant, collection, docType, text, preview string
+	fileName                                                    string
 	score                                                       float64
 	readers                                                     map[string]bool
 }
@@ -240,6 +241,13 @@ type grantEvidence struct {
 	principal           domain.Principal
 	collection, docType string
 	setID               string
+	fileNames           bool
+}
+
+func (e *grantEvidence) WithFileNames() domain.EvidenceVisibility {
+	named := *e
+	named.fileNames = true
+	return &named
 }
 
 func (e *grantEvidence) inScope(d *grantDocument) bool {
@@ -278,7 +286,13 @@ func (e *grantEvidence) VisibleEvidenceWithPreviews(_ context.Context, candidate
 		if revision, tagged := c.Chunk.Metadata[domain.VectorRevisionKey].(string); tagged && revision != d.incarnation {
 			continue
 		}
-		c.ObservedIncarnation = d.incarnation
+		if c.ObservedIncarnation != "" && c.ObservedIncarnation != d.incarnation {
+			continue
+		}
+		c.ObservedIncarnation, c.FileName = d.incarnation, ""
+		if e.fileNames {
+			c.FileName = d.fileName
+		}
 		metadata := map[string]any{}
 		for k, v := range c.Chunk.Metadata {
 			metadata[k] = v
