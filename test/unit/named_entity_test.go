@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestExtractNamedEntity(t *testing.T) {
+func TestDocumentNameExtraction(t *testing.T) {
 	tests := []struct {
 		name string
 		text string
@@ -25,8 +25,9 @@ func TestExtractNamedEntity(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := pipeline.ExtractNamedEntity(tt.text)
-			assert.Equal(t, tt.want, got)
+			// A query that repeats the whole text contains every name in it.
+			got := pipeline.MatchNamedEntityEvidence(tt.text, map[string]string{"doc": tt.text}, []string{"doc"})
+			assert.Equal(t, tt.want, got.Entity)
 		})
 	}
 }

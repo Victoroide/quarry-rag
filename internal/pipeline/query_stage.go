@@ -256,7 +256,8 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 	if qc.RequestedMode != "" && !strings.EqualFold(qc.RequestedMode, "auto") {
 		var route queryRoute
 		route.mode = strings.ToUpper(qc.RequestedMode)
-		route.namedEntity, route.entityDocumentID = MatchNamedEntity(qc.OriginalQuery, previews, ids)
+		named := matchDocumentName(qc.OriginalQuery, previews, ids)
+		route.namedEntity, route.entityDocumentID = named.Entity, named.DocumentID
 		if route.mode == string(retriever.RetrievalModeGlobal) {
 			route.reason = retriever.RouteReasonExplicitGlobal
 			return route
@@ -273,13 +274,23 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 		return s.selectEvidenceRoute(qc, previews, ids)
 	}
 
-	var route queryRoute
-	route.namedEntity, route.entityDocumentID = MatchNamedEntity(qc.OriginalQuery, previews, ids)
-	decision := s.ret.DetermineLegacyRoute(len(qc.SubQueries), first.Score, route.namedEntity, string(first.Chunk.DocumentID), route.entityDocumentID)
-	route.mode = string(decision.Mode)
-	route.reason = decision.Reason
-	route.localDocumentID = decision.LocalDocumentID
-	return route
+	named := matchDocumentName(qc.OriginalQuery, previews, ids)
+	decision := s.ret.DetermineLegacyRoute(len(qc.SubQueries), first.Score, named.Entity, string(first.Chunk.DocumentID), named.DocumentID)
+	if decision.Reason != retriever.RouteReasonMultiNeed {
+		switch {
+		case named.Negated:
+			decision = retriever.RouteDecision{Mode: retriever.RetrievalModeGlobal, Reason: retriever.RouteReasonNegatedEntity}
+		case named.Ambiguous:
+			decision = retriever.RouteDecision{Mode: retriever.RetrievalModeGlobal, Reason: retriever.RouteReasonAmbiguousEntities}
+		}
+	}
+	return queryRoute{
+		mode:             string(decision.Mode),
+		reason:           decision.Reason,
+		localDocumentID:  decision.LocalDocumentID,
+		namedEntity:      named.Entity,
+		entityDocumentID: named.DocumentID,
+	}
 }
 
 func (s *RoutingStage) selectEvidenceRoute(qc *QueryContext, previews map[string]string, ids []string) queryRoute {

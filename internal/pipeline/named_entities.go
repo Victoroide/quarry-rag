@@ -52,59 +52,6 @@ func isStopWord(word string) bool {
 	return stopWords[clean]
 }
 
-// ExtractNamedEntity finds a proper noun phrase with at least two capitalised,
-// non-stop words so generic document titles are ignored.
-func ExtractNamedEntity(text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-
-	words := strings.Fields(text)
-
-	i := 0
-	for i < len(words) {
-		word := words[i]
-
-		// Skip stop words and non-capitalised words.
-		if isStopWord(word) || !isCapitalised(word) {
-			i++
-			continue
-		}
-
-		// Start collecting an entity phrase.
-		var entityWords []string
-		entityWords = append(entityWords, word)
-		properWords := 1
-		i++
-
-		for i < len(words) {
-			next := words[i]
-			lower := strings.ToLower(next)
-			// Allow name connectors (de, del, la, von).
-			isConnector := lower == "de" || lower == "del" || lower == "la" || lower == "von"
-			if isConnector || (isCapitalised(next) && !isStopWord(next)) {
-				entityWords = append(entityWords, next)
-				if !isConnector {
-					properWords++
-				}
-				i++
-			} else {
-				break
-			}
-		}
-
-		// Only accept phrases of 2+ non-connector words as proper entities.
-		if properWords >= 2 {
-			return strings.ToLower(strings.Join(entityWords, " "))
-		}
-
-		// Single capitalised word — skip, too ambiguous.
-	}
-
-	return ""
-}
-
 // isCapitalised returns true if the first rune of word is an uppercase letter.
 func isCapitalised(word string) bool {
 	if word == "" {
@@ -114,54 +61,77 @@ func isCapitalised(word string) bool {
 	return unicode.IsLetter(r) && unicode.IsUpper(r)
 }
 
-// MatchNamedEntity selects the strongest whole-word match in candidate order.
-func MatchNamedEntity(query string, previews map[string]string, order []string) (entity, docID string) {
-	queryTokens := entityTokens(query)
-	bestClass, bestLength := 0, 0
+// matchDocumentName finds the document that the query names, for the default
+// policy and explicit local mode. Without a match on several words of a name,
+// one capitalised query word names a document when no other candidate has that
+// word in its name.
+func matchDocumentName(query string, previews map[string]string, order []string) EntityMatch {
+	match := MatchNamedEntityEvidence(query, previews, order)
+	if match.DocumentID != "" || match.Ambiguous || match.Negated {
+		return match
+	}
+	words := capitalisedNameWords(query)
+	if len(words) == 0 {
+		return match
+	}
+	queryTokens := tokenizeForEvidenceEntity(query)
 	for _, id := range order {
-		candidate := ExtractNamedEntity(previews[id])
-		tokens := entityTokens(candidate)
-		if len(tokens) == 0 {
-			continue
-		}
-		matchClass, matchLength := 0, 0
-		for start := 0; start+len(tokens) <= len(queryTokens); start++ {
-			matches := true
-			for i, token := range tokens {
-				if queryTokens[start+i] != token {
-					matches = false
-					break
-				}
+		for _, phrase := range extractNamedEntityPhrases(previews[id]) {
+			var title []string
+			for _, token := range tokenizeForEvidenceEntity(phrase) {
+				title = append(title, token.norm)
 			}
-			if matches {
-				matchClass = 2
-				matchLength = utf8.RuneCountInString(candidate)
-				break
-			}
-		}
-		if matchClass == 0 {
-			for _, token := range tokens {
-				if utf8.RuneCountInString(token) <= 2 {
+			for t, word := range title {
+				if !words[word] {
 					continue
 				}
-				for _, word := range queryTokens {
-					if word == token {
-						matchClass = 1
-						matchLength = max(matchLength, utf8.RuneCountInString(token))
+				for q, token := range queryTokens {
+					if token.norm != word || conflictingTitleNumber(queryTokens, title, q, t, 1) {
+						continue
+					}
+					if isEntityMatchNegated(queryTokens, q, 1) {
+						return EntityMatch{Negated: true}
+					}
+					if match.DocumentID == "" {
+						match = EntityMatch{Entity: phrase, DocumentID: id, MatchedDocs: 1}
+					} else if match.DocumentID != id {
+						match.Ambiguous = true
 					}
 				}
 			}
 		}
-		if matchClass > bestClass || (matchClass == bestClass && matchLength > bestLength) {
-			entity, docID = candidate, id
-			bestClass, bestLength = matchClass, matchLength
-		}
 	}
-	return entity, docID
+	if match.Ambiguous {
+		return EntityMatch{Ambiguous: true}
+	}
+	return match
 }
 
-func entityTokens(text string) []string {
-	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+// capitalisedNameWords returns the normalized query words whose capital letter
+// marks a name. The first word of a sentence and a query without lower-case
+// letters are capitalised for other reasons.
+func capitalisedNameWords(query string) map[string]bool {
+	if !strings.ContainsFunc(query, unicode.IsLower) {
+		return nil
+	}
+	words := make(map[string]bool)
+	for line := range strings.Lines(query) {
+		startsSentence := true
+		for _, field := range strings.Fields(line) {
+			startsSentence = startsSentence || strings.HasPrefix(field, "¿") || strings.HasPrefix(field, "¡")
+			word := cleanEntityWord(trimSurroundingPunct(field))
+			if word == "" {
+				continue
+			}
+			if !startsSentence && isCapitalised(word) && utf8.RuneCountInString(word) > 2 {
+				if tokens := tokenizeForEvidenceEntity(word); len(tokens) == 1 && !nameConnectors[tokens[0].norm] {
+					words[tokens[0].norm] = true
+				}
+			}
+			startsSentence = strings.ContainsAny(field[strings.LastIndex(field, word)+len(word):], ".?!:。！？：")
+		}
+	}
+	return words
 }
 
 // EntityMatch summarizes evidence-mode entity matching across visible candidate previews.

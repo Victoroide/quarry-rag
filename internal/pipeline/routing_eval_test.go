@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/width"
 
@@ -237,7 +238,10 @@ func runEvalQuery(t *testing.T, cs *evalCorpusStore, threshold float64, maxChunk
 	t.Helper()
 	ret := retriever.NewRetriever(cs.vs, cs.emb, threshold, maxChunks)
 	scopedPreviews := &evalScopedPreviews{visible: cs.vis.visible, all: cs.previews.values}
-	routing := NewRoutingStageWithConfig(ret, cs.vis, scopedPreviews, cfg)
+	var routing QueryStage = NewRoutingStageWithConfig(ret, cs.vis, scopedPreviews, cfg)
+	if cfg.Policy == frozenNamePolicy {
+		routing = frozenNameRouting{NewRoutingStageWithScope(ret, cs.vis, scopedPreviews)}
+	}
 	retrieval := NewRetrievalStageWithVisibility(ret, cs.vis)
 
 	beforeEmbeds := cs.emb.calls
@@ -305,6 +309,140 @@ func recordReplayMeasurements(t *testing.T, dims int, label string, outcomes []e
 		dims, label, len(outcomes), local, len(outcomes)-local, docs, embeds, searches, timings[len(timings)/2], timings[(len(timings)-1)*95/100])
 }
 
+// frozenNamePolicy is the default policy with the name rule that the published
+// margins and the release gate of the evidence policy were measured against.
+const frozenNamePolicy retriever.RoutingPolicy = "frozen-names"
+
+// frozenNameRouting routes with the default stage and then replaces its choice
+// by the choice of the frozen name rule over the same probe.
+type frozenNameRouting struct {
+	*RoutingStage
+}
+
+func (s frozenNameRouting) Run(ctx context.Context, qc *QueryContext) error {
+	if err := s.RoutingStage.Run(ctx, qc); err != nil {
+		return err
+	}
+	if len(qc.Candidates) == 0 || qc.RequestedMode != "" {
+		return nil
+	}
+	first := qc.Candidates[0]
+	ids := candidateDocumentIDs(qc.Candidates)
+	previews, err := s.previews.DocumentPreviews(ctx, ids)
+	if err != nil {
+		return err
+	}
+	entity, entityDocID := matchFrozenEntity(qc.OriginalQuery, previews, ids)
+	decision := s.ret.DetermineLegacyRoute(len(qc.SubQueries), first.Score, entity, string(first.Chunk.DocumentID), entityDocID)
+	qc.RetrievalMode, qc.RouteReason = string(decision.Mode), decision.Reason
+	qc.LocalDocumentID = decision.LocalDocumentID
+	qc.NamedEntity, qc.EntityDocumentID = entity, entityDocID
+	return nil
+}
+
+// frozenEntity finds a proper noun phrase with at least two capitalised,
+// non-stop words so generic document titles are ignored.
+func frozenEntity(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+
+	words := strings.Fields(text)
+
+	i := 0
+	for i < len(words) {
+		word := words[i]
+
+		// Skip stop words and non-capitalised words.
+		if isStopWord(word) || !isCapitalised(word) {
+			i++
+			continue
+		}
+
+		// Start collecting an entity phrase.
+		var entityWords []string
+		entityWords = append(entityWords, word)
+		properWords := 1
+		i++
+
+		for i < len(words) {
+			next := words[i]
+			lower := strings.ToLower(next)
+			// Allow name connectors (de, del, la, von).
+			isConnector := lower == "de" || lower == "del" || lower == "la" || lower == "von"
+			if isConnector || (isCapitalised(next) && !isStopWord(next)) {
+				entityWords = append(entityWords, next)
+				if !isConnector {
+					properWords++
+				}
+				i++
+			} else {
+				break
+			}
+		}
+
+		// Only accept phrases of 2+ non-connector words as proper entities.
+		if properWords >= 2 {
+			return strings.ToLower(strings.Join(entityWords, " "))
+		}
+
+		// Single capitalised word — skip, too ambiguous.
+	}
+
+	return ""
+}
+
+// matchFrozenEntity selects the strongest whole-word match in candidate order.
+func matchFrozenEntity(query string, previews map[string]string, order []string) (entity, docID string) {
+	queryTokens := frozenEntityTokens(query)
+	bestClass, bestLength := 0, 0
+	for _, id := range order {
+		candidate := frozenEntity(previews[id])
+		tokens := frozenEntityTokens(candidate)
+		if len(tokens) == 0 {
+			continue
+		}
+		matchClass, matchLength := 0, 0
+		for start := 0; start+len(tokens) <= len(queryTokens); start++ {
+			matches := true
+			for i, token := range tokens {
+				if queryTokens[start+i] != token {
+					matches = false
+					break
+				}
+			}
+			if matches {
+				matchClass = 2
+				matchLength = utf8.RuneCountInString(candidate)
+				break
+			}
+		}
+		if matchClass == 0 {
+			for _, token := range tokens {
+				if utf8.RuneCountInString(token) <= 2 {
+					continue
+				}
+				for _, word := range queryTokens {
+					if word == token {
+						matchClass = 1
+						matchLength = max(matchLength, utf8.RuneCountInString(token))
+					}
+				}
+			}
+		}
+		if matchClass > bestClass || (matchClass == bestClass && matchLength > bestLength) {
+			entity, docID = candidate, id
+			bestClass, bestLength = matchClass, matchLength
+		}
+	}
+	return entity, docID
+}
+
+func frozenEntityTokens(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
 type evalScopedPreviews struct {
 	visible map[string]struct{}
 	all     map[string]string
@@ -326,14 +464,14 @@ func (p *evalScopedPreviews) DocumentPreviews(_ context.Context, ids []string) (
 func fitMarginOnDevSplit(t *testing.T, fix routingEvalFixture, dims int) (bestMargin float64, stats config.RoutingCalibrationStats) {
 	t.Helper()
 	cs := buildEvalCorpusStore(t, fix.Dev.Documents, fix.ChunkTokens, fix.ChunkOverlap, dims)
-	legacyCfg := RoutingConfig{Policy: retriever.RoutingPolicyLegacy}
+	frozenCfg := RoutingConfig{Policy: frozenNamePolicy}
 
 	var legacySingleRecall float64
 	singleTotal := 0
 	for _, q := range fix.Dev.Queries {
 		if q.Slice == "single_doc" {
 			singleTotal++
-			out := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, legacyCfg, q.Query, "dev", nil, q.RequiredDocs, "")
+			out := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, frozenCfg, q.Query, "dev", nil, q.RequiredDocs, "")
 			legacySingleRecall += out.allRequiredRecall
 		}
 	}
@@ -583,7 +721,8 @@ func TestRoutingCalibrationAndHeldOutPairedEvaluation(t *testing.T) {
 			require.Equal(t, &devStats, profile.DevSplit, "published artifact stats must match dev-split fit")
 
 			cs := buildEvalCorpusStore(t, fix.Eval.Documents, fix.ChunkTokens, fix.ChunkOverlap, dims)
-			legacyCfg := RoutingConfig{Policy: retriever.RoutingPolicyLegacy}
+			frozenCfg := RoutingConfig{Policy: frozenNamePolicy}
+			defaultCfg := RoutingConfig{Policy: retriever.RoutingPolicyLegacy}
 			evidenceCfg := RoutingConfig{Policy: retriever.RoutingPolicyEvidence, Margin: *profile.Margin, Calibrated: true}
 
 			var singleLegacyRecall, singleEvidRecall float64
@@ -612,7 +751,7 @@ func TestRoutingCalibrationAndHeldOutPairedEvaluation(t *testing.T) {
 				}
 				if pair.Slice == "single_doc" {
 					for _, q := range []routingEvalQueryVariant{pair.A, pair.B} {
-						leg := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, legacyCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
+						leg := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, frozenCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
 						evi := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, evidenceCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
 						require.Equal(t, 1, leg.embedCalls)
 						require.Equal(t, 1, evi.embedCalls)
@@ -630,7 +769,7 @@ func TestRoutingCalibrationAndHeldOutPairedEvaluation(t *testing.T) {
 				var pairLegRecall, pairEviRecall float64
 				var pairLegFL, pairEviFL float64
 				for _, q := range []routingEvalQueryVariant{pair.A, pair.B} {
-					leg := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, legacyCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
+					leg := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, frozenCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
 					evi := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, evidenceCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
 					require.Equal(t, 1, leg.embedCalls)
 					require.Equal(t, 1, evi.embedCalls)
@@ -671,16 +810,64 @@ func TestRoutingCalibrationAndHeldOutPairedEvaluation(t *testing.T) {
 			recallMean, recallLCL, recallUCL := pairedInterval95(ambPairRecallDiffs, ambPairDocs)
 			flMean, flLCL, flUCL := pairedInterval95(ambPairFalseLocalDiffs, ambPairDocs)
 
-			t.Logf("held-out dims=%d single_doc(n=%d): legacy=%.3f evidence=%.3f loss=%.3f",
+			t.Logf("held-out dims=%d single_doc(n=%d): frozen=%.3f evidence=%.3f loss=%.3f",
 				dims, singleCount, singleLegacyRate, singleEvidRate, singleLoss)
-			t.Logf("held-out dims=%d ambiguous(n=%d,pairs=%d): recall legacy=%.3f evidence=%.3f gain=%.3f 95%%CI=[%.3f, %.3f]; false_local legacy=%.3f evidence=%.3f reduction=%.3f 95%%CI=[%.3f, %.3f]",
+			t.Logf("held-out dims=%d ambiguous(n=%d,pairs=%d): recall frozen=%.3f evidence=%.3f gain=%.3f 95%%CI=[%.3f, %.3f]; false_local frozen=%.3f evidence=%.3f reduction=%.3f 95%%CI=[%.3f, %.3f]",
 				dims, ambQueryCount, len(ambPairRecallDiffs),
 				ambLegRecallRate, ambEviRecallRate, recallMean, recallLCL, recallUCL,
 				ambLegFLRate, ambEviFLRate, flMean, flLCL, flUCL)
-			recordReplayMeasurements(t, dims, "legacy", legacyOutcomes)
+			recordReplayMeasurements(t, dims, "frozen", legacyOutcomes)
 			recordReplayMeasurements(t, dims, "evidence", evidenceOutcomes)
 			t.Logf("always-GLOBAL control dims=%d single=%.0f/%d ambiguous=%.0f/%d false_local=0", dims, globalSingle, singleCount, globalAmbiguous, ambQueryCount)
 			t.Logf("ambiguous evidence misses dims=%d query_ids=%v", dims, missedAmbiguous)
+
+			// The current default is the second comparison. It keeps the results of
+			// the frozen rule for one document and gains on several documents, and
+			// the evidence policy stays at least as good.
+			var defaultOutcomes []evalOutcome
+			var defaultSingle, defaultAmbiguous, defaultFalseLocal float64
+			var defaultRecallDiffs, defaultFalseLocalDiffs []float64
+			for i, pair := range mainPairs {
+				var recallDiff, falseLocalDiff float64
+				for j, q := range []routingEvalQueryVariant{pair.A, pair.B} {
+					def := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, defaultCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
+					frozen := legacyOutcomes[2*i+j]
+					require.Equal(t, frozen.embedCalls, def.embedCalls, q.ID)
+					require.Equal(t, frozen.vectorCalls, def.vectorCalls, q.ID)
+					defaultOutcomes = append(defaultOutcomes, def)
+					if pair.Slice == "single_doc" {
+						defaultSingle += def.allRequiredRecall
+						continue
+					}
+					defaultAmbiguous += def.allRequiredRecall
+					recallDiff += (def.allRequiredRecall - frozen.allRequiredRecall) / 2
+					if def.falseLocal {
+						defaultFalseLocal++
+						falseLocalDiff -= 0.5
+					}
+					if frozen.falseLocal {
+						falseLocalDiff += 0.5
+					}
+				}
+				if pair.Slice != "single_doc" {
+					defaultRecallDiffs = append(defaultRecallDiffs, recallDiff)
+					defaultFalseLocalDiffs = append(defaultFalseLocalDiffs, falseLocalDiff)
+				}
+			}
+			defaultSingle /= float64(singleCount)
+			defaultAmbiguous /= float64(ambQueryCount)
+			defaultFalseLocal /= float64(ambQueryCount)
+			_, defaultRecallLCL, _ := pairedInterval95(defaultRecallDiffs, ambPairDocs)
+			_, defaultFalseLocalLCL, _ := pairedInterval95(defaultFalseLocalDiffs, ambPairDocs)
+			t.Logf("current default dims=%d: single=%.3f ambiguous=%.3f (gain lower bound %.3f) false_local=%.3f (reduction lower bound %.3f)",
+				dims, defaultSingle, defaultAmbiguous, defaultRecallLCL, defaultFalseLocal, defaultFalseLocalLCL)
+			recordReplayMeasurements(t, dims, "default", defaultOutcomes)
+			require.Equal(t, 1.0, defaultSingle, "single-document recall of the default")
+			require.GreaterOrEqual(t, defaultAmbiguous, map[int]float64{256: 0.50, 1024: 0.65}[dims], "ambiguous recall of the default")
+			require.Greater(t, defaultRecallLCL, 0.0, "the default must gain ambiguous recall over the frozen rule")
+			require.Greater(t, defaultFalseLocalLCL, 0.0, "the default must reduce false-LOCAL routes of the frozen rule")
+			require.GreaterOrEqual(t, ambEviRecallRate, defaultAmbiguous, "ambiguous recall of evidence against the default")
+			require.LessOrEqual(t, ambEviFLRate, defaultFalseLocal, "false-LOCAL rate of evidence against the default")
 
 			// A distractor leads the probe but the calibrated name resolves the route.
 			chunks := append(routingFixtureChunks("north", 3, []float32{1, 0}),
@@ -701,7 +888,7 @@ func TestRoutingCalibrationAndHeldOutPairedEvaluation(t *testing.T) {
 			require.Greater(t, flLCL, 0.0, "lower bound of 95%% paired CI on false-LOCAL reduction must be positive")
 			for _, pair := range additionalPairs {
 				for _, q := range []routingEvalQueryVariant{pair.A, pair.B} {
-					leg := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, legacyCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
+					leg := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, frozenCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
 					evi := runEvalQuery(t, cs, fix.LocalThreshold, fix.MaxChunks, evidenceCfg, q.Query, "eval", nil, pair.RequiredDocs, "")
 					require.Equal(t, 1, evi.embedCalls)
 					require.GreaterOrEqual(t, evi.allRequiredRecall, leg.allRequiredRecall, q.ID)
