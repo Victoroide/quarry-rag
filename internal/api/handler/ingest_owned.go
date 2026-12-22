@@ -274,11 +274,9 @@ func parseOwnedFields(form *multipart.Form) (ownedFields, *APIError) {
 		return fields, apiErr
 	}
 	if present {
-		if decodeJSONObject([]byte(raw), &fields.metadata) != nil {
-			return fields, &APIError{Error: "validation", Message: "metadata must be a JSON object without duplicate keys or trailing data"}
-		}
-		if metadataErr := validateMetadata(fields.metadata); metadataErr != nil {
-			return fields, metadataErr
+		fields.metadata, apiErr = decodeFormMetadata(raw)
+		if apiErr != nil {
+			return fields, apiErr
 		}
 		if reservedErr := validateOwnedMetadata(fields.metadata); reservedErr != nil {
 			return fields, reservedErr

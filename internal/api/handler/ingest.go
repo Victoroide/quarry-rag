@@ -236,12 +236,9 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 	if present {
-		if decodeJSONObject([]byte(rawMetadata), &metadata) != nil {
-			writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "metadata must be a JSON object without duplicate keys or trailing data")
-			return
-		}
-		if metadataErr := validateMetadata(metadata); metadataErr != nil {
-			writeJSONError(r.Context(), rw, http.StatusBadRequest, metadataErr.Error, metadataErr.Message)
+		metadata, apiErr = decodeFormMetadata(rawMetadata)
+		if apiErr != nil {
+			writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
 			return
 		}
 	}
