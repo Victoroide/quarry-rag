@@ -157,8 +157,8 @@ func boundedFailure(err error, authorization *pipeline.ReadAuthorization) error 
 
 // credentialFailure reports the credential outcome when the request context
 // ended at the credential's own deadline.
-func credentialFailure(err error, subject middleware.VerifiedSubject) error {
-	if errors.Is(err, context.DeadlineExceeded) && !subject.ValidAt(time.Now()) {
+func credentialFailure(err error, subject middleware.VerifiedSubject, now time.Time) error {
+	if errors.Is(err, context.DeadlineExceeded) && !subject.ValidAt(now) {
 		return pipeline.ErrCredentialExpired
 	}
 	return err

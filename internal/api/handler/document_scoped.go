@@ -172,6 +172,39 @@ type scopedFetchError struct {
 	cause   error
 }
 
+// auditReason names an expired credential, the only cause of a 401 here, as the
+// other audit records do.
+func (e *scopedFetchError) auditReason() string {
+	if e.status == http.StatusUnauthorized {
+		return "credential_expired"
+	}
+	return e.errCode
+}
+
+func scopedCredentialExpired() *scopedFetchError {
+	return &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+}
+
+// scopedStoreFailure reports the credential outcome when the store stopped
+// because the credential reached its expiry.
+func scopedStoreFailure(err error, subject middleware.VerifiedSubject, now time.Time, message string) *scopedFetchError {
+	if errors.Is(credentialFailure(err, subject, now), pipeline.ErrCredentialExpired) {
+		return scopedCredentialExpired()
+	}
+	return &scopedFetchError{http.StatusInternalServerError, "internal", message, err}
+}
+
+// refuseExpired refuses an answer whose credential expired while the allow
+// record was written.
+func refuseExpired(w http.ResponseWriter, r *http.Request, audit domain.SecurityAuditRecorder, subject middleware.VerifiedSubject, now time.Time, action, docID string) bool {
+	if subject.ValidAt(now) {
+		return false
+	}
+	recordSecurityAuditBestEffort(r.Context(), audit, &subject, nil, action, "deny", "credential_expired", docID, "")
+	writeJSONError(r.Context(), w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
+	return true
+}
+
 func fetchVerifiedScopedPage(
 	ctx context.Context,
 	lister domain.ScopedDocumentLister,
@@ -184,27 +217,27 @@ func fetchVerifiedScopedPage(
 ) (domain.ScopedDocumentPage, *scopedFetchError) {
 	for range maxPolicyRecheckAttempts {
 		if !subject.ValidAt(now()) {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+			return domain.ScopedDocumentPage{}, scopedCredentialExpired()
 		}
 		page, err := lister.ListScopedDocumentsPage(ctx, subject.Principal, after, limit, collection, includeIncarnation)
 		if err != nil {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusInternalServerError, "internal", "failed to list documents", err}
+			return domain.ScopedDocumentPage{}, scopedStoreFailure(err, subject, now(), "failed to list documents")
 		}
 		if !page.Active {
 			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
 		}
 		if !subject.ValidAt(now()) {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+			return domain.ScopedDocumentPage{}, scopedCredentialExpired()
 		}
 		state, stateErr := lister.ScopedPolicyState(ctx, subject.Principal)
 		if stateErr != nil {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusInternalServerError, "internal", "failed to list documents", stateErr}
+			return domain.ScopedDocumentPage{}, scopedStoreFailure(stateErr, subject, now(), "failed to list documents")
 		}
 		if !state.Active {
 			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
 		}
 		if !subject.ValidAt(now()) {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+			return domain.ScopedDocumentPage{}, scopedCredentialExpired()
 		}
 		if state.Revision == page.Revision {
 			return page, nil
@@ -223,27 +256,27 @@ func fetchVerifiedScopedSummary(
 ) (domain.ScopedDocumentSummary, *scopedFetchError) {
 	for range maxPolicyRecheckAttempts {
 		if !subject.ValidAt(now()) {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+			return domain.ScopedDocumentSummary{}, scopedCredentialExpired()
 		}
 		summary, err := lister.GetScopedDocumentSummary(ctx, subject.Principal, id, includeIncarnation)
 		if err != nil {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusInternalServerError, "internal", "failed to look up document", err}
+			return domain.ScopedDocumentSummary{}, scopedStoreFailure(err, subject, now(), "failed to look up document")
 		}
 		if !summary.Active {
 			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
 		}
 		if !subject.ValidAt(now()) {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+			return domain.ScopedDocumentSummary{}, scopedCredentialExpired()
 		}
 		state, stateErr := lister.ScopedPolicyState(ctx, subject.Principal)
 		if stateErr != nil {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusInternalServerError, "internal", "failed to look up document", stateErr}
+			return domain.ScopedDocumentSummary{}, scopedStoreFailure(stateErr, subject, now(), "failed to look up document")
 		}
 		if !state.Active {
 			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
 		}
 		if !subject.ValidAt(now()) {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+			return domain.ScopedDocumentSummary{}, scopedCredentialExpired()
 		}
 		if state.Revision == summary.Revision {
 			return summary, nil

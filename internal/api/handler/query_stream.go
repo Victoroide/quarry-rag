@@ -139,7 +139,7 @@ func (s *queryStream) event(ctx context.Context, name string, value any) error {
 
 func (s *queryStream) finish(ctx context.Context, err error) {
 	if err == nil {
-		err = s.done()
+		err = boundedFailure(s.done(), s.qc.Authorization)
 		if err != nil && s.refused != nil {
 			s.refused(ctx, err)
 		}

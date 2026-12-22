@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
@@ -143,7 +144,8 @@ func scopedFileHandler(cs domain.ChunkStore, signer FileSigner, opts fileOptions
 			presignedURL, signErr = expiring.PresignGetWithTTL(ctx, key, time.Duration(ttlSeconds)*time.Second)
 			return signErr
 		})
-		if errors.Is(err, errScopedCredentialExpired) {
+		if errors.Is(err, errScopedCredentialExpired) ||
+			errors.Is(credentialFailure(err, subject, now()), pipeline.ErrCredentialExpired) {
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "file_sign", "deny", "credential_expired", parsedID.String(), "")
 			writeJSONError(r.Context(), w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
 			return

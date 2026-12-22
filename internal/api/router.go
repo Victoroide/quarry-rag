@@ -146,7 +146,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	protectData := func(next http.HandlerFunc) http.HandlerFunc {
 		if grantsMode {
 			return middleware.RequireSubjectWithAudit(tokens, deps.SubjectVerifier, deps.SubjectResolver, deps.AuditRecorder,
-				middleware.RequireAuthzMode(config.AuthzModeGrants, modeReader, next))
+				middleware.RequireAuthzModeWithAudit(config.AuthzModeGrants, modeReader, deps.AuditRecorder, next))
 		}
 		return middleware.RequireServiceTokens(tokens, middleware.RequireAuthzMode(config.AuthzModeService, modeReader, next))
 	}

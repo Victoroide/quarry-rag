@@ -17,6 +17,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/Victoroide/quarry-rag/internal/worker"
 	"github.com/google/uuid"
@@ -120,9 +121,24 @@ func (o ownedIngest) recordAcceptFailure(ctx context.Context, outcome domain.Acc
 	recordSecurityAuditBestEffort(ctx, o.opts.audit, o.auditSubject(), nil, "ingest", auditOutcome, reason, docID, "")
 }
 
+// expired answers and records a failed step when the credential has ended the
+// request. The request context decides, because a step can report an error of its
+// own, as the extractor does for every time limit.
+func (o ownedIngest) expired(rw http.ResponseWriter, r *http.Request, docID string) bool {
+	if !errors.Is(credentialFailure(r.Context().Err(), *o.auditSubject(), time.Now()), pipeline.ErrCredentialExpired) {
+		return false
+	}
+	recordSecurityAuditBestEffort(r.Context(), o.opts.audit, o.auditSubject(), nil, "ingest", "deny", "credential_expired", docID, "")
+	writeJSONError(r.Context(), rw, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
+	return true
+}
+
 func (o ownedIngest) authorize(rw http.ResponseWriter, r *http.Request, collection, supplied string) (domain.OwnedTarget, *domain.OwnerBinding, bool) {
 	target, err := o.store.AuthorizeOwnedIngest(r.Context(), o.principal, collection, domain.DocumentID(supplied))
 	if err != nil {
+		if o.expired(rw, r, supplied) {
+			return target, nil, false
+		}
 		slog.ErrorContext(r.Context(), "authorize owned ingest", "error", tracing.ErrorForTelemetry(r.Context(), err))
 		recordSecurityAuditBestEffort(r.Context(), o.opts.audit, o.auditSubject(), nil, "ingest", "error", "authorize_failed", supplied, "")
 		writeJSONError(r.Context(), rw, http.StatusServiceUnavailable, "unavailable", "document store unavailable")
@@ -166,7 +182,7 @@ func (o ownedIngest) json(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req IngestRequest
-	release, ok := decodeIngest(rw, r, &req)
+	release, ok := decodeIngest(rw, r, &req, func() bool { return o.expired(rw, r, "") })
 	if !ok {
 		return
 	}
@@ -300,6 +316,9 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	if o.opts.limiter != nil {
 		release, err := o.opts.limiter.Acquire(r.Context())
 		if err != nil {
+			if o.expired(rw, r, "") {
+				return
+			}
 			rw.Header().Set("Retry-After", "5")
 			writeJSONError(r.Context(), rw, http.StatusServiceUnavailable, "busy", "too many concurrent uploads")
 			return
@@ -363,11 +382,17 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	}
 	ft, extractCtx, err := extractor.ResolveForExtraction(r.Context(), header.Filename, fileData)
 	if err != nil {
+		if o.expired(rw, r, docID) {
+			return
+		}
 		writeExtractionError(rw, r, err)
 		return
 	}
 	upload, apiErr, extractErr := extractUploadText(extractCtx, o.opts, ft, fileData)
 	if extractErr != nil {
+		if o.expired(rw, r, docID) {
+			return
+		}
 		writeExtractionError(rw, r, extractErr)
 		return
 	}
@@ -411,6 +436,9 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		var uploadErr error
 		written, uploadErr = writer.write(r.Context(), docID, fields.collection, docType, fileName, ft, owner.Incarnation, fileData)
 		if uploadErr != nil {
+			if o.expired(rw, r, docID) {
+				return
+			}
 			slog.ErrorContext(r.Context(), "upload source file", "error", tracing.ErrorForTelemetry(r.Context(), uploadErr))
 			recordSecurityAuditBestEffort(r.Context(), o.opts.audit, o.auditSubject(), nil, "ingest", "error", "storage_unavailable", docID, owner.Incarnation)
 			rw.Header().Set("Retry-After", "30")
@@ -439,6 +467,8 @@ func (o ownedIngest) acceptExisting(rw http.ResponseWriter, r *http.Request, fil
 	if outcome == domain.AcceptNeedsPDFText && req.PDF != nil {
 		text, err := o.opts.extract(r.Context(), extractor.FileTypePDF, file)
 		switch {
+		case err != nil && o.expired(rw, r, string(req.Document.ID)):
+			return
 		case err != nil && extractionErrorIs(err, extractor.ErrNoText):
 			o.recordAcceptFailure(r.Context(), domain.AcceptConflict, nil, string(req.Document.ID))
 			writeJSONError(r.Context(), rw, http.StatusConflict, "conflict", "document_id already exists with different content")

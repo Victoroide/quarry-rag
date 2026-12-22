@@ -227,6 +227,10 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			return
 		}
 		if err := acquireQuerySlot(r.Context(), slots, cfg.QueryQueueTimeout); err != nil {
+			if authz != nil {
+				err = credentialFailure(err, subject, time.Now())
+				recordQueryPostAdmissionAudit(r.Context(), options.audit, &subject, nil, err)
+			}
 			writeQueryError(w, r, err)
 			return
 		}
@@ -254,7 +258,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			}
 			var err error
 			if authorization, req.AllowedDocumentIDs, err = authz.derive(ctx, subject, &req, cfg, sets, setID); err != nil {
-				mappedErr := credentialFailure(err, subject)
+				mappedErr := credentialFailure(err, subject, time.Now())
 				recordQueryFailureAudit(ctx, options.audit, &subject, nil, mappedErr)
 				authorizedFailure(w, r, mappedErr)
 				return
@@ -384,7 +388,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			writeQueryError(w, r, encodeErr)
 			return
 		}
-		if scopeErr := qc.CheckEvidenceScope(ctx); scopeErr != nil {
+		if scopeErr := boundedFailure(qc.CheckEvidenceScope(ctx), authorization); scopeErr != nil {
 			if authorization != nil {
 				rev := authorization.PolicyRevision()
 				recordQueryFailureAudit(r.Context(), options.audit, &subject, &rev, scopeErr)

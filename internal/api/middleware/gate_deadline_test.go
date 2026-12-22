@@ -101,6 +101,49 @@ func TestDataRoutesAnswerWhileTheDatabaseHangs(t *testing.T) {
 	}
 }
 
+func TestDataRoutesReportACredentialThatExpiresInTheModeRead(t *testing.T) {
+	data, _ := operations(t)
+	for name, store := range map[string]domain.ChunkStore{"no answer": hungStore{}, "late answer": lateStore{}} {
+		for _, op := range data {
+			t.Run(name+"/"+op.method+" "+op.path, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const lifetime = 4 * time.Second
+					verifier, bearer := subjectCredential(t, lifetime)
+					var events []domain.SecurityAuditEvent
+					router := api.NewRouter(&api.RouterDeps{
+						Config:     &config.Config{AuthzMode: config.AuthzModeGrants, ServiceToken: serviceToken},
+						ChunkStore: store, VectorStore: memory.NewFakeVectorStore(),
+						SubjectVerifier: verifier, SubjectResolver: principals{},
+						// The record waits for its own limit, as it does while the database hangs.
+						AuditRecorder: auditFunc(func(ctx context.Context, event domain.SecurityAuditEvent) error {
+							events = append(events, event)
+							<-ctx.Done()
+							return ctx.Err()
+						}),
+					})
+					start := time.Now()
+					rec := send(t, router, op, serviceToken, bearer)
+					require.GreaterOrEqual(t, time.Since(start), lifetime)
+					require.Less(t, time.Since(start), answerLimit, "the read and the record share one limit")
+					require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+					require.JSONEq(t, `{"error":"unauthorized","message":"invalid or missing credentials"}`, rec.Body.String())
+					require.Equal(t, "private, no-store", rec.Result().Header.Get("Cache-Control"))
+					require.Len(t, events, 1)
+					require.Equal(t, domain.SecurityAuditEvent{TenantID: events[0].TenantID, PrincipalID: events[0].PrincipalID,
+						Action: "subject_auth", Outcome: "deny", Reason: "credential_expired"}, events[0])
+					require.NotEmpty(t, events[0].PrincipalID)
+				})
+			})
+		}
+	}
+}
+
+type auditFunc func(context.Context, domain.SecurityAuditEvent) error
+
+func (f auditFunc) RecordSecurityAudit(ctx context.Context, event domain.SecurityAuditEvent) error {
+	return f(ctx, event)
+}
+
 func TestGateRefusesAnAnswerThatComesTooLate(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
