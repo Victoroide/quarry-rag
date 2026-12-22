@@ -113,6 +113,9 @@ sequenceDiagram
 Before chunking, documents with recognizable HTML markup undergo cleanup. Changes to the cleanup and normalization rules affect only newly ingested chunks; existing chunks and raw-content fingerprints stay unchanged.
 
 - Comments, `script`, and `style` content are removed; block elements become paragraph breaks, line-break elements become newlines, remaining tags are stripped, and HTML entities are decoded.
+- Block elements such as `summary`, `pre`, `blockquote` and `caption` need a closing tag in the text, because their names also occur as words in angle brackets. Buttons and labels are separated from adjoining words by a space.
+- Table cells, definition terms and options are separated by spaces. A cell without content reads `|` when a cell with text follows in its row, so that text does not move under the wrong heading. A cell with an image or other embedded element has content.
+- Superscripts and subscripts use the marks of [DOCX extraction](api.md#docx-story-selection), such as `10^6`, while `H2O` and `1st` keep their written form.
 - Unless the document starts with an HTML doctype or `html` element, Markdown code spans and closed fenced code blocks outside HTML blocks stay verbatim. An indented code block also stays when the text has a backtick or `~~~` fence and another block (not a closed fence or indented block) precedes it after any earlier HTML block.
 - A code span is not preserved if a comment, `script`, or `style` element that Markdown ends earlier than removal precedes it in the same paragraph. Link reference definitions are read as text, so code spans in them stay.
 - Outside code, tags are stripped if closing, self-closing, paired with a closing tag outside code, or named as an all-lower or all-upper HTML element, preserving generics such as `List<String>`. Plain text without markup keeps comparison operators and literal entities.
