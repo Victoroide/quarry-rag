@@ -257,7 +257,7 @@ func suppliedID(raw, canonical string) string {
 
 // parseOwnedFields reads every field before any decision. The whole body has been
 // parsed under the upload limit, so field order cannot change what is enforced.
-func parseOwnedFields(form *multipart.Form) (ownedFields, *APIError) {
+func parseOwnedFields(form *multipart.Form, fileName string) (ownedFields, *APIError) {
 	fields := ownedFields{metadata: make(map[string]any)}
 	for _, field := range []struct {
 		name string
@@ -282,6 +282,7 @@ func parseOwnedFields(form *multipart.Form) (ownedFields, *APIError) {
 			return fields, reservedErr
 		}
 	}
+	fields.metadata["source_file"] = fileName
 	req := IngestRequest{DocType: fields.docType, Collection: fields.collection, Metadata: fields.metadata}
 	if fieldErr := validateIngestFields(&req); fieldErr != nil {
 		return fields, fieldErr
@@ -325,7 +326,12 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "file field is required")
 		return
 	}
-	fields, apiErr := parseOwnedFields(r.MultipartForm)
+	header := files[0]
+	if nameErr := validateFileName(header.Filename); nameErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, nameErr.Error, nameErr.Message)
+		return
+	}
+	fields, apiErr := parseOwnedFields(r.MultipartForm, header.Filename)
 	if apiErr != nil {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
 		return
@@ -338,7 +344,6 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	header := files[0]
 	file, err := header.Open()
 	if err != nil {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "failed to read file")
@@ -369,7 +374,6 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ftStr, fileName := string(ft), header.Filename
-	fields.metadata["source_file"] = fileName
 	acceptReq := o.request(docID, fields.suppliedID != "", fields.collection, fields.docType, owner)
 	acceptReq.Document.Metadata = fields.metadata
 	acceptReq.Document.FileName, acceptReq.Document.FileType, acceptReq.Document.TextSource = &fileName, &ftStr, "parser"

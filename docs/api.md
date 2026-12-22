@@ -17,7 +17,7 @@ JSON request bodies must be objects. Unknown request fields and duplicate top-le
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
-Metadata is stored only in PostgreSQL. Its serialized JSON representation is limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight nested object or array levels counting the root object as level one. Keys and string values must contain no NUL characters. Metadata keys do not become vector search filters. Service mode accepts any key.
+Metadata is stored only in PostgreSQL. Its serialized JSON representation is limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight nested object or array levels counting the root object as level one. As sent, including escaping and white space, it is limited to 393,216 bytes. Keys and string values must contain no NUL characters. Metadata keys do not become vector search filters. Service mode accepts any key.
 
 In grants mode, these top-level metadata keys return 400 `metadata contains a reserved field name` in any letter case:
 
@@ -207,7 +207,7 @@ Form fields:
 | `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
 | `metadata` | JSON object string | no | Optional metadata with JSON ingestion limits; duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
-In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit.
+In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes returns 400.
 
 Fields come only from the multipart body, and each field, including `file`, may appear once; a repeated field returns 400. A query parameter named `document_id`, `doc_type`, `collection` or `metadata` returns 400 with `<field> must be sent as a form field`, even with an empty value, and so does a query string that cannot be parsed. Other query parameters are ignored. The check runs before the upload takes a slot, with a service token alone and with a subject.
 
