@@ -75,6 +75,7 @@ func TestOfflineServerMakesNoCitationVerifierRequests(t *testing.T) {
 
 	t.Setenv("GO_RAG_FAKE_MODE", "true")
 	t.Setenv("DATABASE_URL", databaseURL)
+	t.Setenv("SERVER_HOST", "")
 	t.Setenv("SERVER_PORT", port)
 	t.Setenv("METRICS_ADDR", "")
 	t.Setenv("SERVICE_TOKENS", "")

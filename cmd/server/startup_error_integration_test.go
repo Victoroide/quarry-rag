@@ -26,6 +26,17 @@ func TestRunBoundsListenFailures(t *testing.T) {
 		require.EqualError(t, run(), "server: listen: operation failed")
 	})
 
+	t.Run("unbindable server host", func(t *testing.T) {
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+		require.NoError(t, listener.Close())
+		t.Setenv("SERVER_HOST", "198.51.100.1")
+		t.Setenv("SERVER_PORT", port)
+
+		require.EqualError(t, run(), "server: listen: operation failed")
+	})
+
 	t.Run("metrics listener", func(t *testing.T) {
 		cfg := &net.ListenConfig{}
 		metrics, err := cfg.Listen(t.Context(), "tcp", ":0")

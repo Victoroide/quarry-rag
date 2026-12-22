@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
@@ -338,7 +339,8 @@ func New(ctx context.Context, cfg *config.Config, opts ...Option) (*Cleaner, err
 		if cleaner.offline != nil {
 			return cleaner, nil
 		}
-		api, err := client.New("http://127.0.0.1:"+cfg.ServerPort, client.WithServiceToken(serviceToken(cfg)))
+		baseURL := (&url.URL{Scheme: "http", Host: cfg.LocalConnectAddr()}).String()
+		api, err := client.New(baseURL, client.WithServiceToken(serviceToken(cfg)))
 		if err != nil {
 			return nil, fmt.Errorf("offline service client: %w", err)
 		}

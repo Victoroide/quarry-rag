@@ -333,18 +333,11 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		LegacyDeletionReservations: true,
 	})
 
-	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%s", cfg.ServerPort),
-		Handler:           router,
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       cfg.HTTPIdleTimeout,
-		ReadTimeout:       cfg.HTTPReadTimeout,
-		WriteTimeout:      cfg.HTTPWriteTimeout,
-	}
+	srv := newAPIServer(cfg, router)
 
 	signalCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	listener, err := (&net.ListenConfig{}).Listen(signalCtx, "tcp", srv.Addr)
+	listener, err := listenAPI(signalCtx, srv.Addr)
 	if err != nil {
 		return fatalAPIListen, fmt.Errorf("server: listen: %w", err)
 	}
@@ -361,6 +354,23 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	}
 	logger.Info("starting server", "address", srv.Addr)
 	return fatalServe, serve(signalCtx, srv, listener, probes, cfg.ShutdownDrainDelay, additional...)
+}
+
+// newAPIServer returns the API server; its address is the one the listener
+// binds and the startup log reports.
+func newAPIServer(cfg *config.Config, root http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              cfg.ListenAddr(),
+		Handler:           root,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       cfg.HTTPIdleTimeout,
+		ReadTimeout:       cfg.HTTPReadTimeout,
+		WriteTimeout:      cfg.HTTPWriteTimeout,
+	}
+}
+
+func listenAPI(ctx context.Context, addr string) (net.Listener, error) {
+	return (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 }
 
 // migrateCorpus applies the migrations and then verifies that the bound

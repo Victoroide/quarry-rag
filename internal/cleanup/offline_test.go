@@ -2,8 +2,13 @@ package cleanup
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -78,6 +83,70 @@ func TestOfflineCleanupDefaultsToTheLocalService(t *testing.T) {
 	cleaner, err := New(t.Context(), &config.Config{FakeMode: true, ServerPort: "8081", ServiceTokens: []string{"", "second"}})
 	require.NoError(t, err)
 	require.NotNil(t, cleaner.offline)
+}
+
+func TestOfflineCleanupUsesLocalConnectAddr(t *testing.T) {
+	const docID = "00000000-0000-4000-8000-000000000001"
+	var ipv4Hits atomic.Int32
+	ipv4Listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	ipv4Server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ipv4Hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"deleted":true,"doc_id":"` + docID + `"}`))
+	}))
+	ipv4Server.Listener = ipv4Listener
+	ipv4Server.Start()
+	t.Cleanup(ipv4Server.Close)
+	ipv4Port := strconv.Itoa(ipv4Listener.Addr().(*net.TCPAddr).Port)
+
+	for _, host := range []string{"", "0.0.0.0", "127.0.0.1"} {
+		t.Run("ipv4/"+host, func(t *testing.T) {
+			before := ipv4Hits.Load()
+			cleaner, err := New(t.Context(), &config.Config{FakeMode: true, ServerHost: host, ServerPort: ipv4Port})
+			require.NoError(t, err)
+			require.NoError(t, cleaner.Delete(t.Context(), docID))
+			require.Equal(t, before+1, ipv4Hits.Load())
+		})
+	}
+
+	t.Run("distinct host does not dial 127.0.0.1", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		before := ipv4Hits.Load()
+		cleaner, err := New(ctx, &config.Config{FakeMode: true, ServerHost: "offline.invalid", ServerPort: ipv4Port})
+		require.NoError(t, err)
+		require.Error(t, cleaner.Delete(ctx, docID))
+		require.Equal(t, before, ipv4Hits.Load())
+	})
+}
+
+func TestOfflineCleanupUsesIPv6LocalConnectAddr(t *testing.T) {
+	const docID = "00000000-0000-4000-8000-000000000001"
+	ipv6Listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback is not available: %v", err)
+	}
+	var ipv6Hits atomic.Int32
+	ipv6Server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ipv6Hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"deleted":true,"doc_id":"` + docID + `"}`))
+	}))
+	ipv6Server.Listener = ipv6Listener
+	ipv6Server.Start()
+	t.Cleanup(ipv6Server.Close)
+	ipv6Port := strconv.Itoa(ipv6Listener.Addr().(*net.TCPAddr).Port)
+
+	for _, host := range []string{"::", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			before := ipv6Hits.Load()
+			cleaner, err := New(t.Context(), &config.Config{FakeMode: true, ServerHost: host, ServerPort: ipv6Port})
+			require.NoError(t, err)
+			require.NoError(t, cleaner.Delete(t.Context(), docID))
+			require.Equal(t, before+1, ipv6Hits.Load())
+		})
+	}
 }
 
 func TestServiceTokenPrefersTheSingleToken(t *testing.T) {
