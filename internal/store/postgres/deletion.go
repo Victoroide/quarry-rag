@@ -272,12 +272,19 @@ func insertDeletionIntentTx(ctx context.Context, tx pgx.Tx, id domain.DocumentID
 	}
 	// An ID-only cleanup that began before activation committed a reservation for
 	// this lifetime. The qualified retry takes it over, keeping its hold and its
-	// recorded backend, unless a live cleanup still owns its claim.
+	// recorded backend, unless a live cleanup still owns its claim. An ID-only
+	// cleanup never records the manifest mode, so the retry for a manifested
+	// document continues the hosted cleanup that was recorded; the final removal
+	// of the row hands every revision to the sweeper. Only a replica with the
+	// recorded index and bucket may do that: another one would hide the document
+	// and then refuse the cleanup.
 	tag, err := tx.Exec(ctx, `UPDATE document_deletions SET kind='qualified_intent',step=0,claim=NULL,claim_until=NULL,
 		memory_owner=CASE WHEN vector_mode IN ('memory','memory_revision') THEN COALESCE(memory_owner,$4::uuid) END
-		WHERE document_id=$1 AND incarnation=$2 AND kind='legacy_reservation' AND NOT finalized AND vector_mode=$3
+		WHERE document_id=$1 AND incarnation=$2 AND kind='legacy_reservation' AND NOT finalized
+		AND (vector_mode=$3 OR ($3='manifest' AND vector_mode IN ('legacy','revision')
+			AND vector_index=$5 AND source_bucket IS NOT DISTINCT FROM $6))
 		AND (claim_until IS NULL OR claim_until<=clock_timestamp())
-		AND (memory_owner IS NULL OR memory_owner=$4::uuid)`, string(id), incarnation, mode, owner)
+		AND (memory_owner IS NULL OR memory_owner=$4::uuid)`, string(id), incarnation, mode, owner, index, bucket)
 	if err != nil {
 		return err
 	}

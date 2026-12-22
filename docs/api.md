@@ -941,6 +941,7 @@ Checkpointed deletion runs in three phases:
 2. **Steps.** One request at a time holds a bounded claim, removes external artifacts, and records each acknowledged step.
    - By default, cleanup removes the historical per-document namespace where one exists, then the vectors of that incarnation, then the recorded source object.
    - For a document with manifested revisions, the vector step deletes each unretired revision by its recorded IDs and no namespace or document-wide deletion runs. A replica with `HOSTED_VECTOR_MANIFEST` disabled that resumes a manifested receipt skips the vector step and leaves unretired revisions for completion's trigger to hand to the drained cleanup queue, where a flag-enabled replica or `scripts/reconcile -apply` removes them.
+   - A deletion that converted an [ID-only reservation](#id-only-deletion-across-activation) runs the cleanup that the reservation recorded instead, and completion hands the revisions to the drained cleanup queue.
    - Cleanup also waits for a worker vector write that is still in flight.
    - A step that fails or whose outcome is unknown stays pending; a step whose reply was lost is repeated, and an acknowledged step is never repeated. An elapsed claim lets another request resume, though it does not prove a provider settled an earlier request.
 3. **Completion.** The document and its receipt are completed in one transaction. A later request with the same incarnation returns `200` while the UUID is absent, so it acknowledges a response that never arrived.
