@@ -864,6 +864,7 @@ func TestRoutingCalibrationAndHeldOutPairedEvaluation(t *testing.T) {
 			recordReplayMeasurements(t, dims, "default", defaultOutcomes)
 			require.Equal(t, 1.0, defaultSingle, "single-document recall of the default")
 			require.GreaterOrEqual(t, defaultAmbiguous, map[int]float64{256: 0.50, 1024: 0.65}[dims], "ambiguous recall of the default")
+			require.LessOrEqual(t, defaultFalseLocal, 0.35, "false-LOCAL rate of the default")
 			require.Greater(t, defaultRecallLCL, 0.0, "the default must gain ambiguous recall over the frozen rule")
 			require.Greater(t, defaultFalseLocalLCL, 0.0, "the default must reduce false-LOCAL routes of the frozen rule")
 			require.GreaterOrEqual(t, ambEviRecallRate, defaultAmbiguous, "ambiguous recall of evidence against the default")

@@ -62,12 +62,24 @@ func isCapitalised(word string) bool {
 }
 
 // matchDocumentName finds the document that the query names, for the default
-// policy and explicit local mode. Without a match on several words of a name,
-// one capitalised query word names a document when no other candidate has that
-// word in its name.
+// policy and explicit local mode. A name wins over every score there, so names
+// come only from the first line of a document and not from its text. Without a
+// match on several words of a name, one capitalised query word names a document
+// when no other candidate has that word in its name.
 func matchDocumentName(query string, previews map[string]string, order []string) EntityMatch {
+	titles := make(map[string]string, len(order))
+	for _, id := range order {
+		title := strings.TrimSpace(previews[id])
+		if end := strings.IndexAny(title, "\r\n"); end >= 0 {
+			title = title[:end]
+		}
+		titles[id] = title
+	}
 	names := newNameQuery(query)
-	match := matchNamesInQuery(names, previews, order)
+	match := matchNamesInQuery(names, titles, order)
+	if match.OtherName {
+		return EntityMatch{Ambiguous: true}
+	}
 	if match.DocumentID != "" || match.Ambiguous || match.Negated {
 		return match
 	}
@@ -76,7 +88,7 @@ func matchDocumentName(query string, previews map[string]string, order []string)
 		return match
 	}
 	for _, id := range order {
-		for _, phrase := range extractNamedEntityPhrases(previews[id]) {
+		for _, phrase := range extractNamedEntityPhrases(titles[id]) {
 			var title []string
 			for _, token := range tokenizeForEvidenceEntity(phrase) {
 				title = append(title, token.norm)
@@ -143,6 +155,9 @@ type EntityMatch struct {
 	MatchedDocs     int
 	NegativeChecked bool
 	VariantMatch    bool
+	// OtherName tells that the query has another word where the name continues
+	// to the left, as in "Osprey Station Manual" for "Heron Station Manual".
+	OtherName bool
 }
 
 type entityQueryToken struct {
@@ -159,6 +174,7 @@ type docEntityCandidate struct {
 	tokenCount int
 	runeLen    int
 	variant    bool
+	otherName  bool
 }
 
 var nameConnectors = map[string]bool{
@@ -220,6 +236,7 @@ func matchNamesInQuery(query *nameQuery, previews map[string]string, order []str
 	})
 	var furthest [4]docEntityCandidate
 	byDoc := make(map[string]docEntityCandidate)
+	otherName := false
 	for _, hit := range matched {
 		subsumed := false
 		for class := hit.matchClass; class < len(furthest); class++ {
@@ -236,6 +253,7 @@ func matchNamesInQuery(query *nameQuery, previews map[string]string, order []str
 		if hit.spanEnd > furthest[hit.matchClass].spanEnd {
 			furthest[hit.matchClass] = hit
 		}
+		otherName = otherName || hit.otherName
 		if best, exists := byDoc[hit.docID]; !exists || betterEntityCandidate(hit, best) {
 			byDoc[hit.docID] = hit
 		}
@@ -244,7 +262,7 @@ func matchNamesInQuery(query *nameQuery, previews map[string]string, order []str
 		return EntityMatch{Ambiguous: true, MatchedDocs: len(byDoc)}
 	}
 	for _, hit := range byDoc {
-		return EntityMatch{Entity: hit.entity, DocumentID: hit.docID, MatchedDocs: 1, VariantMatch: hit.variant}
+		return EntityMatch{Entity: hit.entity, DocumentID: hit.docID, MatchedDocs: 1, VariantMatch: hit.variant, OtherName: otherName}
 	}
 	return EntityMatch{NegativeChecked: allPreviewsChecked}
 }
@@ -272,7 +290,7 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 
 	var hits []docEntityCandidate
 	negated := false
-	trySpan := func(start, length, class int, variant bool, label string) {
+	trySpan := func(start, length, class int, variant, otherName bool, label string) {
 		end := start + length
 		clause := qTokens[start].clauseID
 		for k := start + 1; k < end; k++ {
@@ -293,6 +311,7 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 			tokenCount: length,
 			runeLen:    utf8.RuneCountInString(label),
 			variant:    variant,
+			otherName:  otherName,
 		}
 		hits = append(hits, cand)
 	}
@@ -321,7 +340,7 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 			if variantCount > 0 {
 				class = 2
 			}
-			trySpan(start, len(pTokens), class, variantCount > 0, phrase)
+			trySpan(start, len(pTokens), class, variantCount > 0, false, phrase)
 		}
 	}
 
@@ -351,7 +370,8 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 					from++
 				}
 				if t-from < len(pTokens) && query.properWords(from+offset, t+offset) >= 2 {
-					trySpan(from+offset, t-from, 2, false, strings.Join(pTokens[from:t], " "))
+					otherName := otherNameBefore(qTokens, pTokens, from+offset, from)
+					trySpan(from+offset, t-from, 2, false, otherName, strings.Join(pTokens[from:t], " "))
 				}
 			}
 		}
@@ -375,6 +395,38 @@ func conflictingTitleNumber(query []entityQueryToken, title []string, qStart, tS
 		return false
 	}
 	return scan(qStart-1, tStart-1, -1) || scan(qStart+length, tStart+length, 1)
+}
+
+// determiners point at a name without being a part of it. The lists for
+// exclusions do not have them.
+var determiners = map[string]bool{
+	"my": true, "your": true, "his": true, "her": true, "its": true, "our": true, "their": true,
+	"this": true, "these": true, "those": true, "mi": true, "mis": true, "tu": true, "tus": true,
+	"su": true, "sus": true, "nuestro": true, "nuestra": true, "nuestros": true, "nuestras": true,
+	"este": true, "estos": true, "estas": true, "ese": true, "esa": true, "esos": true, "esas": true,
+	"segun": true,
+}
+
+// otherNameBefore reports whether the query has another content word directly
+// before a part of a title, where the title has a different word.
+func otherNameBefore(query []entityQueryToken, title []string, qStart, tStart int) bool {
+	q, t := qStart-1, tStart-1
+	if q > 0 && query[q].norm == "s" {
+		q-- // possessive
+	}
+	for t >= 0 && nameConnectors[title[t]] {
+		t--
+	}
+	if q < 0 || t < 0 || query[q].clauseID != query[qStart].clauseID {
+		return false
+	}
+	word := query[q].norm
+	if stopWords[word] || evidenceStopWords[word] || determiners[word] || nameConnectors[word] ||
+		transparentTokens[word] || objectLinkers[word] || objectBoundaries[word] {
+		return false
+	}
+	same, _ := tokensMatchOrVariant(word, title[t])
+	return !same
 }
 
 // exclusionScope describes how far an exclusion marker reaches toward the
