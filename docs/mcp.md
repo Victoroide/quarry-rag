@@ -52,15 +52,15 @@ For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`)
 | Tool | Input | Output |
 |---|---|---|
 | `quarry_delete_document` | Document ID and optional `incarnation` | Deletion result and document ID |
-| `quarry_get_document` | Document ID and optional `include_index_visibility` | Document summary including collection and ingestion status |
+| `quarry_get_document` | Document ID and optional `include_incarnation`, `include_index_visibility` and `include_pdf_coverage` | Document summary including collection and ingestion status, and `incarnation` when requested |
 | `quarry_ingest_file` | Local path, optional collection, document type, ID and metadata | Document ID and acceptance status |
 | `quarry_ingest_text` | Content, optional collection, document type, ID and metadata | Document ID and acceptance status |
-| `quarry_list_documents` | Optional collection, page limit, continuation cursor and `include_index_visibility` | Document summaries including collection, and `next_after` |
+| `quarry_list_documents` | Optional collection, page limit, continuation cursor, `include_incarnation`, `include_index_visibility` and `include_pdf_coverage` | Document summaries including collection, `incarnation` when requested, and `next_after` |
 | `quarry_query` | Question, retrieval and answer modes, filters, chunk limit, and optional citation, allowlist or [document set](api.md#document-sets) options | Answer, finish reason, mode, counts, token usage, scored evidence in `chunks`, and optional diagnostics or [citations](api.md#citation-support) |
 
 The `quarry_query` filters are document type and collection, and the allowlist holds document IDs. A citation request can ask for code preservation and returns [citations and coverage](api.md#citation-support). The optional strict input count diagnostics are `count_method` and `model_input_tokens`. Entries in `chunks` have excerpt numbers, and the counts are chunk counts.
 
-`quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier through the API or Go client and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
+`quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
 `QUARRY_MCP_FILE_ROOTS` and `QUARRY_MCP_READ_ONLY` select which tools are registered; see [MCP server environment](configuration.md#mcp-server-environment). See the [HTTP API reference](api.md) for request fields, ingestion lifecycle and error semantics. API errors are tool results marked as errors, including HTTP status, service message and any retry delay. Calls are never retried automatically.
 
