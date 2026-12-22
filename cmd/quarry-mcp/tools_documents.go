@@ -15,6 +15,7 @@ type listInput struct {
 	Collection             string `json:"collection,omitempty" jsonschema:"Only list documents with this collection label; empty means all collections."`
 	IncludeIndexVisibility bool   `json:"include_index_visibility,omitempty" jsonschema:"Include the index visibility observation."`
 	IncludePDFCoverage     bool   `json:"include_pdf_coverage,omitempty" jsonschema:"Include recorded mixed PDF extraction coverage."`
+	IncludeIncarnation     bool   `json:"include_incarnation,omitempty" jsonschema:"Include each document's incarnation, which quarry_delete_document needs once the service has activated checkpointed deletion."`
 }
 
 type documentInput struct {
@@ -23,18 +24,19 @@ type documentInput struct {
 
 type deleteInput struct {
 	documentInput
-	Incarnation *string `json:"incarnation,omitempty" jsonschema:"Incarnation of the document lifetime to delete: one canonical UUID saved from an earlier status read. Required once the service has activated checkpointed deletion and refused when it has not. An empty or invalid value is rejected and never deletes by document ID alone."`
+	Incarnation *string `json:"incarnation,omitempty" jsonschema:"Incarnation of the document lifetime to delete: one canonical UUID read earlier with include_incarnation on quarry_get_document or quarry_list_documents. Required once the service has activated checkpointed deletion and refused when it has not. An empty or invalid value is rejected and never deletes by document ID alone."`
 }
 
 type getDocumentInput struct {
 	documentInput
 	IncludeIndexVisibility bool `json:"include_index_visibility,omitempty" jsonschema:"Include the index visibility observation."`
 	IncludePDFCoverage     bool `json:"include_pdf_coverage,omitempty" jsonschema:"Include recorded mixed PDF extraction coverage."`
+	IncludeIncarnation     bool `json:"include_incarnation,omitempty" jsonschema:"Include the document's incarnation, which quarry_delete_document needs once the service has activated checkpointed deletion."`
 }
 
 type listOutput struct {
-	Documents []client.DocumentSummary `json:"documents"`
-	NextAfter *string                  `json:"next_after"`
+	Documents []client.DocumentIncarnationSummary `json:"documents"`
+	NextAfter *string                             `json:"next_after"`
 }
 
 func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config, integers integerArgumentNames) error {
@@ -47,28 +49,38 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config, intege
 	schema.Properties["limit"].Default = []byte("100")
 	integers.record("quarry_list_documents", schema)
 	addAPITool(s, &mcp.Tool{Name: "quarry_list_documents", Description: "List a page of document summaries and ingestion statuses", Annotations: readAnnotations(), InputSchema: schema}, cfg.token, func(ctx context.Context, input listInput) (listOutput, error) {
-		page, err := api.ListDocuments(ctx, client.ListOptions{
+		opts := client.ListOptions{
 			Limit: input.Limit, After: input.After, Collection: input.Collection, IncludePDFCoverage: input.IncludePDFCoverage, IncludeIndexVisibility: input.IncludeIndexVisibility,
-		})
-		if err != nil {
-			return listOutput{}, err
 		}
-		if page.Documents == nil {
-			page.Documents = []client.DocumentSummary{}
+		var documents []client.DocumentIncarnationSummary
+		var next *string
+		if input.IncludeIncarnation {
+			page, err := api.ListDocumentsWithIncarnation(ctx, opts)
+			if err != nil {
+				return listOutput{}, err
+			}
+			documents, next = page.Documents, page.NextAfter
+		} else {
+			page, err := api.ListDocuments(ctx, opts)
+			if err != nil {
+				return listOutput{}, err
+			}
+			documents, next = make([]client.DocumentIncarnationSummary, len(page.Documents)), page.NextAfter
+			for i, document := range page.Documents {
+				documents[i] = client.DocumentIncarnationSummary{DocumentSummary: document}
+			}
 		}
-		return listOutput{Documents: page.Documents, NextAfter: page.NextAfter}, nil
+		if documents == nil {
+			documents = []client.DocumentIncarnationSummary{}
+		}
+		return listOutput{Documents: documents, NextAfter: next}, nil
 	})
-	addAPITool(s, &mcp.Tool{Name: "quarry_get_document", Description: "Get a document summary and ingestion status", Annotations: readAnnotations()}, cfg.token, func(ctx context.Context, input getDocumentInput) (*client.DocumentSummary, error) {
-		if input.IncludeIndexVisibility && input.IncludePDFCoverage {
-			return api.GetDocumentWithIndexVisibilityAndPDFCoverage(ctx, input.DocumentID)
-		}
-		if input.IncludePDFCoverage {
-			return api.GetDocumentWithPDFCoverage(ctx, input.DocumentID)
-		}
-		if input.IncludeIndexVisibility {
-			return api.GetDocumentWithIndexVisibility(ctx, input.DocumentID)
-		}
-		return api.GetDocument(ctx, input.DocumentID)
+	addAPITool(s, &mcp.Tool{Name: "quarry_get_document", Description: "Get a document summary and ingestion status", Annotations: readAnnotations()}, cfg.token, func(ctx context.Context, input getDocumentInput) (*client.DocumentIncarnationSummary, error) {
+		return api.GetDocumentWithOptions(ctx, input.DocumentID, client.DocumentOptions{
+			IncludeIncarnation:     input.IncludeIncarnation,
+			IncludeIndexVisibility: input.IncludeIndexVisibility,
+			IncludePDFCoverage:     input.IncludePDFCoverage,
+		})
 	})
 	if !cfg.readOnly {
 		deleteSchema, schemaErr := jsonschema.For[deleteInput](nil)
@@ -81,7 +93,7 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, cfg config, intege
 		incarnation.Types, incarnation.Type = nil, "string"
 		incarnation.MinLength, incarnation.MaxLength = new(36), new(36)
 		incarnation.Pattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-		addAPITool(s, &mcp.Tool{Name: "quarry_delete_document", Description: "Delete a document and its stored chunks, vectors and original file", Annotations: writeAnnotations(true), InputSchema: deleteSchema}, cfg.token, func(ctx context.Context, input deleteInput) (*client.DeleteResponse, error) {
+		addAPITool(s, &mcp.Tool{Name: "quarry_delete_document", Description: "Delete a document and its stored chunks, vectors and original file. Once the service has activated checkpointed deletion, pass the incarnation read with include_incarnation", Annotations: writeAnnotations(true), InputSchema: deleteSchema}, cfg.token, func(ctx context.Context, input deleteInput) (*client.DeleteResponse, error) {
 			if input.Incarnation != nil {
 				return api.DeleteDocumentIncarnation(ctx, input.DocumentID, *input.Incarnation)
 			}
