@@ -799,7 +799,8 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			}
 			res, elapsed, allocated, err := decodeMeasured(t, blocks)
 			require.NoError(t, err)
-			require.Empty(t, res.Pages[1].Sections)
+			require.Len(t, res.Pages[1].Sections, 100)
+			require.Equal(t, strings.Repeat(`\|`, 1_000)+" | "+strings.Repeat(`\|`, 1_000), res.Pages[1].Sections[0].Text)
 			require.Less(t, elapsed, decodeTimeLimit())
 			require.Less(t, allocated, uint64(16<<20))
 		})
