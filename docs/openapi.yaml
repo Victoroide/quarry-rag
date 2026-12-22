@@ -138,7 +138,10 @@ paths:
               $ref: '#/components/schemas/QueryRequest'
       responses:
         '200':
-          description: Query result, or server-sent events when the request accepts `text/event-stream`
+          description: >-
+            Query result as JSON. A request whose `Accept` header lists `text/event-stream`, alone or next to other types,
+            gets server-sent events instead: `context` (QueryStreamContext), `delta` (QueryStreamDelta), `done` (QueryStreamDone)
+            and `error` (APIError). See [streamed query answers](api.md#streamed-query-answers).
           headers:
             X-Request-ID:
               $ref: '#/components/headers/RequestID'
@@ -174,10 +177,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueryResponse'
-            text/event-stream:
-              schema:
-                type: string
-                description: 'Events `context` (QueryStreamContext), `delta` (QueryStreamDelta), `done` (QueryStreamDone) and `error` (APIError); see [streamed query answers](api.md#streamed-query-answers).'
         '400':
           description: 'Invalid query, including a null, malformed or disabled `document_set_id`, or embedding input rejected by the local profile. See [POST /query](api.md#post-query).'
           headers:
@@ -229,7 +228,7 @@ paths:
       - $ref: '#/components/parameters/RequestID'
     get:
       operationId: listDocuments
-      summary: List document summaries or legacy references
+      summary: List document summaries
       description: 'See [GET /documents](api.md#get-documents).'
       security:
         - ServiceToken: []
@@ -269,7 +268,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DocumentInventoryResponse'
+                $ref: '#/components/schemas/DocumentList'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -308,7 +307,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DocumentStatusResponse'
+                $ref: '#/components/schemas/DocumentSummary'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -454,7 +453,7 @@ paths:
         - ServiceToken: []
       responses:
         '200':
-          description: Current fixture status
+          description: Current fixture status. The `incarnation` is always present.
           headers:
             X-Quarry-Evaluation-State:
               $ref: '#/components/headers/EvaluationState'
@@ -468,7 +467,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DocumentIncarnationSummary'
+                $ref: '#/components/schemas/DocumentSummary'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -873,8 +872,10 @@ components:
           description: 'Defaults to the deployed policy. See [evidence-only queries](api.md#evidence-only-queries).'
         filter_doc_type:
           type: string
+          description: 'Searches only documents of this type. Left out or empty, the search covers every type.'
         collection:
           type: string
+          description: 'Searches only this collection. Left out or empty, the search covers every collection.'
         max_chunks:
           type: integer
           minimum: 0
@@ -889,6 +890,11 @@ components:
           description: Return the stored file_name of each scored chunk's document.
         allowed_document_ids:
           type: [array, 'null']
+          description: >-
+            Documents that the search may use. Left out or `null`: every document that the credentials can reach.
+            `[]`: none. A list: only the listed ones. Unless the service runs with `AUTHZ_MODE=grants`, nothing else
+            separates users, so the caller must send the list for each user and never `null` after a failed permission lookup.
+            `REQUIRE_DOCUMENT_ALLOWLIST=true` refuses a query without a list or a `document_set_id`. See [POST /query](api.md#post-query).
           items:
             type: string
             format: uuid
@@ -1126,154 +1132,65 @@ components:
         documents:
           type: array
           items:
-            oneOf:
-              - $ref: '#/components/schemas/DocumentSummary'
-              - $ref: '#/components/schemas/DocumentRef'
-        count: &documentListCount
+            $ref: '#/components/schemas/DocumentSummary'
+        count:
           type: integer
-        next_after: &documentListCursor
-          type: [string, 'null']
-          format: uuid
-    DocumentIncarnationList:
-      type: object
-      additionalProperties: false
-      required: [documents, count]
-      properties:
-        documents:
-          type: array
-          items:
-            $ref: '#/components/schemas/DocumentIncarnationSummary'
-        count: *documentListCount
-        next_after: *documentListCursor
-    DocumentMetadataList:
-      type: object
-      additionalProperties: false
-      required: [documents, count]
-      properties:
-        documents:
-          type: array
-          items:
-            $ref: '#/components/schemas/DocumentMetadataSummary'
-        count: *documentListCount
         next_after:
           type: [string, 'null']
           format: uuid
-          description: 'Last document of the page, also when it holds fewer than `limit`; null when the page is empty.'
-    DocumentInventoryResponse:
-      anyOf:
-        - $ref: '#/components/schemas/DocumentList'
-        - $ref: '#/components/schemas/DocumentIncarnationList'
-        - $ref: '#/components/schemas/DocumentMetadataList'
-    DocumentStatusResponse:
-      oneOf:
-        - $ref: '#/components/schemas/DocumentSummary'
-        - $ref: '#/components/schemas/DocumentIncarnationSummary'
-        - $ref: '#/components/schemas/DocumentMetadataSummary'
+          description: 'Present when the request sets `limit`. Cursor for the next page, or null after the last one. With `include_metadata`, a page can hold fewer documents than `limit` and still have a cursor.'
     DocumentSummary:
       type: object
       description: 'See [document summaries](api.md#get-documents).'
       additionalProperties: false
       required: [document_id, doc_type, collection, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at]
       properties:
-        document_id: &documentSummaryID
-          type: string
-          format: uuid
-        doc_type: &documentSummaryDocType
-          type: string
-        collection: &documentSummaryCollection
-          type: string
-        s3_key: &documentSummaryS3Key
-          type: string
-        status: &documentSummaryStatus
-          type: string
-        chunk_count: &documentSummaryChunkCount
-          type: integer
-        file_name: &documentSummaryFileName
-          type: [string, 'null']
-        file_type: &documentSummaryFileType
-          type: [string, 'null']
-        created_at: &documentSummaryCreatedAt
-          type: string
-          format: date-time
-        updated_at: &documentSummaryUpdatedAt
-          type: string
-          format: date-time
-        completed_at: &documentSummaryCompletedAt
-          type: [string, 'null']
-          format: date-time
-        index_visibility: &documentSummaryIndexVisibility
-          type: string
-          enum: [unknown, disabled, timeout, sample_seen, writes_indexed, transactional]
-        index_visibility_observed_at: &documentSummaryIndexVisibilityObservedAt
-          type: string
-          format: date-time
-        last_error: &documentSummaryLastError
-          type: string
-        pdf_coverage: &documentSummaryPDFCoverage
-          type: string
-          enum: [pending, complete, partial, failed]
-          description: Included when requested and recorded for mixed PDF OCR or PDF layout analysis. `partial` covers unresolved pages in mixed OCR as well as rotated text, unlinked lines, unmatched layout tables, ambiguous table spans, missing/unrecognized pages, or provider warnings in layout analysis; per-page reasons are stored internally and not returned.
-    DocumentIncarnationSummary:
-      type: object
-      additionalProperties: false
-      required: [document_id, doc_type, collection, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, incarnation]
-      properties:
-        document_id: *documentSummaryID
-        doc_type: *documentSummaryDocType
-        collection: *documentSummaryCollection
-        s3_key: *documentSummaryS3Key
-        status: *documentSummaryStatus
-        chunk_count: *documentSummaryChunkCount
-        file_name: *documentSummaryFileName
-        file_type: *documentSummaryFileType
-        created_at: *documentSummaryCreatedAt
-        updated_at: *documentSummaryUpdatedAt
-        completed_at: *documentSummaryCompletedAt
-        index_visibility: *documentSummaryIndexVisibility
-        index_visibility_observed_at: *documentSummaryIndexVisibilityObservedAt
-        last_error: *documentSummaryLastError
-        pdf_coverage: *documentSummaryPDFCoverage
-        incarnation: &documentSummaryIncarnation
-          type: string
-          format: uuid
-    DocumentMetadataSummary:
-      type: object
-      additionalProperties: false
-      required: [document_id, doc_type, collection, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, metadata]
-      properties:
-        document_id: *documentSummaryID
-        doc_type: *documentSummaryDocType
-        collection: *documentSummaryCollection
-        s3_key: *documentSummaryS3Key
-        status: *documentSummaryStatus
-        chunk_count: *documentSummaryChunkCount
-        file_name: *documentSummaryFileName
-        file_type: *documentSummaryFileType
-        created_at: *documentSummaryCreatedAt
-        updated_at: *documentSummaryUpdatedAt
-        completed_at: *documentSummaryCompletedAt
-        index_visibility: *documentSummaryIndexVisibility
-        index_visibility_observed_at: *documentSummaryIndexVisibilityObservedAt
-        last_error: *documentSummaryLastError
-        pdf_coverage: *documentSummaryPDFCoverage
-        incarnation: *documentSummaryIncarnation
-        metadata:
-          type: object
-          description: 'See [document metadata](api.md#document-metadata).'
-          additionalProperties: true
-    DocumentRef:
-      type: object
-      description: 'See [legacy document references](api.md#get-documents).'
-      additionalProperties: false
-      required: [document_id, doc_type]
-      properties:
         document_id:
           type: string
           format: uuid
         doc_type:
           type: string
+        collection:
+          type: string
         s3_key:
           type: string
+        status:
+          type: string
+        chunk_count:
+          type: integer
+        file_name:
+          type: [string, 'null']
+        file_type:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        index_visibility:
+          type: string
+          enum: [unknown, disabled, timeout, sample_seen, writes_indexed, transactional]
+        index_visibility_observed_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+        pdf_coverage:
+          type: string
+          enum: [pending, complete, partial, failed]
+          description: Included when requested and recorded for mixed PDF OCR or PDF layout analysis. `partial` covers unresolved pages in mixed OCR as well as rotated text, unlinked lines, unmatched layout tables, ambiguous table spans, missing/unrecognized pages, or provider warnings in layout analysis; per-page reasons are stored internally and not returned.
+        incarnation:
+          type: string
+          format: uuid
+          description: 'Present when `include_incarnation` is true. Identifies one lifetime of the document; see [document summaries](api.md#get-documents).'
+        metadata:
+          type: object
+          description: 'Present when `include_metadata` is true; see [document metadata](api.md#document-metadata).'
+          additionalProperties: true
     FileResponse:
       type: object
       description: 'See [GET /documents/{doc_id}/file](api.md#get-documentsdoc_idfile).'
