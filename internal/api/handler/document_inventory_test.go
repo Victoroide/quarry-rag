@@ -373,3 +373,55 @@ func TestScopedInventoryIgnoresUnrelatedPolicyCommits(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 	require.Equal(t, 2, checks)
 }
+
+func TestScopedReadsRefuseMetadataBeforeStoreAccess(t *testing.T) {
+	// Both embedded interfaces are nil, so any store call panics.
+	store := struct {
+		domain.ChunkStore
+		domain.ScopedDocumentLister
+	}{}
+	reader := domain.Principal{ID: uuid.NewString(), TenantID: uuid.NewString()}
+	id := uuid.NewString()
+	audit := &auditMock{}
+	list := ListDocumentsHandler(store, WithScopedListing(), WithListingAudit(audit))
+	status := DocumentStatusHandler(store, WithScopedStatus(), WithStatusAudit(audit))
+	expiry := time.Now().Add(time.Minute)
+	for _, tc := range []struct {
+		h                    http.HandlerFunc
+		path, action, target string
+	}{
+		{list, "/documents?include_metadata=true", "document_list", ""},
+		{list, "/documents?include_metadata=true&limit=1", "document_list", ""},
+		{list, "/documents?include_metadata=true&limit=1000&include_incarnation=true", "document_list", ""},
+		{status, "/documents/" + id + "?include_metadata=true", "document_status", id},
+		{status, "/documents/" + id + "?include_metadata=true&include_pdf_coverage=true", "document_status", id},
+	} {
+		audit.events = nil
+		rec := serveScoped(tc.h, http.MethodGet, tc.path, &reader, expiry)
+		require.Equal(t, http.StatusBadRequest, rec.Code, tc.path)
+		require.JSONEq(t, `{"error":"validation","message":"include_metadata is unavailable with AUTHZ_MODE=grants"}`, rec.Body.String())
+		require.Equal(t, []domain.SecurityAuditEvent{{
+			TenantID: reader.TenantID, PrincipalID: reader.ID,
+			Action: tc.action, Outcome: "deny", Reason: "metadata_unsupported", DocumentID: tc.target,
+		}}, audit.events)
+	}
+	expired := time.Now().Add(-time.Minute)
+	require.Equal(t, http.StatusUnauthorized, serveScoped(list, http.MethodGet, "/documents?include_metadata=true", &reader, expired).Code)
+	require.Equal(t, http.StatusUnauthorized, serveScoped(status, http.MethodGet, "/documents/"+id+"?include_metadata=true", &reader, expired).Code)
+}
+
+func TestScopedReadsNeverReturnMetadata(t *testing.T) {
+	store, reader, first, _ := newInventoryHandlerFixture()
+	store.docs[first].summary.Metadata = json.RawMessage(`{"note":"private-metadata-value"}`)
+	list := ListDocumentsHandler(store, WithScopedListing())
+	status := DocumentStatusHandler(store, WithScopedStatus())
+	for _, query := range []string{"", "?include_incarnation=true", "?limit=10", "?include_metadata=false", "?include_metadata=true&include_metadata=true"} {
+		rec := serveScoped(list, http.MethodGet, "/documents"+query, &reader, time.Now().Add(time.Minute))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), first)
+		require.NotContains(t, rec.Body.String(), "metadata")
+		rec = serveScoped(status, http.MethodGet, "/documents/"+first+query, &reader, time.Now().Add(time.Minute))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "metadata")
+	}
+}

@@ -29,7 +29,7 @@ func DocumentStatusHandler(cs domain.ChunkStore, opts ...DocumentStatusOption) h
 		if err == nil {
 			projection = documentSummaryOptions(query)
 		}
-		lister, ok := selectDocumentLister(cs, projection.incarnation)
+		lister, ok := selectDocumentLister(cs, projection)
 		if !ok {
 			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "document status is unavailable")
 			return
@@ -51,10 +51,17 @@ func DocumentStatusHandler(cs domain.ChunkStore, opts ...DocumentStatusOption) h
 	}
 }
 
+const (
+	metadataLimitMessage  = "include_metadata requires limit between 1 and 100"
+	metadataGrantsMessage = "include_metadata is unavailable with AUTHZ_MODE=grants"
+	maxMetadataPageLimit  = 100
+)
+
 type documentSummaryProjection struct {
 	incarnation     bool
 	indexVisibility bool
 	pdfCoverage     bool
+	metadata        bool
 }
 
 func documentSummaryOptions(query url.Values) documentSummaryProjection {
@@ -66,18 +73,27 @@ func documentSummaryOptions(query url.Values) documentSummaryProjection {
 		incarnation:     enabled("include_incarnation"),
 		indexVisibility: enabled("include_index_visibility"),
 		pdfCoverage:     enabled("include_pdf_coverage"),
+		metadata:        enabled("include_metadata"),
 	}
 }
 
-func selectDocumentLister(cs domain.ChunkStore, include bool) (domain.DocumentLister, bool) {
-	if include {
-		lister, ok := cs.(domain.DocumentIncarnationLister)
+func selectDocumentLister(cs domain.ChunkStore, projection documentSummaryProjection) (domain.DocumentLister, bool) {
+	var source any = cs
+	if projection.incarnation {
+		lister, ok := source.(domain.DocumentIncarnationLister)
 		if !ok {
 			return nil, false
 		}
-		return lister.WithDocumentIncarnations(), true
+		source = lister.WithDocumentIncarnations()
 	}
-	lister, ok := cs.(domain.DocumentLister)
+	if projection.metadata {
+		lister, ok := source.(domain.DocumentMetadataLister)
+		if !ok {
+			return nil, false
+		}
+		source = lister.WithDocumentMetadata()
+	}
+	lister, ok := source.(domain.DocumentLister)
 	return lister, ok
 }
 
@@ -90,6 +106,9 @@ func (p documentSummaryProjection) body(doc domain.DocumentSummary) any {
 	}
 	if !p.pdfCoverage {
 		doc.PDFCoverage = ""
+	}
+	if p.metadata {
+		return doc.WithMetadata(p.incarnation)
 	}
 	if p.incarnation {
 		return doc.WithIncarnation()
@@ -112,6 +131,11 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 		var projection documentSummaryProjection
 		if err == nil {
 			projection = documentSummaryOptions(query)
+		}
+		if projection.metadata {
+			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_status", "deny", "metadata_unsupported", id.String(), "")
+			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", metadataGrantsMessage)
+			return
 		}
 		lister, capable := cs.(domain.ScopedDocumentLister)
 		if !capable {

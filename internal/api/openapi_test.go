@@ -195,6 +195,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"TokenUsage":                 reflect.TypeFor[domain.TokenUsage](),
 		"DocumentSummary":            reflect.TypeFor[domain.DocumentSummary](),
 		"DocumentIncarnationSummary": reflect.TypeFor[domain.DocumentIncarnationSummary](),
+		"DocumentMetadataSummary":    reflect.TypeFor[domain.DocumentMetadataSummary](),
 		"DocumentRef":                reflect.TypeFor[domain.DocumentRef](),
 		"DeleteResponse":             reflect.TypeFor[handler.DeleteResponse](),
 		"DeletionModeResponse":       reflect.TypeFor[handler.DeletionModeResponse](),
@@ -250,6 +251,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"ExtractionError":         {"handler/extract_errors.go", "writeExtractionError"},
 		"DocumentList":            {"handler/document_listing.go", "listDocumentSummaries"},
 		"DocumentIncarnationList": {"handler/document_listing.go", "listDocumentSummaries"},
+		"DocumentMetadataList":    {"handler/document_listing.go", "listDocumentSummaries"},
 	}
 	for name, source := range inline {
 		fields := []string{}
@@ -323,6 +325,10 @@ func checkOpenAPIType(t *testing.T, schemas, schema map[string]any, typ reflect.
 	if typ == reflect.TypeFor[time.Time]() {
 		require.Equal(t, "date-time", schema["format"])
 		typ = reflect.TypeFor[string]()
+	}
+	if typ == reflect.TypeFor[json.RawMessage]() {
+		require.Equal(t, "object", schema["type"])
+		return
 	}
 	want := ""
 	switch typ.Kind() {
@@ -543,6 +549,7 @@ func TestOpenAPIDocumentIncarnationSelectors(t *testing.T) {
 		require.Contains(t, operation["parameters"], map[string]any{"$ref": "#/components/parameters/IncludeIncarnation"})
 		require.Contains(t, operation["parameters"], map[string]any{"$ref": "#/components/parameters/IncludeIndexVisibility"})
 		require.Contains(t, operation["parameters"], map[string]any{"$ref": "#/components/parameters/IncludePDFCoverage"})
+		require.Contains(t, operation["parameters"], map[string]any{"$ref": "#/components/parameters/IncludeMetadata"})
 	}
 	operation := openAPIObject(t, openAPIObject(t, paths["/documents/{doc_id}"])["delete"])
 	parameters, ok := operation["parameters"].([]any)

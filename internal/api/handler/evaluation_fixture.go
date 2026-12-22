@@ -89,7 +89,7 @@ func fixtureUnavailable(ctx context.Context, w http.ResponseWriter) {
 func fixtureStatus(w http.ResponseWriter, r *http.Request, cs domain.ChunkStore, id domain.DocumentID, prefix string) {
 	_, receipt, _, valid := fixtureRequest(r, prefix, string(id))
 	store, ok := cs.(domain.EvaluationFixtureStore)
-	lister, listOK := selectDocumentLister(cs, true)
+	lister, listOK := selectDocumentLister(cs, documentSummaryProjection{incarnation: true})
 	if !valid || !ok || !listOK {
 		fixtureUnavailable(r.Context(), w)
 		return

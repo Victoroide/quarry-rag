@@ -27,8 +27,8 @@ func listDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain
 		streamDocumentSummaries(w, r, lister, scoped, collection, projection)
 		return
 	}
-	limit, err := strconv.Atoi(query.Get("limit"))
-	if err != nil || limit < 1 || limit > 1000 || len(query["limit"]) != 1 {
+	limit, ok := pageLimit(query, 1000)
+	if !ok {
 		writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "limit must be between 1 and 1000")
 		return
 	}
@@ -42,6 +42,7 @@ func listDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain
 		after = id.String()
 	}
 	var docs []domain.DocumentSummary
+	var err error
 	if collection != "" {
 		docs, err = scoped.ListDocumentsPageInCollection(r.Context(), after, limit, collection)
 	} else {
@@ -53,7 +54,8 @@ func listDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain
 		return
 	}
 	var next *string
-	if len(docs) == limit {
+	// A metadata page can hold fewer documents than the limit without being the last.
+	if len(docs) == limit || (projection.metadata && len(docs) > 0) {
 		next = &docs[len(docs)-1].ID
 	}
 	documents := make([]any, len(docs))
@@ -118,6 +120,11 @@ func streamDocumentSummaries(w http.ResponseWriter, r *http.Request, lister doma
 	}
 }
 
+func pageLimit(query url.Values, maximum int) (int, bool) {
+	limit, err := strconv.Atoi(query.Get("limit"))
+	return limit, err == nil && limit >= 1 && limit <= maximum && len(query["limit"]) == 1
+}
+
 func listingCollection(query url.Values) (string, *APIError) {
 	if len(query["collection"]) > 1 {
 		return "", &APIError{Error: "validation", Message: "collection must occur at most once"}
@@ -147,6 +154,11 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 			return
 		}
 		projection := documentSummaryOptions(query)
+		if projection.metadata {
+			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", "deny", "metadata_unsupported", "", "")
+			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", metadataGrantsMessage)
+			return
+		}
 		lister, capable := cs.(domain.ScopedDocumentLister)
 		if !capable {
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", "error", "inventory_unavailable", "", "")
@@ -157,8 +169,8 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 			streamScopedDocumentSummaries(w, r, lister, subject, now, batchSize, collection, projection, opts.audit)
 			return
 		}
-		limit, err := strconv.Atoi(query.Get("limit"))
-		if err != nil || limit < 1 || limit > 1000 || len(query["limit"]) != 1 {
+		limit, ok := pageLimit(query, 1000)
+		if !ok {
 			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "limit must be between 1 and 1000")
 			return
 		}

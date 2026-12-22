@@ -238,7 +238,7 @@ paths:
       parameters:
         - name: limit
           in: query
-          description: 'Page size; see [pagination](api.md#get-documents).'
+          description: 'Page size; see [pagination](api.md#get-documents). With `include_metadata`, the maximum is 100 and a page also ends once its metadata text reaches 8 MiB.'
           schema:
             type: integer
             minimum: 1
@@ -257,6 +257,7 @@ paths:
         - $ref: '#/components/parameters/IncludeIncarnation'
         - $ref: '#/components/parameters/IncludeIndexVisibility'
         - $ref: '#/components/parameters/IncludePDFCoverage'
+        - $ref: '#/components/parameters/IncludeMetadata'
       responses:
         '200':
           description: >-
@@ -297,6 +298,7 @@ paths:
         - $ref: '#/components/parameters/IncludeIncarnation'
         - $ref: '#/components/parameters/IncludeIndexVisibility'
         - $ref: '#/components/parameters/IncludePDFCoverage'
+        - $ref: '#/components/parameters/IncludeMetadata'
       responses:
         '200':
           description: Document summary released after a caller policy recheck in grants mode.
@@ -644,6 +646,13 @@ components:
       name: include_pdf_coverage
       in: query
       description: Send a single literal `true` to include recorded PDF coverage. May be combined with `include_incarnation`.
+      schema:
+        type: boolean
+        default: false
+    IncludeMetadata:
+      name: include_metadata
+      in: query
+      description: 'Selects the [metadata projection](api.md#document-metadata). The listing also requires a small limit.'
       schema:
         type: boolean
         default: false
@@ -1127,14 +1136,30 @@ components:
             $ref: '#/components/schemas/DocumentIncarnationSummary'
         count: *documentListCount
         next_after: *documentListCursor
+    DocumentMetadataList:
+      type: object
+      additionalProperties: false
+      required: [documents, count]
+      properties:
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentMetadataSummary'
+        count: *documentListCount
+        next_after:
+          type: [string, 'null']
+          format: uuid
+          description: 'Last document of the page, also when it holds fewer than `limit`; null when the page is empty.'
     DocumentInventoryResponse:
       anyOf:
         - $ref: '#/components/schemas/DocumentList'
         - $ref: '#/components/schemas/DocumentIncarnationList'
+        - $ref: '#/components/schemas/DocumentMetadataList'
     DocumentStatusResponse:
       oneOf:
         - $ref: '#/components/schemas/DocumentSummary'
         - $ref: '#/components/schemas/DocumentIncarnationSummary'
+        - $ref: '#/components/schemas/DocumentMetadataSummary'
     DocumentSummary:
       type: object
       description: 'See [document summaries](api.md#get-documents).'
@@ -1199,9 +1224,34 @@ components:
         index_visibility_observed_at: *documentSummaryIndexVisibilityObservedAt
         last_error: *documentSummaryLastError
         pdf_coverage: *documentSummaryPDFCoverage
-        incarnation:
+        incarnation: &documentSummaryIncarnation
           type: string
           format: uuid
+    DocumentMetadataSummary:
+      type: object
+      additionalProperties: false
+      required: [document_id, doc_type, collection, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, metadata]
+      properties:
+        document_id: *documentSummaryID
+        doc_type: *documentSummaryDocType
+        collection: *documentSummaryCollection
+        s3_key: *documentSummaryS3Key
+        status: *documentSummaryStatus
+        chunk_count: *documentSummaryChunkCount
+        file_name: *documentSummaryFileName
+        file_type: *documentSummaryFileType
+        created_at: *documentSummaryCreatedAt
+        updated_at: *documentSummaryUpdatedAt
+        completed_at: *documentSummaryCompletedAt
+        index_visibility: *documentSummaryIndexVisibility
+        index_visibility_observed_at: *documentSummaryIndexVisibilityObservedAt
+        last_error: *documentSummaryLastError
+        pdf_coverage: *documentSummaryPDFCoverage
+        incarnation: *documentSummaryIncarnation
+        metadata:
+          type: object
+          description: 'See [document metadata](api.md#document-metadata).'
+          additionalProperties: true
     DocumentRef:
       type: object
       description: 'See [legacy document references](api.md#get-documents).'
