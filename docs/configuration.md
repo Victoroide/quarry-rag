@@ -117,6 +117,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `ROUTING_PROFILE_FILE` | `""` | Existing regular JSON file up to 1 MiB for [calibration profile set](routing-calibration.md) under `ROUTING_POLICY=evidence`; ignored under `legacy`. |
 | `S3_BUCKET` | `""` | Explicit S3 bucket name for original uploads; empty disables source storage with a startup warning. See [Storage](#storage-vectors-and-visibility). |
 | `S3_EXPECTED_BUCKET_OWNER` | `""` | Empty or exactly 12 ASCII digits. Optional AWS account ID expected to own the bucket; sent on upload, delete and check, omitted from presigned downloads. |
+| `SERVER_HOST` | `""` (all interfaces) | IPv4 or IPv6 address without brackets or zone, or ASCII host name. Refused: spaces, ports, schemes, paths, underscores, trailing dot, numeric last label. |
 | `SERVER_PORT` | `"8081"` | Integer string, 1 to 65535. TCP port on which the HTTP server listens. |
 | `SERVICE_TOKEN` | `""` | Shared secret merged with `SERVICE_TOKENS`. See [Authorization and Tokens](#authorization-and-tokens). |
 | `SERVICE_TOKENS` | `""` | Comma-separated secrets accepted in `X-Service-Token` for rotation. See [Authorization and Tokens](#authorization-and-tokens). |
@@ -133,6 +134,8 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `VECTOR_GENERATION` | `""` | Empty, or 1 to 24 lowercase letters, digits or underscores starting with a letter; unavailable in fake mode. See [Storage](#storage-vectors-and-visibility). |
 | `VECTOR_STORE` | `"pinecone"` | `pinecone` or `postgres` (offline fake mode uses memory). PostgreSQL requires [deployment prerequisites](deployment.md#postgresql-vectors). |
 | `WORKER_QUEUE_SIZE` | `1000` | Integer, 1 to 100000. Maximum outstanding persisted ingestion jobs across replicas, including pending, delayed and running jobs. |
+
+`SERVER_HOST` configures only the API listener, not `METRICS_ADDR`, and an address the machine does not have stops the startup. A host name binds one address, the first IPv4 address when it has one, so `localhost` does not accept connections on `::1`. Use an IP address to choose. `0.0.0.0` and `::` listen on every interface, like the empty value.
 
 ### Authorization and Tokens
 

@@ -35,12 +35,13 @@ Wait until the logs report that the database accepts connections, then start the
 export GO_RAG_FAKE_MODE=true
 export DATABASE_URL='host=127.0.0.1 port=5432 user=rag password=rag dbname=rag sslmode=disable'
 export SERVICE_TOKEN=local-development-only
+export SERVER_HOST=127.0.0.1
 go run ./cmd/server
 ```
 
 See [Offline Fake Mode Internals](docs/development.md#offline-fake-mode-internals) for local component details. Keep development documents synthetic and keep `.env` out of commits.
 
-The server listens on [`SERVER_PORT`](docs/configuration.md#environment-variables). Stop it before removing the disposable database with `docker rm --force rag-dev-db`.
+The server listens on 127.0.0.1 and [`SERVER_PORT`](docs/configuration.md#environment-variables). Stop it before removing the disposable database with `docker rm --force rag-dev-db`.
 
 ## Checks
 

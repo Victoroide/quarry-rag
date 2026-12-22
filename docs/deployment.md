@@ -55,6 +55,10 @@ docker run -d \
   quarry-rag:local
 ```
 
+In a container, including one started from `docker-compose.yml`, leave [`SERVER_HOST`](configuration.md#environment-variables) empty. A set value stops Docker port publishing and the container health check from reaching the server.
+
+Restrict host reachability with `-p 127.0.0.1:8081:8081`. When you run the server directly on a host, set `SERVER_HOST=127.0.0.1` (or `::1`) to accept local connections only, especially in offline mode without service tokens.
+
 ### Local Compose Stack
 
 [docker-compose.local.yml](../docker-compose.local.yml) runs the service with a digest-pinned PostgreSQL and pgvector image. The [README](../README.md#docker-execution) shows how to start it.
