@@ -69,3 +69,55 @@ func TestSanitizeForPrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestTrailingHyphenKeepsStructure(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"table rows", "Item Rate\n\nDiscount -\n\nTax 5%", "Item Rate\n\nDiscount -\n\nTax 5%"},
+		{"full-width hyphen in a cell", "Item Rate\n\nDiscount \uff0d\n\nTax 5%", "Item Rate\n\nDiscount -\n\nTax 5%"},
+		{"year range", "The project runs 2024-\n2026", "The project runs 2024- 2026"},
+		{"standard number", "ISO 9001-\n2015", "ISO 9001- 2015"},
+		{"hyphen after a space", "Options -\n\nChapter 2 starts here.", "Options -\n\nChapter 2 starts here."},
+		{"lower-case text after an empty cell", "Discount -\n\nnot applicable", "Discount -\n\nnot applicable"},
+		{"digit before the hyphen", "Part 2-\nof 3", "Part 2- of 3"},
+		{"markdown rule", "First part.\n---\n## Second part", "First part.\n\n## Second part"},
+		{"front matter", "---\ntitle: Notes\n---\n\nBody text.", "title: Notes\n\nBody text."},
+		{"upper-case continuation", "Berlin-\nMitte", "Berlin- Mitte"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, NormalizeForIngest(tt.input))
+		})
+	}
+}
+
+func TestDividedWordsAreStillJoined(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"line end", "docu-\nments", "documents"},
+		{"indented continuation", "docu-\n   ments", "documents"},
+		{"windows line end", "docu-\r\nments", "documents"},
+		{"old mac line end", "docu-\rments", "documents"},
+		{"paragraph break", "docu-\n\nments", "documents"},
+		{"page break", "docu-\n\n\x0c\nments", "documents"},
+		{"chain of divisions", "inter-\nna-\ntion-\nal", "international"},
+		{"accented letter", "cafe\u0301-\nine", "caf\u00e9ine"},
+		{"text after the word", "A docu-\nment, then more.", "A document, then more."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, NormalizeForIngest(tt.input))
+		})
+	}
+}
+
+func TestCompositionRunsAfterWidthFolding(t *testing.T) {
+	assert.Equal(t, "\u30ac\u30d1", NormalizeForIngest("\uff76\uff9e\uff8a\uff9f"))
+	assert.Equal(t, "\u30ac\u30d1", NormalizeForIngest("\u30ab\u3099\u30cf\u309a"))
+}
