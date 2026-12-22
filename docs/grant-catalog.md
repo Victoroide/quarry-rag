@@ -535,7 +535,7 @@ Retain the submitted batch until its outcome is confirmed. After an interrupted 
 
 Migration `029_authz_corpus_mode.sql` records corpus authorization mode in `grant_catalog_corpus_mode` (`service` by default, fenced to `grants` once activated) and creates the append-only security audit log `grant_catalog_security_audit`.
 
-Serving replicas compare their configured mode with `grant_catalog_corpus_authz_mode()` and fail readiness and admissions on mismatch. Readiness caches the check for `HEALTH_CACHE_TTL`; data routes and writer preflight read the marker independently. Acceptance, claim, and publication transactions hold a shared lock on the marker until completion, while cutover takes an exclusive lock so admitted transactions finish first. Later writes from mismatched replicas fail with `ErrAuthzModeMismatch`.
+Serving replicas compare their configured mode with `grant_catalog_corpus_authz_mode()` and fail readiness and admissions on mismatch. Readiness reuses a passed check for `HEALTH_CACHE_TTL` and a failed one for at most 1 second; data routes and writer preflight read the marker independently. Acceptance, claim, and publication transactions hold a shared lock on the marker until completion, while cutover takes an exclusive lock so admitted transactions finish first. Later writes from mismatched replicas fail with `ErrAuthzModeMismatch`.
 
 Follow the [grants cutover deployment sequence](deployment.md#grants-cutover) before previewing or activating grants. Migration 038 requires checkpointed deletion to be active for both operations, including replays. Run as the [operator login](#database-roles):
 

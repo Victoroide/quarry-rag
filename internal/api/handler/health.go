@@ -51,13 +51,11 @@ func ReadinessHandler(p *Probes) http.HandlerFunc {
 			writeProbeStatus(r.Context(), w, http.StatusServiceUnavailable, "draining")
 			return
 		}
-		status := p.Snapshot(r.Context())
+		ready := p.databaseReady(r.Context()) && p.authzReady(r.Context())
 		switch {
 		case p.Draining():
 			writeProbeStatus(r.Context(), w, http.StatusServiceUnavailable, "draining")
-		case status.Postgres != "ok":
-			writeProbeStatus(r.Context(), w, http.StatusServiceUnavailable, "unavailable")
-		case !p.authzReady(r.Context()):
+		case !ready:
 			writeProbeStatus(r.Context(), w, http.StatusServiceUnavailable, "unavailable")
 		default:
 			writeProbeStatus(r.Context(), w, http.StatusOK, "ready")

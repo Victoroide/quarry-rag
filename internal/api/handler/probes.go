@@ -15,25 +15,81 @@ import (
 
 // Probes shares cached dependency checks and shutdown readiness across handlers.
 type Probes struct {
-	vs          domain.VectorStore
-	cs          domain.ChunkStore
-	objects     *s3store.Client
-	ttl         time.Duration
-	mu          sync.RWMutex
-	status      HealthStatus
-	updated     time.Time
-	refresh     singleflight.Group
-	draining    atomic.Bool
-	authzMode   string
-	trustCheck  func() error
-	authz       authzResult
-	authzFlight singleflight.Group
+	vs         domain.VectorStore
+	cs         domain.ChunkStore
+	objects    *s3store.Client
+	ttl        time.Duration
+	mu         sync.RWMutex
+	status     HealthStatus
+	updated    time.Time
+	refresh    singleflight.Group
+	draining   atomic.Bool
+	authzMode  string
+	trustCheck func() error
+	database   sharedCheck
+	authz      sharedCheck
 }
 
-// authzResult is the corpus-mode comparison cached for the probe lifetime.
-type authzResult struct {
+// failedReadinessTTL limits how long a failed readiness check is reused, so a
+// database that is back is noticed soon.
+const failedReadinessTTL = time.Second
+
+// probeTimeout limits one dependency check.
+const probeTimeout = 5 * time.Second
+
+// sharedCheck caches one database check of the readiness endpoint and shares it
+// among concurrent callers.
+type sharedCheck struct {
+	mu      sync.RWMutex
 	ready   bool
 	updated time.Time
+	flight  singleflight.Group
+}
+
+// store records a result unless a newer one is already known.
+func (c *sharedCheck) store(ready bool, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if at.After(c.updated) {
+		c.ready, c.updated = ready, at
+	}
+}
+
+func (c *sharedCheck) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ready, c.updated = false, time.Time{}
+}
+
+func (c *sharedCheck) cached(ttl time.Duration) (ready, fresh bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.ready {
+		ttl = min(ttl, failedReadinessTTL)
+	}
+	return c.ready, !c.updated.IsZero() && time.Since(c.updated) < ttl
+}
+
+// run returns the cached result or that of check, which must limit its own time.
+func (c *sharedCheck) run(ctx context.Context, ttl time.Duration, check func(context.Context) bool) bool {
+	if ready, fresh := c.cached(ttl); fresh {
+		return ready
+	}
+	result := c.flight.DoChan("", func() (any, error) {
+		if ready, fresh := c.cached(ttl); fresh {
+			return ready, nil
+		}
+		// A disconnected caller must not cancel the shared check or cache a failure.
+		ready := check(context.WithoutCancel(ctx))
+		c.store(ready, time.Now())
+		return ready, nil
+	})
+	select {
+	case outcome := <-result:
+		return outcome.Val.(bool)
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // NewProbes creates dependency probes with a shared cache lifetime.
@@ -79,10 +135,7 @@ func (p *Probes) check(ctx context.Context) HealthStatus {
 	var wg sync.WaitGroup
 	probe := func(name string, ping func(context.Context) error, value *string) {
 		wg.Go(func() {
-			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			if err := ping(probeCtx); err != nil {
-				slog.WarnContext(probeCtx, "health probe failed", "dependency", name, "error", tracing.ErrorForTelemetry(probeCtx, err))
+			if !reachable(ctx, name, ping) {
 				*value = "unreachable"
 			}
 		})
@@ -100,6 +153,37 @@ func (p *Probes) check(ctx context.Context) HealthStatus {
 	return status
 }
 
+func reachable(ctx context.Context, name string, ping func(context.Context) error) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	err := ping(probeCtx)
+	if err != nil {
+		slog.WarnContext(probeCtx, "health probe failed", "dependency", name, "error", tracing.ErrorForTelemetry(probeCtx, err))
+	}
+	return err == nil
+}
+
+// databaseReady reports whether PostgreSQL answers. It uses the shared snapshot
+// while that is fresh and good. After a failure it asks PostgreSQL alone, so the
+// other dependencies are not asked more often than the snapshot allows.
+func (p *Probes) databaseReady(ctx context.Context) bool {
+	p.mu.RLock()
+	postgres, updated := p.status.Postgres, p.updated
+	p.mu.RUnlock()
+	if !updated.IsZero() && time.Since(updated) < p.ttl {
+		if postgres == "ok" {
+			return true
+		}
+		p.database.store(false, updated)
+	}
+	return p.database.run(ctx, p.ttl, func(ctx context.Context) bool {
+		if _, fresh := p.cached(); !fresh {
+			return p.Snapshot(ctx).Postgres == "ok"
+		}
+		return reachable(ctx, "postgres", p.cs.Ping)
+	})
+}
+
 // SetDraining controls whether the server is accepting new traffic.
 func (p *Probes) SetDraining(draining bool) { p.draining.Store(draining) }
 
@@ -113,7 +197,7 @@ func (p *Probes) SetAuthzChecks(mode string, trustCheck func() error) {
 	defer p.mu.Unlock()
 	p.authzMode = mode
 	p.trustCheck = trustCheck
-	p.authz = authzResult{}
+	p.authz.reset()
 }
 
 func (p *Probes) authzReady(ctx context.Context) bool {
@@ -138,35 +222,13 @@ func (p *Probes) authzReady(ctx context.Context) bool {
 }
 
 // corpusModeReady compares the stored corpus mode with mode. The comparison is
-// cached for the probe lifetime and shared among concurrent callers, so the
-// public readiness endpoint costs at most one query per interval.
+// shared among concurrent callers and cached, so the public readiness endpoint
+// costs at most one query per interval.
 func (p *Probes) corpusModeReady(ctx context.Context, reader domain.CorpusModeReader, mode string) bool {
-	if ready, fresh := p.cachedAuthz(); fresh {
-		return ready
-	}
-	result := p.authzFlight.DoChan("authz", func() (any, error) {
-		if ready, fresh := p.cachedAuthz(); fresh {
-			return ready, nil
-		}
-		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	return p.authz.run(ctx, p.ttl, func(ctx context.Context) bool {
+		checkCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 		defer cancel()
 		corpusMode, err := reader.CorpusAuthzMode(checkCtx)
-		ready := err == nil && corpusMode == mode
-		p.mu.Lock()
-		p.authz = authzResult{ready: ready, updated: time.Now()}
-		p.mu.Unlock()
-		return ready, nil
+		return err == nil && corpusMode == mode
 	})
-	select {
-	case outcome := <-result:
-		return outcome.Val.(bool)
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func (p *Probes) cachedAuthz() (ready, fresh bool) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.authz.ready, !p.authz.updated.IsZero() && time.Since(p.authz.updated) < p.ttl
 }

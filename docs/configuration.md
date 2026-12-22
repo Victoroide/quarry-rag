@@ -53,7 +53,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `EXTRACT_TIMEOUT` | `30s` | Duration, 1s to 10m. Maximum wall-clock time for each isolated extraction. |
 | `EXTRACTION_CHUNK_VERSION` | `""` | Extraction and chunking release identifier required when staging or serving a recorded profile. See [Providers](#providers-embeddings-and-synthesis). |
 | `GO_RAG_FAKE_MODE` | `false` | Boolean. Offline fake mode with in-memory vector store and mock models, no AWS or Pinecone credentials. Never enable in production. |
-| `HEALTH_CACHE_TTL` | `10s` | Duration, 1s to 5m. Lifetime of the dependency snapshot shared by diagnostics and readiness. Concurrent requests share one refresh; failures are cached too. |
+| `HEALTH_CACHE_TTL` | `10s` | Duration, 1s to 5m. Lifetime of the dependency checks behind [`GET /health` and `GET /readyz`](api.md#get-readyz), failures included; readiness keeps a failure for at most 1s. |
 | `HOSTED_VECTOR_CONVERGENCE_DELAY` | `5s` | Duration, `0s` to `1h`. Post-delete wait before checking residue on a retired revision. |
 | `HOSTED_VECTOR_DRAIN_DELAY` | `30s` | Duration, `0s` to `1h`. Minimum wait between retiring a revision and first sweeper claim. See [Storage](#storage-vectors-and-visibility). |
 | `HOSTED_VECTOR_MANIFEST` | `false` | Boolean. Enables revision-fenced hosted vector manifests. See [Storage](#storage-vectors-and-visibility). |
