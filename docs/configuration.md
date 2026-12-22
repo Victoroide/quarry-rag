@@ -69,7 +69,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `INDEX_VISIBILITY_TIMEOUT` | `30s` | Duration, 0s to 5m and less than `INGEST_JOB_TIMEOUT`. Max Pinecone visibility wait; zero disables waiting; timeout warns and completes. |
 | `INGEST_CONTENT_DEDUP` | `collection` | `collection` or `off`. Selects [document identity policy](api.md#document-identity) for new uploads; see [rollout and rollback](deployment.md#content-deduplication-rollout). |
 | `INGEST_JOB_TIMEOUT` | `15m` | Duration, 1m to 2h and greater than `INGEST_LEASE`. Max processing time per attempt, including embedding rate-limit waits. |
-| `INGEST_LEASE` | `2m` | Duration, 30s to 30m. Lease duration, renewed every third of this interval. |
+| `INGEST_LEASE` | `2m` | Duration, 30s to 30m. Renewed every third of it. A failed renewal is repeated every twelfth; work stops shortly before the lease ends. |
 | `INGEST_MAX_ATTEMPTS` | `5` | Integer, 1 to 20. Maximum processing attempts before recording terminal failure. |
 | `INGEST_POLL_INTERVAL` | `1s` | Duration, 100ms to 1m. Polling interval for ready jobs across replicas. |
 | `INGEST_WORKERS` | `2` | Integer, 1 to 32. Parallel document claim loops per replica. |
@@ -514,6 +514,7 @@ Metrics use Prometheus text format:
 - `quarry_pipeline_stage_duration_seconds{stage}` observes executed ingestion and retrieval stages, including stages that return an error.
 - `quarry_ingest_jobs_total{result}` counts successful `completed`, `retried`, `failed` and `released` transitions made by the ingestion processor. Rejected or failed state updates do not increment counters. Expired-lease cleanup performed by the claim query is outside these processor outcome counters.
 - Each counted `retried` transition writes one WARN line and each counted `failed` transition one ERROR line, with the attempt and the cause. A retry line adds the delay and any wait the provider asked for. A state update that fails is not counted; its `update ingestion state` line names the cause too.
+- An attempt that ends with its lease counts nothing and writes one `ingestion attempt ended with its lease` line: ERROR with the last renewal error, or WARN when the job is no longer owned, for example because its document was deleted. A `renew ingestion lease` line alone does not end an attempt.
 - In grants mode these lines have no document ID and give only the category of each error. When `INGEST_JOB_TIMEOUT` ended the attempt, the recorded reason starts with `ingestion did not finish within INGEST_JOB_TIMEOUT`.
 - `quarry_ingest_jobs_pending` counts pending rows in `ingest_jobs`, including delayed retries and excluding running jobs. Concurrent scrapes share a 10-second cache per process, including failed refreshes. A failed refresh retains the last good value, or `NaN` initially. This gauge is shared across replicas through the database; do not sum it across replicas.
 - `quarry_query_mode_total{mode}` counts each routed query once using its effective `LOCAL` or `GLOBAL` mode, including queries that subsequently fail synthesis.
