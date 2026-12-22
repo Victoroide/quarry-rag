@@ -26,6 +26,7 @@ import (
 	"github.com/yuin/goldmark/extension"
 	markdownhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
+	"go.yaml.in/yaml/v4"
 	"golang.org/x/net/html"
 )
 
@@ -106,6 +107,22 @@ func TestRelativeMarkdownLinks(t *testing.T) {
 		for _, link := range doc.links {
 			if err := tree.checkLink(root, source, link.target, load); err != nil {
 				t.Errorf("%s:%d: link %q: %v", source, link.line, link.target, err)
+			}
+		}
+	}
+
+	const openAPISource = "docs/openapi.yaml"
+	if _, err := tree.checkPath(root, openAPISource); err != nil {
+		t.Errorf("%s: read OpenAPI: %v", openAPISource, err)
+	} else if data, err := root.ReadFile(filepath.FromSlash(openAPISource)); err != nil {
+		t.Errorf("%s: read OpenAPI: %v", openAPISource, err)
+	} else if links, err := parseOpenAPIMarkdownLinks(data); err != nil {
+		t.Errorf("%s: parse OpenAPI YAML: %v", openAPISource, err)
+	} else {
+		require.NotEmpty(t, links, "OpenAPI Markdown links")
+		for _, link := range links {
+			if err := tree.checkLink(root, openAPISource, link.target, load); err != nil {
+				t.Errorf("%s:%d: link %q: %v", openAPISource, link.line, link.target, err)
 			}
 		}
 	}
@@ -363,6 +380,55 @@ func htmlLinkDestination(href string) string {
 	return strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(href)
 }
 
+func parseOpenAPIMarkdownLinks(source []byte) ([]markdownLink, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(source, &root); err != nil {
+		return nil, err
+	}
+	var links []markdownLink
+	collectOpenAPIMarkdownLinks(&root, false, &links)
+	return links, nil
+}
+
+func collectOpenAPIMarkdownLinks(node *yaml.Node, inExternalDocs bool, links *[]markdownLink) {
+	if node == nil {
+		return
+	}
+	switch node.Kind {
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for _, child := range node.Content {
+			collectOpenAPIMarkdownLinks(child, false, links)
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key := node.Content[i]
+			val := node.Content[i+1]
+			if key.Kind == yaml.ScalarNode && val.Kind == yaml.ScalarNode {
+				switch {
+				case key.Value == "description":
+					doc := parseMarkdownDocument([]byte(val.Value))
+					baseLine := val.Line
+					if val.Style == yaml.LiteralStyle || val.Style == yaml.FoldedStyle {
+						baseLine++
+					}
+					for _, link := range doc.links {
+						*links = append(*links, markdownLink{
+							target: link.target,
+							line:   baseLine + link.line - 1,
+						})
+					}
+				case inExternalDocs && key.Value == "url" && strings.TrimSpace(val.Value) != "":
+					*links = append(*links, markdownLink{
+						target: strings.TrimSpace(val.Value),
+						line:   val.Line,
+					})
+				}
+			}
+			collectOpenAPIMarkdownLinks(val, key.Kind == yaml.ScalarNode && key.Value == "externalDocs", links)
+		}
+	}
+}
+
 func TestParseMarkdownDocument(t *testing.T) {
 	source := strings.Join([]string{
 		"# Mixed `Case`, under_score & hy-phen!",
@@ -617,6 +683,56 @@ func TestMarkdownDocumentRepeatedHeadingsAndDenseLinks(t *testing.T) {
 		require.Equal(t, markdownLink{target: "#repeat-2", line: line}, doc.links[3*row+1])
 		require.Equal(t, markdownLink{target: "#repeat-1", line: line}, doc.links[3*row+2])
 	}
+}
+
+func TestParseOpenAPIMarkdownLinks(t *testing.T) {
+	spec := strings.Join([]string{
+		"openapi: 3.1.0",
+		"info:",
+		"  title: Test",
+		"  description: 'See [API](api.md) and [auth](api.md#authentication).'",
+		"externalDocs:",
+		"  description: 'Read [guide](development.md#evidence-evaluation).'",
+		"  url: api.md",
+		"paths:",
+		"  /health:",
+		"    parameters:",
+		"      - $ref: '#/components/parameters/RequestID'",
+		"    get:",
+		"      description: >-",
+		"        First line and [broken](api.md#missing-anchor).",
+	}, "\n") + "\n"
+
+	links, err := parseOpenAPIMarkdownLinks([]byte(spec))
+	require.NoError(t, err)
+	require.Equal(t, []markdownLink{
+		{target: "api.md", line: 4},
+		{target: "api.md#authentication", line: 4},
+		{target: "development.md#evidence-evaluation", line: 6},
+		{target: "api.md", line: 7},
+		{target: "api.md#missing-anchor", line: 14},
+	}, links)
+
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	require.NoError(t, root.Mkdir("docs", 0o700))
+	require.NoError(t, root.WriteFile("docs/api.md", []byte("# Authentication\n"), 0o600))
+	require.NoError(t, root.WriteFile("docs/development.md", []byte("# Evidence evaluation\n"), 0o600))
+	require.NoError(t, root.WriteFile("docs/openapi.yaml", []byte(spec), 0o600))
+
+	tree, err := parseMarkdownTree("100644 abc 0\tdocs/api.md\x00100644 abc 0\tdocs/development.md\x00100644 abc 0\tdocs/openapi.yaml\x00")
+	require.NoError(t, err)
+	load := func(name string) (markdownDocument, error) {
+		data, readErr := root.ReadFile(filepath.FromSlash(name))
+		return parseMarkdownDocument(data), readErr
+	}
+
+	for _, link := range links[:4] {
+		require.NoError(t, tree.checkLink(root, "docs/openapi.yaml", link.target, load), "link %q", link.target)
+	}
+	err = tree.checkLink(root, "docs/openapi.yaml", links[4].target, load)
+	require.ErrorContains(t, err, `anchor "missing-anchor" missing in "docs/api.md"`)
 }
 
 func FuzzParseMarkdownDocument(f *testing.F) {

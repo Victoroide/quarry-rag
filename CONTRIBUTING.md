@@ -71,7 +71,7 @@ Add a new numbered SQL file under `internal/store/postgres/migrations` using the
 - Update an existing `Unreleased` entry instead of adding another when a change corrects unreleased behavior. After a rebase, check that the `CHANGELOG.md` diff holds only the entries the branch changes, because a rebase can merge an edited entry next to its older form without a conflict.
 - A unit test rejects repeated, unknown or misordered changelog subsections, an entry repeated within a release, and an entry whose first eight words match an earlier entry of its subsection.
 - Changes that add behavior must include tests that fail without the change.
-- From a full checkout, run `QUARRY_REQUIRE_MARKDOWN_LINKS=1 go test -count=1 ./test/unit -run '^TestRelativeMarkdownLinks$'` to verify relative file links and anchors in Markdown links and HTML `a` elements (`href`). GitHub Actions requires this check; ordinary unit tests skip it when Git or checkout metadata is unavailable.
+- From a full checkout, run `QUARRY_REQUIRE_MARKDOWN_LINKS=1 go test -count=1 ./test/unit -run '^TestRelativeMarkdownLinks$'` to verify relative file links and anchors in Markdown links, HTML `a` elements (`href`) and the Markdown descriptions of `docs/openapi.yaml`. GitHub Actions requires this check; ordinary unit tests skip it when Git or checkout metadata is unavailable.
 
 ### Writing rules
 
