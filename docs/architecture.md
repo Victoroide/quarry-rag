@@ -408,6 +408,7 @@ With a positive setting, a filtered search or routing probe matches supplied typ
 - For one principal's readable documents without a document set or document list, the count disables hash joins, merge joins, sequential scans, and JIT compilation and forces a custom plan per call; these settings end with the count and never apply to ranking.
 - Within the limit, search materializes candidates and sorts by cosine distance and public chunk ID before taking top results. When both `LOCAL` searches select exact ranking, routed chunks and top-up hits preserve PostgreSQL order, including its collation for tied chunk IDs.
 - Larger scopes and unfiltered searches run the HNSW-capable query with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL selects the scan from statistics and selectivity; under HNSW, `hnsw.max_scan_tuples` is an approximate bound on the tuples visited after the initial scan, strict ordering applies to found rows, and recall can vary.
+- On the reference corpus, PostgreSQL chose an exact plan whenever a search was limited to a document set or to one principal's readable documents, so [latency grows with the number of chunks in scope](grant-catalog.md#tune-pgvector-exact-search).
 
 ### Vector Generations
 
