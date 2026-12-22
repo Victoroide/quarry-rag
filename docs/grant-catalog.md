@@ -310,7 +310,8 @@ A request derives its scope from the verified tenant and principal, readable doc
 The scope applies to the similarity probe, entity previews, explicit and automatic routing, the selected LOCAL document, GLOBAL retrieval, sparse LOCAL top-up, hosted refill, and fallback after a failed probe.
 
 - pgvector joins `grant_catalog_readable_documents` inside the ranking statement for exact-scope probe, exact ranking, and approximate ranking, filtering grants and current incarnation before ordering and `LIMIT`. Nothing lists membership, so [`MAX_ALLOWED_DOCUMENT_IDS`](configuration.md#environment-variables) limits only the inline allowlist.
-- Pinecone sends tenant, allowed incarnations, and allowed document IDs to the default namespace in requests of at most 10,000 values per predicate. Before embedding, the service lists readable members and returns `422` `scope_too_large` if they exceed [`MAX_ALLOWED_DOCUMENT_IDS`](configuration.md#environment-variables), without truncation. Only vectors carrying revision and tenant tags can match, so historical untagged vectors never match.
+- Pinecone sends tenant, allowed incarnations, and allowed document IDs to the default namespace in requests of at most 10,000 values per predicate. Before embedding, the service lists readable members and returns `422` `scope_too_large` if they exceed [`MAX_ALLOWED_DOCUMENT_IDS`](configuration.md#environment-variables), without truncation.
+- A Pinecone vector matches only with the tenant and an identity of the document: a revision tag, a hosted revision, or the `document_incarnation` alone on records moved from PostgreSQL vectors. An incarnation on the record must be the one the caller may read; a historical hosted revision without one is decided by PostgreSQL. Historical vectors without an identity never match.
 
 The query embeds only after confirming a non-empty scope within capacity. Both backends then apply the same candidate checks.
 

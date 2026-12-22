@@ -166,7 +166,11 @@ func (c *HTTPIndexConn) FetchVectors(ctx context.Context, ids []string) (*pineco
 		if v.Metadata != nil {
 			meta, _ = structpb.NewStruct(v.Metadata)
 		}
-		out[id] = &pinecone.Vector{Id: id, Metadata: meta}
+		record := &pinecone.Vector{Id: id, Metadata: meta}
+		if len(v.Values) > 0 {
+			record.Values = &v.Values
+		}
+		out[id] = record
 	}
 	return &pinecone.FetchVectorsResponse{Vectors: out}, nil
 }

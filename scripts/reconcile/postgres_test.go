@@ -722,6 +722,14 @@ func TestScopedBackfillPublishesHistoricalHostedRevision(t *testing.T) {
 		assign(control, "", false)
 		require.Equal(t, scopedReport{Examined: 1, Verified: 1, ResumeAfter: control.DocumentID}, apply(racing.DocumentID))
 		visible(&subject, keys, 1)
+		hits, err := provider.QueryFiltered(ctx, []float32{1, 0, 0}, 5, domain.VectorFilter{
+			DocumentIDs: []string{control.DocumentID},
+			Authorized: &domain.AuthorizedScope{
+				TenantID: subject.TenantID, Incarnations: map[string]string{control.DocumentID: control.Incarnation},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, hits, 1, "the owner's query finds the labeled record")
 	}
 }
 

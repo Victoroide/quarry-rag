@@ -80,6 +80,11 @@ func TestGrantsPineconeFiltersBeforeRanking(t *testing.T) {
 								map[string]any{domain.VectorIncarnationKey: map[string]any{"$in": []any{docs.First.Incarnation}}},
 							}},
 						}},
+						map[string]any{"$and": []any{
+							map[string]any{"revision_id": map[string]any{"$exists": false}},
+							map[string]any{domain.VectorRevisionKey: map[string]any{"$exists": false}},
+							map[string]any{domain.VectorIncarnationKey: map[string]any{"$in": []any{docs.First.Incarnation}}},
+						}},
 					}},
 				},
 			}, call.Filter)

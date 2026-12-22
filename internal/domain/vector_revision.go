@@ -41,6 +41,28 @@ func ManifestMatchesIncarnation(chunk Chunk, incarnation string) bool {
 		(chunk.VectorIncarnation == "" || chunk.VectorIncarnation == incarnation)
 }
 
+// MatchesIncarnation is the one rule for the vector identity of a hosted hit. A
+// caller that may read incarnation of the hit's document accepts the hit only
+// when this holds, after its own checks of tenant and membership. PostgreSQL
+// still decides whether the vector is the current one.
+func MatchesIncarnation(chunk Chunk, incarnation string) bool {
+	if incarnation == "" {
+		return false
+	}
+	revision, _ := chunk.Metadata[VectorRevisionKey].(string)
+	tagged := chunk.RevisionID == "" && revision == incarnation
+	return tagged || ManifestMatchesIncarnation(chunk, incarnation) || stampMatchesIncarnation(chunk, incarnation)
+}
+
+// stampMatchesIncarnation accepts a record that names its incarnation and has no
+// other identity. Reindexing writes such records for documents that were
+// ingested with PostgreSQL vectors. A tag that is present but empty is refused.
+func stampMatchesIncarnation(chunk Chunk, incarnation string) bool {
+	_, revision := chunk.Metadata[VectorRevisionKey]
+	_, attempt := chunk.Metadata[VectorAttemptKey]
+	return chunk.RevisionID == "" && !revision && !attempt && chunk.VectorIncarnation == incarnation
+}
+
 func emptyVectorTag(metadata map[string]any, key string) bool {
 	value, exists := metadata[key]
 	return !exists || value == ""

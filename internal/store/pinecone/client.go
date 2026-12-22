@@ -1112,8 +1112,9 @@ func chunkFromMetadataAtIndex(id string, md *structpb.Struct, index int) (domain
 	if v, ok := fields["chunk_id"]; ok && v.GetStringValue() != "" {
 		chunk.ID = domain.ChunkID(v.GetStringValue())
 	}
-	if v, ok := fields["revision_id"]; ok && v.GetStringValue() != "" {
-		chunk.RevisionID = v.GetStringValue()
+	manifest, manifested := fields["revision_id"]
+	if manifested && manifest.GetStringValue() != "" {
+		chunk.RevisionID = manifest.GetStringValue()
 	}
 	if v, ok := fields["doc_id"]; ok {
 		chunk.DocumentID = domain.DocumentID(v.GetStringValue())
@@ -1126,7 +1127,7 @@ func chunkFromMetadataAtIndex(id string, md *structpb.Struct, index int) (domain
 	}
 	if v, ok := fields[domain.VectorIncarnationKey]; ok {
 		chunk.VectorIncarnation = v.GetStringValue()
-		if chunk.VectorIncarnation == "" || (chunk.RevisionID != "" && !domain.ValidManifestIncarnation(chunk.VectorIncarnation)) {
+		if chunk.VectorIncarnation == "" || (manifested && (chunk.RevisionID == "" || !domain.ValidManifestIncarnation(chunk.VectorIncarnation))) {
 			return chunk, false
 		}
 	}

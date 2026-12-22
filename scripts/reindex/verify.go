@@ -68,6 +68,8 @@ type sampleReport struct {
 	MeanRecall      float64  `json:"mean_recall"`
 	HitRate         float64  `json:"self_hit_rate"`
 	ForbiddenHits   int      `json:"forbidden_hits"`
+	OwnerQueries    int      `json:"owner_queries,omitempty"`
+	OwnerMisses     int      `json:"owner_queries_without_hits,omitempty"`
 	P95Milliseconds float64  `json:"p95_ms"`
 	MinRecall       float64  `json:"min_recall"`
 	MaxP95          string   `json:"max_p95"`
@@ -280,6 +282,7 @@ func (v *verifier) compareDocument(ctx context.Context, snap *pgstore.DocumentSn
 		case record.Index < 0 || record.Index != want.Index || record.DocumentID != want.DocumentID || record.ID != want.ID || record.Text != want.Text ||
 			record.TokenCount != want.TokenCount || collection != snap.Collection || docType != snap.DocType ||
 			v.taggedTarget && (record.VectorIncarnation != snap.Incarnation || tenant != snap.TenantID || record.RevisionID != snap.ActiveRevisionID) ||
+			v.taggedTarget && !domain.MatchesIncarnation(record, snap.Incarnation) ||
 			tagged && (revision != snap.Incarnation || attempt != snap.VectorAttempt):
 			rep.Coverage.Mismatched++
 		default:
@@ -521,6 +524,16 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		}
 		rep.Sample.Queries++
 		latencies = append(latencies, elapsed)
+		if v.taggedTarget && c.sourceIdentity.tenantID != "" {
+			rep.Sample.OwnerQueries++
+			found, ownerErr := v.ownerFinds(ctx, c, q.Target)
+			if ownerErr != nil {
+				return fmt.Errorf("query the target as the owner of document %s: %w", c.sourceIdentity.documentID, ownerErr)
+			}
+			if !found {
+				rep.Sample.OwnerMisses++
+			}
+		}
 		if _, ok := inTarget[c.id]; ok {
 			hits++
 		}
@@ -540,6 +553,21 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		rep.Sample.P95Milliseconds = float64(p95) / float64(time.Millisecond)
 	}
 	return nil
+}
+
+// ownerFinds reports whether a caller who may read only the sampled chunk's
+// document finds it. The query carries the tenant and the incarnation that a
+// hosted store filters on in grants mode, which the matched queries leave out.
+// Any chunk of the document is enough, so an approximate ranking cannot fail it.
+func (v *verifier) ownerFinds(ctx context.Context, c sampleChunk, query []float32) (bool, error) {
+	id := string(c.sourceIdentity.documentID)
+	hits, err := v.target.QueryFiltered(ctx, query, v.opts.TopK, domain.VectorFilter{
+		DocumentIDs: []string{id}, Collection: c.collection,
+		Authorized: &domain.AuthorizedScope{
+			TenantID: c.sourceIdentity.tenantID, Incarnations: map[string]string{id: c.sourceIdentity.incarnation},
+		},
+	})
+	return len(hits) > 0, err
 }
 
 func hitKey(c domain.Chunk) string {
@@ -619,6 +647,9 @@ func (v *verifier) judge(rep *verifyReport) {
 	}
 	if s.ForbiddenHits > 0 {
 		v.fail(rep, "%d results fell outside the query scope", s.ForbiddenHits)
+	}
+	if s.OwnerMisses > 0 {
+		v.fail(rep, "%d of %d queries with the access of the document's tenant found nothing", s.OwnerMisses, s.OwnerQueries)
 	}
 	if s.Queries > 0 && s.MeanRecall < s.MinRecall {
 		v.fail(rep, "mean recall %.3f is below the declared %.3f", s.MeanRecall, s.MinRecall)
