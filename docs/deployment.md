@@ -70,6 +70,7 @@ Settings come from `.env.local`, passed with `--env-file`, and every name starts
 - `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither.
 - `QUARRY_OPENAI_BASE_URL` defaults to port 11434 on the host, and `QUARRY_OPENAI_API_KEY` is empty by default.
 - `QUARRY_EMBEDDING_DIMENSIONS` defaults to `1024`.
+- `QUARRY_OPENAI_EMBEDDING_BASE_URL` and `QUARRY_OPENAI_EMBEDDING_API_KEY` are empty by default, which sends embeddings to `QUARRY_OPENAI_BASE_URL`. An address needs `QUARRY_OPENAI_EMBEDDING_MODEL`, because the provider is `openai` only when that model is set; without it the service does not start.
 
 When the service does not become healthy, `up --wait` prints only that the container is unhealthy, and Docker keeps restarting it. Read the cause with `docker compose -f docker-compose.local.yml --env-file .env.local logs app`:
 
@@ -185,11 +186,11 @@ Every deployment needs [PostgreSQL for metadata and chunks](#postgresql-metadata
 | `pinecone` | `bedrock` | `bedrock` | Pinecone index and key, AWS access for Bedrock embeddings and chat |
 | `pinecone` | `bedrock` | `openai` | Pinecone index and key, AWS access for Bedrock embeddings, compatible chat endpoint |
 | `pinecone` | `openai` | `bedrock` | Pinecone index and key, compatible embeddings endpoint, AWS access for Bedrock chat |
-| `pinecone` | `openai` | `openai` | Pinecone index and key, compatible embeddings and chat endpoint |
+| `pinecone` | `openai` | `openai` | Pinecone index and key, compatible embeddings and chat endpoints |
 | `postgres` | `bedrock` | `bedrock` | pgvector, AWS access for Bedrock embeddings and chat |
 | `postgres` | `bedrock` | `openai` | pgvector, AWS access for Bedrock embeddings, compatible chat endpoint |
 | `postgres` | `openai` | `bedrock` | pgvector, compatible embeddings endpoint, AWS access for Bedrock chat |
-| `postgres` | `openai` | `openai` | pgvector, compatible embeddings and chat endpoint |
+| `postgres` | `openai` | `openai` | pgvector, compatible embeddings and chat endpoints |
 
 With `VECTOR_STORE=postgres`, both providers set to `openai` and the optional features below disabled, leave AWS and Pinecone settings unset. See [OpenAI-compatible providers](#openai-compatible-providers) for protocol requirements, and [AWS credentials](#aws-credentials) and [AWS Bedrock models](#aws-bedrock-models) for Bedrock access.
 
@@ -649,7 +650,7 @@ Optional [reranking](api.md#post-query) requires `bedrock:Rerank` on `Resource: 
 
 ### OpenAI-compatible providers
 
-Both clients share `OPENAI_BASE_URL` (including any required API version prefix) and optional `OPENAI_API_KEY`; set the model name per provider. Chat posts JSON to `/chat/completions` (see [OpenAI chat request parameters](#openai-chat-request-parameters) and [strict synthesis budgets](configuration.md#strict-synthesis-budgets)). Embeddings post JSON to `/embeddings` requesting float encoding; set `EMBEDDING_DIMENSIONS` to the model's output size.
+Both clients share `OPENAI_BASE_URL` (including any required API version prefix) and optional `OPENAI_API_KEY` unless embeddings have their own [address and key](configuration.md#providers-embeddings-and-synthesis); set the model name per provider. Chat posts JSON to `/chat/completions` (see [OpenAI chat request parameters](#openai-chat-request-parameters) and [strict synthesis budgets](configuration.md#strict-synthesis-budgets)). Embeddings post JSON to `/embeddings` requesting float encoding; set `EMBEDDING_DIMENSIONS` to the model's output size.
 
 - **Queries and streaming**: Synchronous queries send one chat completion request. Streamed queries request usage, emit text deltas as they arrive, and require a finish reason followed by `[DONE]`; omitted usage leaves query token counts at zero. Malformed events, premature EOF, upstream error events, more than 4 MiB of answer text or callback failures end the stream without a successful final response; caller cancellation closes the upstream body.
 - **HTTP status mapping**: HTTP `429` and `503` map to `upstream_throttled`; `408` and `504` map to `timeout`; every other 4xx except `409` and `424` maps to [`model_rejected`](api.md#post-query); other errors, failed connections and unusable responses/streams map to `model_failed`. Clients do not retry or follow redirects and discard upstream error bodies. Caller deadlines bound requests; embedding concurrency and call deadlines match Bedrock.
