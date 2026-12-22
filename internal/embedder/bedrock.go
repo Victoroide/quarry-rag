@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -98,7 +100,7 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 		ContentType: aws.String("application/json"),
 		Accept:      aws.String("application/json"),
 		Body:        payload,
-	})
+	}, retryBefore(ctx))
 	if err != nil {
 		cause := err
 		// The answer of a credential service does not describe the input.
@@ -107,6 +109,8 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 		}
 		// The input profile can replace the provider's error, so the original decides.
 		switch {
+		case llm.BedrockThrottled(err):
+			cause = domain.ModelThrottled(cause)
 		case llm.BedrockRejected(err):
 			cause = domain.RejectedEmbedding(cause)
 		case llm.BedrockFailed(err):
@@ -133,6 +137,64 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 	}
 	slog.DebugContext(ctx, "generated embedding", "dimensions", len(resp.Embedding), "characters", len(text))
 	return resp.Embedding, nil
+}
+
+// maxRetryMargin bounds the time that a retry leaves for its request.
+const maxRetryMargin = time.Second
+
+// retryBefore ends the retries of a call when the next request would have too little
+// time before the deadline of ctx. The call then returns the provider's error instead
+// of a timeout, so that ingestion can wait for a rate limit.
+func retryBefore(ctx context.Context) func(*bedrockruntime.Options) {
+	return func(o *bedrockruntime.Options) {
+		deadline, bounded := ctx.Deadline()
+		if retryer, ok := o.Retryer.(aws.RetryerV2); ok && bounded {
+			o.Retryer = &deadlineRetryer{RetryerV2: retryer, start: time.Now(), deadline: deadline}
+		}
+	}
+}
+
+// deadlineRetryer is the retryer of one call.
+type deadlineRetryer struct {
+	aws.RetryerV2
+	start, deadline time.Time
+	// margin is a quarter of the time of the call and as long as the first request
+	// took, up to maxRetryMargin.
+	margin time.Duration
+}
+
+// RetryDelay shortens the first wait when that leaves the margin, so that a call with
+// a short time limit still recovers from one failure.
+func (r *deadlineRetryer) RetryDelay(attempt int, err error) (time.Duration, error) {
+	delay, delayErr := r.RetryerV2.RetryDelay(attempt, err)
+	if delayErr != nil {
+		return delay, delayErr
+	}
+	if attempt == 1 {
+		r.margin = min(maxRetryMargin, r.deadline.Sub(r.start)/4+time.Since(r.start))
+	}
+	left := time.Until(r.deadline) - r.margin
+	if attempt == 1 {
+		delay = min(delay, left)
+	}
+	if left <= 0 || retryWait(delay, err) > left {
+		return 0, err
+	}
+	return delay, nil
+}
+
+// retryWait returns how long the SDK waits for a backoff of delay: the wait that the
+// provider asks for in milliseconds can extend it by up to five seconds.
+func retryWait(delay time.Duration, err error) time.Duration {
+	var response *smithyhttp.ResponseError
+	if !errors.As(err, &response) || response.Response == nil || response.Response.Response == nil {
+		return delay
+	}
+	asked, parseErr := strconv.ParseInt(response.Response.Header.Get("X-Amz-Retry-After"), 10, 64)
+	if parseErr != nil {
+		return delay
+	}
+	return min(max(delay, time.Duration(asked)*time.Millisecond), delay+5*time.Second)
 }
 
 func bedrockEmbeddingError(err error) error {

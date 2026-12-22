@@ -34,6 +34,20 @@ func TestUpstreamThrottledCarriesTheWait(t *testing.T) {
 	}
 }
 
+func TestModelThrottledKeepsTheError(t *testing.T) {
+	cause := errors.New("StatusCode: 429, Too many requests")
+	err := ModelThrottled(cause)
+	if !errors.Is(err, ErrUpstreamThrottled) || !errors.Is(err, cause) || err.Error() != cause.Error() {
+		t.Fatalf("marked error lost its identity or text: %v", err)
+	}
+	if got := ThrottledWait(err); got != 0 {
+		t.Fatalf("ThrottledWait = %s without a wait from the provider", got)
+	}
+	if _, ok := ThrottleWait(t.Context(), err, 0); !ok {
+		t.Fatal("a marked error does not wait")
+	}
+}
+
 func TestThrottleWait(t *testing.T) {
 	throttled := func(wait time.Duration) error { return fmt.Errorf("provider: %w", UpstreamThrottled(wait)) }
 	for _, tc := range []struct {

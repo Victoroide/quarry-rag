@@ -66,7 +66,7 @@ func BedrockThrottled(err error) bool {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
-		case "ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException", "ModelNotReadyException", "ServiceUnavailableException":
+		case "Throttling", "ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException", "ModelNotReadyException", "ServiceUnavailableException":
 			return true
 		}
 	}
