@@ -13,6 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// maxQueryFileNameBytes bounds a name that a response repeats on every chunk of
+// its document. A longer name is left out, never cut, so a returned name always
+// equals the one on the document routes.
+const maxQueryFileNameBytes = 1024
+
 // Visibility uses document records to determine which evidence is available.
 type Visibility struct {
 	Pool *Pool
@@ -26,6 +31,15 @@ type Visibility struct {
 	// DocumentSetID, with Subject, also requires every document to belong to
 	// that live set at its current incarnation.
 	DocumentSetID string
+
+	fileNames bool
+}
+
+// WithFileNames returns the same checks, which also read the stored file name of
+// each verified hit.
+func (v Visibility) WithFileNames() domain.EvidenceVisibility {
+	v.fileNames = true
+	return v
 }
 
 // readableJoin restricts the documents relation aliased d to those the principal
@@ -78,6 +92,7 @@ var (
 	_ domain.EvidenceVisibility           = Visibility{}
 	_ domain.EvidenceSnapshotObserver     = Visibility{}
 	_ domain.SourceLineBoundaryVisibility = Visibility{}
+	_ domain.FileNameVisibility           = Visibility{}
 )
 
 // VisibleEvidence checks that vector hits match current completed chunks and
@@ -193,6 +208,9 @@ func (v Visibility) visibleEvidenceProjection(ctx context.Context, source eviden
 	if withBoundaries {
 		projection = ", c.source_line_boundaries"
 	}
+	if v.fileNames {
+		projection += fmt.Sprintf(", CASE WHEN octet_length(d.file_name)<=%d THEN d.file_name END", maxQueryFileNameBytes)
+	}
 	rows, err := source.Query(ctx, `
 SELECT hit.ord, d.doc_type, COALESCE(d.incarnation,d.id)::text,
        CASE WHEN d.id=ANY($11::uuid[]) THEN d.content_preview END`+projection+`
@@ -227,11 +245,14 @@ ORDER BY hit.ord`, args...)
 	for rows.Next() {
 		var ord int
 		var docType, incarnation string
-		var preview *string
+		var preview, fileName *string
 		var boundaries pgtype.Array[pgtype.Int4]
 		dest := []any{&ord, &docType, &incarnation, &preview}
 		if withBoundaries {
 			dest = append(dest, &boundaries)
+		}
+		if v.fileNames {
+			dest = append(dest, &fileName)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, nil, fmt.Errorf("postgres: scan visible evidence: %w", err)
@@ -241,6 +262,10 @@ ORDER BY hit.ord`, args...)
 		}
 		candidate := input[ord-1]
 		candidate.ObservedIncarnation = incarnation
+		candidate.FileName = ""
+		if fileName != nil {
+			candidate.FileName = *fileName
+		}
 		if withBoundaries {
 			candidate.Chunk.SourceLineBoundaries = decodeSourceLineBoundaries(candidate.Chunk.Text, boundaries)
 		}

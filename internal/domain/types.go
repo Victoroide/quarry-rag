@@ -63,6 +63,10 @@ type TokenUsage struct {
 type ScoredChunk struct {
 	// ObservedIncarnation records the document lifetime verified by PostgreSQL.
 	ObservedIncarnation string `json:"-"`
+	// FileName is the stored name read with the row that verified this hit. It is
+	// empty unless the request asked for file names, and never comes from a
+	// vector store.
+	FileName string `json:"-"`
 	// ObservedSnapshot is the PostgreSQL snapshot taken before the search that
 	// returned this historical untagged hit.
 	ObservedSnapshot string   `json:"-"`

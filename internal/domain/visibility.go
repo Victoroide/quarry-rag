@@ -29,6 +29,12 @@ type SourceLineBoundaryVisibility interface {
 	VisibleEvidenceWithLineBoundaries(context.Context, []ScoredChunk) ([]ScoredChunk, error)
 }
 
+// FileNameVisibility supplies evidence checks that also read each document's
+// stored file name from the row and snapshot that verify the hit.
+type FileNameVisibility interface {
+	WithFileNames() EvidenceVisibility
+}
+
 // EvaluationEvidenceVisibility checks the ownership of the entire fixture
 // scope and the currency of selected evidence in one storage snapshot.
 type EvaluationEvidenceVisibility interface {

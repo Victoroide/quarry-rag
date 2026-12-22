@@ -716,7 +716,7 @@ func (qc *QueryContext) checkCandidateEvidence(ctx context.Context) error {
 	for i, candidate := range candidates {
 		docType, _ := candidate.Chunk.Metadata["doc_type"].(string)
 		currentDocType, _ := visible[i].Chunk.Metadata["doc_type"].(string)
-		if docType != currentDocType {
+		if docType != currentDocType || candidate.FileName != visible[i].FileName {
 			return ErrEvidenceScopeChanged
 		}
 	}
