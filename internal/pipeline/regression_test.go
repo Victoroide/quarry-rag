@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,9 +45,17 @@ func TestSynthesisUsesQuestionLanguageWithContext(t *testing.T) {
 		}
 	}
 }
-func TestExtractNamedEntityUnicodeAndConnectors(t *testing.T) {
-	for _, tt := range []struct{ text, want string }{{"Érable Central stores reports", "érable central"}, {"Cedar de la", ""}} {
-		if got := ExtractNamedEntity(tt.text); got != tt.want {
+func TestNamePhrasesUnicodeAndConnectors(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want []string
+	}{
+		{"Érable Central stores reports", []string{"érable central"}},
+		{"Cedar de la", nil},
+		{"Travel Policy\n\nEmployees book the train", []string{"travel policy"}},
+		{"Travel Policy. Employees book the train", []string{"travel policy"}},
+	} {
+		if got := extractNamedEntityPhrases(tt.text); !slices.Equal(got, tt.want) {
 			t.Errorf("%q: got %q want %q", tt.text, got, tt.want)
 		}
 	}
@@ -62,7 +71,7 @@ func TestDecompositionWithoutDatabase(t *testing.T) {
 }
 
 func TestLowercaseUnicodeIsNotNamedEntity(t *testing.T) {
-	if got := ExtractNamedEntity("érable central writes reports"); got != "" {
+	if got := extractNamedEntityPhrases("érable central writes reports"); len(got) != 0 {
 		t.Fatalf("lowercase text treated as proper name: %q", got)
 	}
 }

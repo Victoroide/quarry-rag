@@ -110,26 +110,27 @@ func TestEntityRoutingUsesOnlyAuthorizedCandidates(t *testing.T) {
 }
 
 func TestEntityMatchingUsesWholeWords(t *testing.T) {
-	entity, id := MatchNamedEntity("start here", map[string]string{"doc": "Art Center stores records."}, []string{"doc"})
-	require.Empty(t, entity)
-	require.Empty(t, id)
-	entity, id = MatchNamedEntity("ART, center?", map[string]string{"doc": "Art Center stores records."}, []string{"doc"})
-	require.Equal(t, "art center", entity)
-	require.Equal(t, "doc", id)
-	entity, id = MatchNamedEntity("ÉRABLE central", map[string]string{"doc": "Érable Central stores records."}, []string{"doc"})
-	require.Equal(t, "érable central", entity)
-	require.Equal(t, "doc", id)
+	for _, tt := range []struct{ query, preview, entity string }{
+		{"start here", "Art Center stores records.", ""},
+		{"ART, center?", "Art Center stores records.", ""},
+		{"ART center?", "Art Center stores records.", "art center"},
+		{"ÉRABLE central", "Érable Central stores records.", "érable central"},
+	} {
+		match := matchDocumentName(tt.query, map[string]string{"doc": tt.preview}, []string{"doc"})
+		require.Equal(t, tt.entity, match.Entity, tt.query)
+		require.Equal(t, tt.entity != "", match.DocumentID == "doc", tt.query)
+	}
 }
 
 func TestEntitySelectionIsDeterministic(t *testing.T) {
 	previews := map[string]string{"first": "Cedar Archive stores records.", "second": "Cedar Archive stores records.", "long": "Cedar Archive North stores records.", "word": "Archive Station stores records."}
 	for range 100 {
-		entity, id := MatchNamedEntity("Cedar Archive North", previews, []string{"word", "second", "first", "long"})
-		require.Equal(t, "cedar archive north", entity)
-		require.Equal(t, "long", id)
-		entity, id = MatchNamedEntity("Cedar Archive", previews, []string{"word", "second", "first", "long"})
-		require.Equal(t, "cedar archive", entity)
-		require.Equal(t, "second", id)
+		match := matchDocumentName("Cedar Archive North", previews, []string{"word", "second", "first", "long"})
+		require.Equal(t, "cedar archive north", match.Entity)
+		require.Equal(t, "long", match.DocumentID)
+		match = matchDocumentName("Cedar Archive", previews, []string{"word", "second", "first", "long"})
+		require.True(t, match.Ambiguous)
+		require.Empty(t, match.DocumentID)
 	}
 }
 
