@@ -586,7 +586,7 @@ The same response-time checks apply to generated answers when [hosted visibility
 
 #### Streamed query answers
 
-Send `Accept: text/event-stream` to receive server-sent events. An explicit `text/event-stream` preference with no `q` parameter or with `0 < q <= 1` selects streaming regardless of other listed types and weights. Requests without a qualifying preference receive JSON, including when `Accept` is omitted, contains only wildcards, or gives `text/event-stream` a weight of zero.
+Send `Accept: text/event-stream` to receive server-sent events. An explicit `text/event-stream` preference with no `q` parameter or with `0 < q <= 1` selects streaming regardless of other listed types and weights. To get JSON, do not list it. Requests without a qualifying preference receive JSON, including when `Accept` is omitted, contains only wildcards, or gives `text/event-stream` a weight of zero.
 
 The first frame commits HTTP 200 with `Content-Type: text/event-stream`, `Cache-Control: no-cache` (`private, no-store` in grants mode) and `X-Accel-Buffering: no`. Each event is framed as `event: <name>`, a `data: <JSON>` line, and a blank line. Text, including newlines, is escaped inside JSON. Each frame is flushed. Bedrock generation uses ConverseStream, OpenAI-compatible generation uses the [streaming chat API](deployment.md#openai-compatible-providers), and offline generation emits words incrementally.
 

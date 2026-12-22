@@ -180,27 +180,24 @@ func TestOpenAPIMiddlewareErrorEnvelope(t *testing.T) {
 func TestOpenAPIJSONFields(t *testing.T) {
 	schemas := openAPISchemas(t, readOpenAPI(t))
 	types := map[string]reflect.Type{
-		"HealthStatus":               reflect.TypeFor[handler.HealthStatus](),
-		"IngestRequest":              reflect.TypeFor[handler.IngestRequest](),
-		"IngestResponse":             reflect.TypeFor[handler.IngestResponse](),
-		"QueryRequest":               reflect.TypeFor[handler.QueryRequest](),
-		"QueryResponse":              reflect.TypeFor[handler.QueryResponse](),
-		"ScoredChunkResponse":        reflect.TypeFor[handler.ScoredChunkResponse](),
-		"QueryStreamContext":         reflect.TypeFor[handler.QueryStreamContext](),
-		"QueryStreamDelta":           reflect.TypeFor[handler.QueryStreamDelta](),
-		"QueryStreamDone":            reflect.TypeFor[handler.QueryStreamDone](),
-		"CitationResponse":           reflect.TypeFor[handler.CitationResponse](),
-		"CitationSupport":            reflect.TypeFor[handler.CitationSupport](),
-		"CitationCoverage":           reflect.TypeFor[handler.CitationCoverage](),
-		"TokenUsage":                 reflect.TypeFor[domain.TokenUsage](),
-		"DocumentSummary":            reflect.TypeFor[domain.DocumentSummary](),
-		"DocumentIncarnationSummary": reflect.TypeFor[domain.DocumentIncarnationSummary](),
-		"DocumentMetadataSummary":    reflect.TypeFor[domain.DocumentMetadataSummary](),
-		"DocumentRef":                reflect.TypeFor[domain.DocumentRef](),
-		"DeleteResponse":             reflect.TypeFor[handler.DeleteResponse](),
-		"DeletionModeResponse":       reflect.TypeFor[handler.DeletionModeResponse](),
-		"FileResponse":               reflect.TypeFor[handler.FileResponse](),
-		"APIError":                   reflect.TypeFor[handler.APIError](),
+		"HealthStatus":         reflect.TypeFor[handler.HealthStatus](),
+		"IngestRequest":        reflect.TypeFor[handler.IngestRequest](),
+		"IngestResponse":       reflect.TypeFor[handler.IngestResponse](),
+		"QueryRequest":         reflect.TypeFor[handler.QueryRequest](),
+		"QueryResponse":        reflect.TypeFor[handler.QueryResponse](),
+		"ScoredChunkResponse":  reflect.TypeFor[handler.ScoredChunkResponse](),
+		"QueryStreamContext":   reflect.TypeFor[handler.QueryStreamContext](),
+		"QueryStreamDelta":     reflect.TypeFor[handler.QueryStreamDelta](),
+		"QueryStreamDone":      reflect.TypeFor[handler.QueryStreamDone](),
+		"CitationResponse":     reflect.TypeFor[handler.CitationResponse](),
+		"CitationSupport":      reflect.TypeFor[handler.CitationSupport](),
+		"CitationCoverage":     reflect.TypeFor[handler.CitationCoverage](),
+		"TokenUsage":           reflect.TypeFor[domain.TokenUsage](),
+		"DocumentSummary":      reflect.TypeFor[domain.DocumentMetadataSummary](),
+		"DeleteResponse":       reflect.TypeFor[handler.DeleteResponse](),
+		"DeletionModeResponse": reflect.TypeFor[handler.DeletionModeResponse](),
+		"FileResponse":         reflect.TypeFor[handler.FileResponse](),
+		"APIError":             reflect.TypeFor[handler.APIError](),
 	}
 	for name, typ := range types {
 		t.Run(name, func(t *testing.T) {
@@ -233,6 +230,9 @@ func TestOpenAPIJSONFields(t *testing.T) {
 				required = []string{"content"}
 			case "QueryRequest":
 				required = []string{"query"}
+			case "DocumentSummary":
+				// The metadata is present only on request.
+				required = slices.DeleteFunc(required, func(field string) bool { return field == "metadata" })
 			}
 			require.ElementsMatch(t, required, schema["required"], "%s required fields differ", name)
 			for field, typ := range fields {
@@ -247,11 +247,9 @@ func TestOpenAPIJSONFields(t *testing.T) {
 	}
 
 	inline := map[string]struct{ file, function string }{
-		"ProbeStatus":             {"handler/health.go", "writeProbeStatus"},
-		"ExtractionError":         {"handler/extract_errors.go", "writeExtractionError"},
-		"DocumentList":            {"handler/document_listing.go", "listDocumentSummaries"},
-		"DocumentIncarnationList": {"handler/document_listing.go", "listDocumentSummaries"},
-		"DocumentMetadataList":    {"handler/document_listing.go", "listDocumentSummaries"},
+		"ProbeStatus":     {"handler/health.go", "writeProbeStatus"},
+		"ExtractionError": {"handler/extract_errors.go", "writeExtractionError"},
+		"DocumentList":    {"handler/document_listing.go", "listDocumentSummaries"},
 	}
 	for name, source := range inline {
 		fields := []string{}
@@ -480,8 +478,8 @@ func TestOpenAPIPayloadBindings(t *testing.T) {
 		{"get", "/readyz", "", "ProbeStatus", []string{"200", "503"}},
 		{"post", "/ingest", "IngestRequest", "IngestResponse", []string{"200", "202"}},
 		{"post", "/query", "QueryRequest", "QueryResponse", []string{"200"}},
-		{"get", "/documents", "", "DocumentInventoryResponse", []string{"200"}},
-		{"get", "/documents/{doc_id}", "", "DocumentStatusResponse", []string{"200"}},
+		{"get", "/documents", "", "DocumentList", []string{"200"}},
+		{"get", "/documents/{doc_id}", "", "DocumentSummary", []string{"200"}},
 		{"delete", "/documents/{doc_id}", "", "DeleteResponse", []string{"200"}},
 		{"get", "/documents/{doc_id}/file", "", "FileResponse", []string{"200"}},
 		{"get", "/deletion-mode", "", "DeletionModeResponse", []string{"200"}},
@@ -523,9 +521,7 @@ func TestOpenAPIPayloadBindings(t *testing.T) {
 				require.NotNil(t, acceptLanguage)
 				require.Equal(t, "string", openAPIObject(t, acceptLanguage["schema"])["type"])
 				response := resolveOpenAPIObject(t, doc, responses["200"])
-				content := openAPIObject(t, response["content"])
-				stream := openAPIObject(t, content["text/event-stream"])
-				require.Equal(t, "string", openAPIObject(t, stream["schema"])["type"])
+				require.Contains(t, response["description"], "text/event-stream", "the description must say how to ask for a stream")
 				headers := openAPIObject(t, response["headers"])
 				contentLanguage := resolveOpenAPIObject(t, doc, headers["Content-Language"])
 				require.Equal(t, "string", openAPIObject(t, contentLanguage["schema"])["type"])
@@ -538,6 +534,114 @@ func TestOpenAPIPayloadBindings(t *testing.T) {
 				require.Equal(t, map[string]any{"$ref": "#/components/headers/RequestID"}, headers["X-Request-ID"])
 			}
 		})
+	}
+}
+
+// TestOpenAPIAnswersHaveOneShape keeps every successful answer readable for
+// generated clients. Some try each schema of a choice without rejecting unknown
+// fields, so similar schemas all match, and some ask for every listed media type.
+func TestOpenAPIAnswersHaveOneShape(t *testing.T) {
+	doc := readOpenAPI(t)
+	answers := 0
+	for path, value := range openAPIObject(t, doc["paths"]) {
+		for method, value := range openAPIObject(t, value) {
+			if method == "parameters" {
+				continue
+			}
+			for status, value := range openAPIObject(t, openAPIObject(t, value)["responses"]) {
+				content, ok := resolveOpenAPIObject(t, doc, value)["content"].(map[string]any)
+				if !strings.HasPrefix(status, "2") || !ok {
+					continue
+				}
+				answers++
+				t.Run(method+" "+path+" "+status, func(t *testing.T) {
+					require.Len(t, content, 1, "list one media type and name any other in the description of the answer: some clients ask for every listed type")
+					requireNoOpenAPIChoice(t, doc, content, "content", map[string]bool{})
+				})
+			}
+		}
+	}
+	require.Positive(t, answers)
+}
+
+func requireNoOpenAPIChoice(t *testing.T, doc map[string]any, value any, name string, seen map[string]bool) {
+	t.Helper()
+	switch value := value.(type) {
+	case map[string]any:
+		if ref, ok := value["$ref"].(string); ok && !seen[ref] {
+			seen[ref] = true
+			requireNoOpenAPIChoice(t, doc, resolveOpenAPIObject(t, doc, value), name+" "+ref, seen)
+		}
+		for key, child := range value {
+			require.NotContains(t, []string{"oneOf", "anyOf"}, key, "%s offers a choice of schemas: use one schema with optional fields and say in their descriptions when they are present", name)
+			requireNoOpenAPIChoice(t, doc, child, name, seen)
+		}
+	case []any:
+		for _, child := range value {
+			requireNoOpenAPIChoice(t, doc, child, name, seen)
+		}
+	}
+}
+
+// TestOpenAPIHasNoYAMLAliases covers generators that refuse a file with aliases.
+func TestOpenAPIHasNoYAMLAliases(t *testing.T) {
+	data, err := os.ReadFile("../../docs/openapi.yaml")
+	require.NoError(t, err)
+	var root yaml.Node
+	require.NoError(t, yaml.Load(data, &root))
+	var visit func(node *yaml.Node)
+	visit = func(node *yaml.Node) {
+		require.NotEqual(t, yaml.AliasNode, node.Kind, "line %d uses the alias %s: write the value out, or make it a component and use $ref", node.Line, node.Value)
+		for _, child := range node.Content {
+			visit(child)
+		}
+	}
+	require.NotEmpty(t, root.Content)
+	visit(&root)
+}
+
+// TestOpenAPIDocumentSummaryReadsEveryProjection compares the one summary schema
+// with the bodies that the opt-in parameters select.
+func TestOpenAPIDocumentSummaryReadsEveryProjection(t *testing.T) {
+	schema := openAPIObject(t, openAPISchemas(t, readOpenAPI(t))["DocumentSummary"])
+	properties := openAPIObject(t, schema["properties"])
+	text, now := "text", time.Now()
+	full := domain.DocumentSummary{
+		S3Key: &text, FileName: &text, FileType: &text, CompletedAt: &now, LastError: &text, Status: "failed",
+		Incarnation: text, IndexVisibility: "unknown", IndexVisibilityObservedAt: &now, PDFCoverage: "complete",
+	}
+	for name, body := range map[string]any{
+		"default":                  domain.DocumentSummary{},
+		"incarnation":              full.WithIncarnation(),
+		"metadata":                 full.WithMetadata(false),
+		"incarnation and metadata": full.WithMetadata(true),
+	} {
+		encoded, err := json.Marshal(body)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(encoded, &fields))
+		if name == "default" {
+			require.ElementsMatch(t, slices.Collect(maps.Keys(fields)), schema["required"], "only fields of every answer are required")
+		}
+		for field := range fields {
+			require.Contains(t, properties, field, name)
+		}
+	}
+	for _, field := range []string{"incarnation", "metadata"} {
+		require.Contains(t, openAPIObject(t, properties[field])["description"], "include_"+field)
+	}
+}
+
+func TestOpenAPIQueryScopeDescriptions(t *testing.T) {
+	properties := openAPIObject(t, openAPIObject(t, openAPISchemas(t, readOpenAPI(t))["QueryRequest"])["properties"])
+	for field, terms := range map[string][]string{
+		"allowed_document_ids": {"Left out or `null`", "every document", "`[]`", "none", "`AUTHZ_MODE=grants`", "`REQUIRE_DOCUMENT_ALLOWLIST=true`"},
+		"collection":           {"Left out or empty", "every collection"},
+		"filter_doc_type":      {"Left out or empty", "every type"},
+	} {
+		for _, term := range terms {
+			require.Contains(t, openAPIObject(t, properties[field])["description"], term, field)
+		}
 	}
 }
 

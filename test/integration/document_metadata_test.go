@@ -78,7 +78,7 @@ func TestIngestedMetadataIsReturnedOnRequest(t *testing.T) {
 	for id, metadata := range want {
 		rec := incarnationRead(t, router, "/documents/"+id+"?include_metadata=true&include_incarnation=true", "incarnation-reader")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		validate("DocumentStatusResponse", rec.Body.Bytes())
+		validate("DocumentSummary", rec.Body.Bytes())
 		var doc summary
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
 		require.JSONEq(t, metadata, string(doc.Metadata))
@@ -91,7 +91,7 @@ func TestIngestedMetadataIsReturnedOnRequest(t *testing.T) {
 	}
 	rec := incarnationRead(t, router, "/documents?include_metadata=true&limit=100", "incarnation-reader")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	validate("DocumentInventoryResponse", rec.Body.Bytes())
+	validate("DocumentList", rec.Body.Bytes())
 	var page struct{ Documents []summary }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
 	require.Len(t, page.Documents, len(want))
