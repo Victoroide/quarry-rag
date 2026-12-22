@@ -572,3 +572,32 @@ func TestQueryStreamLogsCompletion(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "event: done")
 	require.Contains(t, logs.String(), `"msg":"query completed"`)
 }
+
+func TestAcceptHeaderItems(t *testing.T) {
+	for name, tc := range map[string]struct {
+		accept []string
+		want   bool
+	}{
+		"none":                    {nil, false},
+		"empty":                   {[]string{""}, false},
+		"only item":               {[]string{"text/event-stream"}, true},
+		"later item":              {[]string{"application/json, , text/event-stream;q=0.5"}, true},
+		"later header":            {[]string{"application/json", "text/html, Text/Event-Stream"}, true},
+		"refused by quality":      {[]string{"text/event-stream;q=0", "application/json"}, false},
+		"not joined over headers": {[]string{"text/event", "-stream"}, false},
+		"last of many items":      {[]string{strings.Repeat("a/b,", 1000) + "text/event-stream"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/query", nil)
+			r.Header["Accept"] = tc.accept
+			require.Equal(t, tc.want, acceptsQueryStream(r))
+		})
+	}
+}
+
+func TestAcceptHeaderIsReadItemByItem(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/query", nil)
+	r.Header.Set("Accept", strings.Repeat(",", 100_000)+"text/event-stream")
+	allocated := allocatedBytes(func() { require.True(t, acceptsQueryStream(r)) })
+	require.Less(t, allocated, uint64(64<<10))
+}

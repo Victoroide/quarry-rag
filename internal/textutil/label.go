@@ -9,13 +9,22 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+const (
+	maxLabelBytes = 128
+	// Normalization shortens no text by a factor of four.
+	maxRawLabelBytes = 4 * maxLabelBytes
+)
+
 // NormalizeLabel canonicalizes a service label and validates its character and byte limits.
 func NormalizeLabel(value string) (string, error) {
 	if !utf8.ValidString(value) {
 		return "", errors.New("must be valid UTF-8")
 	}
-	value = norm.NFC.String(strings.TrimSpace(value))
-	if len(value) > 128 {
+	value = strings.TrimSpace(value)
+	if len(value) <= maxRawLabelBytes {
+		value = norm.NFC.String(value)
+	}
+	if len(value) > maxLabelBytes {
 		return "", errors.New("exceeds maximum length of 128 bytes")
 	}
 	for _, r := range value {

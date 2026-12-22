@@ -307,3 +307,24 @@ func TestKnownFieldsMatchTheDecoder(t *testing.T) {
 		}
 	}
 }
+
+func TestIngestLabelLimit(t *testing.T) {
+	long := strings.Repeat("e\u0301", 300_000)
+	for field, name := range map[string]string{"doc_type": "document type", "collection": "collection"} {
+		for source, request := range map[string]func(*testing.T) *http.Request{
+			"json": func(t *testing.T) *http.Request {
+				return ownedJSON(t, `{"content":"`+ownedBody+`","`+field+`":"`+long+`"}`)
+			},
+			"form": func(t *testing.T) *http.Request {
+				return ownedUpload(t, true, []byte(ownedBody), uploadPart{field, long})
+			},
+		} {
+			t.Run(field+"/"+source, func(t *testing.T) {
+				ingestInBothModes(t, request, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+					requireLimitMessage(t, rec, name+" exceeds maximum length of 128 bytes")
+					require.Empty(t, accepted)
+				})
+			})
+		}
+	}
+}
