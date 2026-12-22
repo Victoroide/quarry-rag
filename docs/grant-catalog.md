@@ -409,6 +409,22 @@ Both runs measured plan `exact` at k=50 and threshold 0 on both table layouts an
 | 20,000 | 157.8 to 197.2 | 190.7 to 345.8 |
 | 100,000 | 613.7 to 828.3 | 706.8 to 1,140.5 |
 
+A search without a document set ranks every chunk the principal can read, so its cost grows in the same way. The next table uses the same 200,000 documents with one chunk each, 31 queries, k of 5, 10 and 50, and `PGVECTOR_EXACT_SCOPE_MAX` at 2,000. The times include counting the scope. None of the recorded plans used the vector index.
+
+| Readable chunks | p95 (ms) |
+|---|---|
+| 200 | 4.3 to 5.1 |
+| 2,000 | 24.7 to 31.9 |
+| 4,000 | 47.2 to 54.8 |
+| 10,000 | 94.1 to 102.5 |
+| 20,000 | 185.8 to 202.4 |
+| 50,000 | 426.9 to 468.6 |
+| 100,000 | 531.5 to 889.3 |
+
+At about 4,000 readable chunks, p95 reaches the 50 ms reference. The value of k makes little difference. Raising `PGVECTOR_EXACT_SCOPE_MAX` does not help either: larger scopes are already ranked exactly, and the count takes time of its own. With the setting at 0, the 2,000-chunk scope took 16.7 to 27.2 ms.
+
+To shorten a slow search, reduce what it ranks. A [document set](#create-a-set) of up to 2,000 members stays within 50 ms in the first table. A `collection` filter also leaves fewer chunks to rank, but its effect on latency was not measured.
+
 ## Assign historical documents
 
 Assigning an existing document keeps its stored identity policy, so a historical retry never registers a shared match once assigned. Ownership starts unreadable and is published only by [scoped backfill](development.md#scoped-metadata-backfill) after verifying current chunks and vectors. Refresh the assignment if a bound property changes, verify again if chunks change, and wait for outstanding vector mutations to settle before publishing readiness. Vectors require a validated tenant and incarnation, including vectors in legacy namespaces.

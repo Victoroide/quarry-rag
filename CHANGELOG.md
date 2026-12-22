@@ -4,6 +4,10 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+### Documentation
+
+- State in the grant catalog guide how search latency grows with the number of chunks a principal can read, what does not shorten it, and how to narrow a slow search.
+
 ## [0.4.0] - 2026-12-22
 
 ### Upgrade from 0.3.0
