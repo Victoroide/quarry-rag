@@ -74,9 +74,11 @@ Returns HTTP 200 with `{"status":"ok"}` while the HTTP server is serving request
 
 Returns HTTP 200 with `{"status":"ready"}` when the cached PostgreSQL check succeeds. Returns HTTP 503 with `{"status":"unavailable"}` when PostgreSQL is unreachable, or `{"status":"draining"}` during shutdown. In grants mode, and whenever the database records a corpus mode marker, it also returns 503 `unavailable` unless PostgreSQL's `grant_catalog_corpus_authz_mode()` matches the replica's `AUTHZ_MODE` and, in grants mode, the local JWKS trust file is valid. Vector index and file storage failures do not fail readiness. Use this endpoint for readiness checks.
 
+A good result is reused for [`HEALTH_CACHE_TTL`](configuration.md#environment-variables), a failed one for at most 1 second; after a failure only PostgreSQL is asked again, and concurrent callers share that check.
+
 ### GET /health
 
-Returns cached diagnostic status for backing data stores. Results are shared with readiness and may be up to [`HEALTH_CACHE_TTL`](configuration.md#environment-variables) old. On expiry, concurrent callers share one refresh, with checks running concurrently under separate 5-second timeouts. Use this endpoint for diagnostics.
+Returns cached diagnostic status for backing data stores. Results, failures included, may be up to [`HEALTH_CACHE_TTL`](configuration.md#environment-variables) old. On expiry, concurrent callers share one refresh, with checks running concurrently under separate 5-second timeouts. Use this endpoint for diagnostics.
 
 - **Auth**: None (public)
 
