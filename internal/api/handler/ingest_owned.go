@@ -166,9 +166,11 @@ func (o ownedIngest) json(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req IngestRequest
-	if !decodeJSON(rw, r, &req, ingestJSONBodyLimit) {
+	release, ok := decodeIngest(rw, r, &req)
+	if !ok {
 		return
 	}
+	defer release()
 	req.Content = strings.ReplaceAll(req.Content, "\x00", "")
 	apiErr := validateIngestRequest(&req)
 	if apiErr == nil {
