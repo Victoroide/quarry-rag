@@ -32,7 +32,24 @@ linters:
       locale: US
   exclusions:
     presets: []
+    # Files copied from upstream; internal/pdf/README.md records the version.
+    paths:
+      - ^internal/pdf/ascii85_integration_test\.go$
+      - ^internal/pdf/ascii85_test\.go$
+      - ^internal/pdf/hardening_test\.go$
+      - ^internal/pdf/lex\.go$
+      - ^internal/pdf/lex_test\.go$
+      - ^internal/pdf/malformed_test\.go$
+      - ^internal/pdf/open_test\.go$
+      - ^internal/pdf/page\.go$
+      - ^internal/pdf/ps\.go$
+      - ^internal/pdf/read\.go$
+      - ^internal/pdf/read_encrypted_test\.go$
+      - ^internal/pdf/text\.go$
 formatters:
   enable:
     - gofmt
     - goimports
+  exclusions:
+    paths:
+      - ^internal/pdf/name\.go$

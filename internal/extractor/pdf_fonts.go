@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 // Font widths in em.
@@ -90,7 +90,7 @@ func (f *pdfFont) readSimple(font pdf.Value, unit float64) bool {
 	for code := range table {
 		table[code] = missing
 	}
-	start := int(first.Int64())
+	start := first.Int()
 	for i := 0; i < widths.Len() && start+i < len(table); i++ {
 		if width, ok := pdfFinite(widths.Index(i)); ok {
 			table[start+i] = width * unit
@@ -175,7 +175,7 @@ func pdfWidthEntry(w pdf.Value, i, limit int) (entry pdfWidthRange, size, next i
 	if first.Kind() != pdf.Integer || first.Int64() < 0 || first.Int64() > 0xFFFF {
 		return entry, 1, i + 1, false
 	}
-	entry.first = int(first.Int64())
+	entry.first = first.Int()
 	if second.Kind() == pdf.Array {
 		size = 1 + second.Len()
 		if size > limit || second.Len() == 0 {
@@ -196,7 +196,7 @@ func pdfWidthEntry(w pdf.Value, i, limit int) (entry pdfWidthRange, size, next i
 		return entry, 3, i + 3, false
 	}
 	width, ok := pdfFinite(w.Index(i + 2))
-	entry.last, entry.widths = int(second.Int64()), []float64{width / 1000}
+	entry.last, entry.widths = second.Int(), []float64{width / 1000}
 	return entry, 3, i + 3, ok
 }
 

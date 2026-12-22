@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 const maxPDFImageSide = 10000
@@ -245,7 +245,7 @@ func openPDFImage(source *pdfSource, image pdf.Value, length int64) (io.ReadClos
 	return zlib.NewReader(reader)
 }
 
-// The pinned reader exposes a stream's location in its textual representation,
+// The PDF reader exposes a stream's location in its textual representation,
 // but cannot decode an explicit Flate predictor of 1 or JPEG streams. Verify both
 // physical delimiters before reading a stream through the shared source budget.
 func pdfStreamOffset(source *pdfSource, stream pdf.Value, length int64) (int64, error) {

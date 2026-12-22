@@ -13,8 +13,7 @@ import (
 	"unicode"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
-
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 type pdfExtractor struct{}
@@ -32,7 +31,7 @@ func (e *pdfExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 // extractPDFText returns the default text and the number of pages that show
 // text of which none can be decoded. The count is also set with ErrNoText.
 func extractPDFText(ctx context.Context, r io.Reader) (text string, undecodable int, err error) {
-	_, text, undecodable, err = extractPDF(ctx, r, false, pdfSourceBudget)
+	_, text, undecodable, err = extractPDF(ctx, r, false, pdfSourceBudget, pdf.Limits{})
 	return text, undecodable, err
 }
 
@@ -46,7 +45,7 @@ func logUndecodablePDFPages(ctx context.Context, pages int) {
 
 // ExtractPDFPages reports page evidence while applying the legacy parser budgets.
 func ExtractPDFPages(ctx context.Context, r io.Reader) (domain.PDFPages, error) {
-	pages, _, _, err := extractPDF(ctx, r, true, pdfSourceBudget)
+	pages, _, _, err := extractPDF(ctx, r, true, pdfSourceBudget, pdf.Limits{})
 	return pages, err
 }
 
@@ -55,12 +54,17 @@ const pdfSourceBudget = 64 << 20
 
 // extractPDF reads every page with one interpreter. The default path reads text
 // only and fails on a page it cannot interpret, as the page-aware path does.
-func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget int64) (pages domain.PDFPages, result string, undecodable int, err error) {
+// The zero limits are the defaults of the parser.
+func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget int64, limits pdf.Limits) (pages domain.PDFPages, result string, undecodable int, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 	}
+	var reader *pdf.Reader
+	defer func() {
+		pages, result, undecodable, err = pdfLimitResult(reader, pages, result, undecodable, err)
+	}()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			pages, result, undecodable = nil, "", 0
@@ -74,7 +78,7 @@ func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget i
 	}
 
 	source := &pdfSource{ctx: ctx, reader: bytes.NewReader(data), remaining: sourceBudget}
-	reader, err := pdf.NewReader(source, int64(len(data)))
+	reader, err = pdf.NewReaderLimits(source, int64(len(data)), limits)
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("extractor: pdf: %w", err)
 	}
@@ -173,6 +177,16 @@ func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget i
 	return nil, result, undecodable, nil
 }
 
+// pdfLimitResult returns the result of an extraction, or only the limit error
+// if the document reached a structure limit. The parser and the page code
+// recover from some failed reads, so the limit decides whatever they returned.
+func pdfLimitResult(reader *pdf.Reader, pages domain.PDFPages, text string, undecodable int, err error) (finalPages domain.PDFPages, finalText string, finalUndecodable int, finalErr error) {
+	if limitErr := reader.LimitError(); limitErr != nil {
+		return nil, "", 0, fmt.Errorf("extractor: pdf: %w", limitErr)
+	}
+	return pages, text, undecodable, err
+}
+
 func stripControlChars(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -265,7 +279,7 @@ func (c *pdfContent) decode(ctx context.Context, value pdf.Value, remaining *int
 
 // maxPDFStreamFilters limits the decoders that one stream keeps in memory.
 // Documents use one or two.
-const maxPDFStreamFilters = 8
+const maxPDFStreamFilters = pdf.MaxStreamFilters
 
 func openPDFStream(value pdf.Value) (io.ReadCloser, error) {
 	if value.Key("Filter").Len() > maxPDFStreamFilters {

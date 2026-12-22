@@ -158,105 +158,111 @@
       "W": 344,
       "H": 26
     },
-    "internal/pipeline": {
+    "internal/pdf": {
       "X": 52,
       "Y": 576,
       "W": 344,
       "H": 26
     },
-    "internal/retriever": {
+    "internal/pipeline": {
       "X": 52,
       "Y": 602,
       "W": 344,
       "H": 26
     },
-    "internal/store": {
+    "internal/retriever": {
       "X": 52,
       "Y": 628,
       "W": 344,
       "H": 26
     },
-    "internal/store/memory": {
-      "X": 76,
+    "internal/store": {
+      "X": 52,
       "Y": 654,
-      "W": 320,
+      "W": 344,
       "H": 26
     },
-    "internal/store/pinecone": {
+    "internal/store/memory": {
       "X": 76,
       "Y": 680,
       "W": 320,
       "H": 26
     },
-    "internal/store/postgres": {
+    "internal/store/pinecone": {
       "X": 76,
       "Y": 706,
       "W": 320,
       "H": 26
     },
-    "internal/store/s3": {
+    "internal/store/postgres": {
       "X": 76,
       "Y": 732,
       "W": 320,
       "H": 26
     },
-    "internal/subjectauth": {
-      "X": 52,
+    "internal/store/s3": {
+      "X": 76,
       "Y": 758,
-      "W": 344,
+      "W": 320,
       "H": 26
     },
-    "internal/testutil": {
+    "internal/subjectauth": {
       "X": 52,
       "Y": 784,
       "W": 344,
       "H": 26
     },
-    "internal/testutil/docxtest": {
-      "X": 76,
+    "internal/testutil": {
+      "X": 52,
       "Y": 810,
-      "W": 320,
+      "W": 344,
       "H": 26
     },
-    "internal/testutil/grantse2e": {
+    "internal/testutil/docxtest": {
       "X": 76,
       "Y": 836,
       "W": 320,
       "H": 26
     },
-    "internal/testutil/pgtest": {
+    "internal/testutil/grantse2e": {
       "X": 76,
       "Y": 862,
       "W": 320,
       "H": 26
     },
-    "internal/testutil/pineconetest": {
+    "internal/testutil/pgtest": {
       "X": 76,
       "Y": 888,
       "W": 320,
       "H": 26
     },
-    "internal/textutil": {
-      "X": 52,
+    "internal/testutil/pineconetest": {
+      "X": 76,
       "Y": 914,
-      "W": 344,
+      "W": 320,
       "H": 26
     },
-    "internal/tracing": {
+    "internal/textutil": {
       "X": 52,
       "Y": 940,
       "W": 344,
       "H": 26
     },
-    "internal/wordprocessingml": {
+    "internal/tracing": {
       "X": 52,
       "Y": 966,
       "W": 344,
       "H": 26
     },
-    "internal/worker": {
+    "internal/wordprocessingml": {
       "X": 52,
       "Y": 992,
+      "W": 344,
+      "H": 26
+    },
+    "internal/worker": {
+      "X": 52,
+      "Y": 1018,
       "W": 344,
       "H": 26
     },
@@ -394,7 +400,7 @@
         "X": 16,
         "Y": 72,
         "W": 392,
-        "H": 954
+        "H": 980
       }
     },
     {

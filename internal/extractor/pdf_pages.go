@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
-	"github.com/ledongthuc/pdf"
+	"github.com/Victoroide/quarry-rag/internal/pdf"
 )
 
 // readPDFPageList walks the page tree once, which keeps the cost of finding each
