@@ -29,4 +29,6 @@ The release gate compares 13 single-document and 13 multi-document pairs with tw
 - a positive lower bound for ambiguous recall gain
 - a positive lower bound for false-LOCAL reduction
 
+The baseline is the name rule that the default policy used when the margins were fitted. The current default policy is checked separately.
+
 The paired 95% intervals use 10,000 bootstrap draws with a fixed seed and keep overlapping required documents in the same cluster. A separate always-GLOBAL control distinguishes the focused named-document requirement from those metrics. A skipped empty scope, executed empty probes and verified negative preview matches are counted separately. Replay measures local retrieval behavior with synthetic documents and lexical embeddings.
