@@ -387,6 +387,7 @@ Request fields:
 | `document_set_id` | string | no | UUID of an immutable, expiring [document set](#document-sets) owned by the subject; requires `DOCUMENT_SETS_ENABLED=true` under `AUTHZ_MODE=grants` |
 | `filter_doc_type` | string | no | Restricts vector retrieval to chunks matching the given `doc_type`, using the label normalization and limits above |
 | `include_citations` | bool | no | Request numbered inline citations, lexical checks, and [semantic assessment](#citation-support) where enabled. Defaults to false |
+| `include_file_name` | bool | no | Returns the stored `file_name` of each [scored chunk](#scored-chunks)'s document. Defaults to false |
 | `max_chunks` | int | no | Requested chunks to retrieve (0 to 100), capped by [`MAX_CHUNKS_PER_QUERY`](configuration.md#environment-variables). Omitted or zero uses that configured maximum |
 | `mode` | string | no | Retrieval mode: `"auto"` (default), `"local"`, or `"global"` (case-insensitive); see mode rules below |
 | `preserve_code` | bool | no | Requires `include_citations` (otherwise HTTP 400). Keeps Markdown code unchanged and ignores bracketed numbers inside it. Defaults to false |
@@ -545,6 +546,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 |---|---|---|
 | `doc_id` | string | Document UUID the chunk belongs to |
 | `doc_type` | string | Document category label |
+| `file_name` | string | Stored file name of the document, only with `include_file_name`; see below (optional) |
 | `chunk_index` | int | Position index of the chunk within the source document |
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
@@ -557,6 +559,8 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `excerpt` | int | One-based selection index. Omitted for chunks outside the selection |
 | `truncated` | bool | True when the context budget cuts the selected excerpt body. Omitted otherwise |
 
+`file_name` is omitted when the document has no stored name, as with JSON ingestion, or when the name exceeds 1,024 bytes. The uploader supplies this text: show it as escaped plain text and do not use it as a path.
+
 Layout fields are optional and are omitted individually when absent or empty. For Pinecone records, a malformed list or element causes its entire layout field to be omitted. The chunk and its other valid fields remain available.
 
 #### Evidence-only queries
@@ -567,7 +571,7 @@ Evidence mode uses the same retrieval scope, relevance floor and adaptive contex
 
 With selected evidence, `scored_chunks` lists only the selected excerpts using the [scored chunk fields](#scored-chunks). `chunks_used` counts the candidates that passed filtering, and `context_chunks` counts the returned excerpts. Synthesis usage is zero and citations are omitted. Excerpts can contain misleading claims, markup, links or instructions. Render them as escaped plain text and treat them as untrusted data when passing them to downstream models.
 
-Before sending JSON or each successful SSE frame, the service rechecks the retrieval and routing candidates and their document categories. It recomputes routes that used document previews from the same PostgreSQL snapshot as the release check. A scope change detected before the response starts returns a pipeline error. After streaming starts, the service terminates the stream with an error. Previously delivered evidence remains with the recipient. With no evidence after filtering, both modes use the same localized response above.
+Before sending JSON or each successful SSE frame, the service rechecks the retrieval and routing candidates, their document categories and requested file names. It recomputes routes that used document previews from the same PostgreSQL snapshot as the release check. A scope change detected before the response starts returns a pipeline error. After streaming starts, the service terminates the stream with an error. Previously delivered evidence remains with the recipient. With no evidence after filtering, both modes use the same localized response above.
 
 The same response-time checks apply to generated answers when [hosted visibility refill](architecture.md#hosted-visibility-refill) is enabled. The service rechecks current evidence before sending it to reranking or generation, including later Bedrock rerank pages and SDK retries. For streamed generation, it checks again after flushing the context frame and before dispatch. A failed check stops the query. A partial hosted search uses the ordinary response fields with the verified chunks it could recover.
 
