@@ -35,22 +35,9 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 
 ### Tracing
 
-The `internal/tracing` package configures export and decorates provider and
-storage interfaces. Request middleware continues W3C trace context and baggage,
-then names server spans with the matched method and route. Query stages are
-sibling spans under that server span: `query.decompose`, `query.routing`,
-`query.retrieval`, `query.rerank` when reranking is enabled, and `query.synthesis`. Embedding, vector search and model calls
-are client spans under the stage that invokes them. PostgreSQL query spans
-record parameterized statements without arguments, only within an existing span.
-Upload requests also contain extraction and optional object-upload spans;
-document deletion contains vector and optional object-deletion spans.
+The `internal/tracing` package configures export and decorates provider and storage interfaces. Request middleware continues W3C trace context and baggage, then names server spans with the matched method and route. Query stages are sibling spans under that server span: `query.decompose`, `query.routing`, `query.retrieval`, `query.rerank` when reranking is enabled, and `query.synthesis`. Embedding, vector search and model calls are client spans under the stage that invokes them. PostgreSQL query spans record parameterized statements without arguments, only within an existing span. Upload requests also contain extraction and optional object-upload spans; document deletion contains vector and optional object-deletion spans.
 
-Each background ingestion attempt starts a new `ingest.job` root with the
-document identifier, attempt and applied outcome. It contains `ingest.chunk`,
-`ingest.embed` and `ingest.persist`, their provider calls, and database operations.
-Each enabled destination receives the same sampled spans through a separate
-batch processor. See [deployment tracing](deployment.md#tracing) for operational
-setup and content-capture behavior.
+Each background ingestion attempt starts a new `ingest.job` root with the document identifier, attempt and applied outcome. It contains `ingest.chunk`, `ingest.embed` and `ingest.persist`, their provider calls, and database operations. Each enabled destination receives the same sampled spans through a separate batch processor. See [deployment tracing](deployment.md#tracing) for operational setup and content-capture behavior.
 
 ## Ingest Pipeline
 
@@ -253,38 +240,13 @@ The AWS SDK retryer is the single transport retry layer for Bedrock, configured 
 
 ### Hosted visibility refill
 
-When [enabled](configuration.md#environment-variables), PostgreSQL checks
-current chunk identity, text and document scope before Pinecone hits influence
-routing or retrieval. If a retrieval search loses hits in that check, the
-service can repeat one search per query with the same filters and embedding.
-The repeat requests up to twice the original top-K, capped for Pinecone's
-metadata-bearing response size. Each partition keeps its candidate versions
-until PostgreSQL can check them. A successful repeat rechecks both batches,
-including original hits that became visible during the repeat. Only then does
-the service keep the highest verified score per public chunk ID and trim to
-the requested count. Equal scores are ordered by chunk ID.
+When [enabled](configuration.md#environment-variables), PostgreSQL checks current chunk identity, text and document scope before Pinecone hits influence routing or retrieval. If a retrieval search loses hits in that check, the service can repeat one search per query with the same filters and embedding. The repeat requests up to twice the original top-K, capped for Pinecone's metadata-bearing response size. Each partition keeps its candidate versions until PostgreSQL can check them. A successful repeat rechecks both batches, including original hits that became visible during the repeat. Only then does the service keep the highest verified score per public chunk ID and trim to the requested count. Equal scores are ordered by chunk ID.
 
-Automatic evidence routing reuses its scoped search even when refill is
-enabled. `LOCAL` keeps target evidence first. Automatic `LOCAL` shares the refill
-allowance between the target search and a sparse fill from the original scope.
+Automatic evidence routing reuses its scoped search even when refill is enabled. `LOCAL` keeps target evidence first. Automatic `LOCAL` shares the refill allowance between the target search and a sparse fill from the original scope.
 
-`LOCAL` bases its top-up rule (three chunks, or top-K when smaller) on visible local chunks and uses the
-original authorized filters for that top-up. Each partition and transport
-attempt counts against the additional request allowance for the wider search
-and for top-ups caused by visibility filtering. A search that cannot fit one
-attempt per partition is skipped. The routing probe and top-ups that would
-have run based on raw counts do not use that allowance. The top-up of an
-explicit or legacy `LOCAL` route requests top-K plus the number of local hits
-that the check removed, within the response size limit, so that those hits do
-not take the place of visible ones. The combined LOCAL and top-up recheck can trigger the wider
-search using the top-up scope if no wider search has already been attempted.
+`LOCAL` bases its top-up rule (three chunks, or top-K when smaller) on visible local chunks and uses the original authorized filters for that top-up. Each partition and transport attempt counts against the additional request allowance for the wider search and for top-ups caused by visibility filtering. A search that cannot fit one attempt per partition is skipped. The routing probe and top-ups that would have run based on raw counts do not use that allowance. The top-up of an explicit or legacy `LOCAL` route requests top-K plus the number of local hits that the check removed, within the response size limit, so that those hits do not take the place of visible ones. The combined LOCAL and top-up recheck can trigger the wider search using the top-up scope if no wider search has already been attempted.
 
-An optional search that fails leaves the service with previously verified
-hits that still pass PostgreSQL checks. Retrieval shares the query deadline,
-and cancellation or a failed visibility check ends the query. The hosted
-recovery is bounded even when evidence remains sparse. Relevance thresholds
-apply after retrieval. pgvector already filters visibility before top-K and
-has no refill path.
+An optional search that fails leaves the service with previously verified hits that still pass PostgreSQL checks. Retrieval shares the query deadline, and cancellation or a failed visibility check ends the query. The hosted recovery is bounded even when evidence remains sparse. Relevance thresholds apply after retrieval. pgvector already filters visibility before top-K and has no refill path.
 
 ---
 
@@ -340,44 +302,13 @@ The optional `chunk_vectors` table is created dynamically after base migrations,
 | `table_ids` | Nullable `TEXT[]` | Optional ordered document-scoped table IDs (`p<page>-t<table>`, 1 to 250,000 when present). |
 | `row_ids` | Nullable `TEXT[]` | Optional ordered document-scoped row IDs (`p<page>-t<table>-r<row>`, 1 to 250,000 when present). |
 
-An HNSW index uses `vector_cosine_ops`. B-tree indexes cover `document_id` and
-`collection`. Preparing or enabling exact search adds indexes on
-`(collection, doc_type, document_id)` and `(doc_type, document_id)`. Searches join
-completed documents and return similarity as one minus cosine distance.
-The ranking statement also reads the document incarnation and, for a tagged
-document with a published attempt and no pending mutation, returns the revision
-and attempt from that same snapshot. Evidence validation compares those values
-with the current publication. Checkpointed deletion on a transactional target
-uses local mode, with vector rows cascading when source cleanup has completed
-and the document is removed.
-The nullable layout arrays require no index or historical backfill. Migration
-039 extends existing dynamic vector tables, which the static model omits.
+An HNSW index uses `vector_cosine_ops`. B-tree indexes cover `document_id` and `collection`. Preparing or enabling exact search adds indexes on `(collection, doc_type, document_id)` and `(doc_type, document_id)`. Searches join completed documents and return similarity as one minus cosine distance. The ranking statement also reads the document incarnation and, for a tagged document with a published attempt and no pending mutation, returns the revision and attempt from that same snapshot. Evidence validation compares those values with the current publication. Checkpointed deletion on a transactional target uses local mode, with vector rows cascading when source cleanup has completed and the document is removed. The nullable layout arrays require no index or historical backfill. Migration 039 extends existing dynamic vector tables, which the static model omits.
 
-At [`PGVECTOR_EXACT_SCOPE_MAX=0`](configuration.md#environment-variables), search
-preserves its existing ranking and applies supplied labels to `chunk_vectors`.
-Disabled and unfiltered queries use a read-only transaction that inherits the
-pool's isolation level. With a positive setting, a filtered search or routing
-probe requires any supplied type and collection labels to match both
-`chunk_vectors` and `documents`. It counts at most `PGVECTOR_EXACT_SCOPE_MAX + 1`
-matching completed rows in a read-only repeatable-read transaction. For a search
-limited to one principal's readable documents, without a document set or a
-document list, the count runs with hash joins, merge joins, sequential scans and
-JIT compilation turned off, and PostgreSQL plans it for each call instead of
-reusing a generic plan. These settings end with the count and never apply to
-ranking. Within the limit, search materializes the candidates and sorts by cosine
-distance and public chunk ID before taking the top results.
+At [`PGVECTOR_EXACT_SCOPE_MAX=0`](configuration.md#environment-variables), search preserves its existing ranking and applies supplied labels to `chunk_vectors`. Disabled and unfiltered queries use a read-only transaction that inherits the pool's isolation level. With a positive setting, a filtered search or routing probe requires any supplied type and collection labels to match both `chunk_vectors` and `documents`. It counts at most `PGVECTOR_EXACT_SCOPE_MAX + 1` matching completed rows in a read-only repeatable-read transaction. For a search limited to one principal's readable documents, without a document set or a document list, the count runs with hash joins, merge joins, sequential scans and JIT compilation turned off, and PostgreSQL plans it for each call instead of reusing a generic plan. These settings end with the count and never apply to ranking. Within the limit, search materializes the candidates and sorts by cosine distance and public chunk ID before taking the top results.
 
-Larger scopes, disabled mode and unfiltered searches use the HNSW-capable query
-with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL chooses
-the scan based on statistics and filter selectivity. When it uses HNSW,
-`hnsw.max_scan_tuples` is an approximate bound on additional tuples visited
-outside the initial scan. Strict ordering applies to the rows found and recall
-can vary. Completion replaces vector records inside the same transaction as
-chunks and document status.
+Larger scopes, disabled mode and unfiltered searches use the HNSW-capable query with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL chooses the scan based on statistics and filter selectivity. When it uses HNSW, `hnsw.max_scan_tuples` is an approximate bound on additional tuples visited outside the initial scan. Strict ordering applies to the rows found and recall can vary. Completion replaces vector records inside the same transaction as chunks and document status.
 
-When both LOCAL searches select exact ranking, the routed document's chunks and
-then the top-up hits keep PostgreSQL order, including its collation for tied
-chunk IDs.
+When both LOCAL searches select exact ranking, the routed document's chunks and then the top-up hits keep PostgreSQL order, including its collation for tied chunk IDs.
 
 ### Vector Generations
 
@@ -433,39 +364,13 @@ JSON ingestion allows 1,000,000 decoded content bytes and a body cap of 8,097,15
 
 By default, PDF, DOCX and DOC extraction executes in a child process of the service binary. The child receives only the extraction flag, `GOMAXPROCS=1` and a soft Go memory limit through its environment. On Linux it then limits its address space to its size at start plus that limit and 128 MiB, which covers the Go runtime's 64 MiB heap arenas and its own structures, or keeps a lower limit the process inherits; other platforms and race-detector builds have no hard limit. Each child has a 64 MiB maximum stack, a wall-clock timeout set by [`EXTRACT_TIMEOUT`](configuration.md#environment-variables), at most 100 MiB of source data, an 8 MiB stdout cap and a 64 KiB stderr cap. On Linux it attempts to set `oom_score_adj=1000` so that memory pressure preferentially terminates the parser. A parser crash, the memory limit or an exceeded output cap returns HTTP 422 with `document could not be parsed`; a timeout returns HTTP 422 with `document extraction exceeded the time limit`. If the child executable is unavailable or the child cannot set its memory limit, uploads return HTTP 503. `EXTRACT_ISOLATION=false` selects in-process extraction and removes the process boundary.
 
-PDF, DOCX, DOC and text extraction enforce the same 1,000,000-byte text limit.
-DOCX counts text, separators and story labels against that limit. Expanded XML
-is limited to 16 MiB per story part, 1 MiB per relationship part and 50 MiB
-across format detection and extraction. The parser counts expanded bytes before
-UTF-16 decoding and limits physical XML nesting to 256 elements. The story
-selection and XML work from detection travel in the child request header.
+PDF, DOCX, DOC and text extraction enforce the same 1,000,000-byte text limit. DOCX counts text, separators and story labels against that limit. Expanded XML is limited to 16 MiB per story part, 1 MiB per relationship part and 50 MiB across format detection and extraction. The parser counts expanded bytes before UTF-16 decoding and limits physical XML nesting to 256 elements. The story selection and XML work from detection travel in the child request header.
 
-Legacy DOC streams must declare a positive size no larger than the source file.
-Stream reads respect cancellation and stop at the declared size. PDF extraction
-checks relevant decoded streams against a cumulative 8 MiB budget before text
-parsing; JPEG images are validated without decoding and do not use that budget.
-It also bounds source reads to 64 MiB per document (including JPEG image data,
-cached per stream offset), page count, font count, Unicode font-map size and
-declarations, and stream nesting. A Unicode map can give at most 8 bytes of
-UTF-16 text for one character code, in hexadecimal or literal notation, and can
-open at most 16 resources. A content stream or Unicode map can have at most 8
-filters. A document that exceeds one of these limits fails with HTTP 422
-`unparseable`.
+Legacy DOC streams must declare a positive size no larger than the source file. Stream reads respect cancellation and stop at the declared size. PDF extraction checks relevant decoded streams against a cumulative 8 MiB budget before text parsing; JPEG images are validated without decoding and do not use that budget. It also bounds source reads to 64 MiB per document (including JPEG image data, cached per stream offset), page count, font count, Unicode font-map size and declarations, and stream nesting. A Unicode map can give at most 8 bytes of UTF-16 text for one character code, in hexadecimal or literal notation, and can open at most 16 resources. A content stream or Unicode map can have at most 8 filters. A document that exceeds one of these limits fails with HTTP 422 `unparseable`.
 
-The default text and page-aware PDF modes read pages with one interpreter and
-the same budgets; the default mode reads text only, so it does not examine
-annotations and continues past graphics state nesting deeper than 64 levels.
-Both modes place word and line breaks by text position, comparing each gap with
-the space width of the font. They read the widths of each font once per
-document, and at most 65,536 composite font width numbers in total.
+The default text and page-aware PDF modes read pages with one interpreter and the same budgets; the default mode reads text only, so it does not examine annotations and continues past graphics state nesting deeper than 64 levels. Both modes place word and line breaks by text position, comparing each gap with the space width of the font. They read the widths of each font once per document, and at most 65,536 composite font width numbers in total.
 
-A PDF page can hold at most 8 MiB more text than the text limit, the room left
-for removed control characters and blank lines; a page with more fails the
-document with HTTP 422 `too_large`. This also applies within one text operator:
-where a character code can stand for more than one character, a string is decoded
-in pieces of about 64 bytes, and the page text and the deadline are checked for
-each piece. PDF extraction honors the caller's deadline and otherwise applies a
-30-second default. Extraction-limit failures use HTTP 422.
+A PDF page can hold at most 8 MiB more text than the text limit, the room left for removed control characters and blank lines; a page with more fails the document with HTTP 422 `too_large`. This also applies within one text operator: where a character code can stand for more than one character, a string is decoded in pieces of about 64 bytes, and the page text and the deadline are checked for each piece. PDF extraction honors the caller's deadline and otherwise applies a 30-second default. Extraction-limit failures use HTTP 422.
 
 Failure-status updates use a separate five-second context after task cancellation. Deletion treats missing vector namespaces as completed operations, allowing partial deletions to be retried before metadata is removed.
 
@@ -475,9 +380,4 @@ An ID-only cleanup holds a shared PostgreSQL advisory lock that orders it agains
 
 ### Metrics Collection
 
-The middleware order is `ResponseDeadline(RequestID(Metrics(Tracing(Logging(Recovery(mux))))))`, so
-each request span covers logging and panic recovery. Metrics read
-the matched route pattern after dispatch, so document identifiers and unmatched
-raw paths never become labels. Recovered failures retain their final HTTP status.
-The separate metrics listener serves Prometheus text without an additional module.
-See [Metrics](configuration.md#metrics) for metric series, labels and histogram buckets.
+The middleware order is `ResponseDeadline(RequestID(Metrics(Tracing(Logging(Recovery(mux))))))`, so each request span covers logging and panic recovery. Metrics read the matched route pattern after dispatch, so document identifiers and unmatched raw paths never become labels. Recovered failures retain their final HTTP status. The separate metrics listener serves Prometheus text without an additional module. See [Metrics](configuration.md#metrics) for metric series, labels and histogram buckets.
