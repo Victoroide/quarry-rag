@@ -34,13 +34,32 @@ func validateLabel(field, value string) (string, *APIError) {
 	return label, nil
 }
 
+const (
+	maxMetadataBytes = 65536
+	// JSON escaping can expand each byte sixfold.
+	maxRawMetadataBytes = 6 * maxMetadataBytes
+	metadataTooLarge    = "metadata exceeds maximum size of 65536 bytes"
+)
+
+// decodeFormMetadata decodes and checks the metadata field of an upload.
+func decodeFormMetadata(raw string) (map[string]any, *APIError) {
+	if len(raw) > maxRawMetadataBytes {
+		return nil, &APIError{Error: "validation", Message: metadataTooLarge}
+	}
+	var metadata map[string]any
+	if decodeJSONObject([]byte(raw), &metadata) != nil {
+		return nil, &APIError{Error: "validation", Message: "metadata must be a JSON object without duplicate keys or trailing data"}
+	}
+	return metadata, validateMetadata(metadata)
+}
+
 func validateMetadata(metadata map[string]any) *APIError {
 	data, err := json.Marshal(metadata)
 	if err != nil {
 		return &APIError{Error: "validation", Message: "metadata must be a JSON object"}
 	}
-	if len(data) > 65536 {
-		return &APIError{Error: "validation", Message: "metadata exceeds maximum size of 65536 bytes"}
+	if len(data) > maxMetadataBytes {
+		return &APIError{Error: "validation", Message: metadataTooLarge}
 	}
 	if !metadataWithinDepth(metadata, 1) {
 		return &APIError{Error: "validation", Message: "metadata exceeds maximum nesting depth of 8"}
