@@ -4,6 +4,24 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-22
+
+### Changed
+
+- Access logs cut a method longer than 32 bytes or a path longer than 512 bytes. The start of the value is followed by its size, as in `...[600 bytes]`. All other lines are unchanged.
+
+### Fixed
+
+- A failed lease renewal no longer ends an ingestion attempt or a cleanup of old vectors; it is repeated every `INGEST_LEASE / 12`. A renewal that got no answer let the work go on after the lease had ended, until `INGEST_JOB_TIMEOUT`. Processing now stops shortly before the last confirmed lease ends, and one log line names the reason.
+- In service mode, requests refused because the authorization mode cannot be read from PostgreSQL return `503` with `document store unavailable` and `Retry-After: 30` instead of `authorization unavailable`, which pointed at the token. The server logs the cause at most once every 10 seconds for each route, and separately for callers that disconnected. The OpenAPI file lists `Retry-After` for the `503` of the three `GET /documents` routes. Grants mode keeps its answer.
+- In grants mode, the server logs one warning when it refuses a request and cannot store the audit record. The warning contains no token, principal or document ID, and the response is unchanged.
+- Data routes answer when PostgreSQL accepts connections but stops responding. A request is refused with `503` when one of the database reads that admit it, the authorization mode and in grants mode the principal, takes longer than 5 seconds. A token that expires while the principal is read gets `401`. Queries, uploads and deletions that take longer after this check are not affected.
+- After startup, a new pooled PostgreSQL connection has 10 seconds for each address of the host instead of two minutes, so attempts left from an outage no longer block the pool for minutes. The first connection at startup keeps its time. A database that needs longer for a new connection after startup, for example to wake from a pause, needs a higher `connect_timeout` in `DATABASE_URL` or `PGCONNECT_TIMEOUT`.
+- `GET /readyz` keeps a failed check for at most 1 second instead of `HEALTH_CACHE_TTL`, so a database that is back is noticed sooner. After a failure only PostgreSQL is asked again. `GET /health` is unchanged.
+- With Pinecone and `HOSTED_VECTOR_MANIFEST=false`, once checkpointed deletion is active or in grants mode, a failed ingestion attempt left its vectors in the index. They used up places in the search results: after one failed attempt, 5 of 10 results were usable. The next attempt now removes them before it writes. Extra vectors of documents that are already completed stay.
+- On a Pinecone index that refuses prefix listing with `InvalidArgument`, every document accepted after checkpointed deletion was activated, or in grants mode, failed at its first ingestion attempt when `HOSTED_VECTOR_MANIFEST=false`. The cleanup now finds the vectors with a query instead.
+- A citation verifier that fails is no longer silent. Each failed assessment logs one warning with its reason (`timeout`, `status`, `invalid` or `unavailable`) and, for an unexpected reply status, the HTTP status. The new metric `quarry_citation_support_total{result}` counts `assessed`, `failed` and, when no calibration profile qualifies, `skipped`. The log and the metric contain no claim, excerpt, address or verifier text. Answers are unchanged, and their citations stay `unchecked` when the verifier fails.
+
 ## [0.4.2] - 2026-12-22
 
 ### Added
