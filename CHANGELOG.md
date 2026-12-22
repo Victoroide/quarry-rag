@@ -47,148 +47,32 @@ This release has no migrations and no new settings. Deploy the new version over 
 
 ### Upgrade from 0.2.0 or 0.2.1
 
-These steps apply from 0.2.0 and from 0.2.1. Where they name 0.2.0, 0.2.1 is
-meant as well. Step 4 is already done if 0.2.1 runs with containers of the size
-that its upgrade notes give.
+These steps apply from 0.2.0 and from 0.2.1. Where they name 0.2.0, 0.2.1 is meant as well. Step 4 is already done if 0.2.1 runs with containers of the size that its upgrade notes give.
 
-1. Back up the metadata database and plan a maintenance window. Stop every
-   0.2.0 server, worker, maintenance command and scheduled job that uses the
-   schema. Pause layout admissions with `PDF_LAYOUT_MODE=plain` and drain or
-   release running layout leases (migration 040). Pause operator grant imports,
-   source snapshots and scoped backfill (migrations 034 and 043), and stop
-   pre-upgrade staging executables (migration 041). With PostgreSQL vectors,
-   also disable the logins of older vector writers and generation creators,
-   end their sessions and issue fresh credentials for a shared login
-   (migration 039). See [PDF layout analysis rollout](docs/deployment.md#pdf-layout-analysis-rollout)
-   and [changing models or vector stores](docs/deployment.md#changing-models-or-vector-stores).
-2. Check `DATABASE_URL` against the stricter startup validation under
-   Security, and remove a `client_encoding` other than UTF8, which the client
-   encoding entry under Fixed now refuses. As the metadata schema owner, run
-   `go run ./scripts/grant-catalog -migrate` from a 0.3.0 checkout, or start
-   one upgraded server with that login. It applies migrations `027`, `031` and
-   `033` through `054` in one transaction and holds every lock they take until
-   it commits. Migration 039 locks each PostgreSQL vector table exclusively and
-   checks every row, 040 locks `ingest_jobs` and 053 builds two grant catalog
-   indexes. A session that still holds `vector_state` or `vector_generations`
-   fails the batch with `55P03` within 15 seconds, and an unexpired layout
-   lease fails migration 040; either way nothing is applied, so stop that work
-   and run the command again. Afterwards `schema_migrations` holds 24 new
-   versions, recorded after 029 and 030. See
-   [schema migrations](docs/configuration.md#schema-migrations).
-3. Before starting upgraded processes with restricted logins, apply the
-   [serving-role upgrade grants](docs/grant-catalog.md#upgrade-an-existing-serving-role)
-   for migrations 034, 036 and 037, and the migration 039 layout column grants
-   where logins hold column-level vector privileges. With PostgreSQL vectors,
-   also grant restricted serving and cleanup logins
-   `SELECT (document_id, incarnation, state)` on `hosted_vector_manifests`, as
-   [database roles](docs/grant-catalog.md#database-roles) shows; deleting a
-   tagged document needs it. Grant a restricted reindex login `EXECUTE` on
-   `hosted_manifest_cutover_counts()` (migration 047), which inventory and
-   activation with PostgreSQL vectors call, as
-   [vector reindex database privileges](docs/deployment.md#vector-reindex-database-privileges)
-   lists. Grant the migration 031 set relations and functions before enabling
-   document sets, the migration 044 functions before using
-   [hosted scoped backfill](docs/grant-catalog.md#upgrade-hosted-scoped-backfill),
-   and the [superseded vector cleanup](docs/deployment.md#superseded-vector-cleanup)
-   grants before running that mode with a restricted login. Migration 040 needs
-   no new grant.
-4. Before starting upgraded processes, size each container to at least
-   `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where
-   `base` covers the server, buffered uploads and background ingestion. With the
-   defaults (2 × 512 MiB) that is `base` plus 1,664 MiB. For a smaller
-   container, lower `EXTRACT_MEMORY_LIMIT_MB` or `EXTRACT_CONCURRENCY`;
-   otherwise the container can reach its own limit before an extraction child
-   reaches its hard limit. Keep `EXTRACT_MEMORY_LIMIT_MB` at least three times
-   `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return `422`
-   `unparseable`. Each extraction child must be able to lower its own address
-   space limit; if the runtime's process policy forbids that, PDF, DOCX and DOC
-   uploads return `503` `unavailable`.
+1. Back up the metadata database and plan a maintenance window. Stop every 0.2.0 server, worker, maintenance command and scheduled job that uses the schema. Pause layout admissions with `PDF_LAYOUT_MODE=plain` and drain or release running layout leases (migration 040). Pause operator grant imports, source snapshots and scoped backfill (migrations 034 and 043), and stop pre-upgrade staging executables (migration 041). With PostgreSQL vectors, also disable the logins of older vector writers and generation creators, end their sessions and issue fresh credentials for a shared login (migration 039). See [PDF layout analysis rollout](docs/deployment.md#pdf-layout-analysis-rollout) and [changing models or vector stores](docs/deployment.md#changing-models-or-vector-stores).
+2. Check `DATABASE_URL` against the stricter startup validation under Security, and remove a `client_encoding` other than UTF8, which the client encoding entry under Fixed now refuses. As the metadata schema owner, run `go run ./scripts/grant-catalog -migrate` from a 0.3.0 checkout, or start one upgraded server with that login. It applies migrations `027`, `031` and `033` through `054` in one transaction and holds every lock they take until it commits. Migration 039 locks each PostgreSQL vector table exclusively and checks every row, 040 locks `ingest_jobs` and 053 builds two grant catalog indexes. A session that still holds `vector_state` or `vector_generations` fails the batch with `55P03` within 15 seconds, and an unexpired layout lease fails migration 040; either way nothing is applied, so stop that work and run the command again. Afterwards `schema_migrations` holds 24 new versions, recorded after 029 and 030. See [schema migrations](docs/configuration.md#schema-migrations).
+3. Before starting upgraded processes with restricted logins, apply the [serving-role upgrade grants](docs/grant-catalog.md#upgrade-an-existing-serving-role) for migrations 034, 036 and 037, and the migration 039 layout column grants where logins hold column-level vector privileges. With PostgreSQL vectors, also grant restricted serving and cleanup logins `SELECT (document_id, incarnation, state)` on `hosted_vector_manifests`, as [database roles](docs/grant-catalog.md#database-roles) shows; deleting a tagged document needs it. Grant a restricted reindex login `EXECUTE` on `hosted_manifest_cutover_counts()` (migration 047), which inventory and activation with PostgreSQL vectors call, as [vector reindex database privileges](docs/deployment.md#vector-reindex-database-privileges) lists. Grant the migration 031 set relations and functions before enabling document sets, the migration 044 functions before using [hosted scoped backfill](docs/grant-catalog.md#upgrade-hosted-scoped-backfill), and the [superseded vector cleanup](docs/deployment.md#superseded-vector-cleanup) grants before running that mode with a restricted login. Migration 040 needs no new grant.
+4. Before starting upgraded processes, size each container to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where `base` covers the server, buffered uploads and background ingestion. With the defaults (2 × 512 MiB) that is `base` plus 1,664 MiB. For a smaller container, lower `EXTRACT_MEMORY_LIMIT_MB` or `EXTRACT_CONCURRENCY`; otherwise the container can reach its own limit before an extraction child reaches its hard limit. Keep `EXTRACT_MEMORY_LIMIT_MB` at least three times `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return `422` `unparseable`. Each extraction child must be able to lower its own address space limit; if the runtime's process policy forbids that, PDF, DOCX and DOC uploads return `503` `unavailable`.
 5. Before sending traffic to 0.3.0, update clients, alerts and proxies:
-   - Queries that fail at a model provider no longer answer `500` `pipeline`.
-     Match `502` `model_rejected`, `502` `model_failed`, `503`
-     `upstream_throttled` and `504` `timeout` instead, also in the `error` event
-     of streamed queries, and exclude `model_rejected` from automatic retries.
-     AWS credentials that cannot be obtained still answer `500` `pipeline`. See
-     [POST /query](docs/api.md#post-query).
-   - Multipart uploads must send `document_id`, `doc_type`, `collection` and
-     `metadata` as form fields, each at most once. The same names in the query
-     string, and repeated fields, return `400`. See
-     [multipart uploads](docs/api.md#variant-b-multipart-form-upload).
-   - `HTTP_WRITE_TIMEOUT` now starts with the response, so proxy and load
-     balancer timeouts must cover the request body, the work before the
-     response and that timeout. See
-     [query and proxy timeouts](docs/deployment.md#query-and-proxy-timeouts).
-   - Deletions with `AUTHZ_MODE=grants` must send the document's incarnation in
-     `X-Document-Incarnation`, also on retries; without it, deleting a live
-     document returns `428`. They also need activated checkpointed deletion,
-     which 0.2.0 did not require. If a corpus already uses grants and has not
-     activated it, deletions return `412` until the schema owner does.
-     Activation is one-way; do it before reopening traffic, while the 0.2.0
-     processes are still stopped. See
-     [grants cutover](docs/deployment.md#grants-cutover).
-6. Take fresh source snapshots for unapplied grant batches and refresh pending
-   imported assignments once, as
-   [upgrade the source version](docs/grant-catalog.md#upgrade-the-source-version)
-   describes, then resume the paused jobs.
-7. Replace the stored documents that need the new behavior. The upgrade does
-   not extract, chunk or embed stored documents again. Upload each of these
-   documents under a new `document_id`, and delete the old one once the new one
-   has completed:
+   - Queries that fail at a model provider no longer answer `500` `pipeline`. Match `502` `model_rejected`, `502` `model_failed`, `503` `upstream_throttled` and `504` `timeout` instead, also in the `error` event of streamed queries, and exclude `model_rejected` from automatic retries. AWS credentials that cannot be obtained still answer `500` `pipeline`. See [POST /query](docs/api.md#post-query).
+   - Multipart uploads must send `document_id`, `doc_type`, `collection` and `metadata` as form fields, each at most once. The same names in the query string, and repeated fields, return `400`. See [multipart uploads](docs/api.md#variant-b-multipart-form-upload).
+   - `HTTP_WRITE_TIMEOUT` now starts with the response, so proxy and load balancer timeouts must cover the request body, the work before the response and that timeout. See [query and proxy timeouts](docs/deployment.md#query-and-proxy-timeouts).
+   - Deletions with `AUTHZ_MODE=grants` must send the document's incarnation in `X-Document-Incarnation`, also on retries; without it, deleting a live document returns `428`. They also need activated checkpointed deletion, which 0.2.0 did not require. If a corpus already uses grants and has not activated it, deletions return `412` until the schema owner does. Activation is one-way; do it before reopening traffic, while the 0.2.0 processes are still stopped. See [grants cutover](docs/deployment.md#grants-cutover).
+6. Take fresh source snapshots for unapplied grant batches and refresh pending imported assignments once, as [upgrade the source version](docs/grant-catalog.md#upgrade-the-source-version) describes, then resume the paused jobs.
+7. Replace the stored documents that need the new behavior. The upgrade does not extract, chunk or embed stored documents again. Upload each of these documents under a new `document_id`, and delete the old one once the new one has completed:
 
-   - Documents uploaded while the session client encoding was not UTF8. These
-     must be replaced (see the client encoding entry under Fixed).
-   - PDF files, because the extracted text of most of them changes (see the PDF
-     extraction entry under Fixed), and Word files, to apply the new text
-     layout.
+   - Documents uploaded while the session client encoding was not UTF8. These must be replaced (see the client encoding entry under Fixed).
+   - PDF files, because the extracted text of most of them changes (see the PDF extraction entry under Fixed), and Word files, to apply the new text layout.
    - Documents that contain both HTML and Markdown code, to keep the code.
-   - Text in scripts without spaces between words, to correct its quality
-     labels. A new vector generation written by `make reindex` corrects them
-     too.
+   - Text in scripts without spaces between words, to correct its quality labels. A new vector generation written by `make reindex` corrects them too.
 
-   Uploading the same file again does not replace the stored document. If its
-   extracted text changed, as for most PDF files, an upload under the existing
-   `document_id` returns `409`, also as a retry of a failed document, and an
-   upload without an ID stores a second document. Do not upload a folder of
-   stored PDFs again without IDs: nearly all of them would be stored a second
-   time. If the extracted text did not change, an upload under the existing
-   `document_id` matches the stored document and does not rebuild it, and an
-   upload without an ID can return the stored document's ID. Deleting first and
-   reusing the ID can return `409`, because a deletion can keep the ID
-   [reserved](docs/api.md#id-only-deletion-across-activation). See
-   [document identity](docs/api.md#document-identity).
+   Uploading the same file again does not replace the stored document. If its extracted text changed, as for most PDF files, an upload under the existing `document_id` returns `409`, also as a retry of a failed document, and an upload without an ID stores a second document. Do not upload a folder of stored PDFs again without IDs: nearly all of them would be stored a second time. If the extracted text did not change, an upload under the existing `document_id` matches the stored document and does not rebuild it, and an upload without an ID can return the stored document's ID. Deleting first and reusing the ID can return `409`, because a deletion can keep the ID [reserved](docs/api.md#id-only-deletion-across-activation). See [document identity](docs/api.md#document-identity).
 
-New settings are optional, and no setting was removed or changed its default:
-`DATABASE_SCHEMA`, `DOCUMENT_SETS_ENABLED` with `DOCUMENT_SET_MAX_MEMBERS` and
-`DOCUMENT_SET_MAX_BATCHES`, `PRESERVE_SOURCE_LINE_BOUNDARIES`,
-`SYNTHESIS_MAX_OUTPUT_TOKENS`, `OPENAI_CHAT_SAMPLING`,
-`OPENAI_CHAT_TOKEN_LIMIT_FIELD`, `BEDROCK_PRIMARY_SAMPLING` and
-`BEDROCK_FALLBACK_SAMPLING`. The durable writer barrier stays disabled until the
-schema owner enables it; grant the
-[writer operation functions](docs/grant-catalog.md#writer-operation-grants)
-of migrations 045 and 050 first.
+New settings are optional, and no setting was removed or changed its default: `DATABASE_SCHEMA`, `DOCUMENT_SETS_ENABLED` with `DOCUMENT_SET_MAX_MEMBERS` and `DOCUMENT_SET_MAX_BATCHES`, `PRESERVE_SOURCE_LINE_BOUNDARIES`, `SYNTHESIS_MAX_OUTPUT_TOKENS`, `OPENAI_CHAT_SAMPLING`, `OPENAI_CHAT_TOKEN_LIMIT_FIELD`, `BEDROCK_PRIMARY_SAMPLING` and `BEDROCK_FALLBACK_SAMPLING`. The durable writer barrier stays disabled until the schema owner enables it; grant the [writer operation functions](docs/grant-catalog.md#writer-operation-grants) of migrations 045 and 050 first.
 
-Two provider behaviors also differ from 0.2.0 with unchanged settings. With the
-default `auto` of the Bedrock sampling settings, requests to some models no
-longer carry `topP`, or carry neither sampling parameter (see the Bedrock
-synthesis entry under Fixed). An ARN that does not name its model still gets
-both; if the model accepts fewer, set the value it accepts
-([Bedrock sampling parameters](docs/deployment.md#bedrock-sampling-parameters)).
-Ingestion and reindex staging wait when an OpenAI-compatible embedding server
-limits the rate. The waits count against `INGEST_JOB_TIMEOUT` and the reindex
-`-timeout`, and refused staging requests count against `-max-embed-calls`, so
-raise these limits for large documents
-([OpenAI-compatible providers](docs/deployment.md#openai-compatible-providers)).
+Two provider behaviors also differ from 0.2.0 with unchanged settings. With the default `auto` of the Bedrock sampling settings, requests to some models no longer carry `topP`, or carry neither sampling parameter (see the Bedrock synthesis entry under Fixed). An ARN that does not name its model still gets both; if the model accepts fewer, set the value it accepts ([Bedrock sampling parameters](docs/deployment.md#bedrock-sampling-parameters)). Ingestion and reindex staging wait when an OpenAI-compatible embedding server limits the rate. The waits count against `INGEST_JOB_TIMEOUT` and the reindex `-timeout`, and refused staging requests count against `-max-embed-calls`, so raise these limits for large documents ([OpenAI-compatible providers](docs/deployment.md#openai-compatible-providers)).
 
-Migrations cannot be reverted; only a backup taken before them restores the
-0.2.0 schema. 0.2.0 binaries start on the upgraded schema and skip versions
-they do not embed. Before starting them, disable the writer barrier with an
-empty journal ([roll back](docs/deployment.md#roll-back-or-recover-a-database)).
-While they run, keep PostgreSQL vector writes and generation creation paused
-(039), set `PDF_LAYOUT_MODE=plain` and keep a layout-capable 0.3.0 worker until
-queued layout jobs drain (040), use the 0.3.0 maintenance executable for
-staging and its recovery or leave them disabled (041), suspend hosted scoped
-backfill on corpora with hosted manifests (044), and keep the grants that older
-replicas use (034 and 037).
+Migrations cannot be reverted; only a backup taken before them restores the 0.2.0 schema. 0.2.0 binaries start on the upgraded schema and skip versions they do not embed. Before starting them, disable the writer barrier with an empty journal ([roll back](docs/deployment.md#roll-back-or-recover-a-database)). While they run, keep PostgreSQL vector writes and generation creation paused (039), set `PDF_LAYOUT_MODE=plain` and keep a layout-capable 0.3.0 worker until queued layout jobs drain (040), use the 0.3.0 maintenance executable for staging and its recovery or leave them disabled (041), suspend hosted scoped backfill on corpora with hosted manifests (044), and keep the grants that older replicas use (034 and 037).
 
 ### Documentation
 
@@ -364,27 +248,11 @@ No database migration and no new setting. Replace the image or binary and restar
 
 ### Upgrade from 0.1.0
 
-1. As the schema owner, apply the pending PostgreSQL migrations `009` through
-   `030` in order. Apply the [serving-role upgrade grants](docs/grant-catalog.md#upgrade-an-existing-serving-role)
-   before starting upgraded processes. For hosted and offline vector stores,
-   grant restricted serving logins execution of `document_deletion_active_shared`
-   after migration 030 and before starting upgraded processes in either
-   authorization mode. Admission that may select the tagged vector format uses
-   the function even while checkpointed deletion is inactive.
-2. Prepare callers to save each document's incarnation with
-   `include_incarnation=true`. Pause mutations and retire pre-upgrade
-   executables. Deploy 0.2.0 with the deletion marker unset. Settle or quarantine
-   outstanding hosted effects by UUID, index and namespace before activation.
-3. As the schema owner, run `make cleanup IDS=--activate-deletion`. Verify the
-   mode on every replica and switch callers before resuming writes. After
-   activation, retain the marker and deploy only compatible builds. See the
-   [checkpointed deletion upgrade order](docs/deployment.md#upgrade-order).
+1. As the schema owner, apply the pending PostgreSQL migrations `009` through `030` in order. Apply the [serving-role upgrade grants](docs/grant-catalog.md#upgrade-an-existing-serving-role) before starting upgraded processes. For hosted and offline vector stores, grant restricted serving logins execution of `document_deletion_active_shared` after migration 030 and before starting upgraded processes in either authorization mode. Admission that may select the tagged vector format uses the function even while checkpointed deletion is inactive.
+2. Prepare callers to save each document's incarnation with `include_incarnation=true`. Pause mutations and retire pre-upgrade executables. Deploy 0.2.0 with the deletion marker unset. Settle or quarantine outstanding hosted effects by UUID, index and namespace before activation.
+3. As the schema owner, run `make cleanup IDS=--activate-deletion`. Verify the mode on every replica and switch callers before resuming writes. After activation, retain the marker and deploy only compatible builds. See the [checkpointed deletion upgrade order](docs/deployment.md#upgrade-order).
 
-If changing embedding models or vector stores, finish upgrading all replicas
-and workers before running `make reindex`. Stage the target, freeze writers and
-wait for quiescence, then catch up, verify and activate the generation. Deploy
-all replicas sharing the queue with the new generation and matching settings
-before thawing writers. See [changing models or vector stores](docs/deployment.md#changing-models-or-vector-stores).
+If changing embedding models or vector stores, finish upgrading all replicas and workers before running `make reindex`. Stage the target, freeze writers and wait for quiescence, then catch up, verify and activate the generation. Deploy all replicas sharing the queue with the new generation and matching settings before thawing writers. See [changing models or vector stores](docs/deployment.md#changing-models-or-vector-stores).
 
 ### Added
 
@@ -501,19 +369,15 @@ before thawing writers. See [changing models or vector stores](docs/deployment.m
 - Multipart uploads accept UTF-8 and UTF-16 plain text (`.txt`, `.md`).
 - `SERVICE_TOKENS` accepts several comma-separated tokens for rotation without downtime; tokens are trimmed and compared by digest in constant time.
 - `GET /documents/{doc_id}` reports ingestion status, timestamps and the last error; `GET /documents` accepts `limit` and `after` and reports `status`, `chunk_count` and `created_at`.
-- Use the AWS default credential chain when static keys are not configured, with
-  optional `AWS_SESSION_TOKEN`.
+- Use the AWS default credential chain when static keys are not configured, with optional `AWS_SESSION_TOKEN`.
 - Multipart uploads accept a `metadata` form field.
 - `GET /livez` and `GET /readyz`, with readiness failing during a configurable shutdown drain delay.
-- JSON and multipart document ingestion with content deduplication, asynchronous
-  processing and caller-supplied document identifiers.
+- JSON and multipart document ingestion with content deduplication, asynchronous processing and caller-supplied document identifiers.
 - Text extraction, normalization, semantic chunking and chunk quality metadata.
-- Local and global retrieval with document type filters, scored evidence and
-  context-based answer generation.
+- Local and global retrieval with document type filters, scored evidence and context-based answer generation.
 - Document reference listing, deletion and temporary original-file downloads.
 - Local offline mode, health probes and environment-based configuration.
-- Automated checks, dependency updates, security analysis and version-tagged
-  multi-architecture runtime images.
+- Automated checks, dependency updates, security analysis and version-tagged multi-architecture runtime images.
 
 ### Changed
 
@@ -529,50 +393,28 @@ before thawing writers. See [changing models or vector stores](docs/deployment.m
 - LOCAL retrieval draws evidence from the routed document (named entity or best match) and tops up from the authorized scope when it has fewer than 3 matching chunks; explicit `global` skips the routing probe.
 - Query failures return 504, 503 (with `Retry-After`) or 502 with generic messages; responses report `finish_reason`; HTTP server timeouts are configurable.
 
-- AWS calls share one retry policy (`AWS_MAX_ATTEMPTS`, no client-side retry
-  quota, `ModelTimeoutException` retried); embedding calls time out after
-  `EMBED_TIMEOUT`.
+- AWS calls share one retry policy (`AWS_MAX_ATTEMPTS`, no client-side retry quota, `ModelTimeoutException` retried); embedding calls time out after `EMBED_TIMEOUT`.
 - JSON requests with unknown fields or duplicate top-level keys return 400; labels are limited to 128 bytes without control or format characters; metadata is limited to 64 KiB and depth 8; `max_chunks` is capped by `MAX_CHUNKS_PER_QUERY`.
 - `WORKER_QUEUE_SIZE` limits pending jobs (default 1000); identical in-flight submissions return the existing identifier with 202; resubmitting the content of a failed document retries it; source file upload failures return 503.
 
-- Content deduplication applies only to requests without `document_id`;
-  fingerprint lookup failures return 503.
-- `allowed_document_ids` entries must be UUIDs (at most
-  `MAX_ALLOWED_DOCUMENT_IDS`); an empty list returns the no-information answer
-  without embedding or search; GLOBAL retrieval issues a single vector query.
+- Content deduplication applies only to requests without `document_id`; fingerprint lookup failures return 503.
+- `allowed_document_ids` entries must be UUIDs (at most `MAX_ALLOWED_DOCUMENT_IDS`); an empty list returns the no-information answer without embedding or search; GLOBAL retrieval issues a single vector query.
 
-- New documents are indexed only in the default vector namespace; per-document
-  namespaces created by earlier versions are still removed on deletion.
-- Database connections default to 16 pooled connections and a 30-second statement
-  timeout unless `DATABASE_URL` sets them.
-- Deleting a document with a stored file returns 503 when file storage is not
-  configured; deletion continues after the caller disconnects; presigned
-  downloads are served as attachments.
-- Startup fails when the vector index dimension, metric or readiness does not
-  match the configuration.
-- Document labels default to `document` when omitted and are never inferred from
-  content; migration 005 changes the database default without relabelling rows.
-- Evidence-backed answers follow the question's language. Empty authorized
-  results return a fixed English no-information answer without synthesis and
-  with zero synthesis token usage.
-- Blank content or queries, unknown retrieval modes, `max_chunks` outside 0–100,
-  and trailing JSON values return 400.
-- JSON bodies over 8,097,152 bytes for ingestion or 1 MiB for queries return 413.
-  Ingestion retains its 1,000,000-byte decoded-content limit; the body allowance
-  includes worst-case JSON escaping and metadata overhead.
-- Extraction-limit failures return 422, including PDF text above 1,000,000 bytes,
-  PDF work-budget exhaustion and DOCX document XML above 16 MiB.
-- Document lookup and external deletion failures return 500 rather than a false
-  missing-document or success result; already-missing vector namespaces are
-  accepted on retries.
+- New documents are indexed only in the default vector namespace; per-document namespaces created by earlier versions are still removed on deletion.
+- Database connections default to 16 pooled connections and a 30-second statement timeout unless `DATABASE_URL` sets them.
+- Deleting a document with a stored file returns 503 when file storage is not configured; deletion continues after the caller disconnects; presigned downloads are served as attachments.
+- Startup fails when the vector index dimension, metric or readiness does not match the configuration.
+- Document labels default to `document` when omitted and are never inferred from content; migration 005 changes the database default without relabelling rows.
+- Evidence-backed answers follow the question's language. Empty authorized results return a fixed English no-information answer without synthesis and with zero synthesis token usage.
+- Blank content or queries, unknown retrieval modes, `max_chunks` outside 0–100, and trailing JSON values return 400.
+- JSON bodies over 8,097,152 bytes for ingestion or 1 MiB for queries return 413. Ingestion retains its 1,000,000-byte decoded-content limit; the body allowance includes worst-case JSON escaping and metadata overhead.
+- Extraction-limit failures return 422, including PDF text above 1,000,000 bytes, PDF work-budget exhaustion and DOCX document XML above 16 MiB.
+- Document lookup and external deletion failures return 500 rather than a false missing-document or success result; already-missing vector namespaces are accepted on retries.
 - Response snippets and document previews truncate at UTF-8 character boundaries.
-- Startup rejects malformed numbers and booleans, unsupported synthesis policies
-  and embedding dimensions, and values outside documented configuration bounds.
+- Startup rejects malformed numbers and booleans, unsupported synthesis policies and embedding dimensions, and values outside documented configuration bounds.
 - Automatic retrieval falls back to GLOBAL if its similarity probe fails.
-- The runtime uses numeric UID/GID 10001; local validation targets run on the host,
-  and the Docker test stage runs the short suite without a Docker daemon.
-- The deletion command requires explicit document UUIDs, accepts them through
-  `make cleanup IDS="<uuid> ..."`, and reuses connections across documents.
+- The runtime uses numeric UID/GID 10001; local validation targets run on the host, and the Docker test stage runs the short suite without a Docker daemon.
+- The deletion command requires explicit document UUIDs, accepts them through `make cleanup IDS="<uuid> ..."`, and reuses connections across documents.
 
 ### Deprecated
 
@@ -598,26 +440,15 @@ before thawing writers. See [changing models or vector stores](docs/deployment.m
 - Remove NUL characters from document content and reject them in metadata before storage.
 - Embed chunks concurrently and process documents in parallel (`INGEST_WORKERS`).
 
-- Keep caller-supplied document identifiers: identical resubmissions return the
-  same identifier, conflicting content returns 409, malformed identifiers return
-  400, and existing documents are never overwritten.
-- Restricted queries no longer lose authorized evidence to documents outside
-  the allowlist.
+- Keep caller-supplied document identifiers: identical resubmissions return the same identifier, conflicting content returns 409, malformed identifiers return 400, and existing documents are never overwritten.
+- Restricted queries no longer lose authorized evidence to documents outside the allowlist.
 
-- Apply each schema migration once under a PostgreSQL advisory lock and record it
-  in `schema_migrations`, so concurrent replicas start safely and restarts take
-  no table locks.
-- Write vectors in batches of at most 100 records by default and 1.5 MiB with
-  retries, so documents near the 1,000,000-byte limit no longer exceed the vector
-  index request limit; reuse one index connection; fall back to identifier-based
-  deletion when metadata-filter deletion is rejected.
-- Wait for active requests and current ingestion attempts before closing stores;
-  release unfinished leases at the shutdown deadline.
+- Apply each schema migration once under a PostgreSQL advisory lock and record it in `schema_migrations`, so concurrent replicas start safely and restarts take no table locks.
+- Write vectors in batches of at most 100 records by default and 1.5 MiB with retries, so documents near the 1,000,000-byte limit no longer exceed the vector index request limit; reuse one index connection; fall back to identifier-based deletion when metadata-filter deletion is rejected.
+- Wait for active requests and current ingestion attempts before closing stores; release unfinished leases at the shutdown deadline.
 - Persist failure status with a bounded independent context after cancellation.
-- Roll back failed chunk batches, refresh conflicting chunks, propagate metadata
-  errors and isolate entity caches by database connection pool.
-- Preserve DOCX text across formatting runs, bound PDF stream expansion, and
-  retain chunk quality metadata without sharing mutable caller maps.
+- Roll back failed chunk batches, refresh conflicting chunks, propagate metadata errors and isolate entity caches by database connection pool.
+- Preserve DOCX text across formatting runs, bound PDF stream expansion, and retain chunk quality metadata without sharing mutable caller maps.
 - Remove multipart temporary files and source uploads rejected by a full queue.
 - Defer live-test deletion until asynchronous ingestion has stored the document.
 - Report panic responses as JSON and log the status actually written.
@@ -630,19 +461,12 @@ before thawing writers. See [changing models or vector stores](docs/deployment.m
 
 - Remove invisible Unicode format characters, such as tag characters and bidirectional isolates, from ingested text.
 - Cache dependency checks behind `GET /health` so unauthenticated requests cannot multiply calls to the vector index, database or file storage.
-- Apply document allowlists and type filters inside every vector query, including
-  the routing probe, and derive entity routing only from authorized candidates.
+- Apply document allowlists and type filters inside every vector query, including the routing probe, and derive entity routing only from authorized candidates.
 
-- Remove the implicit `S3_BUCKET` default, verify bucket access and an optional
-  expected owner at startup, and send the expected owner on storage writes.
-- Exclude chunks of deleted, failed and unfinished documents from query results
-  and answer generation.
-- Reject DOCX, DOC and text extractions above 1,000,000 bytes and bound legacy DOC
-  stream reads to the uploaded file size.
-- Parse uploaded PDF, DOCX and DOC files in a separate process with time, memory
-  and concurrency limits, so a malformed file cannot stop the service.
-- Service token authentication for document and query routes, with startup checks
-  that reject missing tokens outside offline mode.
+- Remove the implicit `S3_BUCKET` default, verify bucket access and an optional expected owner at startup, and send the expected owner on storage writes.
+- Exclude chunks of deleted, failed and unfinished documents from query results and answer generation.
+- Reject DOCX, DOC and text extractions above 1,000,000 bytes and bound legacy DOC stream reads to the uploaded file size.
+- Parse uploaded PDF, DOCX and DOC files in a separate process with time, memory and concurrency limits, so a malformed file cannot stop the service.
+- Service token authentication for document and query routes, with startup checks that reject missing tokens outside offline mode.
 - Document allowlists applied before answer generation for restricted queries.
-- Upgrade affected dependencies to remove reachable vulnerability findings and
-  enforce header, idle and request timeout boundaries.
+- Upgrade affected dependencies to remove reachable vulnerability findings and enforce header, idle and request timeout boundaries.
