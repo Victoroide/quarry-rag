@@ -78,20 +78,29 @@ func TestVerifierRejectsInvalidTrafficAndDoesNotRedirect(t *testing.T) {
 	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirects.Add(1) }))
 	defer destination.Close()
 	for _, tc := range []struct {
-		name string
-		send func(http.ResponseWriter, *http.Request)
+		name   string
+		send   func(http.ResponseWriter, *http.Request)
+		status int // zero for a reply that cannot be used
 	}{
-		{"unavailable", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }},
+		{"unavailable", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }, http.StatusServiceUnavailable},
+		{"wrong token", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "private reply", http.StatusUnauthorized)
+		}, http.StatusUnauthorized},
+		{"success without content", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }, http.StatusNoContent},
 		{"redirect", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
-		}},
+		}, http.StatusTemporaryRedirect},
 		{"oversize", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, strings.Repeat(" ", MaxBatchBytes+1))
-		}},
-		{"trailing value", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{}{}") }},
+		}, 0},
+		{"incomplete", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, "{")
+		}, 0},
+		{"trailing value", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{}{}") }, 0},
 		{"wrong model", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"model":"other","results":[{}]}`)
-		}},
+		}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(tc.send))
@@ -99,10 +108,47 @@ func TestVerifierRejectsInvalidTrafficAndDoesNotRedirect(t *testing.T) {
 			v, err := newVerifier(testModel, server.URL, "", &c, nil)
 			require.NoError(t, err)
 			_, err = v.Verify(t.Context(), Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})
-			require.Error(t, err)
+			if tc.status == 0 {
+				require.ErrorIs(t, err, ErrInvalidReply)
+				return
+			}
+			var status *StatusError
+			require.ErrorAs(t, err, &status)
+			require.Equal(t, tc.status, status.Code)
+			require.NotErrorIs(t, err, ErrInvalidReply)
+			require.NotContains(t, err.Error(), "private")
 		})
 	}
 	require.Zero(t, redirects.Load())
+}
+
+func TestVerifierReportsDeadlineInsideReply(t *testing.T) {
+	c := testCalibration()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "{")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	v, err := newVerifier(testModel, server.URL, "", &c, nil)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_, err = v.Verify(ctx, Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestVerifierWithoutConnectionKeepsAddressPrivate(t *testing.T) {
+	c := testCalibration()
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	v, err := newVerifier(testModel, server.URL, "", &c, nil)
+	require.NoError(t, err)
+	_, err = v.Verify(t.Context(), Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrInvalidReply)
+	require.NotContains(t, err.Error(), "127.0.0.1")
 }
 
 func TestVerifierCancelsRequest(t *testing.T) {
@@ -145,7 +191,7 @@ func TestVerifierWithoutCalibrationDoesNotSendData(t *testing.T) {
 	v, err := New(testModel, server.URL, "", "")
 	require.NoError(t, err)
 	statuses, err := v.Verify(t.Context(), Batch{Pairs: []Pair{{Claim: "Statement", Body: "Evidence"}}, Claims: [][]int{{0}}})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrNotCalibrated)
 	require.Equal(t, []Status{Unchecked}, statuses)
 	require.Zero(t, calls.Load())
 }
