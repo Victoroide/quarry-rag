@@ -12,6 +12,9 @@ import (
 )
 
 const (
+	// gateReadTimeout limits each database read that admits a request. The
+	// readiness check gives the same database the same time.
+	gateReadTimeout = 5 * time.Second
 	// modeFailureLogInterval spaces the lines of one modeFailureLog, because an
 	// outage refuses every request for the same cause.
 	modeFailureLogInterval = 10 * time.Second
@@ -22,7 +25,9 @@ const (
 // RequireAuthzMode refuses traffic whenever the corpus authorization mode
 // recorded in PostgreSQL disagrees with expected or cannot be verified. When the
 // mode cannot be read, only expected selects the answer: service mode names the
-// document store, and every other value reports unavailable authorization.
+// document store, and every other value reports unavailable authorization. A read
+// that takes longer than gateReadTimeout has failed; next does not inherit that
+// limit.
 func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http.HandlerFunc) http.HandlerFunc {
 	// A caller that left ends its own read, so its line must not take the place of
 	// the line that names the cause of an outage.
@@ -39,7 +44,12 @@ func RequireAuthzMode(expected string, reader domain.CorpusModeReader, next http
 			next(w, r)
 			return
 		}
-		actual, err := reader.CorpusAuthzMode(r.Context())
+		readCtx, cancel := context.WithTimeout(r.Context(), gateReadTimeout)
+		actual, err := reader.CorpusAuthzMode(readCtx)
+		if err == nil {
+			err = readCtx.Err()
+		}
+		cancel()
 		if err != nil {
 			w.Header().Set("Cache-Control", "private, no-store")
 			failureLog := &failures

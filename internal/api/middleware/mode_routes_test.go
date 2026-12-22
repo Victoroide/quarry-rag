@@ -122,7 +122,10 @@ func TestDataRoutesDocumentTheRetryDelay(t *testing.T) {
 
 func send(t *testing.T, router http.Handler, op operation, token, bearer string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), op.method, op.path, strings.NewReader(`{"content":"text","query":"private-question"}`))
+	// A caller that gives up turns a missing server limit into a slow answer.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, op.method, op.path, strings.NewReader(`{"content":"text","query":"private-question"}`))
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("X-Service-Token", token)
@@ -176,7 +179,7 @@ func TestServiceModeRoutesNameTheUnavailableStore(t *testing.T) {
 
 func TestGrantsModeRoutesKeepTheirAnswer(t *testing.T) {
 	data, _ := operations(t)
-	verifier, bearer := subjectCredential(t)
+	verifier, bearer := subjectCredential(t, 2*time.Minute)
 	for _, outage := range []struct {
 		name     string
 		lookup   error
@@ -211,7 +214,7 @@ func TestGrantsModeRoutesKeepTheirAnswer(t *testing.T) {
 	}
 }
 
-func subjectCredential(t *testing.T) (verifier *subjectauth.Verifier, bearer string) {
+func subjectCredential(t *testing.T, lifetime time.Duration) (verifier *subjectauth.Verifier, bearer string) {
 	t.Helper()
 	issuer := (&url.URL{Scheme: "https", Host: "issuer.example"}).String()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -230,7 +233,7 @@ func subjectCredential(t *testing.T) (verifier *subjectauth.Verifier, bearer str
 	require.NoError(t, err)
 	claims, err := json.Marshal(map[string]any{
 		"iss": issuer, "aud": "quarry", "sub": "fixture-subject", "client_id": "fixture-app",
-		"jti": "fixture-token", "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(),
+		"jti": "fixture-token", "iat": now.Unix(), "exp": now.Add(lifetime).Unix(),
 	})
 	require.NoError(t, err)
 	signed, err := signer.Sign(claims)
