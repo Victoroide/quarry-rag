@@ -34,8 +34,8 @@ func WithScopedVectors() IngestOption {
 
 // WithOwnedIngestion binds every upload to the verified principal in the
 // request context. It requires a store that authorizes owners, private content
-// identity and a handler guarded by the subject gate. The mode has no public
-// switch yet; it is reachable only through this internal option.
+// identity and a handler guarded by the subject gate. AUTHZ_MODE=grants enables
+// it.
 func WithOwnedIngestion() IngestOption {
 	return func(opts *ingestOptions) { opts.owned = true }
 }
