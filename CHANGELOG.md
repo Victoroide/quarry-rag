@@ -8,6 +8,10 @@ Notable changes are grouped by release.
 
 - State in the grant catalog guide how search latency grows with the number of chunks a principal can read, what does not shorten it, and how to narrow a slow search.
 
+### Fixed
+
+- `quarry_get_document` and `quarry_list_documents` accept `include_incarnation` and return each document's `incarnation`, so a document can be read and deleted with MCP tools alone once checkpointed deletion is active. Without the argument, requests and outputs stay the same. The Go client gains `GetDocumentWithOptions`, which combines the incarnation, index visibility and PDF coverage in one read.
+
 ## [0.4.0] - 2026-12-22
 
 ### Upgrade from 0.3.0
