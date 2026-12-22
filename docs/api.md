@@ -54,6 +54,8 @@ When `AUTHZ_MODE=grants`, all these routes except `GET /deletion-mode` enforce t
 
 In service mode, all these routes except `GET /deletion-mode` return `503` `unavailable` with `document store unavailable` and `Retry-After: 30` while the service cannot read the authorization mode from PostgreSQL. The credentials are not the cause: repeat the same request when the database is reachable again. The server log names the cause.
 
+In both modes, the service waits at most 5 seconds for each database read that admits a request: the authorization mode and, in grants mode, the principal. Without an answer the request gets `503`. If the token expires while the principal is read, it gets `401`. The work that follows is not subject to this limit.
+
 The `GET /livez`, `GET /readyz` and `GET /health` endpoints need no authentication. To change service tokens without downtime, follow [Service Token Rotation](deployment.md#service-token-rotation).
 
 See [subject identity](grant-catalog.md#subject-identity) and [corpus cutover](grant-catalog.md#corpus-cutover-and-security-audit) for delegated credential details.

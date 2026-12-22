@@ -13,6 +13,15 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
+const (
+	// subjectAuditTimeout limits the audit record of one denial.
+	subjectAuditTimeout = 2 * time.Second
+	// failedLookupTimeout limits a failed principal lookup and its audit record
+	// together, because a database that did not answer the lookup rarely stores
+	// the record and the caller is still waiting.
+	failedLookupTimeout = gateReadTimeout + 500*time.Millisecond
+)
+
 // SubjectResolver resolves a verified external identity in the active catalog.
 type SubjectResolver interface {
 	ResolvePrincipal(ctx context.Context, issuer, subject string) (domain.Principal, bool, error)
@@ -95,16 +104,25 @@ func RequireSubjectWithAudit(tokens []string, verifier *subjectauth.Verifier, re
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), identity.ExpiresAt)
 		defer cancel()
-		principal, found, err := resolver.ResolvePrincipal(ctx, identity.Issuer, identity.Subject)
+		auditTimeout, lookupStart := subjectAuditTimeout, time.Now()
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, gateReadTimeout)
+		principal, found, err := resolver.ResolvePrincipal(lookupCtx, identity.Issuer, identity.Subject)
+		if err == nil {
+			err = lookupCtx.Err()
+		}
+		cancelLookup()
+		if err != nil {
+			auditTimeout = min(auditTimeout, failedLookupTimeout-time.Since(lookupStart))
+		}
 		subject := VerifiedSubject{Principal: principal, ExpiresAt: identity.ExpiresAt,
 			RecheckTrust: func() error { return verifier.CheckTrust(identity) }}
 		if !subject.ValidAt(time.Now()) {
-			recordSubjectAudit(r.Context(), auditor, principal.TenantID, principal.ID, "deny", "credential_expired")
+			recordSubjectAuditWithin(r.Context(), auditTimeout, auditor, principal.TenantID, principal.ID, "deny", "credential_expired")
 			subjectUnauthorized(w)
 			return
 		}
 		if err != nil {
-			recordSubjectAudit(r.Context(), auditor, "", "", "error", "principal_lookup_unavailable")
+			recordSubjectAuditWithin(r.Context(), auditTimeout, auditor, "", "", "error", "principal_lookup_unavailable")
 			subjectUnavailable(w)
 			return
 		}
@@ -132,10 +150,14 @@ func RequireSubjectWithAudit(tokens []string, verifier *subjectauth.Verifier, re
 }
 
 func recordSubjectAudit(ctx context.Context, auditor domain.SecurityAuditRecorder, tenantID, principalID, outcome, reason string) {
+	recordSubjectAuditWithin(ctx, subjectAuditTimeout, auditor, tenantID, principalID, outcome, reason)
+}
+
+func recordSubjectAuditWithin(ctx context.Context, timeout time.Duration, auditor domain.SecurityAuditRecorder, tenantID, principalID, outcome, reason string) {
 	if auditor == nil {
 		return
 	}
-	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	const action = "subject_auth"
 	err := auditor.RecordSecurityAudit(auditCtx, domain.SecurityAuditEvent{
