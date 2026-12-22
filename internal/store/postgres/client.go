@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -48,6 +50,10 @@ func (c *Client) currentTime() time.Time {
 func (c *Client) EnableHostedVectorManifests(enabled bool) {
 	c.hostedManifests.Store(enabled)
 }
+
+// laterConnectTimeout limits a connection that the pool opens after start-up.
+// The handshake outlives the caller that asked for it and holds a pool slot.
+const laterConnectTimeout = 10 * time.Second
 
 // Option customizes PostgreSQL pool construction. An option that sets
 // BeforeClose keeps it; it runs after the client closes the socket of a
@@ -115,6 +121,7 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 	// Every connection, pooled or dedicated, must exchange text as UTF-8. The
 	// check runs before an option's hook and before the schema binding.
 	config.ConnConfig.AfterConnect = requireUTF8Session(config.ConnConfig.AfterConnect)
+	started := limitLaterConnects(config, databaseURL)
 	if config.HealthCheckPeriod <= 0 {
 		return nil, &configError{detail: "pool_health_check_period must be greater than zero"}
 	}
@@ -142,6 +149,7 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 		}
 		return nil, connectFailure(ctx, "ping", err)
 	}
+	started.Store(true)
 	slog.InfoContext(ctx, "postgres connected")
 	// Startup used the raw pool for its own ping; every later caller gets the
 	// pool that reports connection failures by class.
@@ -153,6 +161,29 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 		legacy:           legacySlots{limit: legacyBound(int(config.MaxConns), 0)},
 		metadataSchema:   schema,
 	}, nil
+}
+
+// limitLaterConnects applies laterConnectTimeout to the connections that the
+// pool opens once the returned flag is set. Start-up keeps the time its context
+// allows, because the first connection may have to wake a paused database. A
+// configured connect_timeout replaces the limit, including 0, which leaves the
+// limit to pgxpool. An option's BeforeConnect runs after.
+func limitLaterConnects(config *pgxpool.Config, databaseURL string) *atomic.Bool {
+	started := new(atomic.Bool)
+	if config.ConnConfig.ConnectTimeout > 0 || os.Getenv("PGCONNECT_TIMEOUT") != "" || strings.Contains(databaseURL, "connect_timeout") {
+		return started
+	}
+	next := config.BeforeConnect
+	config.BeforeConnect = func(ctx context.Context, connection *pgx.ConnConfig) error {
+		if started.Load() {
+			connection.ConnectTimeout = laterConnectTimeout
+		}
+		if next == nil {
+			return nil
+		}
+		return next(ctx, connection)
+	}
+	return started
 }
 
 func poolConfig(url string) (*pgxpool.Config, error) {
