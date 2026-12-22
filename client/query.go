@@ -24,14 +24,17 @@ const (
 // the service accepts only when it enabled document sets. The set narrows the
 // scope and grants no access. An empty value sends no reference.
 type QueryRequest struct {
-	Query              string     `json:"query"`
-	Mode               string     `json:"mode,omitempty"`
-	AnswerMode         AnswerMode `json:"answer_mode,omitempty"`
-	FilterDocType      string     `json:"filter_doc_type,omitempty"`
-	MaxChunks          int        `json:"max_chunks,omitempty"`
-	IncludeCitations   bool       `json:"include_citations,omitempty"`
-	PreserveCode       bool       `json:"preserve_code,omitempty"`
-	AllowedDocumentIDs []string   `json:"allowed_document_ids,omitzero"`
+	Query            string     `json:"query"`
+	Mode             string     `json:"mode,omitempty"`
+	AnswerMode       AnswerMode `json:"answer_mode,omitempty"`
+	FilterDocType    string     `json:"filter_doc_type,omitempty"`
+	MaxChunks        int        `json:"max_chunks,omitempty"`
+	IncludeCitations bool       `json:"include_citations,omitempty"`
+	PreserveCode     bool       `json:"preserve_code,omitempty"`
+	// IncludeFileName asks for the stored file name of each scored chunk's
+	// document. A server without this option rejects the request.
+	IncludeFileName    bool     `json:"include_file_name,omitempty"`
+	AllowedDocumentIDs []string `json:"allowed_document_ids,omitzero"`
 
 	Collection string `json:"collection,omitempty"`
 
@@ -52,9 +55,13 @@ func (q QueryRequest) MarshalJSON() ([]byte, error) {
 }
 
 // ScoredChunkResponse contains retrieved evidence and its similarity score.
+// FileName is text supplied by whoever uploaded the document. It is empty unless
+// the request set IncludeFileName and the document has a stored name of at most
+// 1,024 bytes.
 type ScoredChunkResponse struct {
 	DocID       string   `json:"doc_id"`
 	DocType     string   `json:"doc_type"`
+	FileName    string   `json:"file_name,omitempty"`
 	ChunkIndex  int      `json:"chunk_index"`
 	Score       float64  `json:"score"`
 	Text        string   `json:"text"`

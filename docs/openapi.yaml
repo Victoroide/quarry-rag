@@ -884,6 +884,9 @@ components:
         preserve_code:
           type: boolean
           description: 'Requires include_citations. See [POST /query](api.md#post-query).'
+        include_file_name:
+          type: boolean
+          description: Return the stored file_name of each scored chunk's document.
         allowed_document_ids:
           type: [array, 'null']
           items:
@@ -950,6 +953,11 @@ components:
           format: uuid
         doc_type:
           type: string
+        file_name:
+          type: string
+          description: >-
+            Stored file name, as supplied by the uploader. Present only when
+            include_file_name is true and the document has a name of at most 1,024 bytes.
         chunk_index:
           type: integer
         score:

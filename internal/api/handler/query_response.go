@@ -42,6 +42,7 @@ func scoredChunkResponse(sc domain.ScoredChunk, text string, excerpt int, trunca
 	return ScoredChunkResponse{
 		DocID:       string(sc.Chunk.DocumentID),
 		DocType:     docType,
+		FileName:    sc.FileName,
 		ChunkIndex:  sc.Chunk.Index,
 		Score:       sc.Score,
 		RerankScore: sc.RerankScore,

@@ -112,6 +112,13 @@ func (a *authorizedQuery) stages(ret *retriever.Retriever, principal domain.Prin
 	if checks.Visibility == nil || checks.Documents == nil || checks.Previews == nil {
 		return nil, nil, nil, false
 	}
+	if req.IncludeFileName {
+		named, capable := checks.Visibility.(domain.FileNameVisibility)
+		if !capable {
+			return nil, nil, nil, false
+		}
+		checks.Visibility = named.WithFileNames()
+	}
 	checks = pipeline.FailClosedChecks(checks)
 	return pipeline.NewRoutingStageWithConfig(ret, checks.Documents, checks.Previews, routingCfg),
 		pipeline.NewRetrievalStageWithVisibility(ret, checks.Documents), checks.Visibility, true

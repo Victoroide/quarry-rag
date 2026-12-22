@@ -37,6 +37,7 @@ type QueryRequest struct {
 	MaxChunks          int                 `json:"max_chunks,omitempty"`
 	IncludeCitations   bool                `json:"include_citations,omitempty"`
 	PreserveCode       bool                `json:"preserve_code,omitempty"`
+	IncludeFileName    bool                `json:"include_file_name,omitempty"`
 	AllowedDocumentIDs []string            `json:"allowed_document_ids,omitzero"`
 
 	Collection string `json:"collection,omitempty"`
@@ -57,6 +58,7 @@ type QueryRequest struct {
 type ScoredChunkResponse struct {
 	DocID       string   `json:"doc_id"`
 	DocType     string   `json:"doc_type"`
+	FileName    string   `json:"file_name,omitempty"`
 	ChunkIndex  int      `json:"chunk_index"`
 	Score       float64  `json:"score"`
 	Text        string   `json:"text"`
@@ -218,6 +220,10 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			writeJSONError(r.Context(), w, status, apiErr.Error, apiErr.Message)
 			return
 		}
+		if req.IncludeFileName && authz == nil && pool == nil {
+			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "file names are unavailable")
+			return
+		}
 		if err := acquireQuerySlot(r.Context(), slots, cfg.QueryQueueTimeout); err != nil {
 			writeQueryError(w, r, err)
 			return
@@ -303,6 +309,9 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			previews := pgstore.Previews{Pool: pool, Collection: req.Collection, DocType: req.FilterDocType}
 			routing = pipeline.NewRoutingStageWithConfig(ret, visibility, previews, routingCfg)
 			qc.EvidenceVisibility = visibility
+			if req.IncludeFileName {
+				qc.EvidenceVisibility = visibility.WithFileNames()
+			}
 			qc.HostedVisibilityRefill = cfg.HostedVisibilityRefill && ret.SupportsVisibilityRefill()
 			qc.HostedVisibilityExtraRequests = cfg.HostedVisibilityExtraRequests
 		}
