@@ -1,0 +1,55 @@
+[
+  {
+    "total_count": 3,
+    "check_runs": [
+      {
+        "id": 157046793419,
+        "name": "Publish GitHub release",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-21T19:21:28Z",
+        "completed_at": "2026-12-21T19:21:46Z",
+        "head_sha": "f7bb3092338e9273adf28d374bac59729da152c8",
+        "app": {
+          "id": 15368,
+          "slug": "github-actions"
+        },
+        "check_suite": {
+          "id": 137464386461
+        }
+      },
+      {
+        "id": 157045009995,
+        "name": "Build and push runtime image",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-21T19:18:43Z",
+        "completed_at": "2026-12-21T19:21:21Z",
+        "head_sha": "f7bb3092338e9273adf28d374bac59729da152c8",
+        "app": {
+          "id": 15368,
+          "slug": "github-actions"
+        },
+        "check_suite": {
+          "id": 137464386461
+        }
+      },
+      {
+        "id": 157042410064,
+        "name": "Build release archives",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-21T19:14:43Z",
+        "completed_at": "2026-12-21T19:18:35Z",
+        "head_sha": "f7bb3092338e9273adf28d374bac59729da152c8",
+        "app": {
+          "id": 15368,
+          "slug": "github-actions"
+        },
+        "check_suite": {
+          "id": 137464386461
+        }
+      }
+    ]
+  }
+]

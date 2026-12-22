@@ -25,7 +25,7 @@ func readCodeQLWorkflow(t *testing.T) map[string]any {
 func TestCodeQLConcurrency(t *testing.T) {
 	workflow := readCodeQLWorkflow(t)
 	require.Equal(t, map[string]any{
-		"group":              "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}",
+		"group":              "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}",
 		"cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
 	}, workflow["concurrency"])
 }
@@ -35,7 +35,7 @@ func TestCodeQLTriggers(t *testing.T) {
 	triggers, ok := workflow["on"].(map[string]any)
 	require.True(t, ok, "expected named workflow triggers")
 	for _, event := range []string{"push", "pull_request"} {
-		require.Equal(t, map[string]any{"branches": []any{"main"}}, triggers[event], event)
+		require.Equal(t, map[string]any{"branches": []any{"main", "release/*"}}, triggers[event], event)
 	}
 	require.Equal(t, []any{map[string]any{"cron": "31 4 * * *"}}, triggers["schedule"])
 }

@@ -234,13 +234,13 @@ Failing inputs save under the package's `testdata/fuzz/<Target>/` directory. `ma
 
 | Workflow | Trigger | Checks |
 |---|---|---|
-| [CI](../.github/workflows/ci.yml) | Pushes to `main` and pull requests | Lint and extraction sandbox; race jobs (module and two store shards); service and runtime image; Docker stages; reachable vulnerabilities; vector diagrams. |
-| [CodeQL](../.github/workflows/codeql.yml) | Pushes to `main`, pull requests targeting `main`, daily at 04:31 UTC | Analyze Go in root and nested modules (for example `tools/diagrams`); a unit test fails if a nested module lacks a build step. |
+| [CI](../.github/workflows/ci.yml) | Pushes to `main` and `release/*`, and pull requests | Lint and extraction sandbox; race jobs (module and two store shards); service and runtime image; Docker stages; reachable vulnerabilities; vector diagrams. |
+| [CodeQL](../.github/workflows/codeql.yml) | Pushes to `main` and `release/*`, pull requests targeting them, daily at 04:31 UTC | Analyze Go in root and nested modules (for example `tools/diagrams`); a unit test fails if a nested module lacks a build step. |
 | [Database fixtures](../.github/workflows/fixtures.yml) | Weekly and manual dispatch | Run representative PostgreSQL and pgvector tests with disposable containers, shuffled, in separate invocations. |
 | [Dependency review](../.github/workflows/dependency-review.yml) | Pull requests | Review dependency changes; reject vulnerabilities of high severity or above. |
 | [Fuzz](../.github/workflows/fuzz.yml) | Daily and manual dispatch | Run each target 5s on other days and 2m on Mondays; manual dispatch defaults to 2m and accepts up to 5h56m per target; keep failing inputs 14 days. |
-| [Release](../.github/workflows/release.yml) | Version tags matching `v*.*.*` | Build archives and runtime image, sign provenance, and publish only after both builds and attestations succeed. |
-| [Release check](../.github/workflows/release-check.yml) | Pull requests | Check [release packaging](#releases) when release inputs may have changed; cancel superseded checks for the same pull request. |
+| [Release](../.github/workflows/release.yml) | Version tags matching `v*.*.*` | [Check the tagged commit](#releases), build archives and runtime image, sign provenance, and publish only after everything succeeds. |
+| [Release check](../.github/workflows/release-check.yml) | Pull requests | Check [release packaging](#releases) and the release scripts when release inputs may have changed; cancel superseded checks for the same pull request. |
 | [Scorecard](../.github/workflows/scorecard.yml) | Pushes to `main`, weekly, branch protection changes, manual dispatch | Publish Scorecard results, retain the SARIF artifact for five days and upload it to code scanning. |
 
 In `CI`, the lint job also tests the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit. The image job builds the service and the `runtime` image for both published platforms and checks them, as described under [Runtime Image Job](#runtime-image-job), and the `Test Windows fixture ledger` job tests the fixture ledger on Windows. In `Fuzz`, longer campaigns group targets by package and split jobs at the runner time limit.
@@ -304,7 +304,20 @@ git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The release workflow publishes neither image nor release if the tag's changelog section is missing or empty. Tags with a hyphen publish a prerelease. Asset names and verification commands are in [Deployment](deployment.md#releases).
+Before it builds anything, the release workflow checks the tagged commit:
+
+- The commit must be on `main`, or on `release/X.Y` for a tag `vX.Y.Z`. Use a release branch to fix an older minor version.
+- Every check that the rules of `main` require must have succeeded on that commit, also on a release branch. A skipped or cancelled check does not count. If a check ran in several workflow runs, the latest attempt of each must have succeeded.
+- **Review dependency changes** and **Check release archives** run only on pull requests, so they are read from the pull request that was merged as that commit.
+- Unfinished and missing checks are waited for, for up to 45 minutes, so a tag can follow the merge directly. An API error stops the release.
+
+After a refusal, read the job log. A failed or cancelled check, or a missing one whose workflow run was cancelled, can be run again for 30 days. Then run the failed release job again. A check that never started cannot be added later, for example when the commit message contains `[skip ci]`, or when `main` requires a check that the commit does not have. Then publish a new version.
+
+GitHub takes the release workflow from the tagged commit. A release branch needs these workflow files before its next tag, and a tag on a commit older than them is published without the check. The check prevents mistakes. It does not stop a person with write access.
+
+The image tag `latest` and the latest release change only if the version is higher than every published stable version.
+
+The workflow also publishes neither image nor release if the tag's changelog section is missing or empty. Tags with a hyphen publish a prerelease. Asset names and verification commands are in [Deployment](deployment.md#releases).
 
 Pull request preflight checks packaging fixtures once and verifies real archives in two parallel target groups (archives, checksums, executables, README and target-specific licenses). **Check release archives** verifies that both manifests cover every command and target exactly once, covering additions, renames, deletions and uncertain changes to packaged inputs such as migrations and license notices.
 

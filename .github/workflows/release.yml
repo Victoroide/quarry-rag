@@ -12,8 +12,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  tagged-commit:
+    name: Check the tagged commit
+    runs-on: ubuntu-latest
+    # The check waits up to 45 minutes for checks that have not finished.
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a tested commit of main or of the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Checks that run only on pull requests, whether main requires them or not.
+          PULL_REQUEST_CHECKS: |
+            Review dependency changes
+            Check release archives
+        run: .github/scripts/check-tagged-commit.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
   archives:
     name: Build release archives
+    needs: tagged-commit
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -66,6 +89,8 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    outputs:
+      latest: ${{ steps.newest.outputs.latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,11 +108,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check whether this is the newest version
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(.github/scripts/newest-version.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME")
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
       - name: Set image tags and labels
         id: metadata
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.image.outputs.name }}
+          flavor: latest=${{ steps.newest.outputs.latest }}
           tags: |
             type=ref,event=tag
             type=semver,pattern={{version}}
@@ -132,10 +165,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ needs.image.outputs.latest }}
         run: |
           .github/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes.md
           flags=()
           if [[ $GITHUB_REF_NAME == *-* ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --latest="$LATEST" "${flags[@]}"
