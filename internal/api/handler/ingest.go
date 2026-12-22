@@ -17,6 +17,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/Victoroide/quarry-rag/internal/worker"
+	"golang.org/x/sync/semaphore"
 )
 
 // ObjectStore stores and removes original uploaded files.
@@ -27,6 +28,41 @@ type ObjectStore interface {
 
 // JSON escaping can expand each content byte sixfold; reserve room for metadata.
 const ingestJSONBodyLimit = 6*domain.MaxContentBytes + 2<<20
+
+const (
+	// maxIngestValueBytes bounds the values of complete JSON bodies until their
+	// requests are answered. It has room for 64 documents of the largest size, or
+	// for more than 600 of 100 KB, and for any single request.
+	maxIngestValueBytes = 64 << 20
+	ingestQueueTimeout  = 5 * time.Second
+)
+
+// ingestValues counts for every ingestion route of the process.
+var ingestValues = semaphore.NewWeighted(maxIngestValueBytes)
+
+// decodeIngest reads a JSON body and reserves room for its values. It writes the
+// refusal and reports false, or returns the function that frees the room.
+func decodeIngest(rw http.ResponseWriter, r *http.Request, req *IngestRequest) (release func(), ok bool) {
+	release = func() {}
+	defer func() {
+		if !ok {
+			release()
+		}
+	}()
+	ok = decodeAdmittedJSON(rw, r, req, ingestJSONBodyLimit, func(ctx context.Context, size int64) bool {
+		size = min(size, maxIngestValueBytes)
+		wait, cancel := context.WithTimeout(ctx, ingestQueueTimeout)
+		defer cancel()
+		if ingestValues.Acquire(wait, size) != nil {
+			rw.Header().Set("Retry-After", "5")
+			writeJSONError(ctx, rw, http.StatusServiceUnavailable, "busy", "too many concurrent ingestion requests")
+			return false
+		}
+		release = func() { ingestValues.Release(size) }
+		return true
+	})
+	return release, ok
+}
 
 // IngestRequest is the POST /ingest request body.
 //
@@ -110,9 +146,11 @@ func handleJSONIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 	var req IngestRequest
-	if !decodeJSON(rw, r, &req, ingestJSONBodyLimit) {
+	release, ok := decodeIngest(rw, r, &req)
+	if !ok {
 		return
 	}
+	defer release()
 
 	req.Content = strings.ReplaceAll(req.Content, "\x00", "")
 	if apiErr := validateIngestRequest(&req); apiErr != nil {

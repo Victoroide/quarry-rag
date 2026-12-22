@@ -178,9 +178,12 @@ Error Status Codes:
 | `409 Conflict` | `conflict` | Supplied `document_id` already exists with different content or collection, or a deletion keeps it [reserved](#id-only-deletion-across-activation) |
 | `413 Payload Too Large` | `validation` | JSON request payload exceeds 8,097,152 bytes |
 | `415 Unsupported Media Type` | `validation` | Content-Type is not `application/json` or `multipart/form-data` |
+| `503 Service Unavailable` | `busy` | No room for the decoded request: `too many concurrent ingestion requests`, with `Retry-After: 5` |
 | `503 Service Unavailable` | `queue` | See [queue admission and retries](#queue-admission-and-retries) |
 | `503 Service Unavailable` | `frozen` | Writers are paused; see [writer pause](#writer-pause) |
 | `503 Service Unavailable` | `unavailable` | Document lookup or atomic acceptance failed |
+
+Each replica has room for 64 MiB of complete JSON ingestion requests. Once its body is complete, a request takes room for its text and for 48 times its metadata as sent, and gives it back with its answer. All callers and `POST /evaluation/fixtures` share the room in order of arrival; a request that finds none within five seconds returns `busy`. Requests that are still arriving or waiting come on top: see [concurrency limits](deployment.md#concurrency-limits).
 
 `content` that is missing, empty or only whitespace returns 400, and a non-empty `document_id` that is not a UUID returns `document_id must be a UUID`.
 

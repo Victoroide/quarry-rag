@@ -289,6 +289,8 @@ Start earlier workers only when the check returns `true`, and keep the pause or 
 
 Query, embedding and extraction limits are process-local, so cluster-wide maxima equal the per-replica setting times the replica count. `QUERY_CONCURRENCY` bounds concurrent queries and synthesis calls. `EMBED_CONCURRENCY` bounds ingestion and query embedding calls together. `EXTRACT_CONCURRENCY` bounds concurrent multipart uploads, using local CPU and memory without model quota.
 
+JSON ingestion has a fixed limit in each replica: [64 MiB for complete requests](api.md#post-ingest). Requests that are still arriving or waiting for that room come on top, with up to 3 MB each. Limit the connections to a replica in your reverse proxy, and add both amounts to `base` in the [container memory](#document-extraction-processes).
+
 For a shared concurrent-request quota, the largest per-replica cap is:
 
 `per-replica limit = floor(account quota / replicas)`

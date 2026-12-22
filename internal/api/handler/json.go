@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -25,6 +26,12 @@ func (e fieldError) Error() string { return e.message }
 
 // decodeJSON reads the body into dst, or writes the refusal and reports false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	return decodeAdmittedJSON(w, r, dst, limit, func(context.Context, int64) bool { return true })
+}
+
+// decodeAdmittedJSON asks admit once the body is complete, with the bytes that
+// its values can take. An admit that reports false has written the response.
+func decodeAdmittedJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64, admit func(context.Context, int64) bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	values, err := readJSONObject(r.Body, dst)
 	// A refusal waits for the end of the body, so a client that is still sending
@@ -33,6 +40,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bo
 		err = readErr
 	}
 	if err == nil {
+		if !admit(r.Context(), values.size()) {
+			return false
+		}
 		if err = values.decode(dst); err == nil {
 			return true
 		}
@@ -65,6 +75,17 @@ type jsonValue struct {
 }
 
 type jsonValues []jsonValue
+
+// size estimates the bytes that the values take once they are decoded.
+func (values jsonValues) size() (size int64) {
+	for _, value := range values {
+		if value.text != nil {
+			size += int64(len(*value.text))
+		}
+		size += 48 * int64(len(value.raw))
+	}
+	return size
+}
 
 func (values jsonValues) decode(dst any) (err error) {
 	target := reflect.ValueOf(dst).Elem()
