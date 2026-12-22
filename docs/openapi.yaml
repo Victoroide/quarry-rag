@@ -81,6 +81,8 @@ paths:
           $ref: '#/components/responses/Error'
         '403':
           $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
         '413':
@@ -239,6 +241,8 @@ paths:
           description: 'Page size; see [pagination](api.md#get-documents).'
           schema:
             type: integer
+            minimum: 1
+            maximum: 1000
         - name: after
           in: query
           description: 'Exclusive cursor; see [pagination](api.md#get-documents).'
@@ -853,7 +857,7 @@ components:
           type: string
         mode:
           type: string
-          description: 'Automatic routing uses the deployment policy. See [retrieval modes](api.md#post-query).'
+          description: 'Accepted values are auto, local, global and empty; matching is case-insensitive. Automatic routing uses the deployment policy. See [retrieval modes](api.md#post-query).'
         answer_mode:
           type: string
           enum: [generated, evidence]
