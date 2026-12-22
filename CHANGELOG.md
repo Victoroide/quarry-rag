@@ -6,6 +6,10 @@ Notable changes are grouped by release.
 
 ### Documentation
 
+- The deployment, architecture, grant catalog and development guides are shorter, and each default and limit is stated in one guide that the others link to.
+- The grant catalog guide states the latency of exact search by document-set size.
+- The contributing guide lists the writing rules for Markdown files.
+- A unit test checks the line breaks, paragraph, list item and table limits of every Markdown file.
 - State in the grant catalog guide how search latency grows with the number of chunks a principal can read, what does not shorten it, and how to narrow a slow search.
 
 ## [0.4.0] - 2026-12-22

@@ -46,16 +46,20 @@ type markdownTree struct {
 	sources []string
 }
 
-func TestRelativeMarkdownLinks(t *testing.T) {
+// openTrackedMarkdown skips the test without a full checkout, lists the
+// tracked Markdown files and opens the checkout root. what names the check in
+// skip messages.
+func openTrackedMarkdown(t *testing.T, what string) (markdownTree, *os.Root) {
+	t.Helper()
 	if testing.Short() {
-		t.Skip("Markdown links require a full checkout; the Docker test context contains only selected docs")
+		t.Skipf("%s require a full checkout; the Docker test context contains only selected docs", what)
 	}
 
 	const checkout = "../.."
 	required := os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("QUARRY_REQUIRE_MARKDOWN_LINKS") == "1"
 	err := checkMarkdownCheckoutGit(checkout)
 	if !required && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound)) {
-		t.Skipf("Markdown links require Git and checkout metadata: %v", err)
+		t.Skipf("%s require Git and checkout metadata: %v", what, err)
 	}
 	require.NoError(t, err, "find Git and checkout metadata")
 
@@ -69,6 +73,11 @@ func TestRelativeMarkdownLinks(t *testing.T) {
 	root, err := os.OpenRoot(checkout)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	return tree, root
+}
+
+func TestRelativeMarkdownLinks(t *testing.T) {
+	tree, root := openTrackedMarkdown(t, "Markdown links")
 
 	documents := map[string]markdownDocument{}
 	load := func(name string) (markdownDocument, error) {

@@ -75,7 +75,9 @@ Add a new numbered SQL file under `internal/store/postgres/migrations` using the
 
 ### Writing rules
 
-Word and character limits measure visible text: link targets are excluded, code spans count by their words, and fenced code blocks and raw HTML are ignored. Released sections of [CHANGELOG.md](CHANGELOG.md) are checked for line breaks only. A length limit is never a reason to drop a fact: split the text into shorter paragraphs, list items or sections.
+`TestMarkdownShape` in `./test/unit` checks line breaks, the length of paragraphs, list items and table cells, the number of table columns and empty table cells; it does not check list nesting. From a full checkout, run it with `QUARRY_REQUIRE_MARKDOWN_LINKS=1 go test -count=1 ./test/unit -run '^TestMarkdownShape$'`; ordinary unit tests skip it when Git or checkout metadata is unavailable.
+
+Word and character limits measure visible text: link targets are excluded, code spans count by their words, and fenced code blocks and raw HTML are ignored. A paragraph made only of images, such as the badge lines of [README.md](README.md), may use one line per image. Released sections of [CHANGELOG.md](CHANGELOG.md) are checked for line breaks only. A length limit is never a reason to drop a fact: split the text into shorter paragraphs, list items or sections.
 
 #### Structure and length
 
