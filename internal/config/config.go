@@ -242,7 +242,12 @@ type Config struct {
 	NoEvidenceCatalogFile      string
 
 	RerankModelARN string
-	RerankTimeout  time.Duration
+	// RerankBaseURL, RerankModel and RerankAPIKey select a compatible HTTP rerank
+	// endpoint in place of RerankModelARN.
+	RerankBaseURL string
+	RerankModel   string
+	RerankAPIKey  string
+	RerankTimeout time.Duration
 
 	RoutingPolicy             string
 	RoutingMargin             *float64
@@ -307,6 +312,9 @@ func Load() (*Config, error) {
 	cfg.EvaluationCollectionPrefix = os.Getenv("EVALUATION_COLLECTION_PREFIX")
 	cfg.LLMProvider = envOrDefault("LLM_PROVIDER", "bedrock")
 	cfg.EmbeddingProvider = envOrDefault("EMBEDDING_PROVIDER", "bedrock")
+	cfg.RerankBaseURL = os.Getenv("RERANK_BASE_URL")
+	cfg.RerankModel = os.Getenv("RERANK_MODEL")
+	cfg.RerankAPIKey = os.Getenv("RERANK_API_KEY")
 	cfg.OpenAIBaseURL = os.Getenv("OPENAI_BASE_URL")
 	cfg.OpenAIAPIKey = os.Getenv("OPENAI_API_KEY")
 	cfg.OpenAIChatModel = os.Getenv("OPENAI_CHAT_MODEL")
@@ -507,6 +515,9 @@ func (c *Config) validate() error {
 
 	if c.RerankModelARN != "" && (!strings.HasPrefix(c.RerankModelARN, "arn:") || strings.ContainsFunc(c.RerankModelARN, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })) {
 		return fmt.Errorf("config: RERANK_MODEL_ARN must be an ARN without whitespace or control characters")
+	}
+	if err := c.validateHTTPRerank(); err != nil {
+		return err
 	}
 	if c.RerankTimeout < time.Second || c.RerankTimeout > time.Minute {
 		return fmt.Errorf("config: RERANK_TIMEOUT must be between 1s and 60s")
@@ -908,6 +919,40 @@ func samplingOrAuto(setting string) string {
 	return setting
 }
 
+// validateHTTPRerank checks the settings of the HTTP rerank endpoint. Its errors
+// never include a value.
+func (c *Config) validateHTTPRerank() error {
+	if c.RerankBaseURL == "" {
+		for _, setting := range []struct{ name, value string }{{"RERANK_MODEL", c.RerankModel}, {"RERANK_API_KEY", c.RerankAPIKey}} {
+			if setting.value != "" {
+				return fmt.Errorf("config: %s requires RERANK_BASE_URL", setting.name)
+			}
+		}
+		return nil
+	}
+	if c.RerankModelARN != "" {
+		return fmt.Errorf("config: RERANK_BASE_URL and RERANK_MODEL_ARN must not both be set")
+	}
+	if !validBaseAddress(c.RerankBaseURL) {
+		return fmt.Errorf("config: RERANK_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
+	}
+	invalid := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+	if c.RerankModel == "" || strings.ContainsFunc(c.RerankModel, invalid) {
+		return fmt.Errorf("config: RERANK_MODEL must name a model without whitespace or control characters when RERANK_BASE_URL is set")
+	}
+	if strings.ContainsFunc(c.RerankAPIKey, invalid) {
+		return fmt.Errorf("config: RERANK_API_KEY must not contain whitespace or control characters")
+	}
+	return nil
+}
+
+// validBaseAddress reports whether value is an absolute HTTP or HTTPS address
+// without credentials, query or fragment.
+func validBaseAddress(value string) bool {
+	base, err := url.Parse(value)
+	return err == nil && base.Hostname() != "" && (base.Scheme == "http" || base.Scheme == "https") && base.User == nil && base.RawQuery == "" && !base.ForceQuery && base.Fragment == "" && !strings.ContainsAny(value, "\r\n\t ")
+}
+
 func (c *Config) validateProviders() error {
 	if c.LLMProvider == "" {
 		c.LLMProvider = "bedrock"
@@ -932,8 +977,7 @@ func (c *Config) validateProviders() error {
 	if c.LLMProvider != "openai" && c.EmbeddingProvider != "openai" {
 		return nil
 	}
-	base, err := url.Parse(c.OpenAIBaseURL)
-	if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.ContainsAny(c.OpenAIBaseURL, "\r\n\t ") {
+	if !validBaseAddress(c.OpenAIBaseURL) {
 		return fmt.Errorf("config: OPENAI_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
 	}
 	if strings.ContainsFunc(c.OpenAIAPIKey, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
