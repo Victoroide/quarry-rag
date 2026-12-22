@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,9 +45,14 @@ func stdioPipes(t *testing.T) (input, output, logs *os.File) {
 	os.Stdin, os.Stdout, os.Stderr = inR, outW, errW
 	t.Cleanup(func() { os.Stdin, os.Stdout, os.Stderr = stdin, stdout, stderr })
 	deadline := time.Now().Add(5 * time.Second)
-	require.NoError(t, inW.SetWriteDeadline(deadline))
-	require.NoError(t, outR.SetReadDeadline(deadline))
-	require.NoError(t, errR.SetReadDeadline(deadline))
+	for _, err := range []error{inW.SetWriteDeadline(deadline), outR.SetReadDeadline(deadline), errR.SetReadDeadline(deadline)} {
+		// os.Pipe opens blocking handles on Windows, which have no deadlines.
+		// There, only the timeout of go test ends a blocked read or write.
+		if runtime.GOOS == "windows" && errors.Is(err, os.ErrNoDeadline) {
+			continue
+		}
+		require.NoError(t, err)
+	}
 	return inW, outR, errR
 }
 

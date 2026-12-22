@@ -243,7 +243,9 @@ Failing inputs save under the package's `testdata/fuzz/<Target>/` directory. `ma
 | [Release check](../.github/workflows/release-check.yml) | Pull requests | Check [release packaging](#releases) and the release scripts when release inputs may have changed; cancel superseded checks for the same pull request. |
 | [Scorecard](../.github/workflows/scorecard.yml) | Pushes to `main`, weekly, branch protection changes, manual dispatch | Publish Scorecard results, retain the SARIF artifact for five days and upload it to code scanning. |
 
-In `CI`, the lint job also tests the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit. The image job builds the service and the `runtime` image for both published platforms and checks them, as described under [Runtime Image Job](#runtime-image-job), and the `Test Windows fixture ledger` job tests the fixture ledger on Windows. In `Fuzz`, longer campaigns group targets by package and split jobs at the runner time limit.
+In `CI`, the lint job also tests the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit. The image job builds the service and the `runtime` image for both published platforms and checks them, as described under [Runtime Image Job](#runtime-image-job), and the `Test Windows fixture ledger` job tests the fixture ledger on Windows and fails if one of its two tests did not run.
+
+The `Test programs` jobs run the tests of the Go client and `quarry-mcp` on macOS and Windows. In `Fuzz`, longer campaigns group targets by package and split jobs at the runner time limit.
 
 ### Race Jobs
 
