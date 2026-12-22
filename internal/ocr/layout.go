@@ -44,7 +44,7 @@ type layoutBounds struct {
 	maxTableRows             int
 	maxTableCols             int
 	maxCellSpan              int
-	maxTableCells            int
+	maxTableCells            int // floor of the grid slot allowance, see tableSlotAllowance
 	maxGraphDepth            int
 	maxEntityTypesPerBlock   int
 }
@@ -163,6 +163,8 @@ type analysisGraph struct {
 	partial   bool
 	totalRels int
 	rawBytes  int
+	// cellBlocks counts the CELL and MERGED_CELL blocks of the response.
+	cellBlocks int
 }
 
 func newAnalysisGraph(pageCount int, bounds layoutBounds) *analysisGraph {
@@ -239,6 +241,9 @@ func (g *analysisGraph) addResponse(out *textract.GetDocumentAnalysisOutput) err
 		}
 		if err := g.validateCellBounds(block); err != nil {
 			return err
+		}
+		if block.BlockType == types.BlockTypeCell || block.BlockType == types.BlockTypeMergedCell {
+			g.cellBlocks++
 		}
 		if hasRotatedGeometry(block) {
 			g.rotated[pageNum] = true
@@ -338,9 +343,20 @@ const (
 	// textWorkPerRawByte bounds how many times each provider text byte may be
 	// joined, normalized, escaped or hashed over the whole decode.
 	textWorkPerRawByte = 8
-	// gridWritesPerCell bounds span fills relative to the table cell budget.
+	// gridWritesPerCell bounds span fills relative to the table slot allowance.
 	gridWritesPerCell = 4
+	// slotsPerCellBlock is how many grid slots the tables of a document may
+	// claim for each cell block that the response holds.
+	slotsPerCellBlock = 2
 )
+
+// tableSlotAllowance is the number of grid slots that all tables of the
+// document may claim: twice the cell blocks the response holds, and never less
+// than maxTableCells. A table that claims a large grid with few cells uses the
+// allowance of the whole document, which bounds the memory of all grids.
+func (g *analysisGraph) tableSlotAllowance() int {
+	return max(g.bounds.maxTableCells, slotsPerCellBlock*g.cellBlocks)
+}
 
 // followedRels holds, per block, only the relationship targets that decode
 // follows. Every other relationship entry is counted once in addResponse and is
@@ -451,13 +467,14 @@ type decodeBudget struct {
 }
 
 func newDecodeBudget(ctx context.Context, g *analysisGraph) *decodeBudget {
+	slots := g.tableSlotAllowance()
 	return &decodeBudget{
 		ctx:           ctx,
 		maxOutput:     g.bounds.maxOutputBytes,
-		maxCells:      g.bounds.maxTableCells,
+		maxCells:      slots,
 		maxVisits:     max(64, 6*(len(g.blocks)+g.totalRels)),
 		maxTextWork:   textWorkPerRawByte*g.rawBytes + g.bounds.maxOutputBytes,
-		maxGridWrites: gridWritesPerCell * g.bounds.maxTableCells,
+		maxGridWrites: gridWritesPerCell * slots,
 	}
 }
 

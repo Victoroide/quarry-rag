@@ -363,6 +363,13 @@ Set [`PDF_LAYOUT_MODE=textract`](configuration.md#environment-variables) to extr
 
 The worker submits one Textract `StartDocumentAnalysis` operation with `LAYOUT` and `TABLES` features using the persisted seven-day `ClientRequestToken` window and never starts `StartDocumentTextDetection` for layout jobs. Paginated responses are collected into a bounded block graph before resolving cross-page relationships and rejecting missing block IDs, dangling relationships, cycles, repeated pagination tokens, over-limit spans and decoded bytes, or decode work beyond a budget proportional to the size of the response.
 
+The provider bills the analysis before the result is read. A response that exceeds one of these limits is charged and then fails for good with `ocr_text_too_large`, and a retry or a new upload fails the same way:
+
+- 250,000 blocks, 4,096 relationships on one block and 1,000,000 relationships in all.
+- 4,000,000 bytes of recognized text before cleaning and 1,000,000 bytes of stored text.
+- Tables of at most 1,000 rows and 200 columns, with cells that span at most 100 rows or columns.
+- Grid slots over all tables of the document: twice the number of cells in the response, and at least 20,000. A sparse table counts with its full grid, so it can exceed this limit although it holds few cells.
+
 Layout reconstruction emits paragraphs in provider reading order, skips running page-number labels, preserves captions and table titles/footers, and formats tables as labeled rows with resolved column headers (including merged headers) while preserving the input language, normalizing untrusted cell text, and escaping cell boundaries (`\` and `|`). Pages with the layout problems listed for [`partial`](#mixed-pdf-ocr) keep a stored reason.
 
 Extractor profile `quarry.pdf.layout.v1` and page provenance persist in `document_pdf_extractions` (`pdf_coverage`). Chunks carry document-scoped `pages`, `table_ids`, and `row_ids` coordinates in vector metadata and query responses across the in-memory, Pinecone, and PostgreSQL (`VECTOR_STORE=postgres`) vector stores. Legacy rows and non-layout documents leave these fields unset and omit them from responses.
