@@ -24,8 +24,9 @@ const (
 var docxPackageNamespace = wordprocessingml.PackageRelationships
 
 type docxPackage struct {
-	parts map[string]*zip.File
-	work  uint64
+	parts  map[string]*zip.File
+	work   uint64
+	styles docxStyles
 }
 
 func newDOCXPackage(zr *zip.Reader) *docxPackage {
