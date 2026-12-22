@@ -421,12 +421,17 @@ func otherNameBefore(query []entityQueryToken, title []string, qStart, tStart in
 		return false
 	}
 	word := query[q].norm
-	if stopWords[word] || evidenceStopWords[word] || determiners[word] || nameConnectors[word] ||
-		transparentTokens[word] || objectLinkers[word] || objectBoundaries[word] {
+	if isFunctionWord(word) {
 		return false
 	}
 	same, _ := tokensMatchOrVariant(word, title[t])
 	return !same
+}
+
+// isFunctionWord reports the words that belong to no name.
+func isFunctionWord(word string) bool {
+	return stopWords[word] || evidenceStopWords[word] || determiners[word] || nameConnectors[word] ||
+		transparentTokens[word] || objectLinkers[word] || objectBoundaries[word]
 }
 
 // exclusionScope describes how far an exclusion marker reaches toward the
@@ -534,8 +539,125 @@ var inclusionVerbs = map[string]inclusionForm{
 	"including": inclusionParticiple, "incluyendo": inclusionParticiple,
 }
 
+// objectStarts are the words that can begin the object of a negator, for English
+// and for Spanish. The language matters for "no": "no the" is not an exclusion,
+// and "no files in Cedar Archive" asks about the archive.
+var objectStarts = map[string]map[string]bool{
+	"not": {
+		"the": true, "my": true, "your": true, "his": true, "her": true, "its": true, "our": true,
+		"their": true, "this": true, "that": true, "these": true, "those": true,
+		"of": true, "for": true, "from": true, "about": true, "in": true, "at": true, "on": true, "within": true,
+	},
+	"no": {
+		"el": true, "la": true, "los": true, "las": true, "lo": true, "mi": true, "mis": true, "tu": true,
+		"tus": true, "su": true, "sus": true, "nuestro": true, "nuestra": true, "nuestros": true,
+		"nuestras": true, "este": true, "ese": true, "esa": true, "esos": true, "esas": true, "segun": true,
+		"de": true, "del": true, "para": true, "sobre": true, "en": true,
+	},
+}
+
+// documentWords stand for a document or its content between an exclusion and
+// the name, as in "not the one from" or "no la version de".
+var documentWords = foldedWords("one", "anything", "nada",
+	"manual", "document", "file", "policy", "policies", "plan", "guide", "report", "handbook",
+	"version", "edition", "section", "chapter", "page", "text", "content", "data", "information",
+	"documento", "archivo", "política", "guía", "informe", "reglamento", "edición", "sección",
+	"capítulo", "página", "texto", "contenido", "dato", "información")
+
+func foldedWords(words ...string) map[string]bool {
+	set := make(map[string]bool, len(words))
+	for _, word := range words {
+		set[foldLatinMarks(word)] = true
+	}
+	return set
+}
+
+// isDocumentWord also accepts the regular plurals of both languages.
+func isDocumentWord(word string) bool {
+	return documentWords[word] || documentWords[strings.TrimSuffix(word, "s")] ||
+		documentWords[strings.TrimSuffix(word, "es")]
+}
+
+// consultVerbs ask to use a source, for each negator. A negated request with one
+// of them excludes the source. The value tells whether a preposition can follow
+// the verb, as in "search in".
+var consultVerbs = map[string]map[string]bool{
+	"not": englishConsultVerbs, "never": englishConsultVerbs,
+	"no": spanishConsultVerbs, "sin": spanishConsultVerbs,
+	"without": {"using": false, "considering": false, "counting": false, "consulting": false},
+}
+
+var englishConsultVerbs = map[string]bool{
+	"use": false, "consider": false, "count": false, "consult": false, "check": false,
+	"read": false, "cite": false, "quote": false, "search": true, "look": true,
+}
+
+var spanishConsultVerbs = map[string]bool{
+	"uses": false, "usen": false, "usar": false,
+	"utilices": false, "utilice": false, "utilicen": false, "utilizar": false,
+	"consideres": false, "considere": false, "consideren": false, "considerar": false,
+	"cuentes": false, "cuente": false, "cuenten": false, "contar": false,
+	"consultes": false, "consulte": false, "consulten": false, "consultar": false,
+	"leas": false, "lea": false, "lean": false, "leer": false,
+	"cites": false, "citen": false, "citar": false,
+	"busques": true, "busque": true, "busquen": true, "buscar": true,
+}
+
+// accountVerbs form a consult verb together with "en cuenta".
+var accountVerbs = map[string]bool{
+	"tener": true, "tengas": true, "tenga": true, "tengan": true,
+	"tomar": true, "tomes": true, "tome": true, "tomen": true,
+}
+
+var coordinators = map[string]bool{"but": true, "and": true, "pero": true, "y": true, "e": true}
+
+// wholeWords come before "but" or "menos" when these mean "except".
+var wholeWords = map[string]bool{
+	"all": true, "everything": true, "everyone": true, "everybody": true,
+	"todo": true, "toda": true, "todos": true, "todas": true,
+}
+
+// clauseWords make a clause a question or a subordinate clause, where a negated
+// verb describes something and requests nothing.
+var clauseWords = map[string]bool{
+	"what": true, "which": true, "who": true, "whom": true, "whose": true, "when": true, "where": true,
+	"why": true, "how": true, "that": true, "if": true, "whether": true, "while": true, "since": true,
+	"que": true, "quien": true, "quienes": true, "cual": true, "cuales": true, "cuando": true,
+	"donde": true, "como": true, "si": true,
+}
+
+// exceptionMarkers are the exclusion markers and phrases that keep the name after
+// a word such as "nothing". The value tells whether the marker is English.
+var exceptionMarkers = map[string]bool{
+	"except": true, "excepting": true, "besides": true, "other than": true, "apart from": true,
+	"excepto": false, "salvo": false, "fuera de": false,
+}
+
+// emptyWords leave nothing before an exception, as in "nothing except".
+var emptyWords = map[string]bool{
+	"nothing": true, "none": true, "nobody": true,
+	"nada": true, "nadie": true, "ninguno": true, "ninguna": true,
+}
+
+// predicateLeads come directly before a negator that belongs to a verb or to
+// "or not", so it does not exclude what follows.
+var predicateLeads = map[string]bool{
+	"do": true, "does": true, "did": true, "i": true, "you": true, "he": true, "she": true, "it": true,
+	"we": true, "they": true, "this": true, "or": true, "o": true,
+}
+
 func isNegator(token string) bool {
 	return token == "not" || token == "no" || token == "never"
+}
+
+func isAuxiliary(word string) bool {
+	return passiveAuxiliaries[word] || perfectAuxiliaries[word] || modalAuxiliaries[word]
+}
+
+// leadsPredicate reports whether the word can begin a question or stand before
+// a negated verb.
+func leadsPredicate(word string) bool {
+	return isAuxiliary(word) || word == "do" || word == "does" || word == "did"
 }
 
 func isPredicateModifier(word string) bool {
@@ -631,9 +753,6 @@ func (n *nameQuery) trailingExclusion(start, end int) (excluded, negatorBeforeSu
 		}
 		return tokens[i].norm
 	}
-	isAuxiliary := func(word string) bool {
-		return passiveAuxiliaries[word] || perfectAuxiliaries[word] || modalAuxiliaries[word]
-	}
 	before := start - 1
 	if token(before) == "the" {
 		before--
@@ -705,6 +824,7 @@ func (n *nameQuery) prepare() {
 	// before[linked][adjacent] is the result of a walk that continues, in that
 	// state, before the last word of the clause so far.
 	var before [2][2]bool
+	object := exclusionObject{negator: -1}
 	for i, token := range n.tokens {
 		n.properBefore[i+1] = n.properBefore[i]
 		if !nameConnectors[token.norm] && !evidenceStopWords[token.norm] && !stopWords[token.norm] {
@@ -712,9 +832,11 @@ func (n *nameQuery) prepare() {
 		}
 		if i == 0 || n.tokens[i-1].clauseID != token.clauseID {
 			before = [2][2]bool{}
+			object.startClause(n.tokens, i)
 		} else {
 			last := i - 1
-			step := exclusionStepAt(n.tokens, last)
+			object.extend(n.tokens, last)
+			step := object.stepAt(n.tokens, last)
 			excluded := step.next(false, true, before)
 			n.excludedBefore[i] = [2]bool{excluded, excluded}
 			switch word := n.tokens[last].norm; {
@@ -723,6 +845,9 @@ func (n *nameQuery) prepare() {
 			case !step.ends(false, true) && (word == "the" || word == "el" || word == "la") &&
 				last > 0 && n.tokens[last-1].clauseID == token.clauseID && isNegator(n.tokens[last-1].norm):
 				n.excludedBefore[i][0] = true
+			}
+			if object.excluded(n.tokens, i) {
+				n.excludedBefore[i] = [2]bool{true, true}
 			}
 			var walk [2][2]bool
 			for linked := range 2 {
@@ -822,7 +947,99 @@ func (s exclusionStep) next(linked, adjacent bool, before [2][2]bool) bool {
 	return before[l][a]
 }
 
-func exclusionStepAt(tokens []entityQueryToken, i int) exclusionStep {
+// exclusionObject follows the words between an exclusion and the position of a
+// name: determiners, prepositions and document words. All other words end the
+// object, because they are the predicate or the noun that the exclusion governs,
+// as in "not listed in" and "not the filters of". It keeps only the state of the
+// current clause, so every position takes the same small number of steps.
+type exclusionObject struct {
+	clause int // the first word of the clause
+	start  int // the first word of the object; the word before it can exclude
+	// asksWhy, asks and whole describe the clause before the word at start-1.
+	asksWhy, asks, whole bool
+	// why tells that the query has asked for a reason before that word.
+	why bool
+	// negator is the last word that negates the present request, or -1.
+	negator int
+	// distance counts the content words after the negator.
+	distance int
+	// subordinate tells that the words follow "if" or a similar word. A negator
+	// there governs no request: "if it does not load answer without".
+	subordinate bool
+}
+
+// requestLinks join two requests, so a negator before them does not govern the
+// second one: "do not guess and answer without".
+var requestLinks = map[string]bool{
+	"but": true, "and": true, "so": true, "or": true, "then": true, "therefore": true,
+	"pero": true, "y": true, "e": true, "o": true, "u": true, "asi": true, "entonces": true,
+	"luego": true, "pues": true, "sino": true,
+}
+
+// requestVerbs begin a request also when no word joins it to the one before.
+var requestVerbs = map[string]bool{
+	"use": true, "answer": true, "reply": true, "respond": true, "tell": true, "show": true, "give": true,
+	"find": true, "search": true, "look": true, "check": true, "read": true, "list": true, "explain": true,
+	"describe": true, "summarize": true, "compare": true, "write": true, "quote": true, "cite": true,
+	"usa": true, "utiliza": true, "responde": true, "contesta": true, "dime": true, "dame": true,
+	"muestra": true, "muestrame": true, "busca": true, "encuentra": true, "consulta": true, "lee": true,
+	"lista": true, "haz": true, "explica": true, "resume": true, "compara": true,
+	"escribe": true, "indica": true, "cita": true,
+}
+
+// subordinators begin a clause that describes something. Question words do so
+// only after the first word: "what can't be done without" is one question.
+var subordinators = map[string]bool{
+	"if": true, "when": true, "while": true, "since": true, "because": true, "as": true, "although": true,
+	"though": true, "unless": true, "until": true, "where": true,
+	"si": true, "cuando": true, "porque": true, "como": true, "aunque": true, "mientras": true, "donde": true,
+}
+
+func (o *exclusionObject) startClause(tokens []entityQueryToken, i int) {
+	if i > 0 {
+		o.passGovernor(tokens)
+	}
+	*o = exclusionObject{clause: i, start: i, why: o.why, negator: o.negator, distance: o.distance}
+}
+
+// passGovernor adds the word before the object to the state of the clause.
+func (o *exclusionObject) passGovernor(tokens []entityQueryToken) {
+	if o.start == o.clause {
+		return
+	}
+	word := tokens[o.start-1].norm
+	if word == "why" || word == "que" && o.start-2 >= o.clause && tokens[o.start-2].norm == "por" {
+		o.asksWhy, o.why = true, true
+	}
+	o.asks = o.asks || clauseWords[word]
+	o.whole = o.whole || wholeWords[word]
+}
+
+// extend adds the word at i, which is in the same clause as the next word.
+func (o *exclusionObject) extend(tokens []entityQueryToken, i int) {
+	word := tokens[i].norm
+	o.trackNegator(tokens, i)
+	inside := objectStarts["not"][word] || objectStarts["no"][word] || isDocumentWord(word)
+	switch {
+	case word == "that":
+		// "that of" is a pronoun, and "that" begins a clause elsewhere.
+		inside = tokens[i+1].clauseID == tokens[i].clauseID && objectLinkers[tokens[i+1].norm]
+	case i > o.start && isDocumentWord(tokens[i-1].norm) &&
+		(word == "el" || word == "la" || word == "los" || word == "las"):
+		// An article after a noun starts another one: "aparte de los datos el plan".
+		inside = false
+	case objectLinkers[word] && i > o.start && objectLinkers[tokens[i-1].norm]:
+		// The first of two prepositions is a verb or an adverb: "no para en".
+		inside = false
+	}
+	if !inside {
+		o.passGovernor(tokens)
+		o.start = i + 1
+	}
+}
+
+// stepAt returns the effect of the last word that was added to the object.
+func (o *exclusionObject) stepAt(tokens []entityQueryToken, i int) exclusionStep {
 	word := tokens[i].norm
 	if form := inclusionVerbs[word]; form != 0 {
 		if exclusionIsNegated(tokens, i) {
@@ -832,17 +1049,250 @@ func exclusionStepAt(tokens []entityQueryToken, i int) exclusionStep {
 			return exclusionStep{end: true}
 		}
 	}
-	if i > 0 && tokens[i-1].clauseID == tokens[i].clauseID && exclusionPhrases[tokens[i-1].norm+" "+word] {
-		return exclusionStep{end: true, excluded: !exclusionIsNegated(tokens, i-1)}
+	keepsOnly := func(marker string, start int) bool {
+		english, exception := exceptionMarkers[marker]
+		return exception && o.keepsOnly(tokens, start, english)
+	}
+	if i > 0 && tokens[i-1].clauseID == tokens[i].clauseID {
+		if phrase := tokens[i-1].norm + " " + word; exclusionPhrases[phrase] {
+			return exclusionStep{end: true, excluded: !exclusionIsNegated(tokens, i-1) && !keepsOnly(phrase, i-1)}
+		}
 	}
 	scope := exclusionMarkers[word]
 	return exclusionStep{
-		scope:   scope,
-		negated: scope != 0 && exclusionIsNegated(tokens, i),
-		end:     objectBoundaries[word],
-		links:   objectLinkers[word],
-		breaks:  !transparentTokens[word],
+		scope: scope,
+		negated: scope != 0 && (exclusionIsNegated(tokens, i) || keepsOnly(word, i) ||
+			scope == scopeComplement && o.requiresUse(tokens, i)),
+		end:    objectBoundaries[word],
+		links:  objectLinkers[word],
+		breaks: !transparentTokens[word],
 	}
+}
+
+// trackNegator keeps the negator that governs the present request.
+func (o *exclusionObject) trackNegator(tokens []entityQueryToken, i int) {
+	word, previous := tokens[i].norm, ""
+	if i > o.clause {
+		previous = tokens[i-1].norm
+	}
+	switch {
+	case negates(tokens, i):
+		if !o.subordinate {
+			o.negator, o.distance = i, 0
+		}
+	case requestLinks[word],
+		requestVerbs[word] && previous != "" && !negates(tokens, i-1) && !continuesRequest(previous):
+		o.negator, o.subordinate = -1, false
+	case subordinators[word], clauseWords[word] && previous != "" && previous != "por":
+		o.negator, o.subordinate = -1, true
+	case word == "without" || word == "sin":
+		// A verb and its object fit in between. More words are another request,
+		// as in "do not write tables translate without".
+		if o.distance > 2 {
+			o.negator = -1
+		}
+	case word == "any" || word == "anything" || word == "anyone":
+		// Only the verb fits in between: "do not consult anything".
+		if o.distance > 1 {
+			o.negator = -1
+		}
+	case o.negator >= o.clause && !isFunctionWord(word) && exclusionMarkers[word] == 0:
+		o.distance++
+	}
+}
+
+func negates(tokens []entityQueryToken, i int) bool {
+	word := tokens[i].norm
+	return isNegator(word) && !startsNotOnly(tokens, i) || emptyWords[word] || word == "nunca" || word == "jamas"
+}
+
+// continuesRequest reports the words before a verb or noun that belongs to the
+// request before it: "do not try to answer", "do not give an answer".
+func continuesRequest(word string) bool {
+	return word == "to" || isAuxiliary(word) || isPredicateModifier(word) || predicateLeads[word] ||
+		determiners[word] || transparentTokens[word]
+}
+
+// excluded reports whether the word before the object excludes a name at end.
+func (o *exclusionObject) excluded(tokens []entityQueryToken, end int) bool {
+	g := o.start - 1
+	if g < o.clause {
+		return false
+	}
+	// word returns a word of the clause before the object.
+	word := func(i int) string {
+		if i < o.clause {
+			return ""
+		}
+		return tokens[i].norm
+	}
+	first := ""
+	if o.start < end {
+		first = tokens[o.start].norm
+	}
+	if first == "one" {
+		return false // "not one of" and "all but one of" count parts of the name
+	}
+	linked := objectLinkers[first]
+	governor := tokens[g].norm
+	switch governor {
+	case "not", "no":
+		if !objectStarts[governor][first] {
+			return false
+		}
+		if !linked {
+			return o.contrasts(tokens, g)
+		}
+		// "Not in" needs an earlier statement to contrast with.
+		return !o.why && (o.coordinated(tokens, g) || g == o.clause && g > 0)
+	case "counting":
+		return word(g-1) == "not" && !linked && o.contrasts(tokens, g-1)
+	case "but":
+		return wholeWords[word(g-1)] && !linked
+	case "menos":
+		// After a comma, "menos texto del" compares amounts.
+		whole := o.whole || g == o.clause && g > 0 && !isDocumentWord(first)
+		return whole && !linked && word(g-1) != "al" && word(g-1) != "o"
+	case "aside":
+		verb := word(g - 1)
+		return verb == "leaving" ||
+			first == "from" && verb != "set" && verb != "put" && !o.keepsOnly(tokens, g, true)
+	case "aparte":
+		return (first == "de" || first == "del") && !o.keepsOnly(tokens, g, false)
+	case "fuera":
+		return first == "del" && !o.keepsOnly(tokens, g, false)
+	case "vez":
+		return word(g-1) == "en" && (first == "de" || first == "del")
+	case "exception":
+		return first == "of" && word(g-1) == "the" && word(g-2) == "with" && !o.keepsOnly(tokens, g-2, true)
+	case "excepcion":
+		lead := g - 1
+		if word(lead) == "la" {
+			lead--
+		}
+		return (first == "de" || first == "del") && (word(lead) == "a" || word(lead) == "con") &&
+			!o.keepsOnly(tokens, lead, false)
+	}
+
+	// A negated request, or "without", with a verb that uses a source.
+	verb := g
+	account := governor == "cuenta" && word(g-1) == "en" && accountVerbs[word(g-2)]
+	if account {
+		verb = g - 2
+	}
+	negator := word(verb - 1)
+	prepositional, consults := consultVerbs[negator][governor]
+	if linked && !prepositional {
+		return false
+	}
+	switch negator {
+	case "without", "sin":
+		return (account || consults) && !isPredicateModifier(word(verb-2)) && !o.requiresUse(tokens, verb-1)
+	case "not":
+		return consults && word(verb-2) == "do" && o.requests(tokens, verb-2)
+	case "never":
+		return consults && o.requests(tokens, verb-1)
+	case "no":
+		// "No usar" at the start of a query can be the subject of a question.
+		infinitive := strings.HasSuffix(word(verb), "ar") || strings.HasSuffix(word(verb), "er")
+		return (account || consults) && (!infinitive || verb-1 > 0) && o.requests(tokens, verb-1)
+	}
+	return false
+}
+
+// keepsOnly reports whether the words before an exception at i leave only the
+// name: "nothing aside from", "do not use any source except".
+func (o *exclusionObject) keepsOnly(tokens []entityQueryToken, i int, english bool) bool {
+	opener := tokens[o.clause].norm
+	if i > o.clause {
+		// "Is there nothing besides" and "no hay nada aparte de" ask for others.
+		next := tokens[o.clause+1].norm
+		if leadsPredicate(opener) && (opener != "do" || next != "not") || opener == "no" && next == "hay" {
+			return false
+		}
+	}
+	i--
+	if i > 0 && (tokens[i].norm == "else" || tokens[i].norm == "mas") {
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	word := tokens[i].norm
+	negated := o.negator >= 0 && o.negator < i && tokens[o.negator].clauseID == tokens[i].clauseID
+	if emptyWords[word] || negated && (word == "anything" || word == "anyone") {
+		return true
+	}
+	if i == 0 || tokens[i-1].clauseID != tokens[i].clauseID {
+		return false
+	}
+	switch tokens[i-1].norm {
+	case "any":
+		return negated
+	case "ningun", "ninguna":
+		return true
+	case "no":
+		return english // before a Spanish exception it can negate a verb
+	}
+	return false
+}
+
+// requiresUse reports whether an earlier negator turns "without" at i into a
+// requirement: "do not answer without using".
+func (o *exclusionObject) requiresUse(tokens []entityQueryToken, i int) bool {
+	if exclusionIsNegated(tokens, i) {
+		return true
+	}
+	if o.negator < o.clause || o.negator >= i {
+		return false
+	}
+	if i+1 < len(tokens) && tokens[i+1].clauseID == tokens[i].clauseID {
+		switch tokens[i+1].norm {
+		case "counting", "contar":
+			return false // a remark about the scope, whatever the verb is
+		case "including", "incluir", "considering", "considerar", "taking", "tener", "tomar":
+			return !o.asks || o.asksWhy // the same remark in a question
+		}
+	}
+	return true
+}
+
+// contrasts reports whether the negator at i sets its object against an earlier
+// statement. Otherwise it negates a verb: "is the limit not the one from".
+func (o *exclusionObject) contrasts(tokens []entityQueryToken, i int) bool {
+	if o.asksWhy {
+		return false
+	}
+	if i == o.clause || o.coordinated(tokens, i) {
+		return true
+	}
+	lead := tokens[i-1].norm
+	if coordinators[lead] || leadsPredicate(lead) || predicateLeads[lead] || clauseWords[lead] || isPredicateModifier(lead) {
+		return false
+	}
+	switch opener := tokens[o.clause].norm; opener {
+	case "when", "where", "if", "whether", "while", "since", "si", "cuando", "donde", "como":
+		return false
+	case "how":
+		return !leadsPredicate(tokens[o.clause+1].norm)
+	default:
+		return !leadsPredicate(opener)
+	}
+}
+
+// requests reports whether a negated verb that starts at i is a request.
+func (o *exclusionObject) requests(tokens []entityQueryToken, i int) bool {
+	if i == o.clause {
+		return true
+	}
+	lead := tokens[i-1].norm
+	return lead == "please" || lead == "favor" || o.coordinated(tokens, i) && !o.asks
+}
+
+// coordinated reports whether the word at i follows "but" or "and" after an
+// earlier statement. At the start of a query, "and not in" asks about the name.
+func (o *exclusionObject) coordinated(tokens []entityQueryToken, i int) bool {
+	return i-1 > 0 && i > o.clause && coordinators[tokens[i-1].norm]
 }
 
 func extractNamedEntityPhrases(text string) []string {

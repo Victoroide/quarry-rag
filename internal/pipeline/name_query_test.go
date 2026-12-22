@@ -13,7 +13,8 @@ import (
 func TestNameChecksAreReusedAcrossDocuments(t *testing.T) {
 	names := strings.Fields("Cedar Archive North Station Manual 11 13 B C de")
 	others := strings.Fields("not never the excluding without except excluded included include including " +
-		"from of in is been isn't only already other than open badge , . ?")
+		"from of in is been isn't only already other than open badge , . ? " +
+		"but and one do use counting why no el sin contar menos todos")
 	// A fixed sequence keeps the generated queries the same in every run.
 	state := 865
 	pick := func(n int) int {
