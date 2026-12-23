@@ -24,6 +24,27 @@ func TestChunkStageProducesFeasibleExactProfilePartition(t *testing.T) {
 	}
 }
 
+func TestChunkStageReadsTablesAndPagesOnlyInText(t *testing.T) {
+	const text = "Article\tAmount\tPrice\nScrew\t\t15\nNut\t1\t2\n\n<ol>\n<li>Step</li>\n</ol>"
+	const shown, extracted = "Article Amount Price Screw | 15 Nut 1 2\n\n1. Step", "Article Amount Price Screw 15 Nut 1 2\n\nStep"
+	for fileType, want := range map[string]string{"": shown, "text": shown, "pdf": extracted, "docx": extracted, "doc": extracted} {
+		for _, boundaries := range []bool{false, true} {
+			ic := NewIngestContext("doc", text, nil)
+			if fileType != "" {
+				ic.FileType = &fileType
+			}
+			require.NoError(t, NewChunkStage(chunker.NewChunker(512, 0)).WithSourceLineBoundaries(boundaries).Run(t.Context(), ic))
+			require.Len(t, ic.Chunks, 1)
+			require.Equal(t, want, ic.Chunks[0].Text, fileType)
+		}
+	}
+	const code = "<!DOCTYPE html><p>This example hides a word</p><div hidden>Hello</div>"
+	ic := NewIngestContext("doc", code, nil)
+	ic.LayoutSections = []domain.LayoutSection{{Text: code, Page: 1}}
+	require.NoError(t, NewChunkStage(chunker.NewChunker(512, 0)).Run(t.Context(), ic))
+	require.Contains(t, ic.Chunks[0].Text, "Hello")
+}
+
 type concurrentIngestEmbedder struct{ active, peak atomic.Int32 }
 
 func (e *concurrentIngestEmbedder) Embed(ctx context.Context, _ string) ([]float32, error) {
