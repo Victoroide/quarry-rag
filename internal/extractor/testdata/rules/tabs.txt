@@ -1,0 +1,6 @@
+Article	Amount	Price	Tax
+Screw	100		15
+Nut	20	3	1
+
+Notes
+	indented	text
