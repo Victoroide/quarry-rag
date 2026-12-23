@@ -56,7 +56,7 @@ docker run -d \
   quarry-rag:local
 ```
 
-Docker kills a container ten seconds after `docker stop` unless told otherwise, and the service can need much longer to finish a job. `--stop-timeout 75` and the `stop_grace_period: 75s` of both Compose files cover the longest [shutdown](#graceful-shutdown) with the default drain delay and leave 10 seconds of room. Raise them when you raise `SHUTDOWN_DRAIN_DELAY`.
+By default Docker kills a container ten seconds after `docker stop`, which can interrupt a job. `--stop-timeout 75` and the `stop_grace_period: 75s` of both Compose files give the [shutdown](#graceful-shutdown) its time with the default drain delay, plus 10 seconds of room. Raise them by the same amount when you raise `SHUTDOWN_DRAIN_DELAY`.
 
 In a container, including one started from `docker-compose.yml`, leave [`SERVER_HOST`](configuration.md#environment-variables) empty. A set value stops Docker port publishing and the container health check from reaching the server.
 
@@ -79,9 +79,19 @@ Settings come from `.env.local`, passed with `--env-file`, and every name starts
 When the service does not become healthy, `up --wait` prints only that the container is unhealthy, and Docker keeps restarting it. Read the cause with `docker compose -f docker-compose.local.yml --env-file .env.local logs app`:
 
 - `missing required environment variables: [AWS_REGION]` means offline mode is off and a model name is empty. Set both names.
-- `SQLSTATE 28P01` means the password differs from the one the volume was created with. The database keeps its first password. Restore the old value, or run `down -v` to delete the volume and its data.
+- `SQLSTATE 28P01` means the password differs from the one the volume was created with. The database keeps its first password. Restore the old value, [change the password in the database](#change-the-database-password), or run `down -v` to delete the volume and every document.
 - `invalid connection URI` or `host name lookup failed` means the password has characters that a connection address does not allow. Use a hexadecimal password.
 - `RERANK_MODEL requires RERANK_BASE_URL`, `RERANK_API_KEY requires RERANK_BASE_URL` or `RERANK_MODEL must name a model` means the rerank settings are incomplete. Set the address and the model together; the key needs both.
+
+#### Change the database password
+
+Change the password in the running database first. Use a hexadecimal value, for example from `openssl rand -hex 24`:
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local exec db psql -U rag -d rag -c "ALTER USER rag PASSWORD '<new password>'"
+```
+
+Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait`. The documents stay in the volume. In offline mode, queries find nothing after this restart.
 
 ### Local Model Server
 
@@ -1211,7 +1221,11 @@ Three unauthenticated probe endpoints are exposed (see [Endpoints](api.md#endpoi
 
 ## Graceful Shutdown
 
-Set the termination grace period to at least `SHUTDOWN_DRAIN_DELAY + 60s`, which is 60 seconds with the default delay, so traffic removal, HTTP requests, the vector sweeper, worker completion, lease release and trace export settle before `SIGKILL`; no preStop hook is needed. Without the vector sweeper, which needs `VECTOR_STORE=pinecone`, `HOSTED_VECTOR_MANIFEST=true` and a nonzero `HOSTED_VECTOR_SWEEP_INTERVAL`, `SHUTDOWN_DRAIN_DELAY + 40s` is enough. See [Graceful Shutdown Sequence](architecture.md#graceful-shutdown-sequence).
+Set the termination grace period to at least `SHUTDOWN_DRAIN_DELAY + 60s`, which is 65 seconds with the default delay, so traffic removal, HTTP requests, the vector sweeper, worker completion, lease release and trace export settle before `SIGKILL`; no preStop hook is needed. Without the vector sweeper, which needs `VECTOR_STORE=pinecone`, `HOSTED_VECTOR_MANIFEST=true` and a nonzero `HOSTED_VECTOR_SWEEP_INTERVAL`, `SHUTDOWN_DRAIN_DELAY + 40s` is enough. See [Graceful Shutdown Sequence](architecture.md#graceful-shutdown-sequence).
+
+Two kinds of work can need longer: a document deletion, which may run for 60 seconds, and the removal of vectors when a document was deleted during its ingestion. Repeat a deletion that got no answer; the sweeper removes the vectors that are left.
+
+A server that is killed instead of stopped cannot release its lease. Its document stays `processing` until the lease ends, up to [`INGEST_LEASE`](configuration.md#environment-variables) (two minutes by default). Then a server claims the job again and the claim counts as one of `INGEST_MAX_ATTEMPTS`. A stop within the grace period finishes the job or releases its lease, and uses no attempt.
 
 ---
 

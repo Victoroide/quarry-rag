@@ -13,6 +13,8 @@ The API uses `Content-Type: application/json` by default. See [Streamed query an
 
 File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs. A refused file or query is logged at level `INFO`. Level `ERROR` is for failures of the service and for files that cannot be parsed or take too long.
 
+An unknown route returns `404` and an unsupported method on a known route returns `405` with an `Allow` header. Both bodies are plain text, not the JSON envelope.
+
 JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400. A value of the wrong type returns 400 with the field and what it accepts, such as `max_chunks must be an integer`, and an `answer_mode` that is not listed returns `answer_mode must be generated or evidence`. Neither message repeats the value.
 
 A body of `POST /ingest` or `POST /query` that is not complete within [`HTTP_READ_TIMEOUT`](configuration.md#environment-variables) returns 408 `timeout` with `request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT`. Nothing is stored, so the caller can send the body again. The time that an upload waits for a slot counts too. A body that is broken or ends early returns 400.
@@ -714,6 +716,8 @@ Optional query parameters:
 | `include_pdf_coverage` | bool | Send a single literal `true` to include recorded PDF coverage in each summary. Can be combined with `include_incarnation` |
 | `include_metadata` | bool | Send a single literal `true` to include the stored [metadata](#document-metadata) in each summary |
 | `limit` | int | Page size from 1 to 1000, or from 1 to 100 with `include_metadata` |
+
+Any other value of an `include_` option, such as `1` or `TRUE`, and a repeated option are ignored without an error.
 
 Without pagination parameters, PostgreSQL streams the full listing without buffering every row. The response writes `documents` before `count`; an empty listing is `{"documents":[],"count":0}`. If a stream fails after it begins, its JSON is incomplete; discard the partial result and retry. Stores without summary support retain the reference listing and return an empty array when no documents exist.
 
