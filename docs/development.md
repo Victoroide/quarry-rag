@@ -597,7 +597,7 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 
 #### Copy or compute
 
-- **Reuse**: Requires a recorded or attested source profile in the same embedding space and a retrievable, finite, nonzero vector of the declared dimension for the same document, position and text. Otherwise staging recomputes from stored chunks within `-max-embed-calls`.
+- **Reuse**: Requires a recorded or attested source profile in the same embedding space and a retrievable, finite, nonzero vector of the declared dimension for the same document, position and text. A target that was active before under the same profile also reuses its own vectors on these terms; if anything other than Quarry wrote to it, stage a new target instead. Otherwise staging recomputes from stored chunks within `-max-embed-calls`.
 - **Fetches and calls**: Oversized source fetch replies split rather than counting as unavailable; a single record exceeding the receive limit stops staging without using budget. Each charged Bedrock call uses one transport attempt. Attestation and model calls require the full profile to match the configured deployment. Document type and collection come from PostgreSQL.
 - **Pinecone identity**: Pinecone generations record the resolved physical host alongside the index name (displayed by inventory without opening the index). Credential rotation may keep the same host; reusing or replacing an index name at another host fails identity checks.
 - **Pinecone positions**: Records qualify for copy and coverage only when `chunk_index` is an explicit integer from `0` through `2147483647` matching PostgreSQL; invalid positions may need embedding budget. Rerun applied verification with the corrected command before activating a target staged with an older version.
@@ -605,6 +605,7 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 #### Bounds and cost
 
 - **Embedding budget and rate limits**: Staging stops before writing a document exceeding `-max-embed-calls`. When Bedrock or an OpenAI-compatible server limits the rate, staging waits as in [ingestion rate limits](deployment.md#openai-compatible-providers) and logs waits to stderr. Each refused request consumes `-max-embed-calls` (leave about one call per wait with `Retry-After`, or up to six per wait minute without it; running out stops with `embedding call budget`). Waits count against `-timeout` (roughly missing chunks divided by per-minute limit). Ending mid-document restages from chunk one.
+- **Oversized records**: A record above the Pinecone metadata limit of 40,960 bytes stops staging after its document was embedded, so with another model each further run pays for that document again; split or delete the document before you repeat the command.
 - **Inventory truncation**: Inventory reports `truncated` when eligible documents remain past `-max-documents`. `chunks`, `plan`, inconsistent, tagged and manifested document counts, and current/stale/missing checkpoint counts cover scanned documents; other document counts, `text_bytes` and orphaned-checkpoint count cover the whole corpus.
 - **Cursors and verification**: Continue staging with `-after` set to `next_after`, and pass `next_prune_after` to `-prune-after` during the same freeze if the frozen rollback key scan stopped. Verification must fit within one invocation.
 

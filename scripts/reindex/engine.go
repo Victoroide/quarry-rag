@@ -61,6 +61,16 @@ func decideCopy(source *domain.EmbeddingProfile, target domain.EmbeddingProfile)
 	return true, "", nil
 }
 
+// targetVectorsReusable reports whether the vectors in the target itself are
+// proven to come from profile. A vector record does not name its model, so the
+// proof is the generation: it owns the physical target alone, records one
+// profile for good, and was either verified as a whole before it became active
+// or attested by the operator. A target that was never active can hold foreign
+// vectors.
+func targetVectorsReusable(row *pgstore.Generation, profile domain.EmbeddingProfile) bool {
+	return row != nil && row.EverActive && row.Profile.Hash() == profile.Hash()
+}
+
 // deleteBatch bounds the keys of one deletion request on every store.
 const deleteBatch = 1000
 
@@ -108,10 +118,13 @@ type stager struct {
 	taggedTarget bool
 	// copyFromTagged is the same property of the store that copyFrom reads.
 	copyFromTagged bool
-	// copyFrom serves reusable vectors; nil forces every vector to be computed.
+	// copyFrom serves reusable vectors; nil forces every vector to be computed
+	// unless the target already holds it.
 	copyFrom vectorReader
-	embed    domain.EmbeddingProvider
-	calls    int
+	// reuseTarget permits reuse of the vectors that the target itself holds.
+	reuseTarget bool
+	embed       domain.EmbeddingProvider
+	calls       int
 }
 
 func validVector(v []float32, dimensions int) error {
@@ -329,10 +342,11 @@ func (s *stager) deleteKeys(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// vectors returns the document's chunks with target vectors. A source vector
-// is reused only when it is valid, belongs to the same chunk text and the
-// source profile is proven identical to the target's; everything else is
-// computed from the stored text within the embedding call budget.
+// vectors returns the document's chunks with target vectors. A vector of the
+// source, or else of the target itself, is reused only when it is valid, belongs
+// to the same chunk text and its profile is proven identical to the target's;
+// everything else is computed from the stored text within the embedding call
+// budget.
 func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (chunks []domain.Chunk, copied, embedded int, err error) {
 	chunks = make([]domain.Chunk, len(snap.Chunks))
 	var reusable map[string]domain.Chunk
@@ -383,6 +397,12 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 		}
 		missing = append(missing, i)
 	}
+	if s.reuseTarget && len(missing) > 0 {
+		if missing, err = s.reuseTargetVectors(ctx, snap, chunks, missing); err != nil {
+			return nil, 0, 0, err
+		}
+		copied = len(chunks) - len(missing)
+	}
 	if len(missing) == 0 {
 		return chunks, copied, 0, nil
 	}
@@ -420,6 +440,34 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 		k, idle = k+1, 0
 	}
 	return chunks, copied, embedded, nil
+}
+
+// reuseTargetVectors fills in the missing chunks whose vector the target already
+// holds and returns the others. Only the vector is taken: labels and layout come
+// from PostgreSQL, so a record that differs there is repaired by the write.
+func (s *stager) reuseTargetVectors(ctx context.Context, snap *pgstore.DocumentSnapshot, chunks []domain.Chunk, missing []int) ([]int, error) {
+	keys := make([]string, len(missing))
+	for k, i := range missing {
+		key, err := vectorKey(s.taggedTarget, snap.DocumentRevision, snap.Chunks[i])
+		if err != nil {
+			return nil, err
+		}
+		keys[k] = key
+	}
+	held, err := fetchAll(ctx, s.target, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the target's own vectors: %w", err)
+	}
+	var left []int
+	for k, i := range missing {
+		record, ok := held[keys[k]]
+		if !sourceIdentityMatches(s.taggedTarget, snap, snap.Chunks[i], record, ok) || validVector(record.Embedding, s.profile.Dimensions) != nil {
+			left = append(left, i)
+			continue
+		}
+		chunks[i].Embedding = record.Embedding
+	}
+	return left, nil
 }
 
 // sleep waits for d or until ctx ends.

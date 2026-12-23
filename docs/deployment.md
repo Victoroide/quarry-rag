@@ -571,6 +571,8 @@ Changing only the chat model reuses existing vectors when the embedding model an
 
 Keep the old target for rollback. Post-thaw writes exist only in the new target, so catch the old target up before switching back: freeze for the old generation, stage (frozen catch-up prunes stale retired-target keys against PostgreSQL), verify, activate and redeploy the old settings. For tagged corpora, keep upgraded binaries and current metadata during rollback so readers verify the published attempt and cleanup resumes receipts. For an unattested legacy source, keep the original target intact and prepare a separate rollback generation with a known profile if you need to return to the previous serving encoder.
 
+**Cost of switching back**: Staging reuses the vectors that the old target still holds for unchanged chunks. It embeds all others while writes are paused, mainly documents added or changed since the switch, so set `-max-embed-calls` for them. The upper bound in inventory also counts the chunks that are reused.
+
 #### Recover open deletion receipts
 
 Clear open receipts blocking freeze or activation without bypassing the freeze:

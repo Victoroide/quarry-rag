@@ -134,6 +134,7 @@ func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile dom
 		}
 		s.retired = d.pg
 	}
+	s.reuseTarget = targetVectorsReusable(row, profile)
 	if p.store == "postgres" {
 		target, closeTarget, _, openErr := d.openBound(ctx, spec, "")
 		if openErr != nil {
