@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -24,6 +25,8 @@ const (
 	markdownMaxTableCellChars = 160
 	markdownMaxTableColumns   = 4
 )
+
+var mermaidCharacterCode = regexp.MustCompile(`#\w+;`)
 
 type markdownShapeIssue struct {
 	line    int
@@ -76,7 +79,12 @@ func checkMarkdownShape(source []byte, isChangelog bool) []markdownShapeIssue {
 
 func walkMarkdownShape(node ast.Node, source []byte, lineStarts []int, releasedOnly bool, issues *[]markdownShapeIssue) {
 	switch n := node.(type) {
-	case *ast.HTMLBlock, *ast.FencedCodeBlock, *ast.CodeBlock:
+	case *ast.FencedCodeBlock:
+		if string(n.Language(source)) == "mermaid" {
+			checkMermaidStatements(n, source, lineStarts, issues)
+		}
+		return
+	case *ast.HTMLBlock, *ast.CodeBlock:
 		return
 	case *ast.Paragraph:
 		checkBlockLineBreaks(n, "paragraph", source, lineStarts, issues)
@@ -142,6 +150,21 @@ func walkMarkdownShape(node ast.Node, source []byte, lineStarts []int, releasedO
 
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
 		walkMarkdownShape(child, source, lineStarts, releasedOnly, issues)
+	}
+}
+
+// checkMermaidStatements refuses a semicolon in the text of a diagram. Mermaid ends
+// a statement there, and the diagram is not shown. A character code such as "#59;"
+// is allowed.
+func checkMermaidStatements(block *ast.FencedCodeBlock, source []byte, lineStarts []int, issues *[]markdownShapeIssue) {
+	for i := range block.Lines().Len() {
+		segment := block.Lines().At(i)
+		if bytes.Contains(mermaidCharacterCode.ReplaceAll(segment.Value(source), nil), []byte(";")) {
+			*issues = append(*issues, markdownShapeIssue{
+				line:    sort.SearchInts(lineStarts, segment.Start+1),
+				message: "Mermaid diagram has a semicolon, which ends a statement (write two sentences or #59;)",
+			})
+		}
 	}
 }
 
@@ -473,6 +496,15 @@ func TestCheckMarkdownShape(t *testing.T) {
 	t.Run("nested list and code block do not count toward parent list item", func(t *testing.T) {
 		doc := "- " + repeatWords(50) + "\n  - " + repeatWords(50) + "\n\n  ```text\n  " + repeatWords(120) + "\n  ```\n"
 		require.Empty(t, checkMarkdownShape([]byte(doc), false))
+	})
+
+	t.Run("semicolon in a mermaid diagram", func(t *testing.T) {
+		doc := "Text.\n\n```mermaid\nsequenceDiagram\n    A->>B: One#59; two\n    Note over A: One; two\n```\n"
+		issues := checkMarkdownShape([]byte(doc), false)
+		require.Len(t, issues, 1)
+		require.Equal(t, 6, issues[0].line)
+		require.Contains(t, issues[0].message, "semicolon")
+		require.Empty(t, checkMarkdownShape([]byte("```sh\na; b\n```\n"), false))
 	})
 
 	t.Run("table cell character limit at and above", func(t *testing.T) {
