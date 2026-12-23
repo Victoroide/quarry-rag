@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net"
 	"net/url"
@@ -84,16 +83,20 @@ func ingestionResult(response *client.IngestResponse, err error, documentID, adv
 	return nil, ingestionError{err, advice}
 }
 
-// outcomeUnknown reports whether the service may have acted on a failed request:
-// the request may have been sent, and no complete answer arrived.
+// outcomeUnknown reports whether the service may have accepted the document of a
+// failed ingestion. It names the failures in which nothing was accepted, so an
+// error that it does not know counts as unknown.
 func outcomeUnknown(err error) bool {
-	var transportErr *url.Error
+	var apiErr *client.APIError
 	var networkErr *net.OpError
 	var certificateErr *tls.CertificateVerificationError
-	if errors.As(err, &certificateErr) || errors.As(err, &networkErr) && (networkErr.Op == "dial" || networkErr.Op == "proxyconnect") {
+	switch {
+	case errors.As(err, &apiErr), errors.Is(err, client.ErrSubjectCredential), errors.As(err, &certificateErr):
 		return false
+	case errors.As(err, &networkErr):
+		return networkErr.Op != "dial" && networkErr.Op != "proxyconnect"
 	}
-	return errors.As(err, &transportErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	return true
 }
 
 func addAPITool[In, Out any](s *mcp.Server, tool *mcp.Tool, token string, call func(context.Context, In) (Out, error)) {
