@@ -58,7 +58,7 @@ For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`)
 | `quarry_list_documents` | Optional collection, page limit, continuation cursor, `include_incarnation`, `include_index_visibility` and `include_pdf_coverage` | Document summaries including collection, `incarnation` when requested, and `next_after` |
 | `quarry_query` | Question, retrieval and answer modes, filters, chunk limit, and optional citation, file name, allowlist or [document set](api.md#document-sets) options | Answer, finish reason, mode, counts, token usage, scored evidence in `chunks`, and optional diagnostics or [citations](api.md#citation-support) |
 
-The `quarry_query` filters are document type and collection, and the allowlist holds document IDs. A null allowlist and an empty or null `document_set_id` are rejected without a request; omit the argument for a query without that restriction. A citation request can ask for code preservation and returns [citations and coverage](api.md#citation-support). The optional strict input count diagnostics are `count_method` and `model_input_tokens`. Entries in `chunks` have excerpt numbers, and the counts are chunk counts.
+The `quarry_query` filters are document type and collection, and the allowlist holds document IDs. A null allowlist and an empty or null `document_set_id` are rejected without a request; omit the argument for a query without that restriction. `max_chunks` is 0 to 100: a larger value is refused, and a value above the service maximum is capped to it. A citation request can ask for code preservation and returns [citations and coverage](api.md#citation-support). The optional strict input count diagnostics are `count_method` and `model_input_tokens`. Entries in `chunks` have excerpt numbers, and the counts are chunk counts.
 
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
@@ -107,7 +107,11 @@ Pass `client.WithAcceptLanguage` to `Query` to choose the language of the [no-ev
 
 `QueryStream` reads [streamed query answers](api.md#streamed-query-answers) and calls a function for each `Event` (`Type` and JSON `Data`) in order; returning an error cancels the request and returns that error. `WithAcceptLanguage` applies as for `Query`, and the client timeout covers the whole stream.
 
-JSON HTTP failures return `*client.APIError` with status, service error code, extraction code, request ID and retry guidance. An `error` event is passed to the callback and then returned as `*client.StreamError` with its category, message and request ID. Unknown event types are ignored; malformed events, events before `context`, duplicate `context` events, frames over 8 MiB and a stream that ends without `done` return errors.
+JSON HTTP failures return `*client.APIError` with status, service error code, extraction code, request ID and retry guidance. An `error` event is passed to the callback and then returned as `*client.StreamError` with its category, message and request ID. The text of both ends with the request ID, and the text of an `APIError` also with the extraction code, each only when it is a plain identifier, so that a log search finds the request.
+
+A response that arrives but cannot be read returns `*client.ResponseError`, which names the status, the media type and the request ID and never quotes the body. This covers a 200 that is not JSON, a stream with another content type, and malformed events, events before `context`, duplicate `context` events, frames over 8 MiB and a stream that ends without `done`. Unknown event types are ignored. `errors.Is` and `errors.As` reach the cause.
+
+A method that takes a document ID returns `client.ErrDocumentIDRequired` for an empty one, before it sends a request.
 
 The package does not log or retry requests. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload. `IngestFile` can return while the reader is still in use, so open the source again for a new attempt instead of rewinding it.
 
@@ -132,6 +136,8 @@ Set `DocumentOptions.IncludeMetadata` with `GetDocumentWithOptions`, or `ListOpt
 
 ## Troubleshooting
 
-Configuration and session failures are JSON records on stderr. Tool failures are returned in the tool result: the HTTP status and service message, the reason a file path was rejected, or `service unreachable` with its cause. Keep stdout connected directly to the protocol client; shell output mixed into that stream breaks the session. Configuration errors exit with status 2 before serving requests. If a tool fails, check that the HTTP service is running, the configured address includes any required path prefix and the service accepts the configured credential.
+Configuration and session failures are JSON records on stderr. Tool failures are returned in the tool result: the HTTP status and service message followed by the request ID, which names the request in the service logs; the status and content type of a response that could not be read; the reason a file path was rejected; or `service unreachable` with its cause.
+
+Keep stdout connected directly to the protocol client; shell output mixed into that stream breaks the session. Configuration errors exit with status 2 before serving requests. If a tool fails, check that the HTTP service is running, the configured address includes any required path prefix and the service accepts the configured credential.
 
 When ingestion returns `processing`, inspect the document status before querying it. Completion and hosted-index visibility follow the [service limitations](../README.md#limitations).

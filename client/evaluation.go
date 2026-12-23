@@ -19,6 +19,9 @@ func (c *Client) IngestEvaluationFixture(ctx context.Context, req IngestRequest,
 
 // GetEvaluationFixture looks up a receipt-qualified fixture revision.
 func (c *Client) GetEvaluationFixture(ctx context.Context, id string, opts ...RequestOption) (*DocumentIncarnationSummary, error) {
+	if err := requireDocumentID(id); err != nil {
+		return nil, err
+	}
 	var response DocumentIncarnationSummary
 	if err := c.jsonRequest(ctx, http.MethodGet, evaluationFixtures+"/"+url.PathEscape(id), nil, &response, opts...); err != nil {
 		return nil, err
@@ -28,6 +31,9 @@ func (c *Client) GetEvaluationFixture(ctx context.Context, id string, opts ...Re
 
 // DeleteEvaluationFixture deletes a receipt-qualified fixture revision.
 func (c *Client) DeleteEvaluationFixture(ctx context.Context, id string, opts ...RequestOption) (*DeleteResponse, error) {
+	if err := requireDocumentID(id); err != nil {
+		return nil, err
+	}
 	var response DeleteResponse
 	if err := c.jsonRequest(ctx, http.MethodDelete, evaluationFixtures+"/"+url.PathEscape(id), nil, &response, opts...); err != nil {
 		return nil, err

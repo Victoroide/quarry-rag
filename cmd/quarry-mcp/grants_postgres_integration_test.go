@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"testing"
 	"time"
@@ -240,6 +241,8 @@ func toolOutput[T any](t *testing.T, result mcp.CallToolResult) T {
 	return output
 }
 
+// requireToolError checks the text of a refusal by the service: the message,
+// then the ID of the request that the service sent back.
 func requireToolError(t *testing.T, result mcp.CallToolResult, want string) {
 	t.Helper()
 	require.True(t, result.IsError)
@@ -247,5 +250,5 @@ func requireToolError(t *testing.T, result mcp.CallToolResult, want string) {
 	require.Len(t, result.Content, 1)
 	text, ok := result.Content[0].(*mcp.TextContent)
 	require.True(t, ok)
-	require.Equal(t, want, text.Text)
+	require.Regexp(t, "^"+regexp.QuoteMeta(want)+` \(request [A-Za-z0-9._:-]{1,128}\)$`, text.Text)
 }

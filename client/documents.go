@@ -202,6 +202,9 @@ func (c *Client) getDocumentWithIncarnation(ctx context.Context, id string, proj
 }
 
 func (c *Client) readDocument(ctx context.Context, id string, response any, projections ...string) error {
+	if err := requireDocumentID(id); err != nil {
+		return err
+	}
 	path := "/documents/" + url.PathEscape(id)
 	query := url.Values{}
 	for _, projection := range projections {
@@ -215,11 +218,26 @@ func (c *Client) readDocument(ctx context.Context, id string, response any, proj
 
 // DeleteDocument removes a document and its stored chunks, vectors and original file.
 func (c *Client) DeleteDocument(ctx context.Context, id string) (*DeleteResponse, error) {
+	if err := requireDocumentID(id); err != nil {
+		return nil, err
+	}
 	var response DeleteResponse
 	if err := c.jsonRequest(ctx, http.MethodDelete, "/documents/"+url.PathEscape(id), nil, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
+}
+
+// ErrDocumentIDRequired reports an empty document ID. A request that carried it
+// would address the whole collection instead of one document, so the client
+// never sends one.
+var ErrDocumentIDRequired = errors.New("document ID is required")
+
+func requireDocumentID(id string) error {
+	if id == "" {
+		return ErrDocumentIDRequired
+	}
+	return nil
 }
 
 // ErrInvalidIncarnation reports an incarnation that is not one canonical UUID.
@@ -234,6 +252,9 @@ var ErrInvalidIncarnation = errors.New("incarnation must be one canonical UUID")
 // never repeats the request and never falls back to an ID-only deletion, so
 // send it only to a service that enforces the qualifier.
 func (c *Client) DeleteDocumentIncarnation(ctx context.Context, id, incarnation string) (*DeleteResponse, error) {
+	if err := requireDocumentID(id); err != nil {
+		return nil, err
+	}
 	canonical, err := canonicalIncarnation(incarnation)
 	if err != nil {
 		return nil, err
@@ -249,6 +270,9 @@ func (c *Client) DeleteDocumentIncarnation(ctx context.Context, id, incarnation 
 // ReleaseHeldOfflineDeletion replays and releases a held document deletion on
 // the offline service that owns the in-memory vector index.
 func (c *Client) ReleaseHeldOfflineDeletion(ctx context.Context, id, incarnation string) (*DeleteResponse, error) {
+	if err := requireDocumentID(id); err != nil {
+		return nil, err
+	}
 	canonical, err := canonicalIncarnation(incarnation)
 	if err != nil {
 		return nil, err
@@ -286,6 +310,9 @@ func canonicalIncarnation(value string) (string, error) {
 
 // DocumentFileURL retrieves a temporary download address without downloading the file.
 func (c *Client) DocumentFileURL(ctx context.Context, id string) (*FileURL, error) {
+	if err := requireDocumentID(id); err != nil {
+		return nil, err
+	}
 	var response FileURL
 	if err := c.jsonRequest(ctx, http.MethodGet, "/documents/"+url.PathEscape(id)+"/file", nil, &response); err != nil {
 		return nil, err
