@@ -2,10 +2,14 @@ package main
 
 import (
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/client"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,4 +66,26 @@ func TestOpenUploadExtensions(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 	}
+}
+
+// The client removes only the credentials that it sends. This one sends none,
+// so a removed token shows the work of the tool.
+func TestFileToolDoesNotReturnTheToken(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":"internal","message":"token synthetic-token failed"}`)
+	}))
+	defer s.Close()
+	api, err := client.New(s.URL)
+	require.NoError(t, err)
+	root := t.TempDir()
+	path := filepath.Join(root, "sample.txt")
+	syntheticFile(t, path)
+	server := mcp.NewServer(&mcp.Implementation{Name: "quarry", Version: "test"}, nil)
+	registerIngestFileTool(server, api, config{token: "synthetic-token", fileRoots: []string{root}})
+	result, err := connect(t, server).CallTool(t.Context(), &mcp.CallToolParams{Name: "quarry_ingest_file", Arguments: map[string]any{"path": path}})
+	require.NoError(t, err)
+	assert.True(t, result.IsError)
+	assert.Equal(t, "500 internal: token [redacted] failed", toolResultText(result))
 }

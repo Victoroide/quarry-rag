@@ -1,4 +1,4 @@
-package main
+package mcptools
 
 import (
 	"encoding/json"
@@ -12,7 +12,7 @@ import (
 )
 
 func TestQueryToolMaxChunksSchemaBounds(t *testing.T) {
-	cs, _, _ := newArgumentTestServer(t)
+	cs, _ := newArgumentTestServer(t)
 
 	listed, err := cs.ListTools(t.Context(), nil)
 	require.NoError(t, err)
@@ -46,7 +46,7 @@ func TestQueryToolMaxChunksSchemaBounds(t *testing.T) {
 }
 
 func TestQueryToolMaxChunksBounds(t *testing.T) {
-	cs, recorder, _ := newArgumentTestServer(t)
+	cs, recorder := newArgumentTestServer(t)
 
 	rejectValues := []string{
 		"-1",

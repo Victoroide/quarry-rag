@@ -1,0 +1,33 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+
+	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/mcptools"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// repeatFile is the advice after a file ingestion whose outcome is unknown.
+const repeatFile = "the service may have accepted the file. Look for its file_name and a recent created_at on every page of quarry_list_documents. If it is not there, ask the user before sending it again, because that can store a second copy"
+
+type fileInput struct {
+	Path       string                  `json:"path" jsonschema:"Absolute path of a .pdf, .docx, .doc, .txt, .md or .markdown file inside a configured root."`
+	DocType    string                  `json:"doc_type,omitempty" jsonschema:"Optional document type label."`
+	DocumentID string                  `json:"document_id,omitempty" jsonschema:"Optional document UUID. When omitted, the service applies its content deduplication policy, and a repeated call can store a second document. Outside grants mode, a new UUID that is kept for every attempt makes a repeated call safe. In grants mode, only the ID of your own document or of a reservation is accepted; any other gets 404 document not found."`
+	Metadata   mcptools.MetadataObject `json:"metadata,omitempty" jsonschema:"Optional JSON object stored with the document."`
+	Collection string                  `json:"collection,omitempty" jsonschema:"Optional collection label that scopes content deduplication. Omit or leave empty for the default collection."`
+}
+
+func registerIngestFileTool(s *mcp.Server, api *client.Client, cfg config) {
+	mcptools.AddTool(s, &mcp.Tool{Name: "quarry_ingest_file", Description: "Submit a document file from an allowed directory for asynchronous ingestion", Annotations: mcptools.IngestAnnotations()}, cfg.token, func(ctx context.Context, input fileInput) (*client.IngestResponse, error) {
+		file, err := openUpload(input.Path, cfg.fileRoots)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		response, err := api.IngestFile(ctx, client.FileUpload{Reader: file, Filename: filepath.Base(input.Path), DocType: input.DocType, DocumentID: input.DocumentID, Metadata: input.Metadata, Collection: input.Collection})
+		return mcptools.IngestionResult(response, err, input.DocumentID, repeatFile)
+	})
+}
