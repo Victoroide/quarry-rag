@@ -68,7 +68,7 @@ sequenceDiagram
     else Identity conflict or queue full
         Handler-->>Caller: 409 conflict or 503 queue
     end
-    Note over Handler,S3: Remove a new upload when acceptance does not use it; reclamation removes uploads left behind
+    Note over Handler,S3: Remove a new upload when acceptance does not use it. Reclamation removes uploads left behind
     Worker->>Postgres: Claim ready job or expired lease
     loop Until processing ends
         Worker->>Postgres: Renew lease every lease / 3
