@@ -1040,6 +1040,14 @@ components:
         overlap:
           type: number
           format: double
+        unmatched_numbers:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          items:
+            type: string
+            maxLength: 64
         support:
           $ref: '#/components/schemas/CitationSupport'
     CitationSupport:

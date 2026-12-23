@@ -307,6 +307,7 @@ func TestQueryToolCitations(t *testing.T) {
 		include                   bool
 	}{
 		{"requested", `[{"excerpt":1,"doc_id":"source","chunk_index":4,"offset":8,"verified":false,"overlap":0.25}]`, "", true},
+		{"unmatched numbers", `[{"excerpt":1,"doc_id":"source","chunk_index":4,"offset":8,"verified":true,"overlap":0.8,"unmatched_numbers":["9.7"]}]`, "", true},
 		{"support", `[{"excerpt":1,"doc_id":"source","chunk_index":4,"offset":8,"verified":false,"overlap":0.25,"support":{"status":"supported","method":"multilingual_nli_v1","version":"pinned","evidence":[1]}}]`, `{"sentences":2,"cited_sentences":1}`, true},
 		{"empty", `[]`, "", true},
 		{"default", "", "", false},
