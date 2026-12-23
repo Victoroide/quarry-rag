@@ -112,7 +112,7 @@ func TestQueryRejectsNilRequestOption(t *testing.T) {
 }
 
 func TestQueryCitationContract(t *testing.T) {
-	for _, citations := range []string{`[]`, `[{"excerpt":1,"doc_id":"source","chunk_index":4,"offset":8,"verified":false,"overlap":0.25}]`} {
+	for _, citations := range []string{`[]`, `[{"excerpt":1,"doc_id":"source","chunk_index":4,"offset":8,"verified":false,"overlap":0.25}]`, `[{"excerpt":1,"doc_id":"source","chunk_index":4,"offset":8,"verified":true,"overlap":0.8,"unmatched_numbers":["9.7","1,250"]}]`} {
 		t.Run(citations, func(t *testing.T) {
 			c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]json.RawMessage

@@ -458,7 +458,23 @@ Each `citations` entry contains:
 | `offset` | int | Zero-based Unicode code point index of the marker's `[` in the cleaned JSON answer or unchanged streamed answer; references in one list marker share the offset |
 | `overlap` | number | Fraction of distinct sentence tokens also found in the excerpt, rounded to two decimal places; zero for a sentence without tokens |
 | `support` | object | Optional [semantic assessment](#citation-support) of the sentence against its cited excerpts |
+| `unmatched_numbers` | array | Optional [numbers that the cited excerpt does not contain](#unmatched-numbers), as the answer writes them |
 | `verified` | bool | Whether the rounded lexical overlap is at least 0.30; this is not an entailment check |
+
+#### Unmatched numbers
+
+A wrong number changes one word of many, so a sentence with a wrong dose or amount can still have `verified: true`. `unmatched_numbers` lists such numbers and does not change `verified` or `overlap`. The field is present only when it lists at least one number, and it lists at most 32.
+
+- **Which numbers belong to a marker:** those between it and the previous marker of the sentence. Adjacent markers and the numbers of one list marker share them, and a number is listed only when none of these excerpts contains it. When adjacent markers repeat an excerpt, only its first citation has the list.
+- **Which text is searched:** the excerpt as the model received it. A number after the cut of a `truncated` excerpt is not contained.
+- **Same number:** `1,250`, `1.250` and `1250`; `4.70` and `4.7`; `5%` and `5 percent`; `2024-05-03` and `May 3, 2024`; `14:30` and `2:30 pm`; `10⁶` and `1,000,000`; a phone number with other spacing.
+- **More than one reading:** One matching reading is enough. `1,250` also matches 1.25, and an excerpt with `4,7` also matches 4 and 7. Seven or more digits also match inside a longer digit sequence. Month names are known in English and Spanish; with another month name, only day and year are compared.
+- **Listed as one number:** a date in digits, a time, a fraction, a power and a version. The two ends of a range are separate numbers.
+- **Not compared:** citation markers, a number at the start of a line with a period or parenthesis after it, as in a list (also the answer `42. [1]`), digits that follow a letter directly (`B12`, `CO2`, `USD50`) or that letters join to more digits (`14h30`), signs, also of a power, units with their powers, `am` and `pm`, a month written as a word, and numbers longer than 64 bytes.
+
+A listed number is not always wrong. A number that the excerpt writes as a word (`seven`), a computed sum, a rounded value, a converted unit, a fraction written as a decimal, a day and month in digits (`15/08` for 15 August) and a number that a line or page break divides are listed too. A number that is not listed is not always right: the excerpt can contain it in another place, for example when two numbers are swapped, and it can differ in something that is not compared.
+
+In the question sets of the repository, the field appeared in 0 of 1,740 correct answers that copy a sentence or write its numbers with other separators, spaces or dashes, and in 8,223 of 8,478 answers (97%) with one changed digit. It appeared in all 126 correct answers that write a number word of the excerpt in digits.
 
 #### Citations and code preservation
 

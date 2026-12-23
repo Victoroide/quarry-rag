@@ -75,13 +75,16 @@ type ScoredChunkResponse struct {
 
 // CitationResponse links an answer marker to an excerpt and its lexical check.
 type CitationResponse struct {
-	Excerpt    int              `json:"excerpt"`
-	DocID      string           `json:"doc_id"`
-	ChunkIndex int              `json:"chunk_index"`
-	Offset     int              `json:"offset"`
-	Verified   bool             `json:"verified"`
-	Overlap    float64          `json:"overlap"`
-	Support    *CitationSupport `json:"support,omitempty"`
+	Excerpt    int     `json:"excerpt"`
+	DocID      string  `json:"doc_id"`
+	ChunkIndex int     `json:"chunk_index"`
+	Offset     int     `json:"offset"`
+	Verified   bool    `json:"verified"`
+	Overlap    float64 `json:"overlap"`
+	// UnmatchedNumbers lists the numbers before the marker, as written, that no
+	// excerpt cited there contains. The field is absent when there are none.
+	UnmatchedNumbers []string         `json:"unmatched_numbers,omitempty"`
+	Support          *CitationSupport `json:"support,omitempty"`
 }
 
 // CitationSupport is the semantic assessment of a claim against its evidence.
@@ -111,7 +114,7 @@ type QueryResponse struct {
 func citationResponses(citations []pipeline.Citation) []CitationResponse {
 	out := make([]CitationResponse, 0, len(citations))
 	for _, c := range citations {
-		out = append(out, CitationResponse{Excerpt: c.Excerpt, DocID: string(c.DocumentID), ChunkIndex: c.ChunkIndex, Offset: c.Offset, Verified: c.Verified, Overlap: c.Overlap, Support: (*CitationSupport)(c.Support)})
+		out = append(out, CitationResponse{Excerpt: c.Excerpt, DocID: string(c.DocumentID), ChunkIndex: c.ChunkIndex, Offset: c.Offset, Verified: c.Verified, Overlap: c.Overlap, UnmatchedNumbers: c.UnmatchedNumbers, Support: (*CitationSupport)(c.Support)})
 	}
 	return out
 }
