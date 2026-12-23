@@ -28,6 +28,8 @@ type ledger interface {
 	CompleteGenerationDocument(ctx context.Context, generation, documentID, revision, incarnation string, chunkIDs []string, copied, embedded int) error
 	OrphanedGenerationDocuments(ctx context.Context, generation string, limit int) ([]pgstore.Checkpoint, error)
 	HasOrphanedGenerationDocuments(ctx context.Context, generation string) (bool, error)
+	CountMissingGenerationDocuments(ctx context.Context, generation string) (int, error)
+	ReopenGenerationDocuments(ctx context.Context, generation string, documentIDs []string) (int, error)
 	ForgetGenerationDocument(ctx context.Context, generation, documentID string) error
 }
 
@@ -101,11 +103,15 @@ type stageReport struct {
 	Embedded       int      `json:"embedded_chunks"`
 	Bytes          int64    `json:"staged_bytes"`
 	Complete       bool     `json:"complete"`
+	Missing        int      `json:"missing_documents,omitempty"`
+	NextStep       string   `json:"next_step,omitempty"`
 	Stopped        string   `json:"stopped,omitempty"`
 	NextAfter      string   `json:"next_after,omitempty"`
 	NextPruneAfter string   `json:"next_prune_after,omitempty"`
 	loadedChunks   int
 	loadedBytes    int64
+	// frozen is true when the writers were frozen for this generation before the run.
+	frozen bool
 }
 
 // errStop ends a run cleanly at a bound without staging a partial document.
@@ -124,6 +130,9 @@ type stager struct {
 	opts       options
 	fence      *pgstore.GenerationFence
 	retired    *pgstore.Client
+	// frozen is true when the writers are frozen for this generation, so that no
+	// document can arrive or change while the run reads the corpus.
+	frozen bool
 	// taggedTarget is true when the target stores revision-qualified hosted
 	// vector IDs: manifest keys with revision_id metadata, or tagged keys.
 	taggedTarget bool
@@ -156,7 +165,7 @@ func validVector(v []float32, dimensions int) error {
 }
 
 func (s *stager) run(ctx context.Context) (stageReport, error) {
-	rep := stageReport{Generation: s.generation, Inconsistent: []string{}, Unsupported: []string{}, Oversized: []string{}, NextAfter: s.opts.After, NextPruneAfter: s.opts.PruneAfter}
+	rep := stageReport{Generation: s.generation, Inconsistent: []string{}, Unsupported: []string{}, Oversized: []string{}, NextAfter: s.opts.After, NextPruneAfter: s.opts.PruneAfter, frozen: s.frozen}
 	for rep.Scanned < s.opts.MaxDocuments {
 		limit := min(s.opts.Page, s.opts.MaxDocuments-rep.Scanned)
 		page, err := s.corpus.DocumentRevisions(ctx, rep.NextAfter, limit)
@@ -174,6 +183,7 @@ func (s *stager) run(ctx context.Context) (stageReport, error) {
 		for _, rev := range page {
 			rep.Scanned++
 			cp := prior[rev.ID]
+			listed := rep.listed()
 			switch {
 			case rev.DeclaredChunks != rev.Chunks:
 				rep.Inconsistent = append(rep.Inconsistent, rev.ID)
@@ -185,6 +195,13 @@ func (s *stager) run(ctx context.Context) (stageReport, error) {
 				if stageErr := s.stageDocument(ctx, rev, cp.ChunkIDs, &rep); stageErr != nil {
 					stageErr = stopStage(&rep, fmt.Errorf("document %s: %w", rev.ID, stageErr))
 					return rep, stageErr
+				}
+			}
+			if cp.Complete && rep.listed() > listed {
+				// The checkpoint of an earlier run is not current for a document that
+				// this run lists, and a continued run must still count the document.
+				if _, reopenErr := s.ledger.ReopenGenerationDocuments(ctx, s.generation, []string{rev.ID}); reopenErr != nil {
+					return rep, reopenErr
 				}
 			}
 			rep.NextAfter = rev.ID
@@ -213,9 +230,39 @@ func (s *stager) run(ctx context.Context) (stageReport, error) {
 			return rep, err
 		}
 	}
+	// The lists above name the documents of this run only, and a run continued
+	// with -after never sees the documents before its cursor, nor those that
+	// arrived or changed while it ran. The ledger holds what the generation has.
+	missing, err := s.ledger.CountMissingGenerationDocuments(ctx, s.generation)
+	if err != nil {
+		return rep, fmt.Errorf("count the documents without a current checkpoint: %w", err)
+	}
 	rep.NextAfter = ""
-	rep.Complete = len(rep.Inconsistent) == 0 && len(rep.Unsupported) == 0 && len(rep.Oversized) == 0
+	rep.Missing = missing
+	rep.NextStep = rep.nextStep()
+	rep.Complete = missing == 0 && rep.listed() == 0
 	return rep, nil
+}
+
+// listed counts the documents that the run could not stage.
+func (r *stageReport) listed() int {
+	return len(r.Inconsistent) + len(r.Unsupported) + len(r.Oversized)
+}
+
+// nextStep names what brings the missing documents into the generation. A
+// document that the run lists stays missing until it is changed, and a service
+// that accepts documents can always add one behind the cursor.
+func (r *stageReport) nextStep() string {
+	const again = "run the command again without -after: it stages the missing documents or lists those it cannot stage"
+	switch {
+	case r.Missing == 0:
+		return ""
+	case r.listed() > 0:
+		return "repair, split or delete the documents that this report lists, then run the command again without -after"
+	case !r.frozen:
+		return "freeze the writers for this generation, then " + again
+	}
+	return again
 }
 
 func stopStage(rep *stageReport, err error) error {

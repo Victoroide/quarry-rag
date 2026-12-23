@@ -229,6 +229,8 @@ func TestSkippedDocumentsUseUpTheLoadBounds(t *testing.T) {
 			stage.After = big.ID
 			report, err = h.run(stage)
 			require.NoError(t, err)
+			require.Equal(t, false, report["complete"], "the run passed the skipped document at its cursor")
+			require.EqualValues(t, 1, report["missing_documents"])
 			require.EqualValues(t, 1, report["staged_documents"], "the next document fits on its own")
 		})
 	}

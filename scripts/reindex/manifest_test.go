@@ -86,6 +86,16 @@ func (*memoryManifestLedger) HasOrphanedGenerationDocuments(context.Context, str
 	return false, nil
 }
 
+// CountMissingGenerationDocuments answers for a corpus whose documents all have
+// a checkpoint here; the tests that need a missing document use the database.
+func (*memoryManifestLedger) CountMissingGenerationDocuments(context.Context, string) (int, error) {
+	return 0, nil
+}
+
+func (*memoryManifestLedger) ReopenGenerationDocuments(context.Context, string, []string) (int, error) {
+	return 0, nil
+}
+
 func (*memoryManifestLedger) ForgetGenerationDocument(context.Context, string, string) error {
 	return nil
 }

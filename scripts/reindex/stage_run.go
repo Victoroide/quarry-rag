@@ -25,6 +25,11 @@ func stageOutcome(rep stageReport, runErr error) error {
 	if len(rep.Oversized) > 0 {
 		return fmt.Errorf("%d documents have a vector record that the target cannot store; split or delete them, then run the command again", len(rep.Oversized))
 	}
+	// While the service accepts documents, one that arrived during the run is
+	// expected, and the catch-up under the freeze stages it.
+	if rep.Missing > 0 && rep.frozen {
+		return fmt.Errorf("%d documents have no current checkpoint; %s", rep.Missing, rep.NextStep)
+	}
 	return nil
 }
 
@@ -33,6 +38,9 @@ func stageReportWriteError(rep stageReport, err error) error {
 	fmt.Fprintf(&b, "generation %q staged %d documents and %d chunks and pruned %d documents", rep.Generation, rep.Staged, rep.Chunks, rep.Pruned)
 	if rep.Complete {
 		b.WriteString(", and staging is complete")
+	}
+	if rep.Missing > 0 {
+		fmt.Fprintf(&b, "; %d documents have no current checkpoint", rep.Missing)
 	}
 	if rep.Stopped != "" {
 		fmt.Fprintf(&b, "; stopped: %s", rep.Stopped)
@@ -120,12 +128,13 @@ func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile dom
 	if err != nil {
 		return err
 	}
+	state, err := d.pg.VectorState(ctx)
+	if err != nil {
+		return err
+	}
+	s.frozen = state.Frozen && state.FreezeGeneration == row.Name
 	if row.EverActive {
-		state, stateErr := d.pg.VectorState(ctx)
-		if stateErr != nil {
-			return stateErr
-		}
-		if !state.Frozen || state.FreezeGeneration != row.Name {
+		if !s.frozen {
 			return errors.New("freeze writers for the retired generation before rollback catch-up")
 		}
 		quiet, quietErr := d.pg.WriterQuiesce(ctx, opts.Quiesce)

@@ -1016,7 +1016,9 @@ func TestPostgresStageRejectsStaleCheckpointAfterTaggedPublication(t *testing.T)
 			s.opts.Batch = 1
 			report, err := s.run(ctx)
 			require.NoError(t, err)
-			require.True(t, report.Complete)
+			// A recreated UUID has a new incarnation, so the checkpoint of the old one is
+			// not current. A new attempt of the same incarnation is found by verification.
+			require.Equal(t, !replace, report.Complete)
 			current, err := f.pg.LoadDocumentSnapshotBounded(ctx, doc.ID, 2, 4096)
 			require.NoError(t, err)
 			require.NotEqual(t, before.Revision, current.Revision)
