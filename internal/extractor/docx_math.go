@@ -334,7 +334,7 @@ func (p *docxStoryParser) separateText(next []byte, begins bool) error {
 	gap := paragraph.openGap()
 	if begins && gap < docxGapWords && (string(next) == "_" || string(next) == "^") {
 		// Leading scripts would belong to any term before them.
-		if last := paragraph.last(); unicode.IsLetter(last) || unicode.IsDigit(last) || slices.Contains([]docxMathKind{docxMathClose, docxMathAccent, docxMathUnit}, docxMathKindOf(last)) {
+		if last := paragraph.last(); unicode.IsLetter(last) || unicode.IsDigit(last) || last == docxMathRing || slices.Contains([]docxMathKind{docxMathClose, docxMathAccent, docxMathUnit}, docxMathKindOf(last)) {
 			gap = docxGapWords
 		}
 	}
@@ -452,11 +452,14 @@ func (p *docxStoryParser) endMathPart(name string, depth int) error {
 	return nil
 }
 
-// docxMathAccentOf returns the text of a superscript that is a degree sign or holds only
-// primes, which stand high without "^", as in 90° and f′(x). Any other is empty.
+// docxMathRing is the sign that LaTeX writes for a degree, as in 90^\circ.
+const docxMathRing = '\u2218'
+
+// docxMathAccentOf returns the text of a superscript that is a degree sign or a ring or
+// holds only primes, which stand high without "^", as in 90° and f′(x). Any other is empty.
 func docxMathAccentOf(text string) string {
 	text = strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || isDOCXMathInvisible(r) })
-	if text == "°" || strings.Trim(text, "'’′″‴") == "" {
+	if text == "°" || text == string(docxMathRing) || strings.Trim(text, "'’′″‴") == "" {
 		return text
 	}
 	return ""
@@ -599,7 +602,8 @@ func (p *docxStoryParser) endMathScripts(name string, frame *docxMathFrame, piec
 	if frame.accent != "" {
 		piece.mixed = true
 		if part := p.openMathPart(); part != nil && piece.form == docxMathEmpty {
-			part.addText([]byte(frame.accent)) // It belongs to the text before it.
+			// It belongs to the text before it. A ring there is a degree sign, not an operator.
+			part.addText([]byte(strings.ReplaceAll(frame.accent, string(docxMathRing), "°")))
 		}
 	}
 	if !frame.sub && !frame.sup && name != "sPre" {

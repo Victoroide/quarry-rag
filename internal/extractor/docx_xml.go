@@ -448,6 +448,7 @@ type docxMathMark struct {
 	separator        string
 	character        rune
 	spaceAfterWord   bool
+	ofName           bool // Only if the argument starts with a name of several letters.
 	begins           bool // Its structure starts with it.
 }
 
@@ -559,7 +560,7 @@ func (p *docxStoryParser) writeText(run int, text []byte) error {
 		visible = bytes.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || isDOCXMathInvisible(r) })
 	}
 	if len(visible) > 0 {
-		if err := p.writeMathMarks(); err != nil {
+		if err := p.writeMathMarks(visible); err != nil {
 			return err
 		}
 		marked := paragraph.text.Len()
@@ -970,7 +971,7 @@ func (p *docxStoryParser) endMath(name string, depth int) error {
 			p.mathPendings--
 			return nil
 		}
-		if err := p.writeMathMarks(); err != nil {
+		if err := p.writeMathMarks(nil); err != nil {
 			return err
 		}
 	}
@@ -1128,6 +1129,10 @@ func (frame *docxMathFrame) mark(structure, argument string) docxMathMark {
 		if argument == "fName" {
 			return docxMathMark{spaceAfterWord: true}
 		}
+	case "limLow", "limUpp":
+		if argument == "e" {
+			return docxMathMark{spaceAfterWord: true, ofName: true} // 2 lim n→∞, but 2x n
+		}
 	}
 	if !frame.written {
 		return docxMathMark{}
@@ -1171,8 +1176,8 @@ func (p *docxStoryParser) dropMathMarks(depth int) {
 }
 
 // writeMathMarks writes the pending marks of the current paragraph. Marks of an
-// enclosing paragraph wait for that paragraph's own text.
-func (p *docxStoryParser) writeMathMarks() error {
+// enclosing paragraph wait for that paragraph's own text. next is the text after them.
+func (p *docxStoryParser) writeMathMarks(next []byte) error {
 	first := p.mathPendings
 	for first > 0 && p.mathPending[first-1].paragraph == len(p.paragraphs) {
 		first--
@@ -1180,7 +1185,7 @@ func (p *docxStoryParser) writeMathMarks() error {
 	paragraph := &p.paragraphs[len(p.paragraphs)-1]
 	for _, mark := range p.mathPending[first:p.mathPendings] {
 		separator := mark.separator
-		if mark.spaceAfterWord {
+		if mark.spaceAfterWord && (!mark.ofName || isDOCXMathName(next)) {
 			last := paragraph.lastVisible()
 			if unicode.IsLetter(last) || unicode.IsDigit(last) {
 				separator = " "
@@ -1207,6 +1212,13 @@ func (p *docxStoryParser) writeMathMarks() error {
 	}
 	p.mathPendings = first
 	return nil
+}
+
+// isDOCXMathName reports whether text starts with a name of several letters, such as lim.
+func isDOCXMathName(text []byte) bool {
+	first, size := utf8.DecodeRune(text)
+	second, _ := utf8.DecodeRune(text[size:])
+	return unicode.IsLetter(first) && unicode.IsLetter(second)
 }
 
 func (p *docxStoryParser) writeMathRune(value rune) error {
