@@ -590,3 +590,33 @@ func TestLateConfirmationDoesNotCountBecauseAnotherRequestCanStart(t *testing.T)
 		}
 	}
 }
+
+// A worker without manifests lost a tagged document during a request. The next one publishes a manifest, and then
+// the first gets its answer.
+func TestLateOutcomeOfATaggedAttemptAfterManifestPublication(t *testing.T) {
+	c := activatedDatabase(t)
+	c.EnableHostedVectorManifests(true)
+	for _, deletes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deletes %t", deletes), func(t *testing.T) {
+			ctx := t.Context()
+			id := acceptDocument(t, c, t.Name(), true, false).id
+			job, err := c.ClaimJob(ctx, "first", time.Minute, 5)
+			require.NoError(t, err)
+			var state string
+			err = confirmLate(ctx, t, c, *job, deletes, func() {
+				expireJobLeaseContext(ctx, t, c, id)
+				claimed, claimErr := c.ClaimJob(ctx, "next", time.Minute, 5)
+				require.NoError(t, claimErr)
+				require.NotNil(t, claimed)
+				next := persistManifestAttemptWithChunk(ctx, t, c, id, *claimed, uuid.NewString())
+				published, completeErr := c.CompleteJob(ctx, next.job, next.chunks(id, "text"), domain.IndexObservation{})
+				require.NoError(t, completeErr)
+				require.True(t, published)
+				requireSettledMutation(ctx, t, c, id, deletes)
+				state = publicationStateContext(ctx, t, c, id)
+			})
+			require.ErrorIs(t, err, domain.ErrJobNotOwned)
+			require.Equal(t, state, publicationState(t, c, id), "the late outcome changes nothing")
+		})
+	}
+}
