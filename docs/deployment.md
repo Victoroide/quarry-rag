@@ -62,21 +62,56 @@ By default Docker kills a container ten seconds after `docker stop`, which can i
 
 In a container, including one started from `docker-compose.yml`, leave [`SERVER_HOST`](configuration.md#environment-variables) empty. A set value stops Docker port publishing and the container health check from reaching the server.
 
-Restrict host reachability with `-p 127.0.0.1:8081:8081`. `docker-compose.yml` publishes port 8081 on every address of the host; write `127.0.0.1:8081:8081` under `ports` when only this machine needs it, as `docker-compose.local.yml` does. When you run the server directly on a host, set `SERVER_HOST=127.0.0.1` (or `::1`) to accept local connections only, especially in offline mode without service tokens. Releases before 0.5.0 ignore `SERVER_HOST` and listen on every interface. Before you go back to one, close the port in the host firewall, or run the release in a container with `-p 127.0.0.1:8081:8081`.
+`docker-compose.yml` publishes `SERVER_PORT` of the container on the same port of the host, 8081 when the setting is empty or missing. A `SERVER_PORT` exported in the shell wins over the one in `.env`, for the published port and for the server. With `docker run`, publish the port that `SERVER_PORT` names, for example `-p 9090:9090`.
+
+Restrict host reachability with `-p 127.0.0.1:8081:8081`. `docker-compose.yml` publishes the port on every address of the host; write `127.0.0.1:` before the two ports under `ports` when only this machine needs it, as `docker-compose.local.yml` does. When you run the server directly on a host, set `SERVER_HOST=127.0.0.1` (or `::1`) to accept local connections only, especially in offline mode without service tokens.
+
+An entry in `docker-compose.override.yml` is added to that list, and a second entry for the same port fails with `address already in use`; write `ports: !override` there to replace the list.
+
+Releases before 0.5.0 ignore `SERVER_HOST` and listen on every interface. Before you go back to one, close the port in the host firewall, or run the release in a container with `-p 127.0.0.1:8081:8081`.
+
+### Files that Settings Name
+
+These settings name a file that the image does not hold: `AUTHZ_JWKS_FILE`, `ROUTING_PROFILE_FILE`, `EMBEDDING_INPUT_PROFILE`, `CITATION_SUPPORT_CALIBRATION_FILE` and `NO_EVIDENCE_CATALOG_FILE`. An embedding input profile also names a tokenizer artifact, which the server looks for next to the profile unless the path is absolute. `DATABASE_URL` can name `sslrootcert`, `sslcert`, `sslkey` and `passfile` files. When a setting is in use, a missing or unreadable file stops the start.
+
+Put the files in one directory, mount it read-only, and write the path inside the container in the environment file. `docker compose up` merges `docker-compose.override.yml` with `docker-compose.yml`:
+
+```yaml
+services:
+  app:
+    volumes:
+      - ./settings:/etc/quarry:ro
+```
+
+In `.env`, the path is the one inside the container:
+
+```dotenv
+ROUTING_PROFILE_FILE=/etc/quarry/routing-profile.json
+```
+
+With `docker run`, add `-v "$PWD/settings:/etc/quarry:ro"`. The local stack does not read the override file by itself: write `QUARRY_ROUTING_PROFILE_FILE` in `.env.local` and add `-f docker-compose.override.yml` after `-f docker-compose.local.yml` in every command.
+
+Git and the image build ignore the directory `settings` and the override file. Keep private keys out of any other directory of the checkout, because the build copies it.
+
+The image runs as user `10001`. On Linux a bind mount keeps the owner and mode of the host, so a file of mode `0600` or a directory of mode `0700` that belongs to your own login is unreadable there; Docker Desktop for macOS shows the files as owned by the user of the container. Give the directory the mode `0755` and a file without secrets the mode `0444`, and give a private key the owner `10001:10001` and the mode `0400`.
+
+The server reads `AUTHZ_JWKS_FILE` again while it runs and refuses it when group or others can write it. Keep a copy of every file with the settings, as [What to Back Up](backup-restore.md#what-to-back-up) lists.
 
 ### Local Compose Stack
 
 [docker-compose.local.yml](../docker-compose.local.yml) runs the service with a digest-pinned PostgreSQL and pgvector image. The [README](../README.md#docker-execution) shows how to start it.
 
-Settings come from `.env.local`, passed with `--env-file`, and every name starts with `QUARRY_`. Variables exported in the shell for other tools therefore cannot change the stack, and `.env` is not read. The project name is `quarry-local`, so the stack shares no container, image or volume with `docker-compose.yml`.
+Settings come from `.env.local`, passed with `--env-file`. The stack passes every setting of [Configuration](configuration.md#environment-variables) under its name with the prefix `QUARRY_`: `QUARRY_QUERY_TIMEOUT` sets `QUERY_TIMEOUT`. `QUARRY_FAKE_MODE` is the one shorter name; it sets `GO_RAG_FAKE_MODE`. A name that does not match a setting, or has no prefix, is ignored. Variables exported in the shell for other tools therefore cannot change the stack, and `.env` is not read. The project name is `quarry-local`, so the stack shares no container, image or volume with `docker-compose.yml`.
 
 - `QUARRY_POSTGRES_PASSWORD` and `QUARRY_SERVICE_TOKEN` are required. The stack refuses to start when either is missing or empty.
 - `QUARRY_FAKE_MODE` defaults to `true`, which is offline mode.
-- `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither.
+- `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither. `QUARRY_LLM_PROVIDER` and `QUARRY_EMBEDDING_PROVIDER` name another provider.
 - `QUARRY_OPENAI_BASE_URL` defaults to port 11434 on the host, and `QUARRY_OPENAI_API_KEY` is empty by default.
 - `QUARRY_RERANK_BASE_URL`, `QUARRY_RERANK_MODEL` and `QUARRY_RERANK_API_KEY` are empty by default, which leaves [HTTP reranking](configuration.md#http-reranking) off. Set the address and the model together; the key is optional.
 - `QUARRY_EMBEDDING_DIMENSIONS` defaults to `1024`.
-- `QUARRY_OPENAI_EMBEDDING_BASE_URL` and `QUARRY_OPENAI_EMBEDDING_API_KEY` are empty by default, which sends embeddings to `QUARRY_OPENAI_BASE_URL`. An address needs `QUARRY_OPENAI_EMBEDDING_MODEL`, because the provider is `openai` only when that model is set; without it the service does not start.
+- `QUARRY_SERVER_PORT` defaults to `8081`. The stack publishes that port on `127.0.0.1` and asks it for the health check.
+- `QUARRY_VECTOR_STORE` and `QUARRY_DATABASE_URL` default to PostgreSQL and the `db` service of the stack.
+- `QUARRY_OPENAI_EMBEDDING_BASE_URL` and `QUARRY_OPENAI_EMBEDDING_API_KEY` are empty by default, which sends embeddings to `QUARRY_OPENAI_BASE_URL`. An address needs `QUARRY_OPENAI_EMBEDDING_MODEL`, because the `openai` provider needs a model; without it the service does not start.
 
 When the service does not become healthy, `up --wait` prints only that the container is unhealthy, and Docker keeps restarting it. Read the cause with `docker compose -f docker-compose.local.yml --env-file .env.local logs app`:
 
@@ -176,7 +211,7 @@ The stack keeps the defaults of `SYNTHESIS_CONTEXT_TOKENS` and `SYNTHESIS_MAX_OU
 
 **Warning:** The Ollama documentation states that its local API needs no authentication, and the API includes routes that pull, copy and delete models. Setting `OLLAMA_HOST` to an address beyond loopback, such as `0.0.0.0`, lets anyone who can reach the port run your models and change the model store; `SERVICE_TOKEN` protects only the service routes. Bind to the one address you need and keep the port off shared networks.
 
-- Ollama listens on `127.0.0.1:11434` unless `OLLAMA_HOST` says otherwise. The Compose stack reaches it through `host.docker.internal`, which the Compose file maps to the host; Docker Desktop on macOS connected to a server bound to loopback only.
+- Ollama listens on `127.0.0.1:11434` unless `OLLAMA_HOST` says otherwise. The Compose stack reaches it through `host.docker.internal`, which the Compose file maps to the host; on Docker Desktop for macOS the stack also reaches a server that is bound to loopback only.
 - On Docker Engine for Linux, the Docker documentation says `host-gateway` resolves by default to the IPv4 address of the default bridge. A server bound to loopback only does not listen there, so the stack cannot reach it until Ollama listens on an address the container can reach. This guide does not cover that setup.
 - A service started from source listens on every network interface of the machine on `SERVER_PORT` unless [`SERVER_HOST`](configuration.md#environment-variables) names one address. Set `SERVER_HOST=127.0.0.1` for local connections only; in a container leave it empty.
 

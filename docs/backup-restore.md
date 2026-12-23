@@ -11,7 +11,10 @@ PostgreSQL and the stored original files are the record. Back up both, together 
 | PostgreSQL database | Documents, chunk text, jobs, deletion receipts, grants, audit records, and the vectors with `VECTOR_STORE=postgres` | Everything; files alone carry no collection, metadata or grants |
 | PostgreSQL roles | Logins of the service and its operators | The restore stops at the first grant to a missing role |
 | Release | Version of the image and of the checkout | The database can be opened by a release that does not match it |
-| Settings and secrets | Environment variables, service tokens, `AUTHZ_JWKS_FILE`, embedding model, revision and chunk settings | The restored database refuses replicas with another vector store, index or recorded profile |
+| Settings and secrets | Environment variables, service tokens, embedding model, revision and chunk settings | The restored database refuses replicas with another vector store, index or recorded profile |
+| Files that settings name | Listed below the table | A replica stops at its start, after the step from which the old database cannot be used |
+
+The files that settings name are `AUTHZ_JWKS_FILE`, `ROUTING_PROFILE_FILE`, `EMBEDDING_INPUT_PROFILE` with the tokenizer artifact that its profile names, `CITATION_SUPPORT_CALIBRATION_FILE` and `NO_EVIDENCE_CATALOG_FILE`, and the files that `DATABASE_URL` names with `sslrootcert`, `sslcert`, `sslkey` and `passfile`. Neither the database nor the bucket holds them. The drill under [Practise the Restore](#practise-the-restore) reads the `EMBEDDING_INPUT_PROFILE` file as `profile.json`. [Files that Settings Name](deployment.md#files-that-settings-name) shows how a container gets them.
 
 A backup contains the text of all documents and, in grants mode, who may read them. Encrypt it and restrict access as you do for production.
 
@@ -107,7 +110,7 @@ Open a new shell for the restore, with these variables. The notes on `pool_` set
      aws s3 sync "s3://${BACKUP_BUCKET:?}" "s3://$S3_BUCKET"
    ```
 
-   If the new bucket is in another account, change `S3_EXPECTED_BUCKET_OWNER` too.
+   If the new bucket is in another account, change the `S3_EXPECTED_BUCKET_OWNER` setting of the service too.
 
 5. [Check the restored state](#check-the-restored-state).
 
@@ -117,7 +120,7 @@ Open a new shell for the restore, with these variables. The notes on `pool_` set
 
 7. [Compare the files](#compare-the-files).
 
-8. Start one replica with the settings of the old deployment and the new `DATABASE_URL` and `S3_BUCKET`, still without access for users. `GET /readyz` answers `{"status":"ready"}`. Wait until no document that was in work is `processing`, and check documents with status `failed`.
+8. Start one replica with the settings of the old deployment, the files that they name, and the new `DATABASE_URL` and `S3_BUCKET`, still without access for users. `GET /readyz` answers `{"status":"ready"}`. Wait until no document that was in work is `processing`, and check documents with status `failed`.
 
 9. With Pinecone, [check the index](#check-a-pinecone-index).
 

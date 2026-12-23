@@ -3,9 +3,14 @@ services:
     build:
       context: .
       target: runtime
+    # The server listens on SERVER_PORT, so the container port follows it. The
+    # entry below passes the value that this file publishes, so a variable
+    # exported in the shell cannot split the two.
     ports:
-      - "8081:8081"
+      - "${SERVER_PORT:-8081}:${SERVER_PORT:-8081}"
     env_file:
       - .env
+    environment:
+      SERVER_PORT: ${SERVER_PORT:-8081}
     restart: unless-stopped
     stop_grace_period: 75s
