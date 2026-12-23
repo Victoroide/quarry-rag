@@ -625,7 +625,7 @@ It then runs matched queries for a deterministic sample of `-sample-size` stored
 
 #### Freeze and activation
 
-- **`-freeze -apply -generation g2`**: Drains admitted work at admission, claim, deletion and maintenance barriers before recording the freeze, then waits until no live job lease or open deletion receipt remains and `-quiesce` has elapsed.
+- **`-freeze -apply -generation g2`**: Drains admitted work at admission, claim, deletion and maintenance barriers before recording the freeze, then waits until `-quiesce` has passed since the freeze and since the end of every job lease, and no uncommitted job change or open deletion receipt remains.
 - **Open deletion receipts**: Inventory, `-freeze -apply` timeouts, `-activate` previews and activation errors list up to 20 document IDs (`open_deletion_ids`, with `+<N> more` if truncated; inventory does not block live staging). See [Changing Models or Vector Stores](deployment.md#changing-models-or-vector-stores) for open deletion recovery.
 - **Applied verification**: Runs read-only checks and opens both targets first (failures preserve prior approval), then revokes prior approval before scanning. If a revoke or approval commit reply is lost, the command warns the change may have taken effect. Check `target.state` via inventory. Approval needs usable scoped baseline results per sampled query and a complete scan and sample under the same freeze. Rerun `-verify -apply` with the updated CLI under the same freeze if an earlier CLI recorded same-space approval.
 - **Activation**: `-activate -apply` requires current approval and an unchanged digest of eligible documents and revisions. Traffic switches when replicas start with `VECTOR_GENERATION` set to the new generation.

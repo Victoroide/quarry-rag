@@ -875,6 +875,23 @@ func TestCutoverAfterHostedManifestDrain(t *testing.T) {
 	}
 }
 
+func TestFreezeTimeoutNamesAnOpenTransaction(t *testing.T) {
+	f := newFixture(t)
+	h := newHarness(t, f, "postgres")
+	tx, err := f.pg.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = tx.Exec(t.Context(), `DELETE FROM ingest_jobs`)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	err = execute(ctx, h.deps, options{Generation: "g2", Freeze: true, Apply: true, Quiesce: 0}, &out, 10*time.Millisecond)
+	require.ErrorContains(t, err, "1 jobs running (1 with an open transaction), 0 deletions open; the freeze stays in force")
+	require.Contains(t, out.String(), `"uncommitted_jobs":1`)
+}
+
 func TestFreezeWaitsForRunningJobsAndTimesOut(t *testing.T) {
 	f := newFixture(t)
 	h := newHarness(t, f, "postgres")

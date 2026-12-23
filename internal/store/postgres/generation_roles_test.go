@@ -336,6 +336,35 @@ func TestReindexMaintenanceRoleWithDocumentedGrants(t *testing.T) {
 	}
 }
 
+func TestReindexMaintenanceRoleSeesAnOpenCompletion(t *testing.T) {
+	blocks := readPublishedReindexGrantBlocks(t)
+	owner, _ := vectorDatabase(t)
+	reindex, roleName := provisionReindexRole(t, owner)
+	ctx := t.Context()
+	grantExec(t, owner, replaceReindexRole(blocks.base, roleName, ""))
+	var version string
+	require.NoError(t, reindex.Pool.QueryRow(ctx, `SELECT current_setting('server_version')`).Scan(&version))
+	t.Logf("PostgreSQL %s", version)
+
+	id := jobsAccept(t, owner, "completed by another login")
+	job, err := owner.ClaimJob(ctx, "worker", time.Hour, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	verifiedGeneration(t, reindex, "g2", "digest")
+	expireJobLease(t, owner, id)
+	commit := openTransaction(ctx, t, owner.Pool.Config().ConnConfig, `DELETE FROM ingest_jobs`)
+
+	quiesce, err := reindex.WriterQuiesce(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, quiesce.UncommittedJobs)
+	readiness, err := reindex.ReadActivationReadiness(ctx, "g2", 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, readiness.Quiesce.RunningJobs)
+	require.ErrorContains(t, reindex.ActivateGeneration(ctx, "g2", "digest", 0), "1 with an open transaction")
+	commit()
+	require.NoError(t, reindex.ActivateGeneration(ctx, "g2", "digest", 0))
+}
+
 func TestReindexMaintenanceRoleUsesPrecreatedVectorTableWithoutSchemaCreate(t *testing.T) {
 	blocks := readPublishedReindexGrantBlocks(t)
 	owner, _ := vectorDatabase(t)

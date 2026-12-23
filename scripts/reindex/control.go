@@ -124,8 +124,8 @@ func (d deps) freeze(ctx context.Context, opts options, out io.Writer, poll time
 				if rep.Quiesce != nil {
 					last = *rep.Quiesce
 				}
-				timeoutErr := fmt.Errorf("writers did not quiesce within the timeout: %d jobs running, %d deletions open%s; the freeze stays in force",
-					last.RunningJobs, last.OpenDeletions, pgstore.FormatOpenDeletions(last.OpenDeletions, last.OpenDeletionIDs))
+				timeoutErr := fmt.Errorf("writers did not quiesce within the timeout: %d jobs running%s, %d deletions open%s; the freeze stays in force",
+					last.RunningJobs, pgstore.FormatUncommittedJobs(last.UncommittedJobs), last.OpenDeletions, pgstore.FormatOpenDeletions(last.OpenDeletions, last.OpenDeletionIDs))
 				if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
 					return freezeTimeoutReportWriteError(opts.Generation, timeoutErr, encodeErr)
 				}
@@ -201,7 +201,8 @@ func appendActivationQuiesceReasons(rep *controlReport, q pgstore.Quiesce, windo
 		rep.Reasons = append(rep.Reasons, fmt.Sprintf("the freeze is still settling; wait %s after freezing", window))
 	}
 	if q.RunningJobs > 0 {
-		rep.Reasons = append(rep.Reasons, fmt.Sprintf("%d in-flight jobs must finish before activation", q.RunningJobs))
+		rep.Reasons = append(rep.Reasons, fmt.Sprintf("%d in-flight jobs%s must finish before activation",
+			q.RunningJobs, pgstore.FormatUncommittedJobs(q.UncommittedJobs)))
 	}
 	if q.OpenDeletions > 0 {
 		rep.Reasons = append(rep.Reasons, fmt.Sprintf("%d open deletions%s must finish before activation",
