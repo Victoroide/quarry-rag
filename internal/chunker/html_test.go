@@ -365,6 +365,45 @@ func TestStripHTMLKeepsMarkdownAfterComparisons(t *testing.T) {
 	}
 }
 
+// An empty cell gets a "|" and loses the white space behind it, with its line breaks. The
+// tags are read in the text as it was, so a tag at the start of a line stays a tag
+// whether or not an empty cell stands before it, also in a Markdown quote, where a name
+// before a line break and ">" is text.
+func TestStripHTMLReadsTagsAtQuoteSignsAfterEmptyCells(t *testing.T) {
+	for _, tt := range []struct{ name, input, want string }{
+		{"heading cell", "> <td>\n<TH\n> 5 <td>6", "> | 5 6"},
+		{"cell", "> <td>\n<TD\n> 5 <td>6", "> | 5 6"},
+		{"empty cell with a slash", ">><td/>\n<TH\n>>", ">> | >"},
+		{"paragraph", "> <td/>\n<P\n> <td>6", "> |\n\n6"},
+		{"list item", "> <td/>\n<LI\n> <td>6", "> |\n\n6"},
+		{"several empty cells", "> <td>\n<td/>\n<td>  \n<TH\n> 5 <td>6", "> | | | 5 6"},
+		{"quote in a quote", "> > <td>\n<TH\n> > 5 <td>6", "> > | > 5 6"},
+		{"line ends of Windows", "> <td>\r\n<TH\r\n> 5 <td>6", "> | 5 6"},
+		{"after two cells", "> <td>\n<TH\n> 5 <td>\n<TH\n> 6", "> | 5 | 6"},
+		{"list after the cell", "> <td>\n<TH\n> <ol><li>x</li><li>y</li></ol> <td>6", "> |\n\n1. x\n\n2. y\n\n6"},
+		{"table in Markdown", "# Prices\n\n> <table><tr><td>\n<TH\n> 5</th></tr></table>", "# Prices\n\n>\n\n| 5"},
+		{"declared document", "<!DOCTYPE html>\n<p>> <td>\n<TH\n> 5 <td>6", "<!DOCTYPE html>\n\n> | 5 6"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := stripHTML(tt.input)
+			assert.NotContains(t, got, "<TH")
+			assert.NotContains(t, got, "<TD")
+			assert.NotContains(t, got, "<P")
+			assert.NotContains(t, got, "<LI")
+			assert.Equal(t, tt.want, textutil.NormalizeForIngest(got))
+		})
+	}
+	for _, tt := range []struct{ name, input string }{
+		{"name on the quote line", "> <td> <TH\n> 5 <td>6"},
+		{"quote after the cell", "<td>\n<td>a\n> if a <b\n> then c > 5"},
+		{"code after the cell", "> <td>\n```\n<TH\n>\n```\n<td>6"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Contains(t, stripHTML(tt.input), "<")
+		})
+	}
+}
+
 func TestStripHTMLRemovesTagsWithAttributes(t *testing.T) {
 	for _, tag := range []string{
 		"<iframe\n  src='x'\n\n  width=\"5\"\n\n  allowfullscreen>", "<td nowrap>", "<TD NOWRAP align=center>", "<p hidden>",

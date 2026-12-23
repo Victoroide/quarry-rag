@@ -27,7 +27,7 @@ func readTabLine(s string, start int) tabLine {
 }
 
 // markEmptyColumns writes "|" into each empty cell of a tab-separated table that a cell
-// with text follows in its line, as markEmptyCells does for HTML tables.
+// with text follows in its line, as emptyCells does for HTML tables.
 func markEmptyColumns(s string) string {
 	if !strings.Contains(s, "\t") || declaresHTML(s) {
 		return s

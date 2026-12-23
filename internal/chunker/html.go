@@ -114,13 +114,14 @@ func replaceElements(s string, contents contents, markup func(tag string) bool) 
 	if contents.equations {
 		s = writeEquations(s, markup)
 	}
-	if contents.cells {
-		s = markEmptyCells(s, contents.inputs, markup)
-	}
 	if contents.lists {
 		s = markListItems(s, markup)
 	}
-	return replaceTags(s, contents.closing, markup)
+	var marks []int
+	if contents.cells {
+		marks = emptyCells(s, contents.inputs, markup)
+	}
+	return replaceTags(s, contents.closing, markup, marks)
 }
 
 // declaresHTML reports whether s starts with an HTML doctype or an html element,
@@ -194,10 +195,13 @@ func isHiddenInput(tag string) bool {
 	return false
 }
 
-// markEmptyCells writes "|" into each empty table cell that a cell with text follows
-// in its row, so the later values do not move to the column before. A dash could be
-// read as a range or a minus sign. inputs tells that a hidden input leaves its cell empty.
-func markEmptyCells(s string, inputs bool, markup func(tag string) bool) string {
+// emptyCells returns the end of the opening tag of each empty table cell that a cell with
+// text follows in its row. replaceTags writes "|" there, so the later values do not move
+// to the column before. A dash could be read as a range or a minus sign. s is not changed
+// here: a mark removes the white space behind it, and a line break in that white space
+// decides whether a later "<" starts a tag in a Markdown quote. inputs tells that a hidden
+// input leaves its cell empty.
+func emptyCells(s string, inputs bool, markup func(tag string) bool) []int {
 	var marks []int
 	var row tableRow
 	var outer []tableRow // the rows around a table in a cell
@@ -248,19 +252,8 @@ func markEmptyCells(s string, inputs bool, markup func(tag string) bool) string 
 	for len(outer) > 0 {
 		closeTable()
 	}
-	if len(marks) == 0 {
-		return s
-	}
 	slices.Sort(marks) // the cells around a table are marked after those in it
-	var b strings.Builder
-	last = 0
-	for _, at := range marks {
-		b.WriteString(s[last:at])
-		b.WriteByte('|')
-		last = len(s) - len(strings.TrimLeftFunc(s[at:], unicode.IsSpace)) // blank lines would split the row
-	}
-	b.WriteString(s[last:])
-	return b.String()
+	return marks
 }
 
 // replaceTags replaces the tags that markup accepts, or all tags of a document that
@@ -268,9 +261,10 @@ func markEmptyCells(s string, inputs bool, markup func(tag string) bool) string 
 // sides apart: line breaks for the tag of a block or line break, a space for a cell
 // tag, a paragraph break for the tag of a section, and else the tagSeparator. All
 // tags are found in the text as it was. If some were replaced earlier, an unfinished
-// tag such as "a <b" would then reach a ">" in a later element. closed holds the names
-// of the closing tags.
-func replaceTags(s string, closed map[string]bool, markup func(tag string) bool) string {
+// tag such as "a <b" would then reach a ">" in a later element, and a "<" after a line
+// break could join a Markdown quote. closed holds the names of the closing tags. marks
+// are the ends of the tags behind which a "|" replaces the white space.
+func replaceTags(s string, closed map[string]bool, markup func(tag string) bool, marks []int) string {
 	var b strings.Builder
 	last := 0
 	script := byte(0) // '^' or '_' where a script starts, ' ' where one ends
@@ -304,13 +298,24 @@ func replaceTags(s string, closed map[string]bool, markup func(tag string) bool)
 			breaks = strings.Count(rest[len(word):], "\n")
 		}
 	}
+	marked := false // a "|" starts the next text
+	until := func(end int) string {
+		text := s[last:end]
+		if marked {
+			text, marked = "|"+strings.TrimLeftFunc(text, unicode.IsSpace), false // blank lines would split the row
+		}
+		return text
+	}
 	for loc := range elements(s, markup == nil) {
 		tag := s[loc[0]:loc[1]]
 		if markup != nil && !markup(tag) {
 			continue
 		}
-		write(s[last:loc[0]])
+		write(until(loc[0]))
 		last = loc[1]
+		if len(marks) > 0 && marks[0] == last {
+			marked, marks = true, marks[1:]
+		}
 		name, closing := tagName(tag)
 		switch name {
 		case "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "section", "article",
@@ -339,7 +344,7 @@ func replaceTags(s string, closed map[string]bool, markup func(tag string) bool)
 			section = section || htmlSections[name] && closed[name]
 		}
 	}
-	write(s[last:])
+	write(until(len(s)))
 	return b.String()
 }
 
