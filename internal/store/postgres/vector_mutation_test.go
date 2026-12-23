@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -186,7 +187,8 @@ func TestVectorMutationDistinguishesConfirmationInterruptionAndUnknownReply(t *t
 					_, updateErr := c.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_until=clock_timestamp() WHERE id=$1`, id)
 					return updateErr
 				})
-				require.ErrorIs(t, err, domain.ErrJobNotOwned)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, domain.ErrJobNotOwned)
 				requireMutationState(ctx, t, c, id, false, true)
 			}
 			require.NoError(t, c.mutateJobVectors(ctx, *job, false, confirmed))
@@ -411,5 +413,180 @@ func TestTimedOutVectorRequestOfALostJobChangesNothing(t *testing.T) {
 			require.Equal(t, "replacement", owner)
 			require.NoError(t, c.FailJob(ctx, *next, "fixture complete"))
 		})
+	}
+}
+
+// confirmLate runs a request that the index confirms in time. PostgreSQL gets the outcome only after the
+// claim of the request has ended and between has returned.
+func confirmLate(ctx context.Context, t *testing.T, c *Client, job domain.Job, deletes bool, between func()) error {
+	t.Helper()
+	writer, err := NewClient(ctx, c.Pool.Config().ConnString(), func(cfg *pgxpool.Config) { cfg.MaxConns = 1 })
+	require.NoError(t, err)
+	defer func() { require.NoError(t, writer.Close(context.WithoutCancel(ctx))) }()
+	callCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	confirmed, result := make(chan *pgxpool.Conn, 1), make(chan error, 1)
+	go func() {
+		result <- writer.mutateJobVectors(callCtx, job, deletes, func(callCtx context.Context) error {
+			// Without its only connection the writer cannot store the outcome.
+			conn, acquireErr := writer.Pool.Acquire(callCtx)
+			if acquireErr == nil {
+				confirmed <- conn
+			}
+			return acquireErr
+		})
+	}()
+	select {
+	case conn := <-confirmed:
+		defer conn.Release()
+		awaitClaimEnd(ctx, t, c, job.Document.ID)
+		between()
+		conn.Release()
+		return <-result
+	case err = <-result:
+		t.Fatalf("the request was not confirmed: %v", err)
+		return err
+	}
+}
+
+// An outcome that is stored too late does not count, but it says nothing about the job.
+func TestLateConfirmationLeavesTheJobToItsWorker(t *testing.T) {
+	c := activatedDatabase(t)
+	for _, tagged := range []bool{false, true} {
+		for _, deletes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("tagged %t, deletes %t", tagged, deletes), func(t *testing.T) {
+				ctx := t.Context()
+				id := acceptDocument(t, c, t.Name(), tagged, false).id
+				job, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+				require.NoError(t, err)
+				err = confirmLate(ctx, t, c, *job, deletes, func() {})
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, domain.ErrJobNotOwned)
+				requireSettledMutation(ctx, t, c, id, deletes)
+
+				require.NoError(t, c.RetryJob(ctx, *job, 0, err.Error()))
+				next, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+				require.NoError(t, err)
+				require.NotNil(t, next, "the next attempt does not wait for the lease")
+				require.Equal(t, 2, next.Attempts)
+				requireStaleJobRejected(t, c, *job)
+				published, err := c.CompleteJob(ctx, *next, nil, domain.IndexObservation{})
+				require.Equal(t, tagged, published)
+				if !tagged {
+					require.ErrorContains(t, err, "vector mutation is unresolved")
+					require.NoError(t, c.FailJob(ctx, *next, "fixture complete"))
+				}
+			})
+		}
+	}
+}
+
+// After the claim of a request has ended, others may send requests for the same document. Some of them
+// leave the claim in the row, so an unchanged claim does not show that no other request started.
+func TestLateConfirmationDoesNotCountBecauseAnotherRequestCanStart(t *testing.T) {
+	type attempt struct {
+		c   *Client
+		doc liveDocument
+		// finish ends the other request after the late outcome was stored.
+		finish func(ctx context.Context, t *testing.T)
+	}
+	replacement := func(ctx context.Context, t *testing.T, a *attempt) *domain.Job {
+		expireJobLeaseContext(ctx, t, a.c, a.doc.id)
+		next, err := a.c.ClaimJob(ctx, "replacement", time.Minute, 5)
+		require.NoError(t, err)
+		require.NotNil(t, next)
+		a.finish = func(ctx context.Context, t *testing.T) {
+			require.NoError(t, a.c.FailJob(ctx, *next, "fixture complete"))
+		}
+		return next
+	}
+	for _, tc := range []struct {
+		name string
+		// inactive runs before the activation of deletion receipts.
+		inactive bool
+		formats  []bool
+		// start returns when the other request may be sent.
+		start func(ctx context.Context, t *testing.T, a *attempt)
+		// kept reports whether the row still has the claim of the first request.
+		kept bool
+	}{
+		{name: "next worker with a claim", formats: []bool{false, true}, start: func(ctx context.Context, t *testing.T, a *attempt) {
+			next := replacement(ctx, t, a)
+			require.NoError(t, a.c.mutateJobVectors(ctx, *next, false, func(context.Context) error { return nil }))
+		}},
+		// With HOSTED_VECTOR_MANIFEST=true a worker writes without a claim.
+		{name: "next worker with a manifest", formats: []bool{false, true}, kept: true, start: func(ctx context.Context, t *testing.T, a *attempt) {
+			persistManifestAttemptWithChunk(ctx, t, a.c, a.doc.id, *replacement(ctx, t, a), uuid.NewString())
+		}},
+		{name: "deletion with a receipt", formats: []bool{false, true}, kept: true, start: func(ctx context.Context, t *testing.T, a *attempt) {
+			recorder := newDeletionRecorder()
+			entered, release, removed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			block := func(context.Context) error { close(entered); <-release; return nil }
+			recorder.hook("vectors", block)
+			recorder.hook("revision", block)
+			go func() { removed <- a.c.DeleteWithCleanup(ctx, a.doc.id, recorder.ops(a.doc.incarnation)) }()
+			select {
+			case <-entered:
+			case err := <-removed:
+				t.Fatalf("the deletion sent no request: %v", err)
+			}
+			a.finish = func(ctx context.Context, t *testing.T) {
+				close(release)
+				require.NoError(t, <-removed)
+				var held bool
+				require.NoError(t, a.c.Pool.QueryRow(ctx, `SELECT held FROM document_deletions WHERE document_id=$1`, a.doc.id).Scan(&held))
+				require.True(t, held, "the unknown outcome keeps the ID reserved")
+			}
+		}},
+		{name: "deletion without a receipt", inactive: true, formats: []bool{true}, start: func(ctx context.Context, t *testing.T, a *attempt) {
+			require.NoError(t, legacySession(ctx, t, a.c, a.doc.id, func(store *legacyDeletion) {
+				_, err := store.PrepareLegacyDeletion(ctx, a.doc.id, hostedSpec)
+				require.NoError(t, err)
+			}))
+		}},
+		// Without tags such a deletion waits for the job, so this one sends no request.
+		{name: "refused deletion without a receipt", inactive: true, formats: []bool{false}, kept: true, start: func(ctx context.Context, t *testing.T, a *attempt) {
+			require.NoError(t, legacySession(ctx, t, a.c, a.doc.id, func(store *legacyDeletion) {
+				_, err := store.PrepareLegacyDeletion(ctx, a.doc.id, hostedSpec)
+				require.ErrorIs(t, err, domain.ErrLiveVectorMutation)
+			}))
+		}},
+	} {
+		for _, tagged := range tc.formats {
+			t.Run(fmt.Sprintf("%s, tagged %t", tc.name, tagged), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				a := &attempt{c: jobsDatabase(t)}
+				if tc.inactive {
+					a.doc = acceptDocument(t, a.c, tc.name, false, false)
+					if tagged {
+						markTagged(ctx, t, a.c, a.doc.id)
+					}
+				} else {
+					_, err := a.c.ActivateDeletion(ctx)
+					require.NoError(t, err)
+					a.doc = acceptDocument(t, a.c, tc.name, tagged, false)
+				}
+				job, err := a.c.ClaimJob(ctx, "worker", time.Minute, 5)
+				require.NoError(t, err)
+				require.Equal(t, tagged, job.ScopedVectors)
+				err = confirmLate(ctx, t, a.c, *job, false, func() {
+					tc.start(ctx, t, a)
+					var kept bool
+					require.NoError(t, a.c.Pool.QueryRow(ctx, `SELECT vector_mutation_claim IS NOT NULL FROM documents WHERE id=$1`, a.doc.id).Scan(&kept))
+					require.Equal(t, tc.kept, kept)
+				})
+				if tc.kept {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.ErrorIs(t, err, domain.ErrJobNotOwned)
+				}
+				requireMutationState(ctx, t, a.c, a.doc.id, false, true)
+				if a.finish != nil {
+					requireStaleJobRejected(t, a.c, *job)
+					a.finish(ctx, t)
+				}
+			})
+		}
 	}
 }
