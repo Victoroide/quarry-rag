@@ -740,3 +740,31 @@ func TestExcerptCutFillsTheTokenBudget(t *testing.T) {
 		require.Greater(t, llm.EstimateTokens(string(valid[:length+1])), budget)
 	}
 }
+
+func TestNumberSpansMoveCutsToTheStartOfANumber(t *testing.T) {
+	const text = "in 12 of 1 250 000 rooms\n2.5"
+	numbers := findNumbers(text)
+	require.Len(t, numbers, 3)
+	for cut := range len(text) + 1 {
+		want := cut
+		for _, number := range []string{"12", "1 250 000", "2.5"} {
+			if start := strings.Index(text, number); start < cut && cut < start+len(number) {
+				want = start
+			}
+		}
+		require.Equal(t, want, numbers.before(cut), "cut at %d", cut)
+	}
+}
+
+func TestExcerptCutReadsNumbersOnce(t *testing.T) {
+	text := strings.Repeat("The archive keeps 1,250 records in room 12 ", 300)
+	numbers := findNumbers(text)
+	require.Len(t, numbers, 600)
+	for _, limit := range []int{len(text) / 4, len(text) / 2, len(text) - 1} {
+		// Each search for a number allocates its position.
+		require.Zero(t, testing.AllocsPerRun(5, func() {
+			_, ok := cleanExcerptCut(text, numbers, limit, true)
+			require.True(t, ok)
+		}))
+	}
+}

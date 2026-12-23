@@ -179,6 +179,7 @@ func budgetLocalStrictInput(
 	candidate := chunks[lo]
 	runes := []rune(candidate.Chunk.Text)
 	text := string(runes)
+	numbers := findNumbers(text)
 	byteEnds := make([]int, len(runes)+1)
 	for i, r := range runes {
 		byteEnds[i+1] = byteEnds[i] + utf8.RuneLen(r)
@@ -188,7 +189,7 @@ func budgetLocalStrictInput(
 	longest := 0
 	tried := make(map[string]bool)
 	testCut := func(n int) (bool, error) {
-		body, ok := cleanExcerptCut(text, byteEnds[n], lo > 0)
+		body, ok := cleanExcerptCut(text, numbers, byteEnds[n], lo > 0)
 		if !ok {
 			return false, nil
 		}
@@ -213,7 +214,7 @@ func budgetLocalStrictInput(
 	// Only search prefixes long enough to yield a clean cut. An ineligible
 	// short prefix says nothing about the measured size of a longer one.
 	firstEligible := sort.Search(len(runes), func(n int) bool {
-		_, ok := cleanExcerptCut(text, byteEnds[n], lo > 0)
+		_, ok := cleanExcerptCut(text, numbers, byteEnds[n], lo > 0)
 		return ok
 	})
 	// Bisection locates the approximate cut. Byte-pair merges make
@@ -382,14 +383,14 @@ func verificationExhausted() error {
 
 // cleanExcerptCut shortens text to at most limit bytes. It prefers the end of a
 // sentence or line, then white space, and cuts elsewhere only without prior
-// excerpts.
-func cleanExcerptCut(text string, limit int, hasPriorExcerpts bool) (string, bool) {
+// excerpts. The numbers are those of text.
+func cleanExcerptCut(text string, numbers numberSpans, limit int, hasPriorExcerpts bool) (string, bool) {
 	if end := lastExcerptEnd(text, limit); chunker.EstimateTokens(text[:end]) >= 64 {
 		return text[:end], true
 	}
 	ws := strings.LastIndexFunc(text[:limit], unicode.IsSpace)
 	for ws > 0 {
-		start := beforeNumber(text, ws)
+		start := numbers.before(ws)
 		if start == ws {
 			break
 		}
@@ -400,7 +401,7 @@ func cleanExcerptCut(text string, limit int, hasPriorExcerpts bool) (string, boo
 			return trimmed, true
 		}
 	}
-	if body := text[:beforeNumber(text, limit)]; !hasPriorExcerpts && strings.TrimSpace(body) != "" {
+	if body := text[:numbers.before(limit)]; !hasPriorExcerpts && strings.TrimSpace(body) != "" {
 		return body, true
 	}
 	return "", false
@@ -447,17 +448,18 @@ func listLabel(text string) bool {
 // grouping spaces, such as 2.5, 1 250 000, 12:30, 2026-12-23 and 1.5e-10.
 var numberPattern = regexp.MustCompile(`\p{Nd}+(?:(?:[\p{P}\p{S}]|[eE][+\-−]?)\p{Nd}+|\p{Zs}\p{Nd}{3,})*`)
 
-// beforeNumber moves a cut that falls inside a number to the start of the number.
-func beforeNumber(text string, cut int) int {
-	for start := strings.LastIndexByte(text[:cut], '\n') + 1; start < cut; {
-		number := numberPattern.FindStringIndex(text[start:])
-		if len(number) != 2 || start+number[0] >= cut {
-			break
-		}
-		if start+number[1] > cut {
-			return start + number[0]
-		}
-		start += number[1]
+// numberSpans holds the start and end of each number of a text, in order.
+type numberSpans [][]int
+
+func findNumbers(text string) numberSpans {
+	return numberPattern.FindAllStringIndex(text, -1)
+}
+
+// before moves a cut that falls inside a number to the start of the number.
+func (s numberSpans) before(cut int) int {
+	next := sort.Search(len(s), func(i int) bool { return s[i][1] > cut })
+	if next < len(s) && s[next][0] < cut {
+		return s[next][0]
 	}
 	return cut
 }
@@ -540,7 +542,7 @@ func selectExcerptsByWeight(chunks []domain.ScoredChunk, truncated []bool, wrapp
 			break
 		}
 		limit := len(cutTextToWeight(sc.Chunk.Text, availBodyW))
-		cleanBody, ok := cleanExcerptCut(sc.Chunk.Text, limit, len(out) > 0)
+		cleanBody, ok := cleanExcerptCut(sc.Chunk.Text, findNumbers(sc.Chunk.Text), limit, len(out) > 0)
 		if !ok {
 			break
 		}

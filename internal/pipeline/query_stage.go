@@ -2405,7 +2405,7 @@ func cutExcerptToBudget(text string, remTokens, remBytes int, allowHardCut bool)
 		if !allowHardCut {
 			return "", false
 		}
-		end = beforeNumber(text, limit)
+		end = findNumbers(text).before(limit)
 	}
 	body := text[:end]
 	if strings.TrimSpace(body) == "" {
