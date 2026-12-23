@@ -692,8 +692,9 @@ var _ domain.DocumentSetScopedVectorStore = (*VectorStore)(nil)
 // that does not name both a tenant and a principal matches nothing. A scope
 // bound to a document set joins the set's readable members instead, which are
 // the same rows further limited to the set's immutable membership. documents is
-// the position of the uuid[] argument that already holds every possible d.id,
-// or zero; see candidateRestriction.
+// the position of the uuid[] argument that lists the documents to search, or
+// zero for all of them. Nothing else in the statement applies that list; see
+// appendFilterPredicates.
 func authorizedJoin(args []any, scope *domain.AuthorizedScope, documents int) (join string, next []any, matches bool) {
 	if scope == nil {
 		return "", args, true
@@ -765,7 +766,12 @@ func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumen
 		}
 		args = append(args, ids)
 		documents = len(args)
-		predicates += fmt.Sprintf(" AND v.document_id=ANY($%d::uuid[])", documents)
+		// With grants, authorizedJoin applies the list to the readable documents,
+		// and every chunk joins one of them. If the list stood here as well, the
+		// server would read all of it again for each readable document.
+		if filter.Authorized == nil {
+			predicates += fmt.Sprintf(" AND v.document_id=ANY($%d::uuid[])", documents)
+		}
 	}
 	return predicates, args, documents, true
 }

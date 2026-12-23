@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -408,5 +411,148 @@ func TestAuthorizedPgvectorIncludesTaggedEvidence(t *testing.T) {
 		hits, err = filtered.QueryFiltered(ctx, retrievalQuery, 10, filter)
 		require.NoError(t, err)
 		require.Empty(t, hits)
+	}
+}
+
+// listedParameter finds the list that authorizedJoin puts on the readable documents.
+var listedParameter = regexp.MustCompile(`g\.document_id=ANY\((\$\d+)::uuid\[\]\)`)
+
+// A list is applied to the readable documents only. Every search must return
+// what it returned when the statement repeated the list on the chunks.
+func TestListedSearchByGrantsReturnsTheSameHits(t *testing.T) {
+	parallelDatabaseTest(t)
+	f := newRetrievalFixture(t)
+	ctx := t.Context()
+	for _, p := range []domain.Principal{f.owner, f.peer} {
+		f.setCreate(t, p, "team", true)
+	}
+	labeled, _ := f.completeLabeled(t, f.owner, "report", "team", "team report", []float32{.7, .7, 0}, 3)
+	teamPeer, _ := f.completeLabeled(t, f.peer, "report", "team", "peer report", []float32{.9, .4, 0}, 2)
+	f.grantRead(t, f.peer, teamPeer, f.owner, true)
+	revoked, _ := f.complete(t, f.peer, "revoked guide", []float32{.95, .3, 0})
+	f.grantRead(t, f.peer, revoked, f.owner, true)
+	f.grantRead(t, f.peer, revoked, f.owner, false)
+	deleting, _ := f.complete(t, f.owner, "guide in deletion", []float32{.99, .1, 0})
+	grantExec(t, f.c, `UPDATE documents SET status='deleting' WHERE id=$1`, deleting)
+	unready, _ := f.complete(t, f.owner, "unready guide", []float32{.98, .2, 0})
+	grantExec(t, f.c, `UPDATE grant_catalog_document_ownership SET ready=FALSE WHERE document_id=$1`, unready)
+	live := f.createSet(t, f.owner, "live", f.own, labeled)
+	expired := f.createSet(t, f.owner, "expired", f.own, labeled)
+	f.expire(t, expired)
+	// No two chunks are equally near, because the index search leaves the order of
+	// equal ones to the plan, and the two forms can have different plans.
+	grantExec(t, f.c, `UPDATE chunk_vectors v SET embedding=v.embedding+('[0,0,'||n.i*0.01||']')::vector
+ FROM (SELECT chunk_id, row_number() OVER (ORDER BY document_id, chunk_index) AS i FROM chunk_vectors) n WHERE n.chunk_id=v.chunk_id`)
+	disabled := domain.Principal{TenantID: f.tenant, ID: uuid.NewString()}
+	f.setEnabled(t, disabled, "former reader", true)
+	f.grantRead(t, f.peer, f.shared, disabled, true)
+	f.setEnabled(t, disabled, "former reader", false)
+
+	all := []string{f.own, f.shared, f.peerOnly, f.other, labeled, teamPeer, revoked, deleting, unready}
+	type access struct {
+		name string
+		who  domain.Principal
+		set  *domain.DocumentSetRef
+	}
+	accesses := []access{
+		{"owner", f.owner, nil}, {"peer", f.peer, nil}, {"other tenant", f.outsider, nil}, {"disabled", disabled, nil},
+		{"unknown principal", domain.Principal{TenantID: f.tenant, ID: uuid.NewString()}, nil},
+		{"set", f.owner, f.setRef(live)}, {"expired set", f.owner, f.setRef(expired)}, {"set of another owner", f.peer, f.setRef(live)},
+	}
+	lists := map[string][]string{
+		"everything": all, "own": {f.own}, "granted": {f.shared, teamPeer}, "revoked": {revoked}, "in deletion": {deleting},
+		"not ready": {unready}, "not readable": {f.peerOnly, f.other},
+		"unknown": {uuid.NewString()}, "partly unknown": {uuid.NewString(), f.own, labeled, uuid.NewString(), "no document"},
+		"repeated": {f.own, f.own, f.shared},
+	}
+	labels := []domain.VectorFilter{{}, {DocType: "report"}, {Collection: "team"}, {DocType: "guide", Collection: "team"}, {DocType: "report", Collection: "team"}}
+
+	tx, err := f.c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	repeated := func(query string) string {
+		t.Helper()
+		parameter := listedParameter.FindStringSubmatch(query)
+		require.NotNil(t, parameter, query)
+		require.Equal(t, 1, strings.Count(query, "=ANY("), "the list must stand on the readable documents alone: %s", query)
+		require.Equal(t, 1, strings.Count(query, "WHERE TRUE"), query)
+		return strings.Replace(query, "WHERE TRUE", "WHERE TRUE AND v.document_id=ANY("+parameter[1]+"::uuid[])", 1)
+	}
+	found := map[string]int{}
+	for _, a := range accesses {
+		for listName, list := range lists {
+			for _, filter := range labels {
+				name := fmt.Sprintf("%s, %s, %q %q", a.name, listName, filter.DocType, filter.Collection)
+				filter.DocumentIDs = list
+				filter.Authorized = &domain.AuthorizedScope{TenantID: a.who.TenantID, PrincipalID: a.who.ID, DocumentSet: a.set}
+				for _, k := range []int{2, 20} {
+					exact, exactArgs, ok := exactSQL("chunk_vectors", "[1,0,0]", k, 100, filter)
+					require.True(t, ok)
+					ranked, rankedArgs, ok := searchSQL("chunk_vectors", "[1,0,0]", k, filter, false)
+					require.True(t, ok)
+					for _, statement := range []struct {
+						sql  string
+						args []any
+					}{{exact, exactArgs}, {ranked, rankedArgs}} {
+						want, wantErr := scanScoredChunks(ctx, tx, repeated(statement.sql), statement.args...)
+						require.NoError(t, wantErr)
+						got, gotErr := scanScoredChunks(ctx, tx, statement.sql, statement.args...)
+						require.NoError(t, gotErr)
+						require.Equal(t, want, got, name)
+						for _, sc := range got {
+							require.Contains(t, list, string(sc.Chunk.DocumentID), name)
+						}
+						found[a.name] = max(found[a.name], len(got))
+					}
+				}
+				count, countArgs, ok := probeSQL("chunk_vectors", 100, filter)
+				require.True(t, ok)
+				var want, got int
+				require.NoError(t, tx.QueryRow(ctx, repeated(count), countArgs...).Scan(&want))
+				require.NoError(t, tx.QueryRow(ctx, count, countArgs...).Scan(&got))
+				require.Equal(t, want, got, name)
+			}
+		}
+	}
+	require.Equal(t, map[string]int{"owner": 7, "peer": 5, "other tenant": 1, "disabled": 0, "unknown principal": 0,
+		"set": 4, "expired set": 0, "set of another owner": 0}, found, "the largest result of each reader")
+
+	for _, limit := range []int{0, 100} {
+		f.vectors.exactScopeMax = limit
+		chunks, err := f.vectors.QueryFiltered(ctx, retrievalQuery, 10, domain.VectorFilter{DocumentIDs: []string{},
+			Authorized: &domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}})
+		require.NoError(t, err)
+		require.Empty(t, chunks, "an empty list matches nothing")
+	}
+}
+
+func TestListedSearchByGrantsTimeGrowsWithTheList(t *testing.T) {
+	c, vectors := vectorDatabase(t)
+	s := seedReadableCatalog(t, c)
+	seedReadableVectors(t, c)
+	_, err := c.Pool.Exec(t.Context(), `INSERT INTO grant_catalog_document_grants (tenant_id, document_id, incarnation, principal_id, can_read, can_download)
+ SELECT tenant_id, document_id, incarnation, $1::uuid, TRUE, FALSE FROM grant_catalog_document_ownership ON CONFLICT DO NOTHING`, s.reader)
+	require.NoError(t, err)
+	_, err = c.Pool.Exec(t.Context(), `ANALYZE grant_catalog_document_grants`)
+	require.NoError(t, err)
+	rows, err := c.Pool.Query(t.Context(), `SELECT document_id::text FROM chunk_vectors ORDER BY md5(document_id::text)`)
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Len(t, ids, readableCatalogDocuments)
+
+	for name, principal := range map[string]string{"owner": s.owner, "reader": s.reader} {
+		for search, limit := range map[string]int{"without a count": 0, "exact": readableCatalogDocuments} {
+			t.Run(name+", "+search, func(t *testing.T) {
+				vectors.exactScopeMax = limit
+				linear, short, long := testutil.GrowsLinearly(readableCatalogDocuments/4, func(size int) {
+					chunks, err := vectors.QueryFiltered(t.Context(), retrievalQuery, 10, domain.VectorFilter{DocumentIDs: ids[:size],
+						Authorized: &domain.AuthorizedScope{TenantID: s.tenant, PrincipalID: principal}})
+					require.NoError(t, err)
+					require.Len(t, chunks, 10)
+				})
+				require.True(t, linear, "%s for %d documents, %s for four times as many", short, readableCatalogDocuments/4, long)
+			})
+		}
 	}
 }
