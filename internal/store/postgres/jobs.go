@@ -775,7 +775,7 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 		return false, err
 	}
 	safeToPublish := !pending && (scoped || !uncertain)
-	if j.RevisionID != "" && !scoped {
+	if j.RevisionID != "" {
 		if pending {
 			if _, settleErr := settleExpiredVectorMutation(ctx, tx, j.Document.ID); settleErr != nil {
 				return false, settleErr
@@ -787,8 +787,9 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 			}
 		}
 		// Manifested revisions use disjoint keys from legacy upserts. A broad
-		// legacy delete can still match their metadata.
-		safeToPublish = !pending && !deleteUncertain
+		// legacy delete can still match their metadata. The requests of a tagged
+		// attempt name its own vectors, so they never reach a manifested revision.
+		safeToPublish = !pending && (scoped || !deleteUncertain)
 	}
 	if !safeToPublish {
 		return false, errors.New("vector mutation is unresolved for the publication target")

@@ -239,7 +239,9 @@ func TestManifestCompletionWithLegacyMutationUncertainty(t *testing.T) {
 		{name: "unresolved upsert and delete", upsert: true, erase: true},
 		{name: "expired upsert cannot mask uncertain delete", erase: true, claim: true, expired: true},
 		{name: "legacy retry after acknowledged cleanup", upsert: true, legacy: true},
-		{name: "scoped manifest keeps pending guard", claim: true, expired: true, scoped: true},
+		{name: "expired claim of a scoped attempt", claim: true, expired: true, scoped: true, allowed: true},
+		{name: "live claim of a scoped attempt", claim: true, scoped: true},
+		{name: "live delete claim of a scoped attempt", claim: true, claimDeletes: true, scoped: true},
 		{name: "scoped manifest keeps existing uncertainty rule", scoped: true, upsert: true, allowed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
