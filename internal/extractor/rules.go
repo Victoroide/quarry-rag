@@ -7,8 +7,8 @@ package extractor
 var rulesVersions = map[FileType]int{
 	FileTypeText: 1,
 	FileTypePDF:  1,
-	FileTypeDOCX: 1,
-	FileTypeDOC:  1,
+	FileTypeDOCX: 2,
+	FileTypeDOC:  2,
 }
 
 // RulesVersion returns the number of the current rules for a file type. As in

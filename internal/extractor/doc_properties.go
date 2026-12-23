@@ -8,7 +8,7 @@ import (
 	"unicode/utf16"
 )
 
-// maxDOCFormatRuns bounds the format runs kept for a document, at 16 bytes each.
+// maxDOCFormatRuns bounds the format runs kept for a document, at 20 bytes each.
 const maxDOCFormatRuns = 1 << 20
 
 const (
@@ -23,6 +23,16 @@ const (
 	docModifierDeleted         = 0x0800 // sprmCFRMarkDel
 	docModifierHidden          = 0x083C // sprmCFVanish
 	docModifierStyle           = 0x4A30 // sprmCIstd
+	docModifierStylePermute    = 0xCA31 // sprmCIstdPermute
+	docModifierPlain           = 0x2A33 // sprmCPlain
+	docModifierMajority        = 0xCA47 // sprmCMajority
+	docModifierFontASCII       = 0x4A4F // sprmCRgFtc0
+	docModifierFontEastAsian   = 0x4A50 // sprmCRgFtc1
+	docModifierFontOther       = 0x4A51 // sprmCRgFtc2
+	docModifierFontComplex     = 0x4A5E // sprmCFtcBi
+	docModifierRightToLeft     = 0x085A // sprmCFBiDi
+	docModifierComplex         = 0x0882 // sprmCFComplexScripts
+	docModifierHint            = 0x286F // sprmCIdctHint
 	docModifierScript          = 0x2A48 // sprmCIss
 	docModifierSymbol          = 0x6A09 // sprmCSymbol
 	docModifierSpecial         = 0x0855 // sprmCFSpec
@@ -42,10 +52,11 @@ const (
 // zero value is current text at the baseline.
 type docFormat struct {
 	align   wordAlign
-	deleted bool // Removed by a tracked change that was not accepted.
-	hidden  bool // Neither shown nor printed by default.
-	special bool // Not text when the character has a special meaning.
-	symbol  rune // Shown in place of each docSymbolMark, or zero.
+	deleted bool            // Removed by a tracked change that was not accepted.
+	hidden  bool            // Neither shown nor printed by default.
+	special bool            // Not text when the character has a special meaning.
+	symbol  rune            // Shown in place of each docSymbolMark, or zero.
+	fonts   wordSymbolFonts // Applied when the text is decoded.
 }
 
 // docSymbolMark is the character that a document stores for a symbol. Its format
@@ -62,8 +73,9 @@ type docFormatRun struct {
 // readDOCFormatRuns returns the format runs of the document, sorted by offset, or
 // none when the property data cannot be read. Only a context error is returned.
 func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]docFormatRun, error) {
-	fonts, styles := readDOCFontNames(table, fib), readDOCStyles(table, fib)
-	hidden, err := readDOCHiddenParagraphs(ctx, word, table, fib, styles)
+	fonts := readDOCFonts(table, fib)
+	styles := readDOCStyles(table, fib, fonts)
+	paragraphs, err := readDOCParagraphRuns(ctx, word, table, fib, styles)
 	if err != nil {
 		return nil, err
 	}
@@ -85,18 +97,19 @@ func readDOCFormatRuns(ctx context.Context, word, table []byte, fib docFIB) ([]d
 	ok, err := readDOCCharacterRuns(ctx, word, table, fib, func(start, end uint32, modifiers []byte) bool {
 		// A run can span paragraphs with different styles.
 		for start < end {
-			for len(hidden) > 0 && hidden[0].end <= start {
-				hidden = hidden[1:]
+			for len(paragraphs) > 0 && paragraphs[0].end <= start {
+				paragraphs = paragraphs[1:]
 			}
-			inHidden, stop := false, end
-			if len(hidden) > 0 {
-				if inHidden = hidden[0].start <= start; inHidden {
-					stop = min(end, hidden[0].end)
+			var paragraph docParagraphFormat
+			stop := end
+			if len(paragraphs) > 0 {
+				if paragraphs[0].start <= start {
+					paragraph, stop = paragraphs[0].docParagraphFormat, min(end, paragraphs[0].end)
 				} else {
-					stop = min(end, hidden[0].start)
+					stop = min(end, paragraphs[0].start)
 				}
 			}
-			if !add(start, stop, readDOCFormat(modifiers, fonts, styles, inHidden)) {
+			if !add(start, stop, readDOCFormat(modifiers, fonts, styles, paragraph)) {
 				return false
 			}
 			start = stop
@@ -211,18 +224,32 @@ func readDOCPropertyPage(page []byte, previous uint32, visit func(start, end uin
 
 // readDOCFormat returns the format that the modifiers set. The last modifier of
 // each property counts. An unknown alignment is the baseline. No style deletes text
-// or gives it a special meaning. hidden is whether the style of the paragraph
-// hides the text. A character style replaces what the modifiers before it say
-// about hidden text.
-func readDOCFormat(modifiers []byte, fonts []string, styles docStyles, hidden bool) docFormat {
-	format, styleHidden := docFormat{hidden: hidden}, hidden
+// or gives it a special meaning. paragraph is what the style of the paragraph sets. A
+// character style replaces what the modifiers before it say about hidden text and
+// fonts, but not the direction and the hint.
+func readDOCFormat(modifiers []byte, fonts []wordFont, styles docStyles, paragraph docParagraphFormat) docFormat {
+	format, styleHidden := docFormat{hidden: paragraph.hidden}, paragraph.hidden
+	runFonts, styleFonts := paragraph.fonts, paragraph.fonts
+	applyStyle := func(style wordRunFonts) {
+		styleFonts = style.over(paragraph.fonts)
+		hint, rtl, complexScript := runFonts.hint, runFonts.rtl, runFonts.complex
+		runFonts = styleFonts
+		runFonts.hint, runFonts.rtl, runFonts.complex = hint, rtl, complexScript
+	}
 	for modifier, operand := range docModifiers(modifiers) {
 		switch modifier {
 		case docModifierDeleted:
 			format.deleted = docToggle(operand[0], false)
 		case docModifierStyle:
-			styleHidden = styles.hides(binary.LittleEndian.Uint16(operand), docCharacterStyle, hidden)
+			style := binary.LittleEndian.Uint16(operand)
+			styleHidden = styles.hides(style, docCharacterStyle, paragraph.hidden)
 			format.hidden = styleHidden
+			applyStyle(styles.fonts(style, docCharacterStyle))
+		case docModifierPlain:
+			applyStyle(wordRunFonts{})
+		case docModifierStylePermute, docModifierMajority:
+			// They set a style, or the fonts of the style, on conditions.
+			runFonts = wordUnknownFonts.over(runFonts)
 		case docModifierHidden:
 			format.hidden = docToggle(operand[0], styleHidden)
 		case docModifierSpecial:
@@ -237,14 +264,60 @@ func readDOCFormat(modifiers []byte, fonts []string, styles docStyles, hidden bo
 				format.align = wordBaseline
 			}
 		case docModifierSymbol:
-			var font string
-			if index := int(binary.LittleEndian.Uint16(operand)); index < len(fonts) {
-				font = fonts[index]
-			}
-			format.symbol = wordSymbol(font, binary.LittleEndian.Uint16(operand[2:]))
+			format.symbol = docFontAt(fonts, operand).symbol(binary.LittleEndian.Uint16(operand[2:]))
+		default:
+			runFonts.setDOC(modifier, operand, fonts, styleFonts)
 		}
 	}
+	format.fonts = runFonts.symbols()
 	return format
+}
+
+// setDOC reads a modifier that names a font or chooses between the fonts. style has
+// the values that a toggle can take from the style.
+func (runFonts *wordRunFonts) setDOC(modifier uint16, operand []byte, fonts []wordFont, style wordRunFonts) {
+	switch modifier {
+	case docModifierFontASCII:
+		runFonts.ascii = docFontAt(fonts, operand)
+	case docModifierFontEastAsian:
+		runFonts.eastAsia = docFontAt(fonts, operand)
+	case docModifierFontOther:
+		runFonts.hAnsi = docFontAt(fonts, operand)
+	case docModifierFontComplex:
+		runFonts.cs = docFontAt(fonts, operand)
+	case docModifierRightToLeft:
+		runFonts.rtl = docFontToggle(operand[0], style.rtl)
+	case docModifierComplex:
+		runFonts.complex = docFontToggle(operand[0], style.complex)
+	case docModifierHint:
+		switch operand[0] {
+		case 1:
+			runFonts.hint = wordHintEastAsian
+		case 2:
+			runFonts.hint = wordHintComplex
+		default:
+			runFonts.hint = wordHintDefault
+		}
+	}
+}
+
+// docFontToggle is docToggle for a property that a style can leave unset.
+func docFontToggle(operand byte, style docxToggle) docxToggle {
+	if operand == docStyleValue {
+		return style
+	}
+	if docToggle(operand, style == docxToggleOn) {
+		return docxToggleOn
+	}
+	return docxToggleOff
+}
+
+// docFontAt returns the font whose index starts data.
+func docFontAt(fonts []wordFont, data []byte) wordFont {
+	if index := int(binary.LittleEndian.Uint16(data)); index < len(fonts) {
+		return fonts[index]
+	}
+	return wordFontOther
 }
 
 // docToggle returns the value that the operand of a toggle sets, which can also be
@@ -261,9 +334,9 @@ func docToggle(operand byte, style bool) bool {
 	return false
 }
 
-// readDOCFontNames returns the names of the font table, SttbfFfn, by their index.
-// The names after an entry that cannot be read are missing.
-func readDOCFontNames(table []byte, fib docFIB) []string {
+// readDOCFonts returns the fonts of the font table, SttbfFfn, by their index. The
+// fonts after an entry that cannot be read are missing.
+func readDOCFonts(table []byte, fib docFIB) []wordFont {
 	const (
 		headerSize = 4  // Entry count and size of the extra data, which is zero.
 		nameOffset = 39 // The name follows the metrics of a font.
@@ -274,7 +347,7 @@ func readDOCFontNames(table []byte, fib docFIB) []string {
 	}
 	count := int(binary.LittleEndian.Uint16(data))
 	data = data[headerSize:]
-	var names []string
+	var fonts []wordFont
 	for range count {
 		if len(data) == 0 || int(data[0]) > len(data)-1 {
 			break
@@ -289,9 +362,9 @@ func readDOCFontNames(table []byte, fib docFIB) []string {
 			}
 			units = append(units, unit)
 		}
-		names = append(names, string(utf16.Decode(units)))
+		fonts = append(fonts, wordFontNamed(string(utf16.Decode(units))))
 	}
-	return names
+	return fonts
 }
 
 // docModifiers yields each modifier with its operand, without the size byte of a
