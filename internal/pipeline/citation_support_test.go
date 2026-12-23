@@ -100,6 +100,7 @@ func TestAssessCitationsPreservesClaimBoundariesAcrossResponses(t *testing.T) {
 		{"paragraph break", "Trains run daily\r\n \r\nDoors open Sunday [1].", "Doors open Sunday", 2, 1},
 		{"ordered list after a heading", "Hours\n  1. Doors open Sunday [1].", "Doors open Sunday", 2, 1},
 		{"unordered list after a heading", "Hours\n  - Doors open Sunday [1].", "Doors open Sunday", 2, 1},
+		{"list after a colon", "The plan does not cover:\n- Dental care [1].", "", 2, 1},
 		{"separate sentences", "Trains run daily. Doors open Sunday [1].", "Doors open Sunday", 2, 1},
 		{"multiletter dotted abbreviation", "Trains do not stop for Ph.D. Smith [1].", "", 1, 1},
 		{"Spanish country abbreviation", "Los trenes no paran en EE. UU. los viernes [1].", "", 1, 1},
@@ -855,4 +856,40 @@ func TestCitationSupportPreservingCodeAbstainsWhenScannersDisagree(t *testing.T)
 	require.NoError(t, stage.finalizeCitations(t.Context(), qc))
 	require.Len(t, qc.Citations, 1)
 	require.Equal(t, citationsupport.Unchecked, qc.Citations[0].Support.Status)
+}
+
+func TestCitationClaimsKeepListIntroduction(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		want         []string // claims that can be assessed
+	}{
+		{"unordered", "The plan does not cover:\n- Dental care [1]\n- Glasses [2]", nil},
+		{"ordered", "The plan does not cover:\n1. Dental care [1]\n2) Glasses [2]", nil},
+		{"Spanish", "El seguro no cubre:\n- Daños por agua [1]\n- Robos [2]", nil},
+		{"Chinese", "该计划不包括：\n- 牙科护理 [1]\n- 眼镜 [2]", nil},
+		{"blank lines", "The plan does not cover:\r\n\r\n- Dental care [1]\r\n\r\n- Glasses [2]", nil},
+		{"bold", "**The plan does not cover:**\n- Dental care [1]", nil},
+		{"marker after the colon", "The plan does not cover: [1]\n- Dental care [2]", []string{"The plan does not cover:"}},
+		{"question", "What does the plan not cover?\n- Dental care [1]", nil},
+		{"nested", "Benefits\n- The plan does not cover:\n  - Dental care [1]\n  - Glasses [2]", nil},
+		{"two sentences in one item", "The plan does not cover:\n- Dental care. Glasses of any kind [1]", nil},
+		{"wrapped item", "The plan does not cover:\n- Dental care\nand surgery [1]\n- Glasses [2]", nil},
+		{"second paragraph of an item", "The plan does not cover:\n- Dental care\n\n  Glasses of any kind [1]", nil},
+		{"text after the list", "The plan does not cover:\n- Dental care [1]\n\nThe museum opens on Sunday [2].", []string{"The museum opens on Sunday"}},
+		{"list after other text", "The plan does not cover:\n- Dental care [1]\n\nOpening hours\n- Doors open on Sunday [2].", []string{"Doors open on Sunday"}},
+		{"no introduction", "- Doors open on Sunday [1].\n- Trains run daily [2].", []string{"Doors open on Sunday", "Trains run daily"}},
+		{"sentence before the list", "The museum is open.\n- Doors open on Sunday [1].", []string{"Doors open on Sunday"}},
+		{"colon inside a sentence", "The plan excludes one item: dental care [1].", []string{"The plan excludes one item: dental care"}},
+		{"colon inside an item", "Hours\n- Sunday: doors open at noon [1].\n- Trains run daily [2].", []string{"Sunday: doors open at noon", "Trains run daily"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, claim := range citationClaims(tc.answer, VerifyStreamCitations(tc.answer, citationEvidence("a", "b")), nil) {
+				if len(claim.citations) > 0 && !claim.ambiguous {
+					got = append(got, claim.text)
+				}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
