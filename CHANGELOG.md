@@ -4,6 +4,34 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+### Documentation
+
+- The API reference no longer says that a protected DOC file returns `encrypted` whatever its extension is. With the extension of another supported format it returns 415 `type_mismatch`.
+
+### Added
+
+- `quarry_queries_total{outcome}` counts each request to `POST /query` once, also a streamed answer that fails after its first event: completed, refused, canceled or the error code.
+- `quarry_model_calls_total` and `quarry_model_tokens_total` count the calls to model providers and the tokens that these report, by purpose and configured model.
+- `quarry_ingest_jobs_running`, `quarry_ingest_oldest_job_age_seconds` and `quarry_ingest_leases_expired_total` show ingestion that does not move. The configuration guide has an example of an alert. A slow database now holds a scrape of `/metrics` for at most one second.
+- `make reindex ARGS="-check-active"` names completed documents whose vectors are missing or unusable in the active index, which happens after an older database is restored next to a newer index. It never writes, needs no freeze and exits with an error if a document is affected or the check is not complete. `-verify` also names up to 20 sampled chunks that had no baseline.
+- DOCX extraction writes the automatic numbers of headings and list items before their text, as in `2. Liability`. Bullets add nothing. The extracted text of files with numbered paragraphs changes, but stored documents do not. Uploading such a file again under its document ID returns 409, and without an ID it is stored as a new document. To add the numbers, upload it with a new ID and delete the old document.
+- `client.WithExactMetadataNumbers` makes the Go client return each number in the metadata of a document as a `json.Number` with the digits as stored, at any depth, in every document read and list. Without it nothing changes: the field keeps the type `map[string]any` and numbers stay `float64`, which rounds an integer beyond 2^53 and a decimal with more than 15 digits. `quarry_get_document` of `quarry-mcp` uses the option, so its answer holds the digits as stored.
+- List the documents that older extraction rules produced: `GET /documents?outdated_extraction=true`, `OutdatedDocuments` in the Go client, and `outdated_extraction` in the MCP tool `quarry_list_documents`. Documents from before this release count as older. With this filter, `limit` counts the documents examined, so follow `next_after` until it is null ([Extraction version](docs/api.md#extraction-version)).
+- See which extraction rules made a document: `include_extraction=true` adds `extraction` with `version` and `outdated` to the listing and the document status. Every file type has its own number, and all start at 1. From this release on, the changelog names the file types whose number goes up.
+- Migration 055 adds two columns to `documents` and one to `document_pdf_extractions` without rewriting the tables. It waits up to 15 seconds for running transactions, and requests for documents wait with it. An older release still starts on the migrated database, but the documents that it accepts or processes get no extraction version. The published database roles need no new privilege.
+- Citations have the optional field `unmatched_numbers`. It lists the numbers before a marker that the cited excerpt does not contain, for example `["9.7"]` when the excerpt says 4.7. Other separators and the usual date and time formats count as the same number. A number that the excerpt writes as a word, a computed sum and a converted unit are listed too. `verified` and `overlap` do not change. JSON and streamed answers, the Go client and `quarry-mcp` return the field.
+
+### Changed
+
+- The Go client type `CitationResponse` now contains a slice, so code that compares it with `==` or uses it as a map key no longer compiles; use `reflect.DeepEqual` or compare the fields.
+
+### Fixed
+
+- In grants mode, a refused request keeps its audit record when no database connection is free in time, for example after a credential expired during a statement. The answer still waits at most two seconds; the record is finished afterwards, within 15 seconds ([Corpus cutover and security audit](docs/grant-catalog.md#corpus-cutover-and-security-audit)).
+- `make reindex` with `-apply` no longer reports `complete: true` for a run continued with `-after` when a document is still missing. At the end of the corpus, `missing_documents` counts the eligible documents without a current checkpoint, also those before the cursor and those added or recreated meanwhile, and `next_step` says what to do. While the service accepts documents, such a run still exits with `0`. Under the freeze for the generation it ends with an error.
+
 ## [0.5.3] - 2026-12-23
 
 ### Documentation
