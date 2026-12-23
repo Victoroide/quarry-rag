@@ -560,6 +560,7 @@ At most one mode flag may be passed, and every write requires `-apply`.
 | `-activate` | Make a verified generation the one every replica must serve. |
 | `-apply` | Stage: register the generation, create the target table on PostgreSQL, and write vectors. |
 | `-attest-source` | Record the profile the operator states for the legacy target. |
+| `-check-active` | Name completed documents whose vectors are missing in the active index. See [Check of the active index](#check-of-the-active-index). |
 | `-freeze` | Pause admission, job claims, deletions and maintenance. With `-apply`, wait until settled. |
 | `-settle-writers` | Settle released writer journal rows proved settled; lists unless `-apply`. See [Settle released operations](deployment.md#settle-released-operations). |
 | `-thaw` | Resume writers. |
@@ -572,7 +573,7 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 
 | Flag | Default | Meaning and bounds |
 |---|---|---|
-| `-after` | none | Continue staging after this canonical document UUID. |
+| `-after` | none | Continue staging or `-check-active` after this canonical document UUID. |
 | `-batch` | `100` | Vectors per target write, `1` to `1000`. |
 | `-confirm-target-drained` | none | Canonical lowercase nonzero UUID of a settled pending target write; staging with `-apply` only, supplied once. |
 | `-generation` | none | Target generation name: 1 to 24 lowercase letters, digits or underscores starting with a letter. |
@@ -594,6 +595,16 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 | `-target-store` | `VECTOR_STORE` | Target store: `postgres` or `pinecone`. |
 | `-timeout` | `30m` | Positive maximum duration of the run. |
 | `-top-k` | `10` | Results compared per matched query, `1` to `100`. |
+
+#### Check of the active index
+
+`-check-active` compares the expected keys of every completed document with the index that serves queries. It never writes, needs no freeze, and refuses `-apply` and every flag except `-after`, `-max-bytes`, `-max-chunks`, `-max-documents`, `-page` and `-timeout`.
+
+- **Missing or unusable**: A vector is missing if its key has no record. It is unusable if its record belongs to another document, incarnation or text, or holds no valid vector. `affected_document_ids` names up to 20 of these documents, and `affected_documents` counts all of them.
+- **Tenant label**: A missing label is reported only for tagged vectors. A document that was assigned to a tenant after its upload can therefore pass, although queries in grants mode do not find it.
+- **Not checked**: `unchecked_document_ids` names up to 20 documents that changed during the check, declare a wrong chunk count, or have no determinable published vector attempt.
+- **Not covered**: Documents with an open or held deletion, and with `-after` all documents up to that ID. The report repeats that cursor as `after`.
+- **Exit status**: `0` only if all documents after the cursor were scanned, none is affected and none is unchecked. A run that stops at a bound exits with `1` and prints `next_after` for `-after`. A failed read ends the run and is never counted as a missing vector.
 
 #### Copy or compute
 
@@ -627,6 +638,7 @@ It then runs matched queries for a deterministic sample of `-sample-size` stored
 
 - **Queries as the owner**: On Pinecone, each sampled chunk of an assigned document is also queried as its owner would in grants mode, with the tenant, the document and its current incarnation. Verification fails if one of these queries finds nothing. `sample.owner_queries` counts them and `sample.owner_queries_without_hits` the ones without a result.
 - **Same embedding space**: Uses a current-target vector on both stores with the same source identity checks as staging: fetched records must match canonical document, logical chunk, position, text, active revision, supplied incarnation (and separate hosted incarnation stamp when required), nonempty tenant and hosted tagged revision/attempt/tenant. Malformed tenant labels are rejected. Bare and manifested records may keep historical empty labels. Rejected seeds skip without querying, leaving an incomplete sample that fails.
+- **Chunks without a baseline**: `sample.skipped_chunks` names up to 20 sampled chunks that could not be compared, with their documents.
 - **Different space or unattested legacy target**: Run `-verify` without `-apply` to obtain `sample.chunk_ids`, `sample.source_profile_hash` and `profile_hash`. For an unknown legacy profile, run with live replicas' serving encoder settings (exact model revision and effective text settings); `sample.source_profile_query_only` marks a query-encoder hash while baseline still queries the bound live target and checkpoints must show all vectors recomputed.
 - **Query fixtures**: Embed each selected chunk's stored text independently with source query and target encoders into a JSON file passed to `-query-fixtures` (bounded by `-max-bytes`, no provider calls) containing `source_profile_hash`, `target_profile_hash` and `queries` keyed by chunk ID (`text_sha256` lowercase hex SHA-256 of stored text, numeric `source` and `target` embeddings). Regenerate fixtures if catch-up changes the sample.
 

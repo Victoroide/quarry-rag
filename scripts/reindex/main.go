@@ -99,6 +99,8 @@ func execute(ctx context.Context, d deps, opts options, out io.Writer, poll time
 		return d.verify(ctx, opts, d.resolve(opts), out)
 	case actionSettle:
 		return d.settle(ctx, opts, out)
+	case actionCheckActive:
+		return d.checkActive(ctx, opts, d.resolve(opts).live, out)
 	}
 	profile, err := d.loadTargetProfile(opts)
 	if err != nil {
