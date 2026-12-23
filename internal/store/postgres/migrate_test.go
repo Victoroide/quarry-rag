@@ -1,11 +1,13 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	neturl "net/url"
 	"slices"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -704,6 +707,36 @@ func TestMigrationsAreAppliedOnce(t *testing.T) {
 	require.NoError(t, client.RunMigrations(t.Context()))
 	require.Equal(t, first, counter.queries.Load(), "restart re-executed migration SQL")
 	requireRecordedMigrations(t, client)
+}
+
+func TestNewerSchemaIsReportedOnce(t *testing.T) {
+	client := migrationTestClient(t, startTestDatabase(t))
+	var logs bytes.Buffer
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	const message = "database schema is newer than this server"
+	require.NoError(t, client.RunMigrations(t.Context()))
+	require.NotContains(t, logs.String(), message, "a database that this release migrated is not newer")
+
+	migrations, err := loadMigrations(migrationFiles)
+	require.NoError(t, err)
+	newest := migrations[len(migrations)-1].version
+	for _, version := range []int{newest + 1, newest + 7} {
+		_, err = client.Pool.Exec(t.Context(), `INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, 'future.sql', 'x')`, version)
+		require.NoError(t, err)
+	}
+	logs.Reset()
+	require.NoError(t, client.RunMigrations(t.Context()))
+	var warnings []map[string]any
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) == nil && strings.HasPrefix(fmt.Sprint(record["msg"]), message) {
+			warnings = append(warnings, record)
+		}
+	}
+	require.Len(t, warnings, 1)
+	require.Equal(t, "WARN", warnings[0]["level"])
+	require.EqualValues(t, newest+7, warnings[0]["newest_applied_migration"])
+	require.EqualValues(t, newest, warnings[0]["newest_known_migration"])
 }
 
 func TestConcurrentMigrationsSucceed(t *testing.T) {

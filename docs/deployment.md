@@ -363,7 +363,7 @@ Old and new replicas can share the database and the job queue while you replace 
 ### What stays the same
 
 - **Migrations**: releases from 0.3.0 up to 0.5 have the same ones, 001 to 054. An upgrade between them applies nothing, and there is nothing to undo. Release 0.6.0 adds 055 ([Migration Notes](configuration.md#migration-notes)).
-- **Older release, newer schema**: it starts, because it applies and checks only the migrations it knows. Only a backup restores an older schema. When a release adds a migration, its changelog entry says what an older release cannot do after it.
+- **Older release, newer schema**: it starts, because it applies and checks only the migrations it knows, and each start writes one `WARN` line `database schema is newer than this server` with `newest_applied_migration` and `newest_known_migration`. Only a backup restores an older schema. When a release adds a migration, its changelog entry says what an older release cannot do after it.
 - **Settings**: since 0.3.0 none was renamed or removed, no default changed, and the same ones are required. An older release ignores a setting it does not know, without a message. 0.5.0 added `SERVER_HOST`, `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_API_KEY`, `RERANK_BASE_URL`, `RERANK_MODEL` and `RERANK_API_KEY`.
 - **Port**: the server listens on 8081 unless `SERVER_PORT` is set.
 

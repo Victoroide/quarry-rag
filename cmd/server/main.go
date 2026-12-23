@@ -118,7 +118,8 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	defer startupCancel()
 	pgClient, err := pgstore.NewClientWithSchema(startupCtx, cfg.DatabaseURL, cfg.DatabaseSchema, pgstore.WithQueryTracer(tracing.NewQueryTracer()))
 	if err != nil {
-		return fatalPostgres, fmt.Errorf("startup: postgres: %w", err)
+		// The text of every error from the client begins with "postgres:", so the stage adds only "startup:".
+		return fatalPostgres, fmt.Errorf("startup: %w", err)
 	}
 	defer func() {
 		middleware.FinishRefusals()

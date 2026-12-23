@@ -83,6 +83,10 @@ func RefusedEmbeddingInput(err error) error { return classified{err, ErrEmbeddin
 // ModelFailed marks err with ErrModelFailed without changing its text.
 func ModelFailed(err error) error { return classified{err, ErrModelFailed} }
 
+// ErrStoreUnreachable indicates that a connection to the metadata database could
+// not be opened. A store error that reports it carries no host, port or user.
+var ErrStoreUnreachable = errors.New("store unreachable")
+
 // ErrCredentialsUnavailable indicates that the AWS SDK could not obtain
 // credentials, so no request reached the service.
 var ErrCredentialsUnavailable = errors.New("AWS credentials unavailable")
