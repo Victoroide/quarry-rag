@@ -68,7 +68,7 @@ func TestSubjectCredentialFileAcrossMCPTools(t *testing.T) {
 	cs := connectServer(t, cfg)
 	listed, err := cs.ListTools(t.Context(), nil)
 	require.NoError(t, err)
-	require.Len(t, listed.Tools, 6)
+	require.Len(t, listed.Tools, 7)
 	for _, tool := range listed.Tools {
 		schema, err := json.Marshal(tool.InputSchema)
 		require.NoError(t, err)
@@ -86,6 +86,7 @@ func TestSubjectCredentialFileAcrossMCPTools(t *testing.T) {
 		{"quarry_ingest_text", map[string]any{"content": "synthetic text"}},
 		{"quarry_ingest_file", map[string]any{"path": path}},
 		{"quarry_delete_document", map[string]any{"document_id": doc}},
+		{"quarry_update_document", map[string]any{"document_id": doc, "remove_metadata": []string{"draft"}}},
 	} {
 		t.Run(tool.name, func(t *testing.T) {
 			params := &mcp.CallToolParams{Name: tool.name, Arguments: tool.args}

@@ -98,9 +98,9 @@ This was tested with the clients of the Go, Python and TypeScript SDKs and an au
 
 ### Risks
 
-- **Service mode gives every token full access.** Whoever has one can read and delete every document. To separate users, use [grants mode](grant-catalog.md#subject-identity).
+- **Service mode gives every token full access.** Whoever has one can read, change and delete every document. To separate users, use [grants mode](grant-catalog.md#subject-identity).
 - **The service does not encrypt the connection.** Without a proxy, credentials and documents are readable on the network. The start logs a warning when the address is not a loopback address.
-- **A document can contain instructions for the model**, such as deleting other documents. Set `MCP_HTTP_READ_ONLY=true` when the clients only search and read.
+- **A document can contain instructions for the model**, such as deleting other documents or changing their metadata. Set `MCP_HTTP_READ_ONLY=true` when the clients only search and read.
 - **One client can take every slot.** `MCP_HTTP_CONCURRENCY` limits all clients together, and a request above it gets `503` with `Retry-After`. Grants mode separates documents, not capacity.
 - **Do not put a stdio-to-HTTP bridge in front of `quarry-mcp`.** It gives every caller the token of that process.
 
@@ -115,7 +115,7 @@ This was tested with the clients of the Go, Python and TypeScript SDKs and an au
 
 ## Tools
 
-`quarry-mcp` registers `quarry_ingest_file` only when `QUARRY_MCP_FILE_ROOTS` is set; without it, a client sees the other five tools. The HTTP endpoint always serves those five and never `quarry_ingest_file`. Read-only mode leaves only the query, list and get tools.
+`quarry-mcp` registers `quarry_ingest_file` only when `QUARRY_MCP_FILE_ROOTS` is set; without it, a client sees the other six tools. The HTTP endpoint always serves those six and never `quarry_ingest_file`. Read-only mode leaves only the query, list and get tools.
 
 | Tool | Input | Output |
 |---|---|---|
@@ -125,6 +125,7 @@ This was tested with the clients of the Go, Python and TypeScript SDKs and an au
 | `quarry_ingest_text` | Content, optional collection, document type, ID and metadata | Document ID and acceptance status |
 | `quarry_list_documents` | Optional collection, page limit, continuation cursor, [`outdated_extraction`](api.md#extraction-version) and the options above without `include_metadata` | Document summaries including collection, `incarnation` when requested, and `next_after` |
 | `quarry_query` | Question, retrieval and answer modes, filters, chunk limit, and optional citation, file name, allowlist, [metadata](api.md#metadata-filters) or [document set](api.md#document-sets) options | Answer, finish reason, mode, counts, token usage, scored evidence in `chunks`, and optional `filter_matched`, diagnostics or [citations](api.md#citation-support) |
+| `quarry_update_document` | Document ID, `set_metadata` and `remove_metadata` (at least one of them), and optional `incarnation` | Document ID, `incarnation` and the stored [metadata](api.md#patch-documentsdoc_id) after the change |
 
 The `quarry_query` filters are document type, collection and metadata, and the allowlist holds document IDs. A null allowlist and an empty or null `document_set_id` are rejected without a request; omit the argument for a query without that restriction. `max_chunks` is 0 to 100: a larger value is refused, and a value above the service maximum is capped to it. A citation request can ask for code preservation and returns [citations and coverage](api.md#citation-support). The optional strict input count diagnostics are `count_method` and `model_input_tokens`. Entries in `chunks` have excerpt numbers, and the counts are chunk counts.
 
@@ -132,7 +133,11 @@ The `quarry_query` filters are document type, collection and metadata, and the a
 
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
-The ingestion tools and the conditions of `quarry_query` keep every digit of a metadata number, except that a whole number that fits in 64 bits, such as `2.0` or `1E5`, is sent in integer form, which is the same value. `quarry_get_document` with `include_metadata` writes each number in its answer with the digits that the service stores, at any depth.
+`quarry_update_document` changes the [metadata of a stored document](api.md#patch-documentsdoc_id) without uploading it again. `set_metadata` overwrites each field it names as a whole, `remove_metadata` deletes the fields it names, and every other field stays. A `filter_metadata` condition of `quarry_query` uses the new values at once. `doc_type` and `source_file` cannot be changed. The tool writes, so read-only mode leaves it out; its annotations say that it overwrites values and that a repeated call has the same effect. The service does not keep old values, and the answer does not show them: read them first with `quarry_get_document` and `include_metadata`.
+
+A null `set_metadata` or `remove_metadata` is rejected without a request: leave out what the call does not use. `incarnation` is one canonical UUID read earlier with `include_incarnation`; the service answers `412` when another document is stored under the ID, and an empty, null or malformed value is rejected without a request and never means that the call has no check. A service from before this endpoint answers `405` and a service in grants mode `400`, both as a tool error with the status. The answer holds metadata that whoever ingested the document supplied: treat it as data.
+
+The ingestion tools, `quarry_update_document` and the conditions of `quarry_query` keep every digit of a metadata number, except that a whole number that fits in 64 bits, such as `2.0` or `1E5`, is sent in integer form, which is the same value. `quarry_get_document` with `include_metadata` writes each number in its answer with the digits that the service stores, at any depth.
 
 With `outdated_extraction`, `quarry_list_documents` reads on until it has found `limit` documents or examined the last one, so the list ends only when `next_after` is null. On a store with hundreds of thousands of documents one call can take [a minute](api.md#extraction-version): select a `collection`, or use the Go client.
 
@@ -146,7 +151,7 @@ A repeated ingestion call can store a second document, for example when the serv
 - **A file without `document_id`**: Look for its `file_name` and `created_at` on every page of `quarry_list_documents`. If it is not there, ask the user before sending it again.
 - **A text without `document_id`**: It has no name to find it by, so ask the user before sending it again.
 
-Repeating `quarry_delete_document` with the same arguments has no further effect, unless a new document was stored under that ID and the call has no `incarnation`.
+Repeating `quarry_delete_document` with the same arguments has no further effect, unless a new document was stored under that ID and the call has no `incarnation`. Repeating `quarry_update_document` stores the same values again, so it is safe after a timeout, unless another caller wrote to one of the same fields in between.
 
 For collection-scoped ingestion, pass a `collection` argument to either ingestion tool. The [ingestion contract](api.md#post-ingest) defines its scope, default and validation. For example, call `quarry_ingest_text` with:
 
@@ -210,7 +215,9 @@ Set `DocumentOptions.IncludeMetadata` with `GetDocumentWithOptions`, or `ListOpt
 
 Construct the client with `client.WithExactMetadataNumbers` to receive every number, at any depth, as a `json.Number` with the digits as stored. The field keeps the type `map[string]any`, so read the number with `json.Number.String`, `Int64` or `Float64` where a program now converts it with `.(float64)`. The option covers `Metadata` in every document read and list and in the answer of `UpdateDocument`, and nothing else; without it every value keeps its type and value.
 
-`UpdateDocument` changes the [metadata of a stored document](api.md#patch-documentsdoc_id) without sending its content again, and returns the metadata that is stored afterwards. `DocumentChangeRequest.SetMetadata` holds the fields to write and `RemoveMetadata` the names to remove; every field that is not named stays. A `json.Number` keeps the digits of a number that a `float64` cannot hold. `Incarnation` is optional: it must be one canonical UUID, which the client checks before it sends anything, and the service answers `412` when another document is stored under the ID. `doc_type` and `source_file` cannot be changed. The client never repeats a request, but a change that is already stored writes nothing and succeeds, so a caller can send it again after a lost answer, and after the `RetryAfter` of a `503` that has one. A service from before this endpoint answers `405` and a service in grants mode `400`; an `*client.APIError` carries both.
+`UpdateDocument` changes the [metadata of a stored document](api.md#patch-documentsdoc_id) without sending its content again, and returns the metadata that is stored afterwards. `DocumentChangeRequest.SetMetadata` holds the fields to write and `RemoveMetadata` the names to remove; every field that is not named stays. A `json.Number` keeps the digits of a number that a `float64` cannot hold. `Incarnation` is optional: it must be one canonical UUID, which the client checks before it sends anything, and the service answers `412` when another document is stored under the ID. `doc_type` and `source_file` cannot be changed.
+
+The client never repeats a request, but a change that is already stored writes nothing and succeeds, so a caller can send it again after a lost answer, and after the `RetryAfter` of a `503` that has one. If another caller wrote to one of the same fields in between, the repeated request overwrites that value; `Incarnation` does not prevent it, because a change keeps the incarnation. A service from before this endpoint answers `405` and a service in grants mode `400`; an `*client.APIError` carries both.
 
 ## Troubleshooting
 

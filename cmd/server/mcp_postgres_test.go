@@ -92,7 +92,7 @@ func TestServerWithPostgresServesMCPClients(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	require.ElementsMatch(t, []string{"quarry_delete_document", "quarry_get_document", "quarry_ingest_text", "quarry_list_documents", "quarry_query"}, names)
+	require.ElementsMatch(t, []string{"quarry_delete_document", "quarry_get_document", "quarry_ingest_text", "quarry_list_documents", "quarry_query", "quarry_update_document"}, names)
 
 	call := func(tool string, arguments map[string]any) map[string]any {
 		t.Helper()
@@ -114,6 +114,8 @@ func TestServerWithPostgresServesMCPClients(t *testing.T) {
 		return call("quarry_get_document", map[string]any{"document_id": id})["status"] == "completed"
 	}, 20*time.Second, 100*time.Millisecond)
 	require.NotEmpty(t, call("quarry_query", map[string]any{"query": text})["chunks"])
+	require.Equal(t, "legal", call("quarry_update_document", map[string]any{"document_id": id, "set_metadata": map[string]any{"department": "legal"}})["metadata"].(map[string]any)["department"])
+	require.Equal(t, "legal", call("quarry_get_document", map[string]any{"document_id": id, "include_metadata": true})["metadata"].(map[string]any)["department"], "the change is stored")
 	call("quarry_delete_document", map[string]any{"document_id": id})
 	require.Empty(t, call("quarry_list_documents", map[string]any{})["documents"])
 

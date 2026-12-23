@@ -13,7 +13,7 @@ import (
 
 func TestServersShareOneCopyOfEachAdjustedSchema(t *testing.T) {
 	for name, build := range map[string]func() (*jsonschema.Schema, error){
-		"list": listSchema, "delete": deleteSchema, "query": querySchema,
+		"list": listSchema, "delete": deleteSchema, "query": querySchema, "update": updateSchema,
 	} {
 		first, err := build()
 		require.NoError(t, err)
@@ -33,7 +33,7 @@ func TestServersCanBeBuiltAtTheSameTime(t *testing.T) {
 		return listed.Tools
 	}
 	want := list()
-	require.Len(t, want, 5)
+	require.Len(t, want, 6)
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {

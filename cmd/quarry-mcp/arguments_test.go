@@ -267,6 +267,7 @@ func TestToolIntegerArgumentsAcceptIntegralForms(t *testing.T) {
 		"quarry_query":           {"query": "q"},
 		"quarry_get_document":    {"document_id": mcpDeleteID},
 		"quarry_delete_document": {"document_id": mcpDeleteID},
+		"quarry_update_document": {"document_id": mcpDeleteID, "remove_metadata": []string{"draft"}},
 		"quarry_ingest_text":     {"content": "hello"},
 		"quarry_ingest_file":     {"path": filepath.Join(root, "sample.txt")},
 	}
