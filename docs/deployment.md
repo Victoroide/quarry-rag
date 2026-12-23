@@ -247,10 +247,10 @@ The stack always requires `QUARRY_SERVICE_TOKEN`. In a service started from sour
 
 #### Reranking
 
-Ollama documents no reranking endpoint. A llama.cpp server can rerank with a reranking model. Install llama.cpp release b13604 or later, which provides `llama-server`, and keep port 8082 free. Download `qwen3-reranker-0.6b-q8_0.gguf` into an empty directory from the `Qwen3-Reranker-0.6B-Q8_0-GGUF` repository of ggml-org on Hugging Face, a conversion of Qwen3-Reranker-0.6B. In a third terminal, start the server from that directory:
+Ollama documents no reranking endpoint. A llama.cpp server can rerank with a reranking model. Install llama.cpp release b13604 or later, which provides `llama-server`, and keep port 8083 free. Download `qwen3-reranker-0.6b-q8_0.gguf` into an empty directory from the `Qwen3-Reranker-0.6B-Q8_0-GGUF` repository of ggml-org on Hugging Face, a conversion of Qwen3-Reranker-0.6B. In a third terminal, start the server from that directory:
 
 ```sh
-llama-server -m qwen3-reranker-0.6b-q8_0.gguf --rerank --host 127.0.0.1 --port 8082 -c 4096 -np 1
+llama-server -m qwen3-reranker-0.6b-q8_0.gguf --rerank --host 127.0.0.1 --port 8083 -c 4096 -np 1
 ```
 
 `-c 4096` is the context in tokens and `-np 1` gives the one slot all of it; a question and a chunk must fit. On Linux a server bound to `127.0.0.1` is not reachable from the container. It has no key unless you pass `--api-key`, so do not bind it to `0.0.0.0` on a shared network.
@@ -258,7 +258,7 @@ llama-server -m qwen3-reranker-0.6b-q8_0.gguf --rerank --host 127.0.0.1 --port 8
 In the second terminal, pass the address and model name to the stack and recreate the service. `llama-server` ignores the model name, but the service requires one:
 
 ```sh
-printf 'QUARRY_RERANK_BASE_URL=http://host.docker.internal:8082/v1\nQUARRY_RERANK_MODEL=qwen3-reranker-0.6b\n' >> .env.local
+printf 'QUARRY_RERANK_BASE_URL=http://host.docker.internal:8083/v1\nQUARRY_RERANK_MODEL=qwen3-reranker-0.6b\n' >> .env.local
 docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
 ```
 
@@ -382,7 +382,7 @@ An upgrade or a way back does not change stored text, chunks or vectors. Changel
 
 Each concurrent multipart upload spawns at most one extraction child process. The runtime filesystem and process policy must allow the binary to execute itself and each child to lower its address space limit.
 
-Size container memory to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where `base` covers the server, buffered uploads and background ingestion. Each child uses at most `EXTRACT_MEMORY_LIMIT_MB` plus 320 MiB (its Go memory limit, 128 MiB for the Go runtime and up to 192 MiB held or reserved at startup). Exceeding that limit returns HTTP 422 `unparseable`. See [Extraction Boundaries](architecture.md#extraction-boundaries) for sandboxing, stack limits, timeouts and termination.
+Size container memory to at least `base + EXTRACT_CONCURRENCY × (EXTRACT_MEMORY_LIMIT_MB + 320 MiB)`, where `base` covers the server, buffered uploads and background ingestion. Each child uses at most `EXTRACT_MEMORY_LIMIT_MB` plus 320 MiB (its Go memory limit, 128 MiB for the Go runtime and up to 192 MiB held or reserved at startup). Exceeding that limit returns HTTP 422 `unparseable`. See [Extraction Boundaries](architecture.md#extraction-boundaries) for sandboxing, stack limits, timeouts and termination. With `MCP_HTTP_ENABLED=true`, 600 MiB more are recommended, as room for large [MCP messages](mcp.md#limits).
 
 ## Content Deduplication Rollout
 
@@ -446,6 +446,45 @@ With hosted manifests disabled, admission to a hosted or offline backend support
 ## Query and Proxy Timeouts
 
 Admitted queries follow the [query time budget](architecture.md#query-time-budget). Proxy and load balancer timeouts must cover the request body, the work before the response, and [`HTTP_WRITE_TIMEOUT`](configuration.md#environment-variables), which starts with the response.
+
+## MCP Endpoint behind a Proxy
+
+The [MCP endpoint](mcp.md#http-endpoint) has no TLS. Keep it on its loopback address and let a proxy on the same host accept the connections. This configuration of Caddy 2 is complete; Caddy obtains the certificate for a public host name itself:
+
+```caddyfile
+{
+	log {
+		format filter {
+			request>headers>X-Service-Token delete
+		}
+	}
+}
+
+mcp.example.com {
+	reverse_proxy 127.0.0.1:8082 {
+		header_up Host {upstream_hostport}
+		response_buffers 8MiB
+	}
+}
+```
+
+These rules hold for every proxy:
+
+- Send a loopback name in the `Host` header, as the `header_up` line does. On a loopback address the endpoint answers any other name with `403`, which stops web pages that point their own name at your machine.
+- Pass `X-Service-Token` and `Authorization` on unchanged, and keep both out of the logs of the proxy. Caddy logs the headers of every request that it cannot deliver, for example while the service restarts. It hides `Authorization` itself; the filter above removes the service token. A `log` block inside the site needs the same filter.
+- Buffer answers in the proxy, so that a slow reader does not hold a place in the service. Pass requests on as they arrive, so that the service checks the credentials first. Allow bodies of 8 MiB, and set the time limits as for [the API](#query-and-proxy-timeouts).
+- Add `X-Service-Token` in the proxy only in grants mode, where the subject token still decides. In service mode this would give everyone who reaches the proxy full access.
+
+In a container, a loopback address is not reachable from outside. Set `MCP_HTTP_ADDR=0.0.0.0:8082`. When the proxy runs in a container too, put both in one Docker network, write `app:8082`, the name of the service in the Compose file, in place of `127.0.0.1:8082` in the configuration above, and publish only the ports of the proxy. For a proxy or a client on the host, publish the port only on the loopback address of the host, in `docker-compose.override.yml`:
+
+```yaml
+services:
+  app:
+    ports:
+      - "127.0.0.1:8082:8082"
+```
+
+The start then logs its warning, because the service cannot see how the port is published. The local stack reads the settings with the prefix `QUARRY_`, such as `QUARRY_MCP_HTTP_ENABLED`, and needs the [additional file](#files-that-settings-name) in every command.
 
 ## Required External Services
 
