@@ -478,37 +478,60 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 	if checkErr := s.checkRecords(chunks); checkErr != nil {
 		return nil, 0, 0, checkErr
 	}
-	// The provider can limit the rate. Each refused request is charged like any
-	// other, one request at a time finds out whether a wait was long enough, and a
-	// document that the run does not finish is staged again from its first chunk.
-	for k, idle := 0, 0; k < len(missing); {
-		i := missing[k]
-		vector, embedErr := s.embed.Embed(ctx, chunks[i].Text)
-		s.calls++
-		if embedErr != nil {
-			embedErr = fmt.Errorf("embed chunk %s: %w", chunks[i].ID, embedErr)
-			wait, ok := domain.ThrottleWait(ctx, embedErr, idle)
+	// A document that the run does not finish is staged again from its first chunk.
+	inputs := make([]embedInput, len(missing))
+	for k, i := range missing {
+		inputs[k] = embedInput{documentID: snap.ID, chunkID: chunks[i].ID, text: chunks[i].Text}
+	}
+	vectors, err := embedInputs(ctx, s.embed, s.profile.Dimensions, inputs, s.opts.MaxEmbedCalls, &s.calls)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	for k, i := range missing {
+		chunks[i].Embedding = vectors[k]
+	}
+	return chunks, copied, len(missing), nil
+}
+
+// embedInput is the stored text of a chunk that needs a vector.
+type embedInput struct {
+	documentID string
+	chunkID    domain.ChunkID
+	text       string
+}
+
+// embedInputs returns the vector of every input or an error, and errStop when the
+// inputs left no longer fit into limit. The provider can limit the rate: each
+// refused request is added to calls like any other, and one request at a time
+// finds out whether a wait was long enough.
+func embedInputs(ctx context.Context, embed domain.EmbeddingProvider, dimensions int, inputs []embedInput, limit int, calls *int) ([][]float32, error) {
+	vectors := make([][]float32, 0, len(inputs))
+	for idle := 0; len(vectors) < len(inputs); {
+		in, left := inputs[len(vectors)], len(inputs)-len(vectors)
+		vector, err := embed.Embed(ctx, in.text)
+		*calls++
+		if err != nil {
+			err = fmt.Errorf("embed chunk %s: %w", in.chunkID, err)
+			wait, ok := domain.ThrottleWait(ctx, err, idle)
 			if !ok {
-				return nil, 0, 0, embedErr
+				return nil, err
 			}
-			if s.calls+len(missing)-k > s.opts.MaxEmbedCalls {
-				return nil, 0, 0, errStop("embedding call budget")
+			if *calls+left > limit {
+				return nil, errStop("embedding call budget")
 			}
-			slog.WarnContext(ctx, "embedding provider limits the rate", "document_id", snap.ID, "wait_ms", float64(wait)/float64(time.Millisecond), "chunks_left", len(missing)-k)
+			slog.WarnContext(ctx, "embedding provider limits the rate", "document_id", in.documentID, "wait_ms", float64(wait)/float64(time.Millisecond), "chunks_left", left)
 			if sleepErr := sleep(ctx, wait); sleepErr != nil {
-				return nil, 0, 0, sleepErr
+				return nil, sleepErr
 			}
 			idle++
 			continue
 		}
-		if invalid := validVector(vector, s.profile.Dimensions); invalid != nil {
-			return nil, 0, 0, fmt.Errorf("embed chunk %s: %w", chunks[i].ID, invalid)
+		if invalid := validVector(vector, dimensions); invalid != nil {
+			return nil, fmt.Errorf("embed chunk %s: %w", in.chunkID, invalid)
 		}
-		chunks[i].Embedding = vector
-		embedded++
-		k, idle = k+1, 0
+		vectors, idle = append(vectors, vector), 0
 	}
-	return chunks, copied, embedded, nil
+	return vectors, nil
 }
 
 // checkRecords finds a record that the target refuses before any vector is paid

@@ -329,9 +329,12 @@ func FuzzManifestIncarnationMetadata(f *testing.F) {
 
 func TestValidateIndexRejectsDimensionMismatch(t *testing.T) {
 	idx := &pinecone.Index{Dimension: new(int32(512)), Metric: pinecone.Cosine, Status: &pinecone.IndexStatus{Ready: true}}
-	if err := validateIndex(idx, &config.Config{EmbeddingDimensions: 1024}); err == nil {
-		t.Fatal("accepted incompatible dimensions")
-	}
+	err := validateIndex(idx, &config.Config{EmbeddingDimensions: 1024})
+	require.EqualError(t, err, "pinecone: index shape does not match configuration: index dimension 512 does not match EMBEDDING_DIMENSIONS 1024")
+	require.ErrorIs(t, err, ErrIndexShape)
+	var dimension *IndexDimensionError
+	require.ErrorAs(t, err, &dimension)
+	require.Equal(t, 512, dimension.Stored)
 }
 
 func TestValidateIndexRejectsMissingDimension(t *testing.T) {

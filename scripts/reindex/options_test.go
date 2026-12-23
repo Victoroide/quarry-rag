@@ -265,3 +265,27 @@ func FuzzParseOptions(f *testing.F) {
 		}
 	})
 }
+
+func TestVerificationCallsAndQueryFixtures(t *testing.T) {
+	base := []string{"-verify", "-generation", "g2", "-sample-size", "6", "-min-recall", "0.5", "-max-p95", "1s"}
+	for _, tc := range []struct {
+		name, want string
+		args       []string
+	}{
+		{name: "enough calls", args: []string{"-max-embed-calls", "6"}},
+		{name: "a file", args: []string{"-query-fixtures", "q.json"}},
+		{name: "neither", args: nil},
+		{name: "too few calls", args: []string{"-max-embed-calls", "5"}, want: "-max-embed-calls must be at least -sample-size for -verify"},
+		{name: "both", args: []string{"-max-embed-calls", "6", "-query-fixtures", "q.json"}, want: "-max-embed-calls and -query-fixtures exclude each other for -verify: the query vectors are computed or read from the file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The options are checked before the database or a store is opened.
+			_, err := parse(t, append(append([]string{}, base...), tc.args...)...)
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}

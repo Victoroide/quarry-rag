@@ -128,7 +128,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.IntVar(&opts.MaxDocuments, "max-documents", 1000, "maximum documents staged or scanned in one run")
 	flags.IntVar(&opts.MaxChunks, "max-chunks", 100000, "maximum chunks staged or verified in one run")
 	flags.Int64Var(&opts.MaxBytes, "max-bytes", 128<<20, "maximum chunk text bytes staged or verified in one run")
-	flags.IntVar(&opts.MaxEmbedCalls, "max-embed-calls", 0, "maximum embedding provider calls; zero forbids them")
+	flags.IntVar(&opts.MaxEmbedCalls, "max-embed-calls", 0, "maximum embedding provider calls of staging and -verify; zero forbids them")
 	flags.IntVar(&opts.Batch, "batch", 100, "vectors per target write (1-1000)")
 	flags.IntVar(&opts.Page, "page", 100, "documents per source page (1-1000)")
 	flags.DurationVar(&opts.Timeout, "timeout", 30*time.Minute, "maximum duration of the run")
@@ -273,6 +273,10 @@ func (o options) validateThresholds(declared map[string]bool) error {
 		return errors.New("-top-k must be between 1 and 100")
 	case o.ScopeDocuments < 1:
 		return errors.New("-scope-documents must be positive")
+	case o.MaxEmbedCalls > 0 && o.QueryFixtures != "":
+		return errors.New("-max-embed-calls and -query-fixtures exclude each other for -verify: the query vectors are computed or read from the file")
+	case o.MaxEmbedCalls > 0 && o.MaxEmbedCalls < o.SampleSize:
+		return errors.New("-max-embed-calls must be at least -sample-size for -verify")
 	}
 	return nil
 }

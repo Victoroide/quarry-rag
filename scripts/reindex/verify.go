@@ -84,6 +84,8 @@ type sampleReport struct {
 	ScopeDocuments  int          `json:"scope_documents"`
 	SourceProfile   string       `json:"source_profile_hash,omitempty"`
 	SourceQueryOnly bool         `json:"source_profile_query_only,omitempty"`
+	QueryVectors    string       `json:"query_vectors,omitempty"`
+	EmbeddingCalls  int          `json:"embedding_calls"`
 	ChunkIDs        []string     `json:"chunk_ids,omitempty"`
 }
 
@@ -126,6 +128,8 @@ type verifier struct {
 	profile         domain.EmbeddingProfile
 	sourceProfile   domain.EmbeddingProfile
 	sourceQueryOnly bool
+	// embed computes the target queries when the models differ and no file is given.
+	embed domain.EmbeddingProvider
 	// taggedTarget is true for a store whose records carry the document
 	// incarnation they were written for, so each record must name it, and whose
 	// keys are revision-qualified for manifested and tagged documents.
@@ -738,9 +742,10 @@ func verificationFailedError(generation string, applied bool) error {
 }
 
 // verify checks a staged generation and, with -apply under the freeze, records a passing result. Before an applied
-// verification revokes an earlier approval it runs the read-only checks and opens the target and the current target, so
-// a failure of any of them leaves the approval in place. The checks run again once the revocation has committed. When
-// the commit of the revocation or of a passing result is not confirmed, the error says that it may have taken effect.
+// verification revokes an earlier approval it runs the read-only checks, opens the target and the current target and,
+// if it has to compute queries, compares the configured model with the recorded profile. A failure of any of them leaves
+// the approval in place. The checks run again once the revocation has committed. When the commit of the revocation or of
+// a passing result is not confirmed, the error says that it may have taken effect.
 func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Writer) error {
 	var fence *pgstore.GenerationFence
 	var frozenAt time.Time
@@ -756,11 +761,20 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 	if err != nil {
 		return err
 	}
+	origin := queryOrigin(opts, in.sourceProfile, in.row.Profile, in.sourceQueryOnly)
 	target, source, closeStores, err := d.openVerifyStores(ctx, p, in)
 	if err != nil {
+		if _, otherLength := storedDimensions(err); otherLength && origin == "" {
+			return fmt.Errorf("%w: %w", errNoQueryVectors, err)
+		}
 		return err
 	}
 	defer closeStores()
+	if origin == queriesComputed {
+		if in.embed, err = d.newEmbedder(ctx, in.row.Profile); err != nil {
+			return fmt.Errorf("configure the embedding model of the target for verification: %w", err)
+		}
+	}
 	if opts.Apply {
 		frozenAt, err = fence.BeginVerification(ctx)
 		if err != nil {
@@ -818,6 +832,8 @@ type verifyInputs struct {
 	sourceProfile   domain.EmbeddingProfile
 	sourceHost      string
 	sourceQueryOnly bool
+	// embed is set after the checks, only for computed queries.
+	embed domain.EmbeddingProvider
 }
 
 // sameVerifyInputs reports whether b binds the same target, current target and profiles as a. It ignores the state and
@@ -875,6 +891,18 @@ func (d deps) verifyPreconditions(ctx context.Context, opts options, p targetPla
 	}
 	sourceQueryOnly := sourceProfile == nil
 	if sourceQueryOnly {
+		sourceProfile = &domain.EmbeddingProfile{}
+	}
+	origin := queryOrigin(opts, *sourceProfile, row.Profile, sourceQueryOnly)
+	switch {
+	case origin == "" && opts.Apply:
+		return verifyInputs{}, errNoQueryVectors
+	case origin == queriesComputed && sourceQueryOnly:
+		// The stored vectors are the source queries, so only their length counts.
+		if sourceProfile.Dimensions, err = d.liveDimensions(ctx, p.live, sourceHost); err != nil {
+			return verifyInputs{}, err
+		}
+	case sourceQueryOnly:
 		// The running serving encoder supplies query provenance only. The
 		// historical vectors remain unattested and cannot be used for copying.
 		settings := d.cfg.EmbeddingSettings()
@@ -884,6 +912,35 @@ func (d deps) verifyPreconditions(ctx context.Context, opts options, p targetPla
 		sourceProfile = &settings
 	}
 	return verifyInputs{row: row, sourceProfile: *sourceProfile, sourceHost: sourceHost, sourceQueryOnly: sourceQueryOnly}, nil
+}
+
+// liveDimensions returns the vector length of a live index without a recorded
+// profile. The store names it when it refuses to open with another length.
+func (d deps) liveDimensions(ctx context.Context, live liveTarget, host string) (int, error) {
+	const probe = 1
+	_, closeStore, _, err := d.openBound(ctx, targetSpec{Store: live.store, Target: live.target, Generation: live.generation, Dimensions: probe}, host)
+	if err == nil {
+		closeStore()
+		return probe, nil
+	}
+	if stored, ok := storedDimensions(err); ok {
+		return stored, nil
+	}
+	return 0, fmt.Errorf("open the current target as the baseline: %w", err)
+}
+
+// storedDimensions returns the vector length of the store that refused to open
+// because another length was asked for.
+func storedDimensions(err error) (int, bool) {
+	var table *pgstore.VectorDimensionError
+	if errors.As(err, &table) {
+		return table.Stored, true
+	}
+	var index *pcstore.IndexDimensionError
+	if errors.As(err, &index) {
+		return index.Stored, true
+	}
+	return 0, false
 }
 
 // openVerifyStores opens the target and the current target the scan reads. The returned function closes both.
@@ -906,7 +963,7 @@ func (d deps) openVerifyStores(ctx context.Context, p targetPlan, in verifyInput
 // pgstore.ErrGenerationCommitUnconfirmed, may have been recorded.
 func (d deps) scanTarget(ctx context.Context, opts options, p targetPlan, in verifyInputs, target, source vectorReader, fence *pgstore.GenerationFence, frozenAt time.Time) (verifyReport, error) {
 	row := in.row
-	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: in.sourceProfile, sourceQueryOnly: in.sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
+	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: in.sourceProfile, sourceQueryOnly: in.sourceQueryOnly, embed: in.embed, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
 	rep, err := v.run(ctx)
 	if err != nil {
 		return verifyReport{}, err

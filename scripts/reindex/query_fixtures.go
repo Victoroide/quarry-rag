@@ -9,7 +9,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
 )
+
+// Origins of the query vectors of a verification, as the report names them.
+const (
+	queriesStored   = "stored"
+	queriesComputed = "computed"
+	queriesFixtures = "fixtures"
+)
+
+// errNoQueryVectors refuses a comparison of two models without vectors of the new one.
+var errNoQueryVectors = errors.New("the live vectors come from another or an unknown model: pass -max-embed-calls with at least -sample-size, or -query-fixtures")
 
 type queryVectors struct {
 	TextHash string    `json:"text_sha256"`
@@ -23,6 +35,20 @@ type queryFixtures struct {
 	Queries       map[string]queryVectors `json:"queries"`
 }
 
+// queryOrigin says where the vectors of the matched queries come from. It is empty
+// when the target needs vectors of its own and the invocation permits none.
+func queryOrigin(opts options, source, target domain.EmbeddingProfile, sourceQueryOnly bool) string {
+	switch {
+	case !sourceQueryOnly && source.SameEmbeddingSpace(target):
+		return queriesStored
+	case opts.QueryFixtures != "":
+		return queriesFixtures
+	case opts.MaxEmbedCalls > 0:
+		return queriesComputed
+	}
+	return ""
+}
+
 func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *verifyReport) (map[string]queryVectors, error) {
 	ids := make([]string, len(sample))
 	sourceKeys := make([]string, len(sample))
@@ -33,7 +59,8 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 			sourceKeys[i] = c.id
 		}
 	}
-	if !v.sourceQueryOnly && v.sourceProfile.SameEmbeddingSpace(v.profile) {
+	rep.Sample.QueryVectors = queryOrigin(v.opts, v.sourceProfile, v.profile, v.sourceQueryOnly)
+	if rep.Sample.QueryVectors == queriesStored || rep.Sample.QueryVectors == queriesComputed {
 		if v.opts.QueryFixtures != "" {
 			return nil, errors.New("-query-fixtures is only needed for different embedding spaces")
 		}
@@ -42,12 +69,19 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 			return nil, err
 		}
 		queries := make(map[string]queryVectors, len(source))
+		var computed []string
+		var inputs []embedInput
 		for i, c := range sample {
 			chunk, ok := source[sourceKeys[i]]
 			if !c.sourceIdentity.matches(v.sourceTagged, chunk, ok) || sha256.Sum256([]byte(chunk.Text)) != c.textHash {
 				continue
 			}
 			queries[c.id] = queryVectors{TextHash: fmt.Sprintf("%x", c.textHash), Source: chunk.Embedding, Target: chunk.Embedding}
+			computed = append(computed, c.id)
+			inputs = append(inputs, embedInput{documentID: string(c.sourceIdentity.documentID), chunkID: c.sourceIdentity.chunkID, text: chunk.Text})
+		}
+		if rep.Sample.QueryVectors == queriesComputed {
+			return queries, v.computeTargetQueries(ctx, queries, computed, inputs, rep)
 		}
 		return queries, nil
 	}
@@ -55,7 +89,8 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 	rep.Sample.SourceProfile = v.sourceProfile.Hash()
 	rep.Sample.ChunkIDs = ids
 	if v.opts.QueryFixtures == "" {
-		v.fail(rep, "independent -query-fixtures are required for the sampled chunks")
+		// The preview names the chunks and the source profile that a fixture file needs.
+		v.fail(rep, "%s", errNoQueryVectors)
 		return nil, nil
 	}
 	fixtures, err := readQueryFixtures(v.opts.QueryFixtures, v.opts.MaxBytes)
@@ -66,6 +101,41 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 		return nil, errors.New("the query fixture profiles differ from the source query and recorded target profiles")
 	}
 	return fixtures.Queries, nil
+}
+
+// computeTargetQueries replaces the target side of queries with vectors that the
+// configured model computes now. A query read from the target would compare the
+// target with itself, so the staged vector serves only to show which model wrote
+// it: the same model gives one text the same vector again.
+func (v *verifier) computeTargetQueries(ctx context.Context, queries map[string]queryVectors, ids []string, inputs []embedInput, rep *verifyReport) error {
+	vectors, err := embedInputs(ctx, v.embed, v.profile.Dimensions, inputs, v.opts.MaxEmbedCalls, &rep.Sample.EmbeddingCalls)
+	var stop errStop
+	if errors.As(err, &stop) {
+		return fmt.Errorf("the provider limits the rate and the calls left do not cover the sample after %d calls: pass a higher -max-embed-calls", rep.Sample.EmbeddingCalls)
+	}
+	if err != nil {
+		return err
+	}
+	staged, err := fetchAll(ctx, v.target, ids)
+	if err != nil {
+		return err
+	}
+	foreign := 0
+	for i, id := range ids {
+		q := queries[id]
+		q.Target = vectors[i]
+		queries[id] = q
+		// A missing record is counted by the coverage.
+		if record, ok := staged[id]; ok {
+			if similarity, valid := domain.CosineSimilarity(record.Embedding, vectors[i]); !valid || similarity < domain.SameModelSimilarity {
+				foreign++
+			}
+		}
+	}
+	if foreign > 0 {
+		v.fail(rep, "%d of %d sampled chunks were staged with another model", foreign, len(ids))
+	}
+	return nil
 }
 
 func readQueryFixtures(path string, maxBytes int64) (queryFixtures, error) {
