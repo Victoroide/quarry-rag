@@ -195,8 +195,11 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 			return
 		}
 		rev := page.CatalogRevision
-		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_list", "authorized", "", "") ||
-			refuseExpired(w, r, opts.audit, subject, now(), "document_list", "") {
+		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_list", "authorized", "", "") {
+			return
+		}
+		if refusal := checkTrust(subject, now); refusal != nil {
+			refusal.refuse(r.Context(), w, opts.audit, &subject, "document_list", "", "")
 			return
 		}
 		var next *string
@@ -274,6 +277,10 @@ func streamScopedDocumentSummaries(
 		if !started {
 			rev := page.CatalogRevision
 			if !requireAuditedAllow(r.Context(), w, audit, &subject, &rev, "document_list", "authorized", "", "") {
+				return
+			}
+			if refusal := checkTrust(subject, now); refusal != nil {
+				refuse(r.Context(), trustFetchError(refusal))
 				return
 			}
 			streamRevision = page.Revision

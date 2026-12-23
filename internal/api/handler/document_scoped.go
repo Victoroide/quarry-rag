@@ -170,19 +170,23 @@ type scopedFetchError struct {
 	errCode string
 	message string
 	cause   error
+	reason  string
 }
 
-// auditReason names an expired credential, the only cause of a 401 here, as the
-// other audit records do.
+// auditReason is the recorded reason: the public code unless a check has its own.
 func (e *scopedFetchError) auditReason() string {
-	if e.status == http.StatusUnauthorized {
-		return "credential_expired"
+	if e.reason != "" {
+		return e.reason
 	}
 	return e.errCode
 }
 
+func trustFetchError(refusal *trustRefusal) *scopedFetchError {
+	return &scopedFetchError{refusal.status, refusal.errCode, refusal.message, nil, refusal.reason}
+}
+
 func scopedCredentialExpired() *scopedFetchError {
-	return &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil}
+	return &scopedFetchError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", nil, "credential_expired"}
 }
 
 // scopedStoreFailure reports the credential outcome when the store stopped
@@ -191,18 +195,7 @@ func scopedStoreFailure(err error, subject middleware.VerifiedSubject, now time.
 	if errors.Is(credentialFailure(err, subject, now), pipeline.ErrCredentialExpired) {
 		return scopedCredentialExpired()
 	}
-	return &scopedFetchError{http.StatusInternalServerError, "internal", message, err}
-}
-
-// refuseExpired refuses an answer whose credential expired while the allow
-// record was written.
-func refuseExpired(w http.ResponseWriter, r *http.Request, audit domain.SecurityAuditRecorder, subject middleware.VerifiedSubject, now time.Time, action, docID string) bool {
-	if subject.ValidAt(now) {
-		return false
-	}
-	recordSecurityAuditBestEffort(r.Context(), audit, &subject, nil, action, "deny", "credential_expired", docID, "")
-	writeJSONError(r.Context(), w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
-	return true
+	return &scopedFetchError{http.StatusInternalServerError, "internal", message, err, ""}
 }
 
 func fetchVerifiedScopedPage(
@@ -224,7 +217,7 @@ func fetchVerifiedScopedPage(
 			return domain.ScopedDocumentPage{}, scopedStoreFailure(err, subject, now(), "failed to list documents")
 		}
 		if !page.Active {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
+			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil, ""}
 		}
 		if !subject.ValidAt(now()) {
 			return domain.ScopedDocumentPage{}, scopedCredentialExpired()
@@ -234,7 +227,10 @@ func fetchVerifiedScopedPage(
 			return domain.ScopedDocumentPage{}, scopedStoreFailure(stateErr, subject, now(), "failed to list documents")
 		}
 		if !state.Active {
-			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
+			return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil, ""}
+		}
+		if refusal := checkTrust(subject, now); refusal != nil {
+			return domain.ScopedDocumentPage{}, trustFetchError(refusal)
 		}
 		if !subject.ValidAt(now()) {
 			return domain.ScopedDocumentPage{}, scopedCredentialExpired()
@@ -243,7 +239,7 @@ func fetchVerifiedScopedPage(
 			return page, nil
 		}
 	}
-	return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusServiceUnavailable, "unavailable", "authorization policy changed concurrently", nil}
+	return domain.ScopedDocumentPage{}, &scopedFetchError{http.StatusServiceUnavailable, "unavailable", "authorization policy changed concurrently", nil, ""}
 }
 
 func fetchVerifiedScopedSummary(
@@ -263,7 +259,7 @@ func fetchVerifiedScopedSummary(
 			return domain.ScopedDocumentSummary{}, scopedStoreFailure(err, subject, now(), "failed to look up document")
 		}
 		if !summary.Active {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
+			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil, ""}
 		}
 		if !subject.ValidAt(now()) {
 			return domain.ScopedDocumentSummary{}, scopedCredentialExpired()
@@ -273,7 +269,10 @@ func fetchVerifiedScopedSummary(
 			return domain.ScopedDocumentSummary{}, scopedStoreFailure(stateErr, subject, now(), "failed to look up document")
 		}
 		if !state.Active {
-			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil}
+			return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusForbidden, "forbidden", "access denied", nil, ""}
+		}
+		if refusal := checkTrust(subject, now); refusal != nil {
+			return domain.ScopedDocumentSummary{}, trustFetchError(refusal)
 		}
 		if !subject.ValidAt(now()) {
 			return domain.ScopedDocumentSummary{}, scopedCredentialExpired()
@@ -282,7 +281,7 @@ func fetchVerifiedScopedSummary(
 			return summary, nil
 		}
 	}
-	return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusServiceUnavailable, "unavailable", "authorization policy changed concurrently", nil}
+	return domain.ScopedDocumentSummary{}, &scopedFetchError{http.StatusServiceUnavailable, "unavailable", "authorization policy changed concurrently", nil, ""}
 }
 
 func remainingSigningSeconds(expiresAt, now time.Time) (int, bool) {

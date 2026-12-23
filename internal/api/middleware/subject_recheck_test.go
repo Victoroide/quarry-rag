@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +42,15 @@ func TestVerifiedSubjectRechecksTrustAfterAdmission(t *testing.T) {
 		require.NoError(t, os.Rename(path+".new", path))
 	}
 	publish(time.Now().Add(time.Hour), signing)
-	verifier, err := subjectauth.NewVerifier(issuer, audience, path)
+	changing, publishChange := make(chan struct{}), make(chan struct{})
+	var holdChange atomic.Bool
+	verifier, err := subjectauth.NewVerifierWithObserver(issuer, audience, path, func(subjectauth.TrustEvent) error {
+		if holdChange.Swap(false) {
+			close(changing)
+			<-publishChange
+		}
+		return nil
+	})
 	require.NoError(t, err)
 	now := time.Now()
 	claims, err := json.Marshal(map[string]any{
@@ -59,6 +68,23 @@ func TestVerifiedSubjectRechecksTrustAfterAdmission(t *testing.T) {
 		subject, ok := SubjectFromContext(r.Context())
 		require.True(t, ok)
 		recheck = subject.RecheckTrust
+
+		// While another caller publishes a rotation with overlap, the check waits.
+		publish(time.Now().Add(time.Hour), unrelated, signing)
+		holdChange.Store(true)
+		change, running := make(chan error, 1), make(chan error, 1)
+		go func() { change <- verifier.ValidateTrust() }()
+		<-changing
+		go func() { running <- recheck() }()
+		select {
+		case early := <-running:
+			t.Errorf("the check did not wait for the change: %v", early)
+			running <- early
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(publishChange)
+		require.NoError(t, <-change)
+		require.NoError(t, <-running)
 		w.WriteHeader(http.StatusNoContent)
 	}
 	resolver := subjectLookupFunc(func(context.Context, string, string) (domain.Principal, bool, error) {
