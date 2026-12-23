@@ -587,7 +587,12 @@ func (g *analysisGraph) decode(ctx context.Context) (LayoutResults, error) {
 	if err := ctx.Err(); err != nil {
 		return LayoutResults{}, err
 	}
-	budget := newDecodeBudget(ctx, g)
+	return g.decodeWithBudget(ctx, newDecodeBudget(ctx, g))
+}
+
+// decodeWithBudget decodes every page and charges all work to budget, which a
+// caller may read afterwards to see how much work the decode did.
+func (g *analysisGraph) decodeWithBudget(ctx context.Context, budget *decodeBudget) (LayoutResults, error) {
 	if err := g.validateGraph(budget); err != nil {
 		return LayoutResults{}, err
 	}

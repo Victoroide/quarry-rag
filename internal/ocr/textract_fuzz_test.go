@@ -3,10 +3,10 @@ package ocr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -202,11 +202,11 @@ func FuzzDecodeLayoutGraph(f *testing.F) {
 				return
 			}
 		}
-		start := time.Now()
-		res, err := g.decode(context.Background())
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("decode of %d bytes took %v", len(data), elapsed)
+		res, budget, err := decodeCounted(t, g)
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("decode of %d bytes did not stop: %v", len(data), err)
 		}
+		requireWithinBudgets(t, budget)
 		if err != nil {
 			return
 		}

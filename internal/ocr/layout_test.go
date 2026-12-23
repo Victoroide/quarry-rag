@@ -54,48 +54,70 @@ func cellBlk(id string, page, row, col, rs, cs int32, entities []types.EntityTyp
 	return b
 }
 
-func decodeTimeLimit() time.Duration {
-	if raceDetectorEnabled {
-		return 2 * time.Second
-	}
-	return 100 * time.Millisecond
+// hangGuard only ends a decode that never returns. Tests judge the work that a
+// decode charged to its budget, never how long it took.
+const hangGuard = 30 * time.Second
+
+// decodeCounted decodes g and returns the budget that every unit of decode
+// work was charged to.
+func decodeCounted(t *testing.T, g *analysisGraph) (LayoutResults, *decodeBudget, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), hangGuard)
+	defer cancel()
+	budget := newDecodeBudget(ctx, g)
+	res, err := g.decodeWithBudget(ctx, budget)
+	return res, budget, err
+}
+
+// requireWithinBudgets fails when a decode charged more work than any of its
+// limits allows.
+func requireWithinBudgets(t *testing.T, b *decodeBudget) {
+	t.Helper()
+	require.LessOrEqual(t, b.visits, b.maxVisits, "graph visits")
+	require.LessOrEqual(t, b.textWork, b.maxTextWork, "text work")
+	require.LessOrEqual(t, b.gridWrites, b.maxGridWrites, "grid writes")
+	require.LessOrEqual(t, b.tableCells, b.maxCells, "table cells")
+	require.LessOrEqual(t, b.outputBytes, b.maxOutput, "output bytes")
+}
+
+// requireVisitsExhausted fails unless the visit budget is what ended the decode.
+// A single charge never exceeds the largest relationship list, so a decode that
+// stopped on another budget leaves more than that unspent.
+func requireVisitsExhausted(t *testing.T, b *decodeBudget) {
+	t.Helper()
+	require.Greater(t, b.visits, b.maxVisits-defaultLayoutBounds().maxRelationshipsPerBlock, "the visit budget ended the decode")
 }
 
 // decodeMeasured loads blocks into a fresh graph and decodes it, reporting the
-// decode time and the bytes allocated while decoding.
-func decodeMeasured(t *testing.T, blocks []types.Block) (LayoutResults, time.Duration, uint64, error) {
+// decode budget and the bytes allocated while decoding.
+func decodeMeasured(t *testing.T, blocks []types.Block) (LayoutResults, *decodeBudget, uint64, error) {
 	t.Helper()
 	g := newAnalysisGraph(1, defaultLayoutBounds())
 	require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{JobStatus: types.JobStatusSucceeded, Blocks: blocks}))
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	start := time.Now()
-	res, err := g.decode(t.Context())
-	elapsed := time.Since(start)
+	res, budget, err := decodeCounted(t, g)
 	runtime.ReadMemStats(&after)
-	return res, elapsed, after.TotalAlloc - before.TotalAlloc, err
+	return res, budget, after.TotalAlloc - before.TotalAlloc, err
 }
 
 // ingestAndDecodeMeasured measures addResponse and decode together, reporting
-// total elapsed time and bytes allocated across ingestion and decoding.
-func ingestAndDecodeMeasured(t *testing.T, blocks []types.Block) (LayoutResults, time.Duration, uint64, error) {
+// the decode budget and bytes allocated across ingestion and decoding.
+func ingestAndDecodeMeasured(t *testing.T, blocks []types.Block) (LayoutResults, *decodeBudget, uint64, error) {
 	t.Helper()
 	out := &textract.GetDocumentAnalysisOutput{JobStatus: types.JobStatusSucceeded, Blocks: blocks}
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	start := time.Now()
 	g := newAnalysisGraph(1, defaultLayoutBounds())
 	if err := g.addResponse(out); err != nil {
-		elapsed := time.Since(start)
 		runtime.ReadMemStats(&after)
-		return LayoutResults{}, elapsed, after.TotalAlloc - before.TotalAlloc, err
+		return LayoutResults{}, newDecodeBudget(t.Context(), g), after.TotalAlloc - before.TotalAlloc, err
 	}
-	res, err := g.decode(t.Context())
-	elapsed := time.Since(start)
+	res, budget, err := decodeCounted(t, g)
 	runtime.ReadMemStats(&after)
-	return res, elapsed, after.TotalAlloc - before.TotalAlloc, err
+	return res, budget, after.TotalAlloc - before.TotalAlloc, err
 }
 
 func TestAnalyzePagesIdempotencyZeroDetectionAndPagination(t *testing.T) {
@@ -418,47 +440,52 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 	t.Run("diamond lattice does not expand exponentially", func(t *testing.T) {
 		// 31 layers of shared children stays within maxGraphDepth (32).
 		const layers = 31
-		blocks := make([]types.Block, 0, 2*layers+3)
-		blocks = append(blocks, withRels(blk("root", types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, "n0a", "n0b")))
-		for layer := range layers {
-			nextA := fmt.Sprintf("n%da", layer+1)
-			nextB := fmt.Sprintf("n%db", layer+1)
-			if layer == layers-1 {
-				nextA, nextB = "leafA", "leafB"
+		diamond := func(layers int) []types.Block {
+			blocks := make([]types.Block, 0, 2*layers+3)
+			blocks = append(blocks, withRels(blk("root", types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, "n0a", "n0b")))
+			for layer := range layers {
+				nextA := fmt.Sprintf("n%da", layer+1)
+				nextB := fmt.Sprintf("n%db", layer+1)
+				if layer == layers-1 {
+					nextA, nextB = "leafA", "leafB"
+				}
+				blocks = append(blocks,
+					withRels(blk(fmt.Sprintf("n%da", layer), types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, nextA, nextB)),
+					withRels(blk(fmt.Sprintf("n%db", layer), types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, nextA, nextB)),
+				)
 			}
-			blocks = append(blocks,
-				withRels(blk(fmt.Sprintf("n%da", layer), types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, nextA, nextB)),
-				withRels(blk(fmt.Sprintf("n%db", layer), types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, nextA, nextB)),
+			return append(blocks,
+				blkText("leafA", types.BlockTypeLine, 1, "a"),
+				blkText("leafB", types.BlockTypeLine, 1, "b"),
 			)
 		}
-		blocks = append(blocks,
-			blkText("leafA", types.BlockTypeLine, 1, "a"),
-			blkText("leafB", types.BlockTypeLine, 1, "b"),
-		)
+		decodeDiamond := func(t *testing.T, layers int, bounds layoutBounds) (LayoutResults, *decodeBudget, error) {
+			g := newAnalysisGraph(1, bounds)
+			require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
+				JobStatus: types.JobStatusSucceeded,
+				Blocks:    diamond(layers),
+			}))
+			return decodeCounted(t, g)
+		}
 
-		g := newAnalysisGraph(1, defaultLayoutBounds())
-		require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
-			JobStatus: types.JobStatusSucceeded,
-			Blocks:    blocks,
-		}))
-		start := time.Now()
-		res, err := g.decode(t.Context())
+		// Doubling the layers about doubles the visits. Walking every path
+		// instead of every block would square them.
+		res, full, err := decodeDiamond(t, layers, defaultLayoutBounds())
 		require.NoError(t, err)
-		require.Less(t, time.Since(start), 100*time.Millisecond)
 		require.Equal(t, "a\nb", res.Pages[1].Text)
+		requireWithinBudgets(t, full)
+		_, half, err := decodeDiamond(t, layers/2, defaultLayoutBounds())
+		require.NoError(t, err)
+		require.LessOrEqual(t, full.visits, 3*half.visits)
 
-		// When the deduplicated leaves exceed maxOutputBytes, decode stops with ErrTextLimit.
+		// When the deduplicated leaves exceed maxOutputBytes, decode stops with
+		// ErrTextLimit and has done no more work than a full decode.
 		tight := defaultLayoutBounds()
 		tight.maxOutputBytes = 2
-		gTight := newAnalysisGraph(1, tight)
-		require.NoError(t, gTight.addResponse(&textract.GetDocumentAnalysisOutput{
-			JobStatus: types.JobStatusSucceeded,
-			Blocks:    blocks,
-		}))
-		start = time.Now()
-		_, err = gTight.decode(t.Context())
+		_, budget, err := decodeDiamond(t, layers, tight)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), 100*time.Millisecond)
+		requireWithinBudgets(t, budget)
+		require.LessOrEqual(t, budget.visits, full.visits)
 	})
 
 	t.Run("many-parents fan-in stops at decode-wide output budget", func(t *testing.T) {
@@ -482,14 +509,11 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			JobStatus: types.JobStatusSucceeded,
 			Blocks:    blocks,
 		}))
-		limit := 100 * time.Millisecond
-		if raceDetectorEnabled {
-			limit = 2 * time.Second
-		}
-		start := time.Now()
-		_, err := g.decode(t.Context())
+		_, budget, err := decodeCounted(t, g)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), limit)
+		requireWithinBudgets(t, budget)
+		const sectionBytes = lines*64 + lines - 1
+		require.Greater(t, budget.outputBytes+sectionBytes, budget.maxOutput, "the output budget ended the decode")
 	})
 
 	t.Run("two-level empty-word fan-in stops at decode-wide visit budget", func(t *testing.T) {
@@ -520,14 +544,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 					JobStatus: types.JobStatusSucceeded,
 					Blocks:    blocks,
 				}))
-				limit := 100 * time.Millisecond
-				if raceDetectorEnabled {
-					limit = 2 * time.Second
-				}
-				start := time.Now()
-				_, err := g.decode(t.Context())
+				_, budget, err := decodeCounted(t, g)
 				require.ErrorIs(t, err, ErrTextLimit)
-				require.Less(t, time.Since(start), limit)
+				requireWithinBudgets(t, budget)
+				requireVisitsExhausted(t, budget)
 			})
 		}
 	})
@@ -568,14 +588,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			JobStatus: types.JobStatusSucceeded,
 			Blocks:    blocks,
 		}))
-		limit := 100 * time.Millisecond
-		if raceDetectorEnabled {
-			limit = 2 * time.Second
-		}
-		start := time.Now()
-		_, err := g.decode(t.Context())
+		_, budget, err := decodeCounted(t, g)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), limit)
+		requireWithinBudgets(t, budget)
+		requireVisitsExhausted(t, budget)
 	})
 
 	t.Run("shared list and block-text fan-in hit decode-wide visit budget", func(t *testing.T) {
@@ -605,14 +621,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			JobStatus: types.JobStatusSucceeded,
 			Blocks:    blocks,
 		}))
-		limit := 100 * time.Millisecond
-		if raceDetectorEnabled {
-			limit = 2 * time.Second
-		}
-		start := time.Now()
-		_, err := g.decode(t.Context())
+		_, budget, err := decodeCounted(t, g)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), limit)
+		requireWithinBudgets(t, budget)
+		requireVisitsExhausted(t, budget)
 	})
 
 	t.Run("shared table subtree hits decode-wide visit budget", func(t *testing.T) {
@@ -636,14 +648,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			JobStatus: types.JobStatusSucceeded,
 			Blocks:    blocks,
 		}))
-		limit := 100 * time.Millisecond
-		if raceDetectorEnabled {
-			limit = 2 * time.Second
-		}
-		start := time.Now()
-		_, err := g.decode(t.Context())
+		_, budget, err := decodeCounted(t, g)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), limit)
+		requireWithinBudgets(t, budget)
+		requireVisitsExhausted(t, budget)
 	})
 
 	t.Run("many tables on one page charge document-wide cell budget", func(t *testing.T) {
@@ -661,14 +669,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			JobStatus: types.JobStatusSucceeded,
 			Blocks:    blocks,
 		}))
-		limit := 100 * time.Millisecond
-		if raceDetectorEnabled {
-			limit = 2 * time.Second
-		}
-		start := time.Now()
-		_, err := g.decode(t.Context())
+		_, budget, err := decodeCounted(t, g)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), limit)
+		requireWithinBudgets(t, budget)
+		require.Equal(t, 2*100*100, budget.tableCells, "only the two tables that fit were charged")
 	})
 
 	t.Run("table header expansion respects output budget", func(t *testing.T) {
@@ -703,71 +707,100 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			JobStatus: types.JobStatusSucceeded,
 			Blocks:    blocks,
 		}))
-		limit := 100 * time.Millisecond
-		if raceDetectorEnabled {
-			limit = 2 * time.Second
-		}
-		start := time.Now()
-		_, err := g.decode(t.Context())
+		_, budget, err := decodeCounted(t, g)
 		require.ErrorIs(t, err, ErrTextLimit)
-		require.Less(t, time.Since(start), limit)
+		requireWithinBudgets(t, budget)
+		rowSection := 2 + 40*(len(hdrText)+len(": v")) + 39*len(" | ")
+		require.Greater(t, budget.outputBytes+rowSection, budget.maxOutput, "the output budget ended the decode")
 	})
 
 	t.Run("many tables IoU fallback stays bounded and linear", func(t *testing.T) {
-		const count = 200
-		blocks := make([]types.Block, 0, count*4)
-		for i := range count {
-			lt := fmt.Sprintf("lt-%d", i)
-			tb := fmt.Sprintf("tb-%d", i)
-			c := fmt.Sprintf("c-%d", i)
-			w := fmt.Sprintf("w-%d", i)
-			top := float32(i) * 0.004
-			blocks = append(blocks,
-				bbox(blk(lt, types.BlockTypeLayoutTable, 1), top, 0.1, 0.8, 0.003),
-				withRels(bbox(blk(tb, types.BlockTypeTable, 1), top, 0.1, 0.8, 0.003), rel(types.RelationshipTypeChild, c)),
-				cellBlk(c, 1, 1, 1, 1, 1, nil, w),
-				blkText(w, types.BlockTypeWord, 1, fmt.Sprintf("cell-%d", i)),
-			)
+		decodeTables := func(t *testing.T, count int) *decodeBudget {
+			blocks := make([]types.Block, 0, count*4)
+			for i := range count {
+				lt := fmt.Sprintf("lt-%d", i)
+				tb := fmt.Sprintf("tb-%d", i)
+				c := fmt.Sprintf("c-%d", i)
+				w := fmt.Sprintf("w-%d", i)
+				top := float32(i) * 0.004
+				blocks = append(blocks,
+					bbox(blk(lt, types.BlockTypeLayoutTable, 1), top, 0.1, 0.8, 0.003),
+					withRels(bbox(blk(tb, types.BlockTypeTable, 1), top, 0.1, 0.8, 0.003), rel(types.RelationshipTypeChild, c)),
+					cellBlk(c, 1, 1, 1, 1, 1, nil, w),
+					blkText(w, types.BlockTypeWord, 1, fmt.Sprintf("cell-%d", i)),
+				)
+			}
+			g := newAnalysisGraph(1, defaultLayoutBounds())
+			require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
+				JobStatus: types.JobStatusSucceeded,
+				Blocks:    blocks,
+			}))
+			res, budget, err := decodeCounted(t, g)
+			require.NoError(t, err)
+			require.Len(t, res.Pages[1].Sections, count)
+			requireWithinBudgets(t, budget)
+			return budget
 		}
-		g := newAnalysisGraph(1, defaultLayoutBounds())
-		require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
-			JobStatus: types.JobStatusSucceeded,
-			Blocks:    blocks,
-		}))
-		start := time.Now()
-		res, err := g.decode(t.Context())
-		require.NoError(t, err)
-		require.Less(t, time.Since(start), 100*time.Millisecond)
-		require.Len(t, res.Pages[1].Sections, count)
+		// Twice the tables take about twice the visits. Scoring every table
+		// against every other would take four times as many.
+		small := decodeTables(t, 100)
+		big := decodeTables(t, 200)
+		require.LessOrEqual(t, 2*big.visits, 5*small.visits)
 	})
 
 	t.Run("non-followed relationship entries are never rescanned per walk", func(t *testing.T) {
 		const (
 			parents = 10_000
 			lines   = 4
-			entries = 4_095
 		)
 		for _, parentType := range []types.BlockType{types.BlockTypeLayoutTable, types.BlockTypeLayoutText} {
 			t.Run(string(parentType), func(t *testing.T) {
-				blocks := make([]types.Block, 0, parents+lines+1)
-				blocks = append(blocks, blkText("y", types.BlockTypeWord, 1, ""))
-				lineIDs := make([]string, lines)
-				for k := range lines {
-					id := fmt.Sprintf("x%d", k)
-					lineIDs[k] = id
-					line := blkText(id, types.BlockTypeLine, 1, "")
-					for range entries {
-						line.Relationships = append(line.Relationships, rel(types.RelationshipTypeValue, "y"))
+				decodeEntries := func(t *testing.T, entries int) *decodeBudget {
+					blocks := make([]types.Block, 0, parents+lines+1)
+					blocks = append(blocks, blkText("y", types.BlockTypeWord, 1, ""))
+					lineIDs := make([]string, lines)
+					for k := range lines {
+						id := fmt.Sprintf("x%d", k)
+						lineIDs[k] = id
+						line := blkText(id, types.BlockTypeLine, 1, "")
+						for range entries {
+							line.Relationships = append(line.Relationships, rel(types.RelationshipTypeValue, "y"))
+						}
+						blocks = append(blocks, line)
 					}
-					blocks = append(blocks, line)
+					for i := range parents {
+						blocks = append(blocks, withRels(blk(fmt.Sprintf("p%d", i), parentType, 1), rel(types.RelationshipTypeChild, lineIDs...)))
+					}
+					res, budget, _, err := decodeMeasured(t, blocks)
+					require.NoError(t, err)
+					require.Empty(t, res.Pages[1].Sections)
+					requireWithinBudgets(t, budget)
+					return budget
 				}
-				for i := range parents {
-					blocks = append(blocks, withRels(blk(fmt.Sprintf("p%d", i), parentType, 1), rel(types.RelationshipTypeChild, lineIDs...)))
+				// Each extra entry that no walk follows costs one visit per line
+				// that holds it, in the graph validation. It costs nothing in
+				// the 10000 walks that reach those lines.
+				const few, many = 255, 4_095
+				fewBudget := decodeEntries(t, few)
+				manyBudget := decodeEntries(t, many)
+				require.Equal(t, lines*(many-few), manyBudget.visits-fewBudget.visits)
+
+				// The walks read the index that ingestion built, never the
+				// provider entries: an entry added afterwards is not seen.
+				g := newAnalysisGraph(1, defaultLayoutBounds())
+				require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
+					JobStatus: types.JobStatusSucceeded,
+					Blocks: []types.Block{
+						blkText("y", types.BlockTypeWord, 1, ""),
+						withRels(blkText("x", types.BlockTypeLine, 1, ""), rel(types.RelationshipTypeValue, "y")),
+						withRels(blk("p", parentType, 1), rel(types.RelationshipTypeChild, "x")),
+					},
+				}))
+				for _, id := range []string{"x", "p"} {
+					g.blocks[id].Relationships = []types.Relationship{rel(types.RelationshipTypeChild, "y", "y")}
 				}
-				res, elapsed, _, err := decodeMeasured(t, blocks)
-				require.NoError(t, err)
-				require.Empty(t, res.Pages[1].Sections)
-				require.Less(t, elapsed, decodeTimeLimit())
+				require.Empty(t, g.rels("x").child)
+				require.Equal(t, []string{"x"}, g.rels("p").child)
 			})
 		}
 	})
@@ -783,9 +816,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			for i := range 100 {
 				blocks = append(blocks, withRels(blk(fmt.Sprintf("t%d", i), types.BlockTypeTable, 1), rel(types.RelationshipTypeChild, "h1", "h2")))
 			}
-			_, elapsed, allocated, err := decodeMeasured(t, blocks)
+			_, budget, allocated, err := decodeMeasured(t, blocks)
 			require.ErrorIs(t, err, ErrTextLimit)
-			require.Less(t, elapsed, decodeTimeLimit())
+			requireWithinBudgets(t, budget)
+			require.LessOrEqual(t, budget.textWork, textWorkPerRawByte*length, "an over-long shared header costs a bounded number of passes over its text")
 			require.Less(t, allocated, uint64(16<<20))
 		})
 		t.Run("header-only tables that fit the budgets succeed without data rows", func(t *testing.T) {
@@ -797,11 +831,11 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			for i := range 100 {
 				blocks = append(blocks, withRels(blk(fmt.Sprintf("t%d", i), types.BlockTypeTable, 1), rel(types.RelationshipTypeChild, "h1", "h2")))
 			}
-			res, elapsed, allocated, err := decodeMeasured(t, blocks)
+			res, budget, allocated, err := decodeMeasured(t, blocks)
 			require.NoError(t, err)
 			require.Len(t, res.Pages[1].Sections, 100)
 			require.Equal(t, strings.Repeat(`\|`, 1_000)+" | "+strings.Repeat(`\|`, 1_000), res.Pages[1].Sections[0].Text)
-			require.Less(t, elapsed, decodeTimeLimit())
+			requireWithinBudgets(t, budget)
 			require.Less(t, allocated, uint64(16<<20))
 		})
 		t.Run("one header cell shared by many 1x1 tables", func(t *testing.T) {
@@ -812,9 +846,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			for i := range 1_000 {
 				blocks = append(blocks, withRels(blk(fmt.Sprintf("t%d", i), types.BlockTypeTable, 1), rel(types.RelationshipTypeChild, "h1")))
 			}
-			_, elapsed, allocated, err := decodeMeasured(t, blocks)
+			_, budget, allocated, err := decodeMeasured(t, blocks)
 			require.ErrorIs(t, err, ErrTextLimit)
-			require.Less(t, elapsed, decodeTimeLimit())
+			requireWithinBudgets(t, budget)
+			require.Greater(t, budget.outputBytes+length, budget.maxOutput, "the output budget ended the decode after the tables that fit")
 			require.Less(t, allocated, uint64(16<<20))
 		})
 		t.Run("one title cell shared by many tables", func(t *testing.T) {
@@ -825,9 +860,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			for i := range 1_000 {
 				blocks = append(blocks, withRels(blk(fmt.Sprintf("t%d", i), types.BlockTypeTable, 1), rel(types.RelationshipTypeChild, "c1")))
 			}
-			_, elapsed, allocated, err := decodeMeasured(t, blocks)
+			_, budget, allocated, err := decodeMeasured(t, blocks)
 			require.ErrorIs(t, err, ErrTextLimit)
-			require.Less(t, elapsed, decodeTimeLimit())
+			requireWithinBudgets(t, budget)
+			require.Greater(t, budget.outputBytes+length, budget.maxOutput, "the output budget ended the decode after the tables that fit")
 			require.Less(t, allocated, uint64(16<<20))
 		})
 		t.Run("one table title target shared by many tables", func(t *testing.T) {
@@ -835,9 +871,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			for i := range 1_000 {
 				blocks = append(blocks, withRels(blk(fmt.Sprintf("t%d", i), types.BlockTypeTable, 1), rel(types.RelationshipTypeTableTitle, "tt")))
 			}
-			_, elapsed, allocated, err := decodeMeasured(t, blocks)
+			_, budget, allocated, err := decodeMeasured(t, blocks)
 			require.ErrorIs(t, err, ErrTextLimit)
-			require.Less(t, elapsed, decodeTimeLimit())
+			requireWithinBudgets(t, budget)
+			require.Greater(t, budget.outputBytes+length, budget.maxOutput, "the output budget ended the decode after the tables that fit")
 			require.Less(t, allocated, uint64(16<<20))
 		})
 	})
@@ -862,9 +899,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 				for i := range 2 {
 					blocks = append(blocks, withRels(blk(fmt.Sprintf("t%d", i), types.BlockTypeTable, 1), rel(types.RelationshipTypeChild, cellIDs...)))
 				}
-				_, elapsed, _, err := decodeMeasured(t, blocks)
+				_, budget, _, err := decodeMeasured(t, blocks)
 				require.ErrorIs(t, err, ErrTextLimit)
-				require.Less(t, elapsed, decodeTimeLimit())
+				requireWithinBudgets(t, budget)
+				require.Greater(t, budget.gridWrites, budget.maxGridWrites-100*100, "the grid budget ended the decode")
 			})
 		}
 	})
@@ -991,18 +1029,25 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			{name: "TABLE/MERGED_CELL", parentType: types.BlockTypeTable, relType: types.RelationshipTypeMergedCell},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				blocks := make([]types.Block, 0, parents+1)
-				blocks = append(blocks, blkText("w", types.BlockTypeWord, 1, "x"))
-				for i := range parents {
-					b := blk(fmt.Sprintf("p%d", i), tc.parentType, 1)
-					for range entries {
-						b.Relationships = append(b.Relationships, rel(tc.relType, "w"))
+				build := func(entries int) []types.Block {
+					blocks := make([]types.Block, 0, parents+1)
+					blocks = append(blocks, blkText("w", types.BlockTypeWord, 1, "x"))
+					for i := range parents {
+						b := blk(fmt.Sprintf("p%d", i), tc.parentType, 1)
+						for range entries {
+							b.Relationships = append(b.Relationships, rel(tc.relType, "w"))
+						}
+						blocks = append(blocks, b)
 					}
-					blocks = append(blocks, b)
+					return blocks
 				}
-				_, elapsed, allocated, err := ingestAndDecodeMeasured(t, blocks)
+				// Four times the entries take at most four times the visits.
+				_, small, _, err := ingestAndDecodeMeasured(t, build(entries/4))
 				require.NoError(t, err)
-				require.Less(t, elapsed, decodeTimeLimit())
+				_, budget, allocated, err := ingestAndDecodeMeasured(t, build(entries))
+				require.NoError(t, err)
+				requireWithinBudgets(t, budget)
+				require.LessOrEqual(t, budget.visits, 4*small.visits)
 				allocLimit := uint64(64 << 20)
 				if raceDetectorEnabled {
 					allocLimit = 128 << 20
@@ -1014,6 +1059,14 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 
 	t.Run("shared whitespace provider text is trimmed once at ingestion", func(t *testing.T) {
 		const length = 499_000
+		// Decode charges only the trimmed text, so a trim on every read would not
+		// show in its budget. The stored text shows that ingestion trimmed it.
+		g := newAnalysisGraph(1, defaultLayoutBounds())
+		require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
+			JobStatus: types.JobStatusSucceeded,
+			Blocks:    []types.Block{blkText("w", types.BlockTypeWord, 1, " \x00a ")},
+		}))
+		require.Equal(t, "a", *g.blocks["w"].Text)
 		t.Run("shared whitespace word in cell loop", func(t *testing.T) {
 			const (
 				tables  = 4
@@ -1039,9 +1092,10 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 						}
 						blocks = append(blocks, tb)
 					}
-					res, elapsed, _, err := ingestAndDecodeMeasured(t, blocks)
+					res, budget, _, err := ingestAndDecodeMeasured(t, blocks)
 					require.NoError(t, err)
-					require.Less(t, elapsed, decodeTimeLimit())
+					requireWithinBudgets(t, budget)
+					require.Less(t, budget.textWork, length, "shared text was trimmed at ingestion, so decode reads less than one raw copy")
 					require.Len(t, res.Pages[1].Sections, tc.wantSecs)
 				})
 			}
@@ -1054,10 +1108,11 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 			for i := range parents {
 				blocks = append(blocks, withRels(blk(fmt.Sprintf("p%d", i), types.BlockTypeLayoutText, 1), rel(types.RelationshipTypeChild, "ln")))
 			}
-			res, elapsed, _, err := ingestAndDecodeMeasured(t, blocks)
+			res, budget, _, err := ingestAndDecodeMeasured(t, blocks)
 			require.NoError(t, err)
 			require.Empty(t, res.Pages[1].Sections)
-			require.Less(t, elapsed, decodeTimeLimit())
+			requireWithinBudgets(t, budget)
+			require.Less(t, budget.textWork, length, "shared text was trimmed at ingestion, so decode reads less than one raw copy")
 		})
 
 		t.Run("shared whitespace word under merged cell", func(t *testing.T) {
@@ -1081,11 +1136,12 @@ func TestAnalyzePagesBoundsBeforeExpansion(t *testing.T) {
 						merged,
 						withRels(blk("t0", types.BlockTypeTable, 1), rel(types.RelationshipTypeMergedCell, "m1")),
 					}
-					_, elapsed, _, err := ingestAndDecodeMeasured(t, blocks)
+					_, budget, _, err := ingestAndDecodeMeasured(t, blocks)
 					if err != nil {
 						require.ErrorIs(t, err, ErrTextLimit)
 					}
-					require.Less(t, elapsed, decodeTimeLimit())
+					requireWithinBudgets(t, budget)
+					require.Less(t, budget.textWork, length, "shared text was trimmed at ingestion, so decode reads less than one raw copy")
 				})
 			}
 		})
@@ -1149,6 +1205,22 @@ func TestLayoutDecodeAndIngestionLinearScaling(t *testing.T) {
 				})
 				require.LessOrEqual(t, allocsBig, max(10, 4*allocsSmall))
 				require.LessOrEqual(t, bytesBig, 32*max(bytesSmall, 1024))
+				// 16 times the entries take about 16 times as long; a scan of the
+				// entries before each one would take about 256 times as long.
+				best := func(b *types.Block) time.Duration {
+					fastest := time.Duration(1<<63 - 1)
+					for range 10 {
+						start := time.Now()
+						for range 20 {
+							_ = indexFollowedRels(b)
+						}
+						fastest = min(fastest, time.Since(start))
+					}
+					return fastest
+				}
+				small, big := best(&smallBlocks[0]), best(&bigBlocks[0])
+				t.Logf("ratio %.1f", float64(big)/float64(small))
+				require.Less(t, big, 80*small)
 			})
 		}
 	})
@@ -1254,17 +1326,21 @@ func TestLayoutDecodeAndIngestionLinearScaling(t *testing.T) {
 				const smallP, bigP = 256, 4096 // 16x
 				smallBlocks := tc.build(smallP)
 				bigBlocks := tc.build(bigP)
+				var budget *decodeBudget
 				run := func(blocks []types.Block) {
 					g := newAnalysisGraph(1, defaultLayoutBounds())
 					require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{JobStatus: types.JobStatusSucceeded, Blocks: blocks}))
-					_, err := g.decode(t.Context())
+					var err error
+					_, budget, err = decodeCounted(t, g)
 					require.NoError(t, err)
 				}
 				allocsSmall, bytesSmall := measureAllocsAndBytes(func() { run(smallBlocks) })
-				start := time.Now()
+				small := *budget
 				allocsBig, bytesBig := measureAllocsAndBytes(func() { run(bigBlocks) })
-				elapsed := time.Since(start)
-				require.Less(t, elapsed, 4*decodeTimeLimit()) // covers 4 runs (3 AllocsPerRun + 1 MemStats)
+				big := *budget
+				// 16 times the fan-in charges at most 16 times the work.
+				require.LessOrEqual(t, big.visits, 16*small.visits)
+				require.LessOrEqual(t, big.textWork, 16*small.textWork)
 				require.LessOrEqual(t, allocsBig, 32*allocsSmall)
 				require.LessOrEqual(t, bytesBig, 32*bytesSmall)
 			})
