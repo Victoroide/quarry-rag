@@ -204,7 +204,7 @@ func TestRequireSubjectWithAuditAuthenticatesServiceTokenBeforeAuditing(t *testi
 	require.Equal(t, http.StatusUnauthorized, do([]string{serviceToken}, "Bearer not-a-token"))
 	require.Len(t, recorded, 2)
 	require.Equal(t, "missing_subject_credential", recorded[0].Reason)
-	require.Equal(t, "invalid_or_expired_token", recorded[1].Reason)
+	require.Equal(t, "malformed_token", recorded[1].Reason)
 	for _, event := range recorded {
 		require.Equal(t, "deny", event.Outcome)
 	}

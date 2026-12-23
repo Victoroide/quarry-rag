@@ -30,6 +30,40 @@ const (
 // ErrInvalidCredential indicates that the supplied access token failed verification.
 var ErrInvalidCredential = errors.New("invalid subject credential")
 
+// Refusal is the reason why Verify refused a token. The list is fixed and holds
+// no value from the token.
+type Refusal string
+
+// Verify returns the reason of the first check that fails.
+const (
+	RefusalMalformed   Refusal = "malformed_token"
+	RefusalHeader      Refusal = "invalid_token_header"
+	RefusalAlgorithm   Refusal = "algorithm_not_allowed"
+	RefusalType        Refusal = "wrong_token_type"
+	RefusalSignature   Refusal = "untrusted_signature" // Does not say whether the key ID is a trusted one.
+	RefusalClaims      Refusal = "invalid_claims"
+	RefusalIssuer      Refusal = "wrong_issuer"
+	RefusalAudience    Refusal = "wrong_audience"
+	RefusalLifetime    Refusal = "invalid_lifetime"
+	RefusalNotYetValid Refusal = "not_yet_valid"
+	RefusalExpired     Refusal = "credential_expired"
+)
+
+// refusedError wraps ErrInvalidCredential and has the same text, so only a caller
+// that asks for the reason learns it.
+type refusedError struct{ refusal Refusal }
+
+func (refusedError) Error() string { return ErrInvalidCredential.Error() }
+
+func (refusedError) Unwrap() error { return ErrInvalidCredential }
+
+// RefusalOf returns the reason of an error from Verify. It is empty for an error
+// that is not about the token.
+func RefusalOf(err error) Refusal {
+	refused, _ := errors.AsType[refusedError](err)
+	return refused.refusal
+}
+
 // ErrAuthorityUnavailable indicates that local trust data cannot be used.
 var ErrAuthorityUnavailable = errors.New("subject authority unavailable")
 
@@ -85,20 +119,21 @@ func (v *Verifier) ValidateTrust() error {
 	return err
 }
 
-// Verify authenticates a single compact bearer token. The caller checks the
-// returned expiry without clock skew immediately before any disclosure.
+// Verify authenticates a single compact bearer token. A token that fails a check
+// returns an error with a Refusal. The caller checks the returned expiry without
+// clock skew immediately before any disclosure.
 func (v *Verifier) Verify(token string) (Identity, error) {
 	header, _, ok := credential.CompactJWT(token)
 	if !ok {
-		return Identity{}, ErrInvalidCredential
+		return Identity{}, refusedError{RefusalMalformed}
 	}
-	kid, ok := accessTokenKey(header)
-	if !ok {
-		return Identity{}, ErrInvalidCredential
+	kid, refusal := accessTokenKey(header)
+	if refusal != "" {
+		return Identity{}, refusedError{refusal}
 	}
 	jws, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil {
-		return Identity{}, ErrInvalidCredential
+		return Identity{}, refusedError{RefusalMalformed}
 	}
 	trust, err := v.trust.load(v.now)
 	if err != nil {
@@ -106,7 +141,7 @@ func (v *Verifier) Verify(token string) (Identity, error) {
 	}
 	key, ok := trust.keys[kid]
 	if !ok {
-		return Identity{}, ErrInvalidCredential
+		return Identity{}, refusedError{RefusalSignature}
 	}
 	payload, err := jws.Verify(key)
 	now := v.now()
@@ -114,7 +149,7 @@ func (v *Verifier) Verify(token string) (Identity, error) {
 		return Identity{}, ErrAuthorityUnavailable
 	}
 	if err != nil {
-		return Identity{}, ErrInvalidCredential
+		return Identity{}, refusedError{RefusalSignature}
 	}
 	identity, err := v.verifyClaims(payload, now)
 	if err != nil {
@@ -166,56 +201,79 @@ func (v *Verifier) RecheckTrust(ctx context.Context, identity Identity) error {
 	return err
 }
 
-func accessTokenKey(raw []byte) (string, bool) {
+// accessTokenKey returns the key ID of an acceptable header, or a refusal.
+func accessTokenKey(raw []byte) (string, Refusal) {
 	var fields map[string]jsontext.Value
 	if err := credential.DecodeObject(raw, &fields); err != nil {
-		return "", false
+		return "", RefusalMalformed
 	}
 	for name := range fields {
 		switch lower := strings.ToLower(name); lower {
 		case "jwk", "jku", "x5u", "x5c", "x5t", "x5t#s256", "crit", "b64":
-			return "", false
+			return "", RefusalHeader
 		case "typ", "alg", "kid":
 			if name != lower {
-				return "", false
+				return "", RefusalHeader
 			}
 		}
 	}
 	typ := stringValue(fields["typ"])
 	kid := stringValue(fields["kid"])
-	return kid, kid != "" && stringValue(fields["alg"]) == string(jose.RS256) &&
-		(strings.EqualFold(typ, "at+jwt") || strings.EqualFold(typ, "application/at+jwt"))
+	switch {
+	case kid == "":
+		return "", RefusalHeader
+	case stringValue(fields["alg"]) != string(jose.RS256):
+		return "", RefusalAlgorithm
+	case !strings.EqualFold(typ, "at+jwt") && !strings.EqualFold(typ, "application/at+jwt"):
+		return "", RefusalType
+	}
+	return kid, ""
 }
 
 func (v *Verifier) verifyClaims(raw []byte, now time.Time) (Identity, error) {
 	var fields map[string]jsontext.Value
 	if err := credential.DecodeObject(raw, &fields); err != nil {
-		return Identity{}, ErrInvalidCredential
+		return Identity{}, refusedError{RefusalClaims}
 	}
 	for name := range fields {
 		switch lower := strings.ToLower(name); lower {
 		case "iss", "sub", "aud", "client_id", "jti", "iat", "exp", "nbf":
 			if name != lower {
-				return Identity{}, ErrInvalidCredential
+				return Identity{}, refusedError{RefusalClaims}
 			}
 		}
 	}
 	issuer, subject := stringValue(fields["iss"]), stringValue(fields["sub"])
-	if issuer != v.issuer || !matchesAudience(fields["aud"], v.audience) ||
-		subject == "" || len(subject) > maxIdentityBytes || strings.ContainsRune(subject, 0) ||
-		stringValue(fields["client_id"]) == "" || stringValue(fields["jti"]) == "" {
-		return Identity{}, ErrInvalidCredential
+	switch {
+	case issuer != v.issuer:
+		return Identity{}, refusedError{RefusalIssuer}
+	case !matchesAudience(fields["aud"], v.audience):
+		return Identity{}, refusedError{RefusalAudience}
+	case subject == "" || len(subject) > maxIdentityBytes || strings.ContainsRune(subject, 0) ||
+		stringValue(fields["client_id"]) == "" || stringValue(fields["jti"]) == "":
+		return Identity{}, refusedError{RefusalClaims}
 	}
 	issued, hasIssue := credential.NumericDate(fields["iat"])
 	expires, hasExpiry := credential.NumericDate(fields["exp"])
-	if !hasIssue || !hasExpiry || !expires.After(issued) || expires.Sub(issued) > maxTokenLifetime ||
-		issued.After(now.Add(maxClockSkew)) || !now.Before(expires.Add(maxClockSkew)) {
-		return Identity{}, ErrInvalidCredential
+	switch {
+	case !hasIssue || !hasExpiry:
+		return Identity{}, refusedError{RefusalClaims}
+	case !expires.After(issued) || expires.Sub(issued) > maxTokenLifetime:
+		return Identity{}, refusedError{RefusalLifetime}
+	case issued.After(now.Add(maxClockSkew)):
+		return Identity{}, refusedError{RefusalNotYetValid}
+	case !now.Before(expires.Add(maxClockSkew)):
+		return Identity{}, refusedError{RefusalExpired}
 	}
 	if value, exists := fields["nbf"]; exists {
 		notBefore, ok := credential.NumericDate(value)
-		if !ok || notBefore.After(now.Add(maxClockSkew)) || !notBefore.Before(expires) {
-			return Identity{}, ErrInvalidCredential
+		switch {
+		case !ok:
+			return Identity{}, refusedError{RefusalClaims}
+		case notBefore.After(now.Add(maxClockSkew)):
+			return Identity{}, refusedError{RefusalNotYetValid}
+		case !notBefore.Before(expires):
+			return Identity{}, refusedError{RefusalLifetime}
 		}
 	}
 	return Identity{Issuer: issuer, Subject: subject, ExpiresAt: expires}, nil
