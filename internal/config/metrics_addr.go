@@ -17,24 +17,26 @@ func (c *Config) ValidateMetricsAddr(ctx context.Context) error {
 	if c.MetricsAddr == "" {
 		return nil
 	}
-	host, port, err := net.SplitHostPort(c.MetricsAddr)
-	if err != nil || !validListenHost(host) {
-		return errMetricsAddrForm()
+	host, port, ok := parseListenAddr(ctx, c.MetricsAddr)
+	if !ok {
+		return ruleError("METRICS_ADDR must be a host and port such as 127.0.0.1:9090 or :9090")
 	}
-	// The listener resolves the port in the same way: a number, the name of a
-	// service, or nothing for a port that the system chooses.
-	number, err := net.DefaultResolver.LookupPort(ctx, "tcp", port)
-	if err != nil {
-		return errMetricsAddrForm()
-	}
-	if apiPort, apiErr := strconv.Atoi(c.ServerPort); apiErr == nil && number != 0 && number == apiPort && sameListenHost(host, c.ServerHost) {
+	if apiPort, err := strconv.Atoi(c.ServerPort); err == nil && port != 0 && port == apiPort && sameListenHost(host, c.ServerHost) {
 		return ruleError("METRICS_ADDR must not use the host and port of the API (SERVER_HOST and SERVER_PORT)")
 	}
 	return nil
 }
 
-func errMetricsAddrForm() error {
-	return ruleError("METRICS_ADDR must be a host and port such as 127.0.0.1:9090 or :9090")
+// parseListenAddr splits a listen address and reports whether its form is valid.
+func parseListenAddr(ctx context.Context, addr string) (host string, port int, ok bool) {
+	host, service, err := net.SplitHostPort(addr)
+	if err != nil || !validListenHost(host) {
+		return "", 0, false
+	}
+	// The listener resolves the port in the same way: a number, the name of a
+	// service, or nothing for a port that the system chooses.
+	port, err = net.DefaultResolver.LookupPort(ctx, "tcp", service)
+	return host, port, err == nil
 }
 
 // validListenHost accepts what a listen address can name: nothing (every
@@ -63,10 +65,13 @@ func sameListenHost(a, b string) bool {
 	return normalizeListenHost(a) == normalizeListenHost(b)
 }
 
+// anyListenHost is the normalized form of a host that means every interface.
+const anyListenHost = "*"
+
 func normalizeListenHost(host string) string {
 	addr, err := netip.ParseAddr(host)
 	if host == "" || (err == nil && addr.Unmap().IsUnspecified()) {
-		return "*"
+		return anyListenHost
 	}
 	if err != nil {
 		return strings.ToLower(host)

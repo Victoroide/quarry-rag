@@ -39,7 +39,9 @@ func startChecks(t *testing.T, env map[string]string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = cfg.ValidateMetricsAddr(t.Context())
+	if err = cfg.ValidateMetricsAddr(t.Context()); err == nil {
+		err = cfg.LoadMCPHTTP(t.Context())
+	}
 	return cfg, err
 }
 
