@@ -93,7 +93,7 @@ func fatalErrorForTelemetry(ctx context.Context, stage fatalStage, err error) er
 	if !tracing.RedactIdentifiers(ctx) {
 		return err
 	}
-	if stage == fatalConfiguration || stage == fatalSynthesisProfile {
+	if stage == fatalConfiguration || stage == fatalSynthesisProfile || stage == fatalPostgresVectors {
 		if detail, ok := config.SafeError(err); ok {
 			return errors.New(stage.label() + ": " + detail)
 		}

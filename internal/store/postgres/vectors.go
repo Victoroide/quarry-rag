@@ -78,6 +78,27 @@ var (
 	_ domain.TransactionalVectorStore         = (*VectorStore)(nil)
 )
 
+// VectorDimensionError reports a vector table of another size than configured.
+type VectorDimensionError struct {
+	Stored     int
+	Configured int
+}
+
+func (e *VectorDimensionError) Error() string {
+	return fmt.Sprintf("embedding dimension mismatch: existing %d, configured %d", e.Stored, e.Configured)
+}
+
+// checkVectorDimensions compares the embedding column with the configuration.
+func checkVectorDimensions(vectorType bool, stored, configured int) error {
+	if !vectorType {
+		return errors.New("the embedding column is not a pgvector vector")
+	}
+	if stored != configured {
+		return &VectorDimensionError{Stored: stored, Configured: configured}
+	}
+	return nil
+}
+
 // NewVectorStore validates or initializes the optional schema under the migration advisory lock.
 // The client must have applied its base migrations before calling this function.
 // Job completion writes to the fixed chunk_vectors table.
@@ -161,8 +182,8 @@ func OpenGenerationVectorStore(ctx context.Context, client *Client, dimensions i
 	if err != nil {
 		return nil, fmt.Errorf("postgres: inspect vector table %q: %w", table, err)
 	}
-	if !vectorType || stored != dimensions {
-		return nil, fmt.Errorf("%w: postgres embedding dimension mismatch: existing %d, configured %d", ErrGenerationDrift, stored, dimensions)
+	if sizeErr := checkVectorDimensions(vectorType, stored, dimensions); sizeErr != nil {
+		return nil, fmt.Errorf("%w: postgres: %w", ErrGenerationDrift, sizeErr)
 	}
 	if layoutErr := validateVectorLayoutSchema(ctx, client.Pool, table); layoutErr != nil {
 		return nil, layoutErr
@@ -219,8 +240,8 @@ func (c *Client) initVectors(ctx context.Context, dimensions int, table string) 
 		AND attname='embedding' AND NOT attisdropped`, table).Scan(&storedDimensions, &vectorType); dimensionErr != nil {
 		return dimensionErr
 	}
-	if !vectorType || storedDimensions != dimensions {
-		return fmt.Errorf("embedding dimension mismatch: existing %d, configured %d", storedDimensions, dimensions)
+	if sizeErr := checkVectorDimensions(vectorType, storedDimensions, dimensions); sizeErr != nil {
+		return sizeErr
 	}
 	if layoutErr := validateVectorLayoutSchema(ctx, tx, table); layoutErr != nil {
 		return layoutErr

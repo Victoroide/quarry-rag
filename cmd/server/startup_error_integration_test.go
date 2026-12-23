@@ -81,6 +81,31 @@ func configureListenFailureTest(t *testing.T) {
 	testutil.RestoreDefaultLogger(t)
 }
 
+func TestStartupNamesTheVectorDimensionSetting(t *testing.T) {
+	configureListenFailureTest(t)
+	client, err := pgstore.NewClient(t.Context(), os.Getenv("DATABASE_URL"))
+	require.NoError(t, err)
+	t.Cleanup(client.Pool.Close)
+	require.NoError(t, client.RunMigrations(t.Context()))
+	_, err = pgstore.NewVectorStore(t.Context(), client, 256)
+	require.NoError(t, err)
+	_, err = pgstore.CreateGenerationVectorStore(t.Context(), client, 256, "small")
+	require.NoError(t, err)
+	t.Setenv("EMBEDDING_DIMENSIONS", "1024")
+
+	const advice = "EMBEDDING_DIMENSIONS is 1024, but the vectors in this database have 256 dimensions; set EMBEDDING_DIMENSIONS=256, or reindex to change the size"
+	for _, generation := range []string{"", "small"} {
+		t.Setenv("VECTOR_GENERATION", generation)
+		require.EqualError(t, run(), "startup: postgres vectors: "+advice)
+	}
+
+	t.Setenv("AUTHZ_MODE", "service")
+	for _, generation := range []string{"", "small"} {
+		t.Setenv("VECTOR_GENERATION", generation)
+		require.EqualError(t, run(), "startup: postgres vectors: embedding dimension mismatch: "+advice)
+	}
+}
+
 func TestServerChecksMetadataCorpusAfterMigrations(t *testing.T) {
 	configureListenFailureTest(t)
 	admin, err := pgstore.NewClient(t.Context(), os.Getenv("DATABASE_URL"))
