@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
 // Method and budget constants define the verifier protocol and default limits.
@@ -220,7 +222,7 @@ func encodeBatch(model string, batch Batch) ([]byte, error) {
 
 // Verify assesses one bounded batch using the request's deadline and calibration.
 // Without a qualifying profile it sends nothing and returns ErrNotCalibrated.
-func (v *Verifier) Verify(ctx context.Context, batch Batch) ([]Status, error) {
+func (v *Verifier) Verify(ctx context.Context, batch Batch) (_ []Status, callErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -244,6 +246,9 @@ func (v *Verifier) Verify(ctx context.Context, batch Batch) ([]Status, error) {
 	if v.token != "" {
 		req.Header.Set("Authorization", "Bearer "+v.token)
 	}
+	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeCitationCheck, metrics.ModelConfigured)
+	defer func() { call.End(ctx, callErr) }()
+	metrics.ModelRequestSent(ctx)
 	resp, err := v.client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

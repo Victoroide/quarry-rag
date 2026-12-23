@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/stretchr/testify/require"
@@ -33,7 +34,7 @@ func TestReadConverseStream(t *testing.T) {
 	s.events <- &brtypes.ConverseStreamOutputMemberMetadata{Value: brtypes.ConverseStreamMetadataEvent{Usage: &brtypes.TokenUsage{InputTokens: aws.Int32(11), OutputTokens: aws.Int32(3), TotalTokens: aws.Int32(14)}}}
 	close(s.events)
 	var parts []string
-	out, err := readConverseStream(t.Context(), s, func(text string) error { parts = append(parts, text); return nil })
+	out, err := readConverseStream(t.Context(), s, &metrics.ModelCall{}, func(text string) error { parts = append(parts, text); return nil })
 	require.NoError(t, err)
 	require.True(t, s.closed)
 	require.Equal(t, []string{"Archive ", "evidence"}, parts)
@@ -50,7 +51,7 @@ func TestReadConverseStreamErrorAfterMetadata(t *testing.T) {
 	s.events <- &brtypes.ConverseStreamOutputMemberMetadata{Value: brtypes.ConverseStreamMetadataEvent{Usage: &brtypes.TokenUsage{TotalTokens: aws.Int32(14)}}}
 	close(s.events)
 	var text strings.Builder
-	out, err := readConverseStream(t.Context(), s, func(delta string) error { text.WriteString(delta); return nil })
+	out, err := readConverseStream(t.Context(), s, &metrics.ModelCall{}, func(delta string) error { text.WriteString(delta); return nil })
 	require.Equal(t, "Archive evidence", text.String())
 	require.ErrorIs(t, err, failed)
 	require.Nil(t, out)
@@ -77,7 +78,7 @@ func TestReadConverseStreamFailuresCloseReader(t *testing.T) {
 			case "incomplete":
 				close(s.events)
 			}
-			_, err := readConverseStream(ctx, s, fn)
+			_, err := readConverseStream(ctx, s, &metrics.ModelCall{}, fn)
 			require.Error(t, err)
 			if name == "upstream" || name == "callback" {
 				require.ErrorIs(t, err, failed)

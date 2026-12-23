@@ -55,6 +55,7 @@ func writeReadTimeout(ctx context.Context, w http.ResponseWriter) {
 
 func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 	code, retry, body := queryErrorResponse(err)
+	noteQueryFailure(r, code, body.Error, nil)
 	logQueryFailure(r.Context(), code, body, err)
 	if code == 0 {
 		return

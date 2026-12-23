@@ -28,3 +28,35 @@ func TestRequestsAreCountedByPattern(t *testing.T) {
 	require.NotContains(t, b.String(), "/unknown/")
 	require.NotContains(t, b.String(), "/documents/one")
 }
+
+// A query that ends outside its handler still counts once, by its status.
+func TestQueriesWithoutANotedOutcomeAreCounted(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		handler http.HandlerFunc
+		want    string
+	}{
+		{"access check refuses", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSONErr(w, http.StatusForbidden, "forbidden", "access denied")
+		}, "refused"},
+		{"access check cannot decide", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSONErr(w, http.StatusServiceUnavailable, "unavailable", "authorization unavailable")
+		}, "unavailable"},
+		{"panic", func(http.ResponseWriter, *http.Request) { panic("failure") }, "internal"},
+		{"panic after the first event", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			panic("failure")
+		}, "internal"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := metrics.NewService(nil)
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /query", tt.handler)
+			Metrics(Recovery(mux), m).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/query", http.NoBody))
+			var b strings.Builder
+			require.NoError(t, m.Registry.WriteText(&b))
+			require.Contains(t, b.String(), `quarry_queries_total{outcome="`+tt.want+`"} 1`)
+			require.Equal(t, 1, strings.Count(b.String(), "quarry_queries_total{"))
+		})
+	}
+}

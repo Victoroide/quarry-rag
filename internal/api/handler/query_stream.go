@@ -150,6 +150,7 @@ func (s *queryStream) finish(ctx context.Context, err error) {
 			return
 		}
 		code, _, body := queryErrorResponse(err)
+		noteQueryFailure(s.r, code, body.Error, s.writeErr)
 		if errors.Is(err, s.writeErr) && answerLost(ctx, s.writeErr) {
 			logQueryLeft(ctx, err)
 			return

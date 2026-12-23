@@ -12,6 +12,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/awsconf"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -45,13 +46,15 @@ func (a *Ambassador) ConverseStreamRoutedPlain(ctx context.Context, modelID, sys
 }
 
 // ConverseStreamWithModelAndSystem streams Bedrock text with per-call settings.
-func (c *Client) ConverseStreamWithModelAndSystem(ctx context.Context, modelID, systemPrompt string, messages []brtypes.Message, temperature float32, maxTokens int, delta func(string) error) (*bedrockruntime.ConverseOutput, error) {
+func (c *Client) ConverseStreamWithModelAndSystem(ctx context.Context, modelID, systemPrompt string, messages []brtypes.Message, temperature float32, maxTokens int, delta func(string) error) (_ *bedrockruntime.ConverseOutput, callErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if delta == nil {
 		return nil, errors.New("llm: stream callback is required")
 	}
+	ctx, call := c.startCall(ctx, modelID)
+	defer func() { call.End(ctx, callErr) }()
 	maxToks := c.maxToks
 	switch {
 	case maxTokens > math.MaxInt32:
@@ -74,7 +77,7 @@ func (c *Client) ConverseStreamWithModelAndSystem(ctx context.Context, modelID, 
 		}
 	}
 	out, err := c.rt.ConverseStream(ctx, input, func(o *bedrockruntime.Options) {
-		client := awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
+		client := awsconf.GuardEvidenceSends(ctx, call.Sends(o.HTTPClient))
 		o.HTTPClient = smithyhttp.ClientDoFunc(func(r *http.Request) (*http.Response, error) {
 			if r.Body != nil {
 				// Use Read: the SDK's closed request-body WriterTo returns EOF as a write error.
@@ -89,7 +92,7 @@ func (c *Client) ConverseStreamWithModelAndSystem(ctx context.Context, modelID, 
 	if out == nil || out.GetStream() == nil {
 		return nil, errors.New("llm: missing response stream")
 	}
-	return readConverseStream(ctx, out.GetStream(), delta)
+	return readConverseStream(ctx, out.GetStream(), call, delta)
 }
 
 type converseStream interface {
@@ -98,8 +101,10 @@ type converseStream interface {
 	Close() error
 }
 
-func readConverseStream(ctx context.Context, stream converseStream, delta func(string) error) (*bedrockruntime.ConverseOutput, error) {
+// readConverseStream counts the reported tokens at once, because a stream can still fail after its report.
+func readConverseStream(ctx context.Context, stream converseStream, call *metrics.ModelCall, delta func(string) error) (*bedrockruntime.ConverseOutput, error) {
 	defer func() { _ = stream.Close() }()
+	delta = call.Delta(delta)
 	out := &bedrockruntime.ConverseOutput{}
 	var text strings.Builder
 	stopped, metadata := false, false
@@ -136,6 +141,7 @@ func readConverseStream(ctx context.Context, stream converseStream, delta func(s
 				out.StopReason, stopped = e.Value.StopReason, true
 			case *brtypes.ConverseStreamOutputMemberMetadata:
 				out.Usage, metadata = e.Value.Usage, e.Value.Usage != nil
+				countTokens(call, e.Value.Usage)
 			}
 		}
 	}

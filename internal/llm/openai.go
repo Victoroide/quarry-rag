@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
 // OpenAIClient synthesizes text using an OpenAI-compatible chat endpoint.
@@ -132,6 +133,13 @@ func (r openAIResponse) usage() *Usage {
 	return &Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens}
 }
 
+// countTokens passes the reported usage to the metrics of the call.
+func (r openAIResponse) countTokens(call *metrics.ModelCall) {
+	if r.Usage != nil {
+		call.Tokens(int64(r.Usage.InputTokens), int64(r.Usage.OutputTokens))
+	}
+}
+
 func (r openAIResponse) hasError() bool { return len(r.Error) > 0 && string(r.Error) != "null" }
 
 // Sampling reports which sampling parameters a chat request carries: the
@@ -158,7 +166,9 @@ func (c *OpenAIClient) CountRequestInput(ctx context.Context, r Request) (CountR
 }
 
 // Generate returns one completion and its usage, without transport retries.
-func (c *OpenAIClient) Generate(ctx context.Context, r Request) (*Response, error) {
+func (c *OpenAIClient) Generate(ctx context.Context, r Request) (_ *Response, callErr error) {
+	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeAnswer, metrics.ModelConfigured)
+	defer func() { call.End(ctx, callErr) }()
 	request, err := c.request(r, false)
 	if err != nil {
 		return nil, err
@@ -167,6 +177,7 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (*Response, erro
 	if err := c.http.Decode(ctx, "/chat/completions", request, &response); err != nil {
 		return nil, err
 	}
+	response.countTokens(call)
 	if response.hasError() || len(response.Choices) != 1 || response.Choices[0].Index != 0 || response.Choices[0].FinishReason == "" {
 		return nil, openAIFailure("openai: invalid completion response")
 	}
@@ -176,10 +187,13 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (*Response, erro
 
 // Stream delivers SSE deltas synchronously until a finish reason and DONE marker.
 // Usage is optional because compatible servers may omit it; absent usage stays nil.
-func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string) error) (*Response, error) {
+func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string) error) (_ *Response, callErr error) {
 	if delta == nil {
 		return nil, errors.New("openai: stream callback is required")
 	}
+	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeAnswer, metrics.ModelConfigured)
+	defer func() { call.End(ctx, callErr) }()
+	delta = call.Delta(delta)
 	request, err := c.request(r, true)
 	if err != nil {
 		return nil, err
@@ -221,6 +235,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 		}
 		if chunk.Usage != nil {
 			out.Usage = chunk.usage()
+			chunk.countTokens(call)
 		}
 		if len(chunk.Choices) > 1 {
 			return openAIFailure("openai: invalid stream choices")

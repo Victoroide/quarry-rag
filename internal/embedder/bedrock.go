@@ -18,6 +18,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/smithy-go"
@@ -34,7 +35,8 @@ type titanEmbedRequest struct {
 
 // titanEmbedResponse is the JSON response from Titan Embeddings V2.
 type titanEmbedResponse struct {
-	Embedding []float32 `json:"embedding"`
+	Embedding  []float32          `json:"embedding"`
+	TokenCount llm.ReportedTokens `json:"inputTextTokenCount"`
 }
 
 // ErrInvalidEmbedding indicates an embedding with invalid dimensions or values.
@@ -86,7 +88,9 @@ func (e *BedrockEmbedder) Embed(ctx context.Context, text string) ([]float32, er
 	return e.embedSingle(ctx, text)
 }
 
-func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float32, error) {
+func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) (_ []float32, callErr error) {
+	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeEmbedding, metrics.ModelConfigured)
+	defer func() { call.End(ctx, callErr) }()
 	payload, err := json.Marshal(titanEmbedRequest{
 		InputText:  text,
 		Dimensions: e.dimensions,
@@ -100,7 +104,7 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 		ContentType: aws.String("application/json"),
 		Accept:      aws.String("application/json"),
 		Body:        payload,
-	}, retryBefore(ctx))
+	}, retryBefore(ctx), func(o *bedrockruntime.Options) { o.HTTPClient = call.Sends(o.HTTPClient) })
 	if err != nil {
 		cause := err
 		// The answer of a credential service does not describe the input.
@@ -122,6 +126,7 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 	if err := json.Unmarshal(out.Body, &resp); err != nil {
 		return nil, fmt.Errorf("embedder: unmarshal response: %w", domain.ModelFailed(err))
 	}
+	call.Tokens(int64(resp.TokenCount), 0)
 	if len(resp.Embedding) != e.dimensions {
 		err := fmt.Errorf("%w: got %d dimensions, want %d", ErrInvalidEmbedding, len(resp.Embedding), e.dimensions)
 		// Another length is a wrong EMBEDDING_DIMENSIONS; no vector at all is no usable answer.

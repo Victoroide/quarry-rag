@@ -16,6 +16,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
@@ -356,6 +357,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		}
 		if stream != nil {
 			stream.finish(ctx, err)
+			metrics.EndQuery(ctx, metrics.QueryCompleted) // Without a failure noted before.
 			return
 		}
 		if err != nil {
@@ -419,7 +421,9 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		w.WriteHeader(http.StatusOK)
 		if _, writeErr := w.Write(append(data, '\n')); writeErr != nil {
 			slog.ErrorContext(r.Context(), "write query response", "error", tracing.ErrorForTelemetry(r.Context(), writeErr))
+			noteQueryFailure(r, 0, "", writeErr)
 		}
+		metrics.EndQuery(ctx, metrics.QueryCompleted)
 	}
 }
 
@@ -431,6 +435,7 @@ func setQueryLanguageHeaders(headers http.Header, qc *pipeline.QueryContext) {
 }
 
 func writeJSONError(ctx context.Context, w http.ResponseWriter, code int, errType, message string) {
+	noteQueryAnswer(ctx, code, errType)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	resp := APIError{Error: errType, Message: message}
