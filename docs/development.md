@@ -668,6 +668,12 @@ go run ./scripts/langeval -tag after
 go run ./scripts/langeval -compare baseline,after
 ```
 
+- **Address and subset**: `-base` sets the service address (default `localhost` port `8081`). `-set` takes `slow` or query IDs such as `Q11,Q13`, and an ID that no query has is refused with exit code `2` before any request.
+- **Exit codes**: `0` when the service answered every query. `1` when a query failed (no connection, a status other than 200 or an answer that does not decode) or none was answered; each failure prints its status and message on standard error. `2` for a mistake in the arguments or a report that cannot be read or written. A run that answered nothing writes no report, so it cannot replace a stored one.
+- **Counts**: `Grounded` counts answers that contain every required text of a question, over the questions that name one, and reads `not measured` when none does (the built-in set names none). Latencies cover only the queries that the service answered. The 95th percentile is the nearest rank, as in the evidence evaluation, so for 15 queries it is the slowest.
+- **Stored reports**: `-compare` and `-rescore` read the reports of `-out` and refuse a missing tag with exit code `2`. A report of an earlier version is read again from its stored results with the rules above, and its grounded count reads `not measured`, because it also counted questions that name no required text. `-rescore` writes these values back.
+
+
 ### Evidence Evaluation
 
 `go run ./scripts/evidenceeval` replays the frozen fixture in `internal/evaluation` without deployment or credentials, printing JSON. Version 1 has four documents and six queries (including two English–Spanish pairs, two no-answer queries, one document duplicating another's title and text in a separate collection, and one empty-scope query granting zero documents).
