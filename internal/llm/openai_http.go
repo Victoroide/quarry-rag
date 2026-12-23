@@ -17,6 +17,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
 const maxOpenAIResponseBytes = 4 << 20
@@ -83,6 +84,7 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 	if domain.HasEvidenceCheck(ctx) {
 		request.GetBody = nil
 	}
+	metrics.ModelRequestSent(ctx)
 	response, err := c.client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {

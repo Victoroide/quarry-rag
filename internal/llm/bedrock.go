@@ -12,6 +12,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/awsconf"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -41,6 +42,8 @@ type Client struct {
 	region  string
 	modelID string
 	maxToks int32
+
+	primaryModelID string
 
 	guardrailConfig *brtypes.GuardrailConfiguration
 
@@ -76,6 +79,7 @@ func NewClient(ctx context.Context, cfg *config.Config) (*Client, error) {
 		rt:              rt,
 		region:          region,
 		modelID:         cfg.BedrockFallbackModel,
+		primaryModelID:  cfg.BedrockPrimaryModel,
 		maxToks:         DefaultMaxTokens,
 		guardrailConfig: guardrailConfig,
 		sampling: map[string]string{
@@ -99,8 +103,29 @@ func (c *Client) AWSRegion() string {
 	return ""
 }
 
+// startCall begins the count of a call to modelID.
+func (c *Client) startCall(ctx context.Context, modelID string) (context.Context, *metrics.ModelCall) {
+	model := metrics.ModelConfigured
+	switch modelID {
+	case c.modelID:
+		model = metrics.ModelFallback
+	case c.primaryModelID:
+		model = metrics.ModelPrimary
+	}
+	return metrics.StartModelCall(ctx, metrics.PurposeAnswer, model)
+}
+
+// countTokens passes the reported usage to the metrics of the call.
+func countTokens(call *metrics.ModelCall, usage *brtypes.TokenUsage) {
+	if usage != nil {
+		call.Tokens(int64(aws.ToInt32(usage.InputTokens)), int64(aws.ToInt32(usage.OutputTokens)))
+	}
+}
+
 // Converse sends a synchronous Converse API call to the configured model.
-func (c *Client) Converse(ctx context.Context, messages []brtypes.Message) (*bedrockruntime.ConverseOutput, error) {
+func (c *Client) Converse(ctx context.Context, messages []brtypes.Message) (_ *bedrockruntime.ConverseOutput, callErr error) {
+	ctx, call := c.startCall(ctx, c.modelID)
+	defer func() { call.End(ctx, callErr) }()
 	var temp float32
 	maxToks := c.maxToks
 	input := &bedrockruntime.ConverseInput{
@@ -110,16 +135,19 @@ func (c *Client) Converse(ctx context.Context, messages []brtypes.Message) (*bed
 		InferenceConfig: c.inferenceConfig(c.modelID, temp, maxToks),
 	}
 	output, err := c.rt.Converse(ctx, input, func(o *bedrockruntime.Options) {
-		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
+		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, call.Sends(o.HTTPClient))
 	})
 	if err != nil {
 		return nil, fmt.Errorf("llm: converse: %w", bedrockError(err))
 	}
+	countTokens(call, output.Usage)
 	return output, nil
 }
 
 // ConverseWithModelAndSystem sends a request with per-call settings and a system prompt.
-func (c *Client) ConverseWithModelAndSystem(ctx context.Context, modelID, systemPrompt string, messages []brtypes.Message, temperature float32, maxTokens int) (*bedrockruntime.ConverseOutput, error) {
+func (c *Client) ConverseWithModelAndSystem(ctx context.Context, modelID, systemPrompt string, messages []brtypes.Message, temperature float32, maxTokens int) (_ *bedrockruntime.ConverseOutput, callErr error) {
+	ctx, call := c.startCall(ctx, modelID)
+	defer func() { call.End(ctx, callErr) }()
 	var maxToks int32
 	switch {
 	case maxTokens <= 0:
@@ -142,11 +170,12 @@ func (c *Client) ConverseWithModelAndSystem(ctx context.Context, modelID, system
 		}
 	}
 	output, err := c.rt.Converse(ctx, input, func(o *bedrockruntime.Options) {
-		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
+		o.HTTPClient = awsconf.GuardEvidenceSends(ctx, call.Sends(o.HTTPClient))
 	})
 	if err != nil {
 		return nil, fmt.Errorf("llm: converse (model=%s): %w", modelID, bedrockError(err))
 	}
+	countTokens(call, output.Usage)
 	return output, nil
 }
 

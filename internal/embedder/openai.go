@@ -12,6 +12,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -41,7 +42,7 @@ func NewOpenAIEmbedder(cfg *config.Config) (*OpenAIEmbedder, error) {
 }
 
 // Embed validates dimensions, cardinality and finite values before returning a vector.
-func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) (_ []float32, callErr error) {
 	if err := e.sem.Acquire(ctx, 1); err != nil {
 		return nil, err
 	}
@@ -51,6 +52,8 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	if _, err := e.profile.Check(ctx, text); err != nil {
 		return nil, err
 	}
+	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeEmbedding, metrics.ModelConfigured)
+	defer func() { call.End(ctx, callErr) }()
 	request := struct {
 		Model          string `json:"model"`
 		Input          string `json:"input"`
@@ -61,10 +64,12 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 			Index     int        `json:"index"`
 			Embedding []*float32 `json:"embedding"`
 		} `json:"data"`
+		Usage llm.InputUsage `json:"usage"`
 	}
 	if err := e.http.DecodeEmbedding(ctx, request, &response, e.profile != nil); err != nil {
 		return nil, err
 	}
+	call.Tokens(response.Usage.Tokens(), 0)
 	if len(response.Data) != 1 || response.Data[0].Index != 0 || len(response.Data[0].Embedding) != e.dimensions {
 		err := fmt.Errorf("%w: unexpected dimensions or response cardinality", ErrInvalidEmbedding)
 		// Another length is a wrong EMBEDDING_DIMENSIONS; anything else is no usable answer.

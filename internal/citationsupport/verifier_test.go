@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -194,4 +195,46 @@ func TestVerifierWithoutCalibrationDoesNotSendData(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotCalibrated)
 	require.Equal(t, []Status{Unchecked}, statuses)
 	require.Zero(t, calls.Load())
+}
+
+func TestVerifierCountsItsCalls(t *testing.T) {
+	const valid = `{"model":"` + testModel + `","results":[{"claim_language":"ja","evidence_languages":["en"],"scores":null}]}`
+	for _, tt := range []struct {
+		name       string
+		calibrated bool
+		status     int
+		body, want string
+	}{
+		{"completed", true, http.StatusOK, valid, `quarry_model_calls_total{purpose="citation_check",model="configured",result="completed"} 1`},
+		{"refused", true, http.StatusTooManyRequests, `{}`, `quarry_model_calls_total{purpose="citation_check",model="configured",result="failed"} 1`},
+		{"nothing sent", false, http.StatusOK, valid, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			c := testCalibration()
+			calibration := &c
+			if !tt.calibrated {
+				calibration = nil
+			}
+			v, err := newVerifier(testModel, server.URL, "", calibration, nil)
+			require.NoError(t, err)
+			service := metrics.NewService(nil)
+			_, err = v.Verify(metrics.WithService(t.Context(), service), Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})
+			require.Equal(t, tt.name != "completed", err != nil, "%v", err)
+			var text strings.Builder
+			require.NoError(t, service.Registry.WriteText(&text))
+			samples := ""
+			for line := range strings.Lines(text.String()) {
+				if strings.HasPrefix(line, "quarry_model_") {
+					samples += strings.TrimSpace(line)
+				}
+			}
+			require.Equal(t, tt.want, samples)
+		})
+	}
 }

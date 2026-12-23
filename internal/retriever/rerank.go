@@ -11,6 +11,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/awsconf"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime/types"
@@ -41,11 +42,13 @@ func NewBedrockReranker(ctx context.Context, cfg *config.Config) (*BedrockRerank
 
 // Rerank returns candidates in descending relevance order, preserving vector scores.
 // Equal relevance scores retain retrieval order; candidates beyond 100 follow unchanged.
-func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []domain.ScoredChunk) (_ []domain.ScoredChunk, callErr error) {
 	n := min(len(chunks), maxRerankCandidates)
 	if n == 0 {
 		return chunks, nil
 	}
+	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeReranking, metrics.ModelConfigured)
+	defer func() { call.End(ctx, callErr) }()
 	sources := make([]types.RerankSource, n)
 	for i, chunk := range chunks[:n] {
 		sources[i] = types.RerankSource{Type: types.RerankSourceTypeInline, InlineDocumentSource: &types.RerankDocument{
@@ -72,7 +75,7 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 			}
 		}
 		page, err := r.client.Rerank(ctx, in, func(o *bedrockagentruntime.Options) {
-			o.HTTPClient = awsconf.GuardEvidenceSends(ctx, o.HTTPClient)
+			o.HTTPClient = awsconf.GuardEvidenceSends(ctx, call.Sends(o.HTTPClient))
 		})
 		if err != nil {
 			return nil, fmt.Errorf("rerank: request: %w", err)

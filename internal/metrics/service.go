@@ -19,6 +19,9 @@ type Service struct {
 	Rerank               *CounterVec
 	PGVectorSearch       *CounterVec
 	CitationSupport      *CounterVec
+	Queries              *CounterVec
+	ModelCalls           *CounterVec
+	ModelTokens          *CounterVec
 }
 
 // NewService creates the fixed metric families and pending-job gauge.
@@ -42,6 +45,9 @@ func NewService(pending func() float64) *Service {
 		Rerank:               r.NewCounterVec("quarry_rerank_total", "Reranking outcomes.", "result"),
 		PGVectorSearch:       r.NewCounterVec("quarry_pgvector_search_total", "pgvector search outcomes by strategy and status.", "strategy", "status"),
 		CitationSupport:      r.NewCounterVec("quarry_citation_support_total", "Answers with citations to assess, by outcome.", "result"),
+		Queries:              r.NewCounterVec("quarry_queries_total", "Queries by outcome.", "outcome"),
+		ModelCalls:           r.NewCounterVec("quarry_model_calls_total", "Calls to model providers by purpose, configured model and result.", "purpose", "model", "result"),
+		ModelTokens:          r.NewCounterVec("quarry_model_tokens_total", "Tokens reported by model providers.", "purpose", "model", "direction"),
 	}
 }
 
