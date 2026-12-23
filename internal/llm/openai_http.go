@@ -90,7 +90,7 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, openAIFailureKind(ErrConnectionFailed, "openai: HTTP request failed")
+		return nil, openAIFailureKind(ErrConnectionFailed, transportFailureText(err))
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer func() { _ = response.Body.Close() }()
