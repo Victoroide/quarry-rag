@@ -264,10 +264,13 @@ type heldReleaseDatabase interface {
 }
 
 type heldRelease struct {
-	db              heldReleaseDatabase
-	session         *pgx.Conn // the dedicated mutation connection, or nil for the pool
-	outcome         queryRower
-	legacyOnly      bool
+	db         heldReleaseDatabase
+	session    *pgx.Conn // the dedicated mutation connection, or nil for the pool
+	outcome    queryRower
+	legacyOnly bool
+	// indexRetired tells a hold of an index that is no longer active from one
+	// whose provider still has to replay the revision.
+	indexRetired    func(ctx context.Context, q queryRower, index string) (bool, error)
 	claimConnConfig *pgx.ConnConfig
 }
 
@@ -287,8 +290,24 @@ func (c *Client) ReleaseHeldDeletion(ctx context.Context, id domain.DocumentID, 
 	return (heldRelease{db: c.Pool, outcome: c.Pool}).release(ctx, id, incarnation, ops)
 }
 
+// HostedIndexRetired reports whether index is known not to be the active vector
+// target. It is false while the active target has not been recorded.
+func (c *Client) HostedIndexRetired(ctx context.Context, index string) (bool, error) {
+	return c.hostedIndexRetired(ctx, c.Pool, index)
+}
+
+func (c *Client) hostedIndexRetired(ctx context.Context, q queryRower, index string) (bool, error) {
+	var active string
+	if err := c.readWriterGate(ctx, q, c.prefix, `target`, &active); err != nil {
+		return false, wrapGateRead(err)
+	}
+	return index != "" && active != "" && active != index, nil
+}
+
 // ReleaseLegacyHostedHold releases a receipt for the exact retired hosted
-// index under the writer barrier. Only pending source cleanup can run.
+// index under the writer barrier. Only pending source cleanup can run. A
+// revision or manifest receipt qualifies when its deletion is finished and its
+// index is no longer active.
 func (c *Client) ReleaseLegacyHostedHold(ctx context.Context, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
 	id, incarnation, err := canonicalReleasePair(id, incarnation)
 	if err != nil {
@@ -332,7 +351,7 @@ func (c *Client) releaseHeldWithSession(ctx context.Context, guard pgx.Tx, legac
 	if guard != nil {
 		outcome = guard
 	}
-	return (heldRelease{db: conn, session: conn, outcome: outcome, legacyOnly: legacyOnly, claimConnConfig: config}).release(ctx, id, incarnation, ops)
+	return (heldRelease{db: conn, session: conn, outcome: outcome, legacyOnly: legacyOnly, indexRetired: c.hostedIndexRetired, claimConnConfig: config}).release(ctx, id, incarnation, ops)
 }
 
 func (h heldRelease) release(ctx context.Context, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
@@ -422,11 +441,15 @@ func (h heldRelease) claimHeldDeletion(ctx context.Context, id domain.DocumentID
 	if err != nil {
 		return releaseReceipt{}, false, err
 	}
-	if eligibilityErr := r.checkEligibility(h.legacyOnly); eligibilityErr != nil {
+	if eligibilityErr := h.checkEligibility(ctx, tx, r); eligibilityErr != nil {
 		return releaseReceipt{}, false, eligibilityErr
 	}
 	if h.legacyOnly && ops.VectorIndex == "" {
 		return releaseReceipt{}, false, domain.ErrDeletionTargetMismatch
+	}
+	if h.legacyOnly {
+		// A scoped receipt that got here replays nothing, like a legacy one.
+		r.mode = legacyVectors
 	}
 	if targetErr := checkReleaseTarget(r, ops); targetErr != nil {
 		return releaseReceipt{}, false, targetErr
@@ -443,6 +466,29 @@ func (h heldRelease) claimHeldDeletion(ctx context.Context, id domain.DocumentID
 		return releaseReceipt{}, sqlMutationUnconfirmed(commitErr), commitErr
 	}
 	return r, false, nil
+}
+
+// checkEligibility admits a scoped receipt to the release without a provider
+// only when nothing of its deletion is left to do and its index is retired. The
+// writer barrier keeps the active target unchanged until the release ends.
+func (h heldRelease) checkEligibility(ctx context.Context, tx pgx.Tx, r releaseReceipt) error {
+	if !h.legacyOnly || r.mode != revisionVectors && r.mode != manifestVectors {
+		return r.checkEligibility(h.legacyOnly)
+	}
+	if err := r.checkEligibility(false); err != nil {
+		return err
+	}
+	if !r.finalized || r.step != stepDone {
+		return domain.ErrDeletionPreconditionFailed
+	}
+	retired, err := h.indexRetired(ctx, tx, deref(r.index))
+	if err != nil {
+		return err
+	}
+	if !retired {
+		return domain.ErrDeletionPreconditionFailed
+	}
+	return nil
 }
 
 func requireAbsentReleaseDocument(ctx context.Context, tx pgx.Tx, id domain.DocumentID) error {

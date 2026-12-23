@@ -1177,8 +1177,8 @@ Operators can inspect, quarantine and release held identities in either activati
 
 Backend-specific behavior for `--release-held`:
 
-- **Pinecone (`vector_mode=legacy`)**: Set `PINECONE_INDEX_NAME` to the recorded `vector_index` and configure the active `VECTOR_GENERATION`. Holds the writer barrier and releases without contacting Pinecone (configuration still requires a nonempty unused `PINECONE_API_KEY`).
-- **Pinecone (scoped revision holds)**: Uses the verified provider to replay the recorded revision.
+- **Pinecone (`vector_mode=legacy`, or a finished `revision` or `manifest` receipt whose recorded index is no longer active)**: Set `PINECONE_INDEX_NAME` to the recorded `vector_index` and configure the active `VECTOR_GENERATION`. Holds the writer barrier and releases without contacting Pinecone (configuration still requires a nonempty unused `PINECONE_API_KEY`).
+- **Pinecone (`revision` or `manifest` receipt whose recorded index is active)**: Connects to the verified provider. A `revision` receipt replays the deletion of its revision.
 - **Offline (`GO_RAG_FAKE_MODE=true`)**: Routes `DELETE /documents/{doc_id}?release_held=true` (`client.ReleaseHeldOfflineDeletion`) to the owning offline server (which records its owner on qualified and ID-only offline deletions). If that server terminated and its local index is destroyed, pass `--offline-owner-terminated=<owner-uuid>` (or `--offline-owner-terminated=unknown` if unrecorded — including `--quarantine` holds and pre-owner receipts, after the owning service stops) to recover administratively against PostgreSQL and S3.
 - **Pending `source_key` (every backend)**: An unfinished legacy reservation needs the recorded S3 bucket and credentials, because the release deletes that exact object before it clears the hold.
 
