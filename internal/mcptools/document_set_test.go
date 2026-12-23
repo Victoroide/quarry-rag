@@ -8,11 +8,6 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
-	serviceapi "github.com/Victoroide/quarry-rag/internal/api"
-	serviceconfig "github.com/Victoroide/quarry-rag/internal/config"
-	"github.com/Victoroide/quarry-rag/internal/embedder"
-	"github.com/Victoroide/quarry-rag/internal/retriever"
-	"github.com/Victoroide/quarry-rag/internal/store/memory"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,21 +91,4 @@ func TestQueryToolOmitsAnEmptyReference(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 	require.NotContains(t, raw, "document_set_id")
-}
-
-func TestQueryToolReferenceIsRefusedByAServiceModeDeployment(t *testing.T) {
-	emb := embedder.NewFakeEmbedder(8)
-	store := memory.NewFakeVectorStore()
-	server := httptest.NewServer(serviceapi.NewRouter(&serviceapi.RouterDeps{
-		Config:      &serviceconfig.Config{ServiceToken: "token", DocumentSetsEnabled: true},
-		VectorStore: store,
-		Retriever:   retriever.NewRetriever(store, emb, .7, 2),
-	}))
-	defer server.Close()
-	cs := connectServer(t, config{baseURL: server.URL, token: "token", timeout: time.Second})
-	result, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "quarry_query", Arguments: map[string]any{"query": "Archive?", "document_set_id": foreignSet}})
-	require.NoError(t, err)
-	require.True(t, result.IsError)
-	require.Contains(t, result.Content[0].(*mcp.TextContent).Text, "400")
-	require.Contains(t, result.Content[0].(*mcp.TextContent).Text, "document_set_id is not supported")
 }

@@ -20,7 +20,10 @@ type Model struct {
 	mu      sync.Mutex
 	inputs  []string
 	barrier *StreamBarrier
+	pause   *answerPause
 }
+
+type answerPause struct{ entered, release chan struct{} }
 
 // StreamBarrier signals receipt of a prompt and waits until released.
 type StreamBarrier struct {
@@ -34,6 +37,21 @@ func (m *Model) PauseNextStream() *StreamBarrier {
 	defer m.mu.Unlock()
 	m.barrier = &StreamBarrier{Entered: make(chan struct{}), Release: make(chan struct{})}
 	return m.barrier
+}
+
+// PauseAnswers makes every answer that is not a stream wait for release. Each one
+// that waits sends to entered.
+func (m *Model) PauseAnswers() (entered <-chan struct{}, release func()) {
+	pause := &answerPause{make(chan struct{}, 64), make(chan struct{})}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pause = pause
+	return pause.entered, sync.OnceFunc(func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.pause = nil
+		close(pause.release)
+	})
 }
 
 // Inputs returns a stable snapshot of model inputs.
@@ -81,8 +99,19 @@ func (m *Model) Converse(ctx context.Context, messages []brtypes.Message) (*bedr
 }
 
 // ConverseWithModelAndSystem implements the production model interface.
-func (m *Model) ConverseWithModelAndSystem(_ context.Context, _, _ string, messages []brtypes.Message, _ float32, _ int) (*bedrockruntime.ConverseOutput, error) {
+func (m *Model) ConverseWithModelAndSystem(ctx context.Context, _, _ string, messages []brtypes.Message, _ float32, _ int) (*bedrockruntime.ConverseOutput, error) {
 	m.record(messages, false)
+	m.mu.Lock()
+	pause := m.pause
+	m.mu.Unlock()
+	if pause != nil {
+		pause.entered <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-pause.release:
+		}
+	}
 	return m.output(), nil
 }
 
