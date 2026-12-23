@@ -874,6 +874,66 @@ func TestHeldReleaseHonorsTheWriterGate(t *testing.T) {
 	}
 }
 
+func TestScopedHoldOfARetiredIndexIsReleasedWithoutTheProvider(t *testing.T) {
+	ctx := t.Context()
+	databaseURL := pgtest.Start(t)
+	metadata, err := pgstore.NewClient(ctx, databaseURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, metadata.Close(context.Background())) })
+	require.NoError(t, metadata.RunMigrations(ctx))
+	// Without an API key every attempt to reach the provider fails.
+	oldIndex := config.Config{VectorStore: "pinecone", PineconeIndexName: "old-index", DatabaseURL: databaseURL}
+	profile := domain.EmbeddingProfile{
+		Provider: domain.EmbeddingProviderBedrock, Model: "amazon.titan-embed-text-v2:0", ModelRevision: "2024-04",
+		Dimensions: 3, Metric: domain.MetricCosine, ExtractionChunkVersion: "chunk-1",
+	}
+	require.NoError(t, metadata.PinVectorGeneration(ctx, pgstore.LegacyGeneration, "pinecone", "old-index", "old-index-host", profile))
+	held := map[string]string{"revision": uuid.NewString(), "manifest": uuid.NewString()}
+	incarnation := uuid.NewString()
+	for mode, id := range held {
+		_, err = metadata.Pool.Exec(ctx, `INSERT INTO document_deletions
+			(document_id, incarnation, kind, vector_mode, vector_index, step, held, finalized)
+			VALUES ($1, $2, 'qualified_intent', $3, 'old-index', 3, TRUE, TRUE)`, id, incarnation, mode)
+		require.NoError(t, err)
+	}
+	release := func(cfg config.Config, id string) error {
+		cleaner, newErr := New(ctx, &cfg, WithHostedReleaseTarget(id, incarnation))
+		if newErr != nil {
+			return newErr
+		}
+		defer func() { require.NoError(t, cleaner.Close(context.WithoutCancel(ctx))) }()
+		require.Nil(t, cleaner.vectors)
+		return cleaner.ReleaseHeld(ctx, id, incarnation)
+	}
+	for _, id := range held {
+		require.ErrorContains(t, release(oldIndex, id), "pinecone connect", "the active index has to replay the revision")
+	}
+
+	_, err = metadata.RegisterGeneration(ctx, pgstore.Generation{
+		Name: "g2", Store: "pinecone", Target: "new-index", Host: "new-index-host", Profile: profile, Origin: pgstore.OriginRecorded,
+	})
+	require.NoError(t, err)
+	require.NoError(t, metadata.FreezeWriters(ctx, "g2"))
+	require.NoError(t, metadata.RecordVerification(ctx, "g2", "digest", []byte(`{"passed":true}`)))
+	require.NoError(t, metadata.ActivateGeneration(ctx, "g2", "digest", 0))
+	require.NoError(t, metadata.ThawWriters(ctx))
+
+	newIndex := oldIndex
+	newIndex.PineconeIndexName, newIndex.VectorGeneration = "new-index", "g2"
+	current := oldIndex
+	current.VectorGeneration = "g2"
+	for mode, id := range held {
+		t.Run(mode, func(t *testing.T) {
+			require.ErrorIs(t, release(newIndex, id), domain.ErrDeletionTargetMismatch)
+			require.ErrorIs(t, release(oldIndex, id), domain.ErrGenerationMismatch)
+			require.NoError(t, release(current, id))
+			var stillHeld bool
+			require.NoError(t, metadata.Pool.QueryRow(ctx, `SELECT held FROM document_deletions WHERE document_id=$1`, id).Scan(&stillHeld))
+			require.False(t, stillHeld)
+		})
+	}
+}
+
 func TestActivationNeedsTheMetadataStoreAndNeverRunsAsPartOfDeletion(t *testing.T) {
 	_, err := (&Cleaner{}).ActivateDeletion(t.Context())
 	require.ErrorContains(t, err, "metadata store is not configured")

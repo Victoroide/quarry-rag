@@ -933,6 +933,74 @@ func TestLegacyHostedReleaseRequiresExactReceipt(t *testing.T) {
 	require.Equal(t, domain.AcceptDeletionConflict, admit(ctx, t, c, id, "re-quarantined lifetime"))
 }
 
+// heldHostedReceipt deletes a document whose vector write has an unknown
+// outcome, so that the finished receipt stays held for index.
+func heldHostedReceipt(t *testing.T, c *Client, index, mode string) (id domain.DocumentID, incarnation string) {
+	t.Helper()
+	ctx := t.Context()
+	doc := acceptDocument(t, c, "held "+mode, true, false)
+	job, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	if mode == manifestVectors {
+		persistManifestAttempt(t, c, doc.id, *job)
+	}
+	legacyMutation(t, c, *job, false, context.DeadlineExceeded)
+	ops := newDeletionRecorder().ops(doc.incarnation)
+	ops.VectorIndex = index
+	require.NoError(t, c.DeleteWithCleanup(ctx, doc.id, ops))
+	r := readReceipt(t, c, doc.id)
+	require.Equal(t, mode, r.mode)
+	require.True(t, r.held)
+	require.True(t, r.finalized)
+	return doc.id, doc.incarnation
+}
+
+func TestScopedHoldOfARetiredIndexCanBeReleased(t *testing.T) {
+	for _, mode := range []string{revisionVectors, manifestVectors} {
+		t.Run(mode, func(t *testing.T) {
+			c := activatedDatabase(t)
+			c.EnableHostedVectorManifests(true)
+			ctx := t.Context()
+			const index = "old-index"
+			require.NoError(t, c.PinVectorGeneration(ctx, LegacyGeneration, "pinecone", index, "old-index-host", generationProfile()))
+			id, incarnation := heldHostedReceipt(t, c, index, mode)
+			ops := domain.DeleteOperations{VectorIndex: index}
+
+			before := readReceipt(t, c, id)
+			require.ErrorIs(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, ops), domain.ErrDeletionPreconditionFailed,
+				"the recorded index is active, so the provider has to replay the revision")
+			require.Equal(t, before, readReceipt(t, c, id))
+
+			switchHostedGeneration(t, c, "g2", "new-index")
+			require.ErrorIs(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, ops), domain.ErrGenerationMismatch)
+			require.NoError(t, c.PinVectorGeneration(ctx, "g2", "pinecone", "new-index", "new-index-host", generationProfile()))
+			require.ErrorIs(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, domain.DeleteOperations{VectorIndex: "new-index"}),
+				domain.ErrDeletionTargetMismatch)
+
+			_, err := c.Pool.Exec(ctx, `UPDATE document_deletions SET finalized=FALSE, step=$2 WHERE document_id=$1`, string(id), stepVectors)
+			require.NoError(t, err)
+			require.ErrorIs(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, ops), domain.ErrDeletionPreconditionFailed, "unfinished receipt")
+			_, err = c.Pool.Exec(ctx, `UPDATE document_deletions SET kind='legacy_reservation' WHERE document_id=$1`, string(id))
+			require.NoError(t, err)
+			require.ErrorIs(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, ops), domain.ErrDeletionPreconditionFailed, "unfinished reservation")
+			_, err = c.Pool.Exec(ctx, `UPDATE document_deletions SET kind='qualified_intent', finalized=TRUE, step=$2 WHERE document_id=$1`, string(id), stepDone)
+			require.NoError(t, err)
+			_, err = c.Pool.Exec(ctx, `INSERT INTO documents(id,content,status) VALUES($1,'present','completed')`, string(id))
+			require.NoError(t, err)
+			require.ErrorIs(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, ops), domain.ErrDeletionPreconditionFailed, "the document exists")
+			_, err = c.Pool.Exec(ctx, `DELETE FROM documents WHERE id=$1`, string(id))
+			require.NoError(t, err)
+			require.Equal(t, before, readReceipt(t, c, id))
+
+			require.Equal(t, domain.AcceptDeletionConflict, admit(ctx, t, c, id, "blocked by the hold"))
+			require.NoError(t, c.ReleaseLegacyHostedHold(ctx, id, incarnation, ops))
+			require.False(t, readReceipt(t, c, id).held)
+			require.Equal(t, domain.AcceptAccepted, admit(ctx, t, c, id, "uploaded again"))
+		})
+	}
+}
+
 func TestLegacyHostedReleaseSerializesWithFreezeAndAdmission(t *testing.T) {
 	c, observer := sessionTestClientWithPool(t, 1)
 	other := otherConnection(t, c)

@@ -379,7 +379,14 @@ func New(ctx context.Context, cfg *config.Config, opts ...Option) (*Cleaner, err
 				return nil, errors.Join(domain.ErrDeletionTargetMismatch, pg.Close(ctx))
 			}
 		}
-		if mode == "legacy" {
+		withoutProvider := mode == "legacy"
+		if mode == "revision" || mode == "manifest" {
+			withoutProvider, lookupErr = pg.HostedIndexRetired(ctx, index)
+			if lookupErr != nil {
+				return nil, errors.Join(fmt.Errorf("read held release target: %w", lookupErr), pg.Close(ctx))
+			}
+		}
+		if withoutProvider {
 			cleaner.directRecovery, cleaner.recoveryObjects, cleaner.legacyHosted = true, true, true
 		}
 	}
