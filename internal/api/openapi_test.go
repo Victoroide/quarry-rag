@@ -249,6 +249,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 	inline := map[string]struct{ file, function string }{
 		"ProbeStatus":     {"handler/health.go", "writeProbeStatus"},
 		"ExtractionError": {"handler/extract_errors.go", "writeExtractionError"},
+		"IngestError":     {"handler/extract_errors.go", "writeExtractionError"},
 		"DocumentList":    {"handler/document_listing.go", "listDocumentSummaries"},
 	}
 	for name, source := range inline {
@@ -537,7 +538,7 @@ func TestOpenAPIPayloadBindings(t *testing.T) {
 	}
 }
 
-// TestOpenAPIAnswersHaveOneShape keeps every successful answer readable for
+// TestOpenAPIAnswersHaveOneShape keeps every answer, also an error, readable for
 // generated clients. Some try each schema of a choice without rejecting unknown
 // fields, so similar schemas all match, and some ask for every listed media type.
 func TestOpenAPIAnswersHaveOneShape(t *testing.T) {
@@ -550,7 +551,7 @@ func TestOpenAPIAnswersHaveOneShape(t *testing.T) {
 			}
 			for status, value := range openAPIObject(t, openAPIObject(t, value)["responses"]) {
 				content, ok := resolveOpenAPIObject(t, doc, value)["content"].(map[string]any)
-				if !strings.HasPrefix(status, "2") || !ok {
+				if !ok {
 					continue
 				}
 				answers++
@@ -580,6 +581,23 @@ func requireNoOpenAPIChoice(t *testing.T, doc map[string]any, value any, name st
 		for _, child := range value {
 			requireNoOpenAPIChoice(t, doc, child, name, seen)
 		}
+	}
+}
+
+// TestOpenAPIIngestErrorReadsBothForms covers the statuses that a refused file
+// and any other failed request share: only the first has a code.
+func TestOpenAPIIngestErrorReadsBothForms(t *testing.T) {
+	doc := readOpenAPI(t)
+	schemas := openAPISchemas(t, doc)
+	ingest := openAPIObject(t, schemas["IngestError"])
+	require.ElementsMatch(t, openAPIObject(t, schemas["APIError"])["required"], ingest["required"], "an error without a code must be valid")
+	properties := openAPIObject(t, ingest["properties"])
+	require.Contains(t, openAPIObject(t, properties["code"])["description"], "Present when")
+	delete(properties, "code")
+	require.Equal(t, openAPIObject(t, schemas["APIError"])["properties"], properties)
+	post := openAPIObject(t, openAPIObject(t, openAPIObject(t, doc["paths"])["/ingest"])["post"])
+	for _, status := range []string{"415", "503"} {
+		checkOpenAPIContent(t, resolveOpenAPIObject(t, doc, openAPIObject(t, post["responses"])[status]), "IngestError")
 	}
 }
 
