@@ -158,7 +158,7 @@ func (s *stager) run(ctx context.Context) (stageReport, error) {
 			case cp.Complete && cp.SourceRevision == rev.Revision && cp.Incarnation == rev.Incarnation:
 				rep.Skipped++
 			default:
-				if stageErr := s.stageDocument(ctx, rev, &rep); stageErr != nil {
+				if stageErr := s.stageDocument(ctx, rev, cp.ChunkIDs, &rep); stageErr != nil {
 					stageErr = stopStage(&rep, fmt.Errorf("document %s: %w", rev.ID, stageErr))
 					return rep, stageErr
 				}
@@ -203,7 +203,10 @@ func stopStage(rep *stageReport, err error) error {
 	return err
 }
 
-func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision, rep *stageReport) error {
+// stageDocument writes the vectors of one document. recorded holds the target
+// keys that the ledger has for it. The limits are checked before any vector is
+// computed, so a document that does not fit costs no embedding call.
+func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision, recorded []string, rep *stageReport) error {
 	snap, err := s.corpus.LoadDocumentSnapshotBounded(ctx, rev.ID, s.opts.MaxChunks-rep.loadedChunks, s.opts.MaxBytes-rep.loadedBytes)
 	if errors.Is(err, pgstore.ErrSnapshotLimit) {
 		if rep.Staged == 0 {
@@ -235,30 +238,21 @@ func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision
 			return err
 		}
 	}
-	chunks, copied, embedded, err := s.vectors(ctx, snap)
-	if err != nil {
-		return err
-	}
-	recorded, err := s.ledger.BeginGenerationDocument(ctx, s.generation, rev.ID, ids)
-	if err != nil {
-		return err
-	}
-	var stale []string
-	current := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		current[id] = true
-	}
-	for _, id := range recorded {
-		if !current[id] {
-			stale = append(stale, id)
-		}
-	}
-	if len(ids)+len(stale) > s.opts.MaxChunks-rep.Chunks-rep.PrunedKeys {
+	if len(ids)+len(staleKeys(recorded, ids)) > s.opts.MaxChunks-rep.Chunks-rep.PrunedKeys {
 		if rep.Staged == 0 {
 			return errors.New("document and its stale keys alone exceed -max-chunks")
 		}
 		return errStop("chunk or byte limit")
 	}
+	chunks, copied, embedded, err := s.vectors(ctx, snap)
+	if err != nil {
+		return err
+	}
+	recorded, err = s.ledger.BeginGenerationDocument(ctx, s.generation, rev.ID, ids)
+	if err != nil {
+		return err
+	}
+	stale := staleKeys(recorded, ids)
 	for start := 0; start < len(chunks); start += s.opts.Batch {
 		if err = s.write(ctx, func() error {
 			return s.target.Upsert(ctx, "", chunks[start:min(start+s.opts.Batch, len(chunks))])
@@ -279,6 +273,21 @@ func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision
 	rep.Copied += copied
 	rep.Embedded += embedded
 	return nil
+}
+
+// staleKeys returns the recorded keys that are not among the current ones.
+func staleKeys(recorded, current []string) []string {
+	keep := make(map[string]bool, len(current))
+	for _, id := range current {
+		keep[id] = true
+	}
+	var stale []string
+	for _, id := range recorded {
+		if !keep[id] {
+			stale = append(stale, id)
+		}
+	}
+	return stale
 }
 
 func (s *stager) write(ctx context.Context, write func() error) error {
