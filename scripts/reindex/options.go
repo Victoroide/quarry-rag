@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -25,6 +27,8 @@ const (
 	actionActivate  action = "activate"
 	actionAttest    action = "attest-source"
 	actionSettle    action = "settle-writers"
+
+	actionCheckActive action = "check-active"
 )
 
 type options struct {
@@ -35,7 +39,7 @@ type options struct {
 	Apply                bool
 	ConfirmTargetDrained uuid.UUID
 
-	Verify, Freeze, Thaw, Activate, Attest, SettleWriters bool
+	Verify, Freeze, Thaw, Activate, Attest, SettleWriters, CheckActive bool
 
 	After         string
 	PruneAfter    string
@@ -72,6 +76,8 @@ func (o options) action() action {
 		return actionAttest
 	case o.SettleWriters:
 		return actionSettle
+	case o.CheckActive:
+		return actionCheckActive
 	case o.Apply:
 		return actionStage
 	default:
@@ -105,7 +111,8 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.BoolVar(&opts.Activate, "activate", false, "make the verified generation the active one")
 	flags.BoolVar(&opts.Attest, "attest-source", false, "record the operator-attested profile of the active target")
 	flags.BoolVar(&opts.SettleWriters, "settle-writers", false, "settle released writer journal rows that the recorded evidence proves settled; dry run unless -apply")
-	flags.StringVar(&opts.After, "after", "", "continue a staging run after this document UUID")
+	flags.BoolVar(&opts.CheckActive, "check-active", false, "name completed documents whose vectors are missing in the active index; never writes")
+	flags.StringVar(&opts.After, "after", "", "continue a staging run or a check of the active index after this document UUID")
 	flags.StringVar(&opts.PruneAfter, "prune-after", "", "continue the frozen rollback target-key scan from this token")
 	flags.Func("settle-after", "continue a writer settlement pass after the next_settle_after position it reported", func(value string) error {
 		if opts.SettleAfter.OperationID != uuid.Nil {
@@ -145,13 +152,13 @@ func (o options) validate(positional int, declared map[string]bool) error {
 		return errors.New("no positional arguments are accepted")
 	}
 	modes := 0
-	for _, set := range []bool{o.Verify, o.Freeze, o.Thaw, o.Activate, o.Attest, o.SettleWriters} {
+	for _, set := range []bool{o.Verify, o.Freeze, o.Thaw, o.Activate, o.Attest, o.SettleWriters, o.CheckActive} {
 		if set {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return errors.New("choose at most one of -verify, -freeze, -thaw, -activate, -attest-source and -settle-writers")
+		return errors.New("choose at most one of -verify, -freeze, -thaw, -activate, -attest-source and -settle-writers, or -check-active")
 	}
 	if err := o.validateBounds(); err != nil {
 		return err
@@ -201,7 +208,22 @@ func (o options) validate(positional int, declared map[string]bool) error {
 		if o.Generation != "" || o.Profile != "" {
 			return errors.New("-settle-writers takes no -generation and no -profile")
 		}
+	case actionCheckActive:
+		return validateCheckActive(declared)
 	case actionThaw:
+	}
+	return nil
+}
+
+// validateCheckActive refuses every flag that the check does not use, so that
+// nobody takes it for a check of another index or for a repair.
+func validateCheckActive(declared map[string]bool) error {
+	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		switch name {
+		case "check-active", "after", "max-documents", "max-chunks", "max-bytes", "page", "timeout":
+		default:
+			return fmt.Errorf("-check-active only reads the active index and does not take -%s", name)
+		}
 	}
 	return nil
 }

@@ -68,22 +68,43 @@ type unexpectedReport struct {
 }
 
 type sampleReport struct {
-	Requested       int      `json:"requested"`
-	Queries         int      `json:"queries"`
-	Skipped         int      `json:"skipped"`
-	MeanRecall      float64  `json:"mean_recall"`
-	HitRate         float64  `json:"self_hit_rate"`
-	ForbiddenHits   int      `json:"forbidden_hits"`
-	OwnerQueries    int      `json:"owner_queries,omitempty"`
-	OwnerMisses     int      `json:"owner_queries_without_hits,omitempty"`
-	P95Milliseconds float64  `json:"p95_ms"`
-	MinRecall       float64  `json:"min_recall"`
-	MaxP95          string   `json:"max_p95"`
-	TopK            int      `json:"top_k"`
-	ScopeDocuments  int      `json:"scope_documents"`
-	SourceProfile   string   `json:"source_profile_hash,omitempty"`
-	SourceQueryOnly bool     `json:"source_profile_query_only,omitempty"`
-	ChunkIDs        []string `json:"chunk_ids,omitempty"`
+	Requested       int          `json:"requested"`
+	Queries         int          `json:"queries"`
+	Skipped         int          `json:"skipped"`
+	SkippedChunks   []namedChunk `json:"skipped_chunks,omitempty"`
+	MeanRecall      float64      `json:"mean_recall"`
+	HitRate         float64      `json:"self_hit_rate"`
+	ForbiddenHits   int          `json:"forbidden_hits"`
+	OwnerQueries    int          `json:"owner_queries,omitempty"`
+	OwnerMisses     int          `json:"owner_queries_without_hits,omitempty"`
+	P95Milliseconds float64      `json:"p95_ms"`
+	MinRecall       float64      `json:"min_recall"`
+	MaxP95          string       `json:"max_p95"`
+	TopK            int          `json:"top_k"`
+	ScopeDocuments  int          `json:"scope_documents"`
+	SourceProfile   string       `json:"source_profile_hash,omitempty"`
+	SourceQueryOnly bool         `json:"source_profile_query_only,omitempty"`
+	ChunkIDs        []string     `json:"chunk_ids,omitempty"`
+}
+
+// namedChunk names a sampled chunk together with its document, because a chunk
+// key alone does not lead to one.
+type namedChunk struct {
+	DocumentID string `json:"document_id"`
+	ChunkID    string `json:"chunk_id"`
+}
+
+// skip counts a sampled chunk that could not be measured and names the first ones.
+func (r *sampleReport) skip(c sampleChunk) {
+	r.Skipped++
+	r.SkippedChunks = nameChunk(r.SkippedChunks, c)
+}
+
+func nameChunk(named []namedChunk, c sampleChunk) []namedChunk {
+	if len(named) == maxNamed {
+		return named
+	}
+	return append(named, namedChunk{DocumentID: string(c.sourceIdentity.documentID), ChunkID: string(c.sourceIdentity.chunkID)})
 }
 
 type scopeDoc struct{ id, chunkID, revisionID, collection string }
@@ -473,7 +494,7 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		q, ok := queries[c.id]
 		if !ok || q.TextHash != hex.EncodeToString(c.textHash[:]) ||
 			validVector(q.Source, v.sourceProfile.Dimensions) != nil || validVector(q.Target, v.profile.Dimensions) != nil {
-			rep.Sample.Skipped++
+			rep.Sample.skip(c)
 			continue
 		}
 		allow := scopeFor(c, byCollection[c.collection], v.opts.ScopeDocuments)
@@ -529,7 +550,7 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 			}
 		}
 		if len(baseline) == 0 {
-			rep.Sample.Skipped++
+			rep.Sample.skip(c)
 			continue
 		}
 		rep.Sample.Queries++
