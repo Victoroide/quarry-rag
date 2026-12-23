@@ -110,7 +110,14 @@ func TestStrictSynthesisRevalidatesOriginalEvidenceBeforeRecountAndGeneration(t 
 				require.Equal(t, 1, provider.generated)
 				require.Contains(t, rec.Body.String(), "event: done")
 			} else {
-				require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+				// A lookup that fails is a fault of the service, not a changed document.
+				status, retry, answer := http.StatusServiceUnavailable, "1", `{"error":"evidence_changed","message":"documents changed during the query"}`
+				if tc.mutate == "ALTER TABLE chunks RENAME TO unavailable_chunks" {
+					status, retry, answer = http.StatusInternalServerError, "", `{"error":"pipeline","message":"query processing failed"}`
+				}
+				require.Equal(t, status, rec.Code, rec.Body.String())
+				require.Equal(t, retry, rec.Header().Get("Retry-After"))
+				require.JSONEq(t, answer, rec.Body.String())
 				require.Zero(t, provider.generated)
 				require.NotContains(t, rec.Body.String(), "event:")
 				require.NotContains(t, rec.Body.String(), "Archive")

@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -126,15 +125,14 @@ func TestUntaggedGeneratedReleaseRejectsSameScopeReplacement(t *testing.T) {
 			require.NoError(t, err)
 			require.EqualValues(t, 0, fresh[0].Score)
 			if mode == "json" {
-				require.Equal(t, http.StatusInternalServerError, output.Code, output.Body.String())
-				var response handler.QueryResponse
-				require.NoError(t, json.Unmarshal(output.Body.Bytes(), &response))
-				require.Empty(t, response.Citations)
-				require.Empty(t, response.ScoredChunks)
+				require.Equal(t, http.StatusServiceUnavailable, output.Code, output.Body.String())
+				require.Equal(t, "1", output.Header().Get("Retry-After"))
+				require.JSONEq(t, `{"error":"evidence_changed","message":"documents changed during the query"}`, output.Body.String())
 			} else {
 				body := output.Body.String()
 				require.Contains(t, body, "event: context")
-				require.Contains(t, body, "event: error")
+				require.True(t, strings.HasSuffix(body, "event: error\ndata: "+`{"error":"evidence_changed","message":"documents changed during the query"}`+"\n\n"), body)
+				require.Equal(t, 1, strings.Count(body, "event: error"))
 				require.NotContains(t, body, "event: delta")
 				require.NotContains(t, body, "event: done")
 				require.NotContains(t, body, "citations")

@@ -208,9 +208,10 @@ func TestEvidenceQueryRejectsRevokedRoutingEvidenceBeforeResponse(t *testing.T) 
 			rec := httptest.NewRecorder()
 			serveEvidenceQuery(t, query, rec, accept, `{"query":"Archive?","answer_mode":"evidence","collection":"archive"}`)
 			require.Equal(t, 3, searches)
-			require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			require.Equal(t, "1", rec.Header().Get("Retry-After"))
 			require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-			require.JSONEq(t, `{"error":"pipeline","message":"query processing failed"}`, rec.Body.String())
+			require.JSONEq(t, `{"error":"evidence_changed","message":"documents changed during the query"}`, rec.Body.String())
 		})
 	}
 }
@@ -280,9 +281,10 @@ func TestEvidenceQueryChecksNamedEntityRouteAfterDocumentReuse(t *testing.T) {
 				serveEvidenceQuery(t, query, rec, accept, body)
 				require.Equal(t, 3, searches)
 				if tc.wantError {
-					require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+					require.Equal(t, "1", rec.Header().Get("Retry-After"))
 					require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-					require.JSONEq(t, `{"error":"pipeline","message":"query processing failed"}`, rec.Body.String())
+					require.JSONEq(t, `{"error":"evidence_changed","message":"documents changed during the query"}`, rec.Body.String())
 					return
 				}
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

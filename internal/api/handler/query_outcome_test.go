@@ -24,6 +24,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -57,6 +58,7 @@ func TestEachQueryCountsOneOutcome(t *testing.T) {
 	const query = `{"query":"archive","mode":"global"}`
 	failed := domain.ModelFailed(errors.New("synthetic failure"))
 	busy := domain.UpstreamThrottled(0)
+	changed := fmt.Errorf("%w: %w", domain.ErrEvidenceCheck, pipeline.ErrEvidenceScopeChanged)
 	wait := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 	tests := []struct {
 		name, body, token string
@@ -77,6 +79,10 @@ func TestEachQueryCountsOneOutcome(t *testing.T) {
 		{name: "wrong token", token: "other", status: 401, want: "refused"},
 		{name: "model fails", status: 502, want: "model_failed", call: func(context.Context, func(string) error) error { return failed }},
 		{name: "model is busy", status: 503, want: "upstream_throttled", call: func(context.Context, func(string) error) error { return busy }},
+		{name: "documents change", status: 503, want: "evidence_changed", call: func(context.Context, func(string) error) error { return changed }},
+		{name: "documents change during a stream", stream: true, status: 200, want: "evidence_changed", call: func(_ context.Context, fn func(string) error) error {
+			return errors.Join(fn("Archive "), changed)
+		}},
 		{name: "stream fails after an event", stream: true, status: 200, want: "model_failed", call: func(_ context.Context, fn func(string) error) error {
 			return errors.Join(fn("Archive "), failed)
 		}},

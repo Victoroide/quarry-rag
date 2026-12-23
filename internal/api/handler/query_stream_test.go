@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -295,6 +297,43 @@ func TestQueryStreamErrorsAfterContext(t *testing.T) {
 			require.Contains(t, logs.String(), `"msg":"query processing failed"`)
 		})
 	}
+}
+
+// Documents that change during a query ask the caller to send it again, in a
+// stream as in a complete answer, and are not logged as a failure of the service.
+func TestQueryAsksForARetryWhenDocumentsChange(t *testing.T) {
+	changeErr := fmt.Errorf("%w: %w", domain.ErrEvidenceCheck, pipeline.ErrEvidenceScopeChanged)
+	changed := func(context.Context, func(string) error) (*bedrockruntime.ConverseOutput, error) {
+		return nil, changeErr
+	}
+	t.Run("complete answer", func(t *testing.T) {
+		logs := captureLeveledLogs(t)
+		rec := httptest.NewRecorder()
+		r := streamQueryRequest(t.Context(), `{"query":"archive","mode":"global"}`)
+		r.Header.Del("Accept")
+		c := &outcomeConverser{answer: func(context.Context) (*bedrockruntime.ConverseOutput, error) { return nil, changeErr }}
+		streamQueryHandler(streamQueryConfig(), true, c)(rec, r)
+		requireQueryResponseHeaders(t, rec, http.StatusServiceUnavailable, "application/json")
+		require.Equal(t, "1", rec.Header().Get("Retry-After"))
+		require.JSONEq(t, `{"error":"evidence_changed","message":"documents changed during the query"}`, rec.Body.String())
+		require.Contains(t, logs.String(), `"level":"INFO"`)
+		require.NotContains(t, logs.String(), `"level":"ERROR"`)
+	})
+	t.Run("stream", func(t *testing.T) {
+		logs := captureLeveledLogs(t)
+		rec := httptest.NewRecorder()
+		c := &queryStreamConverser{call: func(ctx context.Context, fn func(string) error) (*bedrockruntime.ConverseOutput, error) {
+			if err := fn("partial"); err != nil {
+				return nil, err
+			}
+			return changed(ctx, fn)
+		}}
+		streamQueryHandler(streamQueryConfig(), true, c)(rec, streamQueryRequest(t.Context(), `{"query":"archive","mode":"global"}`))
+		events := recordedEvents(t, rec.Body.String())
+		require.Equal(t, "error", events[len(events)-1].name)
+		require.JSONEq(t, `"evidence_changed"`, string(events[len(events)-1].data["error"]))
+		require.NotContains(t, logs.String(), `"level":"ERROR"`)
+	})
 }
 
 func TestQueryStreamPreEventErrorsRemainJSON(t *testing.T) {
