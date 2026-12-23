@@ -12,12 +12,10 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
-func recordSecurityAudit(ctx context.Context, recorder domain.SecurityAuditRecorder, subject *middleware.VerifiedSubject, rev *int64, action, outcome, reason, docID, incarnation string) error {
-	if recorder == nil {
-		return nil
-	}
-	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
+// auditWait limits how long a caller waits for the audit record of its request.
+const auditWait = 2 * time.Second
+
+func securityAuditEvent(ctx context.Context, subject *middleware.VerifiedSubject, rev *int64, action, outcome, reason, docID, incarnation string) domain.SecurityAuditEvent {
 	event := domain.SecurityAuditEvent{
 		RequestID:      logctx.RequestID(ctx),
 		PolicyRevision: rev,
@@ -31,17 +29,25 @@ func recordSecurityAudit(ctx context.Context, recorder domain.SecurityAuditRecor
 		event.TenantID = subject.Principal.TenantID
 		event.PrincipalID = subject.Principal.ID
 	}
-	return recorder.RecordSecurityAudit(auditCtx, event)
+	return event
 }
 
+// recordSecurityAuditBestEffort records a request that is not served. A record
+// that takes longer than auditWait is finished after the answer.
 func recordSecurityAuditBestEffort(ctx context.Context, recorder domain.SecurityAuditRecorder, subject *middleware.VerifiedSubject, rev *int64, action, outcome, reason, docID, incarnation string) {
-	if err := recordSecurityAudit(ctx, recorder, subject, rev, action, outcome, reason, docID, incarnation); err != nil {
+	event := securityAuditEvent(ctx, subject, rev, action, outcome, reason, docID, incarnation)
+	middleware.RecordRefusal(ctx, recorder, event, auditWait, func(err error) {
 		slog.WarnContext(ctx, "record security audit event", "action", action, "outcome", outcome, "error", tracing.ErrorForTelemetry(ctx, err))
-	}
+	})
 }
 
 func requireAuditedAllow(ctx context.Context, w http.ResponseWriter, recorder domain.SecurityAuditRecorder, subject *middleware.VerifiedSubject, rev *int64, action, reason, docID, incarnation string) bool {
-	if err := recordSecurityAudit(ctx, recorder, subject, rev, action, "allow", reason, docID, incarnation); err != nil {
+	if recorder == nil {
+		return true
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWait)
+	defer cancel()
+	if err := recorder.RecordSecurityAudit(auditCtx, securityAuditEvent(ctx, subject, rev, action, "allow", reason, docID, incarnation)); err != nil {
 		slog.ErrorContext(ctx, "record allow security audit event", "action", action, "error", tracing.ErrorForTelemetry(ctx, err))
 		writeJSONError(ctx, w, http.StatusServiceUnavailable, "unavailable", "audit logging unavailable")
 		return false
