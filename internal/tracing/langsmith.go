@@ -31,7 +31,11 @@ func newLangSmithExporter(ctx context.Context, cfg config.LangSmithConfig) (sdkt
 		otlptracehttp.WithEncoding(otlptracehttp.EncodingProtobuf),
 		otlptracehttp.WithCompression(otlptracehttp.NoCompression),
 		otlptracehttp.WithTimeout(10*time.Second),
-		otlptracehttp.WithHTTPClient(&http.Client{Transport: langSmithStatusTransport{}, Timeout: 10 * time.Second}),
+		otlptracehttp.WithHTTPClient(&http.Client{
+			Transport:     langSmithStatusTransport{},
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}),
 		otlptracehttp.WithTLSClientConfig(nil))
 	if err != nil {
 		return nil, err
@@ -53,8 +57,8 @@ func (e localRootExporter) ExportSpans(ctx context.Context, spans []sdktrace.Rea
 	}
 	var status atomic.Int64
 	err := e.SpanExporter.ExportSpans(context.WithValue(ctx, langSmithStatusKey{}, &status), rooted)
-	if code := int(status.Load()); err != nil && code >= http.StatusBadRequest {
-		return langSmithExportError{err, code}
+	if code := int(status.Load()); err != nil && code >= http.StatusMultipleChoices {
+		return exportStatusError{err, code}
 	}
 	return err
 }
@@ -78,10 +82,3 @@ func (langSmithStatusTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	}
 	return response, err
 }
-
-type langSmithExportError struct {
-	error
-	status int
-}
-
-func (e langSmithExportError) Unwrap() error { return e.error }

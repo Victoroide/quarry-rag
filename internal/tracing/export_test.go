@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -246,6 +249,99 @@ func TestExportErrorsDoNotLogCredentialsOrResponseBody(t *testing.T) {
 			require.NotContains(t, logs.String(), server.URL)
 		})
 	}
+}
+
+func TestLangSmithExportReportsRedirectAsFailure(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			resetGlobals(t)
+			target, requests := exportServer(t)
+			server := httptest.NewServer(http.RedirectHandler(target.URL, status))
+			defer server.Close()
+			var logs bytes.Buffer
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+			shutdown, err := Setup(t.Context(), config.TracingConfig{LangSmith: config.LangSmithConfig{Enabled: true, APIKey: "test-key", Endpoint: server.URL}}, "test")
+			require.NoError(t, err)
+			_, span := otel.Tracer("test").Start(t.Context(), "request")
+			span.End()
+			require.Error(t, shutdown(t.Context()))
+			require.Empty(t, requests)
+			require.Contains(t, logs.String(), fmt.Sprintf(`"http.response.status_code":%d`, status))
+		})
+	}
+}
+
+func TestGenericExportFollowsRedirectOnlyOnSameHost(t *testing.T) {
+	for _, test := range []struct {
+		name, host string
+		followed   bool
+	}{
+		{"same host", "127.0.0.1", true},
+		{"another host", "localhost", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resetGlobals(t)
+			target, requests := exportServer(t)
+			location := strings.Replace(target.URL, "127.0.0.1", test.host, 1)
+			server := httptest.NewServer(http.RedirectHandler(location, http.StatusTemporaryRedirect))
+			defer server.Close()
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
+			var logs bytes.Buffer
+			testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+			shutdown, err := Setup(t.Context(), config.TracingConfig{Exporter: "otlp"}, "test")
+			require.NoError(t, err)
+			_, span := otel.Tracer("test").Start(t.Context(), "request")
+			span.End()
+			if test.followed {
+				require.NoError(t, shutdown(t.Context()))
+				require.Len(t, requests, 1)
+				return
+			}
+			require.Error(t, shutdown(t.Context()))
+			require.Empty(t, requests)
+			require.Contains(t, logs.String(), `"http.response.status_code":307`)
+		})
+	}
+}
+
+// trustServer makes the generic exporter accept the certificate of the server.
+func trustServer(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	certificate := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", certificate)
+}
+
+func TestGenericExportStaysOnHTTPS(t *testing.T) {
+	resetGlobals(t)
+	target, requests := exportServer(t)
+	server := httptest.NewTLSServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	defer server.Close()
+	trustServer(t, server)
+	var logs bytes.Buffer
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+	shutdown, err := Setup(t.Context(), config.TracingConfig{Exporter: "otlp"}, "test")
+	require.NoError(t, err)
+	_, span := otel.Tracer("test").Start(t.Context(), "request")
+	span.End()
+	require.Error(t, shutdown(t.Context()))
+	require.Empty(t, requests)
+	require.Contains(t, logs.String(), `"http.response.status_code":307`)
+}
+
+func TestGenericExportUsesCertificateVariable(t *testing.T) {
+	resetGlobals(t)
+	received := make(chan struct{}, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received <- struct{}{} }))
+	defer server.Close()
+	trustServer(t, server)
+	shutdown, err := Setup(t.Context(), config.TracingConfig{Exporter: "otlp"}, "test")
+	require.NoError(t, err)
+	_, span := otel.Tracer("test").Start(t.Context(), "request")
+	span.End()
+	require.NoError(t, shutdown(t.Context()))
+	require.Len(t, received, 1)
 }
 
 func TestResourceConfigurationRetainsCause(t *testing.T) {
