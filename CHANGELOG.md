@@ -4,6 +4,29 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-23
+
+### Documentation
+
+- The backup and deployment guides cover the local Compose stack: backup and restore with `docker compose exec` into a new stack, a check that works in offline mode, upgrade to a release by checking out its tag, and the way back. They also state that the database keeps the password that was set last.
+- The deployment guide changes the password of the local database with the `\password` command of `psql`, which asks for the new value twice and does not show it.
+
+### Fixed
+
+- `unmatched_numbers` no longer lists a number that the cited excerpt writes as an English or Spanish number word: `seven years` contains 7, `treinta y cinco días` 35, and `two million` both `2,000,000` and `2 million`. All words of a number belong together, so `seven hundred` contains neither 7 nor 100. A lone `one` or `un`, ordinals, fractions and `dozen` do not count. `verified`, `support` and `overlap` do not change.
+- Equations of Word files keep their meaning: a numerator, denominator, root, script or limit with more than one term gets parentheses. One plus two, over three, reads `(1+2)/3` instead of `1+2/3`, and the quadratic formula `x=(-b±√(b^2-4ac))/(2a)`. So does a fraction after a division sign: `6÷(1/2)`. Parts with one term stay as they were, such as `1/2`, `10^-6` and `H_2O`.
+- A space in equations of Word files separates a power, a fraction, a root, a subscript, a function or a limit from text that would continue it. `x^k a` no longer reads `x^ka`, `1/a b` no longer reads `1/ab`, `1/2 √3` no longer reads `1/2√3`, `sin x dx` no longer reads `sin xdx`, and `10^6 cells` no longer reads `10^6cells`. `H_2O` has no space.
+- A root with a degree in a Word file reads `√_3 27` instead of `3√27`, which is also three times the square root of 27. A degree, a limit or a phantom that Word hides is left out.
+- Primes and degree signs that are superscripts in equations of Word files read `f′(x)` and `20°C` instead of `f^′(x)` and `20^°C`.
+- The rules for files of the type `docx` have a new number. Stored DOCX documents therefore count as outdated, also those without an equation, whose text does not change; `outdated_extraction=true` lists them. Ingest a document again to apply the new rules to it.
+- HTML pages lose hidden text that is certainly no content: `template`, `noscript` without a heading, and hidden elements that are or stand in navigation, menus, dialogs, search, status messages or form controls. Hidden means a closed `dialog`, `hidden`, or an inline `display:none` or `visibility:hidden`. All other hidden text stays, such as tabs, answers and tooltips, because a reader can often open it.
+- Items of ordered HTML lists keep their number, as in `3. Text`, with `start`, `value`, `reversed`, letters and Roman numerals. An item that already starts with its number does not get it twice.
+- Fractions, powers, subscripts, roots and matrices in MathML no longer run together into another number: one half reads `1/2` instead of `12`. A part gets parentheses when the line would otherwise mean something else, as in `(1+2)/3`, and a space before a term that would join it, as in `x^k a`.
+- An empty cell in a tab-separated table of a text file reads `|` when a cell with text follows in its line, so later values do not seem to stand in the column before. Word and PDF files do not change.
+- The rules for files of the type `text`, which includes HTML and Markdown, have a new number. Stored documents of this type therefore count as outdated, also those whose text would not change. Ingest a document again to apply the new rules to it.
+- A table tag that breaks over two lines, such as `<TH` followed by a line that starts with `>`, is removed from a Markdown or text file with HTML in a quote also when an empty table cell stands before it. Before, the tag stayed in the stored text in that case. No word of the text was lost.
+- Equations of Word files write a ring in a superscript, the degree sign of LaTeX, like a degree sign: `90∘` instead of `90^∘`. A space stands before a limit: `2 lim n→∞` instead of `2lim n→∞`.
+
 ## [0.6.2] - 2026-12-23
 
 ### Documentation
