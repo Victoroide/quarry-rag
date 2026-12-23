@@ -1,6 +1,8 @@
-# Local MCP Server
+# MCP Server
 
-`quarry-mcp` exposes ingestion, queries and document management over stdio to Model Context Protocol clients. It forwards requests through the public `client` Go package to a running HTTP service. It opens no listening port and makes no API request until a tool is called.
+Quarry offers its tools to Model Context Protocol clients in two ways: the local command `quarry-mcp`, described first, and an optional [HTTP endpoint](#http-endpoint) of the service for clients that cannot start a local process.
+
+`quarry-mcp` exposes ingestion, queries and document management over stdio. It forwards requests through the public `client` Go package to a running HTTP service. It opens no listening port and makes no API request until a tool is called.
 
 ## Build and Install
 
@@ -39,7 +41,7 @@ Add the entry to the client's map of stdio servers. Omit `QUARRY_SERVICE_TOKEN` 
 
 ### Subject credential
 
-For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`), point `QUARRY_SUBJECT_TOKEN_FILE` to the current access token for the one subject assigned to this stdio process. All six MCP tools attach both `X-Service-Token` and the subject bearer token. Use the [trusted transport for subject credentials](grant-catalog.md#subject-identity).
+For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`), point `QUARRY_SUBJECT_TOKEN_FILE` to the current access token for the one subject assigned to this stdio process. Every tool attaches both `X-Service-Token` and the subject bearer token. Use the [trusted transport for subject credentials](grant-catalog.md#subject-identity).
 
 - Keep the file outside the allowed upload roots.
 - Use mode `0600` on POSIX. On Windows, use filesystem ACLs to grant read access only to the stdio process identity and the trusted operator who rotates the file.
@@ -47,7 +49,56 @@ For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`)
 - Put one compact JWT in the file with an optional final newline, and replace it atomically when refreshing the same subject's token.
 - Each tool reads the current file before its HTTP request and fails locally if the configured credential is missing, invalid or expired.
 
+## HTTP Endpoint
+
+The service can serve the tools itself at the path `/mcp`, on a listener of its own that is off by default. Use it for clients that cannot start a local process, such as hosted assistants. Every request carries the credentials of its caller and passes the same checks as a request to the API; the service adds no credential of its own.
+
+`quarry-mcp` is the better choice in these cases:
+
+- The client can start a local command. Then no new port is needed.
+- The client ingests files. Over HTTP, `quarry_ingest_text` takes only text.
+- The service runs in grants mode and the client cannot renew its headers. A subject token is valid for at most five minutes, and `quarry-mcp` reads the current one from a file.
+
+### Set up the endpoint
+
+1. Add a token for each client to `SERVICE_TOKENS`, so that you can remove one alone. Set `MCP_HTTP_ENABLED=true` and restart the service. It logs `starting MCP server` and accepts connections of the same machine on `127.0.0.1:8082`. In a container, also set the address and publish the port, as [MCP Endpoint behind a Proxy](deployment.md#mcp-endpoint-behind-a-proxy) shows.
+2. For clients on other machines, put a proxy with TLS in front, as [MCP Endpoint behind a Proxy](deployment.md#mcp-endpoint-behind-a-proxy) shows.
+3. Add the server to the client with the transport "Streamable HTTP" (`http` in many clients), the address and the header. The address starts with the scheme: `https` for the proxy, `http` for the loopback address. In grants mode, add the header `Authorization` with `Bearer <subject token>`:
+
+```json
+{
+  "quarry": {
+    "type": "http",
+    "url": "<address of the proxy or listener>/mcp",
+    "headers": {
+      "X-Service-Token": "<service token>"
+    }
+  }
+}
+```
+
+The [`MCP_HTTP_` settings](configuration.md#environment-variables) choose the address, the number of requests at a time, the origins of browsers and a read-only mode.
+
+### Risks
+
+- **Service mode gives every token full access.** Whoever has one can read and delete every document. To separate users, use [grants mode](grant-catalog.md#subject-identity).
+- **The service does not encrypt the connection.** Without a proxy, credentials and documents are readable on the network. The start logs a warning when the address is not a loopback address.
+- **A document can contain instructions for the model**, such as deleting other documents. Set `MCP_HTTP_READ_ONLY=true` when the clients only search and read.
+- **One client can take every slot.** `MCP_HTTP_CONCURRENCY` limits all clients together, and a request above it gets `503` with `Retry-After`. Grants mode separates documents, not capacity.
+- **Do not put a stdio-to-HTTP bridge in front of `quarry-mcp`.** It gives every caller the token of that process.
+
+### Limits
+
+- The client must be able to send its own headers. The endpoint has no login of its own and does not support the OAuth flow of the protocol.
+- The endpoint answers `POST` requests of the protocol versions 2026-07-28, 2025-11-25 and 2025-06-18. It has no sessions, streams or subscriptions, and accepts one message per request.
+- A request has at most 8 MiB, 100,000 JSON values, 32 nested levels and 32 KiB of headers. One request above 256 KiB is handled at a time; a further one gets `503` with `Retry-After`.
+- A tool call ends after `HTTP_WRITE_TIMEOUT`. `quarry_list_documents` with `outdated_extraction` can need longer on about a million documents; select a `collection` then.
+- A request with an `Origin` header gets `403` unless `MCP_HTTP_ALLOWED_ORIGINS` lists that origin. The endpoint sends no CORS headers, so scripts of web pages cannot use it.
+- A tool call appears twice in the metrics and the access log: as `/mcp` and as the API request, with the same `request_id`. Behind a proxy, both log lines show the address of the proxy.
+
 ## Tools
+
+`quarry-mcp` registers `quarry_ingest_file` only when `QUARRY_MCP_FILE_ROOTS` is set; without it, a client sees the other five tools. The HTTP endpoint always serves those five and never `quarry_ingest_file`. Read-only mode leaves only the query, list and get tools.
 
 | Tool | Input | Output |
 |---|---|---|

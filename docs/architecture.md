@@ -6,7 +6,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/system-architecture-dark.svg">
-  <img alt="Quarry service architecture. The Go client and local stdio MCP server call the HTTP API. Public probes serve GET /health, GET /livez and GET /readyz. Token-protected routes serve ingestion, queries and document operations, and the router also serves the token-protected GET /deletion-mode, which reads the deletion mode recorded in PostgreSQL. Ingestion normally extracts binary uploads in a sandbox, decodes text uploads in process, optionally saves originals in S3, and accepts documents and durable jobs in PostgreSQL. The ingestion processor claims a job, chunks text, embeds with Bedrock Titan V2, persists vectors in Pinecone, then completes the job and saves chunks in PostgreSQL. Queries decompose, route LOCAL or GLOBAL with Bedrock embeddings, retrieve scoped visible evidence from Pinecone, and synthesize with Bedrock Converse. A representative ingestion span flows through OpenTelemetry to optional OTLP and LangSmith exporters. Document handlers serve GET /documents, GET /documents/{doc_id}, GET /documents/{doc_id}/file and DELETE /documents/{doc_id}. Opt-in fixture handlers accept, inspect and delete receipt-qualified documents." src="diagrams/system-architecture-light.svg">
+  <img alt="Quarry service architecture. The Go client and local stdio MCP server call the HTTP API. An optional MCP endpoint serves POST /mcp on a listener of its own and sends each tool call through the HTTP router with the credentials of its caller. Public probes serve GET /health, GET /livez and GET /readyz. Token-protected routes serve ingestion, queries and document operations, and the router also serves the token-protected GET /deletion-mode, which reads the deletion mode recorded in PostgreSQL. Ingestion normally extracts binary uploads in a sandbox, decodes text uploads in process, optionally saves originals in S3, and accepts documents and durable jobs in PostgreSQL. The ingestion processor claims a job, chunks text, embeds with Bedrock Titan V2, persists vectors in Pinecone, then completes the job and saves chunks in PostgreSQL. Queries decompose, route LOCAL or GLOBAL with Bedrock embeddings, retrieve scoped visible evidence from Pinecone, and synthesize with Bedrock Converse. A representative ingestion span flows through OpenTelemetry to optional OTLP and LangSmith exporters. Document handlers serve GET /documents, GET /documents/{doc_id}, GET /documents/{doc_id}/file and DELETE /documents/{doc_id}. Opt-in fixture handlers accept, inspect and delete receipt-qualified documents." src="diagrams/system-architecture-light.svg">
 </picture>
 
 ### Package Responsibilities
@@ -14,6 +14,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 - **`cmd/server`**: Loads configuration, initializes database and storage drivers, wires pipelines, starts background workers, registers HTTP routes, and coordinates graceful shutdown.
 - **`internal/config`**: Parses environment variables into validated configuration structs with explicit bounds and defaults.
 - **`internal/api`**: Configures the HTTP multiplexer with structured JSON logging, panic recovery, and constant-time token verification.
+- **`internal/mcphttp`** and **`internal/mcptools`**: Answer MCP requests over HTTP by sending each tool call through the router of `internal/api` with the credentials of its caller, and define the tools that `quarry-mcp` shares.
 - **`internal/api/handler`**: Translates HTTP requests and responses into domain operations.
 - **`internal/api/middleware`**: Provides request logging with latency tracking, panic recovery returning JSON envelopes, and service token enforcement.
 - **`internal/chunker`**: Normalizes text, strips HTML from documents with recognizable markup, splits text into token-bounded chunks at paragraph and sentence boundaries, and generates content fingerprints.
@@ -471,7 +472,7 @@ The `legacy` generation is the target that existed before generations: the `chun
 
 ### Graceful Shutdown Sequence
 
-1. Capture `SIGINT` or `SIGTERM` and report readiness as draining while API and metrics listeners keep serving for [`SHUTDOWN_DRAIN_DELAY`](configuration.md#environment-variables) (a second signal skips the remaining delay).
+1. Capture `SIGINT` or `SIGTERM` and report readiness as draining while every listener keeps serving for [`SHUTDOWN_DRAIN_DELAY`](configuration.md#environment-variables) (a second signal skips the remaining delay).
 2. Stop new connections on all listeners and wait up to 15 seconds for active requests.
 3. Stop the hosted vector sweeper, if it runs, and wait up to 15 seconds for its pass; at the deadline, cancel it and release its lease under a detached 5-second context.
 4. Stop new worker claims, end visibility waits so documents complete, and wait up to 15 seconds for current jobs; at the deadline, cancel processing and release each lease under a detached 5-second context without consuming an attempt, leaving pending jobs in PostgreSQL.

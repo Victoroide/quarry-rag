@@ -80,6 +80,11 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `MAX_ALLOWED_DOCUMENT_IDS` | `25000` | Integer, 1 to 100000. Max allowlist entries per query before deduplication. See [Query and Routing](#query-document-sets-and-routing). |
 | `MAX_CHUNKS_PER_QUERY` | `10` | Integer, 1 to 100. Max chunks per query; omitted or zero `max_chunks` uses this value, larger requests cap here. |
 | `MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | Int64, 1 to 104857600 (100 MiB). Maximum accepted request payload size for multipart file uploads in bytes. |
+| `MCP_HTTP_ADDR` | `127.0.0.1:8082` | Listen address `host:port` of the [MCP endpoint](mcp.md#http-endpoint). The host is required; `0.0.0.0` means every interface. |
+| `MCP_HTTP_ALLOWED_ORIGINS` | `""` | Comma-separated origins that requests with an `Origin` header may name, at most 32. Empty refuses all of them. See [Start Checks](#start-checks). |
+| `MCP_HTTP_CONCURRENCY` | `8` | Integer, 1 to 1024. MCP requests that one replica answers at the same time; a further one gets `503`. Keep it below `pool_max_conns`. |
+| `MCP_HTTP_ENABLED` | `false` | Boolean. Serves the [MCP tools over HTTP](mcp.md#http-endpoint) on a separate listener; `true` requires a service token. |
+| `MCP_HTTP_READ_ONLY` | `false` | Boolean. Leaves out the MCP tools over HTTP that ingest or delete documents. |
 | `METRICS_ADDR` | `""` (disabled) | Optional listen address `host:port` or `:port` for the separate metrics listener; not the host and port of the API. See [Metrics](deployment.md#metrics). |
 | `MIN_RELEVANCE_SCORE` | `0` | Float64, 0 to 1, finite. Absolute relevance floor before adaptive context selection; zero disables this floor. |
 | `NO_EVIDENCE_CATALOG_FILE` | `""` | Empty or readable local file path for the optional [no-evidence translation catalog](#no-evidence-translation-catalog). |
@@ -137,7 +142,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `VECTOR_STORE` | `"pinecone"` | `pinecone` or `postgres` (offline fake mode uses memory). PostgreSQL requires [deployment prerequisites](deployment.md#postgresql-vectors). |
 | `WORKER_QUEUE_SIZE` | `1000` | Integer, 1 to 100000. Maximum outstanding persisted ingestion jobs across replicas, including pending, delayed and running jobs. |
 
-`SERVER_HOST` configures only the API listener, not `METRICS_ADDR`, and an address the machine does not have stops the startup. A host name binds one address, the first IPv4 address when it has one, so `localhost` does not accept connections on `::1`. Use an IP address to choose. `0.0.0.0` and `::` listen on every interface, like the empty value.
+`SERVER_HOST` configures only the API listener, not `METRICS_ADDR` or `MCP_HTTP_ADDR`, and an address the machine does not have stops the startup. A host name binds one address, the first IPv4 address when it has one, so `localhost` does not accept connections on `::1`. Use an IP address to choose. `0.0.0.0` and `::` listen on every interface, like the empty value.
 
 ### Start Checks
 
@@ -147,12 +152,20 @@ A `DATABASE_URL` of only whitespace counts as empty, unless `PGHOST`, `PGHOSTADD
 
 `METRICS_ADDR` is checked for its form and for a clash with `SERVER_HOST` and `SERVER_PORT`. A port that another program holds stops the start at the listener, with a message that names `METRICS_ADDR`.
 
+With `MCP_HTTP_ENABLED=true`, these rules apply as well:
+
+- `MCP_HTTP_ADDR` follows the rules of `SERVER_HOST` for its host, which must not be empty. Its port must differ from `SERVER_PORT` and the port of `METRICS_ADDR`, unless the listeners use different interfaces. A port that another program holds stops the start at the listener.
+- `MCP_HTTP_ALLOWED_ORIGINS` lists each origin exactly as a browser sends it: `scheme://host` or `scheme://host:port` in lower case, without a path or the default port. `*` and `null` are refused.
+
+The MCP library reads the variable `MCPGODEBUG` at every start, also while the endpoint is off, and a malformed value ends the server with a panic. Leave it unset.
+
 These settings do not stop the start while nothing uses them, so that an upgrade does not break a running installation. The start logs one warning that names the setting and the reason:
 
 - The names of the Bedrock and OpenAI models, when the name is malformed and offline mode is on or the provider is not selected. A name for an OpenAI-compatible endpoint may contain spaces, so only a blank one is malformed; it stops the start when its provider is selected, also in offline mode.
 - `BEDROCK_PRIMARY_MODEL` and `BEDROCK_FALLBACK_MODEL`, when the name is malformed and `QUERY_ANSWER_POLICY=evidence_only`. The same holds for the primary model with `SYNTHESIS_MODEL=fallback`, and for the fallback model with `SYNTHESIS_MODEL=primary`, where only a very long context calls it.
 - `SYNTHESIS_MODEL` other than `fallback`, when `LLM_PROVIDER=openai` outside offline mode: this provider has one chat model and no routing.
 - `CITATION_SUPPORT_ENDPOINT`, `CITATION_SUPPORT_TOKEN`, `CITATION_SUPPORT_CALIBRATION_FILE`, `CITATION_SUPPORT_TIMEOUT` and `CITATION_SUPPORT_MAX_PAIRS`, when `CITATION_SUPPORT_MODEL` is empty or offline mode is on, and the model itself in offline mode. A timeout or number of pairs equal to its default gives no warning.
+- `MCP_HTTP_ADDR`, `MCP_HTTP_ALLOWED_ORIGINS`, `MCP_HTTP_CONCURRENCY` and `MCP_HTTP_READ_ONLY`, when `MCP_HTTP_ENABLED` is off. A value equal to its default gives no warning.
 - `EMBEDDING_DIMENSIONS` above 2000 with `VECTOR_STORE=postgres`, when offline mode keeps the vectors in memory.
 
 Every other setting is checked whether or not its feature is on.
