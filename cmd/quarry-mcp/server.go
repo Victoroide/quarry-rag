@@ -16,7 +16,7 @@ import (
 )
 
 func newServer(cfg config) (*mcp.Server, error) {
-	opts := []client.Option{client.WithServiceToken(cfg.token), client.WithTimeout(cfg.timeout)}
+	opts := []client.Option{client.WithServiceToken(cfg.token), client.WithTimeout(cfg.timeout), client.WithExactMetadataNumbers()}
 	if cfg.subjectTokenFile != "" {
 		opts = append(opts, client.WithSubjectCredentialProvider(subjectTokenFile(cfg.subjectTokenFile)))
 	}
