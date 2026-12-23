@@ -62,12 +62,13 @@ func readableJoin(subject *domain.Principal, set string, args []any, documents i
   AND g.set_id=$%d::uuid AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)`, len(args)-2, len(args)-1, len(args)) + candidateRestriction(documents), args
 }
 
-// candidateRestriction repeats a statement's list of candidate documents on the
+// candidateRestriction applies a statement's list of candidate documents to the
 // access relation. PostgreSQL pushes this restriction into each branch of the
 // relation as a primary-key lookup, while it cannot push the join condition
 // g.document_id=d.id there, so the relation is read for the candidates only
 // instead of for every document the principal may read. The rows are the same
-// because the statement already requires d.id to be in that list. Zero adds
+// as with that list on d.id, because g.document_id=d.id. A search has its list
+// nowhere else, so without this restriction it would leave the list. Zero adds
 // nothing.
 func candidateRestriction(documents int) string {
 	if documents == 0 {
