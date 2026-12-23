@@ -30,7 +30,7 @@ func TestChangedDetectedTextNeedsANewRulesVersion(t *testing.T) {
 			texts = append(texts, results.Pages[number].Text)
 			sections = append(sections, results.Pages[number].Sections...)
 		}
-		outputs[fixture.slice+"/"+fixture.name] = rulestest.Output(t, strings.Join(texts, "\n\n"), sections)
+		outputs[fixture.slice+"/"+fixture.name] = rulestest.Output(t, extractor.FileTypePDF, strings.Join(texts, "\n\n"), sections)
 	}
 	synctest.Test(t, func(t *testing.T) {
 		c := &Client{bucket: "synthetic-bucket", timeout: time.Minute, api: fakeTextract{get: func(context.Context, *textract.GetDocumentTextDetectionInput) (*textract.GetDocumentTextDetectionOutput, error) {
@@ -40,7 +40,7 @@ func TestChangedDetectedTextNeedsANewRulesVersion(t *testing.T) {
 		}}}
 		text, err := c.Extract(t.Context(), "synthetic-object")
 		require.NoError(t, err)
-		outputs["detected-lines"] = rulestest.Output(t, text, nil)
+		outputs["detected-lines"] = rulestest.Output(t, extractor.FileTypePDF, text, nil)
 		detected, err := c.ExtractPages(t.Context(), "synthetic-object", domain.MixedPDFProfile, "synthetic-window", 2, func(context.Context) error { return nil })
 		require.NoError(t, err)
 		outputs["detected-lines/by-page"] = detected.Pages[1].Text + "\x00" + detected.Pages[2].Text

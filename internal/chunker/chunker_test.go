@@ -7,6 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
 
@@ -277,5 +279,26 @@ func TestChunkKeepsSentenceSpacing(t *testing.T) {
 		if len(chunks) != 1 || chunks[0].Text != text {
 			t.Fatalf("Chunk(%q) = %+v, want one chunk with the source text", text, chunks)
 		}
+	}
+}
+
+// chunkText returns the text of a document in one chunk.
+func chunkText(t testing.TB, s string) string {
+	t.Helper()
+	var texts []string
+	for _, chunk := range NewChunker(1<<20, 0).Chunk("document", s) {
+		texts = append(texts, chunk.Text)
+	}
+	return strings.Join(texts, "\n\n")
+}
+
+type shownCase struct{ name, input, want string }
+
+func testShown(t *testing.T, before string, cases []shownCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, strings.TrimPrefix(chunkText(t, before+tt.input), "<!DOCTYPE html>\n\n"))
+		})
 	}
 }

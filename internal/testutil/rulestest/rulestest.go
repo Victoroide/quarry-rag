@@ -20,11 +20,14 @@ import (
 
 // Output returns a document's stored text and the text of its chunks, cut at the
 // default size and at a small one. Sections select layout chunking.
-func Output(t testing.TB, text string, sections []domain.LayoutSection) string {
+func Output(t testing.TB, ft extractor.FileType, text string, sections []domain.LayoutSection) string {
 	t.Helper()
 	parts := []string{text}
 	for _, size := range []int{512, 48} {
 		c := chunker.NewChunker(size, size/8)
+		if ft != extractor.FileTypeText {
+			c = c.ForExtractedText()
+		}
 		chunks := c.Chunk("document", text)
 		if len(sections) > 0 {
 			var err error

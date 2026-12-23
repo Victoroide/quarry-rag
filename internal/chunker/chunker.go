@@ -23,6 +23,7 @@ import (
 type Chunker struct {
 	chunkSize int
 	overlap   int
+	extracted bool
 }
 
 // NewChunker creates a Chunker with estimated token budgets. Sizes below two
@@ -34,6 +35,15 @@ func NewChunker(chunkSize, overlap int) *Chunker {
 		chunkSize: chunkSize,
 		overlap:   min(max(0, overlap), chunkSize/2),
 	}
+}
+
+// ForExtractedText returns a Chunker for text that was read from a Word or PDF file. The
+// extractor has numbered its lists and marked its tables. Tabs and tags in it are words
+// and layout of the document, so they tell of no table, list, equation or hidden element.
+func (c *Chunker) ForExtractedText() *Chunker {
+	extracted := *c
+	extracted.extracted = true
+	return &extracted
 }
 
 type textUnit struct {
@@ -63,11 +73,11 @@ func (c *Chunker) ChunkForEmbeddingWithLineBoundaries(ctx context.Context, docID
 	return c.chunkForEmbedding(ctx, docID, text, profile, true)
 }
 
-func normalizeSource(ctx context.Context, text string, capture bool) (string, []domain.SourceLineBoundary, error) {
+func normalizeSource(ctx context.Context, text string, capture, extracted bool) (string, []domain.SourceLineBoundary, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	text = stripHTML(text)
+	text = stripMarkup(text, extracted)
 	if capture {
 		return textutil.NormalizeForIngestWithLineBoundaries(ctx, text)
 	}
@@ -75,7 +85,7 @@ func normalizeSource(ctx context.Context, text string, capture bool) (string, []
 }
 
 func (c *Chunker) chunkForEmbedding(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile, capture bool) ([]domain.Chunk, error) {
-	cleaned, marks, err := normalizeSource(ctx, text, capture)
+	cleaned, marks, err := normalizeSource(ctx, text, capture, c.extracted)
 	if err != nil {
 		return nil, err
 	}

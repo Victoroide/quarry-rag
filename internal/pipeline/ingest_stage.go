@@ -14,6 +14,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"golang.org/x/sync/errgroup"
@@ -52,15 +53,22 @@ func (s *ChunkStage) ID() StageID { return StageChunk }
 func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
 	var err error
+	chunks := s.chunker
+	if ic.FileType != nil {
+		switch extractor.FileType(*ic.FileType) {
+		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC:
+			chunks = chunks.ForExtractedText()
+		}
+	}
 	switch {
 	case len(ic.LayoutSections) > 0 && s.preserveSourceLineBoundaries:
-		ic.Chunks, err = s.chunker.ChunkLayoutWithLineBoundaries(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
+		ic.Chunks, err = chunks.ChunkLayoutWithLineBoundaries(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
 	case len(ic.LayoutSections) > 0:
-		ic.Chunks, err = s.chunker.ChunkLayout(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
+		ic.Chunks, err = chunks.ChunkLayout(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
 	case s.preserveSourceLineBoundaries:
-		ic.Chunks, err = s.chunker.ChunkForEmbeddingWithLineBoundaries(ctx, ic.DocumentID, ic.RawText, s.profile)
+		ic.Chunks, err = chunks.ChunkForEmbeddingWithLineBoundaries(ctx, ic.DocumentID, ic.RawText, s.profile)
 	default:
-		ic.Chunks, err = s.chunker.ChunkForEmbedding(ctx, ic.DocumentID, ic.RawText, s.profile)
+		ic.Chunks, err = chunks.ChunkForEmbedding(ctx, ic.DocumentID, ic.RawText, s.profile)
 	}
 	if err != nil {
 		if redact {

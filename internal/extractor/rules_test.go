@@ -72,12 +72,12 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 			for name, data := range named {
 				text, extractErr := extractor.New(ft).Extract(t.Context(), bytes.NewReader(data))
 				require.NoError(t, extractErr, name)
-				outputs[name] = rulestest.Output(t, text, nil)
+				outputs[name] = rulestest.Output(t, ft, text, nil)
 				switch ft {
 				case extractor.FileTypeDOC, extractor.FileTypeDOCX:
 					text, extractErr = extractor.NewWithStories(ft, docStories, docxStories).Extract(t.Context(), bytes.NewReader(data))
 					require.NoError(t, extractErr, name)
-					outputs[name+"/all-stories"] = rulestest.Output(t, text, nil)
+					outputs[name+"/all-stories"] = rulestest.Output(t, ft, text, nil)
 				case extractor.FileTypePDF:
 					pages, pagesErr := extractor.ExtractPDFPages(t.Context(), bytes.NewReader(data))
 					require.NoError(t, pagesErr, name)

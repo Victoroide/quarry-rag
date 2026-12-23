@@ -109,7 +109,7 @@ func TestStripHTMLKeepsSectionsApart(t *testing.T) {
 		"address", "aside", "blockquote", "caption", "center", "details", "dialog", "dl", "fieldset", "figcaption", "figure",
 		"form", "hgroup", "legend", "main", "menu", "nav", "optgroup", "pre", "search", "summary", "title",
 	} {
-		first, second := "<"+tag+">10</"+tag+">", "<"+strings.ToUpper(tag)+" class='x'>20</"+strings.ToUpper(tag)+">"
+		first, second := "<"+tag+" open>10</"+tag+">", "<"+strings.ToUpper(tag)+" class='x' open>20</"+strings.ToUpper(tag)+">"
 		assert.Equal(t, "10\n\n20\n\n30", textutil.NormalizeForIngest(stripHTML(first+second+"30")), tag)
 	}
 	for _, tt := range []struct{ name, input, want string }{

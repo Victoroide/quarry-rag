@@ -79,25 +79,42 @@ func looksLikeHTML(s string, page bool) bool {
 // stripHTML removes HTML markup and decodes entities in text that holds markup.
 // Text that does not declare itself as HTML keeps its Markdown code and the tags
 // that isMarkup does not recognize, such as type parameters.
-func stripHTML(s string) string {
+func stripHTML(s string) string { return stripMarkup(s, false) }
+
+// stripMarkup is stripHTML for the text of a page or, if extracted is set, of a Word or
+// PDF file, in which only tags are removed.
+func stripMarkup(s string, extracted bool) string {
 	page := declaresHTML(s)
 	if !looksLikeHTML(s, page) {
 		return s
 	}
 	if page {
-		return html.UnescapeString(replaceTags(removeHidden(s), nil))
+		text := removeHidden(s)
+		return html.UnescapeString(replaceElements(text, readContents(text, true, extracted), nil))
 	}
 	masked := maskCode(s)
 	text := removeHidden(masked)
-	closing := closingNames(text, false)
+	contents := readContents(text, false, extracted)
 	if masked == s {
-		return html.UnescapeString(replaceTags(text, func(tag string) bool { return isMarkup(tag, closing) }))
+		return html.UnescapeString(replaceElements(text, contents, func(tag string) bool { return isMarkup(tag, contents.closing) }))
 	}
-	text = replaceTags(text, func(tag string) bool {
+	text = replaceElements(text, contents, func(tag string) bool {
 		// "<" ends a tag, also when it is hidden in code.
-		return !strings.Contains(tag, codeLess) && isMarkup(tag, closing)
+		return !strings.Contains(tag, codeLess) && isMarkup(tag, contents.closing)
 	})
 	return unescapeAroundCode(text)
+}
+
+// replaceElements replaces what is seen in another way than as the text of its element,
+// and then all tags. markup is that of replaceTags.
+func replaceElements(s string, contents contents, markup func(tag string) bool) string {
+	if contents.hidden {
+		s = removeUnseen(s)
+	}
+	if contents.cells {
+		s = markEmptyCells(s, contents.inputs, markup)
+	}
+	return replaceTags(s, contents.closing, markup)
 }
 
 // declaresHTML reports whether s starts with an HTML doctype or an html element,
@@ -161,10 +178,20 @@ func (r *tableRow) add(content cellContent) []int {
 	return followed
 }
 
+// isHiddenInput reports whether tag is an input that no browser shows.
+func isHiddenInput(tag string) bool {
+	for name, value := range attributes(tag) {
+		if name == "type" {
+			return strings.EqualFold(value.value(), "hidden")
+		}
+	}
+	return false
+}
+
 // markEmptyCells writes "|" into each empty table cell that a cell with text follows
 // in its row, so the later values do not move to the column before. A dash could be
-// read as a range or a minus sign.
-func markEmptyCells(s string, markup func(tag string) bool) string {
+// read as a range or a minus sign. inputs tells that a hidden input leaves its cell empty.
+func markEmptyCells(s string, inputs bool, markup func(tag string) bool) string {
 	var marks []int
 	var row tableRow
 	var outer []tableRow // the rows around a table in a cell
@@ -204,7 +231,7 @@ func markEmptyCells(s string, markup func(tag string) bool) string {
 		case "tr", "thead", "tbody", "tfoot":
 			row = tableRow{table: row.table} // a row ends
 		case "img", "svg", "picture", "video", "audio", "canvas", "iframe", "object", "embed", "input":
-			if !closing {
+			if !closing && (!inputs || !isHiddenInput(tag)) {
 				row.add(cellEmbedded)
 			}
 		}
@@ -235,10 +262,9 @@ func markEmptyCells(s string, markup func(tag string) bool) string {
 // sides apart: line breaks for the tag of a block or line break, a space for a cell
 // tag, a paragraph break for the tag of a section, and else the tagSeparator. All
 // tags are found in the text as it was. If some were replaced earlier, an unfinished
-// tag such as "a <b" would then reach a ">" in a later element.
-func replaceTags(s string, markup func(tag string) bool) string {
-	s = markEmptyCells(s, markup)
-	closed := closingNames(s, markup == nil)
+// tag such as "a <b" would then reach a ">" in a later element. closed holds the names
+// of the closing tags.
+func replaceTags(s string, closed map[string]bool, markup func(tag string) bool) string {
 	var b strings.Builder
 	last := 0
 	script := byte(0) // '^' or '_' where a script starts, ' ' where one ends
@@ -318,9 +344,7 @@ func replaceTags(s string, markup func(tag string) bool) string {
 // form. Where a script ends, a space separates two digits. Where a control starts or
 // ends, a space separates two words, but not a word from punctuation.
 func tagSeparator(script byte, control bool, before, after string) string {
-	const longestEntity = 40 // more bytes than any named entity has
-	last, _ := utf8.DecodeLastRuneInString(html.UnescapeString(before[max(0, len(before)-longestEntity):]))
-	first, _ := utf8.DecodeRuneInString(html.UnescapeString(after[:min(len(after), longestEntity)]))
+	last, first := lastRune(before), firstRune(after)
 	digits := unicode.IsDigit(last) && unicode.IsDigit(first)
 	starts := unicode.IsDigit(first) || strings.ContainsRune("+-\u2212\u00B1", first)
 	visible := before != "" && !unicode.IsSpace(last)
@@ -333,6 +357,18 @@ func tagSeparator(script byte, control bool, before, after string) string {
 		return " "
 	}
 	return ""
+}
+
+const longestEntity = 40 // more bytes than any named entity has
+
+func firstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(html.UnescapeString(s[:min(len(s), longestEntity)]))
+	return r
+}
+
+func lastRune(s string) rune {
+	r, _ := utf8.DecodeLastRuneInString(html.UnescapeString(s[max(0, len(s)-longestEntity):]))
+	return r
 }
 
 // tagName returns the lower-case name of tag and whether it is a closing tag.
@@ -373,15 +409,30 @@ func elements(s string, page bool) iter.Seq[[2]int] {
 	}
 }
 
-// closingNames returns the lower-case names of the closing tags in s.
-func closingNames(s string, page bool) map[string]bool {
-	names := map[string]bool{}
+// contents tells what the tags of a text name.
+type contents struct {
+	closing map[string]bool // lower-case names of the closing tags
+	hidden  bool            // an element of a page that is not seen
+	cells   bool
+	inputs  bool // a cell with only a hidden input counts as empty
+}
+
+func readContents(s string, page, extracted bool) contents {
+	c := contents{closing: map[string]bool{}, inputs: !extracted}
 	for loc := range elements(s, page) {
-		if name, closing := tagName(s[loc[0]:loc[1]]); closing {
-			names[name] = true
+		tag := s[loc[0]:loc[1]]
+		name, closing := tagName(tag)
+		if closing {
+			c.closing[name] = true
+			continue
 		}
+		switch name {
+		case "td", "th":
+			c.cells = true
+		}
+		c.hidden = c.hidden || page && !extracted && hidesText(hidingOf(name, tag))
 	}
-	return names
+	return c
 }
 
 // isMarkup reports whether tag is markup rather than text in angle brackets: it
