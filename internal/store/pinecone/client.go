@@ -229,49 +229,12 @@ func (p *Client) UpsertWithVisibility(ctx context.Context, namespace string, chu
 		if len(c.Embedding) == 0 {
 			continue
 		}
-		mdMap := map[string]any{
-			"doc_id": string(c.DocumentID), "chunk_index": float64(c.Index),
-			"text": c.Text, "token_count": float64(c.TokenCount),
-		}
-		if c.VectorIncarnation != "" {
-			mdMap[domain.VectorIncarnationKey] = c.VectorIncarnation
-		}
-		if c.RevisionID != "" {
-			mdMap["revision_id"] = c.RevisionID
-			mdMap["chunk_id"] = string(c.ID)
-		}
-		for _, key := range []string{"doc_type", "kind", "quality", "collection", domain.VectorTenantKey, domain.VectorRevisionKey, domain.VectorAttemptKey, domain.LayoutPagesKey, domain.LayoutTableIDsKey, domain.LayoutRowIDsKey} {
-			if value, ok := c.Metadata[key]; ok {
-				mdMap[key] = pineconeMetadataValue(value)
-			}
-		}
-		encoded, err := json.Marshal(mdMap)
+		rec, err := buildRecord(c, len(c.Embedding))
 		if err != nil {
-			return nil, fmt.Errorf("pinecone: serialize metadata for chunk %s: %w", c.ID, err)
+			return nil, err
 		}
-		if len(encoded) > maxMetadataBytes {
-			return nil, fmt.Errorf("%w: chunk %s (%d bytes)", ErrMetadataTooLarge, c.ID, len(encoded))
-		}
-		md, err := structpb.NewStruct(mdMap)
-		if err != nil {
-			return nil, fmt.Errorf("pinecone: build metadata for chunk %s: %w", c.ID, err)
-		}
-		id := c.VectorID
-		if id == "" {
-			var idErr error
-			id, idErr = physicalVectorID(c)
-			if idErr != nil {
-				return nil, idErr
-			}
-		} else if len(id) > 512 {
-			return nil, fmt.Errorf("pinecone: chunk %s vector ID exceeds 512 bytes", c.ID)
-		}
-		size := 4*len(c.Embedding) + len(id) + proto.Size(md) + 32
-		if size > maxUpsertBytes {
-			return nil, fmt.Errorf("pinecone: chunk %s exceeds the upsert byte limit", c.ID)
-		}
-		vectors = append(vectors, &pinecone.Vector{Id: id, Values: &c.Embedding, Metadata: md})
-		sizes = append(sizes, size)
+		vectors = append(vectors, &pinecone.Vector{Id: rec.id, Values: &c.Embedding, Metadata: rec.metadata})
+		sizes = append(sizes, rec.size)
 	}
 	if len(vectors) == 0 {
 		return nil, nil
@@ -280,6 +243,73 @@ func (p *Client) UpsertWithVisibility(ctx context.Context, namespace string, chu
 		return p.upsertForVisibility(ctx, namespace, vectors)
 	}
 	return nil, p.upsertGRPC(ctx, namespace, vectors, sizes)
+}
+
+// vectorRecord is a chunk as the index receives it.
+type vectorRecord struct {
+	id       string
+	metadata *structpb.Struct
+	// size is the request size of the record, which includes its vector.
+	size int
+}
+
+// buildRecord derives the record that Upsert writes for a chunk whose embedding
+// has the given number of dimensions, and applies every limit of the write to it.
+// Upsert and CheckRecord share it, so a record is refused at the same size
+// whether it is checked before its vector exists or written with it.
+func buildRecord(c domain.Chunk, dimensions int) (vectorRecord, error) {
+	mdMap := map[string]any{
+		"doc_id": string(c.DocumentID), "chunk_index": float64(c.Index),
+		"text": c.Text, "token_count": float64(c.TokenCount),
+	}
+	if c.VectorIncarnation != "" {
+		mdMap[domain.VectorIncarnationKey] = c.VectorIncarnation
+	}
+	if c.RevisionID != "" {
+		mdMap["revision_id"] = c.RevisionID
+		mdMap["chunk_id"] = string(c.ID)
+	}
+	for _, key := range []string{"doc_type", "kind", "quality", "collection", domain.VectorTenantKey, domain.VectorRevisionKey, domain.VectorAttemptKey, domain.LayoutPagesKey, domain.LayoutTableIDsKey, domain.LayoutRowIDsKey} {
+		if value, ok := c.Metadata[key]; ok {
+			mdMap[key] = pineconeMetadataValue(value)
+		}
+	}
+	encoded, err := json.Marshal(mdMap)
+	if err != nil {
+		return vectorRecord{}, fmt.Errorf("pinecone: serialize metadata for chunk %s: %w", c.ID, err)
+	}
+	if len(encoded) > maxMetadataBytes {
+		return vectorRecord{}, fmt.Errorf("%w: chunk %s (%d bytes)", ErrMetadataTooLarge, c.ID, len(encoded))
+	}
+	md, err := structpb.NewStruct(mdMap)
+	if err != nil {
+		return vectorRecord{}, fmt.Errorf("pinecone: build metadata for chunk %s: %w", c.ID, err)
+	}
+	id := c.VectorID
+	if id == "" {
+		var idErr error
+		id, idErr = physicalVectorID(c)
+		if idErr != nil {
+			return vectorRecord{}, idErr
+		}
+	} else if len(id) > 512 {
+		return vectorRecord{}, fmt.Errorf("pinecone: chunk %s vector ID exceeds 512 bytes", c.ID)
+	}
+	size := 4*dimensions + len(id) + proto.Size(md) + 32
+	if size > maxUpsertBytes {
+		return vectorRecord{}, fmt.Errorf("pinecone: chunk %s exceeds the upsert byte limit", c.ID)
+	}
+	return vectorRecord{id: id, metadata: md, size: size}, nil
+}
+
+// CheckRecord reports the error that Upsert would return for the chunk once it
+// has an embedding of the given dimensions, or nil. It needs no embedding, so a
+// caller can find a record that the index cannot hold before it pays for the
+// vector. The chunk carries the same fields that the write receives: text, token
+// count, incarnation, revision, vector ID and metadata.
+func CheckRecord(c domain.Chunk, dimensions int) error {
+	_, err := buildRecord(c, dimensions)
+	return err
 }
 
 func (p *Client) upsertGRPC(ctx context.Context, namespace string, vectors []*pinecone.Vector, sizes []int) error {
