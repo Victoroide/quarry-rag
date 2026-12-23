@@ -63,10 +63,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	// public probes requires a matching X-Service-Token header. The presigned
 	// file GET is included because it mints S3 download URLs for any document id
 	// and must never be reachable without the trusted caller in front of it.
-	tokens := deps.Config.ServiceTokens
-	if len(tokens) == 0 && deps.Config.ServiceToken != "" {
-		tokens = []string{deps.Config.ServiceToken}
-	}
+	tokens := serviceTokens(deps.Config)
 	middleware.LogServiceAuthState(tokens)
 	ingestOpts := []handler.IngestOption{
 		handler.WithMaxPending(deps.Config.WorkerQueueSize),
@@ -123,17 +120,13 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	if probes == nil {
 		probes = handler.NewProbes(deps.VectorStore, deps.ChunkStore, deps.S3Client, deps.Config.HealthCacheTTL)
 	}
-	var modeReader domain.CorpusModeReader
-	if reader, ok := deps.ChunkStore.(domain.CorpusModeReader); ok {
-		modeReader = reader
-	}
 	if grantsMode {
 		var trustCheck func() error
 		if deps.SubjectVerifier != nil {
 			trustCheck = deps.SubjectVerifier.ValidateTrust
 		}
 		probes.SetAuthzChecks(config.AuthzModeGrants, trustCheck)
-	} else if modeReader != nil {
+	} else if corpusModeReader(deps.ChunkStore) != nil {
 		probes.SetAuthzChecks(config.AuthzModeService, nil)
 	}
 	mux.HandleFunc("GET /health", handler.HealthHandler(probes))
@@ -143,13 +136,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	if deps.S3Client != nil {
 		objects = tracing.WrapObjectStore(deps.S3Client)
 	}
-	protectData := func(next http.HandlerFunc) http.HandlerFunc {
-		if grantsMode {
-			return middleware.RequireSubjectWithAudit(tokens, deps.SubjectVerifier, deps.SubjectResolver, deps.AuditRecorder,
-				middleware.RequireAuthzModeWithAudit(config.AuthzModeGrants, modeReader, deps.AuditRecorder, next))
-		}
-		return middleware.RequireServiceTokens(tokens, middleware.RequireAuthzMode(config.AuthzModeService, modeReader, next))
-	}
+	protectData := dataGate(deps, tokens)
 	if grantsMode {
 		ingestOpts = append(ingestOpts, handler.WithOwnedIngestion(), handler.WithIngestAudit(deps.AuditRecorder))
 	}
@@ -214,11 +201,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	mux.HandleFunc("POST /evaluation/fixtures", middleware.RequireServiceTokens(tokens, postFixture))
 	mux.HandleFunc("GET /evaluation/fixtures/{doc_id}", middleware.RequireServiceTokens(tokens, getFixture))
 	mux.HandleFunc("DELETE /evaluation/fixtures/{doc_id}", middleware.RequireServiceTokens(tokens, deleteFixture))
-	logged := middleware.Logging(middleware.Recovery(mux))
-	if grantsMode {
-		logged = middleware.LoggingWithRouteTemplates(middleware.Recovery(mux))
-	}
-	return middleware.ResponseDeadline(middleware.RequestID(middleware.Metrics(middleware.TracingWithRedaction(logged, deps.Config.Tracing.CaptureContent, grantsMode), deps.Metrics)))
+	return observe(deps, mux)
 }
 
 // sourceUploadJournal returns the store's journal, or one that refuses every
