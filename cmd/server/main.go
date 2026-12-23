@@ -109,6 +109,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		return fatalPostgres, fmt.Errorf("startup: postgres: %w", err)
 	}
 	defer func() {
+		middleware.FinishRefusals()
 		if closeErr := pgClient.Close(context.WithoutCancel(ctx)); closeErr != nil {
 			slog.ErrorContext(ctx, "close postgres", "error", tracing.ErrorForTelemetry(ctx, closeErr))
 		}
