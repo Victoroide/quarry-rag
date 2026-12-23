@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
@@ -624,4 +625,104 @@ func TestStrictBudgetEdgeCases(t *testing.T) {
 		require.Equal(t, []int{3, 1}, seenMaxAttempts)
 		require.Equal(t, inputLimit-50, qc.ModelInputTokens)
 	})
+}
+
+func TestExcerptCutEndsAtSentence(t *testing.T) {
+	lead := strings.TrimSpace(strings.Repeat("The archive keeps every record. ", 12))
+	require.GreaterOrEqual(t, chunker.EstimateTokens(lead), minPartialExcerptTokens)
+	for _, tc := range []struct {
+		name, fits, rest string
+		want             string // what follows the lead in the cut excerpt
+	}{
+		{"decimal", " The maximum daily dose is 2.", "5 mg per kilogram.", ""},
+		{"thousands separators", " El importe es de 1.250.", "000 euros.", ""},
+		{"version", " Upgrade to v0.4.", "2 first.", ""},
+		{"file name", " Edit config.", "yaml first.", ""},
+		{"address", " Write to archive@example.", "test first.", ""},
+		{"Markdown image", " The build is shown here !", "[badge](build.svg) first.", ""},
+		{"reference after the period", " The dose is 2.", "[1] Take it at noon.", " The dose is 2."},
+		{"title", " The report names Dr.", " Smith.", ""},
+		{"initial", " The report names J.", " Rao.", ""},
+		{"abbreviation before a number", " The dose is approx.", " 5 mg.", ""},
+		{"Spanish abbreviation before a number", " Vea la pág.", " 12 del informe.", ""},
+		{"Spanish abbreviation before a word", " La oficina está en la av.", " de la Paz.", ""},
+		{"list number on a line", "\n2.", " Rinse the filter.", "\n"},
+		{"list letter on a line", "\nb.", " Rinse the filter.", "\n"},
+		{"list number after a sentence", " 2.", " Rinse the filter.", ""},
+		{"list number after a colon", " The steps are: 1.", " Rinse the filter.", ""},
+		{"number at the end of a sentence", " The maximum daily dose is 2.", " Take it at noon.", " The maximum daily dose is 2."},
+		{"number at the end of a line", " The maximum daily dose is 2.", "\nTake it at noon.", " The maximum daily dose is 2."},
+		{"last sentence of a quotation", " The sign says “Closed.”", " Come back later.", " The sign says “Closed.”"},
+		{"quotation mark over the limit", " The sign says “Closed.", "” Come back later.", ""},
+		{"question", " ¿Cuál es el límite?", " Son dos.", " ¿Cuál es el límite?"},
+		{"Chinese full stop", "最大剂量是2.5毫克。", "每天一次。", "最大剂量是2.5毫克。"},
+		{"Chinese decimal", " 最大剂量是2.", "5毫克。", ""},
+		{"quotation inside a sentence", " The sign says “Free entry!”", " and nothing else.", ""},
+		{"ellipsis inside a sentence", " The dose ...", " is not known.", ""},
+		{"quoted Chinese full stop", "他说“剂量是五毫克。”", "然后离开。", "他说“剂量是五毫克。”"},
+		{"code after a Chinese full stop", "剂量是五毫克。`", "dose` 每天一次。", "剂量是五毫克。"},
+		{"Japanese full stop", "上限は１．５です。", "毎日です。", "上限は１．５です。"},
+		{"full-width full stop", "上限は１．５です．", "毎日です．", "上限は１．５です．"},
+		{"full-width decimal", " 上限は１．", "５です。", ""},
+	} {
+		text := lead + tc.fits + tc.rest
+		t.Run(tc.name+"/estimate", func(t *testing.T) {
+			body, ok := cutExcerptToBudget(text, len(text), len(lead+tc.fits), false)
+			require.True(t, ok)
+			require.Equal(t, lead+tc.want, body)
+			require.LessOrEqual(t, len(body), len(lead+tc.fits))
+		})
+		t.Run(tc.name+"/strict", func(t *testing.T) {
+			chunks := []domain.ScoredChunk{{Chunk: domain.Chunk{Text: text}}}
+			out, cut, used := selectExcerptsByWeight(chunks, []bool{false}, 1, []int{1 + measureFineWeight(text)}, 1+measureFineWeight(lead+tc.fits))
+			require.Len(t, out, 1)
+			require.Equal(t, []bool{true}, cut)
+			// A line break has no weight, so it can follow the last sentence.
+			require.Equal(t, strings.TrimSuffix(lead+tc.want, "\n"), strings.TrimSuffix(out[0].Chunk.Text, "\n"))
+			require.LessOrEqual(t, used, 1+measureFineWeight(lead+tc.fits))
+		})
+	}
+}
+
+func TestExcerptCutNeverEndsInsideNumber(t *testing.T) {
+	prose := strings.Repeat("records ", 34)
+	for _, number := range []string{
+		"2.5", "2,5", "1.250.000", "1,250,000", "1'250'000", "1 250 000", "1\u00a0250\u00a0000", "1\u202f250\u202f000",
+		"250000", "0.4.2", "12:30", "1/2", "2026-12-23", "1.5e10", "1.5e-10", "2·5", "２．５", "٢٫٥",
+	} {
+		for _, form := range []struct{ name, before, after string }{
+			{"spaces", prose + "the dose is ", " units for each of the records in the archive"},
+			{"no spaces", strings.Repeat("记录", 70) + "剂量是", "毫克每公斤每天一次"},
+			{"start", "", " units for each of the records"},
+		} {
+			text := form.before + number + form.after
+			first, last := len(form.before), len(form.before+number)
+			whole := func(t *testing.T, body string) {
+				t.Helper()
+				require.True(t, strings.HasPrefix(text, body))
+				require.False(t, first < len(body) && len(body) < last, "the excerpt ends with %q", body[min(first, len(body)):])
+			}
+			t.Run(number+"/"+form.name, func(t *testing.T) {
+				chunks := []domain.ScoredChunk{{Chunk: domain.Chunk{Text: text}}}
+				for limit := 1; limit < len(text); limit++ {
+					for _, hard := range []bool{true, false} {
+						if body, ok := cutExcerptToBudget(text, len(text), limit, hard); ok {
+							whole(t, body)
+							require.LessOrEqual(t, len(body), limit)
+						}
+					}
+				}
+				for weight := 2; weight < 1+measureFineWeight(text); weight++ {
+					out, _, used := selectExcerptsByWeight(chunks, []bool{false}, 1, []int{1 + measureFineWeight(text)}, weight)
+					if len(out) == 1 {
+						whole(t, out[0].Chunk.Text)
+						require.LessOrEqual(t, used, weight)
+					}
+				}
+				minimal, _ := minimumEvidence(chunks, []bool{false})
+				require.Len(t, minimal, 1)
+				whole(t, minimal[0].Chunk.Text)
+			})
+		}
+	}
 }

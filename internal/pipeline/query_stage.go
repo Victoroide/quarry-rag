@@ -2392,12 +2392,16 @@ func cutExcerptToBudget(text string, remTokens, remBytes int, allowHardCut bool)
 	if cut <= 0 {
 		return "", false
 	}
-	body := string(runes[:cut])
-	if end := strings.LastIndexAny(body, ".\n"); end >= 0 && llm.EstimateTokens(body[:end+1]) >= minPartialExcerptTokens {
-		body = body[:end+1]
-	} else if !allowHardCut {
-		return "", false
+	text = string(runes)
+	limit := byteEnds[cut]
+	end := lastExcerptEnd(text, limit)
+	if llm.EstimateTokens(text[:end]) < minPartialExcerptTokens {
+		if !allowHardCut {
+			return "", false
+		}
+		end = beforeNumber(text, limit)
 	}
+	body := text[:end]
 	if strings.TrimSpace(body) == "" {
 		return "", false
 	}

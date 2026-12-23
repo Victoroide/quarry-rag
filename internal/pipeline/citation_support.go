@@ -331,11 +331,7 @@ func claimPeriod(text string, pos int, cited bool) (boundary, uncertain bool) {
 		}
 	}
 	next, _ := utf8.DecodeRuneInString(following)
-	word := text[:pos]
-	if i := strings.LastIndexFunc(word, func(r rune) bool { return r != '.' && !unicode.IsLetter(r) }); i >= 0 {
-		_, size := utf8.DecodeRuneInString(word[i:])
-		word = word[i+size:]
-	}
+	word := wordBeforePeriod(text, pos)
 	if strings.Contains(word, ".") && dottedInitials(word) {
 		if unicode.IsLower(next) || unicode.IsDigit(next) || next == '[' {
 			return false, false
@@ -344,18 +340,11 @@ func claimPeriod(text string, pos int, cited bool) (boundary, uncertain bool) {
 			return false, true
 		}
 	}
-	if unicode.IsUpper(next) && utf8.RuneCountInString(word) == 1 && unicode.IsUpper(before) {
+	if namePeriod(word, next) {
 		return false, false
 	}
-	switch strings.ToLower(word) {
-	case "dr", "mr", "mrs", "ms", "prof", "sr", "sra", "dra", "st":
-		if unicode.IsLetter(next) {
-			return false, false
-		}
-	case "approx", "cf", "co", "dept", "est", "etc", "fig", "inc", "ltd", "no", "pp", "rev", "vol", "vs":
-		if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '[' {
-			return false, true
-		}
+	if commonAbbreviation(word) && (unicode.IsLetter(next) || unicode.IsDigit(next) || next == '[') {
+		return false, true
 	}
 	if (unicode.IsUpper(next) || unicode.IsDigit(next)) && abbreviationLike(word) {
 		return false, true
@@ -366,12 +355,112 @@ func claimPeriod(text string, pos int, cited bool) (boundary, uncertain bool) {
 	return true, false
 }
 
+// sentenceEnd reports whether the mark at pos ends a sentence of text, and the
+// offset after it and the closing marks that follow. A mark that touches the
+// next word does not, nor does a period of a title, an initial or a likely
+// abbreviation. Unlike claimPeriod it has no uncertain answer, because an
+// excerpt and a lexical comparison need one: a period that only might belong to
+// an abbreviation ends the sentence before a capital letter.
+func sentenceEnd(text string, pos int) (end int, ok bool) {
+	mark, size := utf8.DecodeRuneInString(text[pos:])
+	if !unicode.Is(unicode.Sentence_Terminal, mark) {
+		return 0, false
+	}
+	before, _ := utf8.DecodeLastRuneInString(text[:pos])
+	marked := text[pos+size:]
+	closing := closingMark
+	if !strings.ContainsRune(".!?", mark) {
+		// Without a space to follow, a straight mark can open the next sentence.
+		closing = closingPair
+	}
+	rest := strings.TrimLeftFunc(marked, closing)
+	end = len(text) - len(rest)
+	next, _ := utf8.DecodeRuneInString(rest)
+	switch mark {
+	case '.', '!', '?':
+	case '．':
+		return end, !unicode.IsDigit(before) || !unicode.IsDigit(next)
+	default:
+		return end, true
+	}
+	if rest != "" && !unicode.IsSpace(next) && !startsWithMarker(rest) {
+		return 0, false
+	}
+	next, _ = utf8.DecodeRuneInString(strings.TrimLeftFunc(rest, horizontalSpace))
+	if unicode.IsLower(next) && len(rest) < len(marked) {
+		return 0, false
+	}
+	if mark == '.' {
+		word := wordBeforePeriod(text, pos)
+		if namePeriod(word, next) || (likelyAbbreviation(word) && (unicode.IsLower(next) || unicode.IsDigit(next))) {
+			return 0, false
+		}
+	}
+	return end, true
+}
+
+// startsWithMarker tells a numbered reference such as [1] from a Markdown image
+// or an empty pair of brackets.
+func startsWithMarker(text string) bool {
+	return len(text) > 1 && text[0] == '[' && '0' <= text[1] && text[1] <= '9'
+}
+
+// closingMark recognizes marks that belong to the sentence they follow.
+func closingMark(r rune) bool {
+	return closingPair(r) || strings.ContainsRune("\"'*_`", r)
+}
+
+func closingPair(r rune) bool {
+	return unicode.In(r, unicode.Pe, unicode.Pf)
+}
+
+// wordBeforePeriod returns the letters and inner periods before the period at pos.
+func wordBeforePeriod(text string, pos int) string {
+	word := text[:pos]
+	if i := strings.LastIndexFunc(word, func(r rune) bool { return r != '.' && !unicode.IsLetter(r) }); i >= 0 {
+		_, size := utf8.DecodeRuneInString(word[i:])
+		word = word[i+size:]
+	}
+	return word
+}
+
+// namePeriod reports whether the period after word belongs to an initial or a
+// title before the name that starts with next.
+func namePeriod(word string, next rune) bool {
+	if initial, size := utf8.DecodeRuneInString(word); size == len(word) && unicode.IsUpper(initial) && unicode.IsUpper(next) {
+		return true
+	}
+	switch strings.ToLower(word) {
+	case "dr", "mr", "mrs", "ms", "prof", "sr", "sra", "dra", "st":
+		return unicode.IsLetter(next)
+	}
+	return false
+}
+
+func commonAbbreviation(word string) bool {
+	switch strings.ToLower(word) {
+	case "approx", "aprox", "avda", "cf", "co", "dept", "est", "etc", "fig", "inc", "ltd", "no", "núms", "págs", "pp", "rev", "vol", "vs":
+		return true
+	}
+	return false
+}
+
 // abbreviationLike identifies tokens that may be titles, shortened words or
 // initials when the next token starts with a capital or digit.
 func abbreviationLike(word string) bool {
 	initial, _ := utf8.DecodeRuneInString(word)
 	return word != "" && (unicode.IsUpper(initial) || unicode.IsTitle(initial) || strings.Contains(word, ".") ||
 		utf8.RuneCountInString(word) <= maxAbbreviationLetters)
+}
+
+// likelyAbbreviation is stricter than abbreviationLike about capitalized words:
+// a longer one, as in "in Madrid. 30 people", usually ends its sentence.
+func likelyAbbreviation(word string) bool {
+	letters := maxAbbreviationLetters
+	if initial, _ := utf8.DecodeRuneInString(word); unicode.IsUpper(initial) {
+		letters++ // Sept, Figs, Arts
+	}
+	return commonAbbreviation(word) || strings.Contains(word, ".") || (word != "" && utf8.RuneCountInString(word) <= letters)
 }
 
 func dottedInitials(word string) bool {

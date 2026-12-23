@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -174,12 +175,17 @@ func budgetLocalStrictInput(
 	}
 	candidate := chunks[lo]
 	runes := []rune(candidate.Chunk.Text)
+	text := string(runes)
+	byteEnds := make([]int, len(runes)+1)
+	for i, r := range runes {
+		byteEnds[i+1] = byteEnds[i] + utf8.RuneLen(r)
+	}
 	trialChunks := slices.Concat(chunks[:lo], []domain.ScoredChunk{candidate})
 	trialCuts := append(slices.Clone(truncated[:lo]), true)
 	longest := 0
 	tried := make(map[string]bool)
 	testCut := func(n int) (bool, error) {
-		body, ok := cleanExcerptCut(string(runes[:n]), lo > 0)
+		body, ok := cleanExcerptCut(text, byteEnds[n], lo > 0)
 		if !ok {
 			return false, nil
 		}
@@ -204,7 +210,7 @@ func budgetLocalStrictInput(
 	// Only search prefixes long enough to yield a clean cut. An ineligible
 	// short prefix says nothing about the measured size of a longer one.
 	firstEligible := sort.Search(len(runes), func(n int) bool {
-		_, ok := cleanExcerptCut(string(runes[:n]), lo > 0)
+		_, ok := cleanExcerptCut(text, byteEnds[n], lo > 0)
 		return ok
 	})
 	// Bisection locates the approximate cut. Byte-pair merges make
@@ -352,6 +358,9 @@ func minimumEvidence(chunks []domain.ScoredChunk, truncated []bool) (evidence []
 		body := strings.TrimLeftFunc(chunk.Chunk.Text, unicode.IsSpace)
 		if body != "" {
 			_, width := utf8.DecodeRuneInString(body)
+			if number := numberPattern.FindStringIndex(body); len(number) == 2 && number[0] == 0 {
+				width = number[1]
+			}
 			cut := truncated[i] || width < len(chunk.Chunk.Text)
 			chunk.Chunk.Text = body[:width]
 			return []domain.ScoredChunk{chunk}, []bool{cut}
@@ -368,19 +377,86 @@ func verificationExhausted() error {
 	return fmt.Errorf("%w: %w", ErrSynthesisCountFailed, llm.ErrCountAttemptsExceeded)
 }
 
-func cleanExcerptCut(body string, hasPriorExcerpts bool) (string, bool) {
-	if end := strings.LastIndexAny(body, ".\n"); end >= 0 && chunker.EstimateTokens(body[:end+1]) >= 64 {
-		return body[:end+1], true
+// cleanExcerptCut shortens text to at most limit bytes. It prefers the end of a
+// sentence or line, then white space, and cuts elsewhere only without prior
+// excerpts.
+func cleanExcerptCut(text string, limit int, hasPriorExcerpts bool) (string, bool) {
+	if end := lastExcerptEnd(text, limit); chunker.EstimateTokens(text[:end]) >= 64 {
+		return text[:end], true
 	}
-	if ws := strings.LastIndexFunc(body, unicode.IsSpace); ws > 0 {
-		if trimmed := strings.TrimRightFunc(body[:ws], unicode.IsSpace); chunker.EstimateTokens(trimmed) >= 64 {
+	ws := strings.LastIndexFunc(text[:limit], unicode.IsSpace)
+	for ws > 0 {
+		start := beforeNumber(text, ws)
+		if start == ws {
+			break
+		}
+		ws = strings.LastIndexFunc(text[:start], unicode.IsSpace)
+	}
+	if ws > 0 {
+		if trimmed := strings.TrimRightFunc(text[:ws], unicode.IsSpace); chunker.EstimateTokens(trimmed) >= 64 {
 			return trimmed, true
 		}
 	}
-	if !hasPriorExcerpts && strings.TrimSpace(body) != "" {
+	if body := text[:beforeNumber(text, limit)]; !hasPriorExcerpts && strings.TrimSpace(body) != "" {
 		return body, true
 	}
 	return "", false
+}
+
+// lastExcerptEnd returns the offset after the last sentence or line of text
+// that ends within limit bytes, or zero. It reads past the limit, because only
+// the next characters tell a decimal point from the end of a sentence.
+func lastExcerptEnd(text string, limit int) int {
+	for pos := limit; pos > 0; {
+		r, size := utf8.DecodeLastRuneInString(text[:pos])
+		if r == '\n' {
+			return pos
+		}
+		pos -= size
+		if end, ok := sentenceEnd(text, pos); ok && end <= limit && !listLabel(text[:pos]) {
+			return end
+		}
+	}
+	return 0
+}
+
+// listLabel reports whether text ends in the number or letter of a list item,
+// whose period starts the item instead of ending a sentence.
+func listLabel(text string) bool {
+	head := strings.TrimRightFunc(text, unicode.IsDigit)
+	number := len(head) < len(text)
+	if !number {
+		last, size := utf8.DecodeLastRuneInString(text)
+		if !unicode.IsLetter(last) {
+			return false
+		}
+		head = text[:len(text)-size]
+	}
+	lead := strings.TrimRightFunc(head, func(r rune) bool { return horizontalSpace(r) || strings.ContainsRune("*_>#", r) })
+	before, _ := utf8.DecodeLastRuneInString(lead)
+	if lead == "" || before == '\n' || before == '\r' {
+		return true
+	}
+	return number && len(lead) < len(head) && (before == ':' || before == '：' || unicode.Is(unicode.Sentence_Terminal, before))
+}
+
+// numberPattern matches digits joined by single separators, an exponent or
+// grouping spaces, such as 2.5, 1 250 000, 12:30, 2026-12-23 and 1.5e-10.
+var numberPattern = regexp.MustCompile(`\p{Nd}+(?:(?:[\p{P}\p{S}]|[eE][+\-−]?)\p{Nd}+|\p{Zs}\p{Nd}{3,})*`)
+
+// beforeNumber moves a cut that falls inside a number to the start of the number.
+func beforeNumber(text string, cut int) int {
+	for start := strings.LastIndexByte(text[:cut], '\n') + 1; start < cut; {
+		number := numberPattern.FindStringIndex(text[start:])
+		if len(number) != 2 || start+number[0] >= cut {
+			break
+		}
+		if start+number[1] > cut {
+			return start + number[0]
+		}
+		start += number[1]
+	}
+	return cut
 }
 
 func measureFineWeight(text string) int {
@@ -469,8 +545,8 @@ func selectExcerptsByWeight(chunks []domain.ScoredChunk, truncated []bool, wrapp
 		if len(out) > 0 && availBodyW < 64*4 {
 			break
 		}
-		body := cutTextToWeight(sc.Chunk.Text, availBodyW)
-		cleanBody, ok := cleanExcerptCut(body, len(out) > 0)
+		limit := len(cutTextToWeight(sc.Chunk.Text, availBodyW))
+		cleanBody, ok := cleanExcerptCut(sc.Chunk.Text, limit, len(out) > 0)
 		if !ok {
 			break
 		}
