@@ -657,7 +657,7 @@ func (c *Client) claimJob(ctx context.Context, owner string, maxAttempts int, st
 				return nil, fmt.Errorf("postgres: load PDF layout sections: %w", err)
 			}
 		}
-		if err = json.Unmarshal(metadata, &j.Document.Metadata); err != nil {
+		if err = decodeMetadata(metadata, &j.Document.Metadata); err != nil {
 			return nil, fmt.Errorf("postgres: decode job metadata: %w", err)
 		}
 		return j, nil

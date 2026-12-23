@@ -472,7 +472,7 @@ func TestMultipartMetadataField(t *testing.T) {
 			require.Len(t, store.accepted, 1)
 			require.Equal(t, "operator", store.accepted[0].Document.Metadata["author"])
 			require.Equal(t, "report.pdf", store.accepted[0].Document.Metadata["source_file"])
-			require.Equal(t, map[string]any{"values": []any{float64(1), true}}, store.accepted[0].Document.Metadata["nested"])
+			require.Equal(t, map[string]any{"values": []any{json.Number("1"), true}}, store.accepted[0].Document.Metadata["nested"])
 		})
 	}
 }

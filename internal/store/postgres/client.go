@@ -325,7 +325,7 @@ func (c *Client) GetDocument(ctx context.Context, id domain.DocumentID) (*domain
 	}
 	doc.ID = domain.DocumentID(docID)
 	if len(metadataJSON) > 0 {
-		if err := json.Unmarshal(metadataJSON, &doc.Metadata); err != nil {
+		if err := decodeMetadata(metadataJSON, &doc.Metadata); err != nil {
 			return nil, fmt.Errorf("postgres: decode document metadata: %w", err)
 		}
 	}
