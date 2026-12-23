@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
@@ -91,6 +92,11 @@ func fatalErrorForTelemetry(ctx context.Context, stage fatalStage, err error) er
 	}
 	if !tracing.RedactIdentifiers(ctx) {
 		return err
+	}
+	if stage == fatalConfiguration {
+		if detail, ok := config.SafeError(err); ok {
+			return errors.New(stage.label() + ": " + detail)
+		}
 	}
 	safe := tracing.ErrorForTelemetry(ctx, err)
 	if label := stage.label(); label != "" {

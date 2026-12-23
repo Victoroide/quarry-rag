@@ -1,7 +1,5 @@
 package config
 
-import "fmt"
-
 // Limits of the document set settings.
 const (
 	// DocumentSetMembersLimit is the largest membership ceiling an operator may configure.
@@ -22,7 +20,7 @@ func LoadDocumentSetMaxMembers() (int, error) {
 
 func checkDocumentSetMaxMembers(value int) error {
 	if value < 1 || value > DocumentSetMembersLimit {
-		return fmt.Errorf("config: DOCUMENT_SET_MAX_MEMBERS must be between 1 and %d", DocumentSetMembersLimit)
+		return ruleError("DOCUMENT_SET_MAX_MEMBERS must be between 1 and %d", DocumentSetMembersLimit)
 	}
 	return nil
 }
@@ -32,10 +30,10 @@ func (c *Config) validateDocumentSets() error {
 		return err
 	}
 	if c.DocumentSetMaxBatches < 1 || c.DocumentSetMaxBatches > DocumentSetBatchesLimit {
-		return fmt.Errorf("config: DOCUMENT_SET_MAX_BATCHES must be between 1 and %d", DocumentSetBatchesLimit)
+		return ruleError("DOCUMENT_SET_MAX_BATCHES must be between 1 and %d", DocumentSetBatchesLimit)
 	}
 	if c.DocumentSetsEnabled && c.AuthzMode != AuthzModeGrants {
-		return fmt.Errorf("config: DOCUMENT_SETS_ENABLED=true requires AUTHZ_MODE=%s", AuthzModeGrants)
+		return ruleError("DOCUMENT_SETS_ENABLED=true requires AUTHZ_MODE=%s", AuthzModeGrants)
 	}
 	return nil
 }

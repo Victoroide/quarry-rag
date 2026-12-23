@@ -281,17 +281,17 @@ func (c *Config) validateAndResolveRouting() error {
 		return nil
 	case RoutingPolicyEvidence:
 	default:
-		return fmt.Errorf("config: ROUTING_POLICY must be %s or %s", RoutingPolicyLegacy, RoutingPolicyEvidence)
+		return ruleError("ROUTING_POLICY must be %s or %s", RoutingPolicyLegacy, RoutingPolicyEvidence)
 	}
 	if c.RoutingMargin != nil && !validRoutingMargin(*c.RoutingMargin) {
-		return fmt.Errorf("config: ROUTING_MARGIN must be finite and between 0 and 1")
+		return ruleError("ROUTING_MARGIN must be finite and between 0 and 1")
 	}
 	matched, err := LookupRoutingProfile(c.RoutingProfileFile, c.ActiveEmbeddingProfile())
 	if err != nil {
 		if c.RoutingProfileFile != "" {
-			return fmt.Errorf("config: invalid ROUTING_PROFILE_FILE: %w", err)
+			return detailError("ROUTING_PROFILE_FILE must refer to a valid routing profile file", fmt.Sprintf("config: invalid ROUTING_PROFILE_FILE: %v", err), err)
 		}
-		return fmt.Errorf("config: invalid embedded routing profile: %w", err)
+		return detailError("embedded routing profile is invalid", fmt.Sprintf("config: invalid embedded routing profile: %v", err), err)
 	}
 	if matched == nil {
 		c.Warnings = append(c.Warnings, "no routing calibration matched the active embedding profile; evidence routing will use conservative GLOBAL fallback")

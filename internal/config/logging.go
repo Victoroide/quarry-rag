@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -18,6 +17,6 @@ func envLogLevel() (slog.Level, error) {
 	case "error":
 		return slog.LevelError, nil
 	default:
-		return slog.LevelInfo, fmt.Errorf("config: LOG_LEVEL must be debug, info, warn or error")
+		return slog.LevelInfo, ruleError("LOG_LEVEL must be debug, info, warn or error")
 	}
 }

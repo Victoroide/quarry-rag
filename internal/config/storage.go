@@ -48,10 +48,10 @@ func (c *Config) loadStorageEnv() error {
 
 func (c *Config) validateAWS() error {
 	if (c.AWSAccessKeyID == "") != (c.AWSSecretKey == "") {
-		return errors.New("config: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be both set or both empty")
+		return ruleError("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be both set or both empty")
 	}
 	if c.AWSMaxAttempts < 1 || c.AWSMaxAttempts > 10 {
-		return errors.New("config: AWS_MAX_ATTEMPTS must be between 1 and 10")
+		return ruleError("AWS_MAX_ATTEMPTS must be between 1 and 10")
 	}
 	return nil
 }
@@ -59,7 +59,7 @@ func (c *Config) validateAWS() error {
 func (c *Config) validateS3Owner() error {
 	owner := c.S3ExpectedBucketOwner
 	if owner != "" && (len(owner) != 12 || strings.IndexFunc(owner, func(r rune) bool { return r < '0' || r > '9' }) >= 0) {
-		return errors.New("config: S3_EXPECTED_BUCKET_OWNER must contain exactly 12 digits")
+		return ruleError("S3_EXPECTED_BUCKET_OWNER must contain exactly 12 digits")
 	}
 	return nil
 }

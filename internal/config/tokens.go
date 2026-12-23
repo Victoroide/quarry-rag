@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"log/slog"
 	"strings"
 	"unicode"
@@ -18,7 +17,7 @@ func (c *Config) validateServiceTokens() error {
 			continue
 		}
 		if strings.ContainsFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return fmt.Errorf("config: SERVICE_TOKEN and SERVICE_TOKENS must not contain whitespace or control characters")
+			return ruleError("SERVICE_TOKEN and SERVICE_TOKENS must not contain whitespace or control characters")
 		}
 		if seen[token] {
 			continue
@@ -30,7 +29,7 @@ func (c *Config) validateServiceTokens() error {
 		}
 	}
 	if !c.FakeMode && len(tokens) == 0 {
-		return fmt.Errorf("config: SERVICE_TOKEN or SERVICE_TOKENS is required when GO_RAG_FAKE_MODE is off")
+		return ruleError("SERVICE_TOKEN or SERVICE_TOKENS is required when GO_RAG_FAKE_MODE is off")
 	}
 	c.ServiceTokens = tokens
 	if shortCount > 0 {
