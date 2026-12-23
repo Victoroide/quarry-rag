@@ -16,8 +16,8 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
 
-// cardinalityText is the stored reason of an embedding that does not fit the request.
-const cardinalityText = "embedder: invalid embedding: unexpected dimensions or response cardinality"
+// cardinalityText is the stored reason of an answer with another number of vectors.
+const cardinalityText = "embedder: invalid embedding: unexpected response cardinality"
 
 func TestOpenAIEmbedding(t *testing.T) {
 	for _, tc := range []struct {
@@ -30,11 +30,13 @@ func TestOpenAIEmbedding(t *testing.T) {
 		text string
 	}{
 		{"valid", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3]}]}`, false, false, ""},
-		{"dimension mismatch", `{"data":[{"index":0,"embedding":[0.1]}]}`, true, false, cardinalityText},
+		{"dimension mismatch", `{"data":[{"index":0,"embedding":[0.1]}]}`, true, false, "embedder: invalid embedding: got 1 dimensions, want 3"},
+		{"longer vector", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3,0.4,0.5]}]}`, true, false, "embedder: invalid embedding: got 5 dimensions, want 3"},
 		{"missing data", `{"data":[]}`, true, true, cardinalityText},
 		{"error object", `{"error":{"message":"private"}}`, true, true, cardinalityText},
 		{"empty object", `{}`, true, true, cardinalityText},
-		{"empty vector", `{"data":[{"index":0,"embedding":[]}]}`, true, true, cardinalityText},
+		{"empty vector", `{"data":[{"index":0,"embedding":[]}]}`, true, true, "embedder: invalid embedding: got 0 dimensions, want 3"},
+		{"null vector", `{"data":[{"index":0,"embedding":null}]}`, true, true, "embedder: invalid embedding: got 0 dimensions, want 3"},
 		{"wrong index", `{"data":[{"index":1,"embedding":[0.1,0.2,0.3]}]}`, true, true, cardinalityText},
 		{"null element", `{"data":[{"index":0,"embedding":[0.1,null,0.3]}]}`, true, true, "embedder: invalid embedding: non-finite or missing value"},
 		{"multiple embeddings", `{"data":[{"index":0,"embedding":[0.1,0.2,0.3]},{"index":1,"embedding":[0.1,0.2,0.3]}]}`, true, true, cardinalityText},
@@ -83,6 +85,9 @@ func TestOpenAIEmbedding(t *testing.T) {
 				}
 				if err.Error() != tc.text {
 					t.Fatalf("error text changed: %q", err)
+				}
+				if strings.Contains(err.Error(), "private") {
+					t.Fatalf("text of the provider in the error: %q", err)
 				}
 				return
 			}

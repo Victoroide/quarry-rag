@@ -1,9 +1,31 @@
 package pipeline
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/Victoroide/quarry-rag/internal/llm"
+)
 
 // ErrSynthesisEmpty indicates that answer synthesis returned no text.
 var ErrSynthesisEmpty = errors.New("synthesis returned no text")
+
+// emptySynthesis is ErrSynthesisEmpty with the reason that the model or provider
+// gave for stopping without text, when it gave one. The category and the status
+// stay those of ErrSynthesisEmpty.
+func emptySynthesis(reason llm.StopReason, limit int) error {
+	switch reason {
+	case llm.StopMaxTokens:
+		return fmt.Errorf("%w: the model stopped at the limit of %d output tokens", ErrSynthesisEmpty, limit)
+	case llm.StopRefused:
+		return fmt.Errorf("%w: the model refused to answer", ErrSynthesisEmpty)
+	case llm.StopFiltered:
+		return fmt.Errorf("%w: the provider filtered the answer", ErrSynthesisEmpty)
+	case llm.StopGuardrail:
+		return fmt.Errorf("%w: a guardrail stopped the answer", ErrSynthesisEmpty)
+	}
+	return ErrSynthesisEmpty
+}
 
 // ErrEvidenceScopeChanged indicates evidence became unavailable before release.
 var ErrEvidenceScopeChanged = errors.New("evidence scope changed during query")

@@ -35,6 +35,7 @@ const (
 	timeoutBody   = `{"error":"timeout","message":"query processing timed out"}`
 	failedBody    = `{"error":"model_failed","message":"request to the model provider failed"}`
 	pipelineBody  = `{"error":"pipeline","message":"query processing failed"}`
+	noTextBody    = `{"error":"synthesis","message":"answer synthesis returned no text"}`
 )
 
 // providerAnswer is the query answer that a provider failure must produce.
@@ -49,6 +50,7 @@ var (
 	answerTimeout   = providerAnswer{http.StatusGatewayTimeout, "", timeoutBody}
 	answerFailed    = providerAnswer{http.StatusBadGateway, "", failedBody}
 	answerPipeline  = providerAnswer{http.StatusInternalServerError, "", pipelineBody}
+	answerNoText    = providerAnswer{http.StatusBadGateway, "", noTextBody}
 )
 
 // providerFailure is one provider answer. A status of 0 closes the connection,
@@ -507,6 +509,9 @@ type unusableAnswer struct {
 	// noCredentials removes the AWS credentials, so that nothing is sent.
 	noCredentials bool
 	requests      int
+	// logged is a part of the error text in the failure log. The text of the
+	// provider is in neither the log nor the answer.
+	logged string
 }
 
 func TestQueryUnusableProviderAnswer(t *testing.T) {
@@ -545,10 +550,19 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 	for _, tc := range []unusableAnswer{
 		{name: "redirect", provider: "openai", call: "synthesis", serve: redirect, want: answerFailed, requests: 1},
 		{name: "HTML", provider: "openai", call: "synthesis", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
-		{name: "error object", provider: "openai", call: "synthesis", serve: jsonBody(`{"error":{"message":"private provider detail"}}`), want: answerFailed, requests: 1},
+		{name: "error object", provider: "openai", call: "synthesis", serve: jsonBody(`{"error":{"message":"private provider detail"}}`), want: answerFailed, requests: 1, logged: "error object in completion response"},
+		{name: "rate limit in an error object", provider: "openai", call: "synthesis", serve: jsonBody(`{"error":{"message":"private provider detail","type":"rate_limit_error","code":"rate_limit_exceeded"}}`), want: answerThrottled, requests: 1, logged: "error object in completion response"},
+		{name: "overload in an error object", provider: "openai", call: "synthesis", serve: jsonBody(`{"error":{"message":"private provider detail","type":"service_unavailable_error","code":"server_is_overloaded"}}`), want: answerThrottled, requests: 1},
+		{name: "exhausted credit in an error object", provider: "openai", call: "synthesis", serve: jsonBody(`{"error":{"message":"private provider detail","code":"credit_balance_exhausted"}}`), want: answerFailed, requests: 1},
+		{name: "refusal without text", provider: "openai", call: "synthesis", serve: jsonBody(`{"choices":[{"index":0,"message":{"content":null,"refusal":"private provider detail"},"finish_reason":"stop"}]}`), want: answerNoText, requests: 1, logged: "synthesis returned no text: the model refused to answer"},
+		{name: "content filter without text", provider: "openai", call: "synthesis", serve: jsonBody(`{"choices":[{"index":0,"message":{"content":null},"finish_reason":"content_filter"}]}`), want: answerNoText, requests: 1, logged: "synthesis returned no text: the provider filtered the answer"},
+		{name: "refusal without text", provider: "openai", call: "synthesis", stream: true, serve: eventStream(`data: {"choices":[{"index":0,"delta":{"refusal":"private provider detail"}}]}` + "\n\n" + `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"), events: []string{"context", "error"}, want: answerNoText, requests: 1, logged: "synthesis returned no text: the model refused to answer"},
+		{name: "content filter without text", provider: "openai", call: "synthesis", stream: true, serve: eventStream(`data: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}` + "\n\ndata: [DONE]\n\n"), events: []string{"context", "error"}, want: answerNoText, requests: 1, logged: "synthesis returned no text: the provider filtered the answer"},
 		{name: "body cut", provider: "openai", call: "synthesis", serve: bodyCut, want: answerFailed, requests: 1},
 		{name: "no event stream", provider: "openai", call: "synthesis", stream: true, serve: jsonBody(`{}`), events: withoutDelta, want: answerFailed, requests: 1},
-		{name: "stream error event", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta + `data: {"error":{"message":"private provider detail"}}` + "\n\n"), events: withDelta, want: answerFailed, requests: 1},
+		{name: "stream error event", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta + `data: {"error":{"message":"private provider detail"}}` + "\n\n"), events: withDelta, want: answerFailed, requests: 1, logged: "upstream stream error"},
+		{name: "stream rate limit event", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta + `data: {"error":{"message":"private provider detail","type":"rate_limit_exceeded"}}` + "\n\n"), events: withDelta, want: answerThrottled, requests: 1, logged: "upstream stream error"},
+		{name: "stream overload event", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta + `data: {"error":{"message":"private provider detail","code":"server_is_overloaded"}}` + "\n\n"), events: withDelta, want: answerThrottled, requests: 1},
 		{name: "stream ends early", provider: "openai", call: "synthesis", stream: true, serve: eventStream(delta), events: withDelta, want: answerFailed, requests: 1},
 		{name: "stream invalid event", provider: "openai", call: "synthesis", stream: true, serve: eventStream("data: {\n\n"), events: withoutDelta, want: answerFailed, requests: 1},
 		{name: "stream answer above the size bound", provider: "openai", call: "synthesis", stream: true, serve: eventStream(strings.Repeat(oversizedDelta, 10)), events: oversizedAnswer, maxOutput: 25_000, deltaBytes: 4 << 20, want: answerFailed, requests: 1},
@@ -574,8 +588,8 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 		{name: "empty vector", provider: "bedrock", call: "embedding", serve: jsonBody(`{"embedding":[]}`), want: answerFailed, requests: 1},
 		{name: "message", provider: "bedrock", call: "embedding", stream: true, serve: jsonBody(`{"message":"private provider detail"}`), want: answerFailed, requests: 1},
 		// The provider answered, but its model does not match EMBEDDING_DIMENSIONS.
-		{name: "wrong dimensions", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":0,"embedding":[1,0]}]}`), want: answerPipeline, requests: 1},
-		{name: "wrong dimensions", provider: "bedrock", call: "embedding", serve: jsonBody(`{"embedding":[1,0]}`), want: answerPipeline, requests: 1},
+		{name: "wrong dimensions", provider: "openai", call: "embedding", serve: jsonBody(`{"data":[{"index":0,"embedding":[1,0]}]}`), want: answerPipeline, requests: 1, logged: "got 2 dimensions, want 8"},
+		{name: "wrong dimensions", provider: "bedrock", call: "embedding", serve: jsonBody(`{"embedding":[1,0]}`), want: answerPipeline, requests: 1, logged: "got 2 dimensions, want 8"},
 		// Nothing is sent without credentials.
 		{name: "no credentials", provider: "bedrock", call: "embedding", serve: jsonBody(`{}`), want: answerPipeline, noCredentials: true},
 		{name: "no credentials", provider: "bedrock", call: "synthesis", serve: jsonBody(`{}`), want: answerPipeline, noCredentials: true},
@@ -626,6 +640,10 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 			}
 			require.Len(t, endpoint.requests(), tc.requests)
 			require.Equal(t, wantedCode(t, tc.want), loggedAPIError(t, logs))
+			require.NotContains(t, logs, privateProviderDetail)
+			if tc.logged != "" {
+				require.Contains(t, loggedErrorText(t, logs), tc.logged)
+			}
 		})
 	}
 }
