@@ -570,8 +570,8 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 		{name: "body cut", provider: "openai", call: "embedding", serve: bodyCut, want: answerFailed, requests: 1},
 		{name: "HTML", provider: "bedrock", call: "synthesis", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
 		{name: "HTML", provider: "bedrock", call: "embedding", serve: jsonBody("<html>"), want: answerFailed, requests: 1},
-		{name: "refused connection", provider: "openai", call: "synthesis", want: answerFailed},
-		{name: "refused connection", provider: "openai", call: "embedding", want: answerFailed},
+		{name: "refused connection", provider: "openai", call: "synthesis", want: answerFailed, logged: "openai: HTTP request failed: connection refused"},
+		{name: "refused connection", provider: "openai", call: "embedding", want: answerFailed, logged: "openai: HTTP request failed: connection refused"},
 		{name: "refused connection", provider: "bedrock", call: "synthesis", want: answerFailed},
 		{name: "refused connection", provider: "bedrock", call: "embedding", want: answerFailed},
 		// The provider answered with no usable embedding.
@@ -643,6 +643,11 @@ func TestQueryUnusableProviderAnswer(t *testing.T) {
 			require.NotContains(t, logs, privateProviderDetail)
 			if tc.logged != "" {
 				require.Contains(t, loggedErrorText(t, logs), tc.logged)
+			}
+			// The address of an OpenAI-compatible server reaches no log line. The error of the
+			// Bedrock SDK carries its endpoint, which is a public service address.
+			if tc.provider == "openai" {
+				require.NotContains(t, logs, strings.TrimPrefix(server.URL, "http://"))
 			}
 		})
 	}

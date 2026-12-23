@@ -107,7 +107,7 @@ func (g *generator) call(ctx context.Context, r llm.Request, stream bool, call f
 	out, err := call(ctx)
 	RecordError(ctx, span, err)
 	if out != nil && span.IsRecording() {
-		span.SetAttributes(attribute.StringSlice("gen_ai.response.finish_reasons", []string{string(out.StopReason)}))
+		span.SetAttributes(attribute.StringSlice("gen_ai.response.finish_reasons", []string{finishReason(out.StopReason)}))
 		if out.Usage != nil {
 			input, output := int64(out.Usage.InputTokens), int64(out.Usage.OutputTokens)
 			span.SetAttributes(attribute.Int64("gen_ai.usage.input_tokens", input), attribute.Int64("gen_ai.usage.prompt_tokens", input), attribute.Int64("gen_ai.usage.output_tokens", output), attribute.Int64("gen_ai.usage.completion_tokens", output))
@@ -117,4 +117,19 @@ func (g *generator) call(ctx context.Context, r llm.Request, stream bool, call f
 		}
 	}
 	return out, err
+}
+
+// finishReason is the text of a stop reason for the trace. A model server sends
+// any text as its reason, and the trace of a grants-mode server must hold none of
+// it. The documented reasons of OpenAI and vLLM that the service gives no meaning
+// keep their word, and every other text is recorded as "other".
+func finishReason(reason llm.StopReason) string {
+	if reason == "" || reason.Known() {
+		return string(reason)
+	}
+	switch reason {
+	case "tool_calls", "function_call", "abort", "repetition":
+		return string(reason)
+	}
+	return "other"
 }

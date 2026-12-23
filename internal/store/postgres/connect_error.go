@@ -2,15 +2,11 @@ package postgres
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"io"
-	"net"
 	"slices"
 	"strings"
-	"syscall"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -27,17 +23,22 @@ const maxConnectBranches = 64
 // operation label chosen by the caller and validated SQLSTATE codes.
 const (
 	classCanceled      = "canceled"
-	classTimedOut      = "timed out"
 	classServerError   = "server error"
-	classTLS           = "TLS failure"
 	classAuth          = "authentication failed"
 	classTargetSession = "server rejected by target_session_attrs"
 	classProtocol      = "protocol failure"
-	classDNS           = "host name lookup failed"
-	classRefused       = "connection refused"
-	classClosed        = "connection closed by the server"
-	classNetwork       = "network error"
 	classFailed        = "connection failed"
+)
+
+// The network classes use the words of domain.NetCause, which the model
+// provider clients use too.
+var (
+	classTimedOut = domain.NetCauseTimeout.String()
+	classTLS      = domain.NetCauseTLS.String()
+	classDNS      = domain.NetCauseDNS.String()
+	classRefused  = domain.NetCauseRefused.String()
+	classClosed   = domain.NetCauseClosed.String()
+	classNetwork  = domain.NetCauseNetwork.String()
 )
 
 // connectStages lists the stage labels that pgx v5.13.0 puts before the cause
@@ -255,22 +256,8 @@ func classifyConnectBranch(branch error) (class string, server *pgconn.PgError) 
 	if class, ok := connectStageClass(branch); ok {
 		return class, nil
 	}
-	var dnsErr *net.DNSError
-	var netErr net.Error
-	var opErr *net.OpError
-	switch {
-	case errors.As(branch, &dnsErr):
-		return classDNS, nil
-	case isTLSError(branch):
-		return classTLS, nil
-	case errors.Is(branch, syscall.ECONNREFUSED):
-		return classRefused, nil
-	case errors.Is(branch, syscall.ECONNRESET), errors.Is(branch, io.EOF), errors.Is(branch, io.ErrUnexpectedEOF):
-		return classClosed, nil
-	case errors.As(branch, &netErr) && netErr.Timeout():
-		return classTimedOut, nil
-	case errors.As(branch, &opErr):
-		return classNetwork, nil
+	if cause := domain.ClassifyNetError(branch); cause != domain.NetCauseNone {
+		return cause.String(), nil
 	}
 	return classFailed, nil
 }
@@ -288,19 +275,6 @@ func connectStageClass(branch error) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func isTLSError(err error) bool {
-	var (
-		recordHeader tls.RecordHeaderError
-		alert        tls.AlertError
-		verification *tls.CertificateVerificationError
-		authority    x509.UnknownAuthorityError
-		hostname     x509.HostnameError
-		invalid      x509.CertificateInvalidError
-	)
-	return errors.As(err, &recordHeader) || errors.As(err, &alert) || errors.As(err, &verification) ||
-		errors.As(err, &authority) || errors.As(err, &hostname) || errors.As(err, &invalid)
 }
 
 // validSQLState reports whether code has the shape of a SQLSTATE: five digits

@@ -801,7 +801,7 @@ func TestRefusedEmbeddingIngestionOutcome(t *testing.T) {
 		{"openai", 503, "", "retried: ", prefix + "openai: HTTP status 503: upstream service is busy", "3600"},
 		{"openai", 504, "", "retried: ", prefix + "openai: HTTP status 504: upstream service timed out", ""},
 		// Status 0 closes the connection without an answer.
-		{"openai", 0, "", "retried: ", prefix + "openai: HTTP request failed", ""},
+		{"openai", 0, "", "retried: ", prefix + "openai: HTTP request failed: connection closed by the server", ""},
 	} {
 		t.Run(fmt.Sprintf("%s/%d/retry-after=%q", tc.provider, tc.status, tc.retryAfter), func(t *testing.T) {
 			var requests int

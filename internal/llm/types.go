@@ -38,6 +38,16 @@ const (
 	StopContextExceeded StopReason = "model_context_window_exceeded"
 )
 
+// Known reports whether r is one of the stop reasons above. A model server sends any
+// other text, so a caller that copies a reason into telemetry checks it first.
+func (r StopReason) Known() bool {
+	switch r {
+	case StopEndTurn, StopSequence, StopMaxTokens, StopFiltered, StopRefused, StopGuardrail, StopContextExceeded:
+		return true
+	}
+	return false
+}
+
 // Usage counts tokens reported by the provider.
 type Usage struct {
 	InputTokens  int32

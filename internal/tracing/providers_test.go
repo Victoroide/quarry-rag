@@ -146,3 +146,50 @@ func TestGeneratorRecordsOnlySentTemperature(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishReasonOfAModelServerIsRecordedOnlyWhenKnown(t *testing.T) {
+	for _, tc := range []struct{ sent, want string }{
+		{"stop", "end_turn"},
+		{"length", "max_tokens"},
+		{"content_filter", "content_filtered"},
+		{"tool_calls", "tool_calls"},
+		{"function_call", "function_call"},
+		{"abort", "abort"},
+		{"repetition", "repetition"},
+		{"private-reason of the server", "other"},
+	} {
+		for _, redact := range []bool{false, true} {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/redact=%t/stream=%t", tc.sent, redact, stream), func(t *testing.T) {
+					recorder := recordSpans(t)
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						if stream {
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", tc.sent)
+							return
+						}
+						_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"content":"answer"},"finish_reason":%q}]}`, tc.sent)
+					}))
+					defer server.Close()
+					client, err := llm.NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat-model"})
+					require.NoError(t, err)
+					generator := WrapGenerator(client, "openai")
+					ctx := WithRedactIdentifiers(t.Context(), redact)
+					request := llm.Request{Model: "chat-model", Messages: []llm.Message{{Role: "user", Content: []llm.Content{{Text: "question"}}}}}
+					if stream {
+						_, err = generator.Stream(ctx, request, func(string) error { return nil })
+					} else {
+						_, err = generator.Generate(ctx, request)
+					}
+					require.NoError(t, err)
+					spans := recorder.Ended()
+					require.Len(t, spans, 1)
+					require.Equal(t, []string{tc.want}, spanAttrs(spans[0])["gen_ai.response.finish_reasons"].AsStringSlice())
+					for _, attr := range spans[0].Attributes() {
+						require.NotContains(t, attr.Value.String(), "private-reason")
+					}
+				})
+			}
+		}
+	}
+}
