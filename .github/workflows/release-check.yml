@@ -105,6 +105,19 @@ jobs:
             "inventories/release-archive-inventory-first/$manifest" \
             "inventories/release-archive-inventory-second/$manifest"
 
+  image-tags:
+    name: Check image tags
+    needs: changes
+    if: ${{ needs.changes.outputs.preflight == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add image tags in a local registry
+        run: .github/scripts/image-tags-test.sh
+
   # Runs the release scripts with the real API and token. It refuses the newest
   # release after main gets a new required check, until the next release.
   release-gate:
@@ -134,3 +147,8 @@ jobs:
           .github/scripts/check-tagged-commit.sh "$GITHUB_REPOSITORY" "$tag" "$commit"
           newest=$(.github/scripts/newest-version.sh "$GITHUB_REPOSITORY" "$tag")
           test "$newest" = true
+          image="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY")"
+          digest=$(.github/scripts/image-tags.sh find "$image" "$tag")
+          test -n "$digest"
+          missing=$(.github/scripts/image-tags.sh find "$image" "$RELEASE_CHECK_TAG")
+          test -z "$missing"

@@ -69,29 +69,63 @@ func TestReleaseNewestVersion(t *testing.T) {
 	})
 }
 
+func TestReleaseNewestPatchOfAMinorVersion(t *testing.T) {
+	for tag, newest := range map[string]string{
+		"v0.4.11":      "true",
+		"v0.4.10":      "true",
+		"v0.4.9":       "false",
+		"v0.2.2":       "true",
+		"v0.2.0":       "false",
+		"v0.40.0":      "true",
+		"v0.4.11-rc.1": "false",
+	} {
+		t.Run(tag, func(t *testing.T) {
+			a := newReleaseAnswers(t)
+			a.answer("releases", "1", publishedReleases())
+			out, err := a.script("newest-version.sh", "TAG="+tag, "COMMIT=minor")
+			require.NoError(t, err, out)
+			require.Equal(t, newest+"\n", out)
+		})
+	}
+}
+
+// The scripts look for the newest version right before they use the answer, so
+// a job that runs again later does not use an old one.
 func TestReleaseMarksOnlyTheNewestVersionAsLatest(t *testing.T) {
 	workflow := readWorkflowFile(t, "release.yml")
+	require.NotContains(t, workflowText(t, "release.yml"), "newest-version.sh")
 	image := workflowJob(t, workflow, "image")
-	steps := workflowSteps(t, image)
-	index := stepIndex(t, steps, func(step map[string]any) bool { return step["id"] == "newest" })
-	require.GreaterOrEqual(t, index, 0)
-	require.Less(t, index, stepIndex(t, steps, uses("docker/metadata-action")))
-	require.NotContains(t, steps[index], "if")
-	require.NotContains(t, steps[index], "continue-on-error")
-	env := stepEnv(t, steps[index])
-	require.Len(t, env, 1)
-	require.Equal(t, "${{ github.token }}", env["GH_TOKEN"])
-	require.Equal(t, `latest=$(.github/scripts/newest-version.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME")
-echo "latest=$latest" >> "$GITHUB_OUTPUT"
-`, steps[index]["run"])
-	require.Equal(t, "latest=${{ steps.newest.outputs.latest }}", stepInputs(t, stepUsing(t, steps, "docker/metadata-action"))["flavor"])
-	require.Equal(t, map[string]any{"latest": "${{ steps.newest.outputs.latest }}"}, image["outputs"])
+	require.Equal(t, map[string]any{
+		"name":   "${{ steps.image.outputs.name }}",
+		"digest": "${{ steps.published.outputs.digest || steps.push.outputs.digest }}",
+	}, image["outputs"])
 
-	publish := workflowSteps(t, workflowJob(t, workflow, "publish"))
-	last := publish[len(publish)-1]
-	env = stepEnv(t, last)
-	require.Len(t, env, 2)
-	require.Equal(t, "${{ github.token }}", env["GH_TOKEN"])
-	require.Equal(t, "${{ needs.image.outputs.latest }}", env["LATEST"])
-	require.Contains(t, last["run"], `--latest="$LATEST"`)
+	for name, step := range map[string]struct {
+		run string
+		env map[string]any
+	}{
+		"publish": {
+			`.github/scripts/publish-release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" dist`,
+			map[string]any{},
+		},
+		"image-tags": {
+			`.github/scripts/image-tags.sh add "$IMAGE" "$GITHUB_REF_NAME" "$DIGEST" "$GITHUB_REPOSITORY"`,
+			map[string]any{
+				"IMAGE":  "${{ needs.image.outputs.name }}",
+				"DIGEST": "${{ needs.image.outputs.digest }}",
+			},
+		},
+	} {
+		steps := workflowSteps(t, workflowJob(t, workflow, name))
+		last := steps[len(steps)-1]
+		require.Equal(t, step.run, last["run"])
+		env := stepEnv(t, last)
+		require.Equal(t, "${{ github.token }}", env["GH_TOKEN"])
+		delete(env, "GH_TOKEN")
+		require.Equal(t, step.env, env)
+		for _, each := range steps {
+			require.NotContains(t, each, "if")
+			require.NotContains(t, each, "continue-on-error")
+		}
+	}
 }

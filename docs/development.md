@@ -317,11 +317,28 @@ After a refusal, read the job log. A failed or cancelled check, or a missing one
 
 GitHub takes the release workflow from the tagged commit. A release branch needs these workflow files before its next tag, and a tag on a commit older than them is published without the check. The check prevents mistakes. It does not stop a person with write access.
 
-The image tag `latest` and the latest release change only if the version is higher than every published stable version.
+The workflow then publishes in this order:
+
+1. It builds and signs the archives. It pushes the image by its digest, without a tag, and signs that digest.
+2. It uploads every file to a draft release, which only people with write access see. It compares the draft with the build and publishes it.
+3. It adds the image tags `X.Y.Z` and `vX.Y.Z`, then `X.Y` and `latest`. For a short time before this step, the release is public and its image has no tag.
+
+The image tag `latest` and the latest release change only if the version is higher than every published stable version. The image tag `X.Y` changes only if the version is higher than every published version `X.Y.*`.
+
+After a failure, choose **Re-run failed jobs** in the same workflow run. GitHub allows this for 30 days. The run finishes what is missing. It replaces files only in a draft, and never a file of a public release or the image of a version tag. **Re-run all jobs** is safe too. Use it if a job cannot download the archives of the first run. It signs a new image only if the version has no image tag yet.
+
+| Failed job | What users see | What the repeated run does |
+|------------|----------------|----------------------------|
+| **Check the tagged commit**, **Build release archives** | Nothing new | Starts again from that job |
+| **Build and push runtime image** | No new version. The registry can hold an image without a tag, and its signature under a tag `sha256-<digest>`. | Builds, pushes and signs a new image. The old one stays until you delete it. |
+| **Publish GitHub release** | Nothing new. A draft can exist. | Uploads the files to the draft again and publishes it |
+| **Add the image tags** | The release, and some or none of the image tags | Adds the missing tags to the same image |
+
+If the job reports that a version is public with another digest, or that a public release has other files, do not delete them. Publish a new version.
 
 The workflow also publishes neither image nor release if the tag's changelog section is missing or empty. Tags with a hyphen publish a prerelease. Asset names and verification commands are in [Deployment](deployment.md#releases).
 
-Pull request preflight checks packaging fixtures once and verifies real archives in two parallel target groups (archives, checksums, executables, README and target-specific licenses). **Check release archives** verifies that both manifests cover every command and target exactly once, covering additions, renames, deletions and uncertain changes to packaged inputs such as migrations and license notices.
+Pull request preflight checks packaging fixtures once and verifies real archives in two parallel target groups (archives, checksums, executables, README and target-specific licenses). **Check release archives** verifies that both manifests cover every command and target exactly once, covering additions, renames, deletions and uncertain changes to packaged inputs such as migrations and license notices. **Check image tags** pushes a small image by its digest to a registry on the runner and adds the tags with the script of the release.
 
 Check packaging locally without publishing (append matching `os/arch` arguments to both archive commands for a subset; a version tag uses the full target set):
 
@@ -330,6 +347,7 @@ bash .github/scripts/release-test.sh
 dist=$(mktemp -d)
 .github/scripts/build-release.sh v0.0.0-check "$dist"
 .github/scripts/check-release.sh archives v0.0.0-check "$dist"
+.github/scripts/image-tags-test.sh # needs Docker on Linux
 actionlint .github/workflows/release.yml .github/workflows/release-check.yml
 ```
 

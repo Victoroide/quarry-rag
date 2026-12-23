@@ -513,10 +513,11 @@ func TestReleasePublishesOnlyAfterTheCommitCheck(t *testing.T) {
 	build := map[string]any{"contents": "read", "id-token": "write", "attestations": "write"}
 	image := map[string]any{"contents": "read", "id-token": "write", "attestations": "write", "packages": "write"}
 	for name, permissions := range map[string]map[string]any{
-		gate:       {"contents": "read", "checks": "read", "pull-requests": "read"},
-		"archives": build,
-		"image":    image,
-		"publish":  {"contents": "write"},
+		gate:         {"contents": "read", "checks": "read", "pull-requests": "read"},
+		"archives":   build,
+		"image":      image,
+		"publish":    {"contents": "write"},
+		"image-tags": {"contents": "read", "packages": "write"},
 	} {
 		require.Equal(t, permissions, workflowJob(t, workflow, name)["permissions"], name)
 	}
@@ -540,7 +541,7 @@ func TestReleasePublishesOnlyAfterTheCommitCheck(t *testing.T) {
 
 	jobs, ok := workflow["jobs"].(map[string]any)
 	require.True(t, ok)
-	require.Len(t, jobs, 4)
+	require.Len(t, jobs, 5)
 	var reaches func(name string) bool
 	reaches = func(name string) bool {
 		if name == gate {
@@ -556,6 +557,10 @@ func TestReleasePublishesOnlyAfterTheCommitCheck(t *testing.T) {
 	for name := range jobs {
 		require.True(t, reaches(name), "job %s does not wait for the commit check", name)
 		require.NotContains(t, workflowJob(t, workflow, name), "if", "a condition can run job %s after a failed check", name)
+		require.NotContains(t, workflowJob(t, workflow, name), "continue-on-error", "job %s hides a failure from the next job", name)
+		for _, step := range workflowSteps(t, workflowJob(t, workflow, name)) {
+			require.NotContains(t, step, "continue-on-error", "job %s hides the failure of a step", name)
+		}
 	}
 }
 
@@ -671,4 +676,6 @@ func TestReleaseScriptsRunOnTheNewestRelease(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, script, `.github/scripts/check-tagged-commit.sh "$GITHUB_REPOSITORY" "$tag" "$commit"`)
 	require.Contains(t, script, `.github/scripts/newest-version.sh "$GITHUB_REPOSITORY" "$tag"`)
+	require.Contains(t, script, `.github/scripts/image-tags.sh find "$image" "$tag"`)
+	require.Contains(t, script, `.github/scripts/image-tags.sh find "$image" "$RELEASE_CHECK_TAG"`)
 }
