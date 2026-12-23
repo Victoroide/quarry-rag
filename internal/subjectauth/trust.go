@@ -53,7 +53,7 @@ func (f *trustFile) load(now func() time.Time) (trustSnapshot, error) {
 	f.mu.Lock()
 	if f.transitionInProgress {
 		f.mu.Unlock()
-		return trustSnapshot{}, ErrAuthorityUnavailable
+		return trustSnapshot{}, errTrustChanging
 	}
 	generation := f.generation
 	f.mu.Unlock()
@@ -64,7 +64,7 @@ func (f *trustFile) load(now func() time.Time) (trustSnapshot, error) {
 	// A completed transition also invalidates samples taken before it began.
 	if f.transitionInProgress || generation != f.generation {
 		f.mu.Unlock()
-		return trustSnapshot{}, ErrAuthorityUnavailable
+		return trustSnapshot{}, errTrustChanging
 	}
 	if err != nil {
 		return f.failUnavailableLocked()
@@ -113,7 +113,7 @@ func (f *trustFile) loadTransition(now func() time.Time, last trustSnapshot) (tr
 		return f.failUnavailableLocked()
 	}
 	if current.digest != candidate.digest {
-		return trustSnapshot{}, ErrAuthorityUnavailable
+		return trustSnapshot{}, errTrustChanging
 	}
 	return f.publishFresh(now, current)
 }

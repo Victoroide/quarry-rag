@@ -348,6 +348,9 @@ func scopedDeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, ob
 		}
 		entered, err := runDeleteWriter(ctx, cs, domain.WriterOperationDelete, writerDeleteTarget(canonical, incarnation),
 			func(ctx context.Context) error {
+				if refusal := checkTrust(subject, now); refusal != nil {
+					return refusal
+				}
 				return cleanup.RemoveScoped(ctx, deleter, pcDriver, objects, options.targets, subject.Principal,
 					subject.ExpiresAt, domain.DocumentID(canonical), incarnation)
 			})
@@ -359,6 +362,10 @@ func scopedDeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, ob
 			}
 			recordSecurityAuditBestEffort(ctx, options.audit, &subject, nil, "document_delete", "error", "writer_gate_unavailable", canonical, incarnation)
 			writeDeleteGateError(ctx, w, canonical, err)
+			return
+		}
+		if refusal, ok := errors.AsType[*trustRefusal](err); ok {
+			refusal.refuse(ctx, w, options.audit, &subject, "document_delete", canonical, incarnation)
 			return
 		}
 		if errors.Is(err, cleanup.ErrScopedDeletionCanceled) {

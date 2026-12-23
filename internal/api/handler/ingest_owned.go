@@ -55,7 +55,7 @@ func ownedIngestHandler(wk *worker.Worker, cs domain.ChunkStore, s3Client Object
 			fixtureUnavailable(r.Context(), rw)
 			return
 		}
-		ingest := ownedIngest{store: store, cs: cs, wk: wk, s3: s3Client, maxUpload: maxUploadBytes, opts: opts, principal: subject.Principal, validUntil: subject.ExpiresAt}
+		ingest := ownedIngest{store: store, cs: cs, wk: wk, s3: s3Client, maxUpload: maxUploadBytes, opts: opts, principal: subject.Principal, validUntil: subject.ExpiresAt, recheckTrust: subject.RecheckTrust}
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err == nil && mediaType == "multipart/form-data" {
 			ingest.file(rw, r)
@@ -74,13 +74,24 @@ type ownedIngest struct {
 	opts       ingestOptions
 	principal  domain.Principal
 	validUntil time.Time
+	// recheckTrust confirms the signing key is still trusted. It may be nil.
+	recheckTrust func() error
 }
 
-// authorize decides, before any extraction or external write, whether the
-// principal may use the supplied identity. An identity the principal cannot use
-// receives one answer whatever the reason.
 func (o ownedIngest) auditSubject() *middleware.VerifiedSubject {
-	return &middleware.VerifiedSubject{Principal: o.principal, ExpiresAt: o.validUntil}
+	return &middleware.VerifiedSubject{Principal: o.principal, ExpiresAt: o.validUntil, RecheckTrust: o.recheckTrust}
+}
+
+// trusted reports whether the signing key is still trusted. Otherwise it records
+// the refusal and writes the answer.
+func (o ownedIngest) trusted(rw http.ResponseWriter, r *http.Request, docID string) bool {
+	subject := o.auditSubject()
+	refusal := checkTrust(*subject, time.Now)
+	if refusal == nil {
+		return true
+	}
+	refusal.refuse(r.Context(), rw, o.opts.audit, subject, "ingest", docID, "")
+	return false
 }
 
 // acceptAudit maps a durable acceptance decision to the audit pair of the
@@ -133,6 +144,9 @@ func (o ownedIngest) expired(rw http.ResponseWriter, r *http.Request, docID stri
 	return true
 }
 
+// authorize decides, before any extraction or external write, whether the
+// principal may use the supplied identity. An identity the principal cannot use
+// receives one answer whatever the reason. The trust check comes last.
 func (o ownedIngest) authorize(rw http.ResponseWriter, r *http.Request, collection, supplied string) (domain.OwnedTarget, *domain.OwnerBinding, bool) {
 	target, err := o.store.AuthorizeOwnedIngest(r.Context(), o.principal, collection, domain.DocumentID(supplied))
 	if err != nil {
@@ -153,6 +167,9 @@ func (o ownedIngest) authorize(rw http.ResponseWriter, r *http.Request, collecti
 		target.Decision != domain.OwnedNew && (supplied == "" || target.Incarnation == ""):
 		recordSecurityAuditBestEffort(r.Context(), o.opts.audit, o.auditSubject(), nil, "ingest", "deny", "not_found", supplied, "")
 		writeJSONError(r.Context(), rw, http.StatusNotFound, "not_found", "document not found")
+		return target, nil, false
+	}
+	if !o.trusted(rw, r, supplied) {
 		return target, nil, false
 	}
 	incarnation := target.Incarnation
@@ -433,9 +450,12 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		acceptReq.SourceUpload = written.link
 	}
 	held := &heldResponse{ResponseWriter: rw}
-	outcome, acceptErr := acceptIngest(held, r, o.wk, o.cs, acceptReq)
-	ownedOutcomeUnresolved(held, r, outcome)
-	o.recordAcceptFailure(r.Context(), outcome, acceptErr, docID)
+	outcome, acceptErr := domain.AcceptUnauthorized, error(nil)
+	if o.trusted(held, r, docID) {
+		outcome, acceptErr = acceptIngest(held, r, o.wk, o.cs, acceptReq)
+		ownedOutcomeUnresolved(held, r, outcome)
+		o.recordAcceptFailure(r.Context(), outcome, acceptErr, docID)
+	}
 	unused := acceptReq.Document.S3Key != nil && written.link == nil && outcome != domain.AcceptAccepted
 	held.send(r.Context(), unused)
 	if unused {
@@ -445,8 +465,12 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 
 // acceptExisting retries the caller's document without writing an object. The
 // store can request the legacy parser fingerprint after confirming ownership
-// and create permission. The second acceptance checks both again.
+// and create permission. The second acceptance checks both again. Extraction
+// precedes each acceptance, so the trust check is repeated for each.
 func (o ownedIngest) acceptExisting(rw http.ResponseWriter, r *http.Request, file []byte, req domain.AcceptRequest) {
+	if !o.trusted(rw, r, string(req.Document.ID)) {
+		return
+	}
 	outcome, acceptErr := acceptIngest(rw, r, o.wk, o.cs, req)
 	if outcome == domain.AcceptNeedsPDFText && req.PDF != nil {
 		text, err := o.opts.extract(r.Context(), extractor.FileTypePDF, file)
@@ -462,6 +486,9 @@ func (o ownedIngest) acceptExisting(rw http.ResponseWriter, r *http.Request, fil
 			return
 		}
 		req.LegacyParserFingerprint = chunker.ScopedFingerprint(req.Collection, strings.ReplaceAll(text, "\x00", ""))
+		if !o.trusted(rw, r, string(req.Document.ID)) {
+			return
+		}
 		outcome, acceptErr = acceptIngest(rw, r, o.wk, o.cs, req)
 	}
 	ownedOutcomeUnresolved(rw, r, outcome)

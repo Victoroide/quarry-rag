@@ -162,6 +162,12 @@ func scopedFileHandler(cs domain.ChunkStore, signer FileSigner, opts fileOptions
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to look up document")
 			return
 		}
+		// The store has released its transaction, so this check can wait for a
+		// trust change without holding a database connection.
+		if refusal := checkTrust(subject, now); refusal != nil {
+			refusal.refuse(r.Context(), w, opts.audit, &subject, "file_sign", parsedID.String(), "")
+			return
+		}
 		if !res.Active {
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "file_sign", "deny", "access_denied", parsedID.String(), "")
 			writeJSONError(r.Context(), w, http.StatusForbidden, "forbidden", "access denied")

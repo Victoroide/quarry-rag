@@ -2,10 +2,12 @@
 package subjectauth
 
 import (
+	"context"
 	"crypto/rsa"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -18,6 +20,11 @@ const (
 	maxIdentityBytes = 1024 // Matches the grant catalog issuer and subject columns.
 	maxClockSkew     = 30 * time.Second
 	maxTokenLifetime = 5 * time.Minute
+
+	// A trust change includes one audit record, which the service limits to two
+	// seconds, and two more reads of the file.
+	trustChangeWait = 3 * time.Second
+	trustChangePoll = 10 * time.Millisecond
 )
 
 // ErrInvalidCredential indicates that the supplied access token failed verification.
@@ -25,6 +32,10 @@ var ErrInvalidCredential = errors.New("invalid subject credential")
 
 // ErrAuthorityUnavailable indicates that local trust data cannot be used.
 var ErrAuthorityUnavailable = errors.New("subject authority unavailable")
+
+// errTrustChanging indicates that another caller is publishing new trust data,
+// so the same check can succeed a moment later.
+var errTrustChanging = fmt.Errorf("%w: trust data is changing", ErrAuthorityUnavailable)
 
 // Identity is the verified issuer, foreign subject and exact expiry used to look
 // up the internal request principal. It must never be logged or sent to callers.
@@ -126,6 +137,33 @@ func (v *Verifier) CheckTrust(identity Identity) error {
 		return ErrInvalidCredential
 	}
 	return nil
+}
+
+// RecheckTrust is CheckTrust for a request that is already running. While
+// another caller publishes new trust data, it waits for the result for a limited
+// time, so replacing the file does not interrupt a request whose key stays in it.
+// A check that becomes the publisher itself also takes the time of its own audit
+// record.
+func (v *Verifier) RecheckTrust(ctx context.Context, identity Identity) error {
+	err := v.CheckTrust(identity)
+	if !errors.Is(err, errTrustChanging) {
+		return err
+	}
+	limit := time.NewTimer(trustChangeWait)
+	defer limit.Stop()
+	poll := time.NewTicker(trustChangePoll)
+	defer poll.Stop()
+	for errors.Is(err, errTrustChanging) {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-limit.C:
+			return err
+		case <-poll.C:
+			err = v.CheckTrust(identity)
+		}
+	}
+	return err
 }
 
 func accessTokenKey(raw []byte) (string, bool) {

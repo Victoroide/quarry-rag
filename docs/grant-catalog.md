@@ -27,6 +27,8 @@ In `AUTHZ_MODE=grants`, all six data routes (`POST /ingest`, `POST /query`, `GET
 - Rotate by atomically replacing the file on each replica: include both keys during overlap, then remove the retired key.
 - Each trust check enforces the file policy and hashes the bytes it reads; a stalled filesystem read can delay its caller while unchanged trust checks proceed independently.
 - Each replica serializes a trust change through a candidate reread, a successful `trust_key_load` allow audit, and a final reread of the same unexpired bytes before use.
+- A running request checks its key again before each inventory page, status answer, signed file address, accepted upload, deletion and query disclosure. A removed key ends it with `401` and unavailable trust data with `503`; a listing that has started ends as described in [GET /documents](api.md#get-documents).
+- While another request publishes a trust change, this check waits up to three seconds for the result, so a rotation with overlap does not interrupt running requests. A check that then publishes the change itself also waits for its audit record, at most two seconds.
 - Replicas can share the same trust files and audit schema during an upgrade; roll back only to a build that audits trust changes before publishing them.
 
 ### Gate responses

@@ -32,7 +32,8 @@ type VerifiedSubject struct {
 	Principal domain.Principal
 	ExpiresAt time.Time
 	// RecheckTrust, when set, confirms the signing key is still trusted. A
-	// long-running request calls it at every disclosure boundary. The error is
+	// long-running request calls it at every disclosure boundary and directly
+	// before it accepts or deletes a document. The error is
 	// subjectauth.ErrAuthorityUnavailable when trust data cannot be used.
 	RecheckTrust func() error
 }
@@ -115,7 +116,7 @@ func RequireSubjectWithAudit(tokens []string, verifier *subjectauth.Verifier, re
 			auditTimeout = min(auditTimeout, failedLookupTimeout-time.Since(lookupStart))
 		}
 		subject := VerifiedSubject{Principal: principal, ExpiresAt: identity.ExpiresAt,
-			RecheckTrust: func() error { return verifier.CheckTrust(identity) }}
+			RecheckTrust: func() error { return verifier.RecheckTrust(ctx, identity) }}
 		if !subject.ValidAt(time.Now()) {
 			recordSubjectAuditWithin(r.Context(), auditTimeout, auditor, principal.TenantID, principal.ID, "deny", "credential_expired")
 			subjectUnauthorized(w)

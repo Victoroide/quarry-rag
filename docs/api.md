@@ -713,7 +713,7 @@ Optional query parameters:
 
 Without pagination parameters, PostgreSQL streams the full listing without buffering every row. The response writes `documents` before `count`; an empty listing is `{"documents":[],"count":0}`. If a stream fails after it begins, its JSON is incomplete; discard the partial result and retry. Stores without summary support retain the reference listing and return an empty array when no documents exist.
 
-In grants mode, a changed caller policy refreshes a paginated result before release. An inactive principal receives `403` before any rows are sent, and four consecutive policy mismatches return `503` before the response starts. After a stream starts with `200`, a later batch that observes a policy change or inactive principal ends the response with partial JSON and no final `count`. Unrelated policy commits do not cause retries.
+In grants mode, a changed caller policy refreshes a paginated result before release. An inactive principal receives `403` before any rows are sent, and four consecutive policy mismatches return `503` before the response starts. After a stream starts with `200`, a later batch that observes a policy change, an inactive principal or a credential that is no longer valid ends the response with partial JSON and no final `count`. Unrelated policy commits do not cause retries.
 
 Response fields (200 OK):
 
@@ -769,6 +769,7 @@ Error Status Codes:
 | `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
 | `500 Internal Server Error` | `internal` | Database query failure |
 | `503 Service Unavailable` | `unavailable` | The requested summary projection is unavailable, or the caller's policy changes across four consecutive grants-mode rechecks |
+| `503 Service Unavailable` | `unavailable` | Grants mode cannot check the authorization: `authorization unavailable` |
 
 Example:
 
@@ -807,6 +808,7 @@ Use `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_co
 | `404 Not Found` | `not_found` | The document does not exist or its [deletion](#checkpointed-deletion) has begun |
 | `500 Internal Server Error` | `internal` | Database lookup failure |
 | `503 Service Unavailable` | `unavailable` | The requested summary projection is unavailable, or the caller's policy changes across four consecutive grants-mode rechecks |
+| `503 Service Unavailable` | `unavailable` | Grants mode cannot check the authorization: `authorization unavailable` |
 
 ---
 
@@ -837,7 +839,7 @@ Error Status Codes:
 | `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
 | `404 Not Found` | `not_found` | S3 storage is disabled, the requested document has no stored object key, or its [deletion](#checkpointed-deletion) has begun |
 | `500 Internal Server Error` | `internal` | Database lookup failure or error generating presigned URL |
-| `503 Service Unavailable` | `unavailable` | Grants mode cannot check the authorization or sign the URL: `document file access is unavailable` or `file signing is unavailable` |
+| `503 Service Unavailable` | `unavailable` | Grants mode cannot check the authorization or sign the URL: `authorization unavailable`, `document file access is unavailable` or `file signing is unavailable` |
 
 Example:
 

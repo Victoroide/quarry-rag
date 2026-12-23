@@ -159,8 +159,11 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 			return
 		}
 		docIncarnation := summary.Document.Incarnation
-		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_status", "authorized", id.String(), docIncarnation) ||
-			refuseExpired(w, r, opts.audit, subject, now(), "document_status", id.String()) {
+		if !requireAuditedAllow(r.Context(), w, opts.audit, &subject, &rev, "document_status", "authorized", id.String(), docIncarnation) {
+			return
+		}
+		if refusal := checkTrust(subject, now); refusal != nil {
+			refusal.refuse(r.Context(), w, opts.audit, &subject, "document_status", id.String(), "")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
