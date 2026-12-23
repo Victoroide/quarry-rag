@@ -141,18 +141,26 @@ func (text *docxText) addBytes(n int) error {
 	return checkTextLimit(text.textBytes)
 }
 
-func (text *docxText) addParagraph(value, label string, cell docxCell) error {
+// addParagraph adds a paragraph with its number. The number does not count as
+// readable text.
+func (text *docxText) addParagraph(number, value, label string, cell docxCell) error {
 	separator := ""
 	if len(text.paragraphs) > 0 {
 		separator = docxParagraphBreak
 		if label == "" && cell.row != 0 && cell.row == text.last.row && cell.cell != text.last.cell {
 			separator = "\t"
 		}
+	}
+	if text.readableBytes > 0 && value != "" {
 		// The readable-text threshold counts one byte per boundary.
 		text.readableBytes++
 	}
 	if label != "" {
 		separator += label + "\n"
+	}
+	separator += number
+	if number != "" && value != "" {
+		separator += " "
 	}
 	if err := text.addBytes(len(separator)); err != nil {
 		return err
@@ -288,7 +296,8 @@ func isDOCXRun(name xml.Name) bool {
 // set off the baseline, such as a numerator or a script, lies between them. A
 // paragraph that continues one whose mark was deleted starts with the tail of
 // that text, so the same rule applies across the joined mark. align is the
-// vertical alignment of its last visible text.
+// vertical alignment of its last visible text. style and number are the paragraph
+// style and the numbering properties set on the paragraph itself.
 type docxParagraph struct {
 	text       *strings.Builder
 	joinNext   bool
@@ -297,6 +306,9 @@ type docxParagraph struct {
 	flow       int
 	carry      docxTail
 	align      wordAlign
+	style      string
+	number     docxNumberProperties
+	mark       docxRunState // Of the paragraph mark.
 }
 
 // docxTail is what a paragraph inherits from the text it continues: the last
@@ -356,9 +368,19 @@ type docxStoryParser struct {
 	// paragraph hides text, runs the state of the open run, and runProperties the
 	// depth of that run's open properties, or zero.
 	styles        *docxStyles
+	numbering     *docxNumbering
+	counts        []*docxNumberCounts // Of the open stories, the innermost last.
+	cells         [maxDOCXXMLDepth]docxCellNumber
 	styleHides    [maxDOCXXMLDepth]bool
 	runs          [maxDOCXXMLDepth]docxRunState
 	runProperties int
+}
+
+// docxCellNumber is what an open table cell shows when it holds nothing but numbers:
+// the number of its first paragraph. start is the count of paragraphs written before it.
+type docxCellNumber struct {
+	number string
+	start  int
 }
 
 // docxRunState holds the properties of an open run that change the extracted text.
@@ -411,7 +433,7 @@ func (p *docxPackage) readStory(ctx context.Context, name, root, label string, r
 	if part == nil {
 		return fmt.Errorf("missing DOCX part %q", name)
 	}
-	parser := docxStoryParser{root: root, label: label, refs: refs, text: text, capture: capture, styles: &p.styles}
+	parser := docxStoryParser{root: root, label: label, refs: refs, text: text, capture: capture, styles: &p.styles, numbering: &p.numbering, counts: []*docxNumberCounts{p.storyCounts(root)}}
 	markup := docxMarkup{visit: parser.visit}
 	return readDOCXPart(part, &p.work, maxDocumentXMLBytes, func(r io.Reader) error {
 		return readDOCXXML(ctx, r, root, func(namespace string) bool {
@@ -428,8 +450,8 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 				p.refs.collectNote(element, p.elements[depth-2], docxDeletedNote)
 				p.elements[depth-1] = element.Name
 			}
-			if p.skipProperties && depth == p.skipDepth+1 && (docxElementIs(element.Name, "del") || docxElementIs(element.Name, "moveFrom")) {
-				p.paragraphs[len(p.paragraphs)-1].joinNext = true
+			if p.skipProperties && depth == p.skipDepth+1 && isDOCXWordNamespace(element.Name.Space) {
+				p.markProperty(element)
 			}
 		case xml.EndElement:
 			if depth == p.skipDepth {
@@ -459,7 +481,16 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 			if err := p.flushJoin(depth); err != nil {
 				return err
 			}
+			if p.counts[len(p.counts)-1].depth == depth {
+				p.counts = p.counts[:len(p.counts)-1]
+			}
+			if cell := p.cells[depth-1]; docxElementIs(element.Name, "tc") && cell.number != "" && cell.start == len(p.text.paragraphs) {
+				err := p.text.addParagraph(cell.number, "", p.label, p.contexts[depth-1])
+				p.label = ""
+				return err
+			}
 			if docxElementIs(element.Name, "p") {
+				p.paragraphs[len(p.paragraphs)-1].mark.styleHides = p.styleHides[depth-1]
 				return p.finishParagraph(p.flowDepths[depth-1])
 			}
 		}
@@ -510,7 +541,7 @@ func (p *docxStoryParser) finishParagraph(flowDepth int) error {
 		return nil
 	}
 	delete(p.joins, flowDepth)
-	return p.emitParagraph(paragraph.text, paragraph.cell)
+	return p.emitParagraph(paragraph)
 }
 
 func (p *docxStoryParser) flushJoin(flowDepth int) error {
@@ -526,17 +557,54 @@ func (p *docxStoryParser) flushJoin(flowDepth int) error {
 			p.paragraphs[i].carry = docxTail{}
 		}
 	}
-	return p.emitParagraph(joined.text, joined.cell)
+	return p.emitParagraph(joined)
 }
 
-func (p *docxStoryParser) emitParagraph(paragraph *strings.Builder, cell docxCell) error {
-	value := strings.TrimSpace(paragraph.String())
+// emitParagraph writes a paragraph with its number. A paragraph without text counts,
+// but its number is written only when it is all that its table cell holds, such as the
+// number of a row.
+func (p *docxStoryParser) emitParagraph(paragraph docxParagraph) error {
+	value := strings.TrimSpace(paragraph.text.String())
+	number := ""
+	// Word shows no paragraph for a deleted or hidden mark without other text.
+	if value != "" || !paragraph.joinNext && !paragraph.mark.isHidden() {
+		number = p.countParagraph(paragraph)
+	}
 	if value == "" {
+		if cell := &p.cells[paragraph.flow-1]; cell.number == "" {
+			cell.number = number
+		}
 		return nil
 	}
-	err := p.text.addParagraph(value, p.label, cell)
+	err := p.text.addParagraph(number, value, p.label, paragraph.cell)
 	p.label = ""
 	return err
+}
+
+// countParagraph counts a numbered paragraph and returns its number.
+func (p *docxStoryParser) countParagraph(paragraph docxParagraph) string {
+	if len(p.numbering.instances) == 0 {
+		return ""
+	}
+	number := p.numbering.resolve(p.styles, paragraph.style, paragraph.number)
+	if number.id == 0 || p.numbering.level(number.id, number.level) == nil {
+		return ""
+	}
+	counts := p.counts[len(p.counts)-1].next(p.numbering, number.id, number.level)
+	return p.numbering.text(number.id, number.level, counts)
+}
+
+// markProperty reads a property of the mark of the open paragraph.
+func (p *docxStoryParser) markProperty(element xml.StartElement) {
+	paragraph := &p.paragraphs[len(p.paragraphs)-1]
+	switch element.Name.Local {
+	case "del", "moveFrom":
+		paragraph.joinNext = true
+	case "vanish":
+		paragraph.mark.hidden = docxToggleValue(element, "val")
+	case "rStyle":
+		paragraph.mark.runStyleHides = p.styles.hides("character", docxAttr(element, "val", isDOCXWordNamespace))
+	}
 }
 
 func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
@@ -602,6 +670,10 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 					return err
 				}
 				flowDepth = depth
+				p.cells[depth-1] = docxCellNumber{start: len(p.text.paragraphs)}
+				if element.Name.Local == "txbxContent" {
+					p.counts = append(p.counts, &docxNumberCounts{depth: depth})
+				}
 			}
 		}
 		p.flowDepths[depth-1] = flowDepth
@@ -688,10 +760,19 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	switch element.Name.Local {
 	case "p":
 		paragraph := docxParagraph{text: &strings.Builder{}, cell: p.contexts[depth-1], flow: p.flowDepths[depth-1]}
+		paragraph.mark = docxRunState{documentHides: p.styles.defaults, runStyleHides: p.styles.defaults}
 		if joined, ok := p.joins[paragraph.flow]; ok {
 			paragraph.carry = joined.carry
 		}
 		p.paragraphs = append(p.paragraphs, paragraph)
+	case "pStyle":
+		if docxElementIs(parent, "pPr") && docxElementIs(grandparent, "p") {
+			p.paragraphs[len(p.paragraphs)-1].style = docxAttr(element, "val", isDOCXWordNamespace)
+		}
+	case "numId", "ilvl":
+		if docxElementIs(parent, "numPr") && docxElementIs(grandparent, "pPr") && docxElementIs(p.elements[depth-4], "p") {
+			p.paragraphs[len(p.paragraphs)-1].number.set(element)
+		}
 	case "t":
 		if len(p.paragraphs) > 0 && isDOCXRun(parent) {
 			p.textDepth = depth

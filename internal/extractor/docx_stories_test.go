@@ -266,6 +266,9 @@ func FuzzDOCXStories(f *testing.F) {
 		`<w:ins w:id="2" w:author="a"><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:noBreakHyphen/><w:t>1</w:t></w:r></w:ins><w:r><w:t>2019 and H</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t>O</w:t></w:r></w:p>` +
 		`<w:p><w:pPr><w:rPr><w:del w:id="3" w:author="a"/></w:rPr></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>1</w:t></w:r></w:p><w:p><w:r><w:t>2 more</w:t></w:r></w:p>`
 	f.Add(docxtest.Relationships(), docxtest.Relationships(), docxtest.Document(docxWordNamespace, testDOCXOfficeNS, scripts), "<comments/>")
+	f.Add(docxtest.Relationships(), docxtest.Relationships(docxtest.Relationship(testDOCXOfficeNS, "numbering", "n", "../stories/discussion.xml")),
+		docxtest.Document(docxWordNamespace, testDOCXOfficeNS, docxItem("1", "0", "Scope of the agreement")+docxItem("2", "1", "Limits")+docxTableXML(docxRowXML(docxCellXML(docxItem("2", "2", ""))))),
+		docxtest.Story(docxWordNamespace, "numbering", docxClauses("0")+docxInstanceXML("1", "0", "")+docxInstanceXML("2", "0", docxStartXML("1", "5"))))
 	profile := storyProfile(f, "body,footnotes,endnotes,headers,footers,comments")
 	f.Fuzz(func(t *testing.T, root, relationships, main, story string) {
 		if len(root)+len(relationships)+len(main)+len(story) > 16<<10 {

@@ -24,13 +24,17 @@ const (
 var docxPackageNamespace = wordprocessingml.PackageRelationships
 
 type docxPackage struct {
-	parts  map[string]*zip.File
-	work   uint64
-	styles docxStyles
+	parts     map[string]*zip.File
+	work      uint64
+	styles    docxStyles
+	numbering docxNumbering
+	counts    map[string]*docxNumberCounts // Of each story, by the name of its root.
+
+	withoutNumbers bool
 }
 
 func newDOCXPackage(zr *zip.Reader) *docxPackage {
-	pkg := &docxPackage{parts: make(map[string]*zip.File, len(zr.File))}
+	pkg := &docxPackage{parts: make(map[string]*zip.File, len(zr.File)), counts: make(map[string]*docxNumberCounts)}
 	for _, part := range zr.File {
 		name := strings.ToLower(part.Name)
 		if _, exists := pkg.parts[name]; exists {

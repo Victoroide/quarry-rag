@@ -82,6 +82,12 @@ func (e *docxExtractor) Extract(ctx context.Context, r io.Reader) (string, error
 	pkg := newDOCXPackage(zr)
 	pkg.work = docxDetectionWork(ctx)
 	text, err := e.extractPackage(ctx, pkg)
+	if errors.Is(err, ErrContentTooLarge) && len(pkg.numbering.instances) > 0 {
+		// A text that only its numbers make too long is read again without them.
+		pkg = newDOCXPackage(zr)
+		pkg.work, pkg.withoutNumbers = docxDetectionWork(ctx), true
+		text, err = e.extractPackage(ctx, pkg)
+	}
 	if err != nil {
 		return "", fmt.Errorf("extractor: docx: %w", err)
 	}
@@ -100,6 +106,9 @@ func (e *docxExtractor) extractPackage(ctx context.Context, pkg *docxPackage) (s
 	relationships, relationshipErr := pkg.relationships(ctx, docxRelationshipsName(main))
 	if relationshipErr == nil {
 		if err := pkg.readStyles(ctx, main, relationships); err != nil {
+			return "", err
+		}
+		if err := pkg.readNumbering(ctx, main, relationships); err != nil {
 			return "", err
 		}
 	}
