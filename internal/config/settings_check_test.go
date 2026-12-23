@@ -61,6 +61,7 @@ func requireStops(t *testing.T, env map[string]string, setting, accepts string) 
 func TestMalformedValueNamesWhatTheSettingAccepts(t *testing.T) {
 	for _, tc := range []struct{ setting, accepts string }{
 		{"GO_RAG_FAKE_MODE", "true or false"},
+		{"EMBEDDING_MODEL_CHECK", "true or false"},
 		{"EXTRACT_ISOLATION", "true or false"},
 		{"OTEL_SDK_DISABLED", "true or false"},
 		{"WORKER_QUEUE_SIZE", "a whole number"},

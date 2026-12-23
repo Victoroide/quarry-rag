@@ -46,6 +46,7 @@ func TestFatalErrorForTelemetryStages(t *testing.T) {
 		{fatalReranker, "startup: reranker"},
 		{fatalHostname, "startup: hostname"},
 		{fatalOCR, "startup: ocr"},
+		{fatalEmbeddingModel, "startup: embedding model"},
 		{fatalAPIListen, "server: listen"},
 		{fatalMetricsListen, "metrics: listen"},
 		{fatalMCPListen, "mcp: listen"},
