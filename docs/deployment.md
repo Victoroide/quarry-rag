@@ -385,7 +385,7 @@ Stop clients from sending options that the older release does not know. Then fol
 
 ### Documents stored before
 
-An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)).
+An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)). The new upload brings its own metadata, so first read the [stored metadata](api.md#document-metadata) if it was [changed](api.md#patch-documentsdoc_id) after the upload.
 
 A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. If you want the new size for them too, replace the documents whose [`created_at`](api.md#get-documents) is before the change. Once a [vector profile](development.md#vector-reindex-scriptsreindex) is recorded, by a reindex or an attestation, these settings are fixed: a server with other values does not start.
 
@@ -430,7 +430,7 @@ In grants mode, a principal that uploads alone can use every slot. As soon as a 
 - With the default of 2, each principal uploads one file at a time on that replica. With 1, all principals share the only slot.
 - Uploads that already run keep their slots. Further uploads wait up to `EXTRACT_QUEUE_TIMEOUT` and then receive `busy`.
 
-JSON ingestion has a fixed limit in each replica: [64 MiB for complete requests](api.md#post-ingest). Requests that are still arriving or waiting for that room come on top, with up to 3 MB each. Limit the connections to a replica in your reverse proxy, and add both amounts to `base` in the [container memory](#document-extraction-processes).
+JSON ingestion and metadata changes share a fixed limit in each replica: [64 MiB for complete requests](api.md#post-ingest). Requests that are still arriving or waiting for that room come on top, with up to 3 MB each. Limit the connections to a replica in your reverse proxy, and add both amounts to `base` in the [container memory](#document-extraction-processes).
 
 For a shared concurrent-request quota, the largest per-replica cap is:
 

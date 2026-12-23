@@ -4,7 +4,7 @@ The grant catalog stages tenant-bound access in the metadata database. Ownership
 
 ## Subject identity
 
-In `AUTHZ_MODE=grants`, all six data routes (`POST /ingest`, `POST /query`, `GET /documents`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/file`, and `DELETE /documents/{doc_id}`) enforce the subject verifier. Each request must send one valid `X-Service-Token` and one `Authorization` bearer header, each carrying a single credential. See [Authentication](api.md#authentication) for route and `AUTHZ_MODE=service` behavior.
+In `AUTHZ_MODE=grants`, all seven data routes (`POST /ingest`, `POST /query`, `GET /documents`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/file`, `PATCH /documents/{doc_id}`, and `DELETE /documents/{doc_id}`) enforce the subject verifier. Each request must send one valid `X-Service-Token` and one `Authorization` bearer header, each carrying a single credential. See [Authentication](api.md#authentication) for route and `AUTHZ_MODE=service` behavior.
 
 ### Access token
 
@@ -490,7 +490,7 @@ To shorten a slow search, reduce what it ranks. A [document set](#create-a-set) 
 
 ## Assign historical documents
 
-Assigning an existing document keeps its stored identity policy, so a historical retry never registers a shared match once assigned. Ownership starts unreadable and is published only by [scoped backfill](development.md#scoped-metadata-backfill) after verifying current chunks and vectors. Refresh the assignment if a bound property changes, verify again if chunks change, and wait for outstanding vector mutations to settle before publishing readiness. Vectors require a validated tenant and incarnation, including vectors in legacy namespaces.
+Assigning an existing document keeps its stored identity policy, so a historical retry never registers a shared match once assigned. Ownership starts unreadable and is published only by [scoped backfill](development.md#scoped-metadata-backfill) after verifying current chunks and vectors. Refresh the assignment if a bound property changes, which includes a [metadata change](api.md#patch-documentsdoc_id) before readiness is published, verify again if chunks change, and wait for outstanding vector mutations to settle before publishing readiness. Vectors require a validated tenant and incarnation, including vectors in legacy namespaces.
 
 ## Prepare a batch
 
