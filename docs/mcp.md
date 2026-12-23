@@ -52,10 +52,10 @@ For a deployment that uses delegated credentials (including `AUTHZ_MODE=grants`)
 | Tool | Input | Output |
 |---|---|---|
 | `quarry_delete_document` | Document ID and optional `incarnation` | Deletion result and document ID |
-| `quarry_get_document` | Document ID and optional `include_incarnation`, `include_index_visibility`, `include_pdf_coverage` and `include_metadata` | Document summary including collection and ingestion status, with `incarnation` and [metadata](api.md#document-metadata) when requested |
+| `quarry_get_document` | Document ID and optional `include_extraction`, `include_incarnation`, `include_index_visibility`, `include_pdf_coverage` and `include_metadata` | Document summary including collection and ingestion status, with `incarnation` and [metadata](api.md#document-metadata) when requested |
 | `quarry_ingest_file` | Local path, optional collection, document type, ID and metadata | Document ID and acceptance status |
 | `quarry_ingest_text` | Content, optional collection, document type, ID and metadata | Document ID and acceptance status |
-| `quarry_list_documents` | Optional collection, page limit, continuation cursor, `include_incarnation`, `include_index_visibility` and `include_pdf_coverage` | Document summaries including collection, `incarnation` when requested, and `next_after` |
+| `quarry_list_documents` | Optional collection, page limit, continuation cursor, [`outdated_extraction`](api.md#extraction-version) and the options above without `include_metadata` | Document summaries including collection, `incarnation` when requested, and `next_after` |
 | `quarry_query` | Question, retrieval and answer modes, filters, chunk limit, and optional citation, file name, allowlist or [document set](api.md#document-sets) options | Answer, finish reason, mode, counts, token usage, scored evidence in `chunks`, and optional diagnostics or [citations](api.md#citation-support) |
 
 The `quarry_query` filters are document type and collection, and the allowlist holds document IDs. A null allowlist and an empty or null `document_set_id` are rejected without a request; omit the argument for a query without that restriction. `max_chunks` is 0 to 100: a larger value is refused, and a value above the service maximum is capped to it. A citation request can ask for code preservation and returns [citations and coverage](api.md#citation-support). The optional strict input count diagnostics are `count_method` and `model_input_tokens`. Entries in `chunks` have excerpt numbers, and the counts are chunk counts.
@@ -63,6 +63,8 @@ The `quarry_query` filters are document type and collection, and the allowlist h
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
 The ingestion tools keep every digit of a metadata number, except that a number below 2^53 with no fractional part, such as `2.0` or `1E5`, is sent in integer form, which is the same value. `quarry_get_document` with `include_metadata` writes each number in its answer with the digits that the service stores, at any depth.
+
+With `outdated_extraction`, `quarry_list_documents` reads on until it has found `limit` documents or examined the last one, so the list ends only when `next_after` is null. On a store with hundreds of thousands of documents one call can take [a minute](api.md#extraction-version): select a `collection`, or use the Go client.
 
 `quarry_list_documents` has no `include_metadata` argument because a page of metadata can reach 8 MiB. In grants mode, `quarry_get_document` with `include_metadata` returns the service's `400` as a tool error; see [document metadata](api.md#document-metadata).
 
