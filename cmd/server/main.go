@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -42,9 +42,15 @@ import (
 )
 
 func main() {
+	slog.SetDefault(newJSONLogger(os.Stderr, slog.LevelInfo))
 	if err := run(); err != nil {
-		log.Fatalf("server error: %v", err)
+		slog.Error("server error: " + err.Error())
+		os.Exit(1)
 	}
+}
+
+func newJSONLogger(w io.Writer, level slog.Leveler) *slog.Logger {
+	return slog.New(logctx.NewHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})))
 }
 
 func run() error {
@@ -54,6 +60,10 @@ func run() error {
 		ctx = tracing.WithRedactIdentifiers(ctx, true)
 	}
 	stage, err := runServer(ctx)
+	if err == nil {
+		slog.Info("server stopped")
+		return nil
+	}
 	return fatalErrorForTelemetry(ctx, stage, err)
 }
 
@@ -73,7 +83,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 			return fatalCitationVerifier, fmt.Errorf("startup: configure citation verifier: %w", err)
 		}
 	}
-	slog.SetDefault(slog.New(logctx.NewHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))))
+	slog.SetDefault(newJSONLogger(os.Stderr, cfg.LogLevel))
 	shutdownTracing, err := tracing.Setup(ctx, cfg.Tracing, buildVersion())
 	if err != nil {
 		return fatalTracing, fmt.Errorf("startup: tracing: %w", err)
@@ -199,23 +209,11 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		}
 		amb = selectedAmb
 
-		if cfg.S3Bucket == "" {
-			logger.Warn("S3_BUCKET is not set; original files are not stored")
-		} else {
-			s3Ctx, s3Cancel := context.WithTimeout(ctx, 10*time.Second)
-			s3c, s3Err := s3store.New(s3Ctx, cfg)
-			if s3Err == nil {
-				s3Err = s3c.Verify(s3Ctx)
-			}
-			s3Cancel()
-			if errors.Is(s3Err, s3store.ErrBucketUnavailable) {
-				return fatalS3, fmt.Errorf("startup: s3: %w", s3Err)
-			}
-			if s3Err != nil {
-				logger.WarnContext(s3Ctx, "S3 initialization or bucket verification failed", "error", tracing.ErrorForTelemetry(s3Ctx, s3Err))
-			}
-			s3Client = s3c
+		openedS3, s3Err := openFileStore(ctx, logger, cfg)
+		if s3Err != nil {
+			return fatalS3, fmt.Errorf("startup: s3: %w", s3Err)
 		}
+		s3Client = openedS3
 	}
 
 	queryDeps, err := assembleQueryComponents(cfg, vectorStore, emb)
@@ -457,6 +455,7 @@ func serve(ctx context.Context, srv *http.Server, listener net.Listener, probes 
 			result = fmt.Errorf("server: %w", err)
 		}
 	case <-ctx.Done():
+		slog.Info("shutdown signal received", "drain_delay", drain.String())
 		secondSignal := make(chan os.Signal, 1)
 		signal.Notify(secondSignal, syscall.SIGINT, syscall.SIGTERM)
 		defer signal.Stop(secondSignal)
@@ -466,6 +465,7 @@ func serve(ctx context.Context, srv *http.Server, listener net.Listener, probes 
 		select {
 		case <-timer.C:
 		case <-secondSignal:
+			slog.Info("second shutdown signal received; skipping drain delay")
 		}
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

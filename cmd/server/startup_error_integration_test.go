@@ -1,12 +1,20 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
@@ -98,4 +106,132 @@ func TestServerChecksMetadataCorpusAfterMigrations(t *testing.T) {
 		to_regclass('public.schema_migrations') IS NOT NULL`).Scan(&named, &resolved))
 	require.True(t, named, "migrations must land in the configured schema")
 	require.False(t, resolved, "the default schema must stay untouched")
+}
+
+func TestRunStopsOnBrokenFileStoreProfile(t *testing.T) {
+	configureListenFailureTest(t)
+	busy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, busy.Close()) })
+	t.Setenv("SERVER_HOST", "127.0.0.1")
+	t.Setenv("SERVER_PORT", strconv.Itoa(busy.Addr().(*net.TCPAddr).Port))
+
+	awsDir := t.TempDir()
+	for _, key := range []string{
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+		"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(awsDir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(awsDir, "credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	t.Setenv("S3_BUCKET", "configured-bucket")
+
+	t.Run("service mode broken profile stops startup", func(t *testing.T) {
+		t.Setenv("AUTHZ_MODE", "service")
+		t.Setenv("AWS_PROFILE", "missing-profile-873")
+		err := run()
+		require.ErrorContains(t, err, "startup: s3:")
+		require.ErrorContains(t, err, "missing-profile-873")
+	})
+
+	t.Run("grants mode broken profile stops startup without leaking profile", func(t *testing.T) {
+		t.Setenv("AUTHZ_MODE", "grants")
+		t.Setenv("AWS_PROFILE", "missing-profile-873")
+		err := run()
+		require.EqualError(t, err, "startup: s3: operation failed")
+		require.NotContains(t, err.Error(), "missing-profile-873")
+	})
+
+	t.Run("transient bucket error warns and continues startup", func(t *testing.T) {
+		transientS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(transientS3.Close)
+		t.Setenv("AUTHZ_MODE", "grants")
+		t.Setenv("AWS_PROFILE", "")
+		t.Setenv("AWS_ACCESS_KEY_ID", "synthetic-access-key")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret-key")
+		t.Setenv("AWS_ENDPOINT_URL_S3", transientS3.URL)
+
+		require.EqualError(t, run(), "server: listen: operation failed")
+	})
+}
+
+func TestRunLogsStopSignalAndStoppedOnCleanShutdown(t *testing.T) {
+	const child = "QUARRY_TEST_CLEAN_SHUTDOWN_CHILD"
+	if os.Getenv(child) == "1" {
+		main()
+		return
+	}
+
+	configureListenFailureTest(t)
+	probe, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, probe.Close())
+
+	t.Setenv("SERVER_HOST", "127.0.0.1")
+	t.Setenv("SERVER_PORT", port)
+	t.Setenv("SHUTDOWN_DRAIN_DELAY", "0s")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := testBinaryCommand(ctx, t, "TestRunLogsStopSignalAndStoppedOnCleanShutdown")
+	cmd.Env = append(os.Environ(), child+"=1")
+	stderrPipe, err := cmd.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+
+	var allLines []string
+	started := make(chan struct{})
+	scanDone := make(chan error, 1)
+	go func() {
+		scanner := bufio.NewScanner(stderrPipe)
+		var signaled bool
+		for scanner.Scan() {
+			line := scanner.Text()
+			allLines = append(allLines, line)
+			if !signaled && strings.Contains(line, `"msg":"starting server"`) {
+				signaled = true
+				close(started)
+			}
+		}
+		scanDone <- scanner.Err()
+	}()
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		t.Fatalf("server did not start before deadline")
+	}
+
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	waitErr := cmd.Wait()
+	require.NoError(t, <-scanDone)
+	require.NoError(t, waitErr, "stderr:\n%s", strings.Join(allLines, "\n"))
+
+	var sawSignal, sawStopped bool
+	var buf bytes.Buffer
+	for _, line := range allLines {
+		buf.WriteString(line)
+		buf.WriteByte('\n')
+		var rec struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &rec), "non-JSON stderr line: %q", line)
+		if strings.Contains(strings.ToLower(rec.Msg), "shutdown") {
+			sawSignal = true
+		}
+		if rec.Msg == "server stopped" {
+			sawStopped = true
+		}
+	}
+	require.True(t, sawSignal, "expected shutdown signal log line, got:\n%s", buf.String())
+	require.True(t, sawStopped, "expected server stopped log line, got:\n%s", buf.String())
 }

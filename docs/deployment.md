@@ -4,7 +4,7 @@
 
 The service emits JSON logs to stderr at the minimum severity set by [`LOG_LEVEL`](configuration.md#environment-variables). Each access log includes `method`, `path` (without query string), `status`, `bytes` (response body bytes written), `duration_ms` (elapsed handling time in milliseconds), `remote_addr` (connecting peer including port) and `request_id`. A method longer than 32 bytes or a path longer than 512 bytes is cut and followed by its size, as in `...[600 bytes]`.
 
-The `X-Request-ID` response header carries the correlation value. Logs written with a request context include `request_id`; startup and other context-free logs omit it. In `AUTHZ_MODE=grants`, access logs record route templates (such as `/documents/{doc_id}` or `unmatched`) instead of raw path UUIDs, and query and ingestion logs omit document IDs, S3 keys, signed URLs, prompts and text excerpts.
+The `X-Request-ID` response header carries the correlation value. Logs written with a request context include `request_id`; startup and other context-free logs omit it. Fatal startup and server errors are logged as one JSON line at `ERROR` severity before exiting non-zero, including configuration failures; graceful shutdown logs the stop signal and completion. In `AUTHZ_MODE=grants`, access logs record route templates (such as `/documents/{doc_id}` or `unmatched`) instead of raw path UUIDs, and query and ingestion logs omit document IDs, S3 keys, signed URLs, prompts and text excerpts.
 
 Recovered panics are logged at error severity with a stack trace. A panic before a response starts produces a JSON `500` and an access log with status `500`. If headers or a partial body were already sent, recovery preserves that response and records its original status. Aborted handlers propagate to the HTTP server without a recovered panic error.
 
@@ -833,7 +833,7 @@ Run a compatible rerank server and set `RERANK_BASE_URL` and `RERANK_MODEL`. It 
 ### AWS S3 Original File Storage
 
 - **Configuration**: Set `S3_BUCKET` to a bucket you control and optionally `S3_EXPECTED_BUCKET_OWNER` to verify ownership.
-- **Startup check**: Client initialization and `HeadBucket` share a 10-second deadline. S3 `403`, `404` or wrong bucket owner stops startup; transient errors or unavailable credentials (STS, SSO, IMDS or container endpoint) log a warning and allow startup to continue while keeping an initialized client usable.
+- **Startup check**: Client initialization and `HeadBucket` share a 10-second deadline. A failed client initialization (such as a missing `AWS_PROFILE` or broken AWS configuration), S3 `403`, `404` or wrong bucket owner stops startup; transient verification errors or unavailable credentials (STS, SSO, IMDS or container endpoint) log a warning and allow startup to continue while keeping an initialized client usable.
 - **Originals and downloads**: Stores originals for [multipart uploads](api.md#variant-b-multipart-form-upload) (including recognized plain text and binary files) and serves [presigned GET URLs](api.md#get-documentsdoc_idfile) (downloaders need no expected-owner header). Temporary signing credentials cap new downloads at session end; revoking read permission, deleting/deactivating the signing key or tightening IAM/bucket policies can end access early.
 - **IAM permissions**: `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::{bucket}/documents/*`; `s3:ListBucket` on `arn:aws:s3:::{bucket}` (for startup and health `HeadBucket`).
 
