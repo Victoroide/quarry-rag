@@ -605,6 +605,13 @@ func applyMigrationPrefix(t *testing.T, client *Client, through int) {
 	applyMigrationsWhere(t, client, func(version int) bool { return version <= through })
 }
 
+// applyMigrationPrefixForCurrentWriters also applies migration 055. Every server
+// migrates before it serves, so the writers of this release always find its columns.
+func applyMigrationPrefixForCurrentWriters(t *testing.T, client *Client, through int) {
+	t.Helper()
+	applyMigrationsWhere(t, client, func(version int) bool { return version <= through || version == 55 })
+}
+
 // applyMigrationsExcept applies and records every embedded migration except
 // the listed versions, which reproduces a database migrated by a build that
 // predates them even when their numbers sit below later migrations.

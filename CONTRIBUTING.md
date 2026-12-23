@@ -63,6 +63,10 @@ Place HTTP handlers and middleware under `internal/api`, pipeline stages under `
 
 Add a new numbered SQL file under `internal/store/postgres/migrations` using the next unused three-digit number and a descriptive suffix. Never edit an applied migration; add a new numbered file instead. Add its digest to `test/unit/testdata/migrations.sha256`, and name it under [Upgrades and Going Back](docs/deployment.md#upgrades-and-going-back). Test both a fresh database and an upgrade from the previous schema with existing documents. See [Schema Migrations](docs/configuration.md#schema-migrations) for how migrations are embedded, locked and recorded.
 
+## Extracted text
+
+When a change alters the text or the chunks of a file type, raise the number of that type in `internal/extractor/rules.go` and name the type in the changelog. The cleaning in `internal/chunker` and `internal/textutil` applies to every type. Tests compare fixtures with the digests in `testdata/rules.sha256` and print the lines to add. Keep the lines of earlier numbers. Add a fixture when none shows the change.
+
 ## Documentation
 
 - Update [docs/openapi.yaml](docs/openapi.yaml) together with route, method or payload changes; `internal/api/openapi_test.go` fails while the description and the code differ.

@@ -63,7 +63,7 @@ func testIngestClaimRollbackBeforeLayoutMigration(t *testing.T) {
 	c, err := NewClient(t.Context(), dsn, WithQueryTracer(ingestTxTracer{}), configureIngestRollbackPool)
 	require.NoError(t, err)
 	t.Cleanup(c.Pool.Close)
-	applyMigrationPrefix(t, c, 30)
+	applyMigrationPrefixForCurrentWriters(t, c, 30)
 	observer, ctx := ingestRollbackObserver(t, c)
 
 	// The old schema supports mixed PDF work but lacks the layout claim column.

@@ -149,7 +149,7 @@ func TestLayoutClaimGuardMigrationWithOutstandingLeases(t *testing.T) {
 	t.Run("live layout lease aborts migration without partial DDL and released lease allows it", func(t *testing.T) {
 		ctx := t.Context()
 		c := migrationTestClient(t, startTestDatabase(t))
-		applyMigrationPrefix(t, c, 30)
+		applyMigrationPrefixForCurrentWriters(t, c, 30)
 
 		layoutID := seedLayoutDocumentPre040(t, c, "", "live-layout")
 		pendingLayoutID := seedLayoutDocumentPre040(t, c, "", "pending-layout")
@@ -217,7 +217,7 @@ func TestLayoutClaimGuardMigrationWithOutstandingLeases(t *testing.T) {
 	t.Run("expired layout lease allows migration and blocks old token operations", func(t *testing.T) {
 		ctx := t.Context()
 		c := migrationTestClient(t, startTestDatabase(t))
-		applyMigrationPrefix(t, c, 30)
+		applyMigrationPrefixForCurrentWriters(t, c, 30)
 
 		layoutID := seedLayoutDocumentPre040(t, c, "", "expired-layout")
 		oldJob, err := claimWithPreChangeSQL(ctx, c, "pre040-worker", true)
@@ -382,7 +382,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 		t.Run(string(coverage), func(t *testing.T) {
 			ctx := t.Context()
 			owner := migrationTestClient(t, startTestDatabase(t))
-			applyMigrationPrefix(t, owner, 39)
+			applyMigrationPrefixForCurrentWriters(t, owner, 39)
 
 			seedFailed := func(tag string) domain.AcceptRequest {
 				req := layoutPDFRequest("", tag)
@@ -1095,7 +1095,7 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 	t.Run("missing migration fails layout admission closed and retains profile exclusion on claims", func(t *testing.T) {
 		ctx := t.Context()
 		c := migrationTestClient(t, startTestDatabase(t))
-		applyMigrationPrefix(t, c, 30)
+		applyMigrationPrefixForCurrentWriters(t, c, 30)
 
 		// Layout admission fails closed before inserting any document/job.
 		_, err := c.AcceptDocument(ctx, layoutPDFRequest("", "blocked-layout"))

@@ -487,6 +487,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 | `052_grant_catalog_access_per_document.sql` | Replaces grant-catalog access views and set-member checks in place for per-document evaluation. |
 | `053_grant_catalog_principal_indexes.sql` | Adds principal indexes on the grant catalog ownership and read grants. |
 | `054_vector_writer_settlement_pages.sql` | Lets a writer settlement pass list the journal after a start position, so it reaches rows past the oldest 1,000. See [settle released operations](deployment.md#settle-released-operations). |
+| `055_document_extraction_version.sql` | Adds the extraction version of each document and of the embedded text of a mixed PDF, and a trigger that clears the version when the text is replaced. |
 
 ### Migration Notes
 
@@ -503,7 +504,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 - **033:** Triggers refuse changes to the active generation and its registered binding while a batch is pending.
 - **034:** Makes grant imports take the same lock. The serving login needs execution of the two new functions; see the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role).
 
-#### Migrations 039 to 053
+#### Migrations 039 to 055
 
 For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deployment.md#drain-hosted-manifests-before-postgresql).
 
@@ -518,6 +519,7 @@ For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deploy
 - **051:** Locks `vector_state` without waiting and fails if the table is busy.
 - **052:** Replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the member check of document-set creation in place so each document's access is checked on its own without listing every readable document first. Rows, columns, results, owner and privileges are unchanged, restricted logins need no new grant, and older binaries read both views unchanged.
 - **053:** Writes to both tables wait while the indexes build. When applied together with migration 052, authorized searches wait as well.
+- **055:** Adds two nullable columns to `documents` and one to `document_pdf_extractions` without reading or rewriting their rows. It needs an exclusive lock for a moment: it waits up to 15 seconds for running transactions, and requests for documents wait with it. If it cannot get the lock, the server stops and applies the migration at its next start. Existing documents have no version. The published roles need no new privilege.
 
 ### Upgrade and Rollback Order
 

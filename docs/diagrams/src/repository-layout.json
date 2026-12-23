@@ -236,27 +236,33 @@
       "W": 320,
       "H": 26
     },
-    "internal/textutil": {
-      "X": 52,
+    "internal/testutil/rulestest": {
+      "X": 76,
       "Y": 914,
-      "W": 344,
+      "W": 320,
       "H": 26
     },
-    "internal/tracing": {
+    "internal/textutil": {
       "X": 52,
       "Y": 940,
       "W": 344,
       "H": 26
     },
-    "internal/wordprocessingml": {
+    "internal/tracing": {
       "X": 52,
       "Y": 966,
       "W": 344,
       "H": 26
     },
-    "internal/worker": {
+    "internal/wordprocessingml": {
       "X": 52,
       "Y": 992,
+      "W": 344,
+      "H": 26
+    },
+    "internal/worker": {
+      "X": 52,
+      "Y": 1018,
       "W": 344,
       "H": 26
     },
@@ -394,7 +400,7 @@
         "X": 16,
         "Y": 72,
         "W": 392,
-        "H": 954
+        "H": 980
       }
     },
     {

@@ -541,7 +541,7 @@ func TestUpgradeWithUnownedDocumentsAndExistingJobsQuarantinesLegacy(t *testing.
 	databaseURL := startTestDatabase(t)
 	c := migrationTestClient(t, databaseURL)
 	ctx := t.Context()
-	applyMigrationPrefix(t, c, 26)
+	applyMigrationPrefixForCurrentWriters(t, c, 26)
 
 	// Seed an unowned completed document and an existing unowned pending job before migration 029.
 	completedReq := jobsRequest("unowned completed legacy")

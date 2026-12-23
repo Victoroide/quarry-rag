@@ -1,0 +1,25 @@
+# Release notes
+
+The pump stops when a <b and b> c, and when x < 5 or y > 7.
+Text after the comparison stays.
+
+> A quote with a <b
+> then more of it.
+
+Inline code `List<String>` and `<td>` stay, but <em>this tag</em> goes.
+
+```html
+<table><tr><td>kept</td></tr></table>
+```
+
+    indented <code> block
+
+| Gate | Opens |
+|---|---|
+| North | 06:00 |
+
+1. First step
+2. Second step
+
+Escaped \<tag\> and an entity &lt;name&gt;. An auto-
+matic hyphen at the end of a line.
