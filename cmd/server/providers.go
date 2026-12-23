@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	s3store "github.com/Victoroide/quarry-rag/internal/store/s3"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
@@ -56,4 +59,27 @@ func newSynthesisProvider(ctx context.Context, cfg *config.Config) (*llm.Ambassa
 		amb.SetClient(tracing.WrapConverser(client, "aws.bedrock", cfg.BedrockFallbackModel))
 	}
 	return amb, nil
+}
+
+// openFileStore initializes the configured S3 client and verifies bucket
+// access. A broken client setup or inaccessible bucket stops startup; transient
+// verification failures log a warning while keeping the initialized client.
+func openFileStore(ctx context.Context, logger *slog.Logger, cfg *config.Config) (*s3store.Client, error) {
+	if cfg.S3Bucket == "" {
+		logger.Warn("S3_BUCKET is not set; original files are not stored")
+		return nil, nil
+	}
+	s3Ctx, s3Cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer s3Cancel()
+	s3c, err := s3store.New(s3Ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := s3c.Verify(s3Ctx); err != nil {
+		if errors.Is(err, s3store.ErrBucketUnavailable) {
+			return nil, err
+		}
+		logger.WarnContext(s3Ctx, "S3 bucket verification failed", "error", tracing.ErrorForTelemetry(s3Ctx, err))
+	}
+	return s3c, nil
 }
