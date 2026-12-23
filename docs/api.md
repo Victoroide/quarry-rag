@@ -971,7 +971,7 @@ Deletion proceeds in this order.
 4. Deletes the document record from PostgreSQL (cascading foreign keys remove rows in `chunks` and `document_fingerprints`).
 5. Repeats the untagged vector deletion by document ID after the PostgreSQL removal.
 
-If an untagged worker mutation is pending when PostgreSQL checks the live document, removal returns an error and retains the row for retry.
+While a worker is writing untagged vectors of the document, the request changes nothing and returns `503` `busy` with `Retry-After: 5`, whichever vector store is in use. With the PostgreSQL vector store, ingestion writes the vectors when it completes the document, so a delete during ingestion normally succeeds. If a worker stopped during such a write and the document has not failed, the request returns `500` and keeps the document and its file.
 
 A document whose vectors were written with [`HOSTED_VECTOR_MANIFEST`](configuration.md#environment-variables) differs in three ways. Steps 2 and 5 delete each unretired revision by the exact vector IDs its manifest recorded, and the document-wide deletion is skipped. The PostgreSQL removal hands every revision that is still unretired to the background sweeper, which deletes and verifies it after `HOSTED_VECTOR_DRAIN_DELAY`, so a write that was in flight at removal cannot leave a vector behind. A manifested write never sets the untagged-mutation marker, so the refusal above does not apply to it.
 
@@ -1041,7 +1041,7 @@ Checkpointed deletion runs in three phases:
    - A step that fails or whose outcome is unknown stays pending; a step whose reply was lost is repeated, and an acknowledged step is never repeated. An elapsed claim lets another request resume, though it does not prove a provider settled an earlier request.
 3. **Completion.** The document and its receipt are completed in one transaction. A later request with the same incarnation returns `200` while the UUID is absent, so it acknowledges a response that never arrived.
 
-A deletion keeps its UUID reserved after it returns when it removed vectors written without an incarnation or when a worker write was never confirmed. Admission of that UUID returns `409` until the reservation is cleared. Vectors in the PostgreSQL vector store go with the document in the final transaction and never reserve the UUID.
+A deletion keeps its UUID reserved after it returns when it removed vectors written without an incarnation or when a worker write was never confirmed. Admission of that UUID returns `409` until the reservation is cleared. Vectors in the PostgreSQL vector store go with the document in the final transaction, so a completed deletion frees the UUID.
 
 A retry through a configured object bucket or vector index that differs from the ones recorded at the intent fails with `500` before it touches either store.
 
@@ -1050,15 +1050,21 @@ A retry through a configured object bucket or vector index that differs from the
 An ID-only request addresses the live document until the database activates checkpointed deletion, and a repeat after removal returns `404`. The request reserves its original lifetime before it mutates any external store, as [legacy deletion reservations](deployment.md#legacy-deletion-reservations) describe.
 
 1. **Mode.** The request holds the activation lock shared while it checks the marker. Activation commits only after a healthy request has returned. A request that meets an activated database follows the activated contract: `428` for a live document and `404` for an absent one.
-2. **Reservation.** Before the first vector call, the request waits for any in-flight worker vector write and commits a receipt for the observed incarnation, source object, vector backend and owner, stopping new worker leases and vector writes for the UUID.
+2. **Reservation.** Before it deletes a vector or the original file, the request commits a receipt for the observed incarnation, source object, vector backend and owner, stopping new worker leases and vector writes for the UUID. This applies to every vector store. A request refused before that commit has changed nothing.
    - Duplicate requests do not share a claim: one meeting a live claim returns `503` with `Retry-After`, while a released claim lets the same request resume.
    - A retry through a source bucket, vector index or vector backend that differs from the recorded ones fails with `500` before it touches either store, and the receipt keeps the original target.
 3. **Completion.** The receipt is completed after the last external call returns, not when PostgreSQL removes the row. Losing the database session releases the lock but not the receipt, so admission of the UUID returns `409` until the call that made the effect completes it.
    - Hosted vectors written without an incarnation keep the UUID held after completion, and so does any hosted attempt that may have reached the provider, including one that a later automatic retry replaced with success.
-   - A failure of the final call after the row was removed returns `500` and leaves the reservation unfinished, so the UUID stays reserved. Vectors in the PostgreSQL vector store go with the row and need no receipt.
+   - A failure of the final call after the row was removed returns `500` and leaves the reservation unfinished, so the UUID stays reserved.
+   - Vectors in the PostgreSQL vector store go with the row, so the commit that removes the row also completes the receipt and frees the UUID.
+   - If the server stops or the file cannot be deleted, a receipt for the PostgreSQL vector store stays open and the document stays live. The next delete of the UUID finishes it, and so does the next server start, once the claim of the stopped server has ended (at most 60 seconds). A start removes only the lifetime that the receipt names, never a newer document under the same UUID.
 4. **Offline vectors.** An in-memory index belongs to one process. That process serializes deletions per UUID, so a concurrent duplicate returns `503`, and only it completes the receipt, on a fresh database connection if its session was lost. Another service, or an empty index elsewhere, cannot clear it. A clean completion permits reuse at once.
 
-While a reservation exists and the row is live, status, `GET /documents/{doc_id}/file` and a same-content duplicate admission still succeed. An activated request that qualifies the original incarnation converts the reservation, keeps its hold and commits the visibility fence of [checkpointed deletion](#checkpointed-deletion). From that commit status and file requests return `404`, the signer is silent and a conflicting admission returns `409`. A reservation owned by another in-memory index is converted only by that index's service.
+While a reservation exists and the row is live, status and `GET /documents/{doc_id}/file` still succeed, and so does a same-content duplicate admission.
+
+With the PostgreSQL vector store such an upload returns `409` instead, because the open deletion will still remove the document; without a `document_id` the content is stored as a new document.
+
+An activated request that qualifies the original incarnation converts the reservation, keeps its hold and commits the visibility fence of [checkpointed deletion](#checkpointed-deletion). From that commit status and file requests return `404`, the signer is silent and a conflicting admission returns `409`. A reservation owned by another in-memory index is converted only by that index's service.
 
 An incarnation-qualified request while the database is inactive returns `412` and deletes nothing. Send qualified requests only after every endpoint in the pool enforces the header, since an older endpoint ignores it.
 
