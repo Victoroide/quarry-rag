@@ -1173,6 +1173,24 @@ func (l GenerationLedger) CountOrphanedGenerationDocuments(ctx context.Context, 
 	return n, nil
 }
 
+// CountMissingGenerationDocuments counts the eligible documents that have no
+// complete checkpoint of their present incarnation in the generation. It is one
+// anti-join of the document key against the ledger key, so it reads no chunk and
+// no text and returns one number. A checkpoint whose source revision differs
+// while the incarnation is the same is not found here: only the revision query
+// of staging and verification can tell.
+func (l GenerationLedger) CountMissingGenerationDocuments(ctx context.Context, generation string) (int, error) {
+	defer endLostSession(l.session)
+	var n int
+	err := l.db.QueryRow(ctx, `SELECT count(*) FROM documents d WHERE `+eligibleDocument+`
+ AND NOT EXISTS (SELECT 1 FROM vector_generation_documents l
+  WHERE l.generation=$1 AND l.document_id=d.id AND l.complete AND l.incarnation=COALESCE(d.incarnation, d.id))`, generation).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: count generation documents without a checkpoint: %w", err)
+	}
+	return n, nil
+}
+
 // ForgetGenerationDocument removes a ledger entry after its target keys are gone.
 func (l GenerationLedger) ForgetGenerationDocument(ctx context.Context, generation, documentID string) error {
 	defer endLostSession(l.session)
