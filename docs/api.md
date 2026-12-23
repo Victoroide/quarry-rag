@@ -97,7 +97,7 @@ Response payload fields:
 | Field | Type | Description |
 |---|---|---|
 | `neon` | string | Deprecated alias of `postgres`, retained for compatibility |
-| `pinecone` | string | `"ok"` or `"unreachable"` |
+| `pinecone` | string | `"ok"` or `"unreachable"`; reports the vector store in use, including PostgreSQL vectors and the memory store of offline mode |
 | `postgres` | string | `"ok"` or `"unreachable"` |
 | `s3` | string | `"ok"` or `"unreachable"`; `"ok"` when file storage is disabled |
 | `status` | string | `"ok"` if all dependencies respond, or `"degraded"` if any probe fails |
