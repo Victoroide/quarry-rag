@@ -42,6 +42,11 @@ func (p pineconeStore) Upsert(ctx context.Context, namespace string, chunks []do
 	return settledMutation(ctx, func(ctx context.Context) error { return p.Client.Upsert(ctx, namespace, chunks) })
 }
 
+// CheckRecord applies the limits of the Pinecone write to a chunk before it has a vector.
+func (pineconeStore) CheckRecord(c domain.Chunk, dimensions int) error {
+	return pcstore.CheckRecord(c, dimensions)
+}
+
 func (p pineconeStore) DeleteIDs(ctx context.Context, ids []string) error {
 	return settledMutation(ctx, func(ctx context.Context) error { return p.Delete(ctx, "", ids) })
 }

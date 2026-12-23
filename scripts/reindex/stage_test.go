@@ -135,7 +135,7 @@ func TestMigratePostgresToPineconeCopiesVectorsAndKeepsIdentity(t *testing.T) {
 
 	again, err := s.run(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, stageReport{Generation: "g2", Scanned: 4, Skipped: 4, Inconsistent: []string{}, Unsupported: []string{}, Complete: true}, again, "a completed run is idempotent")
+	require.Equal(t, stageReport{Generation: "g2", Scanned: 4, Skipped: 4, Inconsistent: []string{}, Unsupported: []string{}, Oversized: []string{}, Complete: true}, again, "a completed run is idempotent")
 	require.Equal(t, f.completedChunks(), index.Len())
 }
 
