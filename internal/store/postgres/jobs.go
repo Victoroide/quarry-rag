@@ -189,6 +189,24 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return result, err
 	}
+	if id != "" {
+		ending, endErr := c.localDeletionOpen(ctx, tx, id)
+		if endErr != nil {
+			return result, endErr
+		}
+		if ending && req.CallerSupplied {
+			result.DocumentID, result.Outcome = domain.DocumentID(id), domain.AcceptDeletionConflict
+			return result, nil
+		}
+		if ending {
+			// The caller named no ID, and shared content must not match a document
+			// that is going away.
+			if _, err = tx.Exec(ctx, `DELETE FROM document_fingerprints WHERE document_id=$1`, id); err != nil {
+				return result, err
+			}
+			id, state = "", ""
+		}
+	}
 	if existingPDFOnly && id == "" {
 		result.Outcome = domain.AcceptNeedsSource
 		return result, nil

@@ -547,6 +547,24 @@ func TestLocalRetirementNeedsTheClaimAndKeepsTheRowWithoutIt(t *testing.T) {
 	require.False(t, readLegacyReceipt(ctx, t, c, doc.id).finalized)
 }
 
+func TestResumeNeedsAnOpenReservationOfTheLiveDocument(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	ctx := legacyContext(t)
+	doc := acceptDocument(t, c, "never asked to be deleted", false, true)
+	var incarnation string
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT incarnation::text FROM documents WHERE id=$1`, string(doc.id)).Scan(&incarnation))
+	for _, resume := range []string{uuid.NewString(), incarnation} {
+		spec := localSpec
+		spec.Resume = resume
+		require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
+			_, err := store.PrepareLegacyDeletion(ctx, doc.id, spec)
+			require.ErrorIs(t, err, domain.ErrDocumentNotFound)
+		}))
+	}
+	require.Zero(t, receiptCount(ctx, t, c, doc.id))
+}
+
 func TestReservationWithoutARowIsResumed(t *testing.T) {
 	parallelDatabaseTest(t)
 	c := jobsDatabase(t)
@@ -578,7 +596,12 @@ func TestReservationWithoutARowIsResumed(t *testing.T) {
 	require.NoError(t, err)
 	open, err = c.UnfinishedLocalDeletions(ctx)
 	require.NoError(t, err)
-	require.Equal(t, []domain.UnfinishedDeletion{{ID: doc.id}}, open)
+	require.Len(t, open, 1)
+	require.Equal(t, doc.id, open[0].ID)
+	require.Zero(t, open[0].ClaimedFor)
+	require.Equal(t, readLegacyReceipt(ctx, t, c, doc.id).incarnation, open[0].Incarnation)
+	_, err = prepare(domain.LegacyDeletionSpec{SourceAvailable: true, SourceBucket: "originals", Resume: uuid.NewString()})
+	require.ErrorIs(t, err, domain.ErrDocumentNotFound, "the reservation belongs to another lifetime")
 	_, err = prepare(hostedSpec)
 	require.ErrorIs(t, err, domain.ErrDocumentNotFound, "another vector store has nothing to continue")
 	_, err = prepare(domain.LegacyDeletionSpec{})

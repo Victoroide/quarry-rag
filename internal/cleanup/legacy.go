@@ -16,6 +16,12 @@ import (
 // returns domain.ErrDeletionActivated, without acting, once the database has
 // selected checkpointed deletion.
 func RemoveLegacy(ctx context.Context, guard domain.LegacyDeletionGuard, vectors domain.VectorDeleter, objects ObjectDeleter, targets Targets, id domain.DocumentID) error {
+	return removeGuarded(ctx, guard, vectors, objects, targets, id, "")
+}
+
+// removeGuarded deletes the live document, or with resume only the lifetime of
+// that open reservation.
+func removeGuarded(ctx context.Context, guard domain.LegacyDeletionGuard, vectors domain.VectorDeleter, objects ObjectDeleter, targets Targets, id domain.DocumentID, resume string) error {
 	// External stores and receipts key the document by its canonical form.
 	parsed, err := uuid.Parse(string(id))
 	if err != nil {
@@ -23,7 +29,7 @@ func RemoveLegacy(ctx context.Context, guard domain.LegacyDeletionGuard, vectors
 	}
 	id = domain.DocumentID(parsed.String())
 	return guard.WithLegacyDeletion(ctx, id, func(store domain.LegacyDocumentStore) error {
-		return removeLegacy(ctx, store, vectors, objects, targets, id)
+		return removeLegacy(ctx, store, vectors, objects, targets, id, resume)
 	})
 }
 
@@ -33,14 +39,14 @@ type legacyVectors struct {
 	revisions domain.RevisionVectorDeleter
 }
 
-func removeLegacy(ctx context.Context, store domain.LegacyDocumentStore, vectors domain.VectorDeleter, objects ObjectDeleter, targets Targets, id domain.DocumentID) error {
+func removeLegacy(ctx context.Context, store domain.LegacyDocumentStore, vectors domain.VectorDeleter, objects ObjectDeleter, targets Targets, id domain.DocumentID, resume string) error {
 	if _, transactional := vectors.(domain.TransactionalVectorStore); transactional {
 		// The metadata removal cascades to the rows on the same connection. The
 		// reservation still comes first: it keeps the row removable once the
 		// original file is gone.
 		vectors = nil
 	}
-	spec := domain.LegacyDeletionSpec{SourceAvailable: objects != nil, SourceBucket: targets.SourceBucket}
+	spec := domain.LegacyDeletionSpec{SourceAvailable: objects != nil, SourceBucket: targets.SourceBucket, Resume: resume}
 	var ops legacyVectors
 	if vectors != nil {
 		ops.deleter = vectors
