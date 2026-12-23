@@ -2383,19 +2383,20 @@ func cutExcerptToBudget(text string, remTokens, remBytes int, allowHardCut bool)
 	if remTokens < 0 || remBytes <= 0 {
 		return "", false
 	}
-	runes := []rune(text)
-	byteEnds := make([]int, len(runes)+1)
-	for i, r := range runes {
-		byteEnds[i+1] = byteEnds[i] + utf8.RuneLen(r)
+	text = string([]rune(text)) // replaces bytes that are not UTF-8
+	limit := 0
+	var estimate llm.TokenEstimate
+	for pos, r := range text {
+		estimate.Add(r)
+		after := pos + utf8.RuneLen(r)
+		if estimate.Count() > remTokens || after > remBytes {
+			break
+		}
+		limit = after
 	}
-	cut := sort.Search(len(runes)+1, func(n int) bool {
-		return n/4 > remTokens || byteEnds[n] > remBytes
-	}) - 1
-	if cut <= 0 {
+	if limit == 0 {
 		return "", false
 	}
-	text = string(runes)
-	limit := byteEnds[cut]
 	end := lastExcerptEnd(text, limit)
 	if llm.EstimateTokens(text[:end]) < minPartialExcerptTokens {
 		if !allowHardCut {

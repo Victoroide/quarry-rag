@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -724,5 +725,18 @@ func TestExcerptCutNeverEndsInsideNumber(t *testing.T) {
 				whole(t, minimal[0].Chunk.Text)
 			})
 		}
+	}
+}
+
+func TestExcerptCutFillsTheTokenBudget(t *testing.T) {
+	text := strings.Repeat("界ab面cde\xff", 200)
+	valid := []rune(text)
+	for budget := minPartialExcerptTokens; budget < 200; budget++ {
+		body, ok := cutExcerptToBudget(text, budget, len(text)*3, true)
+		require.True(t, ok)
+		length := utf8.RuneCountInString(body)
+		require.Equal(t, string(valid[:length]), body)
+		require.LessOrEqual(t, llm.EstimateTokens(body), budget)
+		require.Greater(t, llm.EstimateTokens(string(valid[:length+1])), budget)
 	}
 }

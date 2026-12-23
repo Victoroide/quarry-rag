@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
 )
@@ -330,7 +331,7 @@ func readNumber(s string, i int) textNumber {
 // version, a multiplication sign and scripts without word spaces do not count.
 func letterBefore(s string, i int) bool {
 	before, size := utf8.DecodeLastRuneInString(s[:i])
-	if !unicode.IsLetter(before) && !unicode.IsMark(before) || citationDenseRune(before) {
+	if !unicode.IsLetter(before) && !unicode.IsMark(before) || textutil.IsDenseScript(before) {
 		return false
 	}
 	outer, _ := utf8.DecodeLastRuneInString(s[:i-size])
@@ -360,7 +361,7 @@ func raisedAfterLetter(s string, n textNumber) bool {
 // digitAfterLetters reports whether the letters at i lead to another digit, as
 // in 3f2, which makes the digits before them part of a code.
 func digitAfterLetters(s string, i int) bool {
-	rest := strings.TrimLeftFunc(s[i:], func(r rune) bool { return unicode.IsLetter(r) && !citationDenseRune(r) })
+	rest := strings.TrimLeftFunc(s[i:], func(r rune) bool { return unicode.IsLetter(r) && !textutil.IsDenseScript(r) })
 	letters := s[i : len(s)-len(rest)]
 	return letters != "" && letters != "x" && letters != "X" && asciiDigit(rest, 0)
 }

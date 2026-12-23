@@ -1,6 +1,10 @@
 package chunker
 
-import "unicode"
+import (
+	"unicode"
+
+	"github.com/Victoroide/quarry-rag/internal/textutil"
+)
 
 // MaxChunkBytes is the maximum UTF-8 text size of a chunk.
 const MaxChunkBytes = 30000
@@ -24,8 +28,7 @@ func measureTokens(text string) tokenEstimate {
 }
 
 func (e *tokenEstimate) addRune(r rune) {
-	dense := unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana,
-		unicode.Hangul, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Tibetan)
+	dense := textutil.IsDenseScript(r)
 	word := !dense && !unicode.IsSpace(r)
 	if e.dense+e.other == 0 {
 		e.startsWord = word

@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
 )
@@ -1448,7 +1449,7 @@ func isNumericComponent(word string) bool {
 
 func isEvidenceNameWord(word string) bool {
 	r, _ := utf8.DecodeRuneInString(word)
-	return isCapitalised(word) || unicode.IsLetter(r) && isDenseScriptRune(r)
+	return isCapitalised(word) || unicode.IsLetter(r) && textutil.IsDenseScript(r)
 }
 
 func cleanEntityWord(word string) string {
@@ -1472,7 +1473,7 @@ func splitByScriptRuns(s string) []string {
 			cur.WriteRune(r)
 			continue
 		}
-		dense := isDenseScriptRune(r)
+		dense := textutil.IsDenseScript(r)
 		if hasPrev && !unicode.IsDigit(r) && !unicode.In(r, unicode.Common, unicode.Inherited) && dense != prevDense {
 			if cur.Len() > 0 {
 				parts = append(parts, cur.String())
@@ -1563,7 +1564,7 @@ func tokenizeForEvidenceEntity(text string) []entityQueryToken {
 		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
 			group := 2
-			if isDenseScriptRune(r) {
+			if textutil.IsDenseScript(r) {
 				group = 1
 			} else if prevGroup != 0 && (unicode.IsMark(r) || unicode.In(r, unicode.Common, unicode.Inherited)) {
 				group = prevGroup
@@ -1582,11 +1583,6 @@ func tokenizeForEvidenceEntity(text string) []entityQueryToken {
 	}
 	flush()
 	return tokens
-}
-
-func isDenseScriptRune(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul,
-		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Tibetan)
 }
 
 func stripFormatChars(s string) string {

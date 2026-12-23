@@ -281,7 +281,19 @@ To rebuild existing completed documents, replay stored document text into an iso
 
 ## Strict synthesis budgets
 
-With `SYNTHESIS_INPUT_PROFILE=strict`, startup checks every reachable synthesis model. With the setting empty, queries use the existing excerpt estimate, which counts each Chinese, Japanese and Korean character as one token ([token estimation](architecture.md#token-estimation-and-chunk-labels)). A model can count more, so the excerpts of such text can need more tokens than `SYNTHESIS_CONTEXT_TOKENS`. Strict mode counts the whole prompt with the token count of the model instead.
+With `SYNTHESIS_INPUT_PROFILE=strict`, startup checks every reachable synthesis model. With the setting empty, queries use the [excerpt estimate](architecture.md#token-estimation-and-chunk-labels). A model can count more, so the excerpts can need more tokens than `SYNTHESIS_CONTEXT_TOKENS`. The table shows how many tokens two OpenAI encodings count for each estimated token of Wikipedia articles. Strict mode counts the whole prompt exactly, with the token count of the model.
+
+| Text | `cl100k_base` | `o200k_base` |
+|---|---:|---:|
+| Arabic | 2.8 | 1.3 |
+| Hebrew | 3.8 | 1.6 |
+| Hindi | 3.9 | 1.3 |
+| Greek | 3.5 | 1.5 |
+| Cyrillic (Bulgarian, Russian, Ukrainian) | 2.0 to 2.4 | 1.2 to 1.5 |
+| Chinese, Japanese, Korean | 1.3 to 1.5 | 0.9 to 1.0 |
+| Thai | 1.0 | 0.5 |
+| Burmese, Khmer, Lao, Tibetan | 1.7 to 2.2 | 0.6 to 1.9 |
+| English, Spanish | 0.8 to 1.1 | 0.8 to 0.9 |
 
 For Bedrock, choose an exact model or inference profile ID and source Region from the table. Startup sends one synthetic Converse-form `CountTokens` request to the regional Bedrock Runtime endpoint for each distinct reachable model. The request includes text guardrail blocks when configured. The configured deployment must accept that shape and return a valid count before the server starts. Custom runtime endpoints are unsupported. Strict mode requires replacing the default fallback model. See [Bedrock IAM permissions](deployment.md#aws-bedrock-models).
 
