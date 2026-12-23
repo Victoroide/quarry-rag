@@ -46,10 +46,12 @@ func passName(tag string) string {
 // text as stripTagsOnly and then decides what stands between two characters that
 // had tags between them.
 func stripHTMLPasses(s string) string {
-	if !looksLikeHTML(s) {
+	page := declaresHTML(s)
+	if !looksLikeHTML(s, page) {
 		return s
 	}
-	return passSeparators(stripPasses(s, passEmptyCells, func(tag string, closed []string) string {
+	empty := func(s string) string { return passEmptyCells(s, page) }
+	return passSeparators(stripPasses(s, page, empty, func(tag string, closed []string) string {
 		name := passName(tag)
 		switch name {
 		case "td", "/td", "th", "/th", "dt", "/dt", "dd", "/dd", "option", "/option":
@@ -82,36 +84,161 @@ func stripHTMLPasses(s string) string {
 
 // stripTagsOnly removes tags without a mark or a space in their place.
 func stripTagsOnly(s string) string {
-	if !looksLikeHTML(s) {
+	page := declaresHTML(s)
+	if !looksLikeHTML(s, page) {
 		return s
 	}
-	return stripPasses(s, func(s string) string { return s }, func(string, []string) string { return "" })
+	return stripPasses(s, page, func(s string) string { return s }, func(string, []string) string { return "" })
 }
 
 // stripPasses calls element with each tag that the text holds without its comments,
 // scripts and styles, and with the names of the closing tags.
-func stripPasses(s string, mark func(string) string, element func(tag string, closed []string) string) string {
+func stripPasses(s string, page bool, mark func(string) string, element func(tag string, closed []string) string) string {
 	s = htmlCommentRe.ReplaceAllString(s, "")
 	s = htmlScriptRe.ReplaceAllString(s, "")
 	s = htmlStyleRe.ReplaceAllString(s, "")
 	s = mark(s)
 	var closed []string
-	for _, tag := range htmlElementRe.FindAllString(s, -1) {
-		if name := passName(tag); name[0] == '/' {
+	tags := passTags(s, page)
+	for _, tag := range tags {
+		if name := passName(s[tag[0]:tag[1]]); name[0] == '/' {
 			closed = append(closed, name)
 		}
 	}
-	return html.UnescapeString(htmlElementRe.ReplaceAllStringFunc(s, func(tag string) string { return element(tag, closed) }))
+	out, last := "", 0
+	for _, tag := range tags {
+		out += s[last:tag[0]] + element(s[tag[0]:tag[1]], closed)
+		last = tag[1]
+	}
+	return html.UnescapeString(out + s[last:])
+}
+
+var (
+	passElementRe   = regexp.MustCompile(`^</?([A-Za-z][A-Za-z0-9:-]*)`)
+	passTagEndRe    = regexp.MustCompile(`^\s*(?:/\s*)?>`)
+	passAttributeRe = regexp.MustCompile(`^([^\s"'>/={\x60][^\s>/={\x60]*)(?:\s*=\s*(?:("[^"]*"|'[^']*')|(\{)|([^\s"'>={\x60][^\s>\x60]*)))?`)
+	passOpenValueRe = regexp.MustCompile(`^[^\s"'>/={\x60][^\s>/={\x60]*\s*=\s*(?:"[^"\s>\x60]*|'[^'\s>\x60]*)>`)
+	passNameRe      = regexp.MustCompile(`^[@:#_]?[A-Za-z](?:[A-Za-z0-9_:.@#-]*[A-Za-z0-9])?$`)
+	passMarkedRe    = regexp.MustCompile(`^(?:#|[^-]*-)`)
+	passQuotedRe    = regexp.MustCompile(`(?:^|\n)[ \t*+.)0-9-]*>[ \t\f\r>][^\n]*$`)
+	passAloneRe     = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9:-]*\s*\n\s*>$`)
+	passSpacedRe    = regexp.MustCompile(`^[^\s=]*(?:\s+=|=\s)`)
+	passPlainTagRe  = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>`)
+)
+
+// passTags returns the start and end of each tag in s. It cuts s at each "<", so no tag
+// can hold another one. In a page, all that passPlainTagRe matches is a tag too.
+func passTags(s string, page bool) [][]int {
+	var tags [][]int
+	before := []byte(s) // without the ">" of each tag, which is no quote marker
+	for start := 0; start < len(s); {
+		next := len(s)
+		if n := strings.Index(s[start+1:], "<"); n >= 0 {
+			next = start + 1 + n
+		}
+		n := passTagLen(s[start:next])
+		if !page && n > 0 && passQuotedName(string(before[:start]), s[start:start+n], s[start+n:]) {
+			n = -1
+		}
+		if loc := passPlainTagRe.FindStringIndex(s[start:next]); page && n < 0 && loc != nil && loc[0] == 0 {
+			n = loc[1]
+		}
+		if n > 0 {
+			tags = append(tags, []int{start, start + n})
+			before[start+n-1] = 'x'
+		}
+		start = next
+	}
+	return tags
+}
+
+// passQuotedName reports whether tag, a name alone, ends at a marker of the Markdown
+// quote that before ends in.
+func passQuotedName(before, tag, after string) bool {
+	return passAloneRe.MatchString(tag) && passQuotedRe.MatchString(before) && (after == "" || strings.IndexByte(htmlSpace+">", after[0]) >= 0)
+}
+
+// passTagLen returns the length of the tag that s starts with, or -1. It takes one
+// attribute after the other from s and collects what speaks for a tag and against it.
+func passTagLen(s string) int {
+	head := passElementRe.FindStringSubmatch(s)
+	if head == nil {
+		return -1
+	}
+	name := strings.ToLower(head[1])
+	custom, letter := strings.ContainsAny(name, "-:"), len(name) == 1
+	listed := func(names, attribute string) bool { return slices.Contains(strings.Fields(names), attribute) }
+	proof, doubt, fallback := false, false, -1
+	rest, joins := s[len(head[0]):], "" // joins holds what may follow without white space
+	for {
+		if m := passTagEndRe.FindString(rest); m != "" {
+			if doubt && !proof {
+				return fallback
+			}
+			return len(s) - len(rest) + len(m)
+		}
+		trimmed := strings.TrimLeft(rest, "\t\n\f\r ")
+		if trimmed == rest && joins == "any" {
+			trimmed = strings.TrimLeft(strings.TrimLeft(rest, `"'`), "\t\n\f\r ")
+		} else if trimmed == rest && (joins != "brace" || !strings.HasPrefix(rest, "{")) {
+			return fallback
+		}
+		if rest, joins = trimmed, "brace"; passTagEndRe.MatchString(rest) {
+			continue
+		}
+		if m := passOpenValueRe.FindString(rest); m != "" && fallback < 0 {
+			fallback = len(s) - len(rest) + len(m)
+		}
+		if strings.HasPrefix(rest, "{") {
+			doubt = doubt || letter
+		} else {
+			m := passAttributeRe.FindStringSubmatch(rest)
+			if m == nil {
+				return fallback
+			}
+			rest = rest[len(m[0]):]
+			attribute, named := strings.ToLower(m[1]), passNameRe.MatchString(m[1])
+			marked, spaced := passMarkedRe.MatchString(attribute), passSpacedRe.MatchString(m[0])
+			link := marked || listed(htmlLinkNames, attribute)
+			switch {
+			case m[2] != "":
+				proof, joins = true, "any"
+				continue
+			case m[3] != "":
+				proof, rest = true, "{"+rest
+			case m[4] != "":
+				proof = proof || named && !letter && !spaced
+				doubt = doubt || !named || letter && (spaced || !link && !strings.HasPrefix(attribute, "on"))
+				continue
+			case !named || letter && !link:
+				return fallback
+			case letter:
+				doubt = doubt || attribute != "hidden"
+				continue
+			default:
+				doubt = doubt || !custom && !marked && !listed(htmlBareNames, attribute)
+				continue
+			}
+		}
+		end := 0
+		for open := 0; end == 0 || open > 0; end++ {
+			if end == len(rest) {
+				return fallback
+			}
+			open += strings.Count(rest[end:end+1], "{") - strings.Count(rest[end:end+1], "}")
+		}
+		rest, joins = rest[end:], "any"
+	}
 }
 
 // passEmptyCells writes "|" into each cell without content that a cell with text
 // follows in its row. It reads the tables as a tree.
-func passEmptyCells(s string) string {
+func passEmptyCells(s string, page bool) string {
 	type cell struct {
 		start          int
 		text, embedded bool
 	}
-	tags := htmlElementRe.FindAllStringIndex(s, -1)
+	tags := passTags(s, page)
 	var marks []int
 	next, last := 0, 0
 	var readTable func(nested bool) (text, embedded bool)
@@ -385,11 +512,15 @@ func FuzzStripHTMLMatchesPlainHTML(f *testing.F) {
 		"1", "20", "-", "^", "&minus;",
 		"<b ", "<table>", "</table>", "</tr>", "<td/>", "<img>", "<b></b>", "<dt>", "<tbody>",
 		"<pre>", "</pre>", "<summary a>", "</Summary >", "<hr>", "<button>", "</button>", "<label>", "$", ".",
+		" and", " id=\"x\"", " title='1 > 0'", " x=5", " data-x", " half-life", "- ", "<input ", " checked", "<time ",
 	}
-	f.Add([]byte{4, 46, 8})          // a closing tag inside an unfinished tag
-	f.Add([]byte{52, 36, 35, 48, 8}) // a comparison in each of two cells
-	f.Add([]byte{52, 14, 13, 48, 8}) // and of two paragraphs
-	f.Add([]byte{52, 15, 48, 8})     // and of two lines
+	f.Add([]byte{4, 46, 8})                                  // a closing tag inside an unfinished tag
+	f.Add([]byte{52, 36, 35, 48, 8})                         // a comparison in each of two cells
+	f.Add([]byte{52, 14, 13, 48, 8})                         // and of two paragraphs
+	f.Add([]byte{52, 15, 48, 8})                             // and of two lines
+	f.Add([]byte{13, 52, 20, 77, 48, 20, 77, 22, 19, 8, 48}) // a comparison in a list item, ">" in a later item
+	f.Add([]byte{13, 52, 21, 48, 21, 71, 19, 8, 48})         // and in paragraphs
+	f.Add([]byte{13, 78, 21, 72, 21, 75, 21, 8, 41})         // attributes with blank lines between them
 	for i := range pieces {
 		f.Add([]byte{byte(i), 22, 14, byte(i), 14})
 		f.Add([]byte{48, 65, 19, byte(i), 55, 48})             // white space around a break
@@ -419,7 +550,6 @@ var (
 	commentAtRe = regexp.MustCompile(`^(?:` + htmlCommentRe.String() + `)`)
 	scriptAtRe  = regexp.MustCompile(`^(?:` + htmlScriptRe.String() + `)`)
 	styleAtRe   = regexp.MustCompile(`^(?:` + htmlStyleRe.String() + `)`)
-	tagAtRe     = regexp.MustCompile(`^(?:` + htmlElementRe.String() + `)`)
 )
 
 // constructEndByPasses finds the end of the construct at i by running the passes
@@ -440,14 +570,18 @@ func constructEndByPasses(s string, i int) int {
 		rest, offsets = kept+rest[last:], append(keptOffsets, offsets[last:]...)
 	}
 	for _, pass := range []struct{ at, all *regexp.Regexp }{
-		{commentAtRe, htmlCommentRe}, {scriptAtRe, htmlScriptRe}, {styleAtRe, htmlStyleRe}, {tagAtRe, nil},
+		{commentAtRe, htmlCommentRe}, {scriptAtRe, htmlScriptRe}, {styleAtRe, htmlStyleRe},
 	} {
 		if loc := pass.at.FindStringIndex(rest); loc != nil {
 			return offsets[loc[1]-1] + 1
 		}
-		if pass.all != nil {
-			remove(pass.all)
-		}
+		remove(pass.all)
+	}
+	if n := strings.Index(rest[min(1, len(rest)):], "<"); n >= 0 {
+		rest = rest[:n+1]
+	}
+	if end := passTagLen(rest); end > 0 {
+		return offsets[end-1] + 1
 	}
 	return -1
 }
@@ -510,6 +644,68 @@ func codeSpansByRule(s string, ends map[int]int) []region {
 		i = next
 	}
 	return spans
+}
+
+func FuzzReadTagMatchesAttributes(f *testing.F) {
+	pieces := []string{
+		"<", "</", ">", "/>", "/", " ", "\n", "\n\n", "=", "\"", "'", "{", "}", "`",
+		"b", "P", "input", "summary", "my-tag", "o:p", "Card", "s1",
+		" and", " c", " 5", " - ", " x=5", " x = 5", " CLASS=x", " id=\"x\"", " title='a > b'", " title=\"x>", " data-x",
+		" half-life", " #x", " @x", " onclick=x", " x:y", " Hidden", " open", " checked", " {x}", " x={{a}}", ",", ".", "|", "\u00a0", "\u00e9", "<!--", "-->",
+		"\n> ", "\n - > ", "> ", "\n>",
+	}
+	index := map[string]byte{}
+	for _, piece := range pieces {
+		index[piece] = byte(len(index) & 0xFF)
+	}
+	seed := func(names ...string) {
+		data := make([]byte, len(names))
+		for i, name := range names {
+			at, ok := index[name]
+			if !ok {
+				f.Fatalf("no piece %q", name)
+			}
+			data[i] = at
+		}
+		f.Add(data)
+	}
+	seed("<", "b", "\n", " - ", " and", " 5", "\n", " - ", " c", " ", ">", " 5")
+	seed("<", "b", "\n\n", " and", " 5", ".", "\n\n", " c", " ", ">", " 5")
+	seed("<", "b", " and", " ", "`", " c", " ", ">", " 5", "`")
+	seed("<", "b", " title=\"x>", "`", "\"", ">")
+	seed("> ", "<", "b", "\n> ", " 5")
+	seed("> ", "<", "b", " id=\"x\"", "\n> ", " data-x", ">")
+	for _, name := range []string{"b", "P", "input", "summary", "my-tag", "o:p", "Card"} {
+		for _, piece := range pieces {
+			seed("<", name, piece, ">", " 5", ">")
+			seed("<", name, "\n\n", " id=\"x\"", piece, "\n\n", "/>")
+			seed("<", name, " x={{a}}", piece, " ", ">")
+		}
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 48 {
+			t.Skip()
+		}
+		var b strings.Builder
+		for _, c := range data {
+			b.WriteString(pieces[int(c)%len(pieces)])
+		}
+		input := b.String()
+		for _, page := range []bool{false, true} {
+			var got [][]int
+			for loc := range elements(input, page) {
+				got = append(got, []int{loc[0], loc[1]})
+			}
+			if want := passTags(input, page); !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("input %q, page %t: tags at %v, want %v", input, page, got, want)
+			}
+			for _, plain := range passPlainTagRe.FindAllStringIndex(input, -1) {
+				if page && !slices.ContainsFunc(got, func(tag []int) bool { return tag[0] == plain[0] && tag[1] >= plain[1] }) {
+					t.Fatalf("input %q: the tag at %v stays in a page", input, plain)
+				}
+			}
+		}
+	})
 }
 
 func FuzzMarkupScannerMatchesPasses(f *testing.F) {

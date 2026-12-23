@@ -777,48 +777,10 @@ func (m *markupScanner) constructEnd(i int) int {
 	return m.tagEnd(i)
 }
 
-// tagEnd returns the end of the text at i that has the shape of htmlElementRe
-// once the comments, scripts and styles inside it are removed, or -1.
+// tagEnd returns the end of the tag at i as it reads once the comments, scripts and
+// styles inside it are removed, or -1.
 func (m *markupScanner) tagEnd(i int) int {
-	const (
-		opened = iota
-		slashed
-		name
-		attributes
-		closing
-	)
-	state := opened
-	for j := i + 1; j < len(m.s); j++ {
-		m.work++
-		c := m.s[j]
-		if c == '<' {
-			end := m.hiddenEnd(j)
-			if end < 0 {
-				return -1
-			}
-			j = end - 1
-			continue
-		}
-		letter := isLetter(c)
-		switch {
-		case state == attributes:
-			if c == '>' {
-				return j + 1
-			}
-		case state == opened && c == '/':
-			state = slashed
-		case (state == opened || state == slashed) && letter:
-			state = name
-		case state == name && (letter || isDigit(c) || c == ':' || c == '-'):
-		case state == name && strings.IndexByte("\t\n\f\r ", c) >= 0:
-			state = attributes
-		case state == name && c == '/':
-			state = closing
-		case (state == name || state == closing) && c == '>':
-			return j + 1
-		default:
-			return -1
-		}
-	}
-	return -1
+	end, stop := readTag(m.s, i, m.hiddenEnd)
+	m.work += stop - i
+	return end
 }

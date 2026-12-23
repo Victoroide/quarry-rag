@@ -11,16 +11,12 @@ import (
 )
 
 var (
-	htmlClosingTagRe = regexp.MustCompile(`(?i)</[a-z][a-z0-9]*\s*>`)
-	htmlOpeningTagRe = regexp.MustCompile(`(?i)<(?:p|div|span|br|li|ul|ol|table|tr|td|th|h[1-6]|a|b|i|em|strong|html|body|head|title|script|style)\b[^<>]*>`)
-	htmlCommentRe    = regexp.MustCompile(`(?s)<!--.*?-->`)
-	htmlScriptRe     = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
-	htmlStyleRe      = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
-	htmlElementRe    = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>`)
+	htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+	htmlScriptRe  = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	htmlStyleRe   = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
 
 	htmlDeclarationRe = regexp.MustCompile(`(?i)^<(?:!doctype\s+html|html)[\s>]`)
 	xmlDeclarationRe  = regexp.MustCompile(`(?i)^<\?xml\s[^>]*\?>`)
-	htmlClosingNameRe = regexp.MustCompile(`</([A-Za-z][A-Za-z0-9:-]*)(?:\s[^<>]*)?/?>`)
 )
 
 // htmlElementNames are the 115 elements and the 29 obsolete elements of the HTML
@@ -41,7 +37,12 @@ const htmlSectionNames = `
 address aside blockquote caption center details dialog dl fieldset figcaption figure form hgroup legend main menu nav
 optgroup pre search summary title`
 
+// htmlCommonNames are the elements that show without a closing tag that s is HTML.
+const htmlCommonNames = `
+p div span br li ul ol table tr td th h1 h2 h3 h4 h5 h6 a b i em strong html body head title script style`
+
 var (
+	htmlCommon   = nameSet(strings.Fields(htmlCommonNames))
 	htmlElements = nameSet(strings.Fields(htmlElementNames))
 	htmlSections = nameSet(strings.Fields(htmlSectionNames))
 )
@@ -63,23 +64,32 @@ const (
 	codePlaceholders = codeLess + codeAmpersand
 )
 
-func looksLikeHTML(s string) bool {
-	return htmlClosingTagRe.MatchString(s) || htmlOpeningTagRe.MatchString(s)
+// looksLikeHTML reports whether s holds the closing tag of any element or the opening
+// tag of a common one. If page is set, s declares itself as HTML.
+func looksLikeHTML(s string, page bool) bool {
+	for loc := range elements(s, page) {
+		name, closing := tagName(s[loc[0]:loc[1]])
+		if closing && !strings.ContainsAny(name, "-:") || htmlCommon[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // stripHTML removes HTML markup and decodes entities in text that holds markup.
 // Text that does not declare itself as HTML keeps its Markdown code and the tags
 // that isMarkup does not recognize, such as type parameters.
 func stripHTML(s string) string {
-	if !looksLikeHTML(s) {
+	page := declaresHTML(s)
+	if !looksLikeHTML(s, page) {
 		return s
 	}
-	if declaresHTML(s) {
-		return html.UnescapeString(replaceTags(removeHidden(s), func(string) bool { return true }))
+	if page {
+		return html.UnescapeString(replaceTags(removeHidden(s), nil))
 	}
 	masked := maskCode(s)
 	text := removeHidden(masked)
-	closing := closingNames(text)
+	closing := closingNames(text, false)
 	if masked == s {
 		return html.UnescapeString(replaceTags(text, func(tag string) bool { return isMarkup(tag, closing) }))
 	}
@@ -165,9 +175,9 @@ func markEmptyCells(s string, markup func(tag string) bool) string {
 		marks = append(marks, row.add(content)...)
 	}
 	last := 0
-	for loc := range elements(s) {
+	for loc := range elements(s, markup == nil) {
 		tag := s[loc[0]:loc[1]]
-		if !markup(tag) {
+		if markup != nil && !markup(tag) {
 			continue
 		}
 		if strings.TrimSpace(html.UnescapeString(s[last:loc[0]])) != "" {
@@ -220,14 +230,15 @@ func markEmptyCells(s string, markup func(tag string) bool) string {
 	return b.String()
 }
 
-// replaceTags replaces the tags that markup accepts by what keeps the text on both
+// replaceTags replaces the tags that markup accepts, or all tags of a document that
+// declares itself as HTML if markup is nil, by what keeps the text on both
 // sides apart: line breaks for the tag of a block or line break, a space for a cell
 // tag, a paragraph break for the tag of a section, and else the tagSeparator. All
 // tags are found in the text as it was. If some were replaced earlier, an unfinished
 // tag such as "a <b" would then reach a ">" in a later element.
 func replaceTags(s string, markup func(tag string) bool) string {
 	s = markEmptyCells(s, markup)
-	closed := closingNames(s)
+	closed := closingNames(s, markup == nil)
 	var b strings.Builder
 	last := 0
 	script := byte(0) // '^' or '_' where a script starts, ' ' where one ends
@@ -261,9 +272,9 @@ func replaceTags(s string, markup func(tag string) bool) string {
 			breaks = strings.Count(rest[len(word):], "\n")
 		}
 	}
-	for loc := range elements(s) {
+	for loc := range elements(s, markup == nil) {
 		tag := s[loc[0]:loc[1]]
-		if !markup(tag) {
+		if markup != nil && !markup(tag) {
 			continue
 		}
 		write(s[last:loc[0]])
@@ -330,34 +341,47 @@ func tagName(tag string) (name string, closing bool) {
 	return strings.ToLower(name[:strings.IndexAny(name, htmlSpace+"/>")]), closing
 }
 
-// elements yields the start and end of each element tag in s, without a list of all.
-func elements(s string) iter.Seq[[2]int] {
+// elements yields the start and end of each element tag in s, without a list of all. If
+// page is set, s declares itself as HTML.
+func elements(s string, page bool) iter.Seq[[2]int] {
 	return func(yield func([2]int) bool) {
+		last := 0 // end of the last tag that holds a line break
 		for at := 0; ; {
-			loc := htmlElementRe.FindStringIndex(s[at:])
-			if loc == nil {
+			n := strings.IndexByte(s[at:], '<')
+			if n < 0 {
 				return
 			}
-			end := at + loc[1]
-			if !yield([2]int{at + loc[0], end}) {
+			var end, stop int
+			if page {
+				end, stop = readPageTag(s, at+n)
+			} else {
+				end, stop = readTag(s, at+n, nil)
+				if end >= 0 && isQuotedName(s, at+n, end, last) {
+					end, stop = -1, end
+				}
+			}
+			if end >= 0 && strings.Contains(s[at+n:end], "\n") {
+				last = end
+			}
+			if end >= 0 && !yield([2]int{at + n, end}) {
 				return
 			}
-			at = end
+			if at = end; end < 0 {
+				at = stop
+			}
 		}
 	}
 }
 
 // closingNames returns the lower-case names of the closing tags in s.
-func closingNames(s string) map[string]bool {
+func closingNames(s string, page bool) map[string]bool {
 	names := map[string]bool{}
-	for {
-		m := htmlClosingNameRe.FindStringSubmatchIndex(s)
-		if m == nil {
-			return names
+	for loc := range elements(s, page) {
+		if name, closing := tagName(s[loc[0]:loc[1]]); closing {
+			names[name] = true
 		}
-		names[strings.ToLower(s[m[2]:m[3]])] = true
-		s = s[m[1]:]
 	}
+	return names
 }
 
 // isMarkup reports whether tag is markup rather than text in angle brackets: it
