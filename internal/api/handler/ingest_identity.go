@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -78,6 +79,8 @@ func acceptExistingPDFUpload(rw http.ResponseWriter, r *http.Request, wk *worker
 	if !ok {
 		return false
 	}
+	// Both OCR modes run every kind of detection job, also those of the other mode.
+	req.OCRUnavailable = !opts.ocr && opts.extractPages == nil
 	accept := func(ctx context.Context, request domain.AcceptRequest) (domain.AcceptResult, error) {
 		return acceptor.AcceptExistingPDF(ctx, request, opts.extractPages != nil)
 	}
@@ -136,6 +139,9 @@ func acceptIngestWith(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return result.Outcome, nil
 	case domain.AcceptOCRRetryAfterExpiry:
 		writeJSONError(r.Context(), rw, http.StatusConflict, "conflict", "the mixed PDF result can be retried after it expires")
+		return result.Outcome, nil
+	case domain.AcceptOCRUnavailable:
+		writeExtractionError(rw, r, fmt.Errorf("stored PDF needs text detection: %w", extractor.ErrExtractionUnavailable))
 		return result.Outcome, nil
 	case domain.AcceptNotFound:
 		writeJSONError(r.Context(), rw, http.StatusNotFound, "not_found", "document not found")

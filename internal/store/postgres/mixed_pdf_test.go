@@ -483,6 +483,103 @@ func TestClaimWithoutOCRSkipsOnlyPDFJobs(t *testing.T) {
 	require.Zero(t, waiting(false, false, false))
 }
 
+func TestPDFAdmissionWithoutOCR(t *testing.T) {
+	c := jobsDatabase(t)
+	ctx := t.Context()
+	type state struct {
+		status, content string
+		lastError       *string
+		coverage        domain.PDFCoverage
+		window          string
+		jobs            int
+	}
+	read := func(id domain.DocumentID) state {
+		t.Helper()
+		var s state
+		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT d.status,d.content,d.last_error,p.coverage,p.window_id::text,(SELECT count(*) FROM ingest_jobs WHERE document_id=d.id)
+			FROM documents d JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1`, string(id)).Scan(&s.status, &s.content, &s.lastError, &s.coverage, &s.window, &s.jobs))
+		return s
+	}
+	claim := func() *domain.Job {
+		t.Helper()
+		job, err := c.ClaimPDFProfilesForFixtureStore(ctx, "with-ocr", time.Minute, 5, "", true, true, true)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		return job
+	}
+	resolve := func(req domain.AcceptRequest, unavailable bool) domain.AcceptOutcome {
+		t.Helper()
+		req.CallerSupplied, req.PDF, req.OCRUnavailable = true, nil, unavailable
+		if req.PDFProfile == "" {
+			req.PDFProfile = domain.MixedPDFProfile
+		}
+		result, err := c.AcceptExistingPDF(ctx, req, false)
+		require.NoError(t, err)
+		require.Equal(t, req.Document.ID, result.DocumentID)
+		return result.Outcome
+	}
+	const text = "Text that detection stored earlier"
+
+	for _, tc := range []struct {
+		name string
+		req  domain.AcceptRequest
+		fail func(*domain.Job)
+		// runs tells that a worker without OCR can process the reopened document.
+		runs bool
+	}{
+		{name: "detection failed", req: mixedPDFRequest(), fail: func(job *domain.Job) {
+			require.NoError(t, c.FailJob(ctx, *job, "ocr_detection_failed"))
+		}},
+		{name: "layout analysis failed", req: layoutPDFRequest("", "failed layout"), fail: func(job *domain.Job) {
+			require.NoError(t, c.FailJob(ctx, *job, "ocr_detection_failed"))
+		}},
+		{name: "layout saved, indexing failed", req: layoutPDFRequest("", "saved layout"), fail: func(job *domain.Job) {
+			failCheckpointedLayout(ctx, t, c, job, domain.PDFComplete)
+		}},
+		{name: "text saved, indexing failed", req: mixedPDFRequest(), runs: true, fail: func(job *domain.Job) {
+			_, err := c.BeginPDFOCR(ctx, *job)
+			require.NoError(t, err)
+			require.NoError(t, c.StorePDFOCR(ctx, *job, domain.PDFResult{Text: text, Coverage: domain.PDFComplete, Pages: []domain.PDFPageResult{
+				{Number: 1, Source: "ocr", State: "text"}, {Number: 2, Source: "parser", State: "text"},
+			}}))
+			require.NoError(t, c.FailJob(ctx, *job, "indexing failed"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.req
+			req.Fingerprint = chunker.Fingerprint(tc.name)
+			accepted, err := c.AcceptDocument(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, domain.AcceptAccepted, accepted.Outcome)
+			require.Equal(t, domain.AcceptInProgress, resolve(req, true), "a document in the queue is reported as before")
+			tc.fail(claim())
+			failed := read(req.Document.ID)
+			require.Equal(t, "failed", failed.status)
+			require.NotNil(t, failed.lastError)
+			require.Zero(t, failed.jobs)
+
+			if tc.runs {
+				require.Equal(t, domain.AcceptRequeued, resolve(req, true))
+				job, claimErr := c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
+				require.NoError(t, claimErr)
+				require.NotNil(t, job)
+				require.Equal(t, text, job.Document.Content)
+			} else {
+				require.Equal(t, domain.AcceptOCRUnavailable, resolve(req, true))
+				require.Equal(t, failed, read(req.Document.ID))
+				require.Equal(t, domain.AcceptRequeued, resolve(req, false))
+				require.Equal(t, 1, read(req.Document.ID).jobs)
+				job := claim()
+				done, completeErr := c.CompleteJob(ctx, *job, nil, domain.IndexObservation{})
+				require.NoError(t, completeErr)
+				require.True(t, done)
+				require.Equal(t, domain.AcceptDuplicate, resolve(req, true), "a completed document is reported as before")
+			}
+			require.NoError(t, c.DeleteDocument(ctx, req.Document.ID))
+		})
+	}
+}
+
 func requireIncompatiblePDFLease(t *testing.T, err error) {
 	t.Helper()
 	var pgErr *pgconn.PgError

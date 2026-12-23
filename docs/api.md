@@ -250,7 +250,7 @@ Error Status Codes:
 | `415 Unsupported Media Type` | `extraction` | Extension and content disagree, or content has no supported type |
 | `422 Unprocessable Entity` | `extraction` | File parsing failed, timed out or exceeded the [extraction limits](architecture.md#extraction-boundaries) (see codes below) |
 | `503 Service Unavailable` | `busy` | All upload slots remain occupied beyond `EXTRACT_QUEUE_TIMEOUT`: `too many concurrent uploads`, with `Retry-After: 5` |
-| `503 Service Unavailable` | `extraction` | Extraction child cannot start or set its memory limit: `document extraction is unavailable` |
+| `503 Service Unavailable` | `extraction` | Extraction child cannot start or set its memory limit, or a stored mixed PDF needs OCR that is off (not in grants mode): `document extraction is unavailable` |
 | `503 Service Unavailable` | `storage` | Source upload failed or journal reclamation claimed the upload before acceptance (`Retry-After: 30`; messages below) |
 | `503 Service Unavailable` | `queue` | See [queue admission and retries](#queue-admission-and-retries) |
 | `503 Service Unavailable` | `frozen` | Writers are paused; see [writer pause](#writer-pause) |

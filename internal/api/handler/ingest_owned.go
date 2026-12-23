@@ -99,7 +99,7 @@ func acceptAudit(outcome domain.AcceptOutcome) (auditOutcome, reason string, rec
 	case domain.AcceptUnauthorized:
 		return "deny", "credential_expired", true, true
 	case domain.AcceptNeedsSource, domain.AcceptOCRRetryRequired, domain.AcceptNeedsPDFText,
-		domain.AcceptOCRRetryAfterExpiry, domain.AcceptUploadExpired:
+		domain.AcceptOCRRetryAfterExpiry, domain.AcceptUploadExpired, domain.AcceptOCRUnavailable:
 		return "deny", "precondition_failed", true, true
 	case domain.AcceptQueueFull:
 		return "error", "queue_full", true, true

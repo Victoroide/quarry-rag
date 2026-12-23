@@ -26,6 +26,7 @@ func TestOwnedIngestAuditsEveryAcceptanceOutcome(t *testing.T) {
 		domain.AcceptNeedsPDFText:        {"deny", "precondition_failed"},
 		domain.AcceptOCRRetryAfterExpiry: {"deny", "precondition_failed"},
 		domain.AcceptUploadExpired:       {"deny", "precondition_failed"},
+		domain.AcceptOCRUnavailable:      {"deny", "precondition_failed"},
 		domain.AcceptQueueFull:           {"error", "queue_full"},
 		domain.AcceptFrozen:              {"error", "writers_frozen"},
 	}

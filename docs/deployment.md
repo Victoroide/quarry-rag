@@ -886,7 +886,9 @@ Textract asynchronous PDF detection supports at most 3,000 pages and 500 MB per 
 
 Canceled mixed and layout PDF OCR transactions have three seconds to roll back in PostgreSQL; after a pre-commit rollback, the worker can retry with the same lease while valid.
 
-You can switch OCR off while PDFs wait for it. A server without OCR skips image-only scans and mixed PDFs whose text is not detected yet, and all layout PDFs, and ingests everything else. The skipped PDFs stay `processing` and count toward [`WORKER_QUEUE_SIZE`](configuration.md#environment-variables). The server logs the warning `ingestion jobs wait for a worker with OCR` with their number at the start and every 10 minutes. Start a server with OCR to complete them, or delete the documents.
+You can switch OCR off while PDFs wait for it: set `OCR_PROVIDER=none`, `OCR_PDF_MODE=image_only` and `PDF_LAYOUT_MODE=plain` together. A server without OCR skips image-only scans and mixed PDFs whose text is not detected yet, and all layout PDFs, and ingests everything else. The skipped PDFs stay `processing` and count toward [`WORKER_QUEUE_SIZE`](configuration.md#environment-variables). The server logs the warning `ingestion jobs wait for a worker with OCR` with their number at the start and every 10 minutes. Start a server with OCR to complete them, or delete the documents.
+
+Without OCR, a repeated upload of a PDF whose detection failed leaves the stored document unchanged. With its `document_id`, the answer is `503` for a mixed PDF, `409` for a layout PDF and `422` for an image-only scan. With `AUTHZ_MODE=grants`, it is `422` if the PDF has no embedded text and `409` otherwise. Without the `document_id`, a PDF with embedded text is ingested as a separate document from that text only.
 
 Upgrade servers up to 0.5.0 before you switch OCR off. Without OCR they claim nothing while a mixed or layout PDF waits, their running jobs refuse new mixed and layout uploads, and they fail image-only scans.
 
