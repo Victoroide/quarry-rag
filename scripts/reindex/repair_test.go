@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const newModel = "model-b"
@@ -68,6 +70,34 @@ func TestOversizedRecordIsReportedAndLeavesNothingToConfirm(t *testing.T) {
 		require.ErrorContains(t, err, big.ID)
 		requireNoPendingWrite(t, f, "g2")
 	}
+}
+
+func TestFailedVerificationOpensTheDamagedDocumentsAgain(t *testing.T) {
+	f := newFixture(t)
+	h := newHarness(t, f, "postgres")
+	h.attestSource()
+	stage := options{Generation: "g2", TargetStore: "pinecone", TargetIndex: "quarry-g2", Apply: true, Profile: h.profileFile("g2.json", testProfile(sourceModel))}
+	_, err := h.run(stage)
+	require.NoError(t, err)
+	index := h.stores.index("quarry-g2")
+	require.NoError(t, index.DeleteVectorsByID(t.Context(), []string{string(f.chunks[f.docs[0].ID][1].ID)}))
+	require.NoError(t, f.pg.FreezeWriters(t.Context(), "g2"))
+
+	apply := verifyOptions("g2")
+	apply.Apply = true
+	report, err := h.run(apply)
+	require.ErrorIs(t, err, errNotVerified)
+	require.Contains(t, fmt.Sprint(report["failures"]), "1 expected keys are missing from the target")
+
+	report, err = h.run(stage)
+	require.NoError(t, err)
+	require.Equal(t, true, report["complete"])
+	require.EqualValues(t, 1, report["staged_documents"], "exactly the damaged document is staged again")
+	require.EqualValues(t, 3, report["current_documents"])
+	requireTargetMatches(t, f.pg, pineconeStore{pcstore.NewClientForIndex(index, testConfig(), "")}, sourceModel)
+	report, err = h.run(apply)
+	require.NoError(t, err, "%v", report["failures"])
+	require.Equal(t, true, report["recorded"])
 }
 
 // replaceDocument stores d again under its ID with other texts.
@@ -191,4 +221,46 @@ func TestLostAnswerForADeletedDocumentStopsTheRun(t *testing.T) {
 	_, err := h.run(options{Generation: "g2", TargetStore: "pinecone", TargetIndex: "quarry-g2", Apply: true, Profile: h.profileFile("g2.json", testProfile(sourceModel))})
 	require.ErrorIs(t, err, errTargetResponseLost)
 	pendingTargetWrite(t, f, "g2")
+}
+
+func TestOnlyAppliedVerificationOpensDocumentsAgain(t *testing.T) {
+	zero := make([]float32, testDims)
+	for name, damage := range map[string]func(*pinecone.Vector){
+		"invalid vector": func(record *pinecone.Vector) { record.Values = &zero },
+		"different record": func(record *pinecone.Vector) {
+			record.Metadata.Fields["collection"] = structpb.NewStringValue("another")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, f, apply := approvedGeneration(t)
+			index := h.stores.index("quarry-g2")
+			updateHostedRecord(t, index, string(f.chunks[f.docs[1].ID][0].ID), damage)
+			ids := []string{f.docs[0].ID, f.docs[1].ID, f.docs[2].ID, f.docs[3].ID}
+			before, err := f.pg.GenerationCheckpoints(t.Context(), "g2", ids)
+			require.NoError(t, err)
+
+			preview := apply
+			preview.Apply = false
+			report, err := h.run(preview)
+			require.ErrorIs(t, err, errNotVerified)
+			require.NotContains(t, report, "reopened_documents")
+			after, err := f.pg.GenerationCheckpoints(t.Context(), "g2", ids)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "a verification without -apply changes nothing")
+
+			report, err = h.run(apply)
+			require.ErrorIs(t, err, errNotVerified)
+			require.EqualValues(t, 1, report["reopened_documents"])
+			require.Contains(t, fmt.Sprint(report["failures"]), "stage from the beginning, then verify again")
+			after, err = f.pg.GenerationCheckpoints(t.Context(), "g2", ids)
+			require.NoError(t, err)
+			for id, cp := range after {
+				require.Equal(t, id != f.docs[1].ID, cp.Complete, id)
+			}
+			h.stagePinecone("g2", "quarry-g2", sourceModel, 0)
+			requireTargetMatches(t, f.pg, pineconeStore{pcstore.NewClientForIndex(index, testConfig(), "")}, sourceModel)
+			_, err = h.run(apply)
+			require.NoError(t, err)
+		})
+	}
 }

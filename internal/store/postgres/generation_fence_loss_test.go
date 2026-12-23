@@ -149,6 +149,13 @@ func fenceLossRows() []fenceLossRow {
 			}),
 		},
 		{
+			name: "ledger reopen documents", method: "GenerationLedger.ReopenGenerationDocuments", fault: "UPDATE vector_generation_documents SET source_revision=''", prefix: true,
+			call: ledger(func(ctx context.Context, l GenerationLedger, generation string) error {
+				_, err := l.ReopenGenerationDocuments(ctx, generation, []string{uuid.NewString()})
+				return err
+			}),
+		},
+		{
 			name: "ledger orphaned", method: "GenerationLedger.OrphanedGenerationDocuments", fault: "SELECT l.document_id::text", prefix: true,
 			call: ledger(func(ctx context.Context, l GenerationLedger, generation string) error {
 				_, err := l.OrphanedGenerationDocuments(ctx, generation, 10)
