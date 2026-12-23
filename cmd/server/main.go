@@ -246,14 +246,14 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		pipeline.NewPersistStage(vectorStore, persistOptions...),
 	}
 
-	serviceMetrics := metrics.NewService(metrics.CachedGauge(10*time.Second, func() (float64, error) {
+	serviceMetrics := metrics.NewServiceForJobs(metrics.CachedGauge(10*time.Second, func() (metrics.JobQueue, error) {
 		gaugeCtx, gaugeCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer gaugeCancel()
-		count, countErr := pgClient.PendingIngestJobs(gaugeCtx)
-		if countErr != nil {
-			slog.ErrorContext(gaugeCtx, "count pending ingestion jobs", "error", tracing.ErrorForTelemetry(gaugeCtx, countErr))
+		queue, queueErr := pgClient.IngestJobQueue(gaugeCtx)
+		if queueErr != nil {
+			slog.ErrorContext(gaugeCtx, "count unfinished ingestion jobs", "error", tracing.ErrorForTelemetry(gaugeCtx, queueErr))
 		}
-		return float64(count), countErr
+		return queue, queueErr
 	}))
 
 	// Initialize worker.

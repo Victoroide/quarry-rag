@@ -74,3 +74,21 @@ func TestJobMetricsCountOnlyAppliedTransitions(t *testing.T) {
 		require.NotContains(t, b.String(), `quarry_ingest_jobs_total{result="completed"} 1`)
 	})
 }
+
+// expiringStore counts an ended lease where the claim of the database does.
+type expiringStore struct{ *leaseTestStore }
+
+func (s expiringStore) ClaimJob(ctx context.Context, _ string, _ time.Duration, _ int) (*domain.Job, error) {
+	metrics.FromContext(ctx).IngestLeasesExpired.WithLabelValues().Inc()
+	return nil, nil
+}
+
+func TestClaimCountsInTheMetricsOfTheWorker(t *testing.T) {
+	m := metrics.NewService(nil)
+	w := New(expiringStore{leaseStore(0)}, nil, nil, Options{Metrics: m})
+	_, err := w.claim(t.Context())
+	require.NoError(t, err)
+	var b strings.Builder
+	require.NoError(t, m.Registry.WriteText(&b))
+	require.Contains(t, b.String(), "\nquarry_ingest_leases_expired_total 1\n")
+}

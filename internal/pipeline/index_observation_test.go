@@ -3,11 +3,13 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,4 +109,35 @@ func TestPersistSampleObservation(t *testing.T) {
 			require.NotNil(t, ic.IndexObservation.ObservedAt)
 		}
 	})
+}
+
+// A document without a visibility wait has an observation, but it is no outcome of a wait.
+func TestOnlyStartedVisibilityWaitsAreCounted(t *testing.T) {
+	for _, tt := range []struct {
+		wait     time.Duration
+		observed domain.IndexVisibility
+		samples  string
+	}{
+		{0, domain.VisibilityDisabled, ""},
+		{time.Second, domain.VisibilityWritesIndexed, `quarry_index_visibility_waits_total{result="writes_indexed"} 1`},
+	} {
+		t.Run(string(tt.observed), func(t *testing.T) {
+			ic := visibilityIngest()
+			store := &lsnStore{probe: func(context.Context, []float32) (domain.IndexVisibility, error) {
+				return domain.VisibilityWritesIndexed, nil
+			}}
+			service := metrics.NewService(nil)
+			require.NoError(t, NewPersistStage(store, WithVisibilityWait(tt.wait), WithLSNVisibility()).Run(metrics.WithService(t.Context(), service), ic))
+			require.Equal(t, tt.observed, ic.IndexObservation.Visibility)
+			var text strings.Builder
+			require.NoError(t, service.Registry.WriteText(&text))
+			samples := ""
+			for line := range strings.Lines(text.String()) {
+				if strings.HasPrefix(line, "quarry_index_visibility_waits_total{") {
+					samples += strings.TrimSpace(line)
+				}
+			}
+			require.Equal(t, tt.samples, samples)
+		})
+	}
 }
