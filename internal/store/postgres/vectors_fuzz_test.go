@@ -73,6 +73,7 @@ func FuzzVectorQueryInputs(f *testing.F) {
 
 		probeQ, probeArgs, probeOK := probeSQL("chunk_vectors", scopeMax+1, filter)
 		exactQ, exactArgs, exactOK := exactSQL("chunk_vectors", literal, topK, scopeMax+1, filter)
+		rankedQ, rankedArgs, rankedOK := rankedSQL("chunk_vectors", literal, topK, filter)
 		searchQ, searchArgs, searchOK := searchSQL("chunk_vectors", literal, topK, filter, true)
 		legacyQ, legacyArgs, legacyOK := searchSQL("chunk_vectors", literal, topK, filter, false)
 
@@ -88,15 +89,17 @@ func FuzzVectorQueryInputs(f *testing.F) {
 		wantMatch := filter.DocumentIDs == nil || hasValidUUID
 		require.Equal(t, wantMatch, probeOK)
 		require.Equal(t, wantMatch, exactOK)
+		require.Equal(t, wantMatch, rankedOK)
 		require.Equal(t, wantMatch, searchOK)
 		require.Equal(t, wantMatch, legacyOK)
 
 		if !wantMatch {
 			return
 		}
+		nearestQ, nearestArgs := nearestSQL("chunk_vectors", literal, topK, filter)
 
 		// Verify all filter predicates are parameterized consistently across paths.
-		for _, q := range []string{probeQ, exactQ, searchQ, legacyQ} {
+		for _, q := range []string{probeQ, exactQ, rankedQ, nearestQ, searchQ, legacyQ} {
 			if filter.DocType != "" {
 				require.Contains(t, q, "v.doc_type=$")
 			}
@@ -108,7 +111,7 @@ func FuzzVectorQueryInputs(f *testing.F) {
 			}
 			require.Contains(t, q, "d.status='completed'")
 		}
-		for _, q := range []string{probeQ, exactQ, searchQ} {
+		for _, q := range []string{probeQ, exactQ, rankedQ, nearestQ, searchQ} {
 			if filter.DocType != "" {
 				require.Contains(t, q, "d.doc_type=$")
 			}
@@ -124,6 +127,10 @@ func FuzzVectorQueryInputs(f *testing.F) {
 		require.Contains(t, exactQ, "WITH candidates AS MATERIALIZED")
 		require.Contains(t, exactQ, "ORDER BY distance,chunk_id")
 		require.Contains(t, exactQ, "ORDER BY r.distance,v.chunk_id")
+		// The vector index orders by the plain distance, which rankedSQL must not use.
+		require.Contains(t, rankedQ, "(v.embedding <=> $1::text::vector)+0 AS distance")
+		require.Contains(t, rankedQ, "ORDER BY distance,v.chunk_id")
+		require.Contains(t, rankedQ, "ORDER BY r.distance,v.chunk_id")
 		require.Equal(t, scopeMax+1, probeArgs[len(probeArgs)-1])
 		for i := range probeArgs {
 			require.Contains(t, probeQ, fmt.Sprintf("$%d", i+1))
@@ -131,10 +138,18 @@ func FuzzVectorQueryInputs(f *testing.F) {
 		for i := range exactArgs {
 			require.Contains(t, exactQ, fmt.Sprintf("$%d", i+1))
 		}
+		for i := range rankedArgs {
+			require.Contains(t, rankedQ, fmt.Sprintf("$%d", i+1))
+		}
+		for i := range nearestArgs {
+			require.Contains(t, nearestQ, fmt.Sprintf("$%d", i+1))
+		}
 		for i := range searchArgs {
 			require.Contains(t, searchQ, fmt.Sprintf("$%d", i+1))
 		}
 		if topK > 0 {
+			require.Equal(t, topK, rankedArgs[len(rankedArgs)-1])
+			require.Equal(t, []any{max(topK, listedCandidates), topK}, nearestArgs[len(nearestArgs)-2:])
 			require.Equal(t, topK, exactArgs[len(exactArgs)-1])
 			require.Equal(t, topK, searchArgs[len(searchArgs)-1])
 		}
