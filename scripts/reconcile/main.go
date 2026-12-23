@@ -437,7 +437,7 @@ func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.Inde
 	deleteNamespace := namespaceDeleter(writers, func(ctx context.Context, name string) error {
 		return conn.WithNamespace(name).DeleteAllVectorsInNamespace(ctx)
 	})
-	result, err := reconcileRevisions(ctx, pg, &indexChecker{conn: conn, writers: writers}, conn, writers, deleteNamespace, lookup, opts,
+	result, err := reconcileRevisions(ctx, pg, &indexChecker{conn: conn, writers: writers}, conn, writers, deleteNamespace, lookup, pg.WithAdmissionPaused, opts,
 		sweepSettings{DrainDelay: cfg.HostedVectorDrainDelay, WriteFence: cfg.IndexVisibilityMode == "lsn"}, os.Stderr)
 	if err != nil {
 		return err

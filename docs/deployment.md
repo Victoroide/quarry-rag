@@ -302,7 +302,7 @@ PostgreSQL connections also add up across processes. Each process opens one pool
 - **Admitted document deletions**: 1 dedicated session each until the request finishes, up to `pool_max_conns` per replica.
 - **Held deletion releases (`held releases`)**: when the [durable writer barrier](#durable-maintenance-writer-barrier) is disabled, +1 session for receipt updates and briefly a third to clear the claim on failure. These count on the offline service owning an in-memory index (0 on other replicas) and under `maintenance sessions` for `make cleanup`.
 - **Guarded ID-only deletions (`guarded deletions`)**: 1 session each for the whole cleanup under [legacy deletion reservations](#legacy-deletion-reservations), up to `LEGACY_DELETION_CONCURRENCY` per replica.
-- **Maintenance commands (`maintenance sessions`)**: `make cleanup`, an applied `make reconcile`, and `make reindex` while holding its generation lock each add 1 session to their pool; `make cleanup` adds a second and briefly a third while clearing a held-release claim.
+- **Maintenance commands (`maintenance sessions`)**: `make cleanup`, an applied `make reconcile`, and `make reindex` while holding its generation lock each add 1 session to their pool; an applied `make reconcile` adds a second during each delete request for vectors, and `make cleanup` adds a second and briefly a third while clearing a held-release claim.
 - **Administrative sessions**: operator or DBA connections.
 
 Total sessions must fit within `max_connections` minus reserved slots (`superuser_reserved_connections` and `reserved_connections`) and any per-role or per-database limit:

@@ -342,7 +342,7 @@ func TestRevisionSweepApplyPinsGenerationAndHoldsWriterBarrier(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- pinAndRunMaintenance(ctx, ctx, cfg, pg, "quarry-g1-host", opts, func(ctx context.Context) error {
-			_, runErr := reconcileRevisions(ctx, pg, blocker, idx, nil, idx.deleteNamespace, noDocuments, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
+			_, runErr := reconcileRevisions(ctx, pg, blocker, idx, nil, idx.deleteNamespace, noDocuments, withoutPause, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
 			return runErr
 		})
 	}()
@@ -379,7 +379,7 @@ func TestRevisionSweepApplyPinsGenerationAndHoldsWriterBarrier(t *testing.T) {
 		var rep report
 		var sweepErr error
 		sweepErr = pinAndRunMaintenance(ctx, ctx, cfg, pg, cfg.PineconeIndexName+"-host", opts, func(ctx context.Context) error {
-			rep, sweepErr = reconcileRevisions(ctx, pg, &blockingSweepVectors{}, idx, nil, idx.deleteNamespace, noDocuments, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
+			rep, sweepErr = reconcileRevisions(ctx, pg, &blockingSweepVectors{}, idx, nil, idx.deleteNamespace, noDocuments, withoutPause, opts, sweepSettings{DrainDelay: time.Minute}, &bytes.Buffer{})
 			return sweepErr
 		})
 		return rep, sweepErr
@@ -798,7 +798,7 @@ func TestHostedOrphanReconcileRetainsUnsettledOperations(t *testing.T) {
 					require.ErrorIs(t, deleteReconcileVectorIDs(ctx, index, nil, "", []string{"earlier-orphan"}), lost)
 					index.deleteErr = nil
 				}
-				_, reconcileErr := reconcile(ctx, index, nil, index.deleteNamespace, noDocuments, opts, &bytes.Buffer{})
+				_, reconcileErr := reconcile(ctx, index, nil, index.deleteNamespace, noDocuments, withoutPause, opts, &bytes.Buffer{})
 				return reconcileErr
 			})
 			if name == "lost reply" {
@@ -849,7 +849,7 @@ func TestHostedOrphanReconcileJournalsSequenceNumbers(t *testing.T) {
 	require.NoError(t, err)
 	index := orphanNamespaceIndex()
 	require.NoError(t, runMaintenance(ctx, owner, opts, func(ctx context.Context) error {
-		_, reconcileErr := reconcile(ctx, index, writers, namespaceDeleter(writers, index.deleteNamespace), noDocumentStates, opts, &bytes.Buffer{})
+		_, reconcileErr := reconcile(ctx, index, writers, namespaceDeleter(writers, index.deleteNamespace), noDocumentStates, withoutPause, opts, &bytes.Buffer{})
 		return reconcileErr
 	}))
 	require.Empty(t, index.deleted)

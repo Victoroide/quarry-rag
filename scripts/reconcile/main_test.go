@@ -145,7 +145,7 @@ func TestReconcileOrphanDeletesRequireConfirmedMark(t *testing.T) {
 				marks++
 				return refusal
 			})
-			_, err := reconcile(ctx, idx, nil, idx.deleteNamespace, noDocuments, options{Apply: true, Limit: 1, Page: 1}, &bytes.Buffer{})
+			_, err := reconcile(ctx, idx, nil, idx.deleteNamespace, noDocuments, withoutPause, options{Apply: true, Limit: 1, Page: 1}, &bytes.Buffer{})
 			require.ErrorIs(t, err, refusal)
 			require.Equal(t, 1, marks)
 			require.Empty(t, idx.deleted)
@@ -189,7 +189,7 @@ func TestReconcileOrphanDeleteFragments(t *testing.T) {
 					return idx.deleteNamespace(ctx, namespace)
 				})
 			}
-			result, err := reconcile(ctx, idx, nil, deleteNamespace, noDocuments, options{Apply: test.apply, Limit: 1002, Page: 1000}, &bytes.Buffer{})
+			result, err := reconcile(ctx, idx, nil, deleteNamespace, noDocuments, withoutPause, options{Apply: test.apply, Limit: 1002, Page: 1000}, &bytes.Buffer{})
 			require.Equal(t, 1001, result.OrphanVectors)
 			require.Equal(t, 1, result.OrphanNamespaces)
 			if test.lostReply {
@@ -220,7 +220,7 @@ func TestReconcileDryRunAndApply(t *testing.T) {
 			lookup := func(context.Context, []string) (map[string]documentState, error) {
 				return map[string]documentState{storedID: {Status: "completed"}}, nil
 			}
-			r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, options{Apply: apply, Limit: 4, Page: 1}, &bytes.Buffer{})
+			r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: apply, Limit: 4, Page: 1}, &bytes.Buffer{})
 			require.NoError(t, err)
 			require.Equal(t, 2, r.OrphanVectors)
 			require.Equal(t, 1, r.OrphanNamespaces)
@@ -241,7 +241,7 @@ func TestReconcileApplyBatchesAndSharesLimit(t *testing.T) {
 	for i := range 2500 {
 		idx.refs = append(idx.refs, vectorRef{ID: fmt.Sprint(i)})
 	}
-	r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, options{Apply: true, Limit: 2100, Page: 1000}, &bytes.Buffer{})
+	r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, withoutPause, options{Apply: true, Limit: 2100, Page: 1000}, &bytes.Buffer{})
 	require.NoError(t, err)
 	require.Equal(t, 2100, r.OrphanVectors)
 	require.Zero(t, r.OrphanNamespaces)
@@ -256,7 +256,7 @@ func TestReconcileUnsupportedListOnly(t *testing.T) {
 		t.Run(code.String(), func(t *testing.T) {
 			idx := &reconcileFakeIndex{listErr: status.Error(code, "list unavailable"), counts: map[string]uint32{missingID: 1}}
 			var warnings bytes.Buffer
-			r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, options{Apply: true, Limit: 10, Page: 1}, &warnings)
+			r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, withoutPause, options{Apply: true, Limit: 10, Page: 1}, &warnings)
 			if code == codes.Unimplemented {
 				require.NoError(t, err)
 				require.Equal(t, 1, r.OrphanNamespaces)
@@ -283,7 +283,7 @@ func TestReconcileReadErrorsPreventDeletion(t *testing.T) {
 			case "stats":
 				idx.statsErr = failure
 			}
-			_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, options{Apply: true, Limit: 10, Page: 100}, &bytes.Buffer{})
+			_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: true, Limit: 10, Page: 100}, &bytes.Buffer{})
 			require.ErrorIs(t, err, failure)
 			require.Empty(t, idx.deleted)
 			require.Empty(t, idx.namespaces)
@@ -311,7 +311,7 @@ func TestReconcileFlags(t *testing.T) {
 func TestPodListingErrors(t *testing.T) {
 	for _, message := range []string{"list is not supported on pod-based indexes", "list is only supported on serverless indexes"} {
 		idx := &reconcileFakeIndex{listErr: status.Error(codes.InvalidArgument, message), counts: map[string]uint32{missingID: 1}}
-		r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, options{Limit: 10, Page: 1}, &bytes.Buffer{})
+		r, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, withoutPause, options{Limit: 10, Page: 1}, &bytes.Buffer{})
 		require.NoError(t, err)
 		require.Equal(t, 1, r.OrphanNamespaces)
 		require.Empty(t, idx.namespaces)
@@ -327,7 +327,7 @@ func TestReconcileDeleteErrorsAreReported(t *testing.T) {
 		} else {
 			idx.refs = []vectorRef{{ID: "a"}}
 		}
-		_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, options{Apply: true, Limit: 10, Page: 1}, &bytes.Buffer{})
+		_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, withoutPause, options{Apply: true, Limit: 10, Page: 1}, &bytes.Buffer{})
 		require.ErrorIs(t, err, failure)
 	}
 }
@@ -392,7 +392,7 @@ func TestFreezeWaitsForAnAppliedReconcilePass(t *testing.T) {
 				case <-ctx.Done():
 					return ctx.Err()
 				}
-			}, noDocuments, opts, &bytes.Buffer{})
+			}, noDocuments, withoutPause, opts, &bytes.Buffer{})
 			return err
 		})
 	}()
