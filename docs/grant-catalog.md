@@ -72,13 +72,39 @@ The caller gets the same `401` for every refused token. The reason is in the `su
 
 ## Database roles
 
-Apply migrations as the metadata schema owner before starting a restricted serving login. Follow the [metadata schema rule](deployment.md#postgresql-metadata-schema) for `DATABASE_SCHEMA` and search path order. The owner needs `USAGE`, `CREATE`, and ownership of existing metadata tables; a database administrator can preinstall `pgcrypto` so upgrades need only those privileges. Keep the owner credential off request-serving and operator hosts.
+Use separate logins for the schema owner, serving, each operator and audit access, and set `DATABASE_URL` to the appropriate login for each command. Keep the owner credential off request-serving and operator hosts.
+
+Substitute the corpus schema for `public` in the SQL below, and follow the [metadata schema rule](deployment.md#postgresql-metadata-schema) for `DATABASE_SCHEMA` and search path order. If other applications need to create objects in `public`, use a dedicated owner-controlled corpus schema.
+
+### Create the logins
+
+Connect to the database of Quarry with `psql` as its administrator. This login must own the database and be able to create roles; it needs no superuser rights. `vector` is needed only for pgvector. If the service does not let the administrator install it, a superuser has to.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE ROLE quarry_owner LOGIN;
+CREATE ROLE quarry_service LOGIN;
+CREATE ROLE quarry_operator LOGIN;
+CREATE ROLE quarry_auditor LOGIN;
+GRANT quarry_owner TO CURRENT_USER;
+ALTER SCHEMA public OWNER TO quarry_owner;
+REVOKE quarry_owner FROM CURRENT_USER;
+```
+
+Then set a password for each login, for example with `\password quarry_owner`.
+
+The metadata owner must own the schema, because the catalog refuses every import while another role can create objects there. In PostgreSQL 14, only a superuser can give `public` away. Use a dedicated schema instead: replace the `ALTER SCHEMA` line with `CREATE SCHEMA quarry AUTHORIZATION quarry_owner;` and set `DATABASE_SCHEMA=quarry`.
+
+### Apply the schema and check it
+
+Apply migrations as `quarry_owner` before starting a restricted serving login. For pgvector, add the [vector size](#pgvector-and-generation-privileges). Upgrades need `USAGE`, `CREATE` and ownership of the existing metadata tables.
 
 ```sh
 go run ./scripts/grant-catalog -migrate
 ```
 
-Set `DATABASE_URL` to the appropriate login for each command, using separate logins for serving, each operator, and audit access. Substitute the corpus schema for `public` in the SQL below. Before granting catalog execution, revoke schema `CREATE` from `PUBLIC` and every non-owner role, including roles from which a login inherits privileges. Check the schema ACL for other grantees, and inspect existing objects before trusting a previously writable schema. If other applications need to create objects in `public`, use a dedicated owner-controlled corpus schema.
+Before granting catalog execution, revoke schema `CREATE` from `PUBLIC` and every non-owner role, including roles from which a login inherits privileges. Inspect existing objects before trusting a previously writable schema. Run this as `quarry_owner`:
 
 ```sql
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, quarry_service, quarry_operator, quarry_auditor;
@@ -90,7 +116,7 @@ SELECT login, has_schema_privilege(login, 'public', 'CREATE') AS can_create
 FROM (VALUES ('quarry_service'), ('quarry_operator'), ('quarry_auditor')) AS roles(login);
 ```
 
-Proceed when the ACL lists only the schema owner and each login returns `false` for `can_create`. The metadata owner then applies the role grants.
+Proceed when the first query lists only `quarry_owner` and each login returns `false` for `can_create`. If it lists `quarry_owner` next to another role such as `pg_database_owner`, the schema still belongs to that role: run the last three statements of [Create the logins](#create-the-logins) first. `quarry_owner` then applies the role grants.
 
 ```sql
 GRANT USAGE ON SCHEMA public TO quarry_service, quarry_operator, quarry_auditor;
@@ -150,10 +176,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.hosted_vector_manifests,
 
 ### Pgvector and generation privileges
 
-Preinstall `pgvector` as a database administrator or run as an owner with extension privileges, and make the extension schema visible to the owner and serving logins. Pass the configured embedding dimension when preparing the table and indexes:
+Preinstall `pgvector` as a database administrator or run as an owner with extension privileges, and make the extension schema visible to the owner and serving logins. Pass the vector size when preparing the table and indexes. It must be the `EMBEDDING_DIMENSIONS` of the server, which defaults to `1024`; a server with another value does not start and names both sizes.
 
 ```sh
-go run ./scripts/grant-catalog -migrate -vector-dimensions 256
+go run ./scripts/grant-catalog -migrate -vector-dimensions 1024
 ```
 
 ```sql
@@ -504,7 +530,28 @@ Keep migration 044 applied when rolling back binaries. Suspend hosted scoped bac
 
 ### Batch format
 
-Pass one JSON object on standard input with required headers `batch_id` and `expected_revision`, plus at least one entry across the optional groups. Replace the synthetic incarnation and source version values below with those from the source snapshot.
+Pass one JSON object on standard input with required headers `batch_id` and `expected_revision`, plus at least one entry across the optional groups. The first batch of a corpus without documents has nothing to assign, so it only names who can use and fill it. Replace the issuer and subject with those of your access tokens:
+
+```json
+{
+  "batch_id": "10000000-0000-4000-8000-000000000007",
+  "expected_revision": 0,
+  "tenants": [
+    {"tenant_id": "10000000-0000-4000-8000-000000000002"}
+  ],
+  "principals": [
+    {"tenant_id": "10000000-0000-4000-8000-000000000002", "principal_id": "10000000-0000-4000-8000-000000000003", "issuer": "example-issuer", "subject": "owner", "enabled": true}
+  ],
+  "collections": [
+    {"tenant_id": "10000000-0000-4000-8000-000000000002", "collection": ""}
+  ],
+  "create_permissions": [
+    {"tenant_id": "10000000-0000-4000-8000-000000000002", "principal_id": "10000000-0000-4000-8000-000000000003", "collection": "", "can_create": true}
+  ]
+}
+```
+
+This batch shows every group, for a corpus with documents. Replace the synthetic incarnation and source version values below with those from the source snapshot.
 
 ```json
 {
@@ -550,6 +597,8 @@ Input constraints:
 
 ## Validate, apply and recover
 
+Save the batch as `batch.json` and run both commands as the operator login:
+
 ```sh
 go run ./scripts/grant-catalog -dry-run < batch.json
 go run ./scripts/grant-catalog < batch.json
@@ -561,6 +610,13 @@ Direct SQL and command previews use one snapshot for receipt, revision, and refe
 {"revision":0,"dry_run":true,"replayed":false}
 {"revision":1,"dry_run":false,"replayed":false}
 ```
+
+A refused batch changes nothing, and the message names what to correct without repeating values of an entry:
+
+- **Entry**: The group and the number of the first wrong entry, counted from 1, as in `invalid or conflicting grants entry 2`, and what that entry has to match.
+- **JSON**: The line and column of the error.
+- **Revision**: `expected_revision` and the current revision.
+- **Schema**: The commands that leave `CREATE` to the owner, when another role can create objects in the catalog schema. The cutover gives the same message. An administrator without superuser rights runs `ALTER SCHEMA` as in [Create the logins](#create-the-logins).
 
 Retain the submitted batch until its outcome is confirmed. After an interrupted or uncertain response, resubmit the exact batch under the same login: a committed batch returns its recorded revision with `replayed: true`, while a changed payload or login for that UUID is rejected. If it never committed and the revision is stale, read the current revision, take fresh snapshots, then prepare and preview a new batch with a new UUID before applying it. Invalid or failed batches leave policy and revision intact; investigate unexpected SQLSTATEs from operator database records without logging batch contents.
 
@@ -599,6 +655,6 @@ Audit retention is deployment-defined; only the schema owner can prune or archiv
 
 In grants mode, log error fields and trace exceptions and status descriptions use three categories: `operation failed`, `operation canceled`, and `operation timed out`. The lines about the [trust key file](#trust-key-file) name its path and the failed check. SQL traces omit statement text and record only a recognized SQL verb or `OTHER`. Panic and extraction child diagnostics use fixed log messages, and telemetry omits document, object, and upload identifiers and disables content capture. API responses, restricted audit records, and durable ingestion and cleanup diagnostics keep their existing formats.
 
-Fatal errors from `cmd/server` in grants mode combine a fixed stage with one of those categories (for example, `server error: startup: postgres: operation failed`) and omit underlying error details from stderr. Configuration failures use `startup: configuration`, including invalid explicit `AUTHZ_MODE` values, and name the setting and its rule while keeping configured values, paths, addresses, and parser texts out of stderr. Service mode retains detailed fatal diagnostics.
+Fatal errors from `cmd/server` in grants mode combine a fixed stage with one of those categories (for example, `server error: startup: postgres: operation failed`) and omit underlying error details from stderr. Configuration failures use `startup: configuration`, including invalid explicit `AUTHZ_MODE` values, and name the setting and its rule while keeping configured values, paths, addresses, and parser texts out of stderr. If the stored vectors have another size than configured, `startup: postgres vectors` names `EMBEDDING_DIMENSIONS` and both sizes. Service mode retains detailed fatal diagnostics.
 
 Upgrade every grants-mode replica and worker to apply this behavior across the deployment. In a mixed deployment, each replica uses its binary's format; rolling back to a category-only build removes stages from later failures and restores detailed output for failures before tracing setup completes. Telemetry already exported remains subject to destination retention policies.

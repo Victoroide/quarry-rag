@@ -110,8 +110,10 @@ func (c *Client) ActivateGrants(ctx context.Context, dryRun bool) (GrantsActivat
 		if schemaErr := bindMetadataSchema(ctx, tx); schemaErr != nil {
 			return schemaErr
 		}
-		return tx.QueryRow(ctx, `SELECT resulting_revision, already_active FROM grant_catalog_activate_grants($1)`, dryRun).
-			Scan(&result.Revision, &result.AlreadyActive)
+		return callCatalog(ctx, tx, func() error {
+			return tx.QueryRow(ctx, `SELECT resulting_revision, already_active FROM grant_catalog_activate_grants($1)`, dryRun).
+				Scan(&result.Revision, &result.AlreadyActive)
+		}, explainSchema)
 	})
 	if err != nil {
 		return GrantsActivationResult{}, grantActivationError(err)
@@ -128,7 +130,7 @@ func grantActivationError(err error) error {
 		case "QG006":
 			return errors.New("grants activation: checkpointed document deletion must be activated first")
 		case "QG001", "QG004", "QG005":
-			return fmt.Errorf("grants activation: %s", postgresErr.Message)
+			return fmt.Errorf("grants activation: %s", refusalMessage(err, postgresErr))
 		default:
 			return fmt.Errorf("grants activation failed (SQLSTATE %s)", postgresErr.Code)
 		}
