@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 )
 
@@ -38,6 +39,20 @@ func ThrottledWait(err error) time.Duration {
 // ErrModelRejected indicates that the model provider refused the request
 // itself, so the same request fails until the configuration changes.
 var ErrModelRejected = errors.New("model provider rejected the request")
+
+// StatusRejected reports whether an HTTP status says that a provider refused the
+// request itself: a client error, except the ones that a later identical request
+// can pass (408, 409 and 429) and a failure inside the model (424).
+func StatusRejected(code int) bool {
+	if code < http.StatusBadRequest || code >= http.StatusInternalServerError {
+		return false
+	}
+	switch code {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
 
 // ErrEmbeddingRejected is the ErrModelRejected of an embedding request.
 var ErrEmbeddingRejected = fmt.Errorf("embedding: %w", ErrModelRejected)

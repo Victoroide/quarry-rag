@@ -206,7 +206,9 @@ func TestVerifierCountsItsCalls(t *testing.T) {
 		body, want string
 	}{
 		{"completed", true, http.StatusOK, valid, `quarry_model_calls_total{purpose="citation_check",model="configured",result="completed"} 1`},
-		{"refused", true, http.StatusTooManyRequests, `{}`, `quarry_model_calls_total{purpose="citation_check",model="configured",result="failed"} 1`},
+		{"busy", true, http.StatusTooManyRequests, `{}`, `quarry_model_calls_total{purpose="citation_check",model="configured",result="throttled"} 1`},
+		{"refused", true, http.StatusBadRequest, `{}`, `quarry_model_calls_total{purpose="citation_check",model="configured",result="rejected"} 1`},
+		{"broken", true, http.StatusInternalServerError, `{}`, `quarry_model_calls_total{purpose="citation_check",model="configured",result="failed"} 1`},
 		{"nothing sent", false, http.StatusOK, valid, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

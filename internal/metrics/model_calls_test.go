@@ -48,6 +48,18 @@ func bedrockStream(w io.Writer, events ...string) {
 	}
 }
 
+// bedrockEventsException answers a stream with an exception event.
+func bedrockEventsException(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		message := eventstream.Message{Payload: []byte(`{"message":"synthetic"}`)}
+		message.Headers.Set(":message-type", eventstream.StringValue("exception"))
+		message.Headers.Set(":exception-type", eventstream.StringValue(name))
+		message.Headers.Set(":content-type", eventstream.StringValue("application/json"))
+		_ = eventstream.NewEncoder().Encode(w, message)
+	}
+}
+
 func modelConfig(address string) *config.Config {
 	return &config.Config{
 		AWSRegion: "us-east-1", AWSAccessKeyID: "synthetic", AWSSecretKey: "synthetic", AWSMaxAttempts: 2,
@@ -184,8 +196,26 @@ func TestModelCallsAndTokensCountOnce(t *testing.T) {
 			`tokens_total{purpose="answer",model="configured",direction="input"} 11`,
 			`tokens_total{purpose="answer",model="configured",direction="output"} 3`,
 		}},
-		{name: "OpenAI refusal", call: openAIAnswer(false), fails: true, reply: reply(429, `{}`), want: []string{
+		{name: "OpenAI answer at the rate limit", call: openAIAnswer(false), fails: true, reply: reply(429, `{}`), want: []string{
+			`calls_total{purpose="answer",model="configured",result="throttled"} 1`,
+		}},
+		{name: "OpenAI answer of an overloaded model", call: openAIAnswer(false), fails: true, reply: reply(503, `{}`), want: []string{
+			`calls_total{purpose="answer",model="configured",result="throttled"} 1`,
+		}},
+		{name: "OpenAI answer refused by the provider", call: openAIAnswer(false), fails: true, reply: reply(400, `{}`), want: []string{
+			`calls_total{purpose="answer",model="configured",result="rejected"} 1`,
+		}},
+		{name: "OpenAI answer with a server error", call: openAIAnswer(false), fails: true, reply: reply(500, `{}`), want: []string{
 			`calls_total{purpose="answer",model="configured",result="failed"} 1`,
+		}},
+		{name: "OpenAI answer with a rate limit in the body", call: openAIAnswer(false), fails: true, reply: reply(200, `{"error":{"code":"rate_limit_exceeded"}}`), want: []string{
+			`calls_total{purpose="answer",model="configured",result="throttled"} 1`,
+		}},
+		{name: "OpenAI answer with another error in the body", call: openAIAnswer(false), fails: true, reply: reply(200, `{"error":{"code":"server_error"}}`), want: []string{
+			`calls_total{purpose="answer",model="configured",result="failed"} 1`,
+		}},
+		{name: "OpenAI stream with a rate limit in an event", call: openAIAnswer(true), fails: true, reply: sse(text, `{"error":{"type":"rate_limit_error"}}`), want: []string{
+			`calls_total{purpose="answer",model="configured",result="throttled"} 1`,
 		}},
 		{name: "OpenAI stream with running totals", call: openAIAnswer(true), reply: sse(
 			`{"choices":[{"index":0,"delta":{"content":"answer"}}],"usage":{"prompt_tokens":11,"completion_tokens":1}}`, stop,
@@ -211,7 +241,19 @@ func TestModelCallsAndTokensCountOnce(t *testing.T) {
 			`tokens_total{purpose="answer",model="fallback",direction="output"} 3`,
 		}},
 		{name: "Bedrock answer after retries of the SDK", call: bedrockAnswer("synthetic-large", false), fails: true, requests: 2, reply: reply(503, `{"message":"busy"}`), want: []string{
+			`calls_total{purpose="answer",model="fallback",result="throttled"} 1`,
+		}},
+		{name: "Bedrock answer at the rate limit", call: bedrockAnswer("synthetic-large", false), fails: true, requests: 2, reply: reply(429, `{"message":"slow"}`), want: []string{
+			`calls_total{purpose="answer",model="fallback",result="throttled"} 1`,
+		}},
+		{name: "Bedrock answer refused by the provider", call: bedrockAnswer("synthetic-large", false), fails: true, reply: reply(400, `{"message":"invalid"}`), want: []string{
+			`calls_total{purpose="answer",model="fallback",result="rejected"} 1`,
+		}},
+		{name: "Bedrock answer with a server error", call: bedrockAnswer("synthetic-large", false), fails: true, requests: 2, reply: reply(500, `{"message":"broken"}`), want: []string{
 			`calls_total{purpose="answer",model="fallback",result="failed"} 1`,
+		}},
+		{name: "Bedrock stream with a throttling event", call: bedrockAnswer("synthetic-large", true), fails: true, reply: bedrockEventsException("throttlingException"), want: []string{
+			`calls_total{purpose="answer",model="fallback",result="throttled"} 1`,
 		}},
 		{name: "Bedrock stream", call: bedrockAnswer("synthetic-large", true), reply: bedrockEvents(delta, `messageStop {"stopReason":"end_turn"}`,
 			`metadata {"usage":{"inputTokens":11,"outputTokens":3,"totalTokens":14}}`), want: []string{
@@ -239,6 +281,18 @@ func TestModelCallsAndTokensCountOnce(t *testing.T) {
 			`calls_total{purpose="embedding",model="configured",result="failed"} 1`,
 			`tokens_total{purpose="embedding",model="configured",direction="input"} 7`,
 		}},
+		{name: "OpenAI embedding at the rate limit", call: openAIEmbedding, fails: true, reply: reply(429, `{}`), want: []string{
+			`calls_total{purpose="embedding",model="configured",result="throttled"} 1`,
+		}},
+		{name: "OpenAI embedding refused by the provider", call: openAIEmbedding, fails: true, reply: reply(401, `{}`), want: []string{
+			`calls_total{purpose="embedding",model="configured",result="rejected"} 1`,
+		}},
+		{name: "Bedrock embedding at the rate limit", call: bedrockEmbedding, fails: true, requests: 2, reply: reply(429, `{"message":"slow"}`), want: []string{
+			`calls_total{purpose="embedding",model="configured",result="throttled"} 1`,
+		}},
+		{name: "Bedrock embedding refused by the provider", call: bedrockEmbedding, fails: true, reply: reply(400, `{"message":"invalid"}`), want: []string{
+			`calls_total{purpose="embedding",model="configured",result="rejected"} 1`,
+		}},
 		{name: "Bedrock embedding", call: bedrockEmbedding, reply: reply(200, `{"embedding":[0.5,0.5],"inputTextTokenCount":7}`), want: []string{
 			`calls_total{purpose="embedding",model="configured",result="completed"} 1`,
 			`tokens_total{purpose="embedding",model="configured",direction="input"} 7`,
@@ -252,6 +306,18 @@ func TestModelCallsAndTokensCountOnce(t *testing.T) {
 		}},
 		{name: "HTTP reranking that cannot be used", call: httpRerank, fails: true, reply: reply(200, `{"results":[]}`), want: []string{
 			`calls_total{purpose="reranking",model="configured",result="failed"} 1`,
+		}},
+		{name: "HTTP reranking at the rate limit", call: httpRerank, fails: true, reply: reply(429, `{}`), want: []string{
+			`calls_total{purpose="reranking",model="configured",result="throttled"} 1`,
+		}},
+		{name: "HTTP reranking refused by the provider", call: httpRerank, fails: true, reply: reply(400, `{}`), want: []string{
+			`calls_total{purpose="reranking",model="configured",result="rejected"} 1`,
+		}},
+		{name: "Bedrock reranking at the rate limit", call: bedrockRerank, fails: true, requests: 2, reply: reply(429, `{"message":"slow"}`), want: []string{
+			`calls_total{purpose="reranking",model="configured",result="throttled"} 1`,
+		}},
+		{name: "Bedrock reranking refused by the provider", call: bedrockRerank, fails: true, reply: reply(400, `{"message":"invalid"}`), want: []string{
+			`calls_total{purpose="reranking",model="configured",result="rejected"} 1`,
 		}},
 		{name: "Bedrock reranking", call: bedrockRerank, reply: reply(200, bedrockRank), want: []string{
 			`calls_total{purpose="reranking",model="configured",result="completed"} 1`,
@@ -348,5 +414,35 @@ func TestModelCallsWithoutARequestAreNotCounted(t *testing.T) {
 				require.Empty(t, modelSamples(t, service))
 			})
 		}
+	}
+}
+
+func TestModelCallResultFollowsTheClassOfTheError(t *testing.T) {
+	plain := errors.New("synthetic")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no error", nil, "completed"},
+		{"plain error", plain, "failed"},
+		{"failed", domain.ModelFailed(plain), "failed"},
+		{"provider timeout", fmt.Errorf("call: %w", domain.ErrUpstreamTimeout), "failed"},
+		{"throttled", domain.ModelThrottled(plain), "throttled"},
+		{"throttled with a wait", fmt.Errorf("call: %w", domain.UpstreamThrottled(time.Second)), "throttled"},
+		{"rejected", fmt.Errorf("call: %w", domain.ErrModelRejected), "rejected"},
+		{"embedding rejected", domain.RejectedEmbedding(plain), "rejected"},
+		{"embedding input refused", domain.RefusedEmbeddingInput(plain), "rejected"},
+		{"deadline", fmt.Errorf("call: %w", context.DeadlineExceeded), "timeout"},
+		{"deadline of a throttled call", domain.ModelThrottled(context.DeadlineExceeded), "timeout"},
+		{"canceled", context.Canceled, "canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := metrics.NewService(nil)
+			ctx, call := metrics.StartModelCall(metrics.WithService(t.Context(), service), metrics.PurposeAnswer, metrics.ModelConfigured)
+			metrics.ModelRequestSent(ctx)
+			call.End(ctx, tc.err)
+			require.Equal(t, []string{fmt.Sprintf(`calls_total{purpose="answer",model="configured",result=%q} 1`, tc.want)}, modelSamples(t, service))
+		})
 	}
 }

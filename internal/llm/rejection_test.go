@@ -493,7 +493,7 @@ func TestBedrockFailures(t *testing.T) {
 func TestRejectedStatus(t *testing.T) {
 	for status := range 600 {
 		want := status >= 400 && status < 500 && status != 408 && status != 409 && status != 424 && status != 429
-		require.Equal(t, want, rejectedStatus(status), status)
+		require.Equal(t, want, domain.StatusRejected(status), status)
 	}
 }
 
@@ -501,5 +501,38 @@ func TestBedrockErrorLeavesOtherErrorsAlone(t *testing.T) {
 	require.NoError(t, bedrockError(nil))
 	for _, err := range []error{context.Canceled, context.DeadlineExceeded, errors.New("plain"), domain.ErrUpstreamThrottled} {
 		require.Equal(t, err, bedrockError(err))
+	}
+}
+
+func TestBedrockThrottlingIsMarkedAsThrottled(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{429, "ThrottlingException"},
+		{503, "ServiceUnavailableException"},
+		{400, "ThrottlingException"},
+		{400, "ServiceQuotaExceededException"},
+	} {
+		t.Run(fmt.Sprintf("%d %s", tc.status, tc.code), func(t *testing.T) {
+			for name, call := range map[string]func(*Client) error{
+				"converse": func(c *Client) error {
+					_, err := c.ConverseWithModelAndSystem(t.Context(), "routed", "system", rejectionMessages(), .2, 100)
+					return err
+				},
+				"stream": func(c *Client) error {
+					_, err := c.ConverseStreamWithModelAndSystem(t.Context(), "routed", "system", rejectionMessages(), .2, 100, func(string) error { return nil })
+					return err
+				},
+			} {
+				client, _ := bedrockRejectionClient(t, 1, bedrockErrorResponse(tc.status, tc.code))
+				err := call(client)
+				require.Error(t, err, name)
+				require.ErrorIs(t, err, domain.ErrUpstreamThrottled, name)
+				require.NotErrorIs(t, err, domain.ErrModelRejected, name)
+				require.NotErrorIs(t, err, domain.ErrModelFailed, name)
+				require.True(t, BedrockThrottled(err), name)
+			}
+		})
 	}
 }

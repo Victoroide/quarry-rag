@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
 )
 
 // Purposes of a call to a model provider.
@@ -106,6 +108,10 @@ func (c *ModelCall) result(ctx context.Context, err error) string {
 		return "timeout"
 	case c.stopped:
 		return "canceled"
+	case errors.Is(err, domain.ErrUpstreamThrottled):
+		return "throttled"
+	case errors.Is(err, domain.ErrModelRejected):
+		return "rejected"
 	default:
 		return "failed"
 	}

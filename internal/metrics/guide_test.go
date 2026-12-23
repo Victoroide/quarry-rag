@@ -51,7 +51,7 @@ func TestGuideListsTheLabelValues(t *testing.T) {
 		"quarry_queries_total": QueryOutcomes(),
 		"quarry_model_calls_total": {
 			PurposeAnswer, PurposeEmbedding, PurposeReranking, PurposeCitationCheck,
-			ModelPrimary, ModelFallback, ModelConfigured, "completed", "failed", "timeout", "canceled",
+			ModelPrimary, ModelFallback, ModelConfigured, "completed", "throttled", "rejected", "failed", "timeout", "canceled",
 		},
 		"quarry_model_tokens_total": {"input", "output"},
 	} {

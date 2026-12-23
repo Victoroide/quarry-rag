@@ -10,33 +10,22 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
-// rejectedStatus reports whether an HTTP status says that the provider refused
-// the request itself: a client error, except the ones that a later identical
-// request can pass (408, 409 and 429) and a failure inside the model (424).
-func rejectedStatus(code int) bool {
-	if code < http.StatusBadRequest || code >= http.StatusInternalServerError {
-		return false
-	}
-	switch code {
-	case http.StatusRequestTimeout, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
-		return false
-	}
-	return true
-}
-
 // markRejected wraps err so that it matches domain.ErrModelRejected and still
 // reaches the provider error.
 func markRejected(err error) error {
 	return fmt.Errorf("%w: %w", domain.ErrModelRejected, err)
 }
 
-// bedrockError marks err with domain.ErrModelRejected when Bedrock refused the
-// request itself, and with domain.ErrModelFailed when the request was sent and
-// failed in another way. Missing credentials stop the request before it is sent.
+// bedrockError marks err with domain.ErrUpstreamThrottled when Bedrock is at
+// capacity, with domain.ErrModelRejected when Bedrock refused the request itself,
+// and with domain.ErrModelFailed when the request was sent and failed in another
+// way. Missing credentials stop the request before it is sent.
 func bedrockError(err error) error {
 	switch {
 	case errors.Is(err, domain.ErrCredentialsUnavailable):
 		return err
+	case BedrockThrottled(err):
+		return domain.ModelThrottled(err)
 	case BedrockRejected(err):
 		return markRejected(err)
 	case BedrockFailed(err):
@@ -44,6 +33,10 @@ func bedrockError(err error) error {
 	}
 	return err
 }
+
+// BedrockCallError is the error of a failed Bedrock call with its class, so that a
+// caller outside this package counts it as throttled, rejected or failed alike.
+func BedrockCallError(err error) error { return bedrockError(err) }
 
 // BedrockFailed reports whether a request was sent and failed. The SDK reports a
 // connection that brought no answer, and a send that the evidence check blocked,
@@ -96,5 +89,5 @@ func BedrockRejected(err error) bool {
 		}
 	}
 	var response *smithyhttp.ResponseError
-	return errors.As(err, &response) && rejectedStatus(response.HTTPStatusCode())
+	return errors.As(err, &response) && domain.StatusRejected(response.HTTPStatusCode())
 }
