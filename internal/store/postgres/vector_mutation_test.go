@@ -324,3 +324,92 @@ func TestUnresolvedUntaggedDeleteBlocksPublication(t *testing.T) {
 	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT status FROM documents WHERE id=$1`, id).Scan(&status))
 	require.Equal(t, "processing", status)
 }
+
+// awaitClaimEnd waits until the claim of the running vector request has ended in PostgreSQL.
+func awaitClaimEnd(ctx context.Context, t *testing.T, c *Client, id domain.DocumentID) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var ended bool
+		err := c.Pool.QueryRow(ctx, `SELECT vector_mutation_until<=clock_timestamp() FROM documents WHERE id=$1`, id).Scan(&ended)
+		return err == nil && ended
+	}, 5*time.Second, 5*time.Millisecond)
+}
+
+// The claim of a request ends together with the time limit of the request. That says nothing about the job.
+func TestTimedOutVectorRequestLeavesTheJobToItsWorker(t *testing.T) {
+	c := jobsDatabase(t)
+	for _, deletes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deletes %t", deletes), func(t *testing.T) {
+			ctx := t.Context()
+			id := jobsAccept(t, c, fmt.Sprintf("no answer, deletes %t", deletes))
+			job, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+			require.NoError(t, err)
+			callCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+			defer cancel()
+			err = c.mutateJobVectors(callCtx, *job, deletes, func(callCtx context.Context) error {
+				<-callCtx.Done()
+				awaitClaimEnd(ctx, t, c, id)
+				return callCtx.Err()
+			})
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotErrorIs(t, err, domain.ErrJobNotOwned)
+			requireSettledMutation(ctx, t, c, id, deletes)
+
+			require.NoError(t, c.RetryJob(ctx, *job, 0, err.Error()))
+			var reason string
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT last_error FROM documents WHERE id=$1`, id).Scan(&reason))
+			require.Equal(t, context.DeadlineExceeded.Error(), reason)
+			next, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+			require.NoError(t, err)
+			require.NotNil(t, next, "the next attempt does not wait for the lease")
+			require.Equal(t, 2, next.Attempts)
+			requireStaleJobRejected(t, c, *job)
+			require.NoError(t, c.FailJob(ctx, *next, "fixture complete"))
+		})
+	}
+}
+
+func TestTimedOutVectorRequestOfALostJobChangesNothing(t *testing.T) {
+	c := jobsDatabase(t)
+	for _, replacementWrites := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacement writes %t", replacementWrites), func(t *testing.T) {
+			ctx := t.Context()
+			id := jobsAccept(t, c, fmt.Sprintf("lost job, replacement writes %t", replacementWrites))
+			job, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+			require.NoError(t, err)
+			var next *domain.Job
+			callCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+			defer cancel()
+			err = c.mutateJobVectors(callCtx, *job, false, func(callCtx context.Context) error {
+				_, expireErr := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE document_id=$1`, id)
+				require.NoError(t, expireErr)
+				<-callCtx.Done()
+				awaitClaimEnd(ctx, t, c, id)
+				var claimErr error
+				next, claimErr = c.ClaimJob(ctx, "replacement", time.Minute, 5)
+				require.NoError(t, claimErr)
+				require.NotNil(t, next)
+				if replacementWrites {
+					require.NoError(t, c.mutateJobVectors(ctx, *next, false, func(context.Context) error { return nil }))
+				}
+				return callCtx.Err()
+			})
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			if replacementWrites {
+				require.ErrorIs(t, err, domain.ErrJobNotOwned, "another request already settled the claim")
+			}
+			requireMutationState(ctx, t, c, id, false, true)
+
+			requireStaleJobRejected(t, c, *job)
+			var reason *string
+			var attempts int
+			var owner string
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT d.last_error,j.attempts,j.lease_owner FROM documents d
+				JOIN ingest_jobs j ON j.document_id=d.id WHERE d.id=$1`, id).Scan(&reason, &attempts, &owner))
+			require.Nil(t, reason)
+			require.Equal(t, 2, attempts)
+			require.Equal(t, "replacement", owner)
+			require.NoError(t, c.FailJob(ctx, *next, "fixture complete"))
+		})
+	}
+}

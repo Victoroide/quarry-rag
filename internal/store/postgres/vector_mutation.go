@@ -49,7 +49,9 @@ func (c *Client) mutateJobVectors(ctx context.Context, job domain.Job, deletes b
 		vector_delete_uncertain=d.vector_delete_uncertain OR (d.vector_mutation_deletes AND ($4 OR outcome.expired)),
 		vector_mutation_deletes=FALSE
 		FROM outcome WHERE d.id=outcome.id RETURNING outcome.expired`, job.Document.ID, job.Incarnation, claim, unknown).Scan(&expired)
-	if errors.Is(err, pgx.ErrNoRows) || expired {
+	// The claim of a request that timed out has expired as well. This does not show that the job is lost, so the
+	// failure stands alone. The next state change of the job checks the lease.
+	if errors.Is(err, pgx.ErrNoRows) || (expired && callErr == nil) {
 		err = domain.ErrJobNotOwned
 	}
 	return errors.Join(callErr, err)
