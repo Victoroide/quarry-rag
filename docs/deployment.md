@@ -249,7 +249,7 @@ Each archive unpacks into one top-level directory matching its filename without 
 Download and verify a release by setting `tag`:
 
 ```sh
-tag=v0.5.2
+tag=v0.5.3
 version=${tag#v}
 dir=$(mktemp -d)
 gh release download "$tag" --repo Victoroide/quarry-rag --dir "$dir"
