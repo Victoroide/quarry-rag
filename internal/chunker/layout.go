@@ -27,7 +27,7 @@ func buildLayoutSectionSpans(ctx context.Context, sections []domain.LayoutSectio
 	}
 	sectionSpans := make([]layoutSectionSpan, 0, len(sections))
 	for _, sec := range sections {
-		cleaned, sectionMarks, err := normalizeSource(ctx, sec.Text, capture)
+		cleaned, sectionMarks, err := normalizeSource(ctx, sec.Text, capture, true)
 		if err != nil {
 			return "", nil, nil, err
 		}
