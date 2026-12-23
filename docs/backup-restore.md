@@ -20,7 +20,7 @@ A backup contains the text of all documents and, in grants mode, who may read th
 
 ## Make a Backup
 
-Run `make` and `go run` commands from a checkout of the release that is deployed. The commands of this guide use these variables and stop when one that they need is not set:
+On the local Compose stack, follow [Local Compose Stack](#local-compose-stack) instead. Run `make` and `go run` commands from a checkout of the release that is deployed. The commands of this guide use these variables and stop when one that they need is not set:
 
 | Variable | Meaning |
 |---|---|
@@ -364,6 +364,73 @@ A restored database accepts only the index that it recorded, which is the produc
 6. Compare one known answer with production, upload one test file, and delete the database, the bucket and the drill index.
 
 The five `make` commands of step 3 print, in this order: `"applied":true`, `"complete":true`, `"Settled":true`, `"passed":true`, and `"active_generation":"drill"` with `"applied":true`. `<chunks>` is the number of test queries, for example 100, and at most the `staged_chunks` of the second command. Verification fails if the corpus has fewer chunks than that. For more than 1,000 documents or 100,000 chunks, add `-max-documents`, `-max-chunks` and `-max-bytes` with higher values to the second, fourth and fifth command.
+
+## Local Compose Stack
+
+The [local stack](deployment.md#local-compose-stack) publishes no database port, so the commands above cannot reach its database. Run the PostgreSQL tools inside its `db` container instead, from the checkout with `docker-compose.local.yml` and `.env.local`. The tools there have the version of the server, and the login needs no password.
+
+In offline mode the stack never opens a bucket, even when `QUARRY_S3_BUCKET` is set, so the file steps of this guide do not apply: leave out step 2 of [Make a Backup](#make-a-backup) and [Compare the files](#compare-the-files). With a model server and a bucket they apply here too. Without a bucket the server extracts the text of an uploaded file and keeps no original, so the original files exist only where you got them. The extracted text is in the database and in the dump.
+
+### Back up the local stack
+
+1. Save the roles and the database, and read the whole dump once. The chain stops at the first command that fails. After an error, start again with another directory, because a failed dump leaves a partial file. The commands print nothing and exit with `0`.
+
+   ```sh
+   mkdir -m 700 "${BACKUP_DIR:?}" &&
+     docker compose -f docker-compose.local.yml --env-file .env.local exec -T db pg_dumpall -U rag --roles-only --no-role-passwords > "$BACKUP_DIR/roles.sql" &&
+     docker compose -f docker-compose.local.yml --env-file .env.local exec -T db pg_dump -U rag --format=custom rag > "$BACKUP_DIR/quarry.dump" &&
+     docker compose -f docker-compose.local.yml --env-file .env.local exec -T db pg_restore --file=/dev/null < "$BACKUP_DIR/quarry.dump"
+   ```
+
+2. Save the list of documents, whose last line is `~end`. The command prints the number of lines.
+
+   ```sh
+   docker compose -f docker-compose.local.yml --env-file .env.local exec -T db psql -U rag -d rag -At -c "SELECT id || '|' || COALESCE(incarnation, id) FROM documents WHERE status <> 'deleting' UNION ALL SELECT '~end'" > "$BACKUP_DIR/documents.new" &&
+     LC_ALL=C sort -o "$BACKUP_DIR/documents.new" "$BACKUP_DIR/documents.new" &&
+     mv "$BACKUP_DIR/documents.new" "$BACKUP_DIR/documents.txt" &&
+     wc -l "$BACKUP_DIR/documents.txt"
+   ```
+
+### Restore into a new local stack
+
+Use another project name, so that the new stack gets its own volume and leaves the old one as it is. If the old stack still runs, also export `QUARRY_SERVER_PORT` with a free port, which wins over `.env.local`. Keep the other settings of `.env.local`, or the restored stack differs from the old one.
+
+1. Start only the database. The app would create the tables first, and the restore would then fail.
+
+   ```sh
+   docker compose -p quarry-restore -f docker-compose.local.yml --env-file .env.local up -d --wait db
+   ```
+
+2. Restore the roles. The message `role "rag" already exists` is harmless; correct every other error.
+
+   ```sh
+   docker compose -p quarry-restore -f docker-compose.local.yml --env-file .env.local exec -T db psql -U rag -d rag -q < "${BACKUP_DIR:?}/roles.sql"
+   ```
+
+3. Restore the dump. The command prints nothing and exits with `0`. After an error the database is still empty.
+
+   ```sh
+   docker compose -p quarry-restore -f docker-compose.local.yml --env-file .env.local exec -T db pg_restore -U rag --exit-on-error --single-transaction --dbname=rag < "${BACKUP_DIR:?}/quarry.dump"
+   ```
+
+4. Start the app. The command exits with `0` when the app is healthy.
+
+   ```sh
+   docker compose -p quarry-restore -f docker-compose.local.yml --env-file .env.local up -d --wait
+   ```
+
+5. [Check the local stack](#check-a-local-stack), with `-p quarry-restore` after `docker compose`. Do step 10 of the [restore](#restore) only on a stack that keeps its vectors, which is a stack with a model server.
+
+### Check a local stack
+
+Offline mode keeps its vectors in memory, so a restored or restarted stack has none, and a question finds nothing. Check the document list and the status instead. Documents that were deleted or added after the backup make the lists differ.
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local exec -T db psql -U rag -d rag -At -c "SELECT id || '|' || COALESCE(incarnation, id) FROM documents WHERE status <> 'deleting' UNION ALL SELECT '~end'" | LC_ALL=C sort | diff - "${BACKUP_DIR:?}/documents.txt" &&
+  docker compose -f docker-compose.local.yml --env-file .env.local exec -T db psql -U rag -d rag -c "SELECT status, count(*) FROM documents GROUP BY status"
+```
+
+The first command prints nothing when the lists are equal. The second shows the same counts as before the backup, and every document that was `completed` still is.
 
 ## Background
 

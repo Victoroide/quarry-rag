@@ -116,19 +116,47 @@ Settings come from `.env.local`, passed with `--env-file`. The stack passes ever
 When the service does not become healthy, `up --wait` prints only that the container is unhealthy, and Docker keeps restarting it. Read the cause with `docker compose -f docker-compose.local.yml --env-file .env.local logs app`:
 
 - `missing required environment variables: [AWS_REGION]` means offline mode is off and a model name is empty. Set both names.
-- `SQLSTATE 28P01` means the password differs from the one the volume was created with. The database keeps its first password. Restore the old value, [change the password in the database](#change-the-database-password), or run `down -v` to delete the volume and every document.
+- `SQLSTATE 28P01` means the password differs from the one in the database. The database keeps the password that was set last, at first the one the volume was created with. Restore the old value, [change the password in the database](#change-the-database-password), or run `down -v` to delete the volume and every document.
 - `invalid connection URI` or `host name lookup failed` means the password has characters that a connection address does not allow. Use a hexadecimal password.
 - `RERANK_MODEL requires RERANK_BASE_URL`, `RERANK_API_KEY requires RERANK_BASE_URL` or `RERANK_MODEL must name a model` means the rerank settings are incomplete. Set the address and the model together; the key needs both.
 
 #### Change the database password
 
-Change the password in the running database first. Use a hexadecimal value, for example from `openssl rand -hex 24`:
+Change the password in the running database first. Use a hexadecimal value, for example from `openssl rand -hex 24`. The command asks for it twice and does not show it:
 
 ```sh
-docker compose -f docker-compose.local.yml --env-file .env.local exec db psql -U rag -d rag -c "ALTER USER rag PASSWORD '<new password>'"
+docker compose -f docker-compose.local.yml --env-file .env.local exec db psql -U rag -d rag -c '\password rag'
 ```
 
 Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait`. The documents stay in the volume. In offline mode, queries find nothing after this restart.
+
+#### Upgrade the local stack
+
+`up --build` builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release. To run a release, check out its tag first. The commands use `v0.6.2` as an example.
+
+1. Read the changelog entries between your version and the new one, as [Upgrade](#upgrade) says. Check out the tag:
+
+   ```sh
+   git fetch --tags && git checkout v0.6.2
+   ```
+
+2. Back up as [Back up the local stack](backup-restore.md#back-up-the-local-stack) describes.
+
+3. Stop the app container, so that no old version runs against the database while the new one migrates it:
+
+   ```sh
+   docker compose -f docker-compose.local.yml --env-file .env.local stop app
+   ```
+
+4. Build and start the release. The command exits with `0` when the app is healthy, which includes its migrations:
+
+   ```sh
+   docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
+   ```
+
+5. [Check the local stack](backup-restore.md#check-a-local-stack).
+
+To go back, check out the previous tag and repeat step 4. The database keeps the schema of the newer release, and an older release starts on it ([What stays the same](#what-stays-the-same)). If the changelog entry says that the older release cannot work with the new schema, [restore the backup into a new stack](backup-restore.md#restore-into-a-new-local-stack).
 
 ### Local Model Server
 
@@ -317,7 +345,7 @@ This section covers releases from 0.3.0 on. To come from 0.2.1 or older, follow 
 4. Replace the other replicas one after the other, and check `GET /readyz` on each.
 5. Ingest a short text, wait for `completed` and query for it ([API Reference](api.md)). Any replica can take the job, so this checks the new version only when no old replica runs.
 
-With only one replica, stop it before you start the new version. Requests fail in between.
+With only one replica, stop it before you start the new version. Requests fail in between. For the local stack, see [Upgrade the local stack](#upgrade-the-local-stack).
 
 Old and new replicas can share the database and the job queue while you replace them, with these limits:
 
