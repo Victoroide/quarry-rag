@@ -30,6 +30,16 @@ func emptySynthesis(reason llm.StopReason, limit int) error {
 // ErrEvidenceScopeChanged indicates evidence became unavailable before release.
 var ErrEvidenceScopeChanged = errors.New("evidence scope changed during query")
 
+// errExcerptNotRetrieved indicates a synthesis excerpt that is not among the
+// retrieved evidence. No change of a document causes it, so it is not a reason
+// to retry.
+var errExcerptNotRetrieved = errors.New("synthesis excerpt is not among the retrieved evidence")
+
+// errEvidenceOutsideScope indicates evidence that does not match the filters of
+// its own query. Retrieval applies the same filters, so no change of a document
+// causes it.
+var errEvidenceOutsideScope = errors.New("evidence is outside the scope of the query")
+
 // ErrSynthesisInputTooLarge indicates the serialized synthesis input and output reserve exceed the model context window.
 var ErrSynthesisInputTooLarge = errors.New("synthesis input exceeds model context budget")
 

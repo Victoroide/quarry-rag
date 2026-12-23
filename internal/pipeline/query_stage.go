@@ -613,12 +613,12 @@ func (qc *QueryContext) checkSynthesisEvidence(ctx context.Context, excerpts []d
 				original.Chunk.Index == excerpt.Chunk.Index
 		})
 		if i < 0 {
-			return ErrEvidenceScopeChanged
+			return errExcerptNotRetrieved
 		}
 		originals = append(originals, qc.RetrievedChunks[i])
 	}
 	if len(filterEvidenceScope(qc.vectorFilter(), originals)) != len(originals) {
-		return ErrEvidenceScopeChanged
+		return errEvidenceOutsideScope
 	}
 	current, err := qc.EvidenceVisibility.VisibleEvidence(ctx, originals)
 	if err != nil {
@@ -670,7 +670,7 @@ func (qc *QueryContext) authorizeEvidenceError(ctx context.Context, err error) e
 	switch {
 	case err == nil || qc.Authorization == nil:
 		return err
-	case errors.Is(err, ErrEvidenceScopeChanged):
+	case errors.Is(err, ErrEvidenceScopeChanged), errors.Is(err, errExcerptNotRetrieved), errors.Is(err, errEvidenceOutsideScope):
 		return ErrReadAuthorityChanged
 	case ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, ErrReadAuthorityChanged), errors.Is(err, ErrCredentialExpired), errors.Is(err, ErrAuthorizationUnavailable),
@@ -695,6 +695,9 @@ func (qc *QueryContext) checkCandidateEvidence(ctx context.Context) error {
 		return nil
 	}
 	visible := filterEvidenceScope(qc.vectorFilter(), candidates)
+	if len(visible) != len(candidates) {
+		return errEvidenceOutsideScope
+	}
 	var previews map[string]string
 	if qc.EvidenceVisibility != nil && len(visible) != 0 {
 		var probeIDs []string

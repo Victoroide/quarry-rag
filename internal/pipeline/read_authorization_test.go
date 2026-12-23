@@ -370,10 +370,41 @@ func TestAuthorizedEvidenceFailuresNameTheirConsequence(t *testing.T) {
 	qc := &QueryContext{Authorization: authorizationAt(&now, now.Add(time.Hour), &stateAuthority{}, 0)}
 	dbErr := errors.New("boom")
 	require.ErrorIs(t, qc.authorizeEvidenceError(t.Context(), ErrEvidenceScopeChanged), ErrReadAuthorityChanged)
+	require.ErrorIs(t, qc.authorizeEvidenceError(t.Context(), errExcerptNotRetrieved), ErrReadAuthorityChanged,
+		"a verified principal gets the same denial for every failed evidence check")
 	require.ErrorIs(t, qc.authorizeEvidenceError(t.Context(), dbErr), ErrAuthorizationUnavailable)
 	require.ErrorIs(t, qc.authorizeEvidenceError(t.Context(), context.DeadlineExceeded), context.DeadlineExceeded)
 	require.NoError(t, qc.authorizeEvidenceError(t.Context(), nil))
 	service := &QueryContext{}
 	require.ErrorIs(t, service.authorizeEvidenceError(t.Context(), ErrEvidenceScopeChanged), ErrEvidenceScopeChanged,
 		"service mode keeps its existing error")
+}
+
+// A synthesis excerpt that was never retrieved is not a document that changed,
+// so the service does not ask the caller to retry. A document that changed is.
+func TestSynthesisEvidenceNamesWhatWentWrong(t *testing.T) {
+	retrieved := domain.ScoredChunk{Chunk: domain.Chunk{ID: "a", DocumentID: "doc", Text: "Alpha."}}
+	stranger := domain.ScoredChunk{Chunk: domain.Chunk{ID: "b", DocumentID: "doc", Text: "Beta."}}
+	changed := retrieved
+	changed.Chunk.Text = "Alpha, edited."
+	qc := &QueryContext{
+		RetrievedChunks: []domain.ScoredChunk{retrieved},
+		EvidenceVisibility: currentChunks{check: func([]domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+			return []domain.ScoredChunk{changed}, nil
+		}},
+	}
+	err := qc.checkSynthesisEvidence(t.Context(), []domain.ScoredChunk{stranger})
+	require.ErrorIs(t, err, errExcerptNotRetrieved)
+	require.NotErrorIs(t, err, ErrEvidenceScopeChanged)
+	require.ErrorIs(t, qc.checkSynthesisEvidence(t.Context(), []domain.ScoredChunk{retrieved}), ErrEvidenceScopeChanged)
+
+	qc.AllowedDocumentIDs = []string{"another"}
+	for name, err := range map[string]error{
+		"release": qc.CheckEvidenceScope(t.Context()), "synthesis": qc.checkSynthesisEvidence(t.Context(), []domain.ScoredChunk{retrieved}),
+	} {
+		require.ErrorIs(t, err, errEvidenceOutsideScope, name)
+		require.NotErrorIs(t, err, ErrEvidenceScopeChanged, name)
+		verified := &QueryContext{Authorization: &ReadAuthorization{}}
+		require.ErrorIs(t, verified.authorizeEvidenceError(t.Context(), err), ErrReadAuthorityChanged, name)
+	}
 }
