@@ -399,7 +399,7 @@ func TestStalledRenewalLeavesTimeForAnotherOne(t *testing.T) {
 		db.requireNoLateWork(t)
 		require.Equal(t, 1, db.attempts)
 		require.Equal(t, 300, db.calls)
-		require.Less(t, db.renewals[1], 81*time.Second, "one stalled call uses at most half of the time left")
+		require.Less(t, db.renewals[1], 60*time.Second, "one stalled call uses at most a quarter of the time left")
 	})
 }
 

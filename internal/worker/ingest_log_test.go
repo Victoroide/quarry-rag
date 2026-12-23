@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -402,7 +403,9 @@ func TestFailedStateUpdateNamesTheAttemptAndTheCause(t *testing.T) {
 				if timeout == 0 {
 					timeout = time.Hour
 				}
-				runAttempt(t, store, Options{RedactTelemetry: redact, MaxAttempts: 5, Lease: time.Hour, JobTimeout: timeout, Metrics: m}, logJob(tc.attempts), tc.run)
+				synctest.Test(t, func(t *testing.T) {
+					runAttempt(t, store, Options{RedactTelemetry: redact, MaxAttempts: 5, Lease: time.Hour, JobTimeout: timeout, Metrics: m}, logJob(tc.attempts), tc.run)
+				})
 
 				var records []map[string]any
 				for line := range strings.SplitSeq(strings.TrimSpace(raw.String()), "\n") {
@@ -469,7 +472,9 @@ func TestNoOutcomeLineWhenTheLeaseIsLostOrOwnershipIsNotConfirmed(t *testing.T) 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureJSONLogs(t)
-			runAttempt(t, tc.store, Options{MaxAttempts: 5, Lease: tc.lease, JobTimeout: time.Hour}, logJob(tc.attempts), tc.run)
+			synctest.Test(t, func(t *testing.T) {
+				runAttempt(t, tc.store, Options{MaxAttempts: 5, Lease: tc.lease, JobTimeout: time.Hour}, logJob(tc.attempts), tc.run)
+			})
 			retried, failed, released := tc.store.snapshot()
 			require.Equal(t, [3]int{}, [3]int{len(retried), len(failed), released})
 			require.Empty(t, attemptLines(logs()), "no transition was recorded, so no outcome line")
