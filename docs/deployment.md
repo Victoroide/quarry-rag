@@ -95,7 +95,7 @@ Git and the image build ignore the directory `settings` and the override file. K
 
 The image runs as user `10001`. On Linux a bind mount keeps the owner and mode of the host, so a file of mode `0600` or a directory of mode `0700` that belongs to your own login is unreadable there; Docker Desktop for macOS shows the files as owned by the user of the container. Give the directory the mode `0755` and a file without secrets the mode `0444`, and give a private key the owner `10001:10001` and the mode `0400`.
 
-The server reads `AUTHZ_JWKS_FILE` again while it runs and refuses it when group or others can write it. Keep a copy of every file with the settings, as [What to Back Up](backup-restore.md#what-to-back-up) lists.
+The server reads `AUTHZ_JWKS_FILE` again while it runs and refuses it when group or others can write it. The log then names the [failed check](grant-catalog.md#trust-key-file). Keep a copy of every file with the settings, as [What to Back Up](backup-restore.md#what-to-back-up) lists.
 
 ### Local Compose Stack
 

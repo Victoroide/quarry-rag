@@ -22,6 +22,18 @@ In `AUTHZ_MODE=grants`, all six data routes (`POST /ingest`, `POST /query`, `GET
 - Keep the file and its directory writable only by the trusted operator; on Windows, enforce write restrictions with filesystem ACLs.
 - A missing, unreadable, invalid, or expired file makes the authority unavailable.
 
+When a file that was good is refused, the server logs one line at `ERROR`, `trust file refused`, with the `path` and the failed `check`. When the file is good again, it logs `trust file accepted again` at `INFO`. Each replica writes at most one of these lines in a minute, however many requests fail. A change within that minute is logged by the first request or readiness check after it, if it lasts, so the `INFO` line can come up to a minute after the repair. No line warns before the expiry.
+
+| `check` | What to correct |
+|---|---|
+| `file_missing`, `file_unreadable` | The path, or the read permission of the server's user. A symbolic link must stay inside the directory of the file. |
+| `file_type`, `file_size` | The path names no regular file, or the file is larger than 64 KiB. |
+| `file_permissions` | Group or others can write the file. |
+| `format` | The file is not one JSON object with unique field names. |
+| `expires_at`, `keys` | This field is missing or breaks a rule of the list above. |
+| `expired` | The time in the `expires_at` field of the line has passed. |
+| `audit_record` | PostgreSQL did not store the audit record of a changed file, so its keys are not used yet. |
+
 ### Key rotation
 
 - Rotate by atomically replacing the file on each replica: include both keys during overlap, then remove the retired key.
@@ -38,6 +50,25 @@ In `AUTHZ_MODE=grants`, all six data routes (`POST /ingest`, `POST /query`, `GET
 - After resolving the principal, the gate rechecks that the current key set is still valid and contains the signing key.
 - The gate returns generic `401` for invalid credentials, `403` for an absent or disabled principal, and `503` for unavailable authority or a pending trust transition. Readiness also returns `503` while trust data is transitioning or unavailable; subsequent checks can retry, and liveness continues to report process availability.
 - The gate passes only the internal principal, tenant, and exact expiry in the request context and bounds that context's deadline at credential expiry.
+
+### Refused tokens
+
+The caller gets the same `401` for every refused token. The reason is in the `subject_auth` rows of the [audit table](#corpus-cutover-and-security-audit) with outcome `deny`; the `X-Request-ID` header of the answer finds the row. The first failed check gives the reason, so a token can have more faults than its reason names:
+
+| `reason` | Meaning |
+|---|---|
+| `malformed_token` | The value is not a signed token in compact form, or is larger than 8 KiB. |
+| `invalid_token_header` | The header has no `kid`, or has a field that the gate refuses, such as an embedded key. |
+| `algorithm_not_allowed` | `alg` is not `RS256`. |
+| `wrong_token_type` | `typ` is not `at+jwt`, for example in an ID token. |
+| `untrusted_signature` | No key of the trust file signed the token, for example after the key was retired. |
+| `wrong_issuer`, `wrong_audience` | `iss` or `aud` differs from `AUTHZ_ISSUER` or `AUTHZ_AUDIENCE`. |
+| `invalid_claims` | A required claim is missing or has a wrong form. |
+| `invalid_lifetime` | The token is valid for more than five minutes, or ends before it starts. |
+| `not_yet_valid` | `iat` or `nbf` is more than 30 seconds ahead. Compare the clocks of the issuer and the server. |
+| `credential_expired` | `exp` has passed. Compare the clocks if the token is new. |
+
+`untrusted_signature` does not say whether the server knows the `kid`, and no reason holds a value from the token. Builds without this list record `invalid_or_expired_token` for all of them, so a search over older rows or a mixed deployment needs that reason too.
 
 ## Database roles
 
@@ -566,7 +597,7 @@ Audit retention is deployment-defined; only the schema owner can prune or archiv
 
 ### Operational telemetry
 
-In grants mode, log error fields and trace exceptions and status descriptions use three categories: `operation failed`, `operation canceled`, and `operation timed out`. SQL traces omit statement text and record only a recognized SQL verb or `OTHER`. Panic and extraction child diagnostics use fixed log messages, and telemetry omits document, object, and upload identifiers and disables content capture. API responses, restricted audit records, and durable ingestion and cleanup diagnostics keep their existing formats.
+In grants mode, log error fields and trace exceptions and status descriptions use three categories: `operation failed`, `operation canceled`, and `operation timed out`. The lines about the [trust key file](#trust-key-file) name its path and the failed check. SQL traces omit statement text and record only a recognized SQL verb or `OTHER`. Panic and extraction child diagnostics use fixed log messages, and telemetry omits document, object, and upload identifiers and disables content capture. API responses, restricted audit records, and durable ingestion and cleanup diagnostics keep their existing formats.
 
 Fatal errors from `cmd/server` in grants mode combine a fixed stage with one of those categories (for example, `server error: startup: postgres: operation failed`) and omit underlying error details from stderr. Configuration failures use `startup: configuration`, including invalid explicit `AUTHZ_MODE` values, and name the setting and its rule while keeping configured values, paths, addresses, and parser texts out of stderr. Service mode retains detailed fatal diagnostics.
 
