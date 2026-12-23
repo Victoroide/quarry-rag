@@ -24,9 +24,14 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("delete documents", "error", err)
+		logFailure(os.Args[1:], err)
 		os.Exit(1)
 	}
+}
+
+// logFailure reports err under the action the arguments ask for.
+func logFailure(args []string, err error) {
+	slog.Error(requestedAction(args).String(), "error", err)
 }
 
 type action int
@@ -38,6 +43,39 @@ const (
 	actionRelease
 	actionActivate
 )
+
+func (a action) String() string {
+	switch a {
+	case actionListHeld:
+		return "list held deletions"
+	case actionQuarantine:
+		return "quarantine documents"
+	case actionRelease:
+		return "release held deletion"
+	case actionActivate:
+		return "activate checkpointed deletion"
+	default:
+		return "delete documents"
+	}
+}
+
+// requestedAction returns the action the arguments ask for, valid or not.
+func requestedAction(args []string) action {
+	if slices.Contains(args, activateFlag) {
+		return actionActivate
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "--list-held":
+			return actionListHeld
+		case "--quarantine":
+			return actionQuarantine
+		case "--release-held":
+			return actionRelease
+		}
+	}
+	return actionDelete
+}
 
 // activateFlag selects the one-way activation of checkpointed deletion. It is
 // exclusive: it takes no document, no other flag and no value.
@@ -106,19 +144,18 @@ func parseCommand(args []string) (command, error) {
 	if len(args) == 0 {
 		return command{}, fmt.Errorf("provide document UUIDs, --list-held, --quarantine, --release-held, or %s", activateFlag)
 	}
-	if slices.Contains(args, activateFlag) {
+	switch requestedAction(args) {
+	case actionActivate:
 		if len(args) != 1 {
 			return command{}, fmt.Errorf("%s is an exclusive action and takes no document, flag or value", activateFlag)
 		}
 		return command{action: actionActivate}, nil
-	}
-	switch args[0] {
-	case "--list-held":
+	case actionListHeld:
 		if len(args) != 1 {
 			return command{}, fmt.Errorf("--list-held takes no arguments")
 		}
 		return command{action: actionListHeld}, nil
-	case "--quarantine":
+	case actionQuarantine:
 		if len(args) < 2 {
 			return command{}, fmt.Errorf("--quarantine requires at least one document UUID")
 		}
@@ -134,7 +171,7 @@ func parseCommand(args []string) (command, error) {
 			targets = append(targets, target{id: canonical})
 		}
 		return command{action: actionQuarantine, targets: targets}, nil
-	case "--release-held":
+	case actionRelease:
 		return parseReleaseCommand(args[1:])
 	default:
 		for _, arg := range args {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -448,4 +451,32 @@ func TestCleanupCLIQualifiedDeletionOfTaggedPostgresDocument(t *testing.T) {
 		WHERE document_id=$1 AND incarnation=$2`, id, inc).Scan(&mode, &finalized))
 	require.Equal(t, "local", mode)
 	require.True(t, finalized)
+}
+
+func TestFailedCommandNamesItsAction(t *testing.T) {
+	for _, name := range []string{"VECTOR_STORE", "GO_RAG_FAKE_MODE", "AWS_REGION", "PINECONE_API_KEY", "PINECONE_INDEX_NAME"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("DATABASE_URL", "host=unused.invalid")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"activation", []string{"--activate-deletion"}, `msg="activate checkpointed deletion" error="config: missing required`},
+		{"activation with a document", []string{documentArg, "--activate-deletion"}, `msg="activate checkpointed deletion" error="--activate-deletion is an exclusive action`},
+		{"list", []string{"--list-held"}, `msg="list held deletions" error="config: missing required`},
+		{"quarantine", []string{"--quarantine", documentArg}, `msg="quarantine documents" error="config: missing required`},
+		{"release", []string{"--release-held", documentArg}, `msg="release held deletion" error="--release-held requires`},
+		{"deletion", []string{documentArg}, `msg="delete documents" error="config: missing required`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			testutil.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
+			err := runArgs(tc.args, io.Discard)
+			require.Error(t, err)
+			logFailure(tc.args, err)
+			require.Contains(t, logs.String(), tc.want)
+		})
+	}
 }

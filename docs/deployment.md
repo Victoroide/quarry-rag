@@ -1215,7 +1215,14 @@ New databases start with [checkpointed deletion](api.md#checkpointed-deletion) i
 make cleanup IDS="--activate-deletion"
 ```
 
-This exclusive command takes no document, other flag or value. It reads the service environment, so it runs against the database of the deployment it activates, and it must run as the schema owner. The restricted serving login has no privilege on the marker table and fails with a permission error; do not grant it that privilege.
+This exclusive command takes no document, other flag or value. It must run as the schema owner. The restricted serving login has no privilege on the marker table and fails with a permission error; do not grant it that privilege.
+
+The command checks the settings of the server, although it uses only the database. Run it in the environment of the deployment it activates and change only `DATABASE_URL`, to the login of the schema owner. A missing setting ends it with `activate checkpointed deletion` and the name of the setting. Without that environment, set at least:
+
+- **Database**: `DATABASE_URL`, and `DATABASE_SCHEMA` if the server sets it.
+- **Service**: `SERVICE_TOKEN` or `SERVICE_TOKENS`.
+- **Vectors**: `VECTOR_STORE=postgres`, or `PINECONE_API_KEY` and `PINECONE_INDEX_NAME`.
+- **Models**: `AWS_REGION` for Bedrock, which is the default. For other models: `LLM_PROVIDER=openai`, `EMBEDDING_PROVIDER=openai`, `OPENAI_BASE_URL`, `OPENAI_CHAT_MODEL` and `OPENAI_EMBEDDING_MODEL`.
 
 Activation takes the activation lock exclusively, waiting up to two minutes for every healthy ID-only cleanup to return from its last external call while new cleanups queue and run afterwards as activated requests (if a cleanup exceeds two minutes, activation exits with an error and leaves the marker unset, so pause deletion first). Rollback on post-lock failure has five seconds; an unconfirmed rollback closes the connection so PostgreSQL releases the lock.
 
