@@ -66,18 +66,32 @@ func loadMigrations(files fs.FS) ([]migration, error) {
 }
 
 // RunMigrations applies missing embedded migrations in one transaction under an advisory lock.
+// A database that another release migrated further is not refused, so a WARN line
+// names both versions.
 func (c *Client) RunMigrations(ctx context.Context) error {
-	if err := c.runMigrations(ctx); err != nil {
+	var newest migrationVersions
+	if err := c.runMigrations(ctx, &newest); err != nil {
 		return fmt.Errorf("postgres: run migrations: %w", err)
 	}
 	slog.InfoContext(ctx, "postgres migrations applied")
+	if newest.applied > newest.known {
+		slog.WarnContext(ctx, "database schema is newer than this server; it runs on the migrations it knows",
+			"newest_applied_migration", newest.applied, "newest_known_migration", newest.known)
+	}
 	return nil
 }
 
-func (c *Client) runMigrations(ctx context.Context) error {
+// migrationVersions are the newest migration of the history and the newest one
+// that this server embeds.
+type migrationVersions struct{ applied, known int }
+
+func (c *Client) runMigrations(ctx context.Context, versions *migrationVersions) error {
 	migrations, err := loadMigrations(migrationFiles)
 	if err != nil {
 		return err
+	}
+	if len(migrations) > 0 {
+		versions.known = migrations[len(migrations)-1].version
 	}
 	conn, err := c.Pool.Acquire(ctx)
 	if err != nil {
@@ -128,6 +142,7 @@ func (c *Client) runMigrations(ctx context.Context) error {
 				return nil, scanErr
 			}
 			history[version] = checksum
+			versions.applied = max(versions.applied, version)
 		}
 		return history, rows.Err()
 	}()

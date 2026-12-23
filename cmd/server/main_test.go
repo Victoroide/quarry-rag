@@ -373,9 +373,9 @@ func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 			service string
 			open    bool
 		}{
-			{"open failure", unreachable.String(), "", "server error: startup: postgres: postgres: ping: ", true},
-			{"schema set/refused", unreachable.String(), schemaCanary, "server error: startup: postgres: postgres: ping: ", true},
-			{"invalid configuration", unparsable.String(), "", "server error: startup: postgres: postgres: configure pool: invalid TLS settings", false},
+			{"open failure", unreachable.String(), "", "server error: startup: postgres: ping: ", true},
+			{"schema set/refused", unreachable.String(), schemaCanary, "server error: startup: postgres: ping: ", true},
+			{"invalid configuration", unparsable.String(), "", "server error: startup: postgres: configure pool: invalid TLS settings", false},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Setenv("AUTHZ_MODE", mode)

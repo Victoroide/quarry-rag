@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -564,6 +565,13 @@ func TestConnectFailureStepLabel(t *testing.T) {
 	require.ErrorIs(t, err, ErrConnect)
 	require.Equal(t, "postgres: connection failed", ErrConnect.Error())
 	require.False(t, strings.Contains(ErrConnect.Error(), "ping"))
+}
+
+func TestConnectFailureIsAnUnreachableStoreForOtherPackages(t *testing.T) {
+	err := connectFailure(t.Context(), pooledConnectStep, syscall.ECONNREFUSED)
+	require.ErrorIs(t, err, domain.ErrStoreUnreachable)
+	refusal := connectFailure(t.Context(), pooledConnectStep, &metadataSchemaError{detail: "the schema is not usable"})
+	require.NotErrorIs(t, refusal, domain.ErrStoreUnreachable, "a schema refusal is not an unreachable database")
 }
 
 func TestConnectFailurePreservesMetadataSchemaRefusal(t *testing.T) {

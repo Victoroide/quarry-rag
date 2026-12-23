@@ -247,6 +247,7 @@ type Worker struct {
 	mu               sync.Mutex
 	cancel           context.CancelCauseFunc
 	started, stopped bool
+	claims           claimLog
 }
 
 // New constructs a durable ingestion processor.
@@ -357,9 +358,10 @@ func (w *Worker) loop(ctx context.Context) {
 			claimed := time.Now()
 			job, err := w.claim(ctx)
 			if err != nil {
-				slog.ErrorContext(ctx, "claim ingestion job", "error", tracing.ErrorForTelemetry(ctx, err))
+				w.claims.failed(ctx, err)
 				break
 			}
+			w.claims.worked(ctx)
 			if job == nil {
 				break
 			}

@@ -72,7 +72,10 @@ func (e *connectError) Error() string {
 	return "postgres: " + e.step + ": " + strings.Join(e.classes, "; ")
 }
 
-func (e *connectError) Is(target error) bool { return target == ErrConnect }
+// Is matches ErrConnect, and domain.ErrStoreUnreachable for callers outside this package.
+func (e *connectError) Is(target error) bool {
+	return target == ErrConnect || target == domain.ErrStoreUnreachable
+}
 
 func (e *connectError) Unwrap() []error { return e.causes }
 
