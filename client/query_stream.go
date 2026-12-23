@@ -59,6 +59,8 @@ func (e *StreamError) Error() string {
 // QueryStream delivers query events to fn. A valid done event completes the
 // stream if fn returns nil. A non-2xx HTTP response returns an [*APIError].
 // A terminal error event returns a [*StreamError] if fn returns nil.
+// Its Code "evidence_changed" says that documents changed while the query ran,
+// and the query can be sent again; the events already delivered are void.
 // EOF before either terminal event returns an error wrapping [io.ErrUnexpectedEOF].
 // A response that is not an event stream, and a stream that breaks the
 // protocol, return a [*ResponseError] that names the status and the request ID.

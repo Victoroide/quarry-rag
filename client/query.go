@@ -150,6 +150,9 @@ func WithAcceptLanguage(tag string) RequestOption {
 }
 
 // Query answers a question using indexed evidence in the requested scope.
+// A query changes nothing, so it can be sent again. An [*APIError] with the
+// code "evidence_changed" and a RetryAfter says that documents changed while it
+// ran; a repeat after that wait runs on the current documents.
 func (c *Client) Query(ctx context.Context, req QueryRequest, opts ...RequestOption) (*QueryResponse, error) {
 	var response QueryResponse
 	if err := c.jsonRequest(ctx, http.MethodPost, "/query", req, &response, opts...); err != nil {
