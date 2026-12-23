@@ -570,6 +570,18 @@ WHERE a.attrelid = to_regclass(format('%I.chunk_vectors', current_schema()))
 	return nil
 }
 
+// GenerationProfileError is an ErrGenerationDrift between the profile recorded for
+// a generation and the configured settings. Both are known only by their hashes.
+type GenerationProfileError struct {
+	Generation, Recorded, Configured string
+}
+
+func (e *GenerationProfileError) Error() string {
+	return fmt.Sprintf("%v: generation %q records profile %s, configured %s", ErrGenerationDrift, e.Generation, e.Recorded, e.Configured)
+}
+
+func (e *GenerationProfileError) Unwrap() error { return ErrGenerationDrift }
+
 func checkActiveVectorBinding(ctx context.Context, q queryRower, prefix, generation, store, target, host, profileHash string) error {
 	var active, activeHash, recordedStore, recordedTarget, recordedHost string
 	err := q.QueryRow(ctx, `SELECT active, profile_hash, store, target, host FROM `+prefix+`vector_writer_state()`).
@@ -587,7 +599,7 @@ func checkActiveVectorBinding(ctx context.Context, q queryRower, prefix, generat
 		return fmt.Errorf("%w: generation %q targets %s %q (%s), configured %s %q (%s)", ErrGenerationDrift, generation, recordedStore, recordedTarget, recordedHost, store, target, host)
 	}
 	if activeHash != "" && activeHash != profileHash {
-		return fmt.Errorf("%w: generation %q records profile %s, configured %s", ErrGenerationDrift, generation, activeHash, profileHash)
+		return &GenerationProfileError{Generation: generation, Recorded: activeHash, Configured: profileHash}
 	}
 	return nil
 }
