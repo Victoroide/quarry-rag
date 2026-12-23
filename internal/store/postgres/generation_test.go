@@ -992,7 +992,8 @@ func TestQuiesceCountsOnlyOpenChangesOfItsOwnJobQueue(t *testing.T) {
 	openTransaction(ctx, t, own, `INSERT INTO elsewhere.ingest_jobs SELECT * FROM ingest_jobs`)
 	openTransaction(ctx, t, other, `UPDATE ingest_jobs SET attempts=attempts`)
 	var sameTable int
-	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE relation='ingest_jobs'::regclass AND mode='RowExclusiveLock' AND granted`).Scan(&sameTable))
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE relation='ingest_jobs'::regclass AND mode='RowExclusiveLock' AND granted
+		AND database IN (SELECT oid FROM pg_database WHERE datname IN (current_database(),$1))`, other.Database).Scan(&sameTable))
 	require.Equal(t, 1, sameTable, "the copy locks a table with the same identifier")
 	quiesce, err := c.WriterQuiesce(ctx, 0)
 	require.NoError(t, err)

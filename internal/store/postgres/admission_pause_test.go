@@ -179,7 +179,9 @@ func TestAdmissionPauseReportsALostSession(t *testing.T) {
 	parallelDatabaseTest(t)
 	c := jobsDatabase(t)
 	err := c.withAdmissionPaused(t.Context(), testPause, func(ctx context.Context) error {
-		if _, killErr := c.Pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted AND objid::bigint=$1`,
+		// The tests share a server, and others hold the same lock in their own databases.
+		if _, killErr := c.Pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND objid::bigint=$1`,
 			ingestAdmissionLock&0xffffffff); killErr != nil {
 			return killErr
 		}
