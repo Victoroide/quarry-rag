@@ -4,6 +4,30 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-23
+
+### Documentation
+
+- The grants guide explains when a `subject_auth` audit row has a tenant and principal ID, and how to find the user of a row with the reason `principal_missing_or_disabled`: the calling service logs the `X-Request-ID` of the answer. A request without a valid service token has a line in the server log and no audit row. The behavior does not change.
+- The API reference says how to exclude a document from a query reliably: list the documents that may be used in `allowed_document_ids`. A phrase such as "not the Heron manual" is recognized only in some forms, and explicit `local` ignores it.
+
+### Changed
+
+- `POST /ingest`, `POST /query` and `POST /evaluation/fixtures` refuse a JSON string or field name that is not UTF-8 with 400 and the name of the field. The damaged characters were replaced with `U+FFFD`, stored and cited. The JSON `metadata` of an upload follows the same rule. Send the body in UTF-8. An escaped surrogate without its pair, such as `\ud83d` from a text that was cut inside an emoji, is still accepted and becomes `U+FFFD`.
+- A JSON request with a query parameter that has the exact name of a body field, such as `/ingest?document_id=` or `/query?max_chunks=1`, returns 400 with `<field> must be sent in the JSON body`, also when its value is empty or the body has the field too. It was ignored, so the document got another ID and the query used the default. Other query parameters are still ignored.
+
+### Fixed
+
+- In grants mode, the server logs one `ERROR` line when the trust key file is refused, with its path, the failed check and, for an expired file, the time. An `INFO` line follows when the file is good again. Each replica writes at most one of these lines in a minute. Before, every request failed with `503` and the log named no cause.
+- The security audit table records why a delegated token was refused, for example `wrong_audience`, `untrusted_signature` or `not_yet_valid`. The answer to the caller stays the same. Before, each row had the reason `invalid_or_expired_token`, which only older rows and replicas of an older version still use, so change searches and alerts for it. No migration is needed.
+- A refused grant import names the group and number of the first wrong entry and what it has to match. An old `expected_revision` is shown with the current revision, and a JSON error with its line and column. If another role can create objects in the catalog schema, the import and the cutover show the SQL commands that correct it.
+- When the server does not start because the stored vectors have another size, the message names `EMBEDDING_DIMENSIONS` and both sizes, also in grants mode.
+- A query with `document_set_id` on a server without document sets still gets `400` `validation`, and the message now says that document sets are disabled there.
+- When `make cleanup` fails, its log line names the requested action, for example `activate checkpointed deletion`, instead of always `delete documents`.
+- The grant catalog guide shows how to create the four logins, give the schema to its owner and import a first batch into an empty corpus. The deployment guide lists the settings that the activation of checkpointed deletion needs.
+- A plain-text upload of fewer than 10 bytes is accepted, as the same text already was in JSON. It returned 422 `no_text`. A text file with only white space still does.
+- The API reference no longer says that `next_after` is null in a listing without `limit`. The field is only present when the request sets `limit`.
+
 ## [0.6.1] - 2026-12-23
 
 ### Documentation
