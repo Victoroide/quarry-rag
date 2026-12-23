@@ -114,5 +114,6 @@ func execute(ctx context.Context, d deps, opts options, out io.Writer, poll time
 	if err != nil {
 		return err
 	}
+	rep.warn(ctx)
 	return json.NewEncoder(out).Encode(rep)
 }

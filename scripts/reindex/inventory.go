@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"regexp"
+	"strconv"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -20,6 +23,7 @@ type inventoryReport struct {
 	Documents       documentCounts          `json:"documents"`
 	Chunks          int                     `json:"chunks"`
 	TextBytes       int64                   `json:"text_bytes"`
+	ChunkSizes      *chunkSizes             `json:"chunk_sizes,omitempty"`
 	Ledger          ledgerCounts            `json:"ledger"`
 	Plan            planReport              `json:"plan"`
 	Truncated       bool                    `json:"truncated"`
@@ -30,6 +34,19 @@ type inventoryReport struct {
 
 	HostedManifestCutover *pgstore.HostedManifestCutoverCounts `json:"hosted_manifest_cutover,omitempty"`
 }
+
+// chunkSizes compares the stored chunks with the size that the profile declares.
+// No chunk is larger than the size that cut it, so a larger one proves another
+// size. A size that was declared too large leaves no trace.
+type chunkSizes struct {
+	Declared      int `json:"declared"`
+	Largest       int `json:"largest"`
+	AboveDeclared int `json:"above_declared"`
+}
+
+// declaredSize finds the chunk size in the text identity that config.TextProfile
+// builds. The operator's own version text comes first and can hold slashes too.
+var declaredSize = regexp.MustCompile(`^.*/size=(\d+)/overlap=\d+/ocr=`)
 
 // inventorySource is the read-only part of PostgreSQL that an inventory scans.
 type inventorySource interface {
@@ -252,11 +269,34 @@ func (d deps) countDocuments(ctx context.Context, rep *inventoryReport) error {
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return rowsErr
 	}
-	return d.pg.Pool.QueryRow(ctx, `SELECT
+	declared := 0
+	if m := declaredSize.FindStringSubmatch(rep.Profile.ExtractionChunkVersion); m != nil {
+		// A number beyond the range stays 0 and is no size.
+		declared, _ = strconv.Atoi(m[1])
+	}
+	var sizes chunkSizes
+	err = d.pg.Pool.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM documents d WHERE d.status = 'deleting' OR EXISTS (SELECT 1 FROM document_deletions x WHERE x.document_id = d.id AND (x.held OR NOT x.finalized))),
  (SELECT count(*) FROM documents WHERE status='completed' AND s3_key IS NULL),
- (SELECT COALESCE(sum(octet_length(c.text)), 0) FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.status='completed')`).
-		Scan(&rep.Documents.Deleting, &rep.Documents.WithoutOriginal, &rep.TextBytes)
+ stored.bytes, stored.largest, stored.above
+ FROM (SELECT COALESCE(sum(octet_length(c.text)), 0) AS bytes, COALESCE(max(c.token_count), 0) AS largest, count(*) FILTER (WHERE c.token_count > $1) AS above
+  FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.status='completed') stored`, declared).
+		Scan(&rep.Documents.Deleting, &rep.Documents.WithoutOriginal, &rep.TextBytes, &sizes.Largest, &sizes.AboveDeclared)
+	if err != nil {
+		return fmt.Errorf("count documents: %w", err)
+	}
+	if declared > 0 {
+		sizes.Declared = declared
+		rep.ChunkSizes = &sizes
+	}
+	return nil
+}
+
+// warn names what the report shows but does not block.
+func (r *inventoryReport) warn(ctx context.Context) {
+	if r.ChunkSizes != nil && r.ChunkSizes.AboveDeclared > 0 {
+		slog.WarnContext(ctx, fmt.Sprintf("%d stored chunks have more than %d tokens. A reindex keeps the stored chunks and does not cut documents again", r.ChunkSizes.AboveDeclared, r.ChunkSizes.Declared))
+	}
 }
 
 // scanPlan compares the eligible documents with the generation's ledger. The
