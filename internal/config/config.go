@@ -444,10 +444,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.DOCStories, err = extractor.ParseDOCStories(os.Getenv("DOC_STORIES")); err != nil {
-		return nil, fmt.Errorf("config: DOC_STORIES: %w", err)
+		return nil, detailError("DOC_STORIES must list unique valid DOC stories", fmt.Sprintf("config: DOC_STORIES: %v", err), err)
 	}
 	if cfg.DOCXStories, err = extractor.ParseDOCXStories(os.Getenv("DOCX_STORIES")); err != nil {
-		return nil, fmt.Errorf("config: DOCX_STORIES: %w", err)
+		return nil, detailError("DOCX_STORIES must list unique valid DOCX stories", fmt.Sprintf("config: DOCX_STORIES: %v", err), err)
 	}
 
 	if cfg.RequireDocumentAllowlist, err = envBoolOrDefault("REQUIRE_DOCUMENT_ALLOWLIST", false); err != nil {
@@ -501,7 +501,7 @@ func Load() (*Config, error) {
 		cfg.Warnings = append(cfg.Warnings, "EXTRACT_MEMORY_LIMIT_MB is below three times MAX_UPLOAD_BYTES; large uploads can return 422 unparseable")
 	}
 	if err := cfg.loadEmbeddingInputProfile(os.Getenv("EMBEDDING_INPUT_PROFILE")); err != nil {
-		return nil, fmt.Errorf("config: EMBEDDING_INPUT_PROFILE: %w", err)
+		return nil, err
 	}
 	if err := cfg.loadCitationSupport(); err != nil {
 		return nil, err
@@ -514,7 +514,7 @@ func (c *Config) loadEmbeddingInputProfile(path string) error {
 		return nil
 	}
 	if c.FakeMode {
-		return fmt.Errorf("requires a configured embedding provider")
+		return detailError("EMBEDDING_INPUT_PROFILE requires a configured embedding provider", "config: EMBEDDING_INPUT_PROFILE: requires a configured embedding provider", nil)
 	}
 	target := embeddinginput.Target{Provider: c.EmbeddingProvider, Model: c.BedrockEmbedModel}
 	if c.EmbeddingProvider == "openai" {
@@ -522,7 +522,10 @@ func (c *Config) loadEmbeddingInputProfile(path string) error {
 	}
 	var err error
 	c.EmbeddingInputProfile, err = embeddinginput.Load(path, target)
-	return err
+	if err != nil {
+		return detailError("EMBEDDING_INPUT_PROFILE must refer to a valid profile file for the configured embedding provider and model", fmt.Sprintf("config: EMBEDDING_INPUT_PROFILE: %v", err), err)
+	}
+	return nil
 }
 
 func (c *Config) validate() error {
@@ -530,67 +533,67 @@ func (c *Config) validate() error {
 		return err
 	}
 	if (c.BedrockGuardrailID == "") != (c.BedrockGuardrailVersion == "") {
-		return fmt.Errorf("config: BEDROCK_GUARDRAIL_ID and BEDROCK_GUARDRAIL_VERSION must be both set or both empty")
+		return ruleError("BEDROCK_GUARDRAIL_ID and BEDROCK_GUARDRAIL_VERSION must be both set or both empty")
 	}
 	if c.BedrockGuardrailID != "" {
 		if strings.ContainsFunc(c.BedrockGuardrailID, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return fmt.Errorf("config: BEDROCK_GUARDRAIL_ID must not contain whitespace or control characters")
+			return ruleError("BEDROCK_GUARDRAIL_ID must not contain whitespace or control characters")
 		}
 		if c.BedrockGuardrailVersion != "DRAFT" {
 			version := c.BedrockGuardrailVersion
 			if version[0] < '1' || version[0] > '9' || strings.IndexFunc(version, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-				return fmt.Errorf("config: BEDROCK_GUARDRAIL_VERSION must be DRAFT or a positive integer")
+				return ruleError("BEDROCK_GUARDRAIL_VERSION must be DRAFT or a positive integer")
 			}
 		}
 	}
 
 	if c.RerankModelARN != "" && (!strings.HasPrefix(c.RerankModelARN, "arn:") || strings.ContainsFunc(c.RerankModelARN, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })) {
-		return fmt.Errorf("config: RERANK_MODEL_ARN must be an ARN without whitespace or control characters")
+		return ruleError("RERANK_MODEL_ARN must be an ARN without whitespace or control characters")
 	}
 	if err := c.validateHTTPRerank(); err != nil {
 		return err
 	}
 	if c.RerankTimeout < time.Second || c.RerankTimeout > time.Minute {
-		return fmt.Errorf("config: RERANK_TIMEOUT must be between 1s and 60s")
+		return ruleError("RERANK_TIMEOUT must be between 1s and 60s")
 	}
 	if c.OCRProvider != "none" && c.OCRProvider != "textract" {
-		return fmt.Errorf("config: OCR_PROVIDER must be none or textract")
+		return ruleError("OCR_PROVIDER must be none or textract")
 	}
 	if c.OCRTimeout <= 0 || (c.OCRProvider == "textract" && c.OCRTimeout >= c.IngestJobTimeout) {
-		return fmt.Errorf("config: OCR_TIMEOUT must be positive and below INGEST_JOB_TIMEOUT when OCR is enabled")
+		return ruleError("OCR_TIMEOUT must be positive and below INGEST_JOB_TIMEOUT when OCR is enabled")
 	}
 	if c.OCRProvider == "textract" && strings.TrimSpace(c.S3Bucket) == "" {
-		return fmt.Errorf("config: OCR_PROVIDER=textract requires S3_BUCKET")
+		return ruleError("OCR_PROVIDER=textract requires S3_BUCKET")
 	}
 	switch c.OCRPDFMode {
 	case "", OCRPDFImageOnly:
 	case OCRPDFMixed:
 		if c.OCRProvider != "textract" || c.FakeMode || !c.ExtractIsolation {
-			return fmt.Errorf("config: OCR_PDF_MODE=mixed requires OCR_PROVIDER=textract, S3_BUCKET, EXTRACT_ISOLATION=true and GO_RAG_FAKE_MODE=false")
+			return ruleError("OCR_PDF_MODE=mixed requires OCR_PROVIDER=textract, S3_BUCKET, EXTRACT_ISOLATION=true and GO_RAG_FAKE_MODE=false")
 		}
 	default:
-		return fmt.Errorf("config: OCR_PDF_MODE must be image_only or mixed")
+		return ruleError("OCR_PDF_MODE must be image_only or mixed")
 	}
 	switch c.PDFLayoutMode {
 	case "", PDFLayoutPlain:
 	case PDFLayoutTextract:
 		if c.OCRProvider != "textract" || c.FakeMode || !c.ExtractIsolation {
-			return fmt.Errorf("config: PDF_LAYOUT_MODE=textract requires OCR_PROVIDER=textract, S3_BUCKET, EXTRACT_ISOLATION=true and GO_RAG_FAKE_MODE=false")
+			return ruleError("PDF_LAYOUT_MODE=textract requires OCR_PROVIDER=textract, S3_BUCKET, EXTRACT_ISOLATION=true and GO_RAG_FAKE_MODE=false")
 		}
 	default:
-		return fmt.Errorf("config: PDF_LAYOUT_MODE must be plain or textract")
+		return ruleError("PDF_LAYOUT_MODE must be plain or textract")
 	}
 	if c.SourceUploadJournal && strings.TrimSpace(c.S3Bucket) == "" {
-		return fmt.Errorf("config: SOURCE_UPLOAD_JOURNAL=true requires S3_BUCKET")
+		return ruleError("SOURCE_UPLOAD_JOURNAL=true requires S3_BUCKET")
 	}
 	if c.VectorStore != "" && c.VectorStore != "pinecone" && c.VectorStore != "postgres" {
-		return fmt.Errorf("config: VECTOR_STORE must be pinecone or postgres")
+		return ruleError("VECTOR_STORE must be pinecone or postgres")
 	}
 	if c.PGVectorExactScopeMax < 0 || c.PGVectorExactScopeMax > 100000 {
-		return fmt.Errorf("config: PGVECTOR_EXACT_SCOPE_MAX must be between 0 and 100000")
+		return ruleError("PGVECTOR_EXACT_SCOPE_MAX must be between 0 and 100000")
 	}
 	if c.VectorGeneration != "" && (!domain.ValidGenerationName(c.VectorGeneration) || c.FakeMode) {
-		return fmt.Errorf("config: VECTOR_GENERATION must be 1 to 24 lowercase letters, digits or underscores starting with a letter, and is unavailable in offline fake mode")
+		return ruleError("VECTOR_GENERATION must be 1 to 24 lowercase letters, digits or underscores starting with a letter, and is unavailable in offline fake mode")
 	}
 	type requirement struct {
 		name  string
@@ -621,99 +624,99 @@ func (c *Config) validate() error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("config: missing required environment variables: %v", missing)
+		return ruleError("missing required environment variables: %v", missing)
 	}
 	if err := c.validateAWS(); err != nil {
 		return err
 	}
 	if c.EmbedTimeout < time.Second || c.EmbedTimeout > 2*time.Minute {
-		return fmt.Errorf("config: EMBED_TIMEOUT must be between 1s and 2m")
+		return ruleError("EMBED_TIMEOUT must be between 1s and 2m")
 	}
 	if c.WorkerQueueSize < 1 || c.WorkerQueueSize > 100000 {
-		return fmt.Errorf("config: WORKER_QUEUE_SIZE must be between 1 and 100000, got %d", c.WorkerQueueSize)
+		return detailError("WORKER_QUEUE_SIZE must be between 1 and 100000", fmt.Sprintf("config: WORKER_QUEUE_SIZE must be between 1 and 100000, got %d", c.WorkerQueueSize), nil)
 	}
 	if c.EmbedConcurrency < 1 || c.EmbedConcurrency > 50 {
-		return fmt.Errorf("config: EMBED_CONCURRENCY must be between 1 and 50, got %d", c.EmbedConcurrency)
+		return detailError("EMBED_CONCURRENCY must be between 1 and 50", fmt.Sprintf("config: EMBED_CONCURRENCY must be between 1 and 50, got %d", c.EmbedConcurrency), nil)
 	}
 	if !validServerHost(c.ServerHost) {
-		return fmt.Errorf("config: SERVER_HOST must be an IP address without brackets or a host name")
+		return ruleError("SERVER_HOST must be an IP address without brackets or a host name")
 	}
 	port, err := strconv.Atoi(c.ServerPort)
 	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("config: SERVER_PORT must be between 1 and 65535")
+		return ruleError("SERVER_PORT must be between 1 and 65535")
 	}
 	if c.ChunkTokenSize < 2 || c.ChunkTokenSize > 8192 {
-		return fmt.Errorf("config: CHUNK_TOKEN_SIZE must be between 2 and 8192")
+		return ruleError("CHUNK_TOKEN_SIZE must be between 2 and 8192")
 	}
 	if c.ChunkOverlap < 0 || c.ChunkOverlap > c.ChunkTokenSize/2 {
-		return fmt.Errorf("config: CHUNK_OVERLAP must be between 0 and CHUNK_TOKEN_SIZE/2 (%d)", c.ChunkTokenSize/2)
+		return detailError("CHUNK_OVERLAP must be between 0 and CHUNK_TOKEN_SIZE/2", fmt.Sprintf("config: CHUNK_OVERLAP must be between 0 and CHUNK_TOKEN_SIZE/2 (%d)", c.ChunkTokenSize/2), nil)
 	}
 	if math.IsNaN(c.LocalRetrievalThreshold) || math.IsInf(c.LocalRetrievalThreshold, 0) || c.LocalRetrievalThreshold < 0 || c.LocalRetrievalThreshold > 1 {
-		return fmt.Errorf("config: LOCAL_RETRIEVAL_THRESHOLD must be between 0 and 1")
+		return ruleError("LOCAL_RETRIEVAL_THRESHOLD must be between 0 and 1")
 	}
 	if c.MaxChunksPerQuery < 1 || c.MaxChunksPerQuery > domain.MaxQueryChunks {
-		return fmt.Errorf("config: MAX_CHUNKS_PER_QUERY must be between 1 and %d", domain.MaxQueryChunks)
+		return ruleError("MAX_CHUNKS_PER_QUERY must be between 1 and %d", domain.MaxQueryChunks)
 	}
 	if c.MaxUploadBytes < 1 || c.MaxUploadBytes > 100<<20 {
-		return fmt.Errorf("config: MAX_UPLOAD_BYTES must be between 1 and 104857600")
+		return ruleError("MAX_UPLOAD_BYTES must be between 1 and 104857600")
 	}
 	if err := ValidateEmbeddingDimensions(c.EmbeddingProvider, c.EmbeddingDimensions); err != nil {
 		return err
 	}
 	if c.PineconeUpsertBatchSize < 1 || c.PineconeUpsertBatchSize > 1000 {
-		return fmt.Errorf("config: PINECONE_UPSERT_BATCH_SIZE must be between 1 and 1000")
+		return ruleError("PINECONE_UPSERT_BATCH_SIZE must be between 1 and 1000")
 	}
 	if c.PineconeTimeout < time.Second || c.PineconeTimeout > 2*time.Minute {
-		return fmt.Errorf("config: PINECONE_TIMEOUT must be between 1s and 2m")
+		return ruleError("PINECONE_TIMEOUT must be between 1s and 2m")
 	}
 	if c.PineconeMaxAttempts < 1 || c.PineconeMaxAttempts > 10 {
-		return fmt.Errorf("config: PINECONE_MAX_ATTEMPTS must be between 1 and 10")
+		return ruleError("PINECONE_MAX_ATTEMPTS must be between 1 and 10")
 	}
 	if c.HostedVisibilityExtraRequests < 0 {
-		return fmt.Errorf("config: HOSTED_VISIBILITY_EXTRA_REQUESTS must be non-negative")
+		return ruleError("HOSTED_VISIBILITY_EXTRA_REQUESTS must be non-negative")
 	}
 	if c.HostedVectorSweepInterval < 0 || (c.HostedVectorSweepInterval > 0 && c.HostedVectorSweepInterval < 100*time.Millisecond) || c.HostedVectorSweepInterval > time.Hour {
-		return fmt.Errorf("config: HOSTED_VECTOR_SWEEP_INTERVAL must be 0s or between 100ms and 1h")
+		return ruleError("HOSTED_VECTOR_SWEEP_INTERVAL must be 0s or between 100ms and 1h")
 	}
 	if c.HostedVectorSweepPageSize < 1 || c.HostedVectorSweepPageSize > 1000 {
-		return fmt.Errorf("config: HOSTED_VECTOR_SWEEP_PAGE_SIZE must be between 1 and 1000")
+		return ruleError("HOSTED_VECTOR_SWEEP_PAGE_SIZE must be between 1 and 1000")
 	}
 	if c.HostedVectorSweepBudget < 1 || c.HostedVectorSweepBudget > 100000 {
-		return fmt.Errorf("config: HOSTED_VECTOR_SWEEP_BUDGET must be between 1 and 100000")
+		return ruleError("HOSTED_VECTOR_SWEEP_BUDGET must be between 1 and 100000")
 	}
 	if c.HostedVectorDrainDelay < 0 || c.HostedVectorDrainDelay > time.Hour {
-		return fmt.Errorf("config: HOSTED_VECTOR_DRAIN_DELAY must be between 0s and 1h")
+		return ruleError("HOSTED_VECTOR_DRAIN_DELAY must be between 0s and 1h")
 	}
 	if c.HostedVectorConvergenceDelay < 0 || c.HostedVectorConvergenceDelay > time.Hour {
-		return fmt.Errorf("config: HOSTED_VECTOR_CONVERGENCE_DELAY must be between 0s and 1h")
+		return ruleError("HOSTED_VECTOR_CONVERGENCE_DELAY must be between 0s and 1h")
 	}
 	switch c.SynthesisModel {
 	case "primary", "fallback", "hybrid":
 	default:
-		return fmt.Errorf("config: SYNTHESIS_MODEL must be primary, fallback or hybrid")
+		return ruleError("SYNTHESIS_MODEL must be primary, fallback or hybrid")
 	}
 	switch c.SynthesisInputProfile {
 	case "", "strict":
 	default:
-		return fmt.Errorf("config: SYNTHESIS_INPUT_PROFILE must be empty or strict")
+		return ruleError("SYNTHESIS_INPUT_PROFILE must be empty or strict")
 	}
 	if c.SynthesisInputProfile == "strict" && c.FakeMode {
-		return fmt.Errorf("config: SYNTHESIS_INPUT_PROFILE=strict is unsupported when GO_RAG_FAKE_MODE is enabled")
+		return ruleError("SYNTHESIS_INPUT_PROFILE=strict is unsupported when GO_RAG_FAKE_MODE is enabled")
 	}
 
 	if c.SynthesisContextTokens < 256 || c.SynthesisContextTokens > 100000 {
-		return fmt.Errorf("config: SYNTHESIS_CONTEXT_TOKENS must be between 256 and 100000")
+		return ruleError("SYNTHESIS_CONTEXT_TOKENS must be between 256 and 100000")
 	}
 	if c.SynthesisMaxOutputTokens < 1024 || c.SynthesisMaxOutputTokens > 128000 {
-		return fmt.Errorf("config: SYNTHESIS_MAX_OUTPUT_TOKENS must be between 1024 and 128000")
+		return ruleError("SYNTHESIS_MAX_OUTPUT_TOKENS must be between 1024 and 128000")
 	}
 	if math.IsNaN(c.SynthesisRelativeScoreFloor) || math.IsInf(c.SynthesisRelativeScoreFloor, 0) || c.SynthesisRelativeScoreFloor < 0 || c.SynthesisRelativeScoreFloor > 1 {
-		return fmt.Errorf("config: SYNTHESIS_RELATIVE_SCORE_FLOOR must be between 0 and 1 and finite")
+		return ruleError("SYNTHESIS_RELATIVE_SCORE_FLOOR must be between 0 and 1 and finite")
 	}
 	switch c.SynthesisContextPolicy {
 	case "", SynthesisContextPolicyRanked, SynthesisContextPolicyDiverse:
 	default:
-		return fmt.Errorf("config: SYNTHESIS_CONTEXT_POLICY must be %s or %s", SynthesisContextPolicyRanked, SynthesisContextPolicyDiverse)
+		return ruleError("SYNTHESIS_CONTEXT_POLICY must be %s or %s", SynthesisContextPolicyRanked, SynthesisContextPolicyDiverse)
 	}
 
 	if err := c.validateServiceTokens(); err != nil {
@@ -723,90 +726,90 @@ func (c *Config) validate() error {
 		return err
 	}
 	if c.ExtractTimeout < time.Second || c.ExtractTimeout > 10*time.Minute {
-		return fmt.Errorf("config: EXTRACT_TIMEOUT must be between 1s and 10m")
+		return ruleError("EXTRACT_TIMEOUT must be between 1s and 10m")
 	}
 	if c.ExtractConcurrency < 1 || c.ExtractConcurrency > 64 {
-		return fmt.Errorf("config: EXTRACT_CONCURRENCY must be between 1 and 64")
+		return ruleError("EXTRACT_CONCURRENCY must be between 1 and 64")
 	}
 	if c.ExtractMemoryLimitMB < 64 || c.ExtractMemoryLimitMB > 8192 {
-		return fmt.Errorf("config: EXTRACT_MEMORY_LIMIT_MB must be between 64 and 8192")
+		return ruleError("EXTRACT_MEMORY_LIMIT_MB must be between 64 and 8192")
 	}
 	if c.ExtractQueueTimeout < 0 || c.ExtractQueueTimeout > time.Minute {
-		return fmt.Errorf("config: EXTRACT_QUEUE_TIMEOUT must be between 0s and 60s")
+		return ruleError("EXTRACT_QUEUE_TIMEOUT must be between 0s and 60s")
 	}
 	if c.MaxAllowedDocumentIDs < 1 || c.MaxAllowedDocumentIDs > 100000 {
-		return fmt.Errorf("config: MAX_ALLOWED_DOCUMENT_IDS must be between 1 and 100000")
+		return ruleError("MAX_ALLOWED_DOCUMENT_IDS must be between 1 and 100000")
 	}
 	if c.IngestWorkers < 1 || c.IngestWorkers > 32 {
-		return fmt.Errorf("config: INGEST_WORKERS must be between 1 and 32")
+		return ruleError("INGEST_WORKERS must be between 1 and 32")
 	}
 	if c.IngestMaxAttempts < 1 || c.IngestMaxAttempts > 20 {
-		return fmt.Errorf("config: INGEST_MAX_ATTEMPTS must be between 1 and 20")
+		return ruleError("INGEST_MAX_ATTEMPTS must be between 1 and 20")
 	}
 	if c.IngestLease < 30*time.Second || c.IngestLease > 30*time.Minute {
-		return fmt.Errorf("config: INGEST_LEASE must be between 30s and 30m")
+		return ruleError("INGEST_LEASE must be between 30s and 30m")
 	}
 	if c.IngestJobTimeout < time.Minute || c.IngestJobTimeout > 2*time.Hour || c.IngestJobTimeout <= c.IngestLease {
-		return fmt.Errorf("config: INGEST_JOB_TIMEOUT must be between 1m and 2h and exceed INGEST_LEASE")
+		return ruleError("INGEST_JOB_TIMEOUT must be between 1m and 2h and exceed INGEST_LEASE")
 	}
 	if c.IngestPollInterval < 100*time.Millisecond || c.IngestPollInterval > time.Minute {
-		return fmt.Errorf("config: INGEST_POLL_INTERVAL must be between 100ms and 1m")
+		return ruleError("INGEST_POLL_INTERVAL must be between 100ms and 1m")
 	}
 	if c.IngestContentDedup != "" && c.IngestContentDedup != domain.ContentDedupCollection && c.IngestContentDedup != domain.ContentDedupOff {
-		return fmt.Errorf("config: INGEST_CONTENT_DEDUP must be collection or off")
+		return ruleError("INGEST_CONTENT_DEDUP must be collection or off")
 	}
 	if c.IndexVisibilityTimeout < 0 || c.IndexVisibilityTimeout > 5*time.Minute || c.IndexVisibilityTimeout >= c.IngestJobTimeout {
-		return fmt.Errorf("config: INDEX_VISIBILITY_TIMEOUT must be between 0s and 5m and below INGEST_JOB_TIMEOUT")
+		return ruleError("INDEX_VISIBILITY_TIMEOUT must be between 0s and 5m and below INGEST_JOB_TIMEOUT")
 	}
 	switch c.IndexVisibilityMode {
 	case "", "sample", "lsn":
 	default:
-		return fmt.Errorf("config: INDEX_VISIBILITY_MODE must be sample or lsn")
+		return ruleError("INDEX_VISIBILITY_MODE must be sample or lsn")
 	}
 	if c.ShutdownDrainDelay < 0 || c.ShutdownDrainDelay > time.Minute {
-		return fmt.Errorf("config: SHUTDOWN_DRAIN_DELAY must be between 0s and 60s")
+		return ruleError("SHUTDOWN_DRAIN_DELAY must be between 0s and 60s")
 	}
 	if c.HealthCacheTTL < time.Second || c.HealthCacheTTL > 5*time.Minute {
-		return fmt.Errorf("config: HEALTH_CACHE_TTL must be between 1s and 5m")
+		return ruleError("HEALTH_CACHE_TTL must be between 1s and 5m")
 	}
 
 	if c.QueryTimeout < 5*time.Second || c.QueryTimeout > 10*time.Minute {
-		return fmt.Errorf("config: QUERY_TIMEOUT must be between 5s and 10m")
+		return ruleError("QUERY_TIMEOUT must be between 5s and 10m")
 	}
 	if c.QueryAnswerPolicy != "" && c.QueryAnswerPolicy != QueryAnswerPolicyBoth && c.QueryAnswerPolicy != QueryAnswerPolicyEvidenceOnly {
-		return fmt.Errorf("config: QUERY_ANSWER_POLICY must be both or evidence_only")
+		return ruleError("QUERY_ANSWER_POLICY must be both or evidence_only")
 	}
 	if c.EvaluationCollectionPrefix != "" && !evaluation.ValidPrefix(c.EvaluationCollectionPrefix) {
-		return fmt.Errorf("config: EVALUATION_COLLECTION_PREFIX must be a lowercase collection prefix of 1 to 40 characters")
+		return ruleError("EVALUATION_COLLECTION_PREFIX must be a lowercase collection prefix of 1 to 40 characters")
 	}
 	if c.SynthesisTimeout <= 0 || c.SynthesisTimeout >= c.QueryTimeout {
-		return fmt.Errorf("config: SYNTHESIS_TIMEOUT must be positive and below QUERY_TIMEOUT")
+		return ruleError("SYNTHESIS_TIMEOUT must be positive and below QUERY_TIMEOUT")
 	}
 	if c.QueryConcurrency < 1 || c.QueryConcurrency > 1024 {
-		return fmt.Errorf("config: QUERY_CONCURRENCY must be between 1 and 1024")
+		return ruleError("QUERY_CONCURRENCY must be between 1 and 1024")
 	}
 	if c.LegacyDeletionConcurrency < 0 || c.LegacyDeletionConcurrency > 64 {
-		return fmt.Errorf("config: LEGACY_DELETION_CONCURRENCY must be between 0 and 64")
+		return ruleError("LEGACY_DELETION_CONCURRENCY must be between 0 and 64")
 	}
 	if c.QueryQueueTimeout < 0 || c.QueryQueueTimeout > time.Minute {
-		return fmt.Errorf("config: QUERY_QUEUE_TIMEOUT must be between 0s and 60s")
+		return ruleError("QUERY_QUEUE_TIMEOUT must be between 0s and 60s")
 	}
 	if math.IsNaN(c.MinRelevanceScore) || math.IsInf(c.MinRelevanceScore, 0) || c.MinRelevanceScore < 0 || c.MinRelevanceScore > 1 {
-		return fmt.Errorf("config: MIN_RELEVANCE_SCORE must be between 0 and 1")
+		return ruleError("MIN_RELEVANCE_SCORE must be between 0 and 1")
 	}
 	if c.HTTPReadTimeout < 5*time.Second || c.HTTPReadTimeout > 30*time.Minute {
-		return fmt.Errorf("config: HTTP_READ_TIMEOUT must be between 5s and 30m")
+		return ruleError("HTTP_READ_TIMEOUT must be between 5s and 30m")
 	}
 	if c.HTTPWriteTimeout <= c.QueryTimeout {
-		return fmt.Errorf("config: HTTP_WRITE_TIMEOUT must exceed QUERY_TIMEOUT")
+		return ruleError("HTTP_WRITE_TIMEOUT must exceed QUERY_TIMEOUT")
 	}
 	if c.HTTPIdleTimeout <= 0 {
-		return fmt.Errorf("config: HTTP_IDLE_TIMEOUT must be positive")
+		return ruleError("HTTP_IDLE_TIMEOUT must be positive")
 	}
 	switch c.LogLevel {
 	case slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError:
 	default:
-		return fmt.Errorf("config: LOG_LEVEL must be debug, info, warn or error")
+		return ruleError("LOG_LEVEL must be debug, info, warn or error")
 	}
 	if err := c.validateAuthzMode(); err != nil {
 		return err
@@ -826,32 +829,32 @@ func (c *Config) validateAuthzMode() error {
 		return nil
 	case AuthzModeGrants:
 	default:
-		return fmt.Errorf("config: AUTHZ_MODE must be %s or %s", AuthzModeService, AuthzModeGrants)
+		return ruleError("AUTHZ_MODE must be %s or %s", AuthzModeService, AuthzModeGrants)
 	}
 	if c.FakeMode {
-		return fmt.Errorf("config: AUTHZ_MODE=%s requires GO_RAG_FAKE_MODE=false", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s requires GO_RAG_FAKE_MODE=false", AuthzModeGrants)
 	}
 	if len(c.ServiceTokens) == 0 {
-		return fmt.Errorf("config: AUTHZ_MODE=%s requires SERVICE_TOKEN or SERVICE_TOKENS", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s requires SERVICE_TOKEN or SERVICE_TOKENS", AuthzModeGrants)
 	}
 	if c.IngestContentDedup != domain.ContentDedupOff {
-		return fmt.Errorf("config: AUTHZ_MODE=%s requires INGEST_CONTENT_DEDUP=off", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s requires INGEST_CONTENT_DEDUP=off", AuthzModeGrants)
 	}
 	if c.VectorStore != "postgres" && c.VectorStore != "pinecone" {
-		return fmt.Errorf("config: AUTHZ_MODE=%s requires VECTOR_STORE=postgres or pinecone", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s requires VECTOR_STORE=postgres or pinecone", AuthzModeGrants)
 	}
 	if c.Tracing.CaptureContent {
-		return fmt.Errorf("config: AUTHZ_MODE=%s requires OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s requires OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false", AuthzModeGrants)
 	}
 	if c.EvaluationCollectionPrefix != "" {
-		return fmt.Errorf("config: AUTHZ_MODE=%s does not support EVALUATION_COLLECTION_PREFIX", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s does not support EVALUATION_COLLECTION_PREFIX", AuthzModeGrants)
 	}
 	verifier, err := subjectauth.NewVerifier(c.SubjectAuthority.Issuer, c.SubjectAuthority.Audience, c.SubjectAuthority.JWKSFile)
 	if err != nil {
-		return fmt.Errorf("config: AUTHZ_MODE=%s: %w", AuthzModeGrants, err)
+		return detailError(fmt.Sprintf("AUTHZ_MODE=%s: %s", AuthzModeGrants, err.Error()), fmt.Sprintf("config: AUTHZ_MODE=%s: %v", AuthzModeGrants, err), err)
 	}
 	if err := verifier.ValidateTrust(); err != nil {
-		return fmt.Errorf("config: AUTHZ_MODE=%s: AUTHZ_JWKS_FILE is missing, invalid or expired", AuthzModeGrants)
+		return ruleError("AUTHZ_MODE=%s: AUTHZ_JWKS_FILE is missing, invalid or expired", AuthzModeGrants)
 	}
 	return nil
 }
@@ -865,7 +868,7 @@ func envBoolOrDefault(key string, fallback bool) (bool, error) {
 	case "0", "false", "no", "n", "off":
 		return false, nil
 	default:
-		return false, fmt.Errorf("config: invalid %s", key)
+		return false, detailError(key+" must be a boolean", fmt.Sprintf("config: invalid %s", key), nil)
 	}
 }
 func envOrDefault(key, fallback string) string {
@@ -874,29 +877,29 @@ func envOrDefault(key, fallback string) string {
 	}
 	return fallback
 }
-func parseEnv[T any](key string, fallback T, parse func(string) (T, error)) (T, error) {
+func parseEnv[T any](key string, fallback T, rule string, parse func(string) (T, error)) (T, error) {
 	value := os.Getenv(key)
 	if value == "" {
 		return fallback, nil
 	}
 	parsed, err := parse(value)
 	if err != nil {
-		return parsed, fmt.Errorf("config: invalid %s: %w", key, err)
+		return parsed, detailError(key+" "+rule, fmt.Sprintf("config: invalid %s: %v", key, err), err)
 	}
 	return parsed, nil
 }
 func envIntOrDefault(key string, fallback int) (int, error) {
-	return parseEnv(key, fallback, strconv.Atoi)
+	return parseEnv(key, fallback, "must be an integer", strconv.Atoi)
 }
 func envInt64OrDefault(key string, fallback int64) (int64, error) {
-	return parseEnv(key, fallback, func(value string) (int64, error) { return strconv.ParseInt(value, 10, 64) })
+	return parseEnv(key, fallback, "must be an integer", func(value string) (int64, error) { return strconv.ParseInt(value, 10, 64) })
 }
 func envFloat64OrDefault(key string, fallback float64) (float64, error) {
-	return parseEnv(key, fallback, func(value string) (float64, error) { return strconv.ParseFloat(value, 64) })
+	return parseEnv(key, fallback, "must be a number", func(value string) (float64, error) { return strconv.ParseFloat(value, 64) })
 }
 
 func envDurationOrDefault(key string, fallback time.Duration) (time.Duration, error) {
-	return parseEnv(key, fallback, time.ParseDuration)
+	return parseEnv(key, fallback, "must be a duration", time.ParseDuration)
 }
 
 // validateBedrockSampling checks the per-model sampling settings. A request
@@ -910,14 +913,14 @@ func (c *Config) validateBedrockSampling() error {
 		case "", BedrockSamplingAuto:
 		case BedrockSamplingTemperatureTopP, BedrockSamplingTemperature, BedrockSamplingNone:
 			if c.LLMProvider == "openai" {
-				return fmt.Errorf("config: %s requires LLM_PROVIDER=bedrock", setting.name)
+				return ruleError("%s requires LLM_PROVIDER=bedrock", setting.name)
 			}
 		default:
-			return fmt.Errorf("config: %s must be auto, temperature_top_p, temperature or none", setting.name)
+			return ruleError("%s must be auto, temperature_top_p, temperature or none", setting.name)
 		}
 	}
 	if c.BedrockPrimaryModel == c.BedrockFallbackModel && samplingOrAuto(c.BedrockPrimarySampling) != samplingOrAuto(c.BedrockFallbackSampling) {
-		return fmt.Errorf("config: BEDROCK_PRIMARY_SAMPLING and BEDROCK_FALLBACK_SAMPLING must match when BEDROCK_PRIMARY_MODEL and BEDROCK_FALLBACK_MODEL are the same")
+		return ruleError("BEDROCK_PRIMARY_SAMPLING and BEDROCK_FALLBACK_SAMPLING must match when BEDROCK_PRIMARY_MODEL and BEDROCK_FALLBACK_MODEL are the same")
 	}
 	return nil
 }
@@ -936,10 +939,10 @@ func (c *Config) validateOpenAIChatRequest() error {
 		case "", setting.fallback:
 		case setting.other:
 			if c.LLMProvider != "openai" {
-				return fmt.Errorf("config: %s requires LLM_PROVIDER=openai", setting.name)
+				return ruleError("%s requires LLM_PROVIDER=openai", setting.name)
 			}
 		default:
-			return fmt.Errorf("config: %s must be %s", setting.name, setting.valid)
+			return ruleError("%s must be %s", setting.name, setting.valid)
 		}
 	}
 	return nil
@@ -959,23 +962,23 @@ func (c *Config) validateHTTPRerank() error {
 	if c.RerankBaseURL == "" {
 		for _, setting := range []struct{ name, value string }{{"RERANK_MODEL", c.RerankModel}, {"RERANK_API_KEY", c.RerankAPIKey}} {
 			if setting.value != "" {
-				return fmt.Errorf("config: %s requires RERANK_BASE_URL", setting.name)
+				return ruleError("%s requires RERANK_BASE_URL", setting.name)
 			}
 		}
 		return nil
 	}
 	if c.RerankModelARN != "" {
-		return fmt.Errorf("config: RERANK_BASE_URL and RERANK_MODEL_ARN must not both be set")
+		return ruleError("RERANK_BASE_URL and RERANK_MODEL_ARN must not both be set")
 	}
 	if !validBaseAddress(c.RerankBaseURL) {
-		return fmt.Errorf("config: RERANK_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
+		return ruleError("RERANK_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
 	}
 	invalid := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
 	if c.RerankModel == "" || strings.ContainsFunc(c.RerankModel, invalid) {
-		return fmt.Errorf("config: RERANK_MODEL must name a model without whitespace or control characters when RERANK_BASE_URL is set")
+		return ruleError("RERANK_MODEL must name a model without whitespace or control characters when RERANK_BASE_URL is set")
 	}
 	if strings.ContainsFunc(c.RerankAPIKey, invalid) {
-		return fmt.Errorf("config: RERANK_API_KEY must not contain whitespace or control characters")
+		return ruleError("RERANK_API_KEY must not contain whitespace or control characters")
 	}
 	return nil
 }
@@ -1051,11 +1054,11 @@ func (c *Config) validateProviders() error {
 	}
 	for _, provider := range []struct{ name, value string }{{"LLM_PROVIDER", c.LLMProvider}, {"EMBEDDING_PROVIDER", c.EmbeddingProvider}} {
 		if provider.value != "bedrock" && provider.value != "openai" {
-			return fmt.Errorf("config: %s must be bedrock or openai", provider.name)
+			return ruleError("%s must be bedrock or openai", provider.name)
 		}
 	}
 	if c.LLMProvider == "openai" && (c.BedrockGuardrailID != "" || c.BedrockGuardrailVersion != "") {
-		return fmt.Errorf("config: Bedrock guardrails require LLM_PROVIDER=bedrock")
+		return detailError("BEDROCK_GUARDRAIL_ID and BEDROCK_GUARDRAIL_VERSION require LLM_PROVIDER=bedrock", "config: Bedrock guardrails require LLM_PROVIDER=bedrock", nil)
 	}
 	if err := c.validateBedrockSampling(); err != nil {
 		return err
@@ -1070,17 +1073,17 @@ func (c *Config) validateProviders() error {
 		return nil
 	}
 	if (c.LLMProvider == "openai" || c.OpenAIEmbeddingBaseURL == "") && !validBaseAddress(c.OpenAIBaseURL) {
-		return fmt.Errorf("config: OPENAI_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
+		return ruleError("OPENAI_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
 	}
 	if strings.ContainsFunc(c.OpenAIAPIKey, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return fmt.Errorf("config: OPENAI_API_KEY must not contain whitespace or control characters")
+		return ruleError("OPENAI_API_KEY must not contain whitespace or control characters")
 	}
 	for _, model := range []struct {
 		name, value string
 		required    bool
 	}{{"OPENAI_CHAT_MODEL", c.OpenAIChatModel, c.LLMProvider == "openai"}, {"OPENAI_EMBEDDING_MODEL", c.OpenAIEmbeddingModel, c.EmbeddingProvider == "openai"}} {
 		if model.required && (strings.TrimSpace(model.value) == "" || strings.ContainsFunc(model.value, unicode.IsControl)) {
-			return fmt.Errorf("config: %s must name a model", model.name)
+			return ruleError("%s must name a model", model.name)
 		}
 	}
 	return nil
@@ -1091,18 +1094,18 @@ func (c *Config) validateProviders() error {
 func (c *Config) validateEmbeddingEndpoint() error {
 	if c.OpenAIEmbeddingBaseURL == "" {
 		if c.OpenAIEmbeddingAPIKey != "" {
-			return fmt.Errorf("config: OPENAI_EMBEDDING_API_KEY requires OPENAI_EMBEDDING_BASE_URL")
+			return ruleError("OPENAI_EMBEDDING_API_KEY requires OPENAI_EMBEDDING_BASE_URL")
 		}
 		return nil
 	}
 	if c.EmbeddingProvider != "openai" {
-		return fmt.Errorf("config: OPENAI_EMBEDDING_BASE_URL requires EMBEDDING_PROVIDER=openai")
+		return ruleError("OPENAI_EMBEDDING_BASE_URL requires EMBEDDING_PROVIDER=openai")
 	}
 	if !validBaseAddress(c.OpenAIEmbeddingBaseURL) {
-		return fmt.Errorf("config: OPENAI_EMBEDDING_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
+		return ruleError("OPENAI_EMBEDDING_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
 	}
 	if strings.ContainsFunc(c.OpenAIEmbeddingAPIKey, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return fmt.Errorf("config: OPENAI_EMBEDDING_API_KEY must not contain whitespace or control characters")
+		return ruleError("OPENAI_EMBEDDING_API_KEY must not contain whitespace or control characters")
 	}
 	return nil
 }
@@ -1146,10 +1149,10 @@ func (c *Config) VectorTarget() (store, target string) {
 func ValidateEmbeddingDimensions(provider string, dimensions int) error {
 	if provider == domain.EmbeddingProviderOpenAI {
 		if dimensions < 1 || dimensions > domain.MaxProfileDimensions {
-			return fmt.Errorf("config: EMBEDDING_DIMENSIONS must be between 1 and %d", domain.MaxProfileDimensions)
+			return ruleError("EMBEDDING_DIMENSIONS must be between 1 and %d", domain.MaxProfileDimensions)
 		}
 	} else if dimensions != 256 && dimensions != 512 && dimensions != 1024 {
-		return fmt.Errorf("config: EMBEDDING_DIMENSIONS must be 256, 512 or 1024")
+		return ruleError("EMBEDDING_DIMENSIONS must be 256, 512 or 1024")
 	}
 	return nil
 }

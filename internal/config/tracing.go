@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"math"
 	"net/url"
 	"os"
@@ -40,7 +39,7 @@ func loadTracing() (TracingConfig, error) {
 		*setting.dst = value
 	}
 	if cfg.Exporter != "none" && cfg.Exporter != "otlp" {
-		return cfg, fmt.Errorf("config: OTEL_TRACES_EXPORTER must be none or otlp")
+		return cfg, ruleError("OTEL_TRACES_EXPORTER must be none or otlp")
 	}
 	cfg.LangSmith.APIKey = os.Getenv("LANGSMITH_API_KEY")
 	cfg.LangSmith.Project = os.Getenv("LANGSMITH_PROJECT")
@@ -51,7 +50,7 @@ func loadTracing() (TracingConfig, error) {
 	for _, key := range []string{"OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"} {
 		value := os.Getenv(key)
 		if value != "" && value != "http/protobuf" && value != "http/json" {
-			return cfg, fmt.Errorf("config: %s must be http/protobuf or http/json", key)
+			return cfg, ruleError("%s must be http/protobuf or http/json", key)
 		}
 	}
 	switch sampler := strings.ToLower(strings.TrimSpace(os.Getenv("OTEL_TRACES_SAMPLER"))); sampler {
@@ -60,23 +59,23 @@ func loadTracing() (TracingConfig, error) {
 		if arg := strings.TrimSpace(os.Getenv("OTEL_TRACES_SAMPLER_ARG")); arg != "" {
 			ratio, err := strconv.ParseFloat(arg, 64)
 			if err != nil || math.IsNaN(ratio) || ratio < 0 || ratio > 1 {
-				return cfg, fmt.Errorf("config: OTEL_TRACES_SAMPLER_ARG must be a ratio from 0 to 1")
+				return cfg, ruleError("OTEL_TRACES_SAMPLER_ARG must be a ratio from 0 to 1")
 			}
 		}
 	default:
-		return cfg, fmt.Errorf("config: OTEL_TRACES_SAMPLER must be a supported sampler")
+		return cfg, ruleError("OTEL_TRACES_SAMPLER must be a supported sampler")
 	}
 	if cfg.LangSmith.Enabled {
 		if cfg.LangSmith.APIKey == "" || strings.ContainsFunc(cfg.LangSmith.APIKey, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return cfg, fmt.Errorf("config: LANGSMITH_API_KEY is required and must not contain whitespace or control characters")
+			return cfg, ruleError("LANGSMITH_API_KEY is required and must not contain whitespace or control characters")
 		}
 		if strings.ContainsFunc(cfg.LangSmith.Project, unicode.IsControl) {
-			return cfg, fmt.Errorf("config: LANGSMITH_PROJECT must not contain control characters")
+			return cfg, ruleError("LANGSMITH_PROJECT must not contain control characters")
 		}
 		if cfg.LangSmith.Endpoint != "" {
 			u, err := url.Parse(cfg.LangSmith.Endpoint)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-				return cfg, fmt.Errorf("config: LANGSMITH_ENDPOINT must be an absolute http or https API address without credentials, query or fragment")
+				return cfg, ruleError("LANGSMITH_ENDPOINT must be an absolute http or https API address without credentials, query or fragment")
 			}
 		}
 	}

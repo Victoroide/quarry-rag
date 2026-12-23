@@ -314,7 +314,9 @@ func TestRunBoundsEarlyFatalErrors(t *testing.T) {
 	t.Setenv("NO_EVIDENCE_CATALOG_FILE", filepath.Join(t.TempDir(), fileCanary))
 	t.Run("grants configuration", func(t *testing.T) {
 		t.Setenv("WORKER_QUEUE_SIZE", configCanary)
-		require.EqualError(t, run(), "startup: configuration: operation failed")
+		err := run()
+		require.EqualError(t, err, "startup: configuration: WORKER_QUEUE_SIZE must be an integer")
+		require.NotContains(t, err.Error(), configCanary)
 	})
 	t.Run("service configuration", func(t *testing.T) {
 		t.Setenv("AUTHZ_MODE", "service")
@@ -339,7 +341,7 @@ func TestRunBoundsEarlyFatalErrors(t *testing.T) {
 	}
 	t.Run("invalid mode", func(t *testing.T) {
 		t.Setenv("AUTHZ_MODE", " service ")
-		require.EqualError(t, run(), "startup: configuration: operation failed")
+		require.EqualError(t, run(), "startup: configuration: AUTHZ_MODE must be service or grants")
 	})
 }
 

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"unicode"
@@ -21,27 +20,27 @@ func ValidateDatabaseSchema(name string) error {
 	case name == "":
 		return nil
 	case len(name) > maxDatabaseSchemaBytes:
-		return errors.New("config: DATABASE_SCHEMA must be at most 63 bytes")
+		return ruleError("DATABASE_SCHEMA must be at most 63 bytes")
 	case !utf8.ValidString(name):
-		return errors.New("config: DATABASE_SCHEMA must be valid UTF-8")
+		return ruleError("DATABASE_SCHEMA must be valid UTF-8")
 	case strings.ContainsFunc(name, unicode.IsControl):
-		return errors.New("config: DATABASE_SCHEMA must not contain control characters")
+		return ruleError("DATABASE_SCHEMA must not contain control characters")
 	}
 	if first, _ := utf8.DecodeRuneInString(name); unicode.IsSpace(first) {
-		return errors.New("config: DATABASE_SCHEMA must not start or end with whitespace")
+		return ruleError("DATABASE_SCHEMA must not start or end with whitespace")
 	}
 	if last, _ := utf8.DecodeLastRuneInString(name); unicode.IsSpace(last) {
-		return errors.New("config: DATABASE_SCHEMA must not start or end with whitespace")
+		return ruleError("DATABASE_SCHEMA must not start or end with whitespace")
 	}
 	switch {
 	case name == "$user":
 		// The placeholder keeps its meaning inside search_path even when quoted.
-		return errors.New("config: DATABASE_SCHEMA must not be $user")
+		return ruleError("DATABASE_SCHEMA must not be $user")
 	case strings.HasPrefix(name, "pg_"):
 		// PostgreSQL reserves the prefix, and pg_temp stays special when quoted.
-		return errors.New("config: DATABASE_SCHEMA must not start with pg_")
+		return ruleError("DATABASE_SCHEMA must not start with pg_")
 	case name == "information_schema":
-		return errors.New("config: DATABASE_SCHEMA must not be information_schema")
+		return ruleError("DATABASE_SCHEMA must not be information_schema")
 	}
 	return nil
 }
