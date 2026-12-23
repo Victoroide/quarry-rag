@@ -257,7 +257,13 @@ func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision
 		if err = s.write(ctx, func() error {
 			return s.target.Upsert(ctx, "", chunks[start:min(start+s.opts.Batch, len(chunks))])
 		}); err != nil {
-			return fmt.Errorf("write vectors: %w", err)
+			gone, checkErr := s.goneAfterRefusal(ctx, rev.ID, err)
+			if gone {
+				// The keys written so far stay in the ledger, and pruning removes them.
+				rep.Vanished++
+				return nil
+			}
+			return errors.Join(fmt.Errorf("write vectors: %w", err), checkErr)
 		}
 	}
 	if deleteErr := s.deleteKeys(ctx, stale); deleteErr != nil {
@@ -288,6 +294,21 @@ func staleKeys(recorded, current []string) []string {
 		}
 	}
 	return stale
+}
+
+// goneAfterRefusal reports whether the target refused a write because its
+// document is no longer an eligible source. A write with an unknown result never
+// counts as refused.
+func (s *stager) goneAfterRefusal(ctx context.Context, documentID string, writeErr error) (bool, error) {
+	if !errors.Is(writeErr, pgstore.ErrTargetWriteRefused) {
+		return false, nil
+	}
+	// A bound of zero reads no chunk text of a document that still exists.
+	snap, err := s.corpus.LoadDocumentSnapshotBounded(ctx, documentID, 0, 0)
+	if errors.Is(err, pgstore.ErrSnapshotLimit) {
+		return false, nil
+	}
+	return err == nil && snap == nil, err
 }
 
 func (s *stager) write(ctx context.Context, write func() error) error {

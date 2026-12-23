@@ -3,14 +3,17 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -384,4 +387,57 @@ func TestMigrateGenerationPendingWriteIdentity(t *testing.T) {
 	require.NoError(t, fence.RequireAcknowledged(ctx, first.UUID))
 	require.Equal(t, uuid.NullUUID{}, read("g2"))
 	require.Equal(t, second, read("g3"))
+}
+
+func TestGenerationRefusedWriteLeavesNothingPending(t *testing.T) {
+	c := jobsDatabase(t)
+	const name = "g2"
+	_, err := c.RegisterGeneration(t.Context(), stagingGeneration(name))
+	require.NoError(t, err)
+	fence, err := c.FenceGeneration(t.Context(), name)
+	require.NoError(t, err)
+	defer fence.Close(t.Context())
+	reply := func(severity, code string) error {
+		return fmt.Errorf("upsert vectors: %w", &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code})
+	}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"rejected by the provider", domain.RejectedVectorMutation(errors.New("record rejected")), true},
+		{"foreign key violation", reply("ERROR", "23503"), true},
+		{"server shutdown", reply("FATAL", "57P01"), false},
+		{"completion unknown", reply("ERROR", "40003"), false},
+		{"connection failure", reply("ERROR", "08006"), false},
+		{"timeout", context.DeadlineExceeded, false},
+		{"connection closed", io.ErrUnexpectedEOF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeErr := fence.Write(t.Context(), func() error { return tc.err })
+			require.ErrorIs(t, writeErr, tc.err)
+			require.Equal(t, tc.refused, errors.Is(writeErr, ErrTargetWriteRefused))
+			row, readErr := c.Generation(t.Context(), name)
+			require.NoError(t, readErr)
+			require.Equal(t, !tc.refused, row.PendingWrite)
+			if row.PendingWrite {
+				require.ErrorContains(t, writeErr, row.PendingWriteID.UUID.String())
+				require.NoError(t, fence.RequireAcknowledged(t.Context(), row.PendingWriteID.UUID))
+			}
+		})
+	}
+	t.Run("refusal whose mark cannot be cleared", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		writeErr := fence.Write(ctx, func() error {
+			cancel()
+			return domain.RejectedVectorMutation(errors.New("record rejected"))
+		})
+		require.ErrorIs(t, writeErr, context.Canceled)
+		require.NotErrorIs(t, writeErr, ErrTargetWriteRefused, "the caller must not go on while the mark stays")
+		row, readErr := c.Generation(t.Context(), name)
+		require.NoError(t, readErr)
+		require.True(t, row.PendingWrite)
+		require.ErrorContains(t, writeErr, row.PendingWriteID.UUID.String())
+	})
 }

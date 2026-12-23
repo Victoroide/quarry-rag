@@ -38,8 +38,28 @@ type deps struct {
 // pineconeStore adapts a Pinecone client to the target interface.
 type pineconeStore struct{ *pcstore.Client }
 
+func (p pineconeStore) Upsert(ctx context.Context, namespace string, chunks []domain.Chunk) error {
+	return settledMutation(ctx, func(ctx context.Context) error { return p.Client.Upsert(ctx, namespace, chunks) })
+}
+
 func (p pineconeStore) DeleteIDs(ctx context.Context, ids []string) error {
-	return p.Delete(ctx, "", ids)
+	return settledMutation(ctx, func(ctx context.Context) error { return p.Delete(ctx, "", ids) })
+}
+
+// settledMutation sends each request of a mutation once and marks a failure as
+// refused when no request went unanswered, which includes a failure before the
+// first request.
+func settledMutation(ctx context.Context, mutate func(context.Context) error) error {
+	unanswered := false
+	err := mutate(domain.WithVectorDispatch(domain.TrackVectorMutation(ctx), func(ctx context.Context, _ bool, call func(context.Context) error) error {
+		callErr := call(ctx)
+		unanswered = unanswered || domain.VectorMutationUncertain(callErr)
+		return callErr
+	}))
+	if err != nil && !unanswered {
+		return domain.RejectedVectorMutation(err)
+	}
+	return err
 }
 
 func readProfileFile(path string) (domain.EmbeddingProfile, error) {
