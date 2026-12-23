@@ -198,11 +198,11 @@ func (c *Client) doJSON(req *http.Request, credentials requestCredentials, outpu
 	}
 	decoder := json.NewDecoder(resp.Body)
 	if err := decoder.Decode(output); err != nil {
-		return fmt.Errorf("decode response: %w", credentials.safeError(err))
+		return newResponseError(resp, credentials, fmt.Errorf("decode response: %w", credentials.safeError(withoutBodyText(err))))
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return errors.New("response contains trailing data")
+		return newResponseError(resp, credentials, errors.New("response contains trailing data"))
 	}
 	return nil
 }

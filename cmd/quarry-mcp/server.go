@@ -113,6 +113,7 @@ func addAPITool[In, Out any](s *mcp.Server, tool *mcp.Tool, token string, call f
 func toolErrorMessage(err error, token string) string {
 	message := "request failed"
 	var apiErr *client.APIError
+	var responseErr *client.ResponseError
 	var rejected uploadError
 	var transportErr *url.Error
 	switch {
@@ -123,6 +124,8 @@ func toolErrorMessage(err error, token string) string {
 		}
 	case errors.As(err, &rejected):
 		message = rejected.Error()
+	case errors.Is(err, client.ErrDocumentIDRequired):
+		message = "document_id is required"
 	case errors.Is(err, client.ErrInvalidIncarnation):
 		message = client.ErrInvalidIncarnation.Error()
 	case errors.Is(err, client.ErrSubjectCredential):
@@ -131,6 +134,8 @@ func toolErrorMessage(err error, token string) string {
 		message = "request timed out"
 	case errors.Is(err, context.Canceled):
 		message = "request canceled"
+	case errors.As(err, &responseErr):
+		message = responseErr.Error()
 	case errors.As(err, &transportErr):
 		message = "service unreachable: " + transportErr.Err.Error()
 	}

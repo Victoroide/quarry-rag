@@ -50,13 +50,18 @@ type StreamError struct {
 	RequestID string
 }
 
-// Error returns the service error category and message.
-func (e *StreamError) Error() string { return e.Code + ": " + e.Message }
+// Error returns the service error category and message, then the request ID
+// when it is a plain identifier, so that an operator can find the request in the service logs.
+func (e *StreamError) Error() string {
+	return e.Code + ": " + e.Message + errorDetail(requestDetail(e.RequestID))
+}
 
 // QueryStream delivers query events to fn. A valid done event completes the
 // stream if fn returns nil. A non-2xx HTTP response returns an [*APIError].
 // A terminal error event returns a [*StreamError] if fn returns nil.
 // EOF before either terminal event returns an error wrapping [io.ErrUnexpectedEOF].
+// A response that is not an event stream, and a stream that breaks the
+// protocol, return a [*ResponseError] that names the status and the request ID.
 // QueryStream returns any callback error, cancels the HTTP request before
 // returning, and makes a single attempt.
 func (c *Client) QueryStream(ctx context.Context, input QueryRequest, fn func(Event) error, opts ...RequestOption) error {
@@ -84,15 +89,28 @@ func (c *Client) QueryStream(ctx context.Context, input QueryRequest, fn func(Ev
 	}
 	contentType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || contentType != "text/event-stream" {
-		return errors.New("unexpected stream Content-Type")
+		return newResponseError(resp, credentials, errors.New("unexpected stream Content-Type"))
 	}
 	err = readQueryEvents(ctx, resp.Body, fn, credentials)
 	var streamErr *StreamError
-	if errors.As(err, &streamErr) {
+	var protocolErr *streamProtocolError
+	switch {
+	case errors.As(err, &streamErr):
 		streamErr.RequestID = credentials.redact(resp.Header.Get("X-Request-ID"))
+	case errors.As(err, &protocolErr):
+		return newResponseError(resp, credentials, protocolErr.err)
 	}
 	return err
 }
+
+// streamProtocolError marks a failure of the stream itself, as opposed to an
+// error of the callback or of the context, which the caller gets unchanged.
+type streamProtocolError struct{ err error }
+
+func (e *streamProtocolError) Error() string { return e.err.Error() }
+func (e *streamProtocolError) Unwrap() error { return e.err }
+
+func protocolFailure(err error) error { return &streamProtocolError{err} }
 
 const maxQueryEventBytes = 8 << 20
 
@@ -129,7 +147,7 @@ func readQueryEvents(ctx context.Context, body io.Reader, fn func(Event) error, 
 			name = value
 		case "data":
 			if data.Len()+len(value)+1 > maxQueryEventBytes {
-				return errors.New("query event exceeds size limit")
+				return protocolFailure(errors.New("query event exceeds size limit"))
 			}
 			data.WriteString(value)
 			data.WriteByte('\n')
@@ -139,9 +157,9 @@ func readQueryEvents(ctx context.Context, body io.Reader, fn func(Event) error, 
 		return err
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read query stream: %w", credentials.safeError(err))
+		return protocolFailure(fmt.Errorf("read query stream: %w", credentials.safeError(err)))
 	}
-	return fmt.Errorf("read query stream: %w", io.ErrUnexpectedEOF)
+	return protocolFailure(fmt.Errorf("read query stream: %w", io.ErrUnexpectedEOF))
 }
 
 func dispatchQueryEvent(event Event, contextSeen *bool, fn func(Event) error, credentials requestCredentials) (bool, error) {
@@ -152,33 +170,33 @@ func dispatchQueryEvent(event Event, contextSeen *bool, fn func(Event) error, cr
 	}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(event.Data, &payload); err != nil || payload == nil {
-		return false, errors.New("invalid query event JSON")
+		return false, protocolFailure(errors.New("invalid query event JSON"))
 	}
 	if event.Type == "context" {
 		if *contextSeen {
-			return false, errors.New("duplicate query context event")
+			return false, protocolFailure(errors.New("duplicate query context event"))
 		}
 		*contextSeen = true
 	} else if !*contextSeen {
-		return false, errors.New("query context event is missing")
+		return false, protocolFailure(errors.New("query context event is missing"))
 	}
 	if event.Type == "delta" {
 		var text string
 		if raw, ok := payload["text"]; !ok || string(raw) == "null" || json.Unmarshal(raw, &text) != nil {
-			return false, errors.New("invalid query delta event")
+			return false, protocolFailure(errors.New("invalid query delta event"))
 		}
 	}
 	var streamErr *StreamError
 	if event.Type == "error" {
 		var body ErrorResponse
 		if err := json.Unmarshal(event.Data, &body); err != nil || body.Error == "" || body.Message == "" {
-			return false, errors.New("invalid query error event")
+			return false, protocolFailure(errors.New("invalid query error event"))
 		}
 		streamErr = &StreamError{Code: credentials.redact(body.Error), Message: credentials.redact(body.Message)}
 		if streamErr.Code != body.Error || streamErr.Message != body.Message || credentials.redact(string(event.Data)) != string(event.Data) {
 			data, err := json.Marshal(ErrorResponse{Error: streamErr.Code, Message: streamErr.Message})
 			if err != nil {
-				return false, errors.New("invalid query error event")
+				return false, protocolFailure(errors.New("invalid query error event"))
 			}
 			event.Data = data
 		}
