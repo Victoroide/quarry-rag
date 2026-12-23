@@ -24,24 +24,43 @@ import (
 const maxExactScopeLimit = 100000
 
 // listedExactScopeMax is the number of listed chunks up to which a search of
-// listed documents is exact, also when PGVECTOR_EXACT_SCOPE_MAX is lower. With
-// 6,000 listed chunks an exact search took about 45 ms, while the vector index
-// missed up to a third of the hits when the list was about another subject than
-// the question. It also applies to documents selected by their metadata.
+// listed documents, or of documents selected by their metadata, uses exactSQL.
+// Above it rankedSQL is exact too, up to listedRankedScopeMax chunks, and faster.
 const listedExactScopeMax = 10000
 
+// listedRankedScopeMax is the number of listed chunks up to which such a search is
+// exact. The time grows with the number. With 250,000 of 1,000,000 chunks the
+// vector index was no faster and missed hits.
+const listedRankedScopeMax = 250000
+
+// listedCandidates is the number of matching chunks that a search through the
+// vector index takes from it and ranks again. With 2,000 of them some
+// questions about another subject than the documents got three to six of ten hits.
+const listedCandidates = 5000
+
 // beginListedSearchSQL opens the transaction of a search of listed documents or
-// of documents selected by their metadata.
-// The server would otherwise reuse one plan for all lists after a few searches.
-// The vector index visits few listed chunks: with 24,000 listed documents of
-// one chunk it missed up to 22 percent of the hits at its default
-// hnsw.ef_search of 40, and up to 3 percent at 400. With 101 documents of 100
-// chunks in a store of 100,000 it still missed 23 percent at 400. A higher
-// value of the server is kept.
+// of documents selected by their metadata. The server would otherwise reuse one
+// plan for all lists after a few searches. Parallel workers need shared memory, of
+// which a container has 64 MB unless it is given more: with many searches at once
+// some failed for lack of it.
 const beginListedSearchSQL = `begin isolation level repeatable read read only;
 SET LOCAL plan_cache_mode = force_custom_plan;
-SET LOCAL hnsw.iterative_scan = strict_order;
-SELECT set_config('hnsw.ef_search', greatest(NULLIF(current_setting('hnsw.ef_search', true), '')::int, 400)::text, true)`
+SET LOCAL max_parallel_workers_per_gather = 0`
+
+// rankedSettingsSQL precedes rankedSQL. Compiling the statement takes longer than
+// it saves.
+const rankedSettingsSQL = `SET LOCAL jit = off`
+
+// nearestSettingsSQL precedes a search for listedCandidates. Without a sort only
+// the vector index can order the chunks, so every plan uses it, whatever the
+// statistics say. The index then visits up to 100,000 chunks, or more if the
+// server allows it, until it has enough that match.
+const nearestSettingsSQL = `SET LOCAL jit = off;
+SET LOCAL enable_sort = off;
+SET LOCAL hnsw.iterative_scan = relaxed_order;
+SET LOCAL hnsw.ef_search = 1000;
+SELECT set_config('hnsw.max_scan_tuples', greatest(NULLIF(current_setting('hnsw.max_scan_tuples', true), '')::int, 100000)::text, true),
+ set_config('hnsw.scan_mem_multiplier', greatest(NULLIF(current_setting('hnsw.scan_mem_multiplier', true), '')::float8, 16)::text, true)`
 
 // SearchStrategy identifies the execution strategy selected by pgvector search.
 type SearchStrategy string
@@ -71,7 +90,7 @@ type SearchReport struct {
 	Status         SearchStatus
 	ProbeAttempted bool // The count statement was attempted.
 	Probed         bool // The count statement succeeded.
-	Candidates     int  // Valid only if Probed is true.
+	Candidates     int  // Counted up to one more than a limit. Valid only if Probed is true.
 }
 
 // VectorOption customizes pgvector VectorStore behavior.
@@ -80,7 +99,7 @@ type VectorOption func(*VectorStore)
 // WithExactScopeMax enables exact cosine search for filtered queries whose
 // matching completed chunk count does not exceed limit. Zero disables it, except
 // for documents that are listed or selected by their metadata, whose limit is
-// never below listedExactScopeMax.
+// always listedRankedScopeMax.
 func WithExactScopeMax(limit int) VectorOption {
 	return func(s *VectorStore) { s.exactScopeMax = limit }
 }
@@ -551,17 +570,15 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 }
 
 // searchListed ranks the chunks of the documents that filter lists or selects by
-// their metadata. It is exact up to a limit, so that the same question finds the
-// same hits on every call. A list longer than the limit is counted too, because
-// few of its documents may be stored, and the vector index then misses most of
-// their chunks.
+// their metadata. The number of matching chunks alone decides how, never an
+// estimate, so the same question is searched the same way on every call. A long
+// list is counted too, because few of its documents may be stored.
 func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
-	limit := max(s.exactScopeMax, listedExactScopeMax)
 	countSQL := listedCountSQL
 	if len(filter.Metadata) != 0 {
 		countSQL = probeSQL // Only documents has the metadata.
 	}
-	countQuery, countArgs, ok := countSQL(s.table, limit+1, filter)
+	countQuery, countArgs, ok := countSQL(s.table, listedExactScopeMax+1, filter)
 	if !ok {
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
 	}
@@ -573,28 +590,66 @@ func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int
 	defer rollbackFencedWriterTx(ctx, tx)
 
 	report.ProbeAttempted = true
-	if err = tx.QueryRow(ctx, countQuery, countArgs...).Scan(&report.Candidates); err != nil {
+	if err = tx.QueryRow(ctx, countQuery, withUUIDs(countArgs)...).Scan(&report.Candidates); err != nil {
 		return finishVectorSearch(ctx, report, nil, err)
 	}
+	if report.Candidates > listedExactScopeMax {
+		// Counting on can take as long as the search, because it reads the metadata
+		// of every document. A store within the exact limit does not need it.
+		var stored int
+		if err = tx.QueryRow(ctx, storedCountSQL(s.table), listedRankedScopeMax+1).Scan(&stored); err != nil {
+			return finishVectorSearch(ctx, report, nil, err)
+		}
+		if stored > listedRankedScopeMax {
+			countQuery, countArgs, _ = countSQL(s.table, listedRankedScopeMax+1, filter)
+			if err = tx.QueryRow(ctx, countQuery, withUUIDs(countArgs)...).Scan(&report.Candidates); err != nil {
+				return finishVectorSearch(ctx, report, nil, err)
+			}
+		}
+	}
 	report.Probed = true
-	if report.Candidates == 0 {
-		report.Strategy = SearchStrategyExact
-		return finishVectorSearch(ctx, report, []domain.ScoredChunk{}, nil)
-	}
-	var query string
+	report.Strategy = SearchStrategyExact
+	var settings, query string
 	var args []any
-	if report.Candidates <= limit {
-		report.Strategy = SearchStrategyExact
-		query, args, _ = exactSQL(s.table, literal, topK, limit+1, filter)
-	} else {
+	switch {
+	case report.Candidates == 0:
+		return finishVectorSearch(ctx, report, []domain.ScoredChunk{}, nil)
+	case report.Candidates <= listedExactScopeMax:
+		query, args, _ = exactSQL(s.table, literal, topK, listedExactScopeMax+1, filter)
+	case report.Candidates <= listedRankedScopeMax:
+		settings = rankedSettingsSQL
+		query, args, _ = rankedSQL(s.table, literal, topK, filter)
+	default:
 		report.Strategy = SearchStrategyHNSW
-		query, args, _ = searchSQL(s.table, literal, topK, filter, true)
+		settings = nearestSettingsSQL
+		query, args = nearestSQL(s.table, literal, topK, filter)
 	}
-	out, err := scanScoredChunks(ctx, tx, query, args...)
+	if settings != "" {
+		if _, err = tx.Exec(ctx, settings); err != nil {
+			return finishVectorSearch(ctx, report, nil, err)
+		}
+	}
+	out, err := scanScoredChunks(ctx, tx, query, withUUIDs(args)...)
 	if err == nil && report.Strategy == SearchStrategyHNSW && topK > 0 && len(out) < topK {
 		report.Status = SearchStatusPartial
 	}
 	return finishVectorSearch(ctx, report, out, err)
+}
+
+// withUUIDs replaces the lists of canonical IDs in args by UUID values. The driver
+// takes much longer for the text of a long list, and it is sent twice.
+func withUUIDs(args []any) []any {
+	for i, arg := range args {
+		if ids, ok := arg.([]string); ok {
+			values := make([]pgtype.UUID, len(ids))
+			for j, id := range ids {
+				parsed, err := uuid.Parse(id)
+				values[j] = pgtype.UUID{Bytes: parsed, Valid: err == nil}
+			}
+			args[i] = values
+		}
+	}
+	return args
 }
 
 // countCandidates counts the filter's candidates in tx, up to one more than the
@@ -866,6 +921,11 @@ func listedCountSQL(table string, limit int, filter domain.VectorFilter) (query 
 ) s`, pgx.Identifier{table}.Sanitize(), predicates, len(args)), args, true
 }
 
+// storedCountSQL counts the chunks of the whole store up to its argument.
+func storedCountSQL(table string) string {
+	return `SELECT count(*) FROM (SELECT 1 FROM ` + pgx.Identifier{table}.Sanitize() + ` LIMIT $1) s`
+}
+
 // readableProbeSQL is probeSQL for a filter that countsReadableDocuments. The
 // readable relation holds only completed documents at their current incarnation,
 // so it does not join documents a second time.
@@ -929,7 +989,71 @@ ORDER BY r.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), predicates, s
 	return query, args, true
 }
 
+// rankedSQL finds the same hits as exactSQL without keeping a list of all
+// candidates, and it reads the columns of the hits only. The vector index orders
+// by the plain distance, so adding zero keeps it out of every plan.
+func rankedSQL(table, literal string, topK int, filter domain.VectorFilter) (query string, args []any, matches bool) {
+	predicates, args, documents, ok := appendFilterPredicates([]any{literal}, filter, true)
+	if !ok {
+		return "", nil, false
+	}
+	join, args, ok := authorizedJoin(args, filter.Authorized, documents)
+	if !ok {
+		return "", nil, false
+	}
+	// PostgreSQL takes a distance for cheap. Without a value of the document in it,
+	// it would compute the distances of the whole store before it reads metadata.
+	zero := "0"
+	if len(filter.Metadata) != 0 {
+		zero = "0*length(d.status)"
+	}
+	limitClause := ""
+	if topK > 0 {
+		args = append(args, topK)
+		limitClause = fmt.Sprintf(" LIMIT $%d", len(args))
+	}
+	query = fmt.Sprintf(`WITH ranked AS MATERIALIZED (
+ SELECT v.chunk_id,(v.embedding <=> $1::text::vector)+%[5]s AS distance
+ FROM %[1]s v JOIN documents d ON d.id=v.document_id AND d.status='completed'%[2]s
+ WHERE TRUE%[3]s
+ ORDER BY distance,v.chunk_id%[4]s
+)
+SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-r.distance,
+       `+rankedIdentitySQL+`
+FROM ranked r JOIN %[1]s v ON v.chunk_id=r.chunk_id JOIN documents d ON d.id=v.document_id
+ORDER BY r.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), join, predicates, limitClause, zero)
+	return query, args, true
+}
+
 func searchSQL(table, literal string, topK int, filter domain.VectorFilter, matchDocumentLabels bool) (query string, args []any, matches bool) {
+	query, args, matches = matchingSQL(table, literal, topK, filter, matchDocumentLabels)
+	if !matches {
+		return "", nil, false
+	}
+	return query + " ORDER BY distance,chunk_id", args, true
+}
+
+// nearestSQL takes listedCandidates matching chunks from the vector index, which
+// returns them only roughly in order, and ranks them again. PostgreSQL takes the
+// order of the index for exact, so without adding zero it would read just the
+// first topK. The filter must match documents.
+func nearestSQL(table, literal string, topK int, filter domain.VectorFilter) (query string, args []any) {
+	candidates := topK
+	if topK > 0 {
+		candidates = max(topK, listedCandidates)
+	}
+	query, args, _ = matchingSQL(table, literal, candidates, filter, true)
+	query += " ORDER BY distance+0,chunk_id"
+	if topK > 0 {
+		args = append(args, topK)
+		query += fmt.Sprintf(" LIMIT $%d", len(args))
+	}
+	return query, args
+}
+
+// matchingSQL reads the limit nearest chunks that match filter, or all of them if
+// limit is zero. The caller orders them.
+func matchingSQL(table, literal string, limit int, filter domain.VectorFilter, matchDocumentLabels bool) (query string, args []any, matches bool) {
 	predicates, args, documents, ok := appendFilterPredicates([]any{literal}, filter, matchDocumentLabels)
 	if !ok {
 		return "", nil, false
@@ -941,14 +1065,13 @@ func searchSQL(table, literal string, topK int, filter domain.VectorFilter, matc
 	query = `SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,v.embedding <=> $1::text::vector AS distance,
  ` + rankedIdentitySQL + `
  FROM ` + pgx.Identifier{table}.Sanitize() + ` v JOIN documents d ON d.id=v.document_id AND d.status='completed'` + join + ` WHERE TRUE` + predicates
-	if topK > 0 {
-		args = append(args, topK)
+	if limit > 0 {
+		args = append(args, limit)
 		query += fmt.Sprintf(" ORDER BY distance LIMIT $%d", len(args))
 	}
-	query = `SELECT chunk_id,document_id,chunk_index,doc_type,collection,text,kind,quality,token_count,pages,table_ids,row_ids,1-distance,
+	return `SELECT chunk_id,document_id,chunk_index,doc_type,collection,text,kind,quality,token_count,pages,table_ids,row_ids,1-distance,
         observed_incarnation,observed_revision,observed_attempt,vector_incarnation_required
- FROM (` + query + `) s ORDER BY distance,chunk_id`
-	return query, args, true
+ FROM (` + query + `) s`, args, true
 }
 
 func finishVectorSearch(ctx context.Context, report SearchReport, chunks []domain.ScoredChunk, err error) ([]domain.ScoredChunk, SearchReport, error) {
