@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +43,28 @@ func bedrockTestEmbedder(t *testing.T, handler http.HandlerFunc) *BedrockEmbedde
 		Retryer:     func() aws.Retryer { return aws.NopRetryer{} },
 	}, func(o *bedrockruntime.Options) { o.BaseEndpoint = aws.String(server.URL) })
 	return e
+}
+
+// hangGuard only ends a call that never returns. The tests judge what the call
+// returns, never how long it took.
+const hangGuard = 30 * time.Second
+
+// embedWithin returns the error of e.Embed, and fails the test when the call
+// has not returned after limit.
+func embedWithin(ctx context.Context, t *testing.T, e *BedrockEmbedder, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Embed(ctx, "text")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("the call did not return within %s", limit)
+		return nil
+	}
 }
 
 func TestEmbeddingDimensionMismatchFails(t *testing.T) {
@@ -117,30 +140,36 @@ func TestEmbeddingPreservesCallerDeadline(t *testing.T) {
 		}
 		<-r.Context().Done()
 	})
+	// Only the caller's deadline can end the call in time: the call limit of the
+	// embedder is a minute, far beyond the wait for the result below.
+	e.timeout = time.Minute
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	started := time.Now()
-	_, err := e.Embed(ctx, "text")
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= 900*time.Millisecond {
-		t.Fatalf("caller deadline not enforced: elapsed=%s error=%v", time.Since(started), err)
+	err := embedWithin(ctx, t, e, hangGuard)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("caller deadline not enforced: %v", err)
 	}
 }
 
 func TestEmbeddingCallTimesOut(t *testing.T) {
-	e := bedrockTestEmbedder(t, func(w http.ResponseWriter, r *http.Request) {
-		timer := time.NewTimer(2 * time.Second)
-		defer timer.Stop()
+	// The server holds the request until the test ends, far beyond the wait for
+	// the result below, so only the call limit of the embedder can end the call
+	// in time.
+	release := make(chan struct{})
+	var requests atomic.Int32
+	e := bedrockTestEmbedder(t, func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		select {
 		case <-r.Context().Done():
-		case <-timer.C:
-			if err := json.NewEncoder(w).Encode(titanEmbedResponse{Embedding: make([]float32, 256)}); err != nil {
-				t.Error(err)
-			}
+		case <-release:
 		}
 	})
-	started := time.Now()
-	_, err := e.Embed(t.Context(), "text")
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= 1800*time.Millisecond {
-		t.Fatalf("embedding timeout not enforced: elapsed=%s error=%v", time.Since(started), err)
+	t.Cleanup(func() { close(release) })
+	err := embedWithin(t.Context(), t, e, hangGuard)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("embedding timeout not enforced: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("the call sent %d requests, want 1", got)
 	}
 }
