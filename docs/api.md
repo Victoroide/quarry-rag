@@ -714,11 +714,13 @@ Optional query parameters:
 |---|---|---|
 | `after` | string | UUID cursor, exclusive; requires `limit` |
 | `collection` | string | Exact collection label (label rules above); omitted or empty lists all collections. Filters streaming and paginated listings before ordering and limiting |
+| `include_extraction` | bool | Send a single literal `true` to include the [extraction version](#extraction-version) in each summary |
 | `include_incarnation` | bool | Send a single literal `true` to include the incarnation in each summary |
 | `include_index_visibility` | bool | Send a single literal `true` to include the index visibility observation in each summary |
 | `include_pdf_coverage` | bool | Send a single literal `true` to include recorded PDF coverage in each summary. Can be combined with `include_incarnation` |
 | `include_metadata` | bool | Send a single literal `true` to include the stored [metadata](#document-metadata) in each summary |
 | `limit` | int | Page size from 1 to 1000, or from 1 to 100 with `include_metadata` |
+| `outdated_extraction` | bool | `true` lists only documents of older [extraction rules](#extraction-version); any value but one `true` or `false` returns 400 |
 
 Any other value of an `include_` option, such as `1` or `TRUE`, and a repeated option are ignored without an error.
 
@@ -732,9 +734,9 @@ Response fields (200 OK):
 |---|---|---|
 | `count` | int | Number of documents returned in this response |
 | `documents` | array | Document summaries; always an array, including when empty |
-| `next_after` | string or null | Present for paginated responses; last UUID when the page contains `limit` documents, or any document with `include_metadata`; otherwise null |
+| `next_after` | string or null | Present for paginated responses; UUID of the last document examined when more can follow; otherwise null |
 
-Use `next_after` as the next request's `after` value and keep the same `limit` and `collection`. A full final page may lead to one empty page before `next_after` becomes null. Each request reads the current inventory; concurrent ingestion and deletion can change later pages.
+Use `next_after` as the next request's `after` value and keep the same `limit` and `collection`. Only a null `next_after` ends the listing: a page with `include_metadata` or `outdated_extraction` can hold fewer documents than `limit`, and a full final page may lead to one empty page. Each request reads the current inventory; concurrent ingestion and deletion can change later pages.
 
 Document summary fields:
 
@@ -746,6 +748,7 @@ Document summary fields:
 | `created_at` | string | Creation timestamp in RFC 3339 format |
 | `doc_type` | string | Document category label |
 | `document_id` | string | Document UUID |
+| `extraction` | object | Opt-in [extraction version](#extraction-version) |
 | `file_name` | string or null | Original uploaded filename |
 | `file_type` | string or null | Original uploaded file type |
 | `incarnation` | string | Opt-in UUID for one lifetime of a document; stable across status changes, new when a UUID is reused (note below) |
@@ -775,7 +778,7 @@ Error Status Codes:
 
 | Status | Error Category | Condition |
 |---|---|---|
-| `400 Bad Request` | `validation` | Invalid `limit`, `after`, `collection` or [`include_metadata`](#document-metadata) request; duplicate pagination or `collection` parameters; `after` without `limit`; or a malformed query string |
+| `400 Bad Request` | `validation` | Invalid or repeated `limit`, `after`, `collection` or `outdated_extraction`; invalid [`include_metadata`](#document-metadata) request; `after` without `limit`; or a malformed query string |
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
 | `500 Internal Server Error` | `internal` | Database query failure |
@@ -800,6 +803,39 @@ The service sets `doc_type` on every ingested document and `source_file` on file
 
 In grants mode, both routes answer 400 `include_metadata is unavailable with AUTHZ_MODE=grants`.
 
+#### Extraction version
+
+With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [replace](deployment.md#documents-stored-before).
+
+Every file type (`text`, `pdf`, `docx`, `doc`) has a number for the rules that extract, clean and split its text. A release that changes the text of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+
+`include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
+
+| Field | Type | Description |
+|---|---|---|
+| `outdated` | bool | `true` for a completed document whose `version` is null or below the current number of its type |
+| `version` | int or null | Number of the rules that made the text and the chunks; when two releases took part, the lower one |
+
+`version` is null until the document completes. It stays null for documents from before 0.6.0, and for documents that an older replica accepted or processed during an upgrade.
+
+This loop prints the ID, type and name of every outdated document:
+
+```sh
+after=''
+while :; do
+  page=$(curl -fsS "localhost:8081/documents?outdated_extraction=true&limit=1000$after" \
+    -H "X-Service-Token: dev-token") || break
+  printf '%s' "$page" | jq -r '.documents[] | [.document_id, .file_type, .file_name] | @tsv'
+  next=$(printf '%s' "$page" | jq -r '.next_after // empty')
+  [ -n "$next" ] || break
+  after="&after=$next"
+done
+```
+
+A pass with `limit=1000` over 100,000 documents took 0.4 seconds, and over 1,000,000 documents 60 to 70 seconds. PostgreSQL ran in a container with 2 GB of memory, and no document was outdated.
+
+In the Go client, `OutdatedDocuments` follows the pages to the end. `ListOptions.IncludeExtraction` and `DocumentOptions.IncludeExtraction` request the field. The MCP tool `quarry_list_documents` reads on with `outdated_extraction` until it has found `limit` documents or reached the end.
+
 ---
 
 ### GET /documents/{doc_id}
@@ -809,7 +845,7 @@ Returns one document summary with the fields described above. Poll this endpoint
 - **Auth**: Required (`X-Service-Token`)
 - **Response**: The document summary object (200 OK)
 
-Use `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_coverage=true` and `include_metadata=true` as for [inventory](#get-documents). The Go client reads any combination of the four with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, set `ListOptions.IncludeIndexVisibility`, `IncludePDFCoverage` or `IncludeMetadata` with either list method. The Go client reads metadata numbers as `float64` unless it is built with `WithExactMetadataNumbers`, which keeps every digit as a `json.Number` ([Go client](mcp.md#go-client)). The MCP tool `quarry_get_document` accepts all four arguments; `quarry_list_documents` accepts the first three. Older servers may omit these optional fields.
+Use `include_extraction=true`, `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_coverage=true` and `include_metadata=true` as for [inventory](#get-documents). The Go client reads any combination of the five with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, set `ListOptions.IncludeIndexVisibility`, `IncludePDFCoverage` or `IncludeMetadata` with either list method. The Go client reads metadata numbers as `float64` unless it is built with `WithExactMetadataNumbers`, which keeps every digit as a `json.Number` ([Go client](mcp.md#go-client)). The MCP tool `quarry_get_document` accepts all five arguments; `quarry_list_documents` accepts all but `include_metadata`. Older servers may omit these optional fields.
 
 | Status | Error Category | Condition |
 |---|---|---|

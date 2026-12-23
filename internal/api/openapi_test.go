@@ -194,6 +194,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"CitationCoverage":     reflect.TypeFor[handler.CitationCoverage](),
 		"TokenUsage":           reflect.TypeFor[domain.TokenUsage](),
 		"DocumentSummary":      reflect.TypeFor[domain.DocumentMetadataSummary](),
+		"DocumentExtraction":   reflect.TypeFor[domain.DocumentExtraction](),
 		"DeleteResponse":       reflect.TypeFor[handler.DeleteResponse](),
 		"DeletionModeResponse": reflect.TypeFor[handler.DeletionModeResponse](),
 		"FileResponse":         reflect.TypeFor[handler.FileResponse](),

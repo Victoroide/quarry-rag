@@ -23,28 +23,45 @@ var (
 	_ domain.ScopedDocumentLister   = (*Client)(nil)
 	_ domain.DocumentMetadataLister = (*Client)(nil)
 	_ domain.DocumentMetadataLister = documentLister{}
+
+	_ domain.DocumentExtractionLister = (*Client)(nil)
+	_ domain.DocumentExtractionLister = documentLister{}
+	_ domain.ScopedExtractionLister   = (*Client)(nil)
 )
 
 type documentLister struct {
 	pool               *Pool
 	includeIncarnation bool
 	includeMetadata    bool
+	includeExtraction  bool
 	metadataPageBytes  int
+	rulesVersion       func(fileType *string) int
 }
 
 // WithDocumentIncarnations returns a lister with the historical UUID fallback.
 func (c *Client) WithDocumentIncarnations() domain.DocumentLister {
-	return documentLister{pool: c.Pool, includeIncarnation: true}
+	return documentLister{pool: c.Pool, includeIncarnation: true, rulesVersion: c.extractionVersion}
 }
 
 // WithDocumentMetadata returns a lister that also reads the stored metadata.
 func (c *Client) WithDocumentMetadata() domain.DocumentLister {
-	return documentLister{pool: c.Pool}.WithDocumentMetadata()
+	return documentLister{pool: c.Pool, rulesVersion: c.extractionVersion}.WithDocumentMetadata()
 }
 
 func (c documentLister) WithDocumentMetadata() domain.DocumentLister {
 	c.includeMetadata = true
 	c.metadataPageBytes = maxMetadataPageBytes
+	return c
+}
+
+// WithDocumentExtraction returns a lister that also reads the version of the
+// extraction rules.
+func (c *Client) WithDocumentExtraction() domain.DocumentLister {
+	return documentLister{pool: c.Pool, rulesVersion: c.extractionVersion}.WithDocumentExtraction()
+}
+
+func (c documentLister) WithDocumentExtraction() domain.DocumentLister {
+	c.includeExtraction = true
 	return c
 }
 
@@ -55,6 +72,9 @@ func (c documentLister) columns() string {
 	}
 	if c.includeMetadata {
 		columns += `, ` + metadataColumn
+	}
+	if c.includeExtraction {
+		columns += `, extraction_version`
 	}
 	return columns
 }
@@ -68,10 +88,24 @@ func (c documentLister) scanDocumentSummary(row pgx.Row) (*domain.DocumentSummar
 	if c.includeMetadata {
 		dest = append(dest, (*[]byte)(&doc.Metadata))
 	}
+	var version *int
+	if c.includeExtraction {
+		dest = append(dest, &version)
+	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
+	if c.includeExtraction {
+		doc.Extraction = documentExtraction(&doc, version, c.rulesVersion)
+	}
 	return &doc, nil
+}
+
+func documentExtraction(doc *domain.DocumentSummary, version *int, current func(*string) int) *domain.DocumentExtraction {
+	return &domain.DocumentExtraction{
+		Version:  version,
+		Outdated: doc.Status == "completed" && (version == nil || *version < current(doc.FileType)),
+	}
 }
 
 // StreamDocuments visits document summaries in ascending identifier order.
@@ -178,6 +212,23 @@ func (c documentLister) GetDocumentSummary(ctx context.Context, id domain.Docume
 	return doc, nil
 }
 
+// scopedExtractionLister also reads the extraction version of each summary.
+type scopedExtractionLister struct{ *Client }
+
+// WithScopedExtraction returns a scoped lister that also reads the version of the
+// extraction rules.
+func (c *Client) WithScopedExtraction() domain.ScopedDocumentLister {
+	return scopedExtractionLister{c}
+}
+
+func (l scopedExtractionLister) ListScopedDocumentsPage(ctx context.Context, principal domain.Principal, after string, limit int, collection string, includeIncarnation bool) (domain.ScopedDocumentPage, error) {
+	return l.listScopedDocumentsPage(ctx, principal, after, limit, collection, includeIncarnation, true)
+}
+
+func (l scopedExtractionLister) GetScopedDocumentSummary(ctx context.Context, principal domain.Principal, id domain.DocumentID, includeIncarnation bool) (domain.ScopedDocumentSummary, error) {
+	return l.getScopedDocumentSummary(ctx, principal, id, includeIncarnation, true)
+}
+
 // ScopedPolicyState reads the principal inventory state on the primary.
 func (c *Client) ScopedPolicyState(ctx context.Context, principal domain.Principal) (domain.ScopedPolicyState, error) {
 	return readScopedPolicyState(ctx, c.Pool, principal)
@@ -186,6 +237,10 @@ func (c *Client) ScopedPolicyState(ctx context.Context, principal domain.Princip
 // ListScopedDocumentsPage returns one page of summaries visible to the verified
 // principal, together with the snapshot policy revision.
 func (c *Client) ListScopedDocumentsPage(ctx context.Context, principal domain.Principal, after string, limit int, collection string, includeIncarnation bool) (domain.ScopedDocumentPage, error) {
+	return c.listScopedDocumentsPage(ctx, principal, after, limit, collection, includeIncarnation, false)
+}
+
+func (c *Client) listScopedDocumentsPage(ctx context.Context, principal domain.Principal, after string, limit int, collection string, includeIncarnation, includeExtraction bool) (domain.ScopedDocumentPage, error) {
 	tx, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return domain.ScopedDocumentPage{}, fmt.Errorf("postgres: begin scoped listing: %w", err)
@@ -202,9 +257,8 @@ func (c *Client) ListScopedDocumentsPage(ctx context.Context, principal domain.P
 	if after != "" {
 		cursor = after
 	}
-	rows, err := tx.Query(ctx, `SELECT id, doc_type, collection, status, chunk_count, file_name, file_type,
-		created_at, updated_at, completed_at, last_error, index_visibility, index_visibility_observed_at, pdf_coverage, incarnation
-		FROM grant_catalog_list_documents($1::uuid,$2::uuid,$3::uuid,$4,$5,$6)`,
+	rows, err := tx.Query(ctx, `SELECT `+scopedSummaryColumns(includeExtraction)+`
+		FROM grant_catalog_list_documents($1::uuid,$2::uuid,$3::uuid,$4,$5,$6) listed`,
 		principal.TenantID, principal.ID, cursor, limit, collection, includeIncarnation)
 	if err != nil {
 		return domain.ScopedDocumentPage{}, fmt.Errorf("postgres: list scoped documents: %w", err)
@@ -212,7 +266,7 @@ func (c *Client) ListScopedDocumentsPage(ctx context.Context, principal domain.P
 	defer rows.Close()
 	docs := make([]domain.DocumentSummary, 0)
 	for rows.Next() {
-		doc, scanErr := scanScopedDocumentSummary(rows, includeIncarnation)
+		doc, scanErr := c.scanScopedDocumentSummary(rows, includeIncarnation, includeExtraction)
 		if scanErr != nil {
 			return domain.ScopedDocumentPage{}, fmt.Errorf("postgres: scan scoped document summary: %w", scanErr)
 		}
@@ -227,6 +281,10 @@ func (c *Client) ListScopedDocumentsPage(ctx context.Context, principal domain.P
 // GetScopedDocumentSummary returns one readable summary for the verified principal,
 // or nil when the document is missing, unassigned or denied.
 func (c *Client) GetScopedDocumentSummary(ctx context.Context, principal domain.Principal, id domain.DocumentID, includeIncarnation bool) (domain.ScopedDocumentSummary, error) {
+	return c.getScopedDocumentSummary(ctx, principal, id, includeIncarnation, false)
+}
+
+func (c *Client) getScopedDocumentSummary(ctx context.Context, principal domain.Principal, id domain.DocumentID, includeIncarnation, includeExtraction bool) (domain.ScopedDocumentSummary, error) {
 	tx, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return domain.ScopedDocumentSummary{}, fmt.Errorf("postgres: begin scoped status: %w", err)
@@ -239,11 +297,10 @@ func (c *Client) GetScopedDocumentSummary(ctx context.Context, principal domain.
 	if !state.Active {
 		return domain.ScopedDocumentSummary{Active: false, Revision: state.Revision, CatalogRevision: state.CatalogRevision}, nil
 	}
-	row := tx.QueryRow(ctx, `SELECT id, doc_type, collection, status, chunk_count, file_name, file_type,
-		created_at, updated_at, completed_at, last_error, index_visibility, index_visibility_observed_at, pdf_coverage, incarnation
-		FROM grant_catalog_get_document($1::uuid,$2::uuid,$3::uuid,$4)`,
+	row := tx.QueryRow(ctx, `SELECT `+scopedSummaryColumns(includeExtraction)+`
+		FROM grant_catalog_get_document($1::uuid,$2::uuid,$3::uuid,$4) listed`,
 		principal.TenantID, principal.ID, string(id), includeIncarnation)
-	doc, err := scanScopedDocumentSummary(row, includeIncarnation)
+	doc, err := c.scanScopedDocumentSummary(row, includeIncarnation, includeExtraction)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ScopedDocumentSummary{Active: true, Revision: state.Revision, CatalogRevision: state.CatalogRevision}, tx.Commit(ctx)
 	}
@@ -264,15 +321,34 @@ func readScopedPolicyState(ctx context.Context, db interface {
 	return state, nil
 }
 
-func scanScopedDocumentSummary(row pgx.Row, includeIncarnation bool) (*domain.DocumentSummary, error) {
+// scopedSummaryColumns selects the columns of the owner-defined inventory
+// functions, and the extraction version of the documents they return.
+func scopedSummaryColumns(includeExtraction bool) string {
+	columns := `id, doc_type, collection, status, chunk_count, file_name, file_type,
+		created_at, updated_at, completed_at, last_error, index_visibility, index_visibility_observed_at, pdf_coverage, incarnation`
+	if includeExtraction {
+		columns += `, (SELECT d.extraction_version FROM documents d WHERE d.id=listed.id::uuid)`
+	}
+	return columns
+}
+
+func (c *Client) scanScopedDocumentSummary(row pgx.Row, includeIncarnation, includeExtraction bool) (*domain.DocumentSummary, error) {
 	var doc domain.DocumentSummary
 	var incarnation string
-	if err := row.Scan(
+	dest := []any{
 		&doc.ID, &doc.DocType, &doc.Collection, &doc.Status, &doc.ChunkCount,
 		&doc.FileName, &doc.FileType, &doc.CreatedAt, &doc.UpdatedAt, &doc.CompletedAt,
 		&doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage, &incarnation,
-	); err != nil {
+	}
+	var version *int
+	if includeExtraction {
+		dest = append(dest, &version)
+	}
+	if err := row.Scan(dest...); err != nil {
 		return nil, err
+	}
+	if includeExtraction {
+		doc.Extraction = documentExtraction(&doc, version, c.extractionVersion)
 	}
 	if includeIncarnation {
 		doc.Incarnation = incarnation

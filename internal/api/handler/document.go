@@ -430,6 +430,10 @@ func ListDocumentsHandler(cs domain.ChunkStore, opts ...DocumentListOption) http
 			return
 		}
 		projection := documentSummaryOptions(query)
+		if projection.outdatedOnly, apiErr = outdatedExtractionFilter(query); apiErr != nil {
+			writeJSONError(r.Context(), w, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+			return
+		}
 		if projection.metadata {
 			if _, valid := pageLimit(query, maxMetadataPageLimit); !valid {
 				writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", metadataLimitMessage)
@@ -450,6 +454,10 @@ func ListDocumentsHandler(cs domain.ChunkStore, opts ...DocumentListOption) http
 		}
 		if projection.indexVisibility {
 			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "document index visibility is unavailable")
+			return
+		}
+		if projection.extraction || projection.outdatedOnly {
+			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "document extraction versions are unavailable")
 			return
 		}
 		if collection != "" {

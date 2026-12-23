@@ -25,6 +25,17 @@ type DocumentSummary struct {
 	IndexVisibilityObservedAt *time.Time      `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               PDFCoverage     `json:"pdf_coverage,omitempty"`
 	Metadata                  json.RawMessage `json:"-"`
+	// Extraction is nil unless the extraction projection read it.
+	Extraction *DocumentExtraction `json:"extraction,omitempty"`
+}
+
+// DocumentExtraction tells which extraction rules produced a document's text and
+// chunks. Version is nil until completion, and when a release without numbered
+// rules took part. Outdated is true for a completed document whose Version is nil
+// or below the current rules of its file type.
+type DocumentExtraction struct {
+	Version  *int `json:"version"`
+	Outdated bool `json:"outdated"`
 }
 
 type documentSummaryJSON DocumentSummary
@@ -108,6 +119,12 @@ type DocumentMetadataLister interface {
 	WithDocumentMetadata() DocumentLister
 }
 
+// DocumentExtractionLister provides a summary projection that reads the version of
+// the extraction rules. It keeps the projections that are already selected.
+type DocumentExtractionLister interface {
+	WithDocumentExtraction() DocumentLister
+}
+
 // CollectionDocumentLister applies a collection predicate before ordering and pagination.
 type CollectionDocumentLister interface {
 	StreamDocumentsInCollection(ctx context.Context, collection string, visit func(DocumentSummary) error) error
@@ -143,4 +160,10 @@ type ScopedDocumentLister interface {
 	ScopedPolicyState(ctx context.Context, principal Principal) (ScopedPolicyState, error)
 	ListScopedDocumentsPage(ctx context.Context, principal Principal, after string, limit int, collection string, includeIncarnation bool) (ScopedDocumentPage, error)
 	GetScopedDocumentSummary(ctx context.Context, principal Principal, id DocumentID, includeIncarnation bool) (ScopedDocumentSummary, error)
+}
+
+// ScopedExtractionLister provides scoped summaries that also read the version of
+// the extraction rules, for the same documents.
+type ScopedExtractionLister interface {
+	WithScopedExtraction() ScopedDocumentLister
 }
