@@ -150,7 +150,7 @@ func (s *queryStream) finish(ctx context.Context, err error) {
 			return
 		}
 		code, _, body := queryErrorResponse(err)
-		slog.ErrorContext(ctx, "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(ctx, err))
+		slog.Log(ctx, queryErrorLevel(code), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(ctx, err))
 		if s.writeErr != nil || s.requestEnded() != nil {
 			return
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
@@ -47,6 +48,10 @@ const (
 func validateFileName(name string) *APIError {
 	if len(name) > maxFileNameBytes {
 		return &APIError{Error: "validation", Message: "file name exceeds maximum size of 1024 bytes"}
+	}
+	// The database refuses such a name every time, which a retry cannot change.
+	if !utf8.ValidString(name) {
+		return &APIError{Error: "validation", Message: "file name must be valid UTF-8"}
 	}
 	return nil
 }

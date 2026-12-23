@@ -2,7 +2,6 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -13,17 +12,21 @@ import (
 
 type requestedAnswerMode domain.AnswerMode
 
+// errAnswerMode is the refusal of a value that is not an answer mode, whatever
+// its JSON type.
+var errAnswerMode = fieldError{"answer_mode must be generated or evidence"}
+
 func (m *requestedAnswerMode) UnmarshalJSON(body []byte) error {
 	var mode domain.AnswerMode
 	if err := json.Unmarshal(body, &mode); err != nil {
-		return err
+		return errAnswerMode
 	}
 	switch mode {
 	case domain.AnswerModeGenerated, domain.AnswerModeEvidence:
 		*m = requestedAnswerMode(mode)
 		return nil
 	default:
-		return errors.New("answer_mode must be generated or evidence")
+		return errAnswerMode
 	}
 }
 

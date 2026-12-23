@@ -1,0 +1,228 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	unsupportedTypeMessage = "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16"
+	notUTF8Text            = "caf\xe9 au lait, a text in Windows-1252"
+)
+
+func rawMultipartRequest(contentType, body string) func(*testing.T) *http.Request {
+	return func(t *testing.T) *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest", strings.NewReader(body))
+		r.Header.Set("Content-Type", contentType)
+		return r
+	}
+}
+
+func twoFilesRequest(t *testing.T) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for _, name := range []string{"first.txt", "second.txt"} {
+		part, err := mw.CreateFormFile("file", name)
+		require.NoError(t, err)
+		_, err = part.Write([]byte(ownedBody))
+		require.NoError(t, err)
+	}
+	require.NoError(t, mw.Close())
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest", &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	return r
+}
+
+func requireAPIError(t *testing.T, rec *httptest.ResponseRecorder, status int, errType, message string) {
+	t.Helper()
+	require.Equal(t, status, rec.Code, rec.Body.String())
+	var body APIError
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, APIError{Error: errType, Message: message}, body)
+}
+
+func TestUploadRefusalsNameTheCause(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request func(*testing.T) *http.Request
+		message string
+	}{
+		{"a repeated file", twoFilesRequest, "file field must be supplied exactly once"},
+		{"a form without a boundary", rawMultipartRequest("multipart/form-data", "x"), "Content-Type multipart/form-data requires a boundary parameter"},
+		{"a body that is not a form", rawMultipartRequest("multipart/form-data; boundary=xyz", "x"), "request body is not a valid multipart form"},
+		{"a file name that is not UTF-8", func(t *testing.T) *http.Request {
+			return ownedUploadFile(t, true, "r\xe9sum\xe9.txt", []byte(ownedBody))
+		}, "file name must be valid UTF-8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ingestInBothModes(t, tc.request, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				requireAPIError(t, rec, http.StatusBadRequest, "validation", tc.message)
+				require.Empty(t, accepted)
+				require.NotContains(t, rec.Body.String(), "\xe9", "the answer never repeats the file name")
+			})
+		})
+	}
+}
+
+func TestUploadWithoutAFilePartKeepsItsMessage(t *testing.T) {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	require.NoError(t, mw.WriteField("collection", "a"))
+	require.NoError(t, mw.Close())
+	ingestInBothModes(t, func(t *testing.T) *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest", bytes.NewReader(body.Bytes()))
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		return r
+	}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+		requireAPIError(t, rec, http.StatusBadRequest, "validation", "file field is required")
+		require.Empty(t, accepted)
+	})
+}
+
+func TestUploadExtractionRefusalsNameTheCause(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, message string
+	}{
+		{"an empty file", "", "file is empty"},
+		{"a text that is not UTF-8", notUTF8Text, unsupportedTypeMessage},
+		{"a binary file", "\x89PNG\r\n\x1a\n\x00\x00", unsupportedTypeMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request {
+				return ownedUpload(t, true, []byte(tc.file))
+			}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, rec.Body.String())
+				require.JSONEq(t, `{"error":"extraction","message":"`+tc.message+`","code":"unsupported_type"}`, rec.Body.String())
+				require.Empty(t, accepted)
+			})
+		})
+	}
+}
+
+func TestRequestFieldErrorsNameTheField(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, message string
+	}{
+		{"a string for a number", `{"query":"a","max_chunks":"3"}`, "max_chunks must be an integer"},
+		{"a fraction for an integer", `{"query":"a","max_chunks":1.5}`, "max_chunks must be an integer"},
+		{"an object for an integer", `{"query":"a","max_chunks":{}}`, "max_chunks must be an integer"},
+		{"a number for a string", `{"query":"a","mode":5}`, "mode must be a string"},
+		{"an array for a string", `{"query":"a","collection":[]}`, "collection must be a string"},
+		{"a string for a flag", `{"query":"a","include_citations":"yes"}`, "include_citations must be true or false"},
+		{"a number in a list of strings", `{"query":"a","allowed_document_ids":[1]}`, "allowed_document_ids must be an array of strings"},
+		{"a string for a list", `{"query":"a","allowed_document_ids":"x"}`, "allowed_document_ids must be an array of strings"},
+		{"a mode that is not listed", `{"query":"a","answer_mode":"x"}`, "answer_mode must be generated or evidence"},
+		{"a number for an answer mode", `{"query":"a","answer_mode":3}`, "answer_mode must be generated or evidence"},
+		{"broken JSON", `{"query":`, "invalid JSON body"},
+	} {
+		t.Run("query "+tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			validationQueryHandler(10)(rec, validationJSONRequest(t, "/query", tc.body))
+			requireAPIError(t, rec, http.StatusBadRequest, "validation", tc.message)
+		})
+	}
+	for _, tc := range []struct {
+		name, body, message string
+	}{
+		{"a number for the content", `{"content":5}`, "content must be a string"},
+		{"a string for the metadata", `{"content":"` + ownedBody + `","metadata":"s"}`, "metadata must be an object"},
+		{"an array for the metadata", `{"content":"` + ownedBody + `","metadata":[1]}`, "metadata must be an object"},
+		{"an object for the document ID", `{"content":"` + ownedBody + `","document_id":{}}`, "document_id must be a string"},
+		{"broken JSON", `{"content":`, "invalid JSON body"},
+	} {
+		t.Run("ingest "+tc.name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request { return ownedJSON(t, tc.body) },
+				func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+					requireAPIError(t, rec, http.StatusBadRequest, "validation", tc.message)
+					require.Empty(t, accepted)
+				})
+		})
+	}
+}
+
+func logLevels(t *testing.T, logs *bytes.Buffer) (levels []string) {
+	t.Helper()
+	for line := range bytes.Lines(logs.Bytes()) {
+		var record map[string]any
+		require.NoError(t, json.Unmarshal(line, &record))
+		levels = append(levels, record["level"].(string))
+	}
+	return levels
+}
+
+func TestCallerMistakesAreNotLoggedAsErrors(t *testing.T) {
+	t.Run("an upload that is refused", func(t *testing.T) {
+		logs := captureLeveledLogs(t)
+		rec := httptest.NewRecorder()
+		validationIngestHandler(&validationAcceptStore{})(rec, ownedUpload(t, true, []byte(notUTF8Text)))
+		require.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+		require.Equal(t, []string{"INFO"}, logLevels(t, logs))
+	})
+	t.Run("a service failure", func(t *testing.T) {
+		logs := captureLeveledLogs(t)
+		rec := httptest.NewRecorder()
+		writeExtractionError(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ingest", http.NoBody), errors.New("child failed"))
+		require.Equal(t, []string{"ERROR"}, logLevels(t, logs))
+	})
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		level  string
+	}{
+		{"an expired credential", pipeline.ErrCredentialExpired, http.StatusUnauthorized, "INFO"},
+		{"a denied read", domain.ErrReadDenied, http.StatusForbidden, "INFO"},
+		{"a missing document set", domain.ErrDocumentSetNotFound, http.StatusNotFound, "INFO"},
+		{"a query over the embedding limit", embeddinginput.ErrInputLimit, http.StatusBadRequest, "INFO"},
+		{"an input over the model budget", pipeline.ErrSynthesisInputTooLarge, http.StatusRequestEntityTooLarge, "INFO"},
+		{"a model failure", domain.ErrModelFailed, http.StatusBadGateway, "ERROR"},
+		{"an unknown failure", errors.New("broken"), http.StatusInternalServerError, "ERROR"},
+		{"a timeout", context.DeadlineExceeded, http.StatusGatewayTimeout, "ERROR"},
+	} {
+		t.Run("query "+tc.name, func(t *testing.T) {
+			logs := captureLeveledLogs(t)
+			rec := httptest.NewRecorder()
+			writeQueryError(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/query", http.NoBody), tc.err)
+			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, []string{tc.level}, logLevels(t, logs))
+		})
+	}
+}
+
+func TestAStreamThatIsRefusedAfterItStartedIsNotLoggedAsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		level string
+	}{{pipeline.ErrCredentialExpired, "INFO"}, {domain.ErrReadDenied, "INFO"}, {domain.ErrModelFailed, "ERROR"}} {
+		logs := captureLeveledLogs(t)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/query", http.NoBody)
+		stream := &queryStream{w: httptest.NewRecorder(), r: r, qc: &pipeline.QueryContext{}, started: true}
+		stream.finish(t.Context(), tc.err)
+		require.Equal(t, []string{tc.level}, logLevels(t, logs), tc.err)
+	}
+}
+
+func TestUTF16TextWithAByteOrderMarkIsAccepted(t *testing.T) {
+	text := []byte("\xff\xfe")
+	for _, b := range []byte(ownedBody) {
+		text = append(text, b, 0)
+	}
+	ingestInBothModes(t, func(t *testing.T) *http.Request { return ownedUpload(t, true, text) },
+		func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			require.Len(t, accepted, 1)
+		})
+}

@@ -11,9 +11,9 @@ The API uses `Content-Type: application/json` by default. See [Streamed query an
 }
 ```
 
-File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs.
+File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs. A request that the service refuses is logged at level `INFO`; level `ERROR` is for failures of the service.
 
-JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400.
+JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400. A value of the wrong type returns 400 with the field and what it accepts, such as `max_chunks must be an integer`, and an `answer_mode` that is not listed returns `answer_mode must be generated or evidence`. These messages never repeat the request.
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
@@ -218,9 +218,11 @@ Form fields:
 | `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
 | `metadata` | JSON object string | no | Optional metadata with JSON ingestion limits; duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
-In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes returns 400.
+In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
 
 Fields come only from the multipart body, and each field, including `file`, may appear once; a repeated field returns 400. A query parameter named `document_id`, `doc_type`, `collection` or `metadata` returns 400 with `<field> must be sent as a form field`, even with an empty value, and so does a query string that cannot be parsed. Other query parameters are ignored. The check runs before the upload takes a slot, with a service token alone and with a subject.
+
+A repeated `file` returns `file field must be supplied exactly once`, and a missing one `file field is required`. A body that cannot be read as a form returns `request body is not a valid multipart form`, or `Content-Type multipart/form-data requires a boundary parameter` when the header has none.
 
 Uploads are identified by content:
 
@@ -272,7 +274,7 @@ Content verification and extraction error codes:
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 | `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown` |
+| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 without NUL bytes`, or `file is empty` |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.

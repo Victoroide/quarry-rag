@@ -46,7 +46,7 @@ func acquireQuerySlot(ctx context.Context, slots chan struct{}, timeout time.Dur
 
 func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 	code, retry, body := queryErrorResponse(err)
-	slog.ErrorContext(r.Context(), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(r.Context(), err))
+	slog.Log(r.Context(), queryErrorLevel(code), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(r.Context(), err))
 	if code == 0 {
 		return
 	}
@@ -54,6 +54,15 @@ func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Retry-After", retry)
 	}
 	writeJSONError(r.Context(), w, code, body.Error, body.Message)
+}
+
+// queryErrorLevel returns the log level of a failed query with this status. A
+// refusal of the request is the caller's mistake, not a failure of the service.
+func queryErrorLevel(code int) slog.Level {
+	if code >= http.StatusBadRequest && code < http.StatusInternalServerError {
+		return slog.LevelInfo
+	}
+	return slog.LevelError
 }
 
 func queryErrorResponse(err error) (code int, retry string, body APIError) {
