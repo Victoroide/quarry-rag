@@ -54,6 +54,13 @@ var readsOfMetadata = map[string]func(context.Context, *client.Client) ([]map[st
 		got, err := c.GetDocumentWithIncarnation(ctx, numberDocumentID)
 		return metadataOf(&got.DocumentSummary, err)
 	},
+	"UpdateDocument": func(ctx context.Context, c *client.Client) ([]map[string]any, error) {
+		got, err := c.UpdateDocument(ctx, numberDocumentID, client.DocumentChangeRequest{SetMetadata: map[string]any{"a": 1}})
+		if err != nil {
+			return nil, err
+		}
+		return []map[string]any{got.Metadata}, nil
+	},
 	"GetDocumentWithIncarnationAndPDFCoverage": func(ctx context.Context, c *client.Client) ([]map[string]any, error) {
 		got, err := c.GetDocumentWithIncarnationAndPDFCoverage(ctx, numberDocumentID)
 		return metadataOf(&got.DocumentSummary, err)

@@ -225,6 +225,7 @@ func TestJSONContract(t *testing.T) {
 		{client.ScoredChunkResponse{}, handler.ScoredChunkResponse{}},
 		{client.TokenUsage{}, domain.TokenUsage{}},
 		{client.DeleteResponse{}, handler.DeleteResponse{}},
+		{client.DocumentChangeRequest{}, handler.DocumentChangeRequest{}},
 		{client.DeletionModeResponse{}, handler.DeletionModeResponse{}},
 		{client.FileURL{}, handler.FileResponse{}},
 		{client.ErrorResponse{}, handler.APIError{}},
@@ -250,6 +251,22 @@ func TestJSONContract(t *testing.T) {
 		}
 		serverMeta := jsonFields(reflect.TypeFor[domain.DocumentMetadataSummary]())
 		require.Contains(t, serverMeta, "metadata")
+	})
+	t.Run("DocumentChangeResponse", func(t *testing.T) {
+		// The service answers with the stored text, which the client decodes into a map.
+		localFields := jsonFields(reflect.TypeFor[client.DocumentChangeResponse]())
+		remoteFields := jsonFields(reflect.TypeFor[handler.DocumentChangeResponse]())
+		require.Equal(t, reflect.TypeFor[map[string]any](), localFields["metadata"].Type)
+		require.Equal(t, reflect.TypeFor[json.RawMessage](), remoteFields["metadata"].Type)
+		delete(localFields, "metadata")
+		delete(remoteFields, "metadata")
+		require.Len(t, localFields, len(remoteFields), "JSON fields must match in both directions")
+		for name, r := range remoteFields {
+			l, exists := localFields[name]
+			require.True(t, exists, "missing JSON field %s", name)
+			require.Equal(t, r.Tag.Get("json"), l.Tag.Get("json"))
+			compareJSONTypes(t, l.Type, r.Type)
+		}
 	})
 	t.Run("ExtractionErrorResponse", func(t *testing.T) {
 		// The extraction envelope is anonymous; read its declared type from the source.

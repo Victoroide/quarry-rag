@@ -173,7 +173,7 @@ Retrieved document text, file names and caller metadata are untrusted input for 
 
 `client.WithSubjectCredentialProvider` takes a function that receives the request context and returns a `client.SubjectCredential` with the token and its expiry. It adds the bearer credential to every HTTP method, including multipart ingest and streaming queries, alongside `client.WithServiceToken`. For concurrent calls the provider must support concurrent use.
 
-The `client` package provides typed ingestion, query, streamed query, document inventory, status, deletion and original-file download-address methods. Construct a `client.Client` with `client.New`, supplying an absolute HTTP or HTTPS base address and optional service token, HTTP client and timeout options. Base path prefixes are preserved; redirects return errors to keep credentials at the configured endpoint.
+The `client` package provides typed ingestion, query, streamed query, document inventory, status, metadata change, deletion and original-file download-address methods. Construct a `client.Client` with `client.New`, supplying an absolute HTTP or HTTPS base address and optional service token, HTTP client and timeout options. Base path prefixes are preserved; redirects return errors to keep credentials at the configured endpoint.
 
 Pass `client.WithAcceptLanguage` to `Query` to choose the language of the [no-evidence answer](api.md#post-query); it sets the `Accept-Language` header for that request only.
 
@@ -208,7 +208,9 @@ Set `QueryRequest.FilterMetadata` to a list of `client.MetadataCondition` to sea
 
 Set `DocumentOptions.IncludeMetadata` with `GetDocumentWithOptions`, or `ListOptions.IncludeMetadata` with either list method, to populate `DocumentSummary.Metadata` with stored [document metadata](api.md#document-metadata). The field is `nil` when not requested or omitted by an older service, and an empty non-nil map when nothing is stored. JSON numbers in `Metadata` decode as `float64`, so an integer beyond 2^53 or a decimal with more than 15 digits can change.
 
-Construct the client with `client.WithExactMetadataNumbers` to receive every number, at any depth, as a `json.Number` with the digits as stored. The field keeps the type `map[string]any`, so read the number with `json.Number.String`, `Int64` or `Float64` where a program now converts it with `.(float64)`. The option covers `Metadata` in every document read and list, and nothing else; without it every value keeps its type and value.
+Construct the client with `client.WithExactMetadataNumbers` to receive every number, at any depth, as a `json.Number` with the digits as stored. The field keeps the type `map[string]any`, so read the number with `json.Number.String`, `Int64` or `Float64` where a program now converts it with `.(float64)`. The option covers `Metadata` in every document read and list and in the answer of `UpdateDocument`, and nothing else; without it every value keeps its type and value.
+
+`UpdateDocument` changes the [metadata of a stored document](api.md#patch-documentsdoc_id) without sending its content again, and returns the metadata that is stored afterwards. `DocumentChangeRequest.SetMetadata` holds the fields to write and `RemoveMetadata` the names to remove; every field that is not named stays. A `json.Number` keeps the digits of a number that a `float64` cannot hold. `Incarnation` is optional: it must be one canonical UUID, which the client checks before it sends anything, and the service answers `412` when another document is stored under the ID. `doc_type` and `source_file` cannot be changed. The client never repeats a request, but a change that is already stored writes nothing and succeeds, so a caller can send it again after a lost answer, and after the `RetryAfter` of a `503` that has one. A service from before this endpoint answers `405` and a service in grants mode `400`; an `*client.APIError` carries both.
 
 ## Troubleshooting
 
