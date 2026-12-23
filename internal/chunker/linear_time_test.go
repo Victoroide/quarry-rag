@@ -3,18 +3,32 @@ package chunker
 import (
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
-// Without -short, each text is as long as a document can be. A step that reads it again
-// for each element takes minutes, not less than a second.
+// A step that reads a text again for each element makes the time grow much faster than the
+// text.
 func TestShownTextTakesLinearTime(t *testing.T) {
-	size := 1_000_000
-	if testing.Short() {
-		size /= 10
+	const size = 30_000
+	short, long := shownTexts(size), shownTexts(4*size)
+	for name := range short {
+		for _, page := range []string{"<!DOCTYPE html>", "<br>"} {
+			linear, once, four := testutil.GrowsLinearly(size, func(n int) {
+				text := short[name]
+				if n > size {
+					text = long[name]
+				}
+				require.NotPanics(t, func() { stripHTML(page + text); markEmptyColumns(text) })
+			})
+			require.True(t, linear, "%s in %s: %v, and %v for four times the text", name, page, once, four)
+		}
 	}
+}
+
+// shownTexts returns texts of about size bytes, by name.
+func shownTexts(size int) map[string]string {
 	repeat := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
 	around := func(opening, inside, closing string) string {
 		n := (size - len(inside)) / (len(opening) + len(closing))
@@ -23,7 +37,7 @@ func TestShownTextTakesLinearTime(t *testing.T) {
 	halves := func(first, second string) string {
 		return strings.Repeat(first, size/2/len(first)) + strings.Repeat(second, size/2/len(second))
 	}
-	for name, text := range map[string]string{
+	texts := map[string]string{
 		"nested hidden":                "<nav>" + around("<b hidden>", "x", "</b>") + "</nav>",
 		"nested hidden and siblings":   "<nav>" + halves("<b hidden>x</b>", "<b hidden>") + "x" + repeat("</b>"),
 		"hidden in nested menus":       around("<nav><b hidden>x</b>", "x", "</nav>"),
@@ -59,14 +73,11 @@ func TestShownTextTakesLinearTime(t *testing.T) {
 		"tabs":                         repeat("\t"),
 		"cells":                        "a\tb\tc\n" + repeat("a\t\tb\n"),
 		"cells and code":               "a\tb\tc\n" + repeat("a\t\t`b`\n"),
-	} {
-		for _, page := range []string{"<!DOCTYPE html>", "<br>"} {
-			if len(text) > size+size/2 {
-				text = text[:size]
-			}
-			start := time.Now()
-			require.NotPanics(t, func() { stripHTML(page + text); markEmptyColumns(text) })
-			require.Less(t, time.Since(start), 20*time.Second, name)
+	}
+	for name, text := range texts {
+		if len(text) > size+size/2 {
+			texts[name] = text[:size]
 		}
 	}
+	return texts
 }
