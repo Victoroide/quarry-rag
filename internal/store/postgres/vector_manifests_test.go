@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"testing"
@@ -582,6 +583,49 @@ func TestDeletionDrainIsEnforcedWhereCleanupIsClaimed(t *testing.T) {
 			require.Equal(t, attempt.revision, claimed.RevisionID)
 		})
 	}
+}
+
+// switchHostedGeneration makes a new hosted index the active one and resumes writers.
+func switchHostedGeneration(t *testing.T, c *Client, name, index string) {
+	t.Helper()
+	generation := stagingGeneration(name)
+	generation.Store, generation.Target, generation.Host = "pinecone", index, index+"-host"
+	_, err := c.RegisterGeneration(t.Context(), generation)
+	require.NoError(t, err)
+	require.NoError(t, c.FreezeWriters(t.Context(), name))
+	require.NoError(t, c.RecordVerification(t.Context(), name, "digest", json.RawMessage(`{"passed":true}`)))
+	require.NoError(t, c.ActivateGeneration(t.Context(), name, "digest", 0))
+	require.NoError(t, c.ThawWriters(t.Context()))
+}
+
+func TestCleanupIsClaimedOnlyByTheActiveGeneration(t *testing.T) {
+	old := manifestDatabase(t)
+	ctx := t.Context()
+	require.NoError(t, old.PinVectorGeneration(ctx, LegacyGeneration, "pinecone", "old-index", "old-index-host", generationProfile()))
+	switchHostedGeneration(t, old, "g2", "new-index")
+	current := otherConnection(t, old)
+	current.EnableHostedVectorManifests(true)
+	require.NoError(t, current.PinVectorGeneration(ctx, "g2", "pinecone", "new-index", "new-index-host", generationProfile()))
+
+	id := acceptManifested(t, current, "failed on the new index")
+	attempt := startManifestAttempt(t, current, id, "worker")
+	require.NoError(t, current.FailJob(ctx, attempt.job, "stop"))
+	require.NotEmpty(t, cleanupReason(t, current, attempt.revision))
+
+	stale, err := old.ClaimVectorCleanup(ctx, "old instance", time.Minute, 0)
+	require.NoError(t, err)
+	require.Nil(t, stale, "an instance on another index would record a cleanup that it cannot do")
+	require.NotEmpty(t, cleanupReason(t, current, attempt.revision))
+
+	require.NoError(t, current.FreezeWriters(ctx, "g3"))
+	task, err := current.ClaimVectorCleanup(ctx, "current instance", time.Minute, 0)
+	require.NoError(t, err)
+	require.NotNil(t, task, "a freeze alone does not stop the cleanup")
+	require.Equal(t, attempt.revision, task.RevisionID)
+	require.Equal(t, []string{attempt.vectorID}, task.VectorIDs)
+	completed, err := current.CompleteVectorCleanup(ctx, *task)
+	require.NoError(t, err)
+	require.True(t, completed)
 }
 
 func TestActivationSupersedesAnActiveRevision(t *testing.T) {

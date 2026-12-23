@@ -165,15 +165,21 @@ func (c *Client) listManifests(ctx context.Context, docID domain.DocumentID, inc
 // ClaimVectorCleanup leases one ready tombstone for bounded sweeping. A tombstone
 // becomes claimable only after drain has passed since its revision was retired,
 // so every retirement path honors the same window, whichever node retired it.
+// Only a client of the active generation gets one: another index does not hold
+// the vectors, so its sweep would drop the record and leave them in place. A
+// writer freeze does not stop the sweep.
 func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, drain time.Duration) (*domain.VectorCleanupTask, error) {
 	var task domain.VectorCleanupTask
 	var docID string
 	var lastErr *string
 	err := c.Pool.QueryRow(ctx, `
-		WITH ready AS (
+		WITH serving AS MATERIALIZED (
+			SELECT 1 FROM `+c.prefix+`vector_writer_state() WHERE active = $4
+		), ready AS (
 			SELECT c.revision_id
 			FROM hosted_vector_cleanups c
-			WHERE c.retired_at + make_interval(secs => $3) <= clock_timestamp()
+			WHERE EXISTS (SELECT 1 FROM serving)
+			  AND c.retired_at + make_interval(secs => $3) <= clock_timestamp()
 			  AND c.next_attempt_at <= clock_timestamp()
 			  AND c.state IN ('pending', 'verifying', 'unresolved')
 			  AND (c.lease_until IS NULL OR c.lease_until < clock_timestamp())
@@ -208,7 +214,7 @@ func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, dr
 		          c.next_offset, c.state, c.attempts, c.convergence_checks,
 		          c.last_error, c.lease_owner, c.lease_token::text,
 		          c.next_attempt_at, c.retired_at, c.reason`,
-		owner, lease.Seconds(), max(drain, 0).Seconds()).
+		owner, lease.Seconds(), max(drain, 0).Seconds(), c.servingPin().generation).
 		Scan(&task.RevisionID, &docID, &task.Incarnation,
 			&task.Collection, &task.VectorNamespace, &task.IDPrefix, &task.VectorIDs,
 			&task.NextOffset, &task.State, &task.Attempts, &task.ConvergenceChecks,
