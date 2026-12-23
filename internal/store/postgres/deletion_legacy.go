@@ -185,7 +185,7 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 		FROM documents WHERE id=$1 AND status<>'deleting' FOR UPDATE`, string(id)).
 		Scan(&target.Incarnation, &state, &target.SourceKey, &target.ScopedVectors, &pending, &liveClaim, &uncertain)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return target, domain.ErrDocumentNotFound
+		return l.resumeRemovedDocument(ctx, tx, id, spec)
 	}
 	if err != nil {
 		return target, err
@@ -227,8 +227,10 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 		}
 	}
 	// Document-wide hosted effects of older writers cannot be proved settled, so
-	// that identity stays held after an acknowledged request.
-	held := mode == legacyVectors || uncertain
+	// that identity stays held after an acknowledged request. Vectors of this
+	// database go with the row, so an earlier unknown result cannot outlive it.
+	target.LocalVectors = mode == localVectors
+	held := mode == legacyVectors || (uncertain && !target.LocalVectors)
 	var recorded recordedReservation
 	err = tx.QueryRow(ctx, `SELECT kind,incarnation::text,finalized,vector_mode,vector_index,source_bucket,source_key,memory_owner::text,
 		COALESCE(claim_until>clock_timestamp(),FALSE) FROM document_deletions WHERE document_id=$1 FOR UPDATE`, string(id)).
@@ -251,10 +253,6 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 		case !sameValue(recorded.index, index) || !sameValue(recorded.bucket, bucket) || !sameValue(recorded.sourceKey, target.SourceKey):
 			return target, domain.ErrDeletionTargetMismatch
 		}
-	}
-	if mode == localVectors {
-		// Settling an expired mutation above can change the document in this transaction.
-		return target, commitWriterSQL(ctx, tx)
 	}
 	target.Claim = uuid.NewString()
 	remaining := time.Until(legacyDeadline(ctx))
@@ -282,6 +280,44 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 	if tag.RowsAffected() != 1 {
 		// Another cleanup owns the reservation, or an operator holds this identity.
 		return target, domain.ErrDeletionBusy
+	}
+	return target, commitWriterSQL(ctx, tx)
+}
+
+// resumeRemovedDocument takes over the reservation of a document whose row is
+// already gone. Only a server that does not know reservations for vectors in
+// this database leaves one, because it removes the row and not the receipt.
+func (l *legacyDeletion) resumeRemovedDocument(ctx context.Context, tx pgx.Tx, id domain.DocumentID, spec domain.LegacyDeletionSpec) (domain.LegacyDeletionTarget, error) {
+	target := domain.LegacyDeletionTarget{LocalVectors: true}
+	if spec.Hosted || spec.Memory {
+		return target, domain.ErrDocumentNotFound
+	}
+	var bucket *string
+	var claimed bool
+	err := tx.QueryRow(ctx, `SELECT incarnation::text,source_key,source_bucket,COALESCE(claim_until>clock_timestamp(),FALSE)
+		FROM document_deletions r WHERE document_id=$1 AND kind='legacy_reservation' AND vector_mode=$2 AND NOT finalized
+		AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id=r.document_id) FOR UPDATE`, string(id), localVectors).
+		Scan(&target.Incarnation, &target.SourceKey, &bucket, &claimed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return target, domain.ErrDocumentNotFound
+	case err != nil:
+		return target, fmt.Errorf("read legacy cleanup reservation: %w", err)
+	case claimed:
+		return target, domain.ErrDeletionBusy
+	case target.SourceKey != nil && !spec.SourceAvailable:
+		return target, domain.ErrFileStorageUnavailable
+	case target.SourceKey != nil && !sameValue(bucket, nullable(spec.SourceBucket)):
+		return target, domain.ErrDeletionTargetMismatch
+	}
+	remaining := time.Until(legacyDeadline(ctx))
+	if remaining <= 0 {
+		return target, context.DeadlineExceeded
+	}
+	target.Claim = uuid.NewString()
+	if _, err = tx.Exec(ctx, `UPDATE document_deletions SET claim=$2,claim_until=clock_timestamp()+make_interval(secs=>$3)
+		WHERE document_id=$1`, string(id), target.Claim, remaining.Seconds()); err != nil {
+		return target, fmt.Errorf("reserve legacy cleanup: %w", err)
 	}
 	return target, commitWriterSQL(ctx, tx)
 }
@@ -329,9 +365,6 @@ func legacyDeadline(ctx context.Context) time.Time {
 
 // NoteLegacyUncertain records that some attempt may have reached a provider.
 func (l *legacyDeletion) NoteLegacyUncertain(ctx context.Context, id domain.DocumentID, target domain.LegacyDeletionTarget) error {
-	if target.Claim == "" {
-		return nil
-	}
 	tag, err := l.exec(ctx, `UPDATE document_deletions SET held=TRUE
 		WHERE document_id=$1 AND incarnation=$2 AND claim=$3 AND NOT finalized`, string(id), target.Incarnation, target.Claim)
 	if err == nil && tag.RowsAffected() != 1 {
@@ -340,19 +373,22 @@ func (l *legacyDeletion) NoteLegacyUncertain(ctx context.Context, id domain.Docu
 	return err
 }
 
-// RetireLegacyDocument removes the observed row while its reservation, if any,
-// still belongs to this cleanup. The reservation stays unfinished until the
-// last external effect has returned.
+// RetireLegacyDocument removes the observed row while its reservation still
+// belongs to this cleanup. The reservation stays unfinished until the last
+// external effect has returned, unless the vectors go with the row.
 func (l *legacyDeletion) RetireLegacyDocument(ctx context.Context, id domain.DocumentID, target domain.LegacyDeletionTarget) error {
 	if l.conn == nil {
 		return errors.New("postgres: legacy deletion session was lost")
+	}
+	if target.LocalVectors {
+		return l.retireLocalDocument(ctx, id, target)
 	}
 	var retired bool
 	err := l.conn.QueryRow(ctx, `WITH removed AS (
 			DELETE FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting'
 			AND (scoped_vectors OR NOT vector_mutation_pending)
-			AND ($3::text='' OR EXISTS (SELECT 1 FROM document_deletions r WHERE r.document_id=$1 AND r.incarnation=$2
-				AND r.claim=NULLIF($3,'')::uuid AND NOT r.finalized))
+			AND EXISTS (SELECT 1 FROM document_deletions r WHERE r.document_id=$1 AND r.incarnation=$2
+				AND r.claim=$3 AND NOT r.finalized)
 			RETURNING id
 		) SELECT EXISTS(SELECT 1 FROM removed)`, string(id), target.Incarnation, target.Claim).Scan(&retired)
 	if err != nil {
@@ -364,12 +400,45 @@ func (l *legacyDeletion) RetireLegacyDocument(ctx context.Context, id domain.Doc
 	return nil
 }
 
+// retireLocalDocument removes the row and finishes the reservation in one
+// commit, so a server that stops leaves either both or none. A row that is
+// already gone was removed by a server that does not know the reservation.
+func (l *legacyDeletion) retireLocalDocument(ctx context.Context, id domain.DocumentID, target domain.LegacyDeletionTarget) error {
+	tx, err := beginSession(ctx, l.conn, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer l.rollbackReservation(ctx, tx)
+	if _, err = tx.Exec(ctx, `DELETE FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting'
+		AND (scoped_vectors OR NOT vector_mutation_pending)`, string(id), target.Incarnation); err != nil {
+		return observeWriterSQL(ctx, err)
+	}
+	var live bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1)`, string(id)).Scan(&live); err != nil {
+		return observeWriterSQL(ctx, err)
+	}
+	if live {
+		return domain.ErrLiveVectorMutation
+	}
+	tag, err := tx.Exec(ctx, `UPDATE document_deletions SET finalized=TRUE,step=$4,claim=NULL,claim_until=NULL,
+		source_key=CASE WHEN held THEN source_key END
+		WHERE document_id=$1 AND incarnation=$2 AND claim=$3 AND kind='legacy_reservation' AND NOT finalized`,
+		string(id), target.Incarnation, target.Claim, stepDone)
+	if err != nil {
+		return observeWriterSQL(ctx, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrDeletionBusy
+	}
+	return commitWriterSQL(ctx, tx)
+}
+
 // CompleteLegacyDeletion finishes the reservation after the last external
 // effect returned. It runs on a fresh connection when the guarded session is
 // gone, because only the cleanup that made the effect can record its end.
 func (l *legacyDeletion) CompleteLegacyDeletion(ctx context.Context, id domain.DocumentID, target domain.LegacyDeletionTarget, uncertain bool) error {
-	if target.Claim == "" {
-		return nil
+	if target.LocalVectors {
+		return nil // The commit that removed the row finished it.
 	}
 	tag, err := l.exec(ctx, `UPDATE document_deletions SET finalized=TRUE,step=$5,held=held OR $4,
 		source_key=CASE WHEN held OR $4 THEN source_key ELSE NULL END,claim=NULL,claim_until=NULL
@@ -387,9 +456,29 @@ func (l *legacyDeletion) CompleteLegacyDeletion(ctx context.Context, id domain.D
 
 // AbandonLegacyDeletion releases the claim so that a retry can resume.
 func (l *legacyDeletion) AbandonLegacyDeletion(ctx context.Context, id domain.DocumentID, target domain.LegacyDeletionTarget) {
-	if target.Claim == "" {
-		return
-	}
 	_, _ = l.exec(ctx, `UPDATE document_deletions SET claim=NULL,claim_until=NULL
 		WHERE document_id=$1 AND claim=$2 AND NOT finalized`, string(id), target.Claim)
+}
+
+// UnfinishedLocalDeletions lists the ID-only deletions of documents with their
+// vectors in this database that have not finished, with the time for which a
+// running cleanup may still own each of them.
+func (c *Client) UnfinishedLocalDeletions(ctx context.Context) ([]domain.UnfinishedDeletion, error) {
+	rows, err := c.Pool.Query(ctx, `SELECT document_id::text,
+		GREATEST(COALESCE(EXTRACT(EPOCH FROM claim_until-clock_timestamp()),0),0)::float8
+		FROM document_deletions WHERE kind='legacy_reservation' AND vector_mode=$1 AND NOT finalized
+		ORDER BY document_id`, localVectors)
+	if err != nil {
+		return nil, fmt.Errorf("list unfinished deletions: %w", err)
+	}
+	unfinished, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.UnfinishedDeletion, error) {
+		var id string
+		var seconds float64
+		scanErr := row.Scan(&id, &seconds)
+		return domain.UnfinishedDeletion{ID: domain.DocumentID(id), ClaimedFor: time.Duration(seconds * float64(time.Second))}, scanErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list unfinished deletions: %w", err)
+	}
+	return unfinished, nil
 }
