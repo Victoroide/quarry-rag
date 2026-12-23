@@ -162,6 +162,10 @@ type LegacyDeletionSpec struct {
 	VectorIndex  string
 	// MemoryOwner identifies the process-local index that holds the vectors.
 	MemoryOwner string
+	// Resume names the lifetime whose open reservation is continued. A document
+	// that was stored later under the same ID is then not found. Empty addresses
+	// the live document.
+	Resume string
 }
 
 // LegacyDeletionTarget is the document lifetime observed under its row lock.
@@ -181,6 +185,8 @@ type LegacyDeletionTarget struct {
 // UnfinishedDeletion is an ID-only deletion whose reservation is still open.
 type UnfinishedDeletion struct {
 	ID DocumentID
+	// Incarnation is the document lifetime that the deletion was asked for.
+	Incarnation string
 	// ClaimedFor is the time for which a running cleanup may still own it.
 	ClaimedFor time.Duration
 }

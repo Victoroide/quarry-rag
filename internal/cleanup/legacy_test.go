@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/store/memory"
@@ -343,4 +344,46 @@ func TestOperationsCarryTheMemoryOwner(t *testing.T) {
 	ops := operations(index, nil, Targets{InMemory: true, Memory: index})
 	require.Equal(t, index.MemoryOwner(), ops.MemoryOwner)
 	require.Empty(t, operations(nil, nil, Targets{}).MemoryOwner)
+}
+
+// openDeletions is a store whose earlier server left deletions open.
+type openDeletions struct {
+	*legacyGuard
+	open  []domain.UnfinishedDeletion
+	lists int
+}
+
+func (s *openDeletions) UnfinishedLocalDeletions(context.Context) ([]domain.UnfinishedDeletion, error) {
+	s.lists++
+	return slices.Clone(s.open), nil
+}
+
+func (*openDeletions) RunWriterOperation(ctx context.Context, _ domain.WriterOperationKind, _ string, work func(context.Context) error) error {
+	return work(ctx)
+}
+
+func TestResumeOfOpenDeletions(t *testing.T) {
+	log, _, guard := newLegacy(domain.LegacyDeletionTarget{Incarnation: uuid.NewString(), LocalVectors: true, Claim: uuid.NewString()})
+	local := transactionalVectors{&legacyVectorsDouble{log: log}}
+	store := &openDeletions{legacyGuard: guard, open: []domain.UnfinishedDeletion{
+		{ID: domain.DocumentID(uuid.NewString()), Incarnation: uuid.NewString()}, {ID: domain.DocumentID(uuid.NewString()), Incarnation: uuid.NewString()},
+	}}
+
+	require.NoError(t, ResumeLocalDeletions(t.Context(), store, local.legacyVectorsDouble, nil, Targets{}))
+	require.Zero(t, store.lists, "another vector store continues its deletions itself")
+
+	require.NoError(t, ResumeLocalDeletions(t.Context(), store, local, nil, Targets{}))
+	require.Equal(t, 2, countOf(log.all(), "retire"))
+	require.Equal(t, store.open[1].Incarnation, guard.store.spec.Resume, "only the lifetime of the receipt is removed")
+	require.NoError(t, RemoveLegacy(t.Context(), store, local, nil, Targets{}, store.open[1].ID))
+	require.Empty(t, guard.store.spec.Resume, "a request addresses the live document")
+
+	guard.activated = true
+	require.NoError(t, ResumeLocalDeletions(t.Context(), store, local, nil, Targets{}))
+	require.Equal(t, 3, countOf(log.all(), "retire"), "a qualified request takes an activated database over")
+
+	store.open = []domain.UnfinishedDeletion{{ID: store.open[0].ID, ClaimedFor: time.Hour}}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, ResumeLocalDeletions(ctx, store, local, nil, Targets{}), context.DeadlineExceeded, "a shutdown ends the wait for a live claim")
 }

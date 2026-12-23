@@ -190,6 +190,10 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 	if err != nil {
 		return target, err
 	}
+	if spec.Resume != "" && spec.Resume != target.Incarnation {
+		// The deletion was finished, and the ID belongs to a newer document.
+		return target, domain.ErrDocumentNotFound
+	}
 	if target.SourceKey != nil && !spec.SourceAvailable {
 		return target, domain.ErrFileStorageUnavailable
 	}
@@ -254,6 +258,9 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 			return target, domain.ErrDeletionTargetMismatch
 		}
 	}
+	if spec.Resume != "" && !recorded.resumable(target.Incarnation) {
+		return target, domain.ErrDocumentNotFound
+	}
 	target.Claim = uuid.NewString()
 	remaining := time.Until(legacyDeadline(ctx))
 	if remaining <= 0 {
@@ -296,7 +303,8 @@ func (l *legacyDeletion) resumeRemovedDocument(ctx context.Context, tx pgx.Tx, i
 	var claimed bool
 	err := tx.QueryRow(ctx, `SELECT incarnation::text,source_key,source_bucket,COALESCE(claim_until>clock_timestamp(),FALSE)
 		FROM document_deletions r WHERE document_id=$1 AND kind='legacy_reservation' AND vector_mode=$2 AND NOT finalized
-		AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id=r.document_id) FOR UPDATE`, string(id), localVectors).
+		AND ($3='' OR incarnation::text=$3)
+		AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id=r.document_id) FOR UPDATE`, string(id), localVectors, spec.Resume).
 		Scan(&target.Incarnation, &target.SourceKey, &bucket, &claimed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -460,11 +468,28 @@ func (l *legacyDeletion) AbandonLegacyDeletion(ctx context.Context, id domain.Do
 		WHERE document_id=$1 AND claim=$2 AND NOT finalized`, string(id), target.Claim)
 }
 
+// localDeletionOpen reports whether a server start will still remove the live
+// document, so that an upload of the same content is not answered as stored.
+func (c *Client) localDeletionOpen(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	if c.vectorDimensions.Load() == 0 {
+		return false, nil // Only a server with its vectors in this database removes it.
+	}
+	// The predicate needs no right on the receipts, which a login that only
+	// ingests can lack.
+	var open bool
+	if err := tx.QueryRow(ctx, `SELECT document_deletion_reserved($1) AND NOT document_deletion_active()`, id).Scan(&open); err != nil || !open {
+		return false, err
+	}
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM document_deletions
+		WHERE document_id=$1 AND kind='legacy_reservation' AND vector_mode=$2 AND NOT finalized)`, id, localVectors).Scan(&open)
+	return open, err
+}
+
 // UnfinishedLocalDeletions lists the ID-only deletions of documents with their
 // vectors in this database that have not finished, with the time for which a
 // running cleanup may still own each of them.
 func (c *Client) UnfinishedLocalDeletions(ctx context.Context) ([]domain.UnfinishedDeletion, error) {
-	rows, err := c.Pool.Query(ctx, `SELECT document_id::text,
+	rows, err := c.Pool.Query(ctx, `SELECT document_id::text,incarnation::text,
 		GREATEST(COALESCE(EXTRACT(EPOCH FROM claim_until-clock_timestamp()),0),0)::float8
 		FROM document_deletions WHERE kind='legacy_reservation' AND vector_mode=$1 AND NOT finalized
 		ORDER BY document_id`, localVectors)
@@ -472,10 +497,10 @@ func (c *Client) UnfinishedLocalDeletions(ctx context.Context) ([]domain.Unfinis
 		return nil, fmt.Errorf("list unfinished deletions: %w", err)
 	}
 	unfinished, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.UnfinishedDeletion, error) {
-		var id string
+		var id, incarnation string
 		var seconds float64
-		scanErr := row.Scan(&id, &seconds)
-		return domain.UnfinishedDeletion{ID: domain.DocumentID(id), ClaimedFor: time.Duration(seconds * float64(time.Second))}, scanErr
+		scanErr := row.Scan(&id, &incarnation, &seconds)
+		return domain.UnfinishedDeletion{ID: domain.DocumentID(id), Incarnation: incarnation, ClaimedFor: time.Duration(seconds * float64(time.Second))}, scanErr
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list unfinished deletions: %w", err)

@@ -22,6 +22,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/citationsupport"
+	"github.com/Victoroide/quarry-rag/internal/cleanup"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embedder"
@@ -291,6 +292,11 @@ func runServer(ctx context.Context) (fatalStage, error) {
 			slog.ErrorContext(shutdownCtx, "worker shutdown", "error", tracing.ErrorForTelemetry(shutdownCtx, shutdownErr))
 		}
 	}()
+	var originals cleanup.ObjectDeleter
+	if s3Client != nil {
+		originals = s3Client
+	}
+	defer resumeDeletions(ctx, pgClient, vecDeleter, originals, cleanup.Targets{SourceBucket: cfg.S3Bucket})()
 	if cfg.HostedVectorManifest && cfg.HostedVectorSweepInterval > 0 {
 		if checker, ok := vectorStore.(domain.VectorPresenceChecker); ok {
 			sweeper := worker.NewSweeper(pgClient, checker, worker.SweepOptions{
