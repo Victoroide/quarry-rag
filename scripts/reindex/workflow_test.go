@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -29,12 +30,21 @@ import (
 type stores struct {
 	pg      *pgstore.Client
 	indexes map[string]*pcstore.MemoryIndex
-	opened  int
+	// dims holds the vector length of the indexes that do not have testDims.
+	dims   map[string]int
+	opened int
+}
+
+func (s *stores) length(name string) int {
+	if dims, ok := s.dims[name]; ok {
+		return dims
+	}
+	return testDims
 }
 
 func (s *stores) index(name string) *pcstore.MemoryIndex {
 	if s.indexes[name] == nil {
-		s.indexes[name] = pcstore.NewMemoryIndex(testDims)
+		s.indexes[name] = pcstore.NewMemoryIndex(s.length(name))
 	}
 	return s.indexes[name]
 }
@@ -52,7 +62,12 @@ func (s *stores) open(ctx context.Context, spec targetSpec) (target vectorTarget
 		}
 		return store, func() {}, "", err
 	case "pinecone":
-		return pineconeStore{pcstore.NewClientForIndex(s.index(spec.Target), testConfig(), spec.Target+"-host")}, func() {}, spec.Target + "-host", nil
+		cfg := testConfig()
+		cfg.EmbeddingDimensions = s.length(spec.Target)
+		if spec.Dimensions != cfg.EmbeddingDimensions {
+			return nil, nil, "", errors.Join(pgstore.ErrGenerationDrift, &pcstore.IndexDimensionError{Stored: cfg.EmbeddingDimensions, Configured: spec.Dimensions})
+		}
+		return pineconeStore{pcstore.NewClientForIndex(s.index(spec.Target), cfg, spec.Target+"-host")}, func() {}, spec.Target + "-host", nil
 	}
 	return nil, nil, "", fmt.Errorf("unsupported store %q", spec.Store)
 }

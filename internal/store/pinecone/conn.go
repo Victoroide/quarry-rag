@@ -24,6 +24,19 @@ var ErrMetadataTooLarge = errors.New("pinecone: record metadata exceeds 40960 by
 // ErrIndexShape marks a target with incompatible dimensions or distance metric.
 var ErrIndexShape = errors.New("pinecone: index shape does not match configuration")
 
+// IndexDimensionError reports an index of another dimension than configured. It
+// matches ErrIndexShape.
+type IndexDimensionError struct {
+	Stored     int
+	Configured int
+}
+
+func (e *IndexDimensionError) Error() string {
+	return fmt.Sprintf("%s: index dimension %d does not match EMBEDDING_DIMENSIONS %d", ErrIndexShape, e.Stored, e.Configured)
+}
+
+func (e *IndexDimensionError) Unwrap() error { return ErrIndexShape }
+
 type indexConn interface {
 	UpsertVectors(context.Context, []*pinecone.Vector) (uint32, error)
 	QueryByVectorValues(context.Context, *pinecone.QueryByVectorValuesRequest) (*pinecone.QueryVectorsResponse, error)
@@ -262,7 +275,7 @@ func validateIndex(idx *pinecone.Index, cfg *config.Config) error {
 		return errors.New("pinecone: missing index dimension")
 	}
 	if int64(*idx.Dimension) != int64(cfg.EmbeddingDimensions) {
-		return fmt.Errorf("%w: index dimension %d does not match EMBEDDING_DIMENSIONS %d", ErrIndexShape, *idx.Dimension, cfg.EmbeddingDimensions)
+		return &IndexDimensionError{Stored: int(*idx.Dimension), Configured: cfg.EmbeddingDimensions}
 	}
 	if idx.Metric != pinecone.Cosine {
 		return fmt.Errorf("%w: index metric must be cosine, got %q", ErrIndexShape, idx.Metric)
