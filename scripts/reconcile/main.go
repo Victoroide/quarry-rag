@@ -581,12 +581,11 @@ func lookupDocuments(ctx context.Context, pg *pgstore.Client, ids []string) (map
 	rows, err := pg.Pool.Query(ctx, `SELECT d.id::text, d.status,
         EXISTS (SELECT 1 FROM ingest_jobs j WHERE j.document_id = d.id),
         COALESCE(r.active_revision_id::text, ''),
-        CASE WHEN p.known THEN COALESCE(d.incarnation, d.id)::text ELSE '' END,
-        CASE WHEN p.known THEN d.vector_attempt::text ELSE '' END
+        CASE WHEN p.settled THEN COALESCE(d.incarnation, d.id)::text ELSE '' END,
+        CASE WHEN p.settled AND d.scoped_vectors THEN COALESCE(d.vector_attempt::text, '') ELSE '' END
         FROM documents d
         LEFT JOIN hosted_vector_revisions r ON r.document_id = d.id
-        CROSS JOIN LATERAL (SELECT d.status = 'completed' AND d.scoped_vectors
-            AND d.vector_attempt IS NOT NULL AND NOT d.vector_mutation_pending AS known) p
+        CROSS JOIN LATERAL (SELECT d.status = 'completed' AND NOT d.vector_mutation_pending AS settled) p
         WHERE d.id = ANY($1::uuid[])`, canonical)
 	if err != nil {
 		if !isUndefinedTable(err) {

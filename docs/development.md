@@ -367,8 +367,8 @@ make reconcile ARGS="-limit=10000 -page=100"
 
 Output JSON reports `orphan_vectors`, `orphan_namespaces` and up to 20 sample IDs prefixed with `vector:`, `namespace:` or `retired:`. Vector counts cover the default namespace:
 
-- **Selected**: Vectors with missing/invalid `doc_id`, missing document row, or `failed` document with no `ingest_jobs` row; vectors of an earlier ingestion attempt of a completed document, by their `vector_attempt` tag; and UUID-named legacy namespaces with no document row (other namespace names are ignored).
-- **Preserved**: Retryable failures, processing documents, and vectors tagged with an active, writing or cleanup-tracked `revision_id` are preserved until revision cleanup finishes. This holds even if the document row was deleted or reused.
+- **Selected**: Vectors with missing/invalid `doc_id`, missing document row, or `failed` document with no `ingest_jobs` row; for a completed document without an `ingest_jobs` row or a pending vector change, vectors of an earlier ingestion attempt (`vector_attempt` tag) and of a deleted document that had the same ID (`document_revision` tag); and UUID-named legacy namespaces with no document row (other namespace names are ignored).
+- **Preserved**: Retryable failures, processing documents, and vectors tagged with an active, writing or cleanup-tracked `revision_id` are preserved until revision cleanup finishes. This holds even if the document row was deleted or reused. When an ID is used again, vectors with neither a valid `document_revision` nor a `revision_id` tag stay, because nothing shows which document they belong to.
 - **Retired revisions**: Reported as `retired_revisions` and `retired_vectors` (`retired:` samples). Revisions with post-delete verification residue count in `unresolved_revisions` and `unresolved_vectors` (recorded IDs). With `-apply`, `swept_revisions` and `swept_vectors` report completed cleanups and `sweep_error` carries the last deferred residue or provider failure without stopping the orphan scan or hiding the report; claim or database failures exit nonzero.
 
 Bounds and fetch behavior:
