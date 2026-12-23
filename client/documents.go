@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"iter"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,6 +24,17 @@ type ListOptions struct {
 	// refused with a 400 *APIError. A page ends once its metadata reaches 8 MiB,
 	// so it can hold fewer documents than Limit; follow NextAfter until it is nil.
 	IncludeMetadata bool
+	// IncludeExtraction requests the version of the extraction rules.
+	IncludeExtraction bool
+}
+
+// DocumentExtraction tells which extraction rules produced a document's text and
+// chunks. Version is nil until completion, and for a document that a release
+// without numbered rules processed. Outdated is true for a completed document
+// whose Version is nil or below the current rules of its file type.
+type DocumentExtraction struct {
+	Version  *int `json:"version"`
+	Outdated bool `json:"outdated"`
 }
 
 // DocumentSummary describes a document and its collection without its content.
@@ -48,6 +60,8 @@ type DocumentSummary struct {
 	// is nil when not requested or omitted by an older server, and an empty
 	// non-nil map when requested and nothing is stored.
 	Metadata map[string]any `json:"metadata,omitzero"`
+	// Extraction is nil when not requested or omitted by an older server.
+	Extraction *DocumentExtraction `json:"extraction,omitempty"`
 }
 
 // DocumentPage contains ordered document summaries and an optional continuation cursor.
@@ -86,7 +100,7 @@ type FileURL struct {
 // ListDocuments retrieves one page of document summaries.
 func (c *Client) ListDocuments(ctx context.Context, opts ListOptions) (*DocumentPage, error) {
 	var response DocumentPage
-	if err := c.listDocuments(ctx, opts, false, &response); err != nil {
+	if err := c.listDocuments(ctx, opts, false, false, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
@@ -95,13 +109,57 @@ func (c *Client) ListDocuments(ctx context.Context, opts ListOptions) (*Document
 // ListDocumentsWithIncarnation retrieves one page with each document's incarnation.
 func (c *Client) ListDocumentsWithIncarnation(ctx context.Context, opts ListOptions) (*DocumentIncarnationPage, error) {
 	var response DocumentIncarnationPage
-	if err := c.listDocuments(ctx, opts, true, &response); err != nil {
+	if err := c.listDocuments(ctx, opts, true, false, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
 }
 
-func (c *Client) listDocuments(ctx context.Context, opts ListOptions, includeIncarnation bool, response any) error {
+// OutdatedDocuments yields, in ascending ID order, the completed documents that
+// older extraction rules than the current ones produced, with their incarnations.
+// Limit counts the documents that one request examines, not those it returns, so
+// the iterator follows the pages until the server reports the last one. A zero
+// Limit uses the largest page: 1000, or 100 with IncludeMetadata. An error ends the
+// iteration; to continue after it, set After to the last document received. A
+// server without this filter is reported as an error, because it lists every document.
+func (c *Client) OutdatedDocuments(ctx context.Context, opts ListOptions) iter.Seq2[DocumentIncarnationSummary, error] {
+	if opts.Limit == 0 {
+		opts.Limit = 1000
+		if opts.IncludeMetadata {
+			opts.Limit = 100
+		}
+	}
+	opts.IncludeExtraction = true
+	return func(yield func(DocumentIncarnationSummary, error) bool) {
+		opts := opts
+		for {
+			var page DocumentIncarnationPage
+			if err := c.listDocuments(ctx, opts, true, true, &page); err != nil {
+				yield(DocumentIncarnationSummary{}, err)
+				return
+			}
+			for _, doc := range page.Documents {
+				if doc.Extraction == nil || !doc.Extraction.Outdated {
+					yield(DocumentIncarnationSummary{}, errors.New("client: the server does not support the filter for outdated documents"))
+					return
+				}
+				if !yield(doc, nil) {
+					return
+				}
+			}
+			if page.NextAfter == nil {
+				return
+			}
+			if *page.NextAfter == opts.After {
+				yield(DocumentIncarnationSummary{}, errors.New("client: the document listing does not advance"))
+				return
+			}
+			opts.After = *page.NextAfter
+		}
+	}
+}
+
+func (c *Client) listDocuments(ctx context.Context, opts ListOptions, includeIncarnation, outdatedOnly bool, response any) error {
 	if opts.Limit == 0 {
 		opts.Limit = 100
 	}
@@ -123,6 +181,12 @@ func (c *Client) listDocuments(ctx context.Context, opts ListOptions, includeInc
 	}
 	if opts.IncludeMetadata {
 		query.Set("include_metadata", "true")
+	}
+	if opts.IncludeExtraction {
+		query.Set("include_extraction", "true")
+	}
+	if outdatedOnly {
+		query.Set("outdated_extraction", "true")
 	}
 	return c.documentRequest(ctx, "/documents?"+query.Encode(), response)
 }
@@ -162,6 +226,7 @@ type DocumentOptions struct {
 	IncludeIndexVisibility bool
 	IncludePDFCoverage     bool
 	IncludeMetadata        bool
+	IncludeExtraction      bool
 }
 
 // GetDocumentWithOptions retrieves the status summary with any combination of
@@ -180,6 +245,9 @@ func (c *Client) GetDocumentWithOptions(ctx context.Context, id string, opts Doc
 	}
 	if opts.IncludeMetadata {
 		projections = append(projections, "include_metadata")
+	}
+	if opts.IncludeExtraction {
+		projections = append(projections, "include_extraction")
 	}
 	return c.getDocumentWithIncarnation(ctx, id, projections...)
 }
