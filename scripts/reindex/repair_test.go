@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pcstore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/google/uuid"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -25,6 +27,87 @@ func requireNoPendingWrite(t *testing.T, f *fixture, generation string) {
 	require.NoError(t, err)
 	require.NotNil(t, row)
 	require.False(t, row.PendingWrite, "a refused write leaves nothing to confirm")
+}
+
+// switchToNewModel stages g2 with another model, makes it active and returns the
+// options that stage the old target again under its freeze. liveStore holds the
+// old target.
+func switchToNewModel(t *testing.T, h *harness, liveStore string) options {
+	t.Helper()
+	ctx, f := t.Context(), h.f
+	h.attestSource()
+	report := h.stagePinecone("g2", "quarry-g2", newModel, f.completedChunks())
+	require.Equal(t, true, report["complete"])
+	require.NoError(t, f.pg.FreezeWriters(ctx, "g2"))
+	require.NoError(t, f.pg.RecordVerification(ctx, "g2", "digest", json.RawMessage(`{}`)))
+	require.NoError(t, f.pg.ActivateGeneration(ctx, "g2", "digest", 0))
+	require.NoError(t, f.pg.ThawWriters(ctx))
+	h.deps.cfg.VectorStore, h.deps.cfg.PineconeIndexName, h.deps.cfg.VectorGeneration = "pinecone", "quarry-g2", "g2"
+	h.deps.cfg.OpenAIEmbeddingModel = newModel
+	f.pg.SetVectorGeneration("g2")
+	h.embed = nil // Count only the calls made for the way back.
+
+	back := options{Generation: "legacy", TargetStore: liveStore, Apply: true, Profile: h.profileFile("back.json", testProfile(sourceModel))}
+	if liveStore == "pinecone" {
+		back.TargetIndex = "quarry"
+	}
+	return back
+}
+
+// ingestWhileActive adds a document whose vectors only the active g2 receives.
+func ingestWhileActive(t *testing.T, h *harness, d docSpec) {
+	t.Helper()
+	chunks := insertDoc(t, h.f.pg, d)
+	h.f.docs = append(h.f.docs, d)
+	h.f.chunks[d.ID] = chunks
+	require.NoError(t, pcstore.NewClientForIndex(h.stores.index("quarry-g2"), testConfig(), "").Upsert(t.Context(), "", sourceChunks(d, chunks, newModel)))
+}
+
+func (h *harness) oldTarget(liveStore string) vectorTarget {
+	if liveStore == "pinecone" {
+		return pineconeStore{pcstore.NewClientForIndex(h.stores.index("quarry"), testConfig(), "")}
+	}
+	return h.f.legacy
+}
+
+func TestSwitchBackEmbedsOnlyTheChunksTheOldTargetLacks(t *testing.T) {
+	for _, liveStore := range []string{"postgres", "pinecone"} {
+		t.Run(liveStore, func(t *testing.T) {
+			f := newFixture(t)
+			h := newHarness(t, f, liveStore)
+			back := switchToNewModel(t, h, liveStore)
+			held := f.completedChunks()
+			ingestWhileActive(t, h, newDoc("alpha", "note", "Written after the switch to the new model."))
+			require.NoError(t, f.pg.FreezeWriters(t.Context(), "legacy"))
+
+			back.MaxEmbedCalls = 1
+			report, err := h.run(back)
+			require.NoError(t, err)
+			require.Equal(t, true, report["complete"], "%v", report)
+			require.EqualValues(t, held, report["copied_chunks"])
+			require.EqualValues(t, 1, report["embedded_chunks"])
+			require.Equal(t, 1, h.embedCalls())
+			requireTargetMatches(t, f.pg, h.oldTarget(liveStore), sourceModel)
+		})
+	}
+}
+
+func TestSwitchBackReusesTaggedDocuments(t *testing.T) {
+	for _, liveStore := range []string{"postgres", "pinecone"} {
+		t.Run(liveStore, func(t *testing.T) {
+			f := newFixture(t)
+			f.add(t, newTaggedDoc("alpha", "note", "A tagged document of the old target.", "Its second chunk."))
+			h := newHarness(t, f, liveStore)
+			back := switchToNewModel(t, h, liveStore)
+			require.NoError(t, f.pg.FreezeWriters(t.Context(), "legacy"))
+
+			report, err := h.run(back)
+			require.NoError(t, err)
+			require.Equal(t, true, report["complete"], "each store has its own keys for tagged documents: %v", report)
+			require.EqualValues(t, f.completedChunks(), report["copied_chunks"])
+			require.Zero(t, h.embedCalls())
+		})
+	}
 }
 
 func TestDocumentDeletedDuringStagingIsSkipped(t *testing.T) {
@@ -156,6 +239,92 @@ func TestOldKeysCountInTheLimitBeforeAnythingIsEmbedded(t *testing.T) {
 	})
 }
 
+func TestSwitchBackEmbedsRecordsItCannotTrust(t *testing.T) {
+	f := newFixture(t)
+	h := newHarness(t, f, "pinecone")
+	index := h.stores.index("quarry")
+	doc := f.docs[0]
+	key := func(i int) string { return string(f.chunks[doc.ID][i].ID) }
+	back := switchToNewModel(t, h, "pinecone")
+	updateHostedRecord(t, index, key(0), func(record *pinecone.Vector) {
+		record.Metadata.Fields["text"] = structpb.NewStringValue("an earlier text of this chunk")
+	})
+	updateHostedRecord(t, index, key(1), func(record *pinecone.Vector) {
+		record.Metadata.Fields[domain.VectorIncarnationKey] = structpb.NewStringValue(uuid.NewString())
+	})
+	// A record with a proven vector and a label that PostgreSQL does not confirm.
+	updateHostedRecord(t, index, key(2), func(record *pinecone.Vector) {
+		record.Metadata.Fields[domain.LayoutPagesKey] = structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{structpb.NewStringValue("3")}})
+	})
+	zero, invalid := make([]float32, testDims), string(f.chunks[f.docs[1].ID][0].ID)
+	updateHostedRecord(t, index, invalid, func(record *pinecone.Vector) { record.Values = &zero })
+	require.NoError(t, f.pg.FreezeWriters(t.Context(), "legacy"))
+
+	report, err := h.run(back)
+	require.NoError(t, err)
+	require.Equal(t, "embedding call budget", report["stopped"])
+	require.Zero(t, h.embedCalls(), "no call is made without a budget")
+
+	back.MaxEmbedCalls = 3
+	report, err = h.run(back)
+	require.NoError(t, err)
+	require.Equal(t, true, report["complete"], "%v", report)
+	require.Equal(t, 3, h.embedCalls(), "the other text, the other incarnation and the zero vector")
+	target := h.oldTarget("pinecone")
+	requireTargetMatches(t, f.pg, target, sourceModel)
+	got, err := target.Fetch(t.Context(), []string{key(2)})
+	require.NoError(t, err)
+	require.NotContains(t, got[key(2)].Metadata, domain.LayoutPagesKey, "labels come from PostgreSQL, so verification can pass")
+}
+
+func TestVectorsOfATargetThatWasNeverActiveAreNotReused(t *testing.T) {
+	f := newFixture(t)
+	h := newHarness(t, f, "postgres")
+	// The index was used before: it holds the same keys and texts with another model.
+	client := pcstore.NewClientForIndex(h.stores.index("quarry-g2"), testConfig(), "")
+	for _, d := range f.docs {
+		if d.Status == "completed" {
+			require.NoError(t, client.Upsert(t.Context(), "", sourceChunks(d, f.chunks[d.ID], sourceModel)))
+		}
+	}
+	report := h.stagePinecone("g2", "quarry-g2", newModel, f.completedChunks())
+	require.Equal(t, true, report["complete"])
+	require.EqualValues(t, f.completedChunks(), report["embedded_chunks"])
+	requireTargetMatches(t, f.pg, pineconeStore{client}, newModel)
+}
+
+func TestTargetVectorsReusable(t *testing.T) {
+	profile := testProfile(sourceModel)
+	revised := profile
+	revised.ModelRevision = "rev-2"
+	wider := profile
+	wider.Dimensions = 8
+	require.True(t, targetVectorsReusable(&pgstore.Generation{EverActive: true, Profile: profile}, profile))
+	require.False(t, targetVectorsReusable(nil, profile))
+	require.False(t, targetVectorsReusable(&pgstore.Generation{Profile: profile}, profile), "never active")
+	for name, recorded := range map[string]domain.EmbeddingProfile{"model": testProfile(newModel), "revision": revised, "dimensions": wider} {
+		require.False(t, targetVectorsReusable(&pgstore.Generation{EverActive: true, Profile: recorded}, profile), name)
+	}
+}
+
+// unreadableTarget cannot return its own records.
+type unreadableTarget struct{ vectorTarget }
+
+func (unreadableTarget) Fetch(context.Context, []string) (map[string]domain.Chunk, error) {
+	return nil, errInjected
+}
+
+func TestUnreadableOldTargetCostsNoEmbeddingCall(t *testing.T) {
+	f := newFixture(t)
+	target := pgTarget(t, f.pg, "g2")
+	embedder := &countingEmbedder{model: sourceModel}
+	s := f.stager(t, "g2", unreadableTarget{target}, sourceModel, nil, embedder)
+	s.reuseTarget = true
+	_, err := s.run(t.Context())
+	require.ErrorIs(t, err, errInjected)
+	require.Zero(t, embedder.calls.Load())
+}
+
 // answeringIndex answers every upsert with a fixed error.
 type answeringIndex struct {
 	*pcstore.MemoryIndex
@@ -221,6 +390,34 @@ func TestLostAnswerForADeletedDocumentStopsTheRun(t *testing.T) {
 	_, err := h.run(options{Generation: "g2", TargetStore: "pinecone", TargetIndex: "quarry-g2", Apply: true, Profile: h.profileFile("g2.json", testProfile(sourceModel))})
 	require.ErrorIs(t, err, errTargetResponseLost)
 	pendingTargetWrite(t, f, "g2")
+}
+
+// refusingTarget refuses every write for certain.
+type refusingTarget struct{ vectorTarget }
+
+func (refusingTarget) Upsert(context.Context, string, []domain.Chunk) error {
+	return pgstore.ErrTargetWriteRefused
+}
+
+// uncheckableCorpus cannot tell whether a document still exists.
+type uncheckableCorpus struct{ corpus }
+
+func (c uncheckableCorpus) LoadDocumentSnapshotBounded(ctx context.Context, id string, maxChunks int, maxBytes int64) (*pgstore.DocumentSnapshot, error) {
+	if maxChunks == 0 {
+		return nil, errInjected
+	}
+	return c.corpus.LoadDocumentSnapshotBounded(ctx, id, maxChunks, maxBytes)
+}
+
+func TestRefusedWriteIsNotSkippedWhenTheDocumentCannotBeChecked(t *testing.T) {
+	f := newFixture(t)
+	s := f.stager(t, "g2", refusingTarget{pgTarget(t, f.pg, "g2")}, sourceModel, nil, &countingEmbedder{model: sourceModel})
+	s.corpus = uncheckableCorpus{s.corpus}
+	report, err := s.run(t.Context())
+	require.ErrorIs(t, err, pgstore.ErrTargetWriteRefused)
+	require.ErrorIs(t, err, errInjected)
+	require.Zero(t, report.Vanished)
+	require.False(t, report.Complete)
 }
 
 func TestOnlyAppliedVerificationOpensDocumentsAgain(t *testing.T) {

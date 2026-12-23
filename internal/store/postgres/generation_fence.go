@@ -204,9 +204,8 @@ func (f *GenerationFence) RequireAcknowledged(ctx context.Context, confirmation 
 	return f.acknowledge(ctx, pending)
 }
 
-// ErrTargetWriteRefused marks a target write that certainly changed nothing
-// that is still unknown: the target answered every request that was sent, and
-// the journal is clear.
+// ErrTargetWriteRefused marks a failed target write with a certain result: no
+// request that was sent can still change the target, and the journal is clear.
 var ErrTargetWriteRefused = errors.New("the target refused the write")
 
 // targetWriteRefused reports whether err proves that no request of the write is
