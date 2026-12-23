@@ -78,7 +78,9 @@ func newPineconeClient(ctx context.Context, cfg *config.Config, pc *pinecone.Cli
 		return nil, validationErr
 	}
 	dialOpts = append(dialOpts, grpc.WithStatsHandler(mutationDeliveryObserver{}), grpc.WithChainUnaryInterceptor(classifyMutationDelivery))
-	dialOpts = append(dialOpts, WithSingleWriterTransport())
+	// A service config from DNS could make gRPC send a write again and return only
+	// the last answer. A refusal would then no longer prove that nothing was written.
+	dialOpts = append(dialOpts, WithSingleWriterTransport(), grpc.WithDisableServiceConfig())
 	if cfg.HostedVisibilityRefill {
 		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(queryAttemptCredentials{}))
 	}

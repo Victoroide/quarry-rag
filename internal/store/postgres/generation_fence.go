@@ -204,9 +204,21 @@ func (f *GenerationFence) RequireAcknowledged(ctx context.Context, confirmation 
 	return f.acknowledge(ctx, pending)
 }
 
+// ErrTargetWriteRefused marks a target write that certainly changed nothing
+// that is still unknown: the target answered every request that was sent, and
+// the journal is clear.
+var ErrTargetWriteRefused = errors.New("the target refused the write")
+
+// targetWriteRefused reports whether err proves that no request of the write is
+// still open. An answer that never came proves nothing.
+func targetWriteRefused(err error) bool {
+	return !domain.VectorMutationUncertain(err) || !sqlMutationUnconfirmed(err)
+}
+
 // Write persists a barrier before dispatching a mutation and clears it only
-// when the target acknowledges that write. If either response is lost, the
-// durable journal determines whether the next invocation can proceed.
+// when the target acknowledges or certainly refuses that write. If either
+// response is lost, the durable journal determines whether the next invocation
+// can proceed. A refused write returns ErrTargetWriteRefused.
 func (f *GenerationFence) Write(ctx context.Context, write func() error) error {
 	defer endLostSession(f.conn)
 	if err := ctx.Err(); err != nil {
@@ -229,7 +241,13 @@ func (f *GenerationFence) Write(ctx context.Context, write func() error) error {
 		return fmt.Errorf("generation %q: dispatch target write %s: %w", f.name, writeID, err)
 	}
 	if err := write(); err != nil {
-		return fmt.Errorf("generation %q: target write %s: %w", f.name, writeID, err)
+		if !targetWriteRefused(err) {
+			return fmt.Errorf("generation %q: target write %s: %w", f.name, writeID, err)
+		}
+		if clearErr := f.acknowledge(ctx, writeID); clearErr != nil {
+			return fmt.Errorf("generation %q: target write %s: %w", f.name, writeID, errors.Join(err, clearErr))
+		}
+		return fmt.Errorf("generation %q: %w: %w", f.name, ErrTargetWriteRefused, err)
 	}
 	return f.acknowledge(ctx, writeID)
 }

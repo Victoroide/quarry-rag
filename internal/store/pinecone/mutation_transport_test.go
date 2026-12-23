@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -177,4 +179,34 @@ func TestStrictWriterTransportRefusesGRPCResend(t *testing.T) {
 	}))
 	require.EqualValues(t, 2, fixture.received.Load())
 	require.Equal(t, 2, dispatches)
+}
+
+// configResolver answers like a DNS server that publishes a service config for
+// the index host.
+type configResolver struct{ config string }
+
+func (configResolver) Scheme() string { return "dns" }
+
+func (r configResolver) Build(target resolver.Target, conn resolver.ClientConn, options resolver.BuildOptions) (resolver.Resolver, error) {
+	state := resolver.State{Addresses: []resolver.Address{{Addr: strings.TrimPrefix(target.URL.Path, "/")}}}
+	if !options.DisableServiceConfig {
+		state.ServiceConfig = conn.ParseServiceConfig(r.config)
+	}
+	return r, conn.UpdateState(state)
+}
+
+func (configResolver) ResolveNow(resolver.ResolveNowOptions) {}
+
+func (configResolver) Close() {}
+
+func TestTrackedWriteIgnoresAPublishedServiceConfig(t *testing.T) {
+	const retry = `{"methodConfig":[{"name":[{"service":"VectorService","method":"Upsert"}],
+		"retryPolicy":{"maxAttempts":3,"initialBackoff":"0.001s","maxBackoff":"0.005s",
+		"backoffMultiplier":1,"retryableStatusCodes":["UNAVAILABLE"]}}]}`
+	fixture := newGRPCWriteFixture(t, grpc.WithResolvers(configResolver{retry}))
+	fixture.allowWrites(t)
+	fixture.failAfterReceipt.Store(true)
+	err := fixture.driver.Upsert(domain.TrackVectorMutation(t.Context()), "", testChunks(1, 2, 10))
+	require.True(t, domain.VectorMutationUncertain(err))
+	require.EqualValues(t, 1, fixture.received.Load(), "gRPC must not send a tracked write again")
 }
