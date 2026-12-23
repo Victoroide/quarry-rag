@@ -52,6 +52,9 @@ var errShutdown = errors.New("ingestion shutdown")
 // stateTimeout bounds one change of a job or a cleanup task in the store.
 const stateTimeout = 5 * time.Second
 
+// firstCheckWait is the wait after the first failed ownership check. It doubles up to stateTimeout.
+const firstCheckWait = 250 * time.Millisecond
+
 // waitingJobsInterval is the time between two reports of jobs that wait for a worker with OCR.
 const waitingJobsInterval = 10 * time.Minute
 
@@ -70,6 +73,8 @@ type lease struct {
 	mu     sync.Mutex
 	end    time.Time
 	expiry *time.Timer
+	// renewed is when the last confirmed renewal started.
+	renewed time.Time
 	// failure is why the lease was not renewed since its last confirmation.
 	failure error
 }
@@ -113,7 +118,9 @@ func (l *lease) keep(ctx context.Context, confirmed time.Time, renew func(contex
 			return
 		}
 		started := time.Now()
-		owned, err := l.try(ctx, renew)
+		// A quarter of the time left bounds a stalled call, so that several more can follow. Each of them can use
+		// up one connection of the pool whose server no longer answers.
+		owned, err := l.call(ctx, max(l.left()/4, l.length/12), renew)
 		if err == nil && !owned {
 			l.lose(domain.ErrJobNotOwned)
 			return
@@ -135,15 +142,18 @@ func (l *lease) keep(ctx context.Context, confirmed time.Time, renew func(contex
 	}
 }
 
-// try makes one renewal. It may use half of the time left, so a stalled call leaves time for another
-// one, and never runs past the end of the lease.
-func (l *lease) try(ctx context.Context, renew func(context.Context) (bool, error)) (bool, error) {
-	l.mu.Lock()
-	left := time.Until(l.end)
-	l.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, min(left, max(left/2, l.length/12)))
+// call makes one renewal. It takes no longer than limit and never runs past the end of the lease.
+func (l *lease) call(ctx context.Context, limit time.Duration, renew func(context.Context) (bool, error)) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, min(l.left(), limit))
 	defer cancel()
 	return renew(ctx)
+}
+
+// left returns the time until the end of the lease.
+func (l *lease) left() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Until(l.end)
 }
 
 // extend moves the end after a renewal that started at confirmed. An answer that arrives after the
@@ -155,9 +165,17 @@ func (l *lease) extend(confirmed time.Time) bool {
 		return false
 	}
 	l.end = l.endOf(confirmed)
+	l.renewed = confirmed
 	l.failure = nil
 	l.expiry.Reset(time.Until(l.end))
 	return true
+}
+
+// renewedSince reports whether a renewal that started at moment or later was confirmed.
+func (l *lease) renewedSince(moment time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.renewed.Before(moment)
 }
 
 // fail keeps the error of a renewal. One that comes after the end did not cause it.
@@ -208,10 +226,7 @@ func (l *lease) over() bool {
 // stateContext returns the context of one state change. It outlives a canceled parent, but not the
 // lease.
 func (l *lease) stateContext(parent context.Context) (context.Context, context.CancelFunc) {
-	l.mu.Lock()
-	left := time.Until(l.end)
-	l.mu.Unlock()
-	return context.WithTimeout(context.WithoutCancel(parent), min(left, stateTimeout))
+	return context.WithTimeout(context.WithoutCancel(parent), min(l.left(), stateTimeout))
 }
 
 // drop stops the renewals and waits for the last one to return.
@@ -522,7 +537,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 			}
 		}
 	}
-	err := w.run(ctx, job, ic)
+	err := w.run(ctx, held, job, ic)
 	tracing.RecordError(ctx, span, err)
 	if held.over() {
 		// Without an error the attempt was completed before its lease ended.
@@ -534,8 +549,8 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 		}
 		return
 	}
-	if parent.Err() != nil {
-		w.release(parent, held, job)
+	if parent.Err() != nil || errors.Is(err, errShutdown) {
+		w.release(parent, held, job, nil)
 		return
 	}
 	if err == nil || errors.Is(err, domain.ErrJobNotOwned) {
@@ -552,15 +567,20 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 		return
 	}
 	if errors.Is(err, domain.ErrAuthzModeMismatch) {
-		w.release(parent, held, job)
+		w.release(parent, held, job, nil)
 		return
 	}
 	if permanent(err) || job.Attempts >= w.opts.MaxAttempts {
-		confirmCtx, confirmCancel := context.WithTimeout(leaseCtx, stateTimeout)
-		owned, confirmErr := w.store.HeartbeatJob(confirmCtx, job, w.opts.Lease)
-		confirmCancel()
-		if confirmErr != nil || !owned {
-			w.logStateError(confirmCtx, job, confirmErr, cause)
+		if confirmErr := w.confirmOwnership(leaseCtx, held, job); confirmErr != nil {
+			switch {
+			case errors.Is(confirmErr, domain.ErrJobNotOwned):
+				w.logLeaseEnd(parent, held, job, cause)
+			case held.over():
+				w.logStateError(parent, job, confirmErr, cause)
+			default:
+				w.release(parent, held, job, cause)
+				return
+			}
 			if w.hostedManifestEnabled() {
 				w.compensateDeleted(parent, job, ic.Chunks)
 			}
@@ -575,7 +595,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 			return
 		}
 		if parent.Err() != nil {
-			w.release(parent, held, job)
+			w.release(parent, held, job, nil)
 			return
 		}
 		stateCtx, stateCancel := held.stateContext(parent)
@@ -686,13 +706,92 @@ func (w *Worker) logLeaseEnd(ctx context.Context, held *lease, job domain.Job, c
 	w.logAttemptEnd(ctx, job, level, "ingestion attempt ended with its lease", reason, attrs...)
 }
 
-func (w *Worker) release(ctx context.Context, held *lease, job domain.Job) {
-	releaseCtx, cancel := held.stateContext(ctx)
-	defer cancel()
-	w.recordOutcome(releaseCtx, job, "released", w.store.ReleaseJob(releaseCtx, job), nil)
+// confirmOwnership asks the store whether the job still belongs to this attempt, before work that only its owner may
+// start. An error is no answer, so the question is repeated until the lease ends or the worker stops. The
+// answer that the job is lost ends the lease. No answer moves the end of the lease.
+//
+// A renewal asks the same question and may take longer than a check. One that started since the first check and was
+// confirmed therefore answers it as well. The repeats end one lease after the first check at the latest: until then
+// either such a renewal was confirmed, or the lease has ended.
+//
+// ctx must end with the lease. Repeated checks write one line when they begin and one when they end.
+func (w *Worker) confirmOwnership(ctx context.Context, held *lease, job domain.Job) error {
+	began, wait, repeated := time.Now(), firstCheckWait, false
+	checkCtx, stop := context.WithDeadline(ctx, held.endOf(began))
+	defer stop()
+	for checks := 1; ; checks++ {
+		owned, err := held.call(checkCtx, stateTimeout, func(ctx context.Context) (bool, error) {
+			return w.store.HeartbeatJob(ctx, job, w.opts.Lease)
+		})
+		if err != nil && ctx.Err() == nil && held.renewedSince(began) {
+			owned, err = true, nil
+		}
+		// A check cut short by the end of ctx did not fail.
+		if err != nil && ctx.Err() == nil {
+			held.fail(err)
+			if !repeated {
+				repeated = true
+				w.logOwnershipCheck(ctx, job, slog.LevelWarn, "ownership check failed, repeating it", "error", tracing.ErrorForTelemetry(ctx, err))
+			}
+			select {
+			case <-checkCtx.Done():
+			case <-w.stop:
+			case <-time.After(wait):
+			}
+			wait = min(2*wait, stateTimeout)
+			if ctx.Err() == nil && !held.over() && !w.stopping() {
+				continue
+			}
+		}
+		result := "owned"
+		if err == nil && !owned {
+			held.lose(domain.ErrJobNotOwned)
+		}
+		if held.over() {
+			result = "lease ended"
+			if _, reason := held.ending(); errors.Is(reason, domain.ErrJobNotOwned) {
+				err, result = reason, "lost"
+			} else if err == nil {
+				err = errLeaseLost
+			}
+		} else if err != nil {
+			result = "attempt timed out"
+			if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+				err, result = fmt.Errorf("%w: %w", errShutdown, err), "worker stopped"
+			}
+		}
+		if repeated {
+			w.logOwnershipCheck(ctx, job, slog.LevelInfo, "repeated ownership check ended", "result", result, "checks", checks)
+		}
+		return err
+	}
 }
 
-func (w *Worker) run(ctx context.Context, job domain.Job, ic *pipeline.IngestContext) (err error) {
+func (w *Worker) stopping() bool {
+	select {
+	case <-w.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Worker) logOwnershipCheck(ctx context.Context, job domain.Job, level slog.Level, message string, attrs ...any) {
+	attrs = append([]any{"attempt", job.Attempts}, attrs...)
+	if !tracing.RedactIdentifiers(ctx) {
+		attrs = append(attrs, "document_id", job.Document.ID)
+	}
+	slog.Log(ctx, level, message, attrs...)
+}
+
+// release gives the job back. A cause is the failure of the attempt, for the line that reports a release that was not saved.
+func (w *Worker) release(ctx context.Context, held *lease, job domain.Job, cause error) {
+	releaseCtx, cancel := held.stateContext(ctx)
+	defer cancel()
+	w.recordOutcome(releaseCtx, job, "released", w.store.ReleaseJob(releaseCtx, job), cause)
+}
+
+func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("ingestion panic: %v", recovered)
@@ -708,7 +807,7 @@ func (w *Worker) run(ctx context.Context, job domain.Job, ic *pipeline.IngestCon
 	case job.PDF != nil && job.PDF.Profile == domain.LayoutPDFProfile && len(job.PDF.PageResults) > 0:
 		ic.LayoutSections = layoutSectionsFromResults(job.PDF.PageResults)
 	case job.Document.TextSource == "ocr_pending":
-		if extractErr := w.extractText(ctx, job, ic); extractErr != nil {
+		if extractErr := w.extractText(ctx, held, job, ic); extractErr != nil {
 			return extractErr
 		}
 	}
@@ -744,7 +843,7 @@ func (w *Worker) run(ctx context.Context, job domain.Job, ic *pipeline.IngestCon
 	return nil
 }
 
-func (w *Worker) extractText(ctx context.Context, job domain.Job, ic *pipeline.IngestContext) error {
+func (w *Worker) extractText(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) error {
 	if w.opts.OCR == nil {
 		return errors.New("ocr: text detection is unavailable")
 	}
@@ -757,12 +856,8 @@ func (w *Worker) extractText(ctx context.Context, job domain.Job, ic *pipeline.I
 	if !ok {
 		return errors.New("ocr: detected text storage is unavailable")
 	}
-	owned, err := w.store.HeartbeatJob(ctx, job, w.opts.Lease)
-	if err != nil {
+	if err := w.confirmOwnership(ctx, held, job); err != nil {
 		return err
-	}
-	if !owned {
-		return domain.ErrJobNotOwned
 	}
 	text, err := w.opts.OCR.Extract(ctx, *job.Document.S3Key)
 	if err != nil {
