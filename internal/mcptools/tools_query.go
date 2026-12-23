@@ -24,21 +24,23 @@ type queryInput struct {
 
 	Collection string `json:"collection,omitempty" jsonschema:"Only retrieve documents with this collection label; empty means all collections."`
 
-	FilterMetadata []client.MetadataCondition `json:"filter_metadata,omitempty" jsonschema:"Only search documents whose stored metadata satisfies every condition, 1 to 8. A condition is {key, op, value}: op eq, in (a list of 1 to 20 values), gte or lte. Types never convert: text 2024 is not the number 2024. A condition on a key that no document has matches nothing, so read the keys of a document first with quarry_get_document and include_metadata; filter_matched is false then. The filter narrows the search and is not an access restriction."`
+	FilterMetadata []client.MetadataCondition `json:"filter_metadata,omitempty" jsonschema:"Only search documents whose stored metadata satisfies every condition, 1 to 8. A condition is {key, op, value}: op eq, in (a list of 1 to 20 values), gte or lte. Types never convert: text 2024 is not the number 2024. Text is compared exactly, with upper and lower case. A condition on a key that no document has matches nothing, so read the keys of a document first with quarry_get_document and include_metadata; filter_matched is false then. The filter narrows the search and is not an access restriction."`
 
 	DocumentSetID string `json:"document_set_id,omitempty" jsonschema:"UUID of a document set owned by the authenticated subject, where the service enabled document sets. It narrows the documents searched and grants no access. An empty value is refused."`
 }
 
 type queryOutput struct {
-	Answer           string            `json:"answer"`
-	FinishReason     string            `json:"finish_reason"`
-	Mode             string            `json:"mode"`
-	ChunksUsed       int               `json:"chunks_used"`
-	ContextChunks    int               `json:"context_chunks"`
-	CountMethod      string            `json:"count_method,omitempty"`
-	ModelInputTokens int               `json:"model_input_tokens,omitempty"`
-	TokenUsage       client.TokenUsage `json:"token_usage"`
-	Chunks           []queryChunk      `json:"chunks"`
+	Answer           string `json:"answer"`
+	FinishReason     string `json:"finish_reason"`
+	Mode             string `json:"mode"`
+	ChunksUsed       int    `json:"chunks_used"`
+	ContextChunks    int    `json:"context_chunks"`
+	CountMethod      string `json:"count_method,omitempty"`
+	ModelInputTokens int    `json:"model_input_tokens,omitempty"`
+	// FilterMatched is present when the request had filter_metadata.
+	FilterMatched *bool             `json:"filter_matched,omitempty"`
+	TokenUsage    client.TokenUsage `json:"token_usage"`
+	Chunks        []queryChunk      `json:"chunks"`
 	// Citations is present when the request asked for citations.
 	Citations        []client.CitationResponse `json:"citations,omitzero"`
 	CitationCoverage *client.CitationCoverage  `json:"citation_coverage,omitempty"`
@@ -71,8 +73,29 @@ var querySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	allowed := schema.Properties["allowed_document_ids"]
 	allowed.Types, allowed.Type = nil, "array"
 	schema.Properties["document_set_id"].MinLength = new(1)
+	describeMetadataFilter(schema.Properties["filter_metadata"])
 	return schema, nil
 })
+
+// describeMetadataFilter states the conditions that the service accepts, as far
+// as a schema can. The list cannot be null, because a null list would become a
+// query without the filter. A value is a string, a number or a boolean, or for
+// "in" a list of them.
+func describeMetadataFilter(filter *jsonschema.Schema) {
+	filter.Types, filter.Type = nil, "array"
+	filter.MinItems, filter.MaxItems = new(1), new(domain.MaxMetadataConditions)
+	condition := filter.Items.Properties
+	condition["key"].MinLength = new(1)
+	condition["key"].Description = "Name of a top-level metadata field, taken literally: a.b is a field named a.b."
+	condition["op"].Enum = []any{string(domain.MetadataEqual), string(domain.MetadataIn), string(domain.MetadataAtLeast), string(domain.MetadataAtMost)}
+	condition["op"].Description = "eq or in: equal to the value or to one of a list. gte or lte: not smaller or not larger, for numbers and text."
+	scalar := []string{"string", "number", "boolean"}
+	value := condition["value"]
+	value.Types = append([]string{"array"}, scalar...)
+	value.Items = &jsonschema.Schema{Types: scalar}
+	value.MinItems, value.MaxItems = new(1), new(domain.MaxMetadataValues)
+	value.Description = "A string, a number or a boolean; for in, a list of 1 to 20 of them."
+}
 
 func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers integerArgumentNames) error {
 	schema, err := querySchema()
@@ -93,7 +116,7 @@ func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers
 		if response.FinishReason == client.FinishReasonEvidenceOnly {
 			result = &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Retrieved excerpts are in the structured result."}}}
 		}
-		return result, queryOutput{Answer: response.Answer, FinishReason: response.FinishReason, Mode: response.Mode, ChunksUsed: response.ChunksUsed, ContextChunks: response.ContextChunks, CountMethod: response.CountMethod, ModelInputTokens: response.ModelInputTokens, TokenUsage: response.TokenUsage, Chunks: chunks, Citations: response.Citations, CitationCoverage: response.CitationCoverage}, nil
+		return result, queryOutput{Answer: response.Answer, FinishReason: response.FinishReason, Mode: response.Mode, ChunksUsed: response.ChunksUsed, ContextChunks: response.ContextChunks, CountMethod: response.CountMethod, ModelInputTokens: response.ModelInputTokens, FilterMatched: response.FilterMatched, TokenUsage: response.TokenUsage, Chunks: chunks, Citations: response.Citations, CitationCoverage: response.CitationCoverage}, nil
 	})
 	return nil
 }
