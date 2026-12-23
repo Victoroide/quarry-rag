@@ -77,6 +77,9 @@ func normalizeSource(ctx context.Context, text string, capture, extracted bool) 
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
+	if !extracted {
+		text = markEmptyColumns(text)
+	}
 	text = stripMarkup(text, extracted)
 	if capture {
 		return textutil.NormalizeForIngestWithLineBoundaries(ctx, text)
