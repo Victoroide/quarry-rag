@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/textract"
@@ -342,25 +341,24 @@ func heldoutLayoutFixtures() []layoutEvalFixture {
 func runPairedEval(t *testing.T, fixtures []layoutEvalFixture) (medianEditLayout, medianEditPlain, meanTableLayout, meanTablePlain float64) {
 	t.Helper()
 	var editsLayout, editsPlain, tablesLayout, tablesPlain []float64
-	const perPageBudget = 50 * time.Millisecond
 
 	for _, fx := range fixtures {
 		t.Run(fx.slice+"/"+fx.name, func(t *testing.T) {
 			plainText := plainGeometricText(fx.blocks)
 
 			g := newAnalysisGraph(int(fx.pages), defaultLayoutBounds())
-			start := time.Now()
 			require.NoError(t, g.addResponse(&textract.GetDocumentAnalysisOutput{
 				JobStatus:        types.JobStatusSucceeded,
 				DocumentMetadata: &types.DocumentMetadata{Pages: aws.Int32(fx.pages)},
 				Blocks:           fx.blocks,
 			}))
-			res, err := g.decode(t.Context())
-			elapsed := time.Since(start)
+			res, budget, err := decodeCounted(t, g)
 			require.NoError(t, err)
-			if !raceDetectorEnabled {
-				require.LessOrEqual(t, elapsed, time.Duration(fx.pages)*perPageBudget, "per-page decode budget exceeded")
-			}
+			requireWithinBudgets(t, budget)
+			// Each block is visited a handful of times: when its graph is validated,
+			// when a parent walks it and when its table is read.
+			const visitsPerBlock = 8
+			require.LessOrEqual(t, budget.visits, visitsPerBlock*len(fx.blocks), "decode work per block")
 
 			if fx.wantPartial {
 				require.True(t, res.Partial)
@@ -394,8 +392,8 @@ func runPairedEval(t *testing.T, fixtures []layoutEvalFixture) (medianEditLayout
 				require.Equal(t, 1.0, tblL, "golden fixture %s table structure score", fx.name)
 			}
 
-			t.Logf("slice=%s fixture=%s edit_plain=%.3f edit_layout=%.3f table_plain=%.3f table_layout=%.3f elapsed=%s",
-				fx.slice, fx.name, editP, editL, tblP, tblL, elapsed)
+			t.Logf("slice=%s fixture=%s edit_plain=%.3f edit_layout=%.3f table_plain=%.3f table_layout=%.3f visits=%d",
+				fx.slice, fx.name, editP, editL, tblP, tblL, budget.visits)
 
 			editsLayout = append(editsLayout, editL)
 			editsPlain = append(editsPlain, editP)
