@@ -44,6 +44,13 @@ func acquireQuerySlot(ctx context.Context, slots chan struct{}, timeout time.Dur
 	}
 }
 
+// writeReadTimeout answers a request whose body did not arrive within the read
+// timeout of the server. The body may be sound, so the answer is not a refusal of
+// it: the caller can send it again, and the operator can raise the limit.
+func writeReadTimeout(ctx context.Context, w http.ResponseWriter) {
+	writeJSONError(ctx, w, http.StatusRequestTimeout, "timeout", "request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT")
+}
+
 func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 	code, retry, body := queryErrorResponse(err)
 	slog.Log(r.Context(), queryErrorLevel(code), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(r.Context(), err))
