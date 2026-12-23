@@ -111,8 +111,14 @@ func replaceElements(s string, contents contents, markup func(tag string) bool) 
 	if contents.hidden {
 		s = removeUnseen(s)
 	}
+	if contents.equations {
+		s = writeEquations(s, markup)
+	}
 	if contents.cells {
 		s = markEmptyCells(s, contents.inputs, markup)
+	}
+	if contents.lists {
+		s = markListItems(s, markup)
 	}
 	return replaceTags(s, contents.closing, markup)
 }
@@ -411,10 +417,12 @@ func elements(s string, page bool) iter.Seq[[2]int] {
 
 // contents tells what the tags of a text name.
 type contents struct {
-	closing map[string]bool // lower-case names of the closing tags
-	hidden  bool            // an element of a page that is not seen
-	cells   bool
-	inputs  bool // a cell with only a hidden input counts as empty
+	closing   map[string]bool // lower-case names of the closing tags
+	hidden    bool            // an element of a page that is not seen
+	cells     bool
+	inputs    bool // a cell with only a hidden input counts as empty
+	lists     bool // an ordered list
+	equations bool
 }
 
 func readContents(s string, page, extracted bool) contents {
@@ -429,6 +437,10 @@ func readContents(s string, page, extracted bool) contents {
 		switch name {
 		case "td", "th":
 			c.cells = true
+		case "ol":
+			c.lists = !extracted
+		case "math", "m:math", "mml:math":
+			c.equations = !extracted
 		}
 		c.hidden = c.hidden || page && !extracted && hidesText(hidingOf(name, tag))
 	}
