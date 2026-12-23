@@ -23,6 +23,25 @@ import (
 
 const maxExactScopeLimit = 100000
 
+// listedExactScopeMax is the number of listed chunks up to which a search of
+// listed documents is exact, also when PGVECTOR_EXACT_SCOPE_MAX is lower. With
+// 6,000 listed chunks an exact search took about 45 ms, while the vector index
+// missed up to a third of the hits when the list was about another subject than
+// the question.
+const listedExactScopeMax = 10000
+
+// beginListedSearchSQL opens the transaction of a search of listed documents.
+// The server would otherwise reuse one plan for all lists after a few searches.
+// The vector index visits few listed chunks: with 24,000 listed documents of
+// one chunk it missed up to 22 percent of the hits at its default
+// hnsw.ef_search of 40, and up to 3 percent at 400. With 101 documents of 100
+// chunks in a store of 100,000 it still missed 23 percent at 400. A higher
+// value of the server is kept.
+const beginListedSearchSQL = `begin isolation level repeatable read read only;
+SET LOCAL plan_cache_mode = force_custom_plan;
+SET LOCAL hnsw.iterative_scan = strict_order;
+SELECT set_config('hnsw.ef_search', greatest(NULLIF(current_setting('hnsw.ef_search', true), '')::int, 400)::text, true)`
+
 // SearchStrategy identifies the execution strategy selected by pgvector search.
 type SearchStrategy string
 
@@ -58,7 +77,8 @@ type SearchReport struct {
 type VectorOption func(*VectorStore)
 
 // WithExactScopeMax enables exact cosine search for filtered queries whose
-// matching completed chunk count does not exceed limit. Zero disables it.
+// matching completed chunk count does not exceed limit. Zero disables it, except
+// for listed documents, whose limit is never below listedExactScopeMax.
 func WithExactScopeMax(limit int) VectorOption {
 	return func(s *VectorStore) { s.exactScopeMax = limit }
 }
@@ -453,7 +473,8 @@ func (s *VectorStore) QueryFilteredWithExactness(ctx context.Context, embedding 
 // impossible filters short-circuit with SearchStatusOK, an empty Strategy, and
 // Probed=false. Single-statement paths (disabled or unfiltered) inherit the
 // pool isolation level, whereas probed filtered paths use RepeatableRead for a
-// consistent candidate count and ranking snapshot.
+// consistent candidate count and ranking snapshot. A search of listed documents
+// is always probed.
 func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []float32, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	if topK > 10000 {
 		return nil, SearchReport{Status: SearchStatusError}, fmt.Errorf("postgres: topK must not exceed 10000")
@@ -464,6 +485,9 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	literal, err := vectorLiteral(embedding, s.dimensions)
 	if err != nil {
 		return nil, SearchReport{Status: SearchStatusError}, err
+	}
+	if listsDocuments(filter) {
+		return s.searchListed(ctx, literal, topK, filter)
 	}
 	// When probing, all ranking paths must use the probe's label eligibility.
 	useProbe := s.exactScopeMax > 0 && hasScopeFilter(filter)
@@ -510,6 +534,48 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	}
 	out, err := scanScoredChunks(ctx, tx, searchQuery, searchArgs...)
 	if err == nil && topK > 0 && len(out) < topK {
+		report.Status = SearchStatusPartial
+	}
+	return finishVectorSearch(ctx, report, out, err)
+}
+
+// searchListed ranks the chunks of the documents that filter lists. It is exact
+// up to a limit, so that the same question finds the same hits on every call. A
+// list longer than the limit is counted too, because few of its documents may
+// be stored, and the vector index then misses most of their chunks.
+func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
+	limit := max(s.exactScopeMax, listedExactScopeMax)
+	countQuery, countArgs, ok := listedCountSQL(s.table, limit+1, filter)
+	if !ok {
+		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
+	}
+	report := SearchReport{Strategy: SearchStrategyProbe, Status: SearchStatusOK}
+	tx, err := s.client.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginListedSearchSQL})
+	if err != nil {
+		return finishVectorSearch(ctx, report, nil, err)
+	}
+	defer rollbackFencedWriterTx(ctx, tx)
+
+	report.ProbeAttempted = true
+	if err = tx.QueryRow(ctx, countQuery, countArgs...).Scan(&report.Candidates); err != nil {
+		return finishVectorSearch(ctx, report, nil, err)
+	}
+	report.Probed = true
+	if report.Candidates == 0 {
+		report.Strategy = SearchStrategyExact
+		return finishVectorSearch(ctx, report, []domain.ScoredChunk{}, nil)
+	}
+	var query string
+	var args []any
+	if report.Candidates <= limit {
+		report.Strategy = SearchStrategyExact
+		query, args, _ = exactSQL(s.table, literal, topK, limit+1, filter)
+	} else {
+		report.Strategy = SearchStrategyHNSW
+		query, args, _ = searchSQL(s.table, literal, topK, filter, true)
+	}
+	out, err := scanScoredChunks(ctx, tx, query, args...)
+	if err == nil && report.Strategy == SearchStrategyHNSW && topK > 0 && len(out) < topK {
 		report.Status = SearchStatusPartial
 	}
 	return finishVectorSearch(ctx, report, out, err)
@@ -603,6 +669,12 @@ func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any)
 
 func hasScopeFilter(filter domain.VectorFilter) bool {
 	return filter.DocType != "" || filter.Collection != "" || filter.DocumentIDs != nil || filter.Authorized != nil
+}
+
+// listsDocuments reports whether filter names its documents and nothing else
+// decides what its caller may read.
+func listsDocuments(filter domain.VectorFilter) bool {
+	return filter.DocumentIDs != nil && filter.Authorized == nil
 }
 
 // GrantScope reports that search joins the readable-document relation itself.
@@ -726,6 +798,23 @@ func probeSQL(table string, limit int, filter domain.VectorFilter) (query string
  LIMIT $%d
 ) s`, pgx.Identifier{table}.Sanitize(), join, predicates, len(args))
 	return query, args, true
+}
+
+// listedCountSQL counts the chunks of the listed documents up to limit. It does
+// not join documents, which would take as long as the exact search. It can thus
+// count a chunk that ranking leaves out, but never misses one.
+func listedCountSQL(table string, limit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
+	predicates, args, _, ok := appendFilterPredicates(nil, filter, false)
+	if !ok {
+		return "", nil, false
+	}
+	args = append(args, limit)
+	return fmt.Sprintf(`SELECT count(*) FROM (
+ SELECT 1
+ FROM %s v
+ WHERE TRUE%s
+ LIMIT $%d
+) s`, pgx.Identifier{table}.Sanitize(), predicates, len(args)), args, true
 }
 
 // readableProbeSQL is probeSQL for a filter that countsReadableDocuments. The
