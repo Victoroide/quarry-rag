@@ -244,7 +244,7 @@ Tagged releases publish an archive for every `main` package under `cmd/`. `cmd/s
 | `quarry-rag_<version>.intoto.jsonl` | Sigstore bundle containing signed SLSA build provenance for the archives and checksum file |
 | `quarry-rag_<version>_checksums.txt` | SHA-256 checksums for every archive |
 
-Each archive unpacks into one top-level directory matching its filename without the archive extension. It contains the binary (`.exe` on Windows), `README.md`, `LICENSE` and Go standard library and linked module notices under `licenses/`. The runtime image stores these notices at `/usr/share/licenses/quarry-rag`. Provenance provides SLSA build level 2, and the runtime image digest is also attested in the container registry.
+Each archive unpacks into one top-level directory matching its filename without the archive extension. It contains the binary (`.exe` on Windows), `README.md`, `LICENSE` and Go standard library and linked module notices under `licenses/`. The runtime image stores these notices at `/usr/share/licenses/quarry-rag`. Provenance provides SLSA build level 2, and the runtime image digest is also attested in the container registry. The image tags of a version appear last, after the image is attested and the release has all its files.
 
 Download and verify a release by setting `tag`:
 

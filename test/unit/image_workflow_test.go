@@ -164,12 +164,45 @@ func TestReleaseImageKeepsTrustedBuildChain(t *testing.T) {
 	steps := workflowSteps(t, image)
 	build := stepUsing(t, steps, "docker/build-push-action")
 	inputs := stepInputs(t, build)
-	require.Equal(t, true, inputs["push"])
+	require.Equal(t, "type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true", inputs["outputs"])
+	require.NotContains(t, inputs, "push", "a push with a name makes a tag")
+	require.NotContains(t, inputs, "tags")
 	require.Equal(t, "mode=max", inputs["provenance"])
 	require.Equal(t, true, inputs["sbom"])
-	require.Equal(t, "${{ steps.metadata.outputs.tags }}", inputs["tags"])
 	require.Greater(t, stepIndex(t, steps, uses("actions/attest-build-provenance")), stepIndex(t, steps, uses("docker/build-push-action")))
 	require.Equal(t, []any{"archives", "image"}, workflowJob(t, workflow, "publish")["needs"])
+
+	// A published version keeps its image, and only a new image is signed.
+	find := stepIndex(t, steps, func(step map[string]any) bool { return step["id"] == "published" })
+	require.GreaterOrEqual(t, find, 0)
+	require.Less(t, find, stepIndex(t, steps, uses("docker/build-push-action")))
+	require.NotContains(t, steps[find], "if")
+	require.NotContains(t, steps[find], "continue-on-error")
+	require.Equal(t, `digest=$(.github/scripts/image-tags.sh find "$IMAGE" "$GITHUB_REF_NAME")
+if [[ -n $digest ]]; then
+  gh attestation verify "oci://$IMAGE@$digest" --repo "$GITHUB_REPOSITORY" \
+    --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+    --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+fi
+echo "digest=$digest" >> "$GITHUB_OUTPUT"
+`, steps[find]["run"])
+	attest := stepUsing(t, steps, "actions/attest-build-provenance")
+	require.Equal(t, "${{ steps.push.outputs.digest }}", stepInputs(t, attest)["subject-digest"])
+	require.Equal(t, true, stepInputs(t, attest)["push-to-registry"])
+	for _, step := range []map[string]any{build, attest} {
+		require.Equal(t, "${{ steps.published.outputs.digest == '' }}", step["if"])
+	}
+}
+
+// The check in a local registry pushes the image in the way of the release.
+func TestReleaseImageTagsAreCheckedBeforeARelease(t *testing.T) {
+	steps := workflowSteps(t, workflowJob(t, readWorkflowFile(t, "release-check.yml"), "image-tags"))
+	require.GreaterOrEqual(t, stepIndex(t, steps, runs(".github/scripts/image-tags-test.sh")), 0)
+	check, err := os.ReadFile("../../.github/scripts/image-tags-test.sh")
+	require.NoError(t, err)
+	release := workflowSteps(t, workflowJob(t, readWorkflowFile(t, "release.yml"), "image"))
+	outputs, _ := stepInputs(t, stepUsing(t, release, "docker/build-push-action"))["outputs"].(string)
+	require.Contains(t, string(check), strings.ReplaceAll(outputs, "${{ steps.image.outputs.name }}", "$image"))
 }
 
 var (

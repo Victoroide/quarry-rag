@@ -77,7 +77,8 @@ jobs:
           name: release-archives
           path: dist/
           if-no-files-found: error
-          retention-days: 5
+          # A failed job can run again for 30 days.
+          retention-days: 30
 
   image:
     name: Build and push runtime image
@@ -90,7 +91,8 @@ jobs:
       id-token: write
       attestations: write
     outputs:
-      latest: ${{ steps.newest.outputs.latest }}
+      name: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.published.outputs.digest || steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,36 +110,41 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Check whether this is the newest version
-        id: newest
+      # A version that is already public keeps its image. This run signs only an
+      # image that it built, so it checks the attestation of that one.
+      - name: Look for a published image of this version
+        id: published
         env:
           GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.image.outputs.name }}
         run: |
-          latest=$(.github/scripts/newest-version.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME")
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
-      - name: Set image tags and labels
+          digest=$(.github/scripts/image-tags.sh find "$IMAGE" "$GITHUB_REF_NAME")
+          if [[ -n $digest ]]; then
+            gh attestation verify "oci://$IMAGE@$digest" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Set image labels
         id: metadata
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.image.outputs.name }}
-          flavor: latest=${{ steps.newest.outputs.latest }}
-          tags: |
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      - name: Build and push
+          tags: type=semver,pattern={{version}}
+      - name: Build and push without a tag
         id: push
+        if: ${{ steps.published.outputs.digest == '' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: runtime
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.metadata.outputs.tags }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.metadata.outputs.labels }}
           provenance: mode=max
           sbom: true
       - name: Attest runtime image
+        if: ${{ steps.published.outputs.digest == '' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
@@ -162,14 +169,30 @@ jobs:
           name: release-archives
           path: dist
       - name: Publish archives and provenance
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          LATEST: ${{ needs.image.outputs.latest }}
-        run: |
-          .github/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes.md
-          flags=()
-          if [[ $GITHUB_REF_NAME == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --latest="$LATEST" "${flags[@]}"
+        run: .github/scripts/publish-release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" dist
+
+  image-tags:
+    name: Add the image tags
+    needs: [image, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Add the version tags, and latest to the newest version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.image.outputs.name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: .github/scripts/image-tags.sh add "$IMAGE" "$GITHUB_REF_NAME" "$DIGEST" "$GITHUB_REPOSITORY"
