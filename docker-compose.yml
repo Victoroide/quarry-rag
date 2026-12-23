@@ -1,4 +1,3 @@
-version: "3.9"
 services:
   app:
     build:
@@ -9,3 +8,4 @@ services:
     env_file:
       - .env
     restart: unless-stopped
+    stop_grace_period: 75s
