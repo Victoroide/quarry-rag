@@ -58,7 +58,7 @@ func TestOfflineQueryEndToEnd(t *testing.T) {
 
 	const content = "The archive retains reports for seven years."
 	var ingested handler.IngestResponse
-	offlineQueryHTTP(t, client, http.MethodPost, server.URL+"/ingest", map[string]any{"content": content}, http.StatusAccepted, &ingested)
+	offlineQueryHTTP(t, client, http.MethodPost, server.URL+"/ingest", map[string]any{"content": content, "metadata": map[string]any{"year": 2024}}, http.StatusAccepted, &ingested)
 	require.NotEmpty(t, ingested.DocumentID)
 	require.Eventually(t, func() bool {
 		var status domain.DocumentSummary
@@ -73,6 +73,16 @@ func TestOfflineQueryEndToEnd(t *testing.T) {
 	require.Contains(t, answer.Answer, `id="1"`)
 	require.Contains(t, answer.Answer, content)
 	require.NotEmpty(t, answer.ScoredChunks)
+	require.Nil(t, answer.FilterMatched)
+
+	for year, matched := range map[int]bool{2024: true, 2025: false} {
+		var filtered handler.QueryResponse
+		offlineQueryHTTP(t, client, http.MethodPost, server.URL+"/query", map[string]any{
+			"query": content, "filter_metadata": []map[string]any{{"key": "year", "op": "gte", "value": year}},
+		}, http.StatusOK, &filtered)
+		require.Equal(t, &matched, filtered.FilterMatched)
+		require.Equal(t, matched, filtered.ChunksUsed > 0)
+	}
 	for _, chunk := range answer.ScoredChunks {
 		require.Equal(t, ingested.DocumentID, chunk.DocID)
 		require.Equal(t, content, chunk.Text)

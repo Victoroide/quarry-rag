@@ -225,14 +225,18 @@ func (r *Retriever) SupportsDocumentSets() bool {
 	return capable && joins.SupportsDocumentSets()
 }
 
+// SupportsDocumentFilter reports whether the store applies a list of documents
+// before it selects the top results. Otherwise a short list can lose its hits.
+func (r *Retriever) SupportsDocumentFilter() bool {
+	_, filtered := r.vectorStore.(domain.FilteredVectorStore)
+	return filtered
+}
+
 // SupportsMetadataFilter reports whether the store applies metadata conditions
 // inside its searches.
 func (r *Retriever) SupportsMetadataFilter() bool {
-	if _, filtered := r.vectorStore.(domain.FilteredVectorStore); !filtered {
-		return false
-	}
 	store, ok := r.vectorStore.(domain.MetadataFilteredVectorStore)
-	return ok && store.SupportsMetadataFilter()
+	return ok && store.SupportsMetadataFilter() && r.SupportsDocumentFilter()
 }
 
 // Result holds the retrieval output.
