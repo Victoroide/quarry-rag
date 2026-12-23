@@ -59,7 +59,7 @@ docker run --detach --name rag-dev-db \
   postgres:16.13-alpine3.23
 ```
 
-2. Run the service from source:
+2. Run the service from the root of the source code:
 
 ```sh
 export GO_RAG_FAKE_MODE=true
@@ -67,6 +67,13 @@ export DATABASE_URL="host=127.0.0.1 port=5432 user=rag password=rag dbname=rag s
 export SERVICE_TOKEN="dev-token"
 export SERVER_HOST=127.0.0.1
 go run ./cmd/server
+```
+
+Without the source code, replace the last line with these two:
+
+```sh
+GOBIN="$PWD" go install github.com/Victoroide/quarry-rag/cmd/server@latest
+./server
 ```
 
 3. In another terminal, set the token that the examples below send, and check readiness:
