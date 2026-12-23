@@ -82,6 +82,8 @@ Returns HTTP 200 with `{"status":"ready"}` when the cached PostgreSQL check succ
 
 A good result is reused for [`HEALTH_CACHE_TTL`](configuration.md#environment-variables), a failed one for at most 1 second; after a failure only PostgreSQL is asked again, and concurrent callers share that check.
 
+None of the probes calls a model server, so a stopped one leaves them green while queries return `model_failed`; the [alert rule for model servers](configuration.md#metrics) reports it.
+
 ### GET /health
 
 Returns cached diagnostic status for backing data stores. Results, failures included, may be up to [`HEALTH_CACHE_TTL`](configuration.md#environment-variables) old. On expiry, concurrent callers share one refresh, with checks running concurrently under separate 5-second timeouts. Use this endpoint for diagnostics.
