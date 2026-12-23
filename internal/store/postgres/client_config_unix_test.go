@@ -88,17 +88,33 @@ func TestNewClientStalledConfiguration(t *testing.T) {
 				return poolConfig(dsn)
 			}
 
-			started := time.Now()
+			type started struct {
+				client *Client
+				err    error
+			}
+			done := make(chan started, 1)
+			go func() {
+				var got started
+				if tc.schema != "" {
+					got.client, got.err = newBoundClient(ctx, tc.dsn(fifo, probe), tc.schema, parse, []Option{probe.option()})
+				} else {
+					got.client, got.err = newClient(ctx, tc.dsn(fifo, probe), parse, []Option{probe.option()})
+				}
+				done <- got
+			}()
+			// The client ends with its context while the file is still unread: only
+			// a client that waited for the file is still running at the guard.
 			var (
 				client *Client
 				err    error
 			)
-			if tc.schema != "" {
-				client, err = newBoundClient(ctx, tc.dsn(fifo, probe), tc.schema, parse, []Option{probe.option()})
-			} else {
-				client, err = newClient(ctx, tc.dsn(fifo, probe), parse, []Option{probe.option()})
+			select {
+			case got := <-done:
+				client, err = got.client, got.err
+			case <-time.After(hangGuard):
+				releaseConfigurationReads(t, fifo, parsed)
+				t.Fatal("the client waited for its configuration file instead of ending with its context")
 			}
-			require.Less(t, time.Since(started), 2*time.Second)
 			require.Nil(t, client)
 			require.EqualError(t, err, text)
 			require.ErrorIs(t, err, want)

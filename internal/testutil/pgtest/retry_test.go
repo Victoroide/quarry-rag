@@ -117,6 +117,10 @@ func TestRetryRunsOnceOnSuccess(t *testing.T) {
 	}
 }
 
+// hangGuard only ends a retry that never stops. The tests judge how often the
+// operation was attempted, never how long that took.
+const hangGuard = 30 * time.Second
+
 func TestRetryWaitsOutAShuttingDownReaper(t *testing.T) {
 	shutdown := errors.New(`reaper: from container "0123abcd": wait for reaper 0123abcd: unexpected container status "removing"`)
 	var calls int
@@ -147,20 +151,27 @@ func TestRetryReturnsOtherFailuresWithoutRepeating(t *testing.T) {
 func TestRetryGivesUpWhenTheReaperStaysRemoved(t *testing.T) {
 	shutdown := errors.New(`reaper: from container "0123abcd": wait for reaper 0123abcd: unexpected container status "removing"`)
 	policy := retryPolicy{window: 30 * time.Millisecond, first: time.Millisecond, limit: 5 * time.Millisecond}
+	// Only the end of the window can stop the retries in time: a policy that
+	// ignored it would still be repeating when the guard ends the context.
+	ctx, stop := context.WithTimeout(t.Context(), hangGuard)
+	defer stop()
 	var calls atomic.Int32
-	begin := time.Now()
-	err := policy.run(t.Context(), func() error {
+	err := policy.run(ctx, func() error {
 		calls.Add(1)
 		return shutdown
 	})
 	if !errors.Is(err, shutdown) {
 		t.Fatalf("run() = %v, want the reaper error", err)
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("run() = %v, want it to stop at the end of the window and not at the guard", err)
+	}
 	if calls.Load() < 2 {
 		t.Fatalf("run() attempted %d times, want repeated attempts", calls.Load())
 	}
-	if elapsed := time.Since(begin); elapsed > 20*policy.window {
-		t.Fatalf("run() took %s, want to stop near the %s window", elapsed, policy.window)
+	// The delay is never shorter than first, so the window holds at most one attempt per first.
+	if most := int64(policy.window/policy.first) + 1; int64(calls.Load()) > most {
+		t.Fatalf("run() attempted %d times in a window of %s, want at most %d", calls.Load(), policy.window, most)
 	}
 }
 

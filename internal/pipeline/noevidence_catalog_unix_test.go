@@ -22,7 +22,7 @@ func TestLoadNoEvidenceCatalogRejectsFIFOWithoutBlocking(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorContains(t, err, "regular file")
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("opening a catalog FIFO blocked")
 	}
 }

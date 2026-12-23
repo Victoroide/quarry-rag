@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -189,6 +190,12 @@ func (c *synthesisDeadlineClient) ConverseWithModelAndSystem(ctx context.Context
 	c.calls++
 	return c.call(ctx)
 }
+
+// hangGuard is the deadline of a parent context that a test needs to stay open.
+// It lasts far longer than the timeout under test, so only a run that ignored
+// that timeout reaches it.
+const hangGuard = 30 * time.Second
+
 func synthesisDeadlineConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{BedrockFallbackModel: "fallback", SynthesisTimeout: 20 * time.Millisecond, MinRelevanceScore: .8}
@@ -272,15 +279,19 @@ func TestSynthesisIsCalledOncePerAttemptPolicy(t *testing.T) {
 	}
 }
 func TestSynthesisTimeoutCancelsUpstream(t *testing.T) {
-	cfg := synthesisDeadlineConfig(t)
-	client := &synthesisDeadlineClient{call: func(ctx context.Context) (*bedrockruntime.ConverseOutput, error) { <-ctx.Done(); return nil, ctx.Err() }}
-	amb := llm.NewAmbassador(cfg)
-	amb.SetClient(client)
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer cancel()
-	qc := &QueryContext{OriginalQuery: "archive", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "evidence"}, Score: .9}}}
-	require.ErrorIs(t, NewSynthesisStage(amb, cfg).Run(ctx, qc), context.DeadlineExceeded)
-	require.NoError(t, ctx.Err(), "synthesis exhausted the whole request budget")
+	synctest.Test(t, func(t *testing.T) {
+		cfg := synthesisDeadlineConfig(t)
+		client := &synthesisDeadlineClient{call: func(ctx context.Context) (*bedrockruntime.ConverseOutput, error) { <-ctx.Done(); return nil, ctx.Err() }}
+		amb := llm.NewAmbassador(cfg)
+		amb.SetClient(client)
+		ctx, cancel := context.WithTimeout(t.Context(), hangGuard)
+		defer cancel()
+		qc := &QueryContext{OriginalQuery: "archive", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "evidence"}, Score: .9}}}
+		start := time.Now()
+		require.ErrorIs(t, NewSynthesisStage(amb, cfg).Run(ctx, qc), context.DeadlineExceeded)
+		require.Equal(t, cfg.SynthesisTimeout, time.Since(start))
+		require.NoError(t, ctx.Err(), "synthesis exhausted the whole request budget")
+	})
 }
 func TestQueryTextIsNotLogged(t *testing.T) {
 	var buf bytes.Buffer

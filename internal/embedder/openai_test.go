@@ -132,7 +132,7 @@ func TestOpenAIEmbeddingConcurrencyAndCancellation(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	client, err := NewOpenAIEmbedder(&config.Config{OpenAIBaseURL: server.URL, OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 1, EmbedConcurrency: 1, EmbedTimeout: time.Second})
+	client, err := NewOpenAIEmbedder(&config.Config{OpenAIBaseURL: server.URL, OpenAIEmbeddingModel: "embed", EmbeddingDimensions: 1, EmbedConcurrency: 1, EmbedTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestOpenAIEmbeddingConcurrencyAndCancellation(t *testing.T) {
 	go func() { _, callErr := client.Embed(firstCtx, "synthetic"); result <- callErr }()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("embedding did not start")
 	}
 	waitCtx, waitCancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
@@ -157,7 +157,7 @@ func TestOpenAIEmbeddingConcurrencyAndCancellation(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("active call ignored cancellation: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("active call did not cancel")
 	}
 }

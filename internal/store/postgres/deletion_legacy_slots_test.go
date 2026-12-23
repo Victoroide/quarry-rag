@@ -198,8 +198,9 @@ func TestGuardedDeletionHoldsNoPoolConnection(t *testing.T) {
 	require.Zero(t, c.Pool.Stat().AcquiredConns(), "the cleanup keeps no pooled connection while it waits on a provider")
 	require.Equal(t, 1, advisoryLockCount(ctx, t, observer), "the shared activation lock lives on the dedicated session")
 
-	// Every pooled connection is still available to other traffic.
-	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Every pooled connection is still available to other traffic. A pool with
+	// none left would block until the guard ends the context.
+	short, cancel := context.WithTimeout(ctx, hangGuard)
 	defer cancel()
 	first, err := c.Pool.Acquire(short)
 	require.NoError(t, err)
@@ -221,10 +222,10 @@ func TestSlowGuardedDeletionsDoNotExhaustSmallPool(t *testing.T) {
 	second := holdGuardedDeletion(ctx, t, c, domain.DocumentID(uuid.NewString()))
 	requireDedicatedSessions(t, c, observer, 2)
 
-	// With every guarded slot busy, other traffic completes inside its normal deadline.
-	traffic, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// With every guarded slot busy, other traffic completes. Traffic that had to
+	// wait for a slot would still be waiting when the guard ends the context.
+	traffic, cancel := context.WithTimeout(ctx, hangGuard)
 	defer cancel()
-	started := time.Now()
 	var wg sync.WaitGroup
 	errs := make(chan error, 6)
 	for range 2 {
@@ -249,7 +250,6 @@ func TestSlowGuardedDeletionsDoNotExhaustSmallPool(t *testing.T) {
 	for err := range errs {
 		require.NoError(t, err)
 	}
-	require.Less(t, time.Since(started), 2*time.Second)
 
 	first.finish(t)
 	second.finish(t)

@@ -560,7 +560,7 @@ func TestStrictBudgetEdgeCases(t *testing.T) {
 					RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{DocumentID: "doc", Text: "Evidence"}, Score: .9}},
 					Stream:          &QueryStream{Context: func(context.Context) error { started = true; return nil }, Delta: func(context.Context, string) error { return nil }},
 				}
-				parentCtx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+				parentCtx, cancel := context.WithTimeout(t.Context(), hangGuard)
 				defer cancel()
 				err := NewSynthesisStage(amb, cfg).Run(parentCtx, qc)
 				require.ErrorIs(t, err, tc.wantErr)

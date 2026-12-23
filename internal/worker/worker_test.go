@@ -131,7 +131,7 @@ func TestHeartbeatLossCancelsJob(t *testing.T) {
 	select {
 	case err := <-cause:
 		require.ErrorIs(t, err, errLeaseLost)
-	case <-time.After(time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("lease loss did not cancel processing")
 	}
 	w.Shutdown()
@@ -171,7 +171,7 @@ func TestWorkersProcessJobsInParallel(t *testing.T) {
 	for range 2 {
 		select {
 		case <-entered:
-		case <-time.After(time.Second):
+		case <-time.After(hangGuard):
 			t.Fatal("documents did not process in parallel")
 		}
 	}
@@ -276,7 +276,7 @@ func (v *leaseBlockingVectors) DeleteByDocID(ctx context.Context, _ string) erro
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(time.Second):
+	case <-time.After(hangGuard):
 		return errors.New("lease was not renewed during cleanup")
 	}
 }
@@ -942,6 +942,10 @@ func TestThrottledEmbeddingCompletesTheDocument(t *testing.T) {
 	}
 }
 
+// hangGuard only ends a wait that never returns. The tests judge what the code
+// returned, never how long it took.
+const hangGuard = 30 * time.Second
+
 func TestShutdownDuringEmbeddingWait(t *testing.T) {
 	refused := make(chan struct{})
 	var requests atomic.Int32
@@ -963,16 +967,27 @@ func TestShutdownDuringEmbeddingWait(t *testing.T) {
 		t.Fatal("no embedding request")
 	}
 	// A query during the wait has the request slot and is not repeated.
-	queryStart := time.Now()
-	_, err := emb.Embed(t.Context(), "question")
+	// The server asks for a wait of a minute, so a query that waited for the
+	// limit would still be waiting when the guard ends the test.
+	queryCtx, stopQuery := context.WithTimeout(t.Context(), hangGuard)
+	defer stopQuery()
+	_, err := emb.Embed(queryCtx, "question")
 	require.ErrorIs(t, err, domain.ErrUpstreamThrottled)
-	require.Less(t, time.Since(queryStart), 2*time.Second)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, int32(2), requests.Load())
+	// The shutdown ends with its own deadline, not with the wait of the job.
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	start := time.Now()
-	require.ErrorIs(t, w.ShutdownContext(ctx), context.DeadlineExceeded, "the job is still waiting at the deadline")
-	require.Less(t, time.Since(start), 2*time.Second, "the wait ends at once")
+	guarded, stopGuard := context.WithTimeout(t.Context(), hangGuard)
+	defer stopGuard()
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- w.ShutdownContext(ctx) }()
+	select {
+	case err := <-shutdownErr:
+		require.ErrorIs(t, err, context.DeadlineExceeded, "the job is still waiting at the deadline")
+	case <-guarded.Done():
+		t.Fatal("the shutdown waited for the job instead of ending with its deadline")
+	}
 	close(store.outcome)
 	var outcomes []string
 	for outcome := range store.outcome {

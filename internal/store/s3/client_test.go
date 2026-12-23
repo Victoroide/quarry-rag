@@ -51,6 +51,18 @@ type httpClientFunc func(*http.Request) (*http.Response, error)
 
 func (f httpClientFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
 
+// expiringContext reports DeadlineExceeded, not Canceled, once its base ends. A
+// test ends the deadline at a moment that it chooses, in place of a time that a
+// busy machine can overrun.
+type expiringContext struct{ context.Context }
+
+func (c expiringContext) Err() error {
+	if c.Context.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 func retryingClient(t *testing.T, endpoint string, maxAttempts int, httpClient aws.HTTPClient, backoff ...time.Duration) *Client {
 	t.Helper()
 	delay := time.Duration(0)
@@ -1005,8 +1017,15 @@ func TestPutSourceAccountsForEachAttempt(t *testing.T) {
 		}))
 		defer server.Close()
 
-		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-		defer cancel()
+		// The deadline ends once the server has the request: a fixed time could
+		// pass before the request is sent on a busy machine.
+		base, end := context.WithCancel(t.Context())
+		defer end()
+		ctx := expiringContext{Context: base}
+		go func() {
+			<-received
+			end()
+		}()
 		result, err := retryingClient(t, server.URL, 1, nil).PutSource(ctx, "documents/key.txt", extractor.FileTypeText, strings.NewReader("payload"))
 		select {
 		case <-received:
@@ -1037,13 +1056,20 @@ func TestPutSourceAccountsForEachAttempt(t *testing.T) {
 	t.Run("deadline_between_unsent_attempts", func(t *testing.T) {
 		endpoint := "http://" + closedListenerAddr(t)
 		var transportCalls atomic.Int32
+		// The deadline ends after the first attempt, in the wait before the
+		// second. The wait is a minute, so a client that did not stop at the
+		// deadline would return only after it, and then make a second call: the
+		// check on transportCalls below fails.
+		base, end := context.WithCancel(t.Context())
+		defer end()
+		ctx := expiringContext{Context: base}
 		counting := httpClientFunc(func(req *http.Request) (*http.Response, error) {
 			transportCalls.Add(1)
-			return http.DefaultClient.Do(req)
+			resp, err := http.DefaultClient.Do(req)
+			end()
+			return resp, err
 		})
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		defer cancel()
-		result, err := retryingClient(t, endpoint, 3, counting, 200*time.Millisecond).PutSource(ctx, "documents/key.txt", extractor.FileTypeText, strings.NewReader("payload"))
+		result, err := retryingClient(t, endpoint, 3, counting, time.Minute).PutSource(ctx, "documents/key.txt", extractor.FileTypeText, strings.NewReader("payload"))
 		if err == nil || result.Acknowledged || !result.Settled || transportCalls.Load() != 1 {
 			t.Fatalf("got result=%+v err=%v transportCalls=%d, want err, Acknowledged=false, Settled=true, transportCalls=1", result, err, transportCalls.Load())
 		}
