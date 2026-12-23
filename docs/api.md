@@ -21,7 +21,7 @@ A body of `POST /ingest` or `POST /query` that is not complete within [`HTTP_REA
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
-Metadata is stored only in PostgreSQL. Its serialized JSON representation is limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight nested object or array levels counting the root object as level one. As sent, including escaping and white space, it is limited to 393,216 bytes. Keys and string values must contain no NUL characters. Metadata keys do not become vector search filters. Service mode accepts any key.
+Metadata is stored only in PostgreSQL. Its serialized JSON representation is limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight nested object or array levels counting the root object as level one. As sent, including escaping and white space, it is limited to 393,216 bytes. Keys and string values must contain no NUL characters. Metadata is not copied to the vectors; a query can [filter by it](#metadata-filters) in PostgreSQL. Service mode accepts any key.
 
 A number keeps every digit that was sent. PostgreSQL stores it without an exponent, so `1E5` reads back as `100000`, keeps trailing zeros, as in `1.50`, and reads `-0` back as `0`. The size limit counts a number as sent or as stored, whichever is longer, so `1e-9999` counts as 10,001 bytes. A number outside the range of a 64-bit floating point value, such as `1e400`, a number with more than 16,383 digits after the decimal point, and a number with an exponent above 1,000,000 or below -1,000,000 return 400.
 
@@ -428,6 +428,7 @@ Request fields:
 | `collection` | string | no | Exact collection label using the label rules above; omitted or empty searches all collections (rules below) |
 | `document_set_id` | string | no | UUID of an immutable, expiring [document set](#document-sets) owned by the subject; requires `DOCUMENT_SETS_ENABLED=true` under `AUTHZ_MODE=grants` |
 | `filter_doc_type` | string | no | Restricts vector retrieval to chunks matching the given `doc_type`, using the label normalization and limits above |
+| `filter_metadata` | array of objects | no | 1 to 8 conditions that the stored metadata of a document must satisfy; not access control. See [metadata filters](#metadata-filters) |
 | `include_citations` | bool | no | Request numbered inline citations, lexical checks, and [semantic assessment](#citation-support) where enabled. Defaults to false |
 | `include_file_name` | bool | no | Returns the stored `file_name` of each [scored chunk](#scored-chunks)'s document. Defaults to false |
 | `max_chunks` | int | no | Requested chunks to retrieve (0 to 100), capped by [`MAX_CHUNKS_PER_QUERY`](configuration.md#environment-variables). Omitted or zero uses that configured maximum |
@@ -455,6 +456,7 @@ Response fields (200 OK):
 | `context_tokens` | int | [Estimate](architecture.md#token-estimation-and-chunk-labels) over the synthesis prompt plus system text, or the selected evidence bodies (optional) |
 | `count_method` | string | Counting strategy used under strict input budgeting, such as `bedrock_count_tokens`, `openai_o200k_chat` or `openai_cl100k_chat` (optional; omitted in legacy mode) |
 | `early_exit` | bool | Indicates whether query execution completed early (optional) |
+| `filter_matched` | bool | Only with `filter_metadata`: whether a document in scope satisfies the [conditions](#metadata-filters) |
 | `finish_reason` | string | Completion reason when available: `stop`, `max_tokens`, `filtered`, `context_exceeded`, `no_evidence`, or `evidence_only` |
 | `mode` | string | Retrieval mode executed: `"LOCAL"` or `"GLOBAL"`; automatic routing reflects only authorized, visible candidate documents |
 | `model_input_tokens` | int | Counted input tokens for the complete serialized model request under strict input budgeting (optional; omitted in legacy mode) |
@@ -536,6 +538,55 @@ If retrieval, the document allowlist, `MIN_RELEVANCE_SCORE`, or dropping empty a
 - Missing, empty, malformed or unmatched headers and combined header values longer than 1,024 bytes use the English answer `No relevant information was found to answer this question.`
 
 No-evidence responses include the selected catalog tag in `Content-Language` and set `Vary: Accept-Language`. They use zero synthesis tokens, set `early_exit` to `true` and return `finish_reason: "no_evidence"`. Evidence-backed synthesis follows the question's language.
+
+#### Metadata filters
+
+`filter_metadata` limits a query to documents whose [stored metadata](#document-metadata) satisfies every listed condition.
+
+**It is not access control.** Whoever sends a document chooses its metadata, and whoever sends a query chooses its filter. The filter does not replace `allowed_document_ids` and does not satisfy `REQUIRE_DOCUMENT_ALLOWLIST`.
+
+```json
+{
+  "query": "Which notice periods apply?",
+  "filter_metadata": [
+    {"key": "department", "op": "eq", "value": "legal"},
+    {"key": "year", "op": "gte", "value": 2024}
+  ]
+}
+```
+
+| `op` | `value` | A document matches when |
+|---|---|---|
+| `eq` | String, number or boolean | The field equals the value |
+| `in` | List of 1 to 20 strings, numbers or booleans | The field equals one of them |
+| `gte` | String or number | The field has the same type and is not smaller |
+| `lte` | String or number | The field has the same type and is not larger |
+
+- **Types**: They never convert. `"2024"` is not `2024`, while `2024.0` equals `2024`. A field of another type does not match.
+- **Text**: It is compared exactly, with upper and lower case. `gte` and `lte` compare character by character in Unicode order, whatever the collation of the database: `Z` comes before `a`. This orders dates written as `2024-03-01`. A longer text such as `2024-03-01T09:00` comes after that date.
+- **Lists**: A field that holds a list matches when one of its values does.
+- **Missing fields**: A document without the field, or with `null` or an object in it, never matches.
+- **Keys**: `key` names a top-level field and is taken literally, so `a.b` is a field with that name. It has 1 to 256 bytes. A text value has at most 1,024 bytes, and a number follows the [limits for metadata numbers](#api-reference).
+
+The filter combines with `allowed_document_ids`, `collection` and `filter_doc_type`: a document must satisfy all of them.
+
+The answer has `filter_matched`. It is `false` when no document in scope satisfies the conditions, for example because a key is misspelled. The query then returns the [no-evidence answer](#allowlists-and-no-evidence-answers), and nothing is embedded or searched. If it is `true` and the answer still has no evidence, documents matched but held nothing relevant.
+
+Filters need PostgreSQL vectors (`VECTOR_STORE=postgres`). Other vector stores and offline mode answer 503 `metadata filters are unavailable`, and grants mode answers 400 `filter_metadata is unavailable with AUTHZ_MODE=grants`.
+
+**Missing hits**: Up to 10,000 matching chunks, the [search](architecture.md#postgresql-vector-schema) is exact. Above that, the nearest chunks can be missing, and the answer does not show it. In a test with generated vectors and 100 chunks per document, filters that matched 10,100 to 75,000 chunks found 88 to 99.7 percent of the ten nearest chunks. A filter that chose documents about other subjects than most questions found 44 percent. [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) raises the limit.
+
+**Speed**: No index covers the metadata, so a filter with few matches reads the metadata of every document. A query looks for one matching document. If there is one, it runs one to three searches, and each search reads the metadata twice. One search, or one look without a match, took this long with 100,000 documents on a test machine (half of the calls, 95 percent of them):
+
+| Filter | About 300 bytes of metadata | About 1.7 KB of metadata |
+|---|---|---|
+| No match | 25 ms, 49 ms | 129 ms, 193 ms |
+| One or two conditions, up to 10,000 chunks | 31 to 49 ms, 33 to 68 ms | 128 to 244 ms, 142 to 303 ms |
+| List of 20 values | 80 ms, 102 ms | 189 ms, 223 ms |
+| More than 10,000 chunks | 14 to 32 ms, 35 to 73 ms | 0.2 to 0.9 s, 0.3 to 3 s |
+| More than 10,000 chunks, list of 5 values | 87 to 135 ms, 113 to 194 ms | 0.2 s, 0.3 to 0.4 s |
+
+Above about 1 KB, PostgreSQL keeps no statistics of the metadata and usually stores it apart from the record. Sixteen searches at the same time took three to eight times as long as one. Metadata that you filter by is best kept short.
 
 #### Reranking and visibility
 
@@ -651,7 +702,7 @@ The first text is sent at once. Text that arrives less than 50 ms after the last
 
 | Event | Payload | When |
 |---|---|---|
-| `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks` | Once, after evidence filtering and excerpt selection |
+| `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks`, and `filter_matched` with `filter_metadata` | Once, after evidence filtering and excerpt selection |
 | `delta` | `{"text":"..."}` | Incremental answer text, one or more pieces from the model; concatenate `text` values in order |
 | `done` | `finish_reason`, `token_usage`, `context_tokens`, `stage_timings_ms`, plus optional fields listed below | Successful completion with timings for the completed stages |
 | `error` | `{"error":"...","message":"..."}` | Failure after the first frame; categories and messages follow the table below, without `Retry-After` |
@@ -706,12 +757,13 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 | `503 Service Unavailable` | `overloaded` | Query admission exceeded `QUERY_QUEUE_TIMEOUT` | Retry after `Retry-After: 1` |
 | `503 Service Unavailable` | `unavailable` | `document store unavailable`: PostgreSQL cannot be read in service mode; see [authentication](#authentication) | Retry after `Retry-After: 30` |
 | `503 Service Unavailable` | `unavailable` | `authorization unavailable`: grants mode cannot check the authorization, or the vector store cannot confine the search to the scope | Retry later; an unsupported store needs a configuration change |
+| `503 Service Unavailable` | `unavailable` | `metadata filters are unavailable`: `filter_metadata` without a database or without PostgreSQL vectors | Leave the field out, or change the vector store |
 | `503 Service Unavailable` | `upstream_throttled` | Upstream throttling or exhausted quota, or a provider that is temporarily unavailable, not ready, or reports a rate limit or overload in a chat answer | Retry after `Retry-After` |
 | `504 Gateway Timeout` | `timeout` | A query, synthesis, search or provider deadline expired; details below | Retry later |
 
 Exact messages, `Retry-After` headers and additional status details:
 
-- `400` `validation`: Covers invalid query, retrieval mode, answer mode, chunk limit, type or collection filter, or JSON body; a citation request in evidence mode; and a `document_set_id` that is null, not a UUID or sent where document sets are not enabled.
+- `400` `validation`: Covers invalid query, retrieval mode, answer mode, chunk limit, type or collection filter, or JSON body; a citation request in evidence mode; a [metadata condition](#metadata-filters), whose message names its position and never its key or value; and a `document_set_id` that is null, not a UUID or sent where document sets are not enabled.
 - `400` `embedding_input_too_long`: Returns `query exceeds the embedding input profile limit`.
 - `404` `not_found`: Returns `document set not found`.
 - `413` `input_too_large`: Returns `synthesis input exceeds model context budget` when strict counting establishes that the base input or smallest excerpt exceeds the model context window after reserving output tokens.
