@@ -450,7 +450,7 @@ Response fields (200 OK):
 | `citation_coverage` | object | Optional counts of generated sentences and those with a valid citation. See [citation support](#citation-support) |
 | `citations` | array | Citation checks; present whenever `include_citations` is true, including an empty array when no markers or evidence remain; otherwise omitted |
 | `context_chunks` | int | Count of chunks retained for context (optional) |
-| `context_tokens` | int | Legacy `rune/4` estimate over assembled synthesis prompt plus system text, or selected evidence bodies (optional) |
+| `context_tokens` | int | [Estimate](architecture.md#token-estimation-and-chunk-labels) over the synthesis prompt plus system text, or the selected evidence bodies (optional) |
 | `count_method` | string | Counting strategy used under strict input budgeting, such as `bedrock_count_tokens`, `openai_o200k_chat` or `openai_cl100k_chat` (optional; omitted in legacy mode) |
 | `early_exit` | bool | Indicates whether query execution completed early (optional) |
 | `finish_reason` | string | Completion reason when available: `stop`, `max_tokens`, `filtered`, `context_exceeded`, `no_evidence`, or `evidence_only` |

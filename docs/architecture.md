@@ -142,7 +142,7 @@ Text normalization:
 
 #### Token estimation and chunk labels
 
-Token estimates count each Han, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar, and Tibetan character as one token; dense characters separate words. The remaining estimate is `max(ceil(words * 1.3), ceil(non-space non-dense runes / 4))`. Chunk token counts use this estimate, paragraph breaks stay visible inside chunks, and fragments of a split word join without inserted spaces.
+Token estimates count each Han, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar, and Tibetan character as one token; dense characters separate words. The remaining estimate is `max(ceil(words * 1.3), ceil(non-space non-dense runes / 4))`. Chunk token counts use this estimate, and [excerpts and prompts](#synthesisstage) a simpler one: one token for each character of these scripts and one for four other characters, spaces included. Paragraph breaks stay visible inside chunks, and fragments of a split word join without inserted spaces.
 
 Each chunk carries a `kind` and `quality` label returned without filtering or ranking; stored labels change only on delete-and-reingest or when a reindex builds a new vector generation from stored chunk text:
 

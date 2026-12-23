@@ -403,7 +403,7 @@ func TestSynthesisCitationsUseSentExcerptBody(t *testing.T) {
 
 func TestSynthesisTokenBudget(t *testing.T) {
 	first := strings.Repeat("a", 640)
-	sentence := strings.Repeat("界", 255) + ". " + strings.Repeat("界", 80) + "."
+	sentence := strings.Repeat("界", 70) + ". " + strings.Repeat("界", 20) + "."
 	shortBodies := make([]string, 10)
 	for i := range shortBodies {
 		shortBodies[i] = strings.Repeat(strconv.Itoa(i), 100)
@@ -479,7 +479,7 @@ func TestSynthesisTokenBudget(t *testing.T) {
 		{
 			name: "first excerpt forced within budget", budget: 256,
 			bodies: []string{strings.Repeat("界", 1400)},
-			want:   []string{strings.Repeat("界", 1027)}, truncated: []bool{true},
+			want:   []string{strings.Repeat("界", 256)}, truncated: []bool{true},
 		},
 		{
 			name: "first excerpt ignores a boundary below 64 tokens", budget: 256,
@@ -488,8 +488,13 @@ func TestSynthesisTokenBudget(t *testing.T) {
 		},
 		{
 			name: "last boundary allowed by estimator rounding", budget: 256,
-			bodies: []string{strings.Repeat("界", 1026) + ".tail"},
-			want:   []string{strings.Repeat("界", 1026) + "."}, truncated: []bool{true},
+			bodies: []string{strings.Repeat("界", 256) + "ab.tail"},
+			want:   []string{strings.Repeat("界", 256) + "ab."}, truncated: []bool{true},
+		},
+		{
+			name: "whole Chinese excerpts fill the budget by characters", budget: 256,
+			bodies: []string{strings.Repeat("界", 128), strings.Repeat("面", 128), "last"},
+			want:   []string{strings.Repeat("界", 128), strings.Repeat("面", 128)}, truncated: []bool{false, false},
 		},
 		{
 			name: "negative best score still sends bounded evidence", budget: 256,

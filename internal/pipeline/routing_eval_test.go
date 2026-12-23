@@ -25,6 +25,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,7 +135,7 @@ func (e *replayEmbedder) Embed(_ context.Context, text string) ([]float32, error
 			addFeature("b:"+t.norm+"_"+toks[i+1].norm, 0.9)
 		}
 		runes := []rune(t.norm)
-		if len(runes) >= 3 && !isDenseScriptRune(runes[0]) {
+		if len(runes) >= 3 && !textutil.IsDenseScript(runes[0]) {
 			padded := append([]rune{'^'}, append(runes, '$')...)
 			for j := 0; j+3 <= len(padded); j++ {
 				addFeature("c3:"+string(padded[j:j+3]), 0.45)

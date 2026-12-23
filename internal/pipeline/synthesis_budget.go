@@ -15,6 +15,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 )
 
 type synthesisPromptBuilder struct {
@@ -463,7 +464,7 @@ func measureFineWeight(text string) int {
 	dense, words, other := 0, 0, 0
 	inWord := false
 	for _, r := range text {
-		isDense := isDenseRune(r)
+		isDense := textutil.IsDenseScript(r)
 		isWord := !isDense && !unicode.IsSpace(r)
 		if isDense {
 			dense++
@@ -486,7 +487,7 @@ func cutTextToWeight(text string, maxWeight int) string {
 	inWord := false
 	endByte := 0
 	for i, r := range text {
-		isDense := isDenseRune(r)
+		isDense := textutil.IsDenseScript(r)
 		isWord := !isDense && !unicode.IsSpace(r)
 		if isDense {
 			dense++
@@ -503,15 +504,6 @@ func cutTextToWeight(text string, maxWeight int) string {
 		endByte = i + utf8.RuneLen(r)
 	}
 	return text[:endByte]
-}
-
-func isDenseRune(r rune) bool {
-	// The lowest block among Thai/Lao/Tibetan/Myanmar/Khmer/Hangul/Kana/Han starts at U+0E00.
-	if r < 0x0E00 {
-		return false
-	}
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana,
-		unicode.Hangul, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Tibetan)
 }
 
 func measureExcerptWeights(boundary string, chunks []domain.ScoredChunk) (wrapperW int, elemW []int, totalExcerptsW int) {

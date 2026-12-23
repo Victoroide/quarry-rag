@@ -11,6 +11,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/citationsupport"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -261,11 +262,6 @@ func citationWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-func citationDenseRune(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul,
-		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Tibetan)
-}
-
 func citationTokens(text string) map[string]struct{} {
 	tokens := make(map[string]struct{})
 	var run []rune
@@ -289,7 +285,7 @@ func citationTokens(text string) map[string]struct{} {
 			flush()
 			continue
 		}
-		isDense := citationDenseRune(r)
+		isDense := textutil.IsDenseScript(r)
 		// Combining marks and script-neutral letters such as ー stay in the run they follow.
 		if len(run) > 0 && !unicode.IsDigit(r) && unicode.In(r, unicode.Common, unicode.Inherited) {
 			isDense = dense

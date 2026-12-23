@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 )
 
 // TaskType classifies the purpose of a Bedrock call for routing decisions.
@@ -54,8 +55,28 @@ func Route(cfg *config.Config, req RoutingRequest) (modelID, reason string) {
 	}
 }
 
-// EstimateTokens estimates the token count for a string using the
-// rune-count / 4 heuristic.
+// TokenEstimate estimates the tokens of a text read character by character:
+// one for each character of a dense script and one for four others. The count
+// never falls when a character is added.
+type TokenEstimate struct{ dense, other int }
+
+// Add counts one more character.
+func (e *TokenEstimate) Add(r rune) {
+	if textutil.IsDenseScript(r) {
+		e.dense++
+	} else {
+		e.other++
+	}
+}
+
+// Count returns the estimate for the characters added so far.
+func (e TokenEstimate) Count() int { return e.dense + e.other/4 }
+
+// EstimateTokens estimates the tokens of excerpts and prompts.
 func EstimateTokens(s string) int {
-	return len([]rune(s)) / 4
+	var estimate TokenEstimate
+	for _, r := range s {
+		estimate.Add(r)
+	}
+	return estimate.Count()
 }
