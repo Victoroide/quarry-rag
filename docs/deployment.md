@@ -6,6 +6,8 @@ The service emits JSON logs to stderr at the minimum severity set by [`LOG_LEVEL
 
 The `X-Request-ID` response header carries the correlation value. Logs written with a request context include `request_id`; startup and other context-free logs omit it. Fatal startup and server errors are logged as one JSON line at `ERROR` severity before exiting non-zero, including configuration failures; graceful shutdown logs the stop signal and completion. In `AUTHZ_MODE=grants`, access logs record route templates (such as `/documents/{doc_id}` or `unmatched`) instead of raw path UUIDs, and query and ingestion logs omit document IDs, S3 keys, signed URLs, prompts and text excerpts.
 
+A caller that leaves is not a failure: a query it abandons, and a read of the document list, a status or a file address, is logged at `INFO` (`query canceled by the caller` for a query). A stop of the service, an expired query time limit and a failed provider stay at `ERROR`.
+
 Recovered panics are logged at error severity with a stack trace. A panic before a response starts produces a JSON `500` and an access log with status `500`. If headers or a partial body were already sent, recovery preserves that response and records its original status. Aborted handlers propagate to the HTTP server without a recovered panic error.
 
 ## Metrics

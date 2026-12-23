@@ -458,7 +458,7 @@ func ListDocumentsHandler(cs domain.ChunkStore, opts ...DocumentListOption) http
 		}
 		docs, err := cs.ListDocuments(r.Context())
 		if err != nil {
-			slog.ErrorContext(r.Context(), "list documents", "error", tracing.ErrorForTelemetry(r.Context(), err))
+			slog.Log(r.Context(), failureLevel(r.Context(), err), "list documents", "error", tracing.ErrorForTelemetry(r.Context(), err))
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to list documents")
 			return
 		}

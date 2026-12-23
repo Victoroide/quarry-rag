@@ -51,7 +51,7 @@ func listDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain
 		docs, err = lister.ListDocumentsPage(r.Context(), after, limit)
 	}
 	if err != nil {
-		slog.ErrorContext(r.Context(), "list documents page", "error", tracing.ErrorForTelemetry(r.Context(), err))
+		slog.Log(r.Context(), failureLevel(r.Context(), err), "list documents page", "error", tracing.ErrorForTelemetry(r.Context(), err))
 		writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to list documents")
 		return
 	}
@@ -77,6 +77,7 @@ func listDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain
 func streamDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain.DocumentLister, scoped domain.CollectionDocumentLister, collection string, projection documentSummaryProjection) {
 	count := 0
 	started := false
+	var writeErr error
 	visit := func(doc domain.DocumentSummary) error {
 		encoded, err := json.Marshal(projection.body(doc))
 		if err != nil {
@@ -88,11 +89,11 @@ func streamDocumentSummaries(w http.ResponseWriter, r *http.Request, lister doma
 			started = true
 			prefix = `{"documents":[`
 		}
-		if _, err := io.WriteString(w, prefix); err != nil {
-			return err
+		if _, writeErr = io.WriteString(w, prefix); writeErr != nil {
+			return writeErr
 		}
-		if _, err := w.Write(encoded); err != nil {
-			return err
+		if _, writeErr = w.Write(encoded); writeErr != nil {
+			return writeErr
 		}
 		count++
 		return nil
@@ -104,7 +105,11 @@ func streamDocumentSummaries(w http.ResponseWriter, r *http.Request, lister doma
 		err = lister.StreamDocuments(r.Context(), visit)
 	}
 	if err != nil {
-		slog.ErrorContext(r.Context(), "stream documents", "error", tracing.ErrorForTelemetry(r.Context(), err))
+		level := failureLevel(r.Context(), err)
+		if errors.Is(err, writeErr) && answerLost(r.Context(), writeErr) {
+			level = slog.LevelInfo
+		}
+		slog.Log(r.Context(), level, "stream documents", "error", tracing.ErrorForTelemetry(r.Context(), err))
 		if !started {
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to list documents")
 		}
@@ -188,7 +193,7 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 		page, fetchErr := fetchVerifiedScopedPage(r.Context(), lister, subject, now, after, limit, collection, projection.incarnation)
 		if fetchErr != nil {
 			if fetchErr.cause != nil {
-				slog.ErrorContext(r.Context(), "list scoped documents page", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
+				slog.Log(r.Context(), failureLevel(r.Context(), fetchErr.cause), "list scoped documents page", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
 			}
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", statusAuditOutcome(fetchErr.status), fetchErr.auditReason(), "", "")
 			writeJSONError(r.Context(), w, fetchErr.status, fetchErr.errCode, fetchErr.message)
@@ -239,7 +244,7 @@ func streamScopedDocumentSummaries(
 	// refuse ends the listing with one record. A started listing stays incomplete.
 	refuse := func(ctx context.Context, failure *scopedFetchError) {
 		if failure.cause != nil {
-			slog.ErrorContext(ctx, "stream scoped documents", "error", tracing.ErrorForTelemetry(ctx, failure.cause))
+			slog.Log(ctx, failureLevel(ctx, failure.cause), "stream scoped documents", "error", tracing.ErrorForTelemetry(ctx, failure.cause))
 		}
 		recordSecurityAuditBestEffort(ctx, audit, &subject, nil, "document_list", statusAuditOutcome(failure.status), failure.auditReason(), "", "")
 		if !started {

@@ -211,8 +211,9 @@ func TestRunLogsStopSignalAndStoppedOnCleanShutdown(t *testing.T) {
 	}
 
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-	waitErr := cmd.Wait()
+	// Wait closes the pipe, so the log has to be read to its end first.
 	require.NoError(t, <-scanDone)
+	waitErr := cmd.Wait()
 	require.NoError(t, waitErr, "stderr:\n%s", strings.Join(allLines, "\n"))
 
 	var sawSignal, sawStopped bool

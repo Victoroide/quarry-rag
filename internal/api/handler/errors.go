@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -53,7 +55,7 @@ func writeReadTimeout(ctx context.Context, w http.ResponseWriter) {
 
 func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 	code, retry, body := queryErrorResponse(err)
-	slog.Log(r.Context(), queryErrorLevel(code), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(r.Context(), err))
+	logQueryFailure(r.Context(), code, body, err)
 	if code == 0 {
 		return
 	}
@@ -61,6 +63,46 @@ func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Retry-After", retry)
 	}
 	writeJSONError(r.Context(), w, code, body.Error, body.Message)
+}
+
+// callerLeft reports whether err ended a request because its caller went away: a
+// cancellation, while the context of the request was canceled and its cause is
+// the cancellation itself. A cancellation without that, such as one that a stop
+// of the service causes with a cause of its own, or one inside the service while
+// the request is alive, is not a caller that left.
+func callerLeft(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), context.Canceled)
+}
+
+// answerLost reports whether writing the answer failed because the caller went
+// away: net/http cancels the request context when a write fails. A write that
+// ran into the time limit of the server, or into its stop, is not a caller that left.
+func answerLost(ctx context.Context, writeErr error) bool {
+	return writeErr != nil && errors.Is(context.Cause(ctx), context.Canceled) &&
+		!errors.Is(writeErr, os.ErrDeadlineExceeded) && !errors.Is(writeErr, net.ErrClosed)
+}
+
+// failureLevel returns the log level of a failed read of the stores: a caller
+// that left is not a failure of the service.
+func failureLevel(ctx context.Context, err error) slog.Level {
+	if callerLeft(ctx, err) {
+		return slog.LevelInfo
+	}
+	return slog.LevelError
+}
+
+// logQueryFailure logs a failed query. A caller that left has no answer to
+// receive and is not a failure of the service, so its line is not an error.
+func logQueryFailure(ctx context.Context, code int, body APIError, err error) {
+	if code == 0 && callerLeft(ctx, err) {
+		logQueryLeft(ctx, err)
+		return
+	}
+	slog.Log(ctx, queryErrorLevel(code), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(ctx, err))
+}
+
+func logQueryLeft(ctx context.Context, err error) {
+	slog.InfoContext(ctx, "query canceled by the caller", "error", tracing.ErrorForTelemetry(ctx, err))
 }
 
 // queryErrorLevel returns the log level of a failed query with this status. A
