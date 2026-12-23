@@ -349,7 +349,7 @@ Start earlier workers only when the check returns `true`, and keep the pause or 
 
 Query, embedding and extraction limits are process-local, so cluster-wide maxima equal the per-replica setting times the replica count. `QUERY_CONCURRENCY` bounds concurrent queries and synthesis calls. `EMBED_CONCURRENCY` bounds ingestion and query embedding calls together. `EXTRACT_CONCURRENCY` bounds concurrent multipart uploads, using local CPU and memory without model quota.
 
-One upload slot covers one multipart request from before its body is read until its answer: reading, extraction, storing the source file and acceptance. JSON ingestion uses no slot. Before you raise `EXTRACT_CONCURRENCY`, check the [container memory](#document-extraction-processes).
+One upload slot covers one multipart request from before its body is read until its answer: reading, extraction, storing the source file and acceptance. JSON ingestion uses no slot. Let the reverse proxy receive the whole body before it forwards an upload: each slot is then in use for a shorter time and serves more uploads. Before you raise `EXTRACT_CONCURRENCY`, check the [container memory](#document-extraction-processes).
 
 In grants mode, a principal that uploads alone can use every slot. As soon as a second principal has asked a replica for a slot, and until that replica restarts, one principal can hold one slot less than `EXTRACT_CONCURRENCY`, and at least one:
 
