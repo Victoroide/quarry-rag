@@ -13,6 +13,7 @@ func FuzzVerifyCitations(f *testing.F) {
 	for _, answer := range []string{"Archive records [1, 2][999].", "档案记录 [2]", "[1[99]]", "[[99]1]", "[9[99]9]", ". [0]", "no markers", "\xff [1]", "[1,\n2]"} {
 		f.Add(answer, "Archive records 档案记录", uint8(2))
 	}
+	f.Add("It costs 2 million for 7 years [1].", "Two million, three hundred and five; 3 mil quinientos; dos coma cinco mil; twenty twenty-four; half a million.", uint8(1))
 	marker := regexp.MustCompile(`\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]`)
 	f.Fuzz(func(t *testing.T, answer, text string, count uint8) {
 		excerpts := make([]domain.ScoredChunk, int(count)%9)

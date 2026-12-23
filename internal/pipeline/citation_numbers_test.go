@@ -103,7 +103,8 @@ func TestUnmatchedNumbersReadings(t *testing.T) {
 		{"价格为1250元", "价格为1350元", "1350"},
 		{"٤٫٧ ملغ", "4.7 mg", ""},
 		// Another form of the value is reported.
-		{"Four days", "It takes 4 days", "4"},
+		{"The fourth day", "It takes 4 days", "4"},
+		{"Four days", "It takes 4 days", ""},
 		{"The fees are 2 and 3 euros", "The fees are 5 euros", "5"},
 		{"The way is 5 km", "The way is 5000 m", "5000"},
 		{"No values here", "First 7, then 8, then 7 again", "7|8"},
@@ -182,7 +183,7 @@ func TestUnmatchedNumbersAreBounded(t *testing.T) {
 	require.Less(t, size, 1_000)
 
 	// The memory for a long chain grows with its length, not with its square.
-	for _, unit := range []string{"1-", "1.", "1/", "1:", "1,", "100 ", "1^", "(1", "1a"} {
+	for _, unit := range []string{"1-", "1.", "1/", "1:", "1,", "100 ", "1^", "(1", "1a", "two ", "hundred and ", "one thousand ", "mil ", "a ", "point one ", "million ", "1 million ", "ten "} {
 		allocated := func(count int) float64 {
 			text := strings.Repeat(unit, count)
 			var before, after runtime.MemStats
@@ -209,8 +210,8 @@ func changeDigits(text string) (changed []string) {
 }
 
 // TestUnmatchedNumbersOnQuestionSets cites each sentence of the question sets
-// that has a number to its own text: as it is, in another notation, with a
-// changed digit, and with digits for number words, which are reported.
+// that has a number to its own text: as it is, in another notation, and with a
+// changed digit.
 func TestUnmatchedNumbersOnQuestionSets(t *testing.T) {
 	texts := questionSetTexts(t)
 	notations := []struct {
@@ -239,17 +240,10 @@ func TestUnmatchedNumbersOnQuestionSets(t *testing.T) {
 		return citations[0].UnmatchedNumbers
 	}
 	right, alarms := 0, 0
-	words, wordsListed := 0, 0
 	wrong, found := 0, 0
 	for _, text := range texts {
 		for sentence := range strings.SplitSeq(strings.NewReplacer(". ", ".\n", "。", "。\n").Replace(text), "\n") {
 			sentence = strings.TrimSpace(sentence)
-			if digits := numberWords.ReplaceAllStringFunc(sentence, func(word string) string { return numberWordDigits[strings.ToLower(word)] }); digits != sentence {
-				words++
-				if unmatched(text, digits) != nil {
-					wordsListed++
-				}
-			}
 			if !strings.ContainsAny(sentence, "0123456789") {
 				continue
 			}
@@ -271,19 +265,10 @@ func TestUnmatchedNumbersOnQuestionSets(t *testing.T) {
 		}
 	}
 	t.Logf("right answers with the field: %d of %d; answers with a changed digit: %d of %d", alarms, right, found, wrong)
-	t.Logf("number words written as digits: %d of %d", wordsListed, words)
 	require.NotZero(t, right)
 	require.Zero(t, alarms)
 	require.Greater(t, float64(found)/float64(wrong), .9)
 }
-
-var (
-	numberWords      = regexp.MustCompile(`(?i)\b(?:two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety)\b`)
-	numberWordDigits = map[string]string{
-		"two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
-		"twelve": "12", "fifteen": "15", "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "ninety": "90",
-	}
-)
 
 func questionSetTexts(t *testing.T) []string {
 	t.Helper()
