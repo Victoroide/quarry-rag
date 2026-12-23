@@ -33,6 +33,9 @@ type verifyReport struct {
 	Coverage     coverageReport   `json:"coverage"`
 	Unexpected   unexpectedReport `json:"unexpected"`
 	Sample       sampleReport     `json:"sample"`
+	Reopened     int              `json:"reopened_documents,omitempty"`
+	// damaged lists the documents with missing, invalid or different records.
+	damaged []string
 }
 
 type expectedCounts struct {
@@ -54,6 +57,9 @@ type coverageReport struct {
 	ManifestedVectors int     `json:"documents_with_manifested_vectors,omitempty"`
 	NotReembedded     int     `json:"documents_without_full_reembedding,omitempty"`
 }
+
+// damagedRecords counts the expected records that staging has to write again.
+func (c coverageReport) damagedRecords() int { return c.Missing + c.BadVectors + c.Mismatched }
 
 type unexpectedReport struct {
 	Checked bool     `json:"listing_checked"`
@@ -185,9 +191,13 @@ scan:
 				continue
 			}
 			chunkCount += len(snap.Chunks)
+			before := rep.Coverage.damagedRecords()
 			p, ok, err := v.compareDocument(ctx, snap, &rep, expected, &sample)
 			if err != nil {
 				return rep, err
+			}
+			if rep.Coverage.damagedRecords() > before {
+				rep.damaged = append(rep.damaged, snap.ID)
 			}
 			present += p
 			valid += ok
@@ -752,12 +762,32 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 		}
 		return err
 	}
+	var reopenErr error
+	if opts.Apply {
+		reopenErr = reopenDamaged(ctx, fence, &rep)
+	}
 	if encodeErr := json.NewEncoder(out).Encode(rep); encodeErr != nil {
-		return verifyReportWriteError(rep, opts.Apply, encodeErr)
+		return errors.Join(verifyReportWriteError(rep, opts.Apply, encodeErr), reopenErr)
 	}
 	if !rep.Passed {
-		return verificationFailedError(p.generation, opts.Apply)
+		return errors.Join(verificationFailedError(p.generation, opts.Apply), reopenErr)
 	}
+	return nil
+}
+
+// reopenDamaged opens the checkpoints of the documents whose records failed an
+// applied verification, so that the next staging run writes exactly these
+// documents again, and names that step in the failures of the report.
+func reopenDamaged(ctx context.Context, fence *pgstore.GenerationFence, rep *verifyReport) error {
+	if len(rep.damaged) == 0 {
+		return nil
+	}
+	reopened, err := fence.Ledger().ReopenGenerationDocuments(ctx, rep.Generation, rep.damaged)
+	if err != nil {
+		return fmt.Errorf("the documents with damaged records could not be opened for staging, so verify again with -apply: %w", err)
+	}
+	rep.Reopened = reopened
+	rep.Failures = append(rep.Failures, fmt.Sprintf("%d documents have missing, invalid or different records and are open for staging again; stage from the beginning, then verify again", len(rep.damaged)))
 	return nil
 }
 

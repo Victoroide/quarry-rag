@@ -441,3 +441,33 @@ func TestGenerationRefusedWriteLeavesNothingPending(t *testing.T) {
 		require.ErrorContains(t, writeErr, row.PendingWriteID.UUID.String())
 	})
 }
+
+func TestReopenGenerationDocumentsKeepsRecordedKeys(t *testing.T) {
+	c := jobsDatabase(t)
+	ctx := t.Context()
+	for _, name := range []string{"g2", "g3"} {
+		_, err := c.RegisterGeneration(ctx, stagingGeneration(name))
+		require.NoError(t, err)
+	}
+	damaged, intact := uuid.NewString(), uuid.NewString()
+	for _, name := range []string{"g2", "g3"} {
+		for _, id := range []string{damaged, intact} {
+			_, err := c.BeginGenerationDocument(ctx, name, id, []string{"a", "b"})
+			require.NoError(t, err)
+			require.NoError(t, c.CompleteGenerationDocument(ctx, name, id, "revision", uuid.NewString(), []string{"a", "b"}, 1, 1))
+		}
+	}
+	reopened, err := c.ReopenGenerationDocuments(ctx, "g2", []string{damaged, uuid.NewString()})
+	require.NoError(t, err)
+	require.Equal(t, 1, reopened)
+	got, err := c.GenerationCheckpoints(ctx, "g2", []string{damaged, intact})
+	require.NoError(t, err)
+	require.Equal(t, Checkpoint{DocumentID: damaged, ChunkIDs: []string{"a", "b"}}, got[damaged])
+	require.True(t, got[intact].Complete)
+	other, err := c.GenerationCheckpoints(ctx, "g3", []string{damaged})
+	require.NoError(t, err)
+	require.True(t, other[damaged].Complete, "another generation keeps its checkpoint")
+	reopened, err = c.ReopenGenerationDocuments(ctx, "g2", []string{damaged})
+	require.NoError(t, err)
+	require.Zero(t, reopened)
+}

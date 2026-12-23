@@ -209,6 +209,7 @@ type ledgerDatabase interface {
 	queryRower
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
 // GenerationLedger tracks write intent and completion in PostgreSQL.
@@ -1104,6 +1105,19 @@ func (l GenerationLedger) CompleteGenerationDocument(ctx context.Context, genera
 		return fmt.Errorf("postgres: no write intent recorded for document %s", documentID)
 	}
 	return tx.Commit(ctx)
+}
+
+// ReopenGenerationDocuments makes staging write the supplied documents again
+// and returns how many checkpoints were complete before. The recorded keys stay,
+// so a key that is no longer current is still removed.
+func (l GenerationLedger) ReopenGenerationDocuments(ctx context.Context, generation string, documentIDs []string) (int, error) {
+	defer endLostSession(l.session)
+	tag, err := l.db.Exec(ctx, `UPDATE vector_generation_documents SET source_revision='', incarnation=NULL, complete=FALSE, copied=0, embedded=0, checkpointed_at=NOW()
+ WHERE generation=$1 AND document_id=ANY($2::uuid[]) AND complete`, generation, documentIDs)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: open generation checkpoints again: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // CountGenerationDocuments counts ledger entries by completion.
