@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"time"
 
@@ -18,6 +19,9 @@ type vectorRef struct {
 	ID         string
 	DocID      string
 	RevisionID string
+	// Incarnation and Attempt are the tags of the worker attempt that wrote the vector.
+	Incarnation string
+	Attempt     string
 }
 
 // writerDeletes sends journaled deletes whose replies carry the provider's
@@ -34,6 +38,21 @@ type documentState struct {
 	ActiveRevision   string
 	PendingRevisions map[string]bool
 	TrackedRevisions map[string]bool
+	// PublishedIncarnation and PublishedAttempt name the attempt whose tagged vectors
+	// queries use. Both are empty unless the document is completed and the attempt is known.
+	PublishedIncarnation string
+	PublishedAttempt     string
+}
+
+// supersedes reports whether ref belongs to an earlier attempt of the published
+// incarnation. Vectors without an attempt tag, such as those of a hosted manifest,
+// never do.
+func (s documentState) supersedes(ref vectorRef) bool {
+	if s.PublishedAttempt == "" || s.HasJob || ref.Incarnation != s.PublishedIncarnation {
+		return false
+	}
+	attempt, err := uuid.Parse(ref.Attempt)
+	return err == nil && attempt.String() != s.PublishedAttempt
 }
 
 type documentLookup func(context.Context, []string) (map[string]documentState, error)
@@ -46,8 +65,11 @@ type vectorIndex interface {
 }
 
 type report struct {
-	OrphanVectors       int      `json:"orphan_vectors"`
-	OrphanNamespaces    int      `json:"orphan_namespaces"`
+	OrphanVectors    int `json:"orphan_vectors"`
+	OrphanNamespaces int `json:"orphan_namespaces"`
+	// The skipped counts are the selected entries that the check before the deletion kept.
+	SkippedVectors      int      `json:"skipped_vectors,omitempty"`
+	SkippedNamespaces   int      `json:"skipped_namespaces,omitempty"`
 	RetiredRevisions    int      `json:"retired_revisions,omitempty"`
 	RetiredVectors      int      `json:"retired_vectors,omitempty"`
 	UnresolvedRevisions int      `json:"unresolved_revisions,omitempty"`
@@ -80,11 +102,33 @@ func selectOrphanVectors(refs []vectorRef, states map[string]documentState, limi
 			}
 			continue
 		}
-		if !exists || (state.Status == "failed" && !state.HasJob) {
+		if !exists || (state.Status == "failed" && !state.HasJob) || state.supersedes(ref) {
 			ids = append(ids, ref.ID)
 		}
 	}
 	return ids
+}
+
+// currentOrphans reads the tags of the vectors, page IDs at a time, and then the state of their documents,
+// and returns the IDs that are orphaned now.
+func currentOrphans(ctx context.Context, idx vectorIndex, lookup documentLookup, ids []string, page, limit int) ([]string, error) {
+	refs := make([]vectorRef, 0, len(ids))
+	for part := range slices.Chunk(ids, page) {
+		read, err := fetchReferences(ctx, idx, part)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, read...)
+	}
+	docIDs := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		docIDs = append(docIDs, ref.DocID)
+	}
+	states, err := lookup(ctx, docIDs)
+	if err != nil {
+		return nil, err
+	}
+	return selectOrphanVectors(refs, states, limit), nil
 }
 
 func selectOrphanNamespaces(counts map[string]uint32, states map[string]documentState, limit int) []string {
@@ -156,12 +200,31 @@ func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, dele
 	if !opts.Apply {
 		return result, nil
 	}
+	// The order is: list, check the documents, delete by ID. The scan can take long, so
+	// its own check does not count here.
 	for start := 0; start < len(ids); start += 1000 {
-		if err := deleteReconcileVectorIDs(ctx, idx, writers, "", ids[start:min(start+1000, len(ids))]); err != nil {
+		batch := ids[start:min(start+1000, len(ids))]
+		orphans, err := currentOrphans(ctx, idx, lookup, batch, opts.Page, len(batch))
+		if err != nil {
+			return result, fmt.Errorf("check documents before deleting vectors: %w", err)
+		}
+		result.SkippedVectors += len(batch) - len(orphans)
+		if len(orphans) == 0 {
+			continue
+		}
+		if err := deleteReconcileVectorIDs(ctx, idx, writers, "", orphans); err != nil {
 			return result, fmt.Errorf("delete orphaned vectors: %w", err)
 		}
 	}
 	for _, name := range namespaces {
+		states, err := lookup(ctx, []string{name})
+		if err != nil {
+			return result, fmt.Errorf("check the document before deleting namespace %q: %w", name, err)
+		}
+		if len(selectOrphanNamespaces(map[string]uint32{name: 1}, states, 1)) == 0 {
+			result.SkippedNamespaces++
+			continue
+		}
 		if err := deleteNamespace(ctx, name); err != nil {
 			return result, fmt.Errorf("delete orphaned namespace %q: %w", name, err)
 		}
@@ -220,19 +283,11 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 			}
 		}
 		if len(ids) > 0 {
-			refs, fetchErr := fetchReferences(ctx, idx, ids)
-			if fetchErr != nil {
-				return nil, fetchErr
+			orphans, orphanErr := currentOrphans(ctx, idx, lookup, ids, opts.Page, opts.Limit-len(selected))
+			if orphanErr != nil {
+				return nil, orphanErr
 			}
-			docIDs := make([]string, 0, len(refs))
-			for _, ref := range refs {
-				docIDs = append(docIDs, ref.DocID)
-			}
-			states, lookupErr := lookup(ctx, docIDs)
-			if lookupErr != nil {
-				return nil, lookupErr
-			}
-			selected = append(selected, selectOrphanVectors(refs, states, opts.Limit-len(selected))...)
+			selected = append(selected, orphans...)
 		}
 		token = res.NextPaginationToken
 		if token == nil || *token == "" {
@@ -273,6 +328,8 @@ func fetchReferences(ctx context.Context, idx vectorIndex, ids []string) ([]vect
 			fields := vector.Metadata.GetFields()
 			ref.DocID = fields["doc_id"].GetStringValue()
 			ref.RevisionID = fields["revision_id"].GetStringValue()
+			ref.Incarnation = fields[domain.VectorRevisionKey].GetStringValue()
+			ref.Attempt = fields[domain.VectorAttemptKey].GetStringValue()
 		}
 		refs = append(refs, ref)
 	}

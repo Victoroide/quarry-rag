@@ -934,6 +934,10 @@ func (p *Client) DeleteByManifestRevision(ctx context.Context, docID, revisionID
 }
 
 func (p *Client) deleteByManifestQuery(ctx context.Context, docID, revisionID string, filter *structpb.Struct) error {
+	// Every page removes new IDs or ends the loop. As in deleteByDocumentMatches, the
+	// call budget bounds the operation.
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
 	vector := make([]float32, p.dims)
 	vector[0] = 1
 	req := &pinecone.QueryByVectorValuesRequest{Vector: vector, TopK: cleanupPageSize, MetadataFilter: filter, IncludeMetadata: true}
@@ -958,6 +962,9 @@ func (p *Client) deleteByManifestQuery(ctx context.Context, docID, revisionID st
 			}
 		}
 		if len(ids) == 0 {
+			if len(matches) >= int(req.TopK) {
+				return fmt.Errorf("pinecone: a full page of %d results has no new vector of the revision, so other vectors can remain", len(matches))
+			}
 			return nil
 		}
 		if err := p.Delete(ctx, "", ids); err != nil {

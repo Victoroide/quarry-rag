@@ -358,7 +358,7 @@ make cleanup IDS="--activate-deletion"
 
 ### Orphan Reconciliation (`scripts/reconcile`)
 
-Configure hosted mode with `DATABASE_URL`, `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` on a database with ingestion job migrations applied. Pause ingestion and other index writers so document checks and namespace counts stay valid through deletion. Always run a dry run first:
+Configure hosted mode with `DATABASE_URL`, `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` on a database with ingestion job migrations applied. Pause ingestion and other index writers so document checks and namespace counts stay valid through deletion. A vector without `vector_attempt` or `revision_id` keeps its ID when its document is ingested again, so an upload that completes between the last check and the delete request loses its vectors. Always run a dry run first:
 
 ```sh
 make reconcile
@@ -367,7 +367,7 @@ make reconcile ARGS="-limit=10000 -page=100"
 
 Output JSON reports `orphan_vectors`, `orphan_namespaces` and up to 20 sample IDs prefixed with `vector:`, `namespace:` or `retired:`. Vector counts cover the default namespace:
 
-- **Selected**: Vectors with missing/invalid `doc_id`, missing document row, or `failed` document with no `ingest_jobs` row; and UUID-named legacy namespaces with no document row (other namespace names are ignored).
+- **Selected**: Vectors with missing/invalid `doc_id`, missing document row, or `failed` document with no `ingest_jobs` row; vectors of an earlier ingestion attempt of a completed document, by their `vector_attempt` tag; and UUID-named legacy namespaces with no document row (other namespace names are ignored).
 - **Preserved**: Retryable failures, processing documents, and vectors tagged with an active, writing or cleanup-tracked `revision_id` are preserved until revision cleanup finishes. This holds even if the document row was deleted or reused.
 - **Retired revisions**: Reported as `retired_revisions` and `retired_vectors` (`retired:` samples). Revisions with post-delete verification residue count in `unresolved_revisions` and `unresolved_vectors` (recorded IDs). With `-apply`, `swept_revisions` and `swept_vectors` report completed cleanups and `sweep_error` carries the last deferred residue or provider failure without stopping the orphan scan or hiding the report; claim or database failures exit nonzero.
 
@@ -383,7 +383,7 @@ After reviewing the dry run, apply deletions with the same bounds:
 make reconcile ARGS="-apply -limit=10000 -page=100"
 ```
 
-Default-namespace IDs delete in batches of at most 1000, and legacy namespaces delete whole. PostgreSQL rows and source objects stay untouched. A delete error stops further deletions and exits nonzero while keeping earlier deletions. Rerun the dry run after convergence to verify remaining selections.
+Default-namespace IDs delete in batches of at most 1000, and legacy namespaces delete whole. PostgreSQL rows and source objects stay untouched. Directly before each delete request, the command reads the vectors and their documents again and keeps what is no longer orphaned: `skipped_vectors` (including vectors that are already gone) and `skipped_namespaces` count these entries, which stay in the `orphan_` counts. A read or delete error stops further deletions and exits nonzero while keeping earlier deletions. Rerun the dry run after convergence to verify remaining selections.
 
 ### Superseded Bare Vectors (`scripts/reconcile`)
 

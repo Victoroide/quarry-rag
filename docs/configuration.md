@@ -100,7 +100,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `PINECONE_ENVIRONMENT` | `""` | Ignored and not stored. Non-empty adds startup warning `PINECONE_ENVIRONMENT is ignored`; remove from deployment configuration. |
 | `PINECONE_INDEX_NAME` | `""` | Target Pinecone index (e.g. `quarry-rag`, no default); required if `GO_RAG_FAKE_MODE=false` and `VECTOR_STORE=pinecone`, optional with PostgreSQL or fake mode. |
 | `PINECONE_MAX_ATTEMPTS` | `5` | Integer, 1 to 10. See [Pinecone request limits and retries](deployment.md#pinecone-vector-index). |
-| `PINECONE_TIMEOUT` | `10s` | Duration, 1s to 2m. Timeout for each vector index request attempt. |
+| `PINECONE_TIMEOUT` | `10s` | Duration, 1s to 2m. Timeout for each vector index request attempt, and for a whole vector cleanup by query. |
 | `PINECONE_UPSERT_BATCH_SIZE` | `100` | Integer, 1 to 1000. Maximum records per vector upsert; each batch also has a 1.5 MiB estimated size limit. |
 | `PRESERVE_SOURCE_LINE_BOUNDARIES` | `false` | Boolean. Captures line and paragraph separators for internal retrieval consumers; apply migration 046 first. See [Extraction](#extraction-ocr-and-chunking). |
 | `QUERY_ANSWER_POLICY` | `both` | `both` or `evidence_only`. Deployment policy for [query answer modes](api.md#evidence-only-queries). |
