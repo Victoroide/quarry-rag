@@ -235,7 +235,7 @@ Uploads are identified by content:
 
 - **PDF**: A file starting with a PDF header is a PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the file is not plain text or ends with the PDF end-of-file marker, so text can quote one; a PDF whose header is not at the first byte is identified but cannot be read and returns 422.
 - **DOCX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. DOC files must contain a WordDocument entry.
-- **Protected files**: A DOCX, XLSX, PPTX or DOC file that needs a password to open returns 422 (`encrypted`), whatever its extension is.
+- **Protected files**: A DOCX, XLSX or PPTX file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 
@@ -304,6 +304,9 @@ The service extracts selected stories from transitional and strict Open XML docu
 Text, tables, equations and scripts are extracted with these rules:
 
 - **Paragraphs and tables**: Paragraphs are separated by a blank line and line breaks within a paragraph by a newline. Cells of one table row are separated by tabs, and each row starts a new paragraph; an empty cell adds nothing to its row. Paragraphs within a cell, nested tables and text boxes keep their own paragraphs. Positional tabs become tab characters.
+- **Numbers of headings and lists**: The automatic number of a paragraph comes before its text with a space, as in `2. Liability` or `Section 1.02 Reading`. It is counted as Word does, also when it comes from a style. Decimal, letter and Roman numbers are written, but no bullets. A paragraph without text counts, and its number is written only when its table cell holds nothing else. DOC files are read without these numbers.
+- **What counts together**: The body, the footnotes, the endnotes, the comments and each text box count their lists on their own. Footers continue the numbers of the headers that are read. Paragraphs removed by a tracked deletion or hidden together with their mark do not count.
+- **Numbers left out**: A paragraph has no number in the text when its format is another one, its definition is missing or damaged, or its number is longer than the 31 characters that Word allows. A document is extracted without numbers when its numbering part cannot be read or leaves too little of the [XML limit](architecture.md#extraction-boundaries) for the text, or when only the numbers make its text too long.
 - **Symbols**: A character inserted from the Symbol or Wingdings font becomes its Unicode character, so `5 μg` and `≤ 7` keep their sign. A symbol without a known character, such as one of another symbol font, becomes `�`. Text typed in a symbol font is kept as stored and can show another character.
 - **Hidden text**: Text with the format Hidden is left out, also when a paragraph style, a character style or the document defaults set it, together with notes and comments whose reference is hidden. A hidden paragraph mark still ends its paragraph. The format is not read from table styles, nor from any style when the style sheet cannot be read.
 - **Phonetic guides**: The word is kept and its reading, such as furigana, is left out.
