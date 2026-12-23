@@ -71,7 +71,7 @@ func TestCitationScopeRejectsStaleAndReusedEvidence(t *testing.T) {
 			_, dbErr := db.Pool.Exec(ctx, `DELETE FROM documents WHERE id=$1`, allowed.DocumentID)
 			require.NoError(t, dbErr)
 			persist(allowed)
-		}, http.StatusInternalServerError},
+		}, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "database outage after generation" {

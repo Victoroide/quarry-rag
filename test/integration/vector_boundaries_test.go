@@ -78,12 +78,14 @@ func TestGeneratedReleaseRejectsRetiredCitation(t *testing.T) {
 			h(w, req)
 			require.True(t, replaced)
 			if mode == "json" {
-				require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
-				require.NotContains(t, w.Body.String(), "citations")
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+				require.Equal(t, "1", w.Header().Get("Retry-After"))
+				require.JSONEq(t, `{"error":"evidence_changed","message":"documents changed during the query"}`, w.Body.String())
 			} else {
 				body := w.Body.String()
 				require.Contains(t, body, "event: context")
-				require.Contains(t, body, "event: error")
+				require.True(t, strings.HasSuffix(body, "event: error\ndata: "+`{"error":"evidence_changed","message":"documents changed during the query"}`+"\n\n"), body)
+				require.Equal(t, 1, strings.Count(body, "event: error"))
 				require.NotContains(t, body, "event: delta")
 				require.NotContains(t, body, "event: done")
 				require.NotContains(t, body, "citations")

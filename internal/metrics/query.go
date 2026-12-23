@@ -22,7 +22,7 @@ const queryInternal = "internal"
 func QueryOutcomes() []string {
 	return []string{
 		QueryCompleted, QueryRefused, QueryCanceled,
-		"embedding_input_too_long", "embedding_model_limit", "forbidden", "input_too_large", queryInternal,
+		"embedding_input_too_long", "embedding_model_limit", "evidence_changed", "forbidden", "input_too_large", queryInternal,
 		"model_failed", "model_rejected", "not_found", "overloaded", "pipeline", "synthesis", "timeout",
 		"unauthorized", "unavailable", "upstream_throttled",
 	}

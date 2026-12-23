@@ -99,17 +99,19 @@ func logQueryFailure(ctx context.Context, code int, body APIError, err error) {
 		logQueryLeft(ctx, err)
 		return
 	}
-	slog.Log(ctx, queryErrorLevel(code), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(ctx, err))
+	slog.Log(ctx, queryErrorLevel(code, err), "query processing failed", "api_error", body.Error, "error", tracing.ErrorForTelemetry(ctx, err))
 }
 
 func logQueryLeft(ctx context.Context, err error) {
 	slog.InfoContext(ctx, "query canceled by the caller", "error", tracing.ErrorForTelemetry(ctx, err))
 }
 
-// queryErrorLevel returns the log level of a failed query with this status. A
-// refusal of the request is the caller's mistake, not a failure of the service.
-func queryErrorLevel(code int) slog.Level {
-	if code >= http.StatusBadRequest && code < http.StatusInternalServerError {
+// queryErrorLevel returns the log level of a failed query with this status and
+// cause. A refusal of the request is the caller's mistake, and documents
+// that change during a query are the caller's to send again; neither is a
+// failure of the service.
+func queryErrorLevel(code int, err error) slog.Level {
+	if code >= http.StatusBadRequest && code < http.StatusInternalServerError || code == http.StatusServiceUnavailable && errors.Is(err, pipeline.ErrEvidenceScopeChanged) {
 		return slog.LevelInfo
 	}
 	return slog.LevelError
@@ -131,6 +133,8 @@ func queryErrorResponse(err error) (code int, retry string, body APIError) {
 		return 0, "", APIError{}
 	case errors.Is(err, errQueryOverloaded):
 		return http.StatusServiceUnavailable, "1", APIError{Error: "overloaded", Message: "too many concurrent queries"}
+	case errors.Is(err, pipeline.ErrEvidenceScopeChanged):
+		return http.StatusServiceUnavailable, "1", APIError{Error: "evidence_changed", Message: "documents changed during the query"}
 	case errors.Is(err, embeddinginput.ErrInputLimit):
 		return http.StatusBadRequest, "", APIError{Error: "embedding_input_too_long", Message: "query exceeds the embedding input profile limit"}
 	case errors.Is(err, domain.ErrEmbeddingModelLimit):

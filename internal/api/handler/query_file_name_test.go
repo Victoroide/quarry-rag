@@ -423,9 +423,9 @@ func TestServiceQueryFileNamesOnPostgreSQL(t *testing.T) {
 				require.Equal(t, http.StatusOK, ask(scoped).Code, name)
 				duringRerank = change
 				rec = ask(scoped)
-				require.Equal(t, http.StatusInternalServerError, rec.Code, "%s: %s", name, rec.Body.String())
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s: %s", name, rec.Body.String())
 				require.NotContains(t, rec.Body.String(), "report.pdf", name)
-				require.Contains(t, rec.Body.String(), `"error":"pipeline"`, name)
+				require.Contains(t, rec.Body.String(), `"error":"evidence_changed"`, name)
 			}
 		})
 	}
