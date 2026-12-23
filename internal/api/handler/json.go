@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"unicode"
@@ -48,9 +49,12 @@ func decodeAdmittedJSON(w http.ResponseWriter, r *http.Request, dst any, limit i
 		}
 	}
 	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	switch {
+	case errors.As(err, &tooLarge):
 		writeJSONError(r.Context(), w, http.StatusRequestEntityTooLarge, "validation", "request body exceeds maximum size")
-	} else {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		writeReadTimeout(r.Context(), w)
+	default:
 		message := "invalid JSON body"
 		var field fieldError
 		switch {

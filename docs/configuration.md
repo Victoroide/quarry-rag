@@ -63,7 +63,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `HOSTED_VISIBILITY_EXTRA_REQUESTS` | `1` | Integer, non-negative. Max extra Pinecone requests per enabled query; zero keeps current-chunk checks and allows no extra requests. |
 | `HOSTED_VISIBILITY_REFILL` | `false` | Boolean. Enable [visibility refill](architecture.md#hosted-visibility-refill) for Pinecone queries; independent of `INDEX_VISIBILITY_MODE`. |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Duration, positive. Idle keep-alive connection timeout. |
-| `HTTP_READ_TIMEOUT` | `60s` | Duration, 5s to 30m. Maximum time to read a complete HTTP request, including the body. |
+| `HTTP_READ_TIMEOUT` | `60s` | Duration, 5s to 30m. Maximum time to read a complete HTTP request, including the body and the wait for an upload slot; a later body gets `408 timeout`. |
 | `HTTP_WRITE_TIMEOUT` | `QUERY_TIMEOUT + 15s` | Duration, greater than `QUERY_TIMEOUT` (75s with default query budget). Time to write a response from first byte. See [Query](#query-document-sets-and-routing). |
 | `INDEX_VISIBILITY_MODE` | `sample` | `sample` or `lsn` Pinecone visibility check mode. See [Storage](#storage-vectors-and-visibility). |
 | `INDEX_VISIBILITY_TIMEOUT` | `30s` | Duration, 0s to 5m and less than `INGEST_JOB_TIMEOUT`. Max Pinecone visibility wait; zero disables waiting; timeout warns and completes. |

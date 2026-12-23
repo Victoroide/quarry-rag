@@ -83,6 +83,9 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '408':
+          $ref: '#/components/responses/Error'
+          description: 'The body was not complete within `HTTP_READ_TIMEOUT`. See [configuration](configuration.md#environment-variables).'
         '409':
           $ref: '#/components/responses/Error'
         '413':
@@ -200,6 +203,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/APIError'
+        '408':
+          $ref: '#/components/responses/Error'
+          description: 'The body was not complete within `HTTP_READ_TIMEOUT`. See [configuration](configuration.md#environment-variables).'
         '413':
           $ref: '#/components/responses/Error'
         '415':
@@ -429,6 +435,9 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
+        '408':
+          $ref: '#/components/responses/Error'
+          description: 'The body was not complete within `HTTP_READ_TIMEOUT`. See [configuration](configuration.md#environment-variables).'
         '409':
           $ref: '#/components/responses/Error'
         '412':

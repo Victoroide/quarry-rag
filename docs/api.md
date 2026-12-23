@@ -11,9 +11,11 @@ The API uses `Content-Type: application/json` by default. See [Streamed query an
 }
 ```
 
-File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs. A request that the service refuses is logged at level `INFO`; level `ERROR` is for failures of the service.
+File content verification and extraction errors also include a stable `code` field. Their messages are fixed; parser details are recorded in service logs. A refused file or query is logged at level `INFO`. Level `ERROR` is for failures of the service and for files that cannot be parsed or take too long.
 
-JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400. A value of the wrong type returns 400 with the field and what it accepts, such as `max_chunks must be an integer`, and an `answer_mode` that is not listed returns `answer_mode must be generated or evidence`. These messages never repeat the request.
+JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400. A value of the wrong type returns 400 with the field and what it accepts, such as `max_chunks must be an integer`, and an `answer_mode` that is not listed returns `answer_mode must be generated or evidence`. Neither message repeats the value.
+
+A body of `POST /ingest` or `POST /query` that is not complete within [`HTTP_READ_TIMEOUT`](configuration.md#environment-variables) returns 408 `timeout` with `request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT`. Nothing is stored, so the caller can send the body again. The time that an upload waits for a slot counts too. A body that is broken or ends early returns 400.
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
@@ -175,6 +177,7 @@ Error Status Codes:
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | Grants mode denies the principal (`access denied`) |
 | `404 Not Found` | `not_found` | In grants mode, `document_id` names no document the principal can address, including an unused UUID (`document not found`) |
+| `408 Request Timeout` | `timeout` | The body is not complete within `HTTP_READ_TIMEOUT` |
 | `409 Conflict` | `conflict` | Supplied `document_id` already exists with different content or collection, or a deletion keeps it [reserved](#id-only-deletion-across-activation) |
 | `413 Payload Too Large` | `validation` | JSON request payload exceeds 8,097,152 bytes |
 | `415 Unsupported Media Type` | `validation` | Content-Type is not `application/json` or `multipart/form-data` |
@@ -250,6 +253,7 @@ Error Status Codes:
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | Grants mode denies the principal (`access denied`) |
 | `404 Not Found` | `not_found` | In grants mode, `document_id` names no document the principal can address, including an unused UUID (`document not found`) |
+| `408 Request Timeout` | `timeout` | The body is not complete within `HTTP_READ_TIMEOUT` |
 | `409 Conflict` | `conflict` | `document_id` exists with different extracted text, OCR input or collection, is [reserved](#id-only-deletion-across-activation), or a [mixed PDF retry](#mixed-pdf-ocr) needs its existing UUID or result expiry |
 | `413 Payload Too Large` | `validation` | Upload exceeds `MAX_UPLOAD_BYTES` |
 | `415 Unsupported Media Type` | `extraction` | Extension and content disagree, or content has no supported type |
@@ -274,7 +278,7 @@ Content verification and extraction error codes:
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 | `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 without NUL bytes`, or `file is empty` |
+| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
@@ -643,6 +647,7 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header | Fix credentials |
 | `403 Forbidden` | `forbidden` | Deployed answer policy disallows generated answers, or grants mode denies the principal (`access denied`) | Use `evidence` mode or change the policy; a denied principal needs access |
 | `404 Not Found` | `not_found` | Well-formed `document_set_id` is missing, foreign, deleted, expired, or expired before release | Do not retry same set |
+| `408 Request Timeout` | `timeout` | The body is not complete within `HTTP_READ_TIMEOUT` | Send it faster; the operator can raise the limit |
 | `413 Payload Too Large` | `validation` or `input_too_large` | Body exceeds 1 MiB (`validation`), or strict counting finds that the input exceeds the model context window (`input_too_large`) | Reduce request or input size |
 | `415 Unsupported Media Type` | `validation` | Content-Type is not `application/json` | Fix header |
 | `422 Unprocessable Entity` | `scope_too_large` | Authorized grants scope exceeds limit or document set exceeds hosted search budget; nothing embedded or searched | Narrow the scope; a document set over the search budget can also use automatic mode |
