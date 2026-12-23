@@ -37,6 +37,17 @@ type DocumentExtraction struct {
 	Outdated bool `json:"outdated"`
 }
 
+// DocumentIngestion tells how far the attempts to ingest a document that is being processed have come.
+// It holds no text of an error. Attempt is the number of the present or last attempt, and 0 before the first.
+// MaxAttempts is the number of attempts after which the document fails. NextAttemptAt is the time from
+// which the next attempt may start, and is nil while an attempt runs; a time in the past means that no
+// worker has taken the attempt yet.
+type DocumentIngestion struct {
+	Attempt       int        `json:"attempt"`
+	MaxAttempts   int        `json:"max_attempts"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+}
+
 // DocumentSummary describes a document and its collection without its content.
 type DocumentSummary struct {
 	ID                        string     `json:"document_id"`
@@ -62,6 +73,10 @@ type DocumentSummary struct {
 	Metadata map[string]any `json:"metadata,omitzero"`
 	// Extraction is nil when not requested or omitted by an older server.
 	Extraction *DocumentExtraction `json:"extraction,omitempty"`
+	// Ingestion is set for a document that is being processed when its status is read with one of
+	// the Get methods. It is nil for a document in another status, in a listing, and when an older
+	// server omits it.
+	Ingestion *DocumentIngestion `json:"ingestion,omitempty"`
 }
 
 // DocumentPage contains ordered document summaries and an optional continuation cursor.

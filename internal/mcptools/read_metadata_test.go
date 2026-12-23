@@ -337,14 +337,17 @@ func TestGetDocumentMetadataRefusedInGrantsMode(t *testing.T) {
 
 // TestListDocumentSummaryCarriesEveryDocumentSummaryField fails when a field is
 // added to client.DocumentSummary without a decision for the list output, and
-// when toListDocumentSummary forgets to copy one. Metadata is the only field
-// the list does not show.
+// when toListDocumentSummary forgets to copy one. Metadata and the ingestion
+// attempts, which only the status of one document reads, are the fields the
+// list does not show.
 func TestListDocumentSummaryCarriesEveryDocumentSummaryField(t *testing.T) {
 	var full client.DocumentIncarnationSummary
 	fillNonZero(t, reflect.ValueOf(&full).Elem())
 	want := jsonObject(t, full)
-	require.Contains(t, want, "metadata")
-	delete(want, "metadata")
+	for _, field := range []string{"metadata", "ingestion"} {
+		require.Contains(t, want, field)
+		delete(want, field)
+	}
 	got := jsonObject(t, toListDocumentSummary(full.DocumentSummary, full.Incarnation))
 	assert.Equal(t, want, got)
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/client"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,4 +81,16 @@ func TestReadToolsRequestTheExtractionVersion(t *testing.T) {
 	callReadTool(t, cs, "quarry_get_document", map[string]any{"document_id": mcpDeleteID, "include_extraction": true})
 	callReadTool(t, cs, "quarry_list_documents", map[string]any{"include_extraction": true})
 	require.Equal(t, []string{"include_extraction=true", "include_extraction=true&limit=100"}, service.readQueries())
+}
+
+func TestGetDocumentShowsTheAttemptsOfAProcessingDocument(t *testing.T) {
+	next := time.Date(2026, 1, 2, 3, 9, 5, 0, time.UTC)
+	service := &readService{ingestion: &client.DocumentIngestion{Attempt: 2, MaxAttempts: 5, NextAttemptAt: &next}}
+	cs := readServiceTools(t, service)
+	body := callReadTool(t, cs, "quarry_get_document", map[string]any{"document_id": mcpDeleteID})
+	require.Equal(t, map[string]any{"attempt": float64(2), "max_attempts": float64(5), "next_attempt_at": "2026-01-02T03:09:05Z"}, body["ingestion"])
+	require.Contains(t, advertisedTool(t, cs, "quarry_get_document").Description, "attempts")
+
+	service.ingestion = nil
+	require.NotContains(t, callReadTool(t, cs, "quarry_get_document", map[string]any{"document_id": mcpDeleteID}), "ingestion", "an older service or a finished document has none")
 }
