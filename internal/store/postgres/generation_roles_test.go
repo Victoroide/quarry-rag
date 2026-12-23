@@ -272,6 +272,9 @@ func TestReindexMaintenanceRoleWithDocumentedGrants(t *testing.T) {
 	requireSQLState(t, err, "42501")
 
 	ledger := fence.Ledger()
+	missing, err := ledger.CountMissingGenerationDocuments(ctx, "g2")
+	require.NoError(t, err)
+	require.Equal(t, len(revs), missing, "no document has a checkpoint yet")
 	for _, rev := range revs {
 		snap, loadErr := reindex.LoadDocumentSnapshotBounded(ctx, rev.ID, 10, 4096)
 		require.NoError(t, loadErr)
@@ -282,6 +285,10 @@ func TestReindexMaintenanceRoleWithDocumentedGrants(t *testing.T) {
 		require.NoError(t, fence.Write(ctx, func() error { return nil }))
 		require.NoError(t, ledger.CompleteGenerationDocument(ctx, "g2", rev.ID, snap.Revision, snap.Incarnation, chunkIDs, 1, 0))
 	}
+
+	missing, err = ledger.CountMissingGenerationDocuments(ctx, "g2")
+	require.NoError(t, err)
+	require.Zero(t, missing)
 
 	orphanedID := uuid.NewString()
 	_, err = ledger.BeginGenerationDocument(ctx, "g2", orphanedID, []string{"deadkey"})

@@ -1764,6 +1764,64 @@ func TestOrphansFollowSourceEligibility(t *testing.T) {
 	require.Equal(t, 3, count)
 }
 
+func TestMissingDocumentsAreThoseWithoutACurrentCheckpoint(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	for _, name := range []string{"g2", "g3"} {
+		_, err := c.RegisterGeneration(t.Context(), stagingGeneration(name))
+		require.NoError(t, err)
+	}
+	ids := map[string]string{}
+	for _, name := range []string{"current", "unstaged", "begun", "replaced", "unconfirmed", "other-generation", "failed", "deleting", "processing"} {
+		id := uuid.NewString()
+		ids[name] = id
+		status := "completed"
+		switch name {
+		case "failed":
+			status = "failed"
+		case "processing":
+			status = "processing"
+		}
+		_, err := c.Pool.Exec(t.Context(), `INSERT INTO documents(id,content,status) VALUES($1,'body',$2)`, id, status)
+		require.NoError(t, err)
+	}
+	_, err := c.Pool.Exec(t.Context(), `INSERT INTO document_deletions(document_id,incarnation,kind,vector_mode,held,finalized)
+ VALUES($1,$2,'quarantine','local',TRUE,TRUE)`, ids["deleting"], uuid.NewString())
+	require.NoError(t, err)
+	incarnation := func(name string) string {
+		var out string
+		require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT COALESCE(incarnation, id)::text FROM documents WHERE id=$1`, ids[name]).Scan(&out))
+		return out
+	}
+	complete := func(generation, name, source string) {
+		_, beginErr := c.BeginGenerationDocument(t.Context(), generation, ids[name], []string{name})
+		require.NoError(t, beginErr)
+		require.NoError(t, c.CompleteGenerationDocument(t.Context(), generation, ids[name], "revision", source, []string{name}, 0, 1))
+	}
+	complete("g2", "current", incarnation("current"))
+	complete("g2", "failed", incarnation("failed"))
+	complete("g3", "other-generation", incarnation("other-generation"))
+	complete("g2", "replaced", uuid.NewString())
+	complete("g2", "unconfirmed", incarnation("unconfirmed"))
+	_, err = c.Pool.Exec(t.Context(), `UPDATE vector_generation_documents SET complete=FALSE WHERE generation='g2' AND document_id=$1`, ids["unconfirmed"])
+	require.NoError(t, err)
+	_, err = c.BeginGenerationDocument(t.Context(), "g2", ids["begun"], []string{"begun"})
+	require.NoError(t, err)
+
+	missing, err := c.CountMissingGenerationDocuments(t.Context(), "g2")
+	require.NoError(t, err)
+	require.Equal(t, 5, missing, "unstaged, begun, replaced, unconfirmed and the one that only another generation holds; ineligible documents never count")
+
+	complete("g2", "replaced", incarnation("replaced"))
+	complete("g2", "begun", incarnation("begun"))
+	missing, err = c.CountMissingGenerationDocuments(t.Context(), "g2")
+	require.NoError(t, err)
+	require.Equal(t, 3, missing)
+	missing, err = c.CountMissingGenerationDocuments(t.Context(), "g3")
+	require.NoError(t, err)
+	require.Equal(t, 5, missing, "a generation counts only its own checkpoints: six documents are eligible and g3 holds one")
+}
+
 func TestVectorRowsMatchUsesPinnedGenerationTable(t *testing.T) {
 	parallelDatabaseTest(t)
 	c, legacy := vectorDatabase(t)

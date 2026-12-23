@@ -177,6 +177,13 @@ func fenceLossRows() []fenceLossRow {
 			}),
 		},
 		{
+			name: "ledger count missing", method: "GenerationLedger.CountMissingGenerationDocuments", fault: "SELECT count(*) FROM documents d WHERE", prefix: true,
+			call: ledger(func(ctx context.Context, l GenerationLedger, generation string) error {
+				_, err := l.CountMissingGenerationDocuments(ctx, generation)
+				return err
+			}),
+		},
+		{
 			name: "ledger forget", method: "GenerationLedger.ForgetGenerationDocument", fault: "begin",
 			call: ledger(func(ctx context.Context, l GenerationLedger, generation string) error {
 				return l.ForgetGenerationDocument(ctx, generation, uuid.NewString())
