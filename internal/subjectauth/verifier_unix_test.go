@@ -31,8 +31,10 @@ func TestSubjectTrustFilePermissions(t *testing.T) {
 	require.NoError(t, err)
 
 	makeTrustFileGroupWritable(t, path)
+	log := captureTrustLog(t)
 	_, err = verifier.Verify(token)
 	require.ErrorIs(t, err, ErrAuthorityUnavailable)
+	require.Equal(t, []map[string]any{refusedLine(path, "file_permissions")}, log.take(t))
 }
 
 func TestTrustTransitionRejectsInsecureReread(t *testing.T) {
