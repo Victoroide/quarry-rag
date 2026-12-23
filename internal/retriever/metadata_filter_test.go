@@ -65,3 +65,24 @@ func TestMetadataConditionsNeedAStoreThatAppliesThem(t *testing.T) {
 		require.Equal(t, []domain.VectorFilter{routed, filter}, store.received)
 	})
 }
+
+// A store that ranks everything first could drop the only listed document.
+func TestDocumentFilterNeedsAFilteredSearch(t *testing.T) {
+	require.True(t, NewRetriever(refillStore{&scopeCounter{}}, nil, .7, 10).SupportsDocumentFilter())
+	require.False(t, NewRetriever(&capableUnfilteredStore{}, nil, .7, 10).SupportsDocumentFilter())
+}
+
+// unfilteredMetadataStore declares conditions but has no search that takes them.
+type unfilteredMetadataStore struct{ *capableUnfilteredStore }
+
+func (unfilteredMetadataStore) SupportsMetadataFilter() bool { return true }
+
+func TestADeclaredMetadataFilterNeedsAFilteredSearch(t *testing.T) {
+	store := unfilteredMetadataStore{&capableUnfilteredStore{}}
+	ret := NewRetriever(store, nil, .7, 10)
+	require.False(t, ret.SupportsMetadataFilter())
+	_, err := ret.RetrieveWithEmbedding(t.Context(), []float32{1}, RetrievalModeGlobal, "", 5,
+		domain.VectorFilter{Metadata: []domain.MetadataCondition{{Key: "year", Op: domain.MetadataEqual, Value: "2024"}}})
+	require.ErrorIs(t, err, domain.ErrMetadataFilterUnsupported)
+	require.Zero(t, store.global)
+}

@@ -251,9 +251,9 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 		defer cancel()
 
-		filterMatched, matchErr := req.matchMetadata(ctx, pool)
+		metadata, matchErr := req.matchMetadata(ctx, pool, ret, maxAllowedDocumentIDs(cfg))
 		if matchErr != nil {
-			writeQueryError(w, r, matchErr)
+			failMetadataMatch(w, r, matchErr)
 			return
 		}
 		routingCfg := pipeline.RoutingConfigFromConfig(cfg)
@@ -309,7 +309,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			IncludeCitations:     req.IncludeCitations,
 			PreserveCode:         req.PreserveCode,
 			AllowedDocumentIDs:   req.AllowedDocumentIDs,
-			FilterMetadata:       req.FilterMetadata,
+			FilterMetadata:       metadata.search,
 			AcceptLanguage:       strings.Join(r.Header.Values("Accept-Language"), ","),
 			Collection:           req.Collection,
 			RequireCitationScope: req.IncludeCitations && options.citationVerifier != nil,
@@ -328,7 +328,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		if acceptsQueryStream(r) {
 			stream = newQueryStream(ctx, w, r, qc)
 			stream.refused = recordRefusal
-			stream.filterMatched = filterMatched
+			stream.filterMatched = metadata.found
 		}
 
 		if authz != nil {
@@ -395,7 +395,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			CountMethod:      qc.CountMethod,
 			ModelInputTokens: qc.ModelInputTokens,
 			EarlyExit:        qc.EarlyExit,
-			FilterMatched:    filterMatched,
+			FilterMatched:    metadata.found,
 			StageTimings:     qc.StageTimingsMS,
 			TokenUsage:       qc.TokenUsage,
 			ScoredChunks:     scoredChunks,

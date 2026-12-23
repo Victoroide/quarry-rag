@@ -125,8 +125,10 @@ type QueryContext struct {
 	// non-nil empty = matches nothing.
 	AllowedDocumentIDs []string
 	// FilterMetadata restricts every search to documents whose stored metadata
-	// satisfies all conditions. EvidenceVisibility must check the same conditions,
-	// because hits do not carry the metadata.
+	// satisfies all conditions. It is empty for a store without the metadata, which
+	// gets the matching documents in AllowedDocumentIDs instead. In both cases
+	// EvidenceVisibility must check the conditions, because hits do not carry the
+	// metadata.
 	FilterMetadata []domain.MetadataCondition
 
 	// AcceptLanguage selects the fixed answer when no evidence remains.

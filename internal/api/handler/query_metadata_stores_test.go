@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -16,10 +17,13 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
+	"github.com/Victoroide/quarry-rag/internal/store/memory"
+	"github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/google/uuid"
+	sdk "github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,21 +39,27 @@ const (
 // countedEmbedder counts the calls that a query makes for its text.
 type countedEmbedder struct {
 	domain.EmbeddingProvider
-	calls int
+	calls  int
+	before func()
 }
 
 func (e *countedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
 	e.calls++
+	if e.before != nil {
+		e.before()
+	}
 	return e.EmbeddingProvider.Embed(ctx, text)
 }
 
 // metadataRig serves queries over three documents: two that hold the private
-// value, of which one is in another collection, and one that does not. That one is
-// nearest to the question.
+// value, of which the farther one is in another collection, and one that does
+// not. That one is nearest to the question. The store is wrapped for tracing, as
+// the server does.
 type metadataRig struct {
 	db        *pgstore.Client
 	embedder  *countedEmbedder
-	vectors   *pgstore.VectorStore
+	vectors   domain.VectorStore
+	pinecone  *recordedIndex // nil for the other stores
 	converser *grantConverser
 	onRerank  func()
 	metrics   *metrics.Service
@@ -57,7 +67,29 @@ type metadataRig struct {
 	matching, archived, other string
 }
 
-func newMetadataRig(t *testing.T) *metadataRig {
+// recordedIndex is an in-memory Pinecone index that keeps the document IDs of
+// each search, which are nil for a search without a list.
+type recordedIndex struct {
+	*pinecone.MemoryIndex
+	searches [][]string
+}
+
+func (i *recordedIndex) QueryByVectorValues(ctx context.Context, req *sdk.QueryByVectorValuesRequest) (*sdk.QueryVectorsResponse, error) {
+	var ids []string
+	for _, id := range req.MetadataFilter.GetFields()["doc_id"].GetStructValue().GetFields()["$in"].GetListValue().GetValues() {
+		ids = append(ids, id.GetStringValue())
+	}
+	i.searches = append(i.searches, ids)
+	return i.MemoryIndex.QueryByVectorValues(ctx, req)
+}
+
+const (
+	inPostgreSQL = "postgresql"
+	inPinecone   = "pinecone"
+	inMemory     = "memory"
+)
+
+func newMetadataRig(t *testing.T, system string) *metadataRig {
 	t.Helper()
 	ctx := t.Context()
 	db, err := pgstore.NewClient(ctx, pgtest.StartVector(t), pgstore.WithQueryTracer(tracing.NewQueryTracer()))
@@ -67,22 +99,35 @@ func newMetadataRig(t *testing.T) *metadataRig {
 	rig := &metadataRig{db: db, embedder: &countedEmbedder{EmbeddingProvider: embedder.NewFakeEmbedder(8)}, metrics: metrics.NewService(nil)}
 	vector, err := rig.embedder.EmbeddingProvider.Embed(ctx, filteredQuestion)
 	require.NoError(t, err)
-	rig.vectors, err = pgstore.NewVectorStore(ctx, db, len(vector))
-	require.NoError(t, err)
-	farther := slices.Clone(vector)
-	farther[0] += .05
-	add := func(collection, value string, embedding []float32) string {
-		id := uuid.NewString()
+	var store domain.VectorStore
+	switch system {
+	case inPostgreSQL:
+		store, err = pgstore.NewVectorStore(ctx, db, len(vector))
+		require.NoError(t, err)
+	case inPinecone:
+		rig.pinecone = &recordedIndex{MemoryIndex: pinecone.NewMemoryIndex(len(vector))}
+		store = pinecone.NewDriver(pinecone.NewClientForIndex(rig.pinecone, &config.Config{
+			EmbeddingDimensions: len(vector), PineconeMaxAttempts: 1, PineconeTimeout: time.Minute, PineconeUpsertBatchSize: 100,
+		}, "index"))
+	case inMemory:
+		store = memory.NewFakeVectorStore()
+	}
+	rig.vectors = tracing.WrapVectorStore(store, system)
+	require.NotSame(t, store, rig.vectors)
+	add := func(collection, value string, distance float32) string {
+		embedding := slices.Clone(vector)
+		embedding[0] += distance
+		id, incarnation := uuid.NewString(), uuid.NewString()
 		_, dbErr := db.Pool.Exec(ctx, `INSERT INTO documents(id,incarnation,content,status,doc_type,collection,metadata)
- VALUES ($1,$2,'Archival statement.','completed','record',$3,jsonb_build_object($4::text,$5::text))`, id, uuid.NewString(), collection, privateKey, value)
+ VALUES ($1,$2,'Archival statement.','completed','record',$3,jsonb_build_object($4::text,$5::text))`, id, incarnation, collection, privateKey, value)
 		require.NoError(t, dbErr)
 		chunk := domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: domain.DocumentID(id), Text: "Archival statement.",
-			Embedding: embedding, Metadata: map[string]any{"doc_type": "record", "collection": collection}}
+			Embedding: embedding, VectorIncarnation: incarnation, Metadata: map[string]any{"doc_type": "record", "collection": collection}}
 		require.NoError(t, db.InsertChunks(ctx, []domain.Chunk{chunk}))
 		require.NoError(t, rig.vectors.Upsert(ctx, "", []domain.Chunk{chunk}))
 		return id
 	}
-	rig.matching, rig.archived, rig.other = add("team", privateValue, farther), add("archive", privateValue, farther), add("team", otherValue, vector)
+	rig.matching, rig.archived, rig.other = add("team", privateValue, .05), add("archive", privateValue, .1), add("team", otherValue, 0)
 	return rig
 }
 
@@ -109,10 +154,12 @@ func (rig *metadataRig) askAgain(t *testing.T, cfg *config.Config, accept, field
 		return hits, nil
 	})
 	handler := QueryHandler(retriever.NewRetriever(rig.vectors, rig.embedder, .1, 10), amb, cfg, rig.db.Pool, WithReranker(reranker))
-	req := streamQueryRequest(metrics.WithService(t.Context(), rig.metrics), `{"query":"`+filteredQuestion+`",`+fields+`}`)
+	ctx, query := metrics.StartQuery(metrics.WithService(t.Context(), rig.metrics))
+	req := streamQueryRequest(ctx, `{"query":"`+filteredQuestion+`",`+fields+`}`)
 	req.Header.Set("Accept", accept)
 	rec := httptest.NewRecorder()
 	handler(rec, req)
+	rig.metrics.CountQuery(query, rec.Code)
 	return rec
 }
 
@@ -145,8 +192,14 @@ func filteredAnswer(t *testing.T, rec *httptest.ResponseRecorder, accept string)
 }
 
 func TestQueryFiltersDocumentsByMetadata(t *testing.T) {
+	for _, system := range []string{inPostgreSQL, inPinecone, inMemory} {
+		t.Run(system, func(t *testing.T) { testMetadataFilter(t, system) })
+	}
+}
+
+func testMetadataFilter(t *testing.T, system string) {
 	logs, spans := captureTelemetry(t)
-	rig := newMetadataRig(t)
+	rig := newMetadataRig(t, system)
 	both := []string{rig.matching, rig.archived}
 	slices.Sort(both)
 	all := []string{rig.matching, rig.archived, rig.other}
@@ -182,6 +235,9 @@ func TestQueryFiltersDocumentsByMetadata(t *testing.T) {
 						require.Nil(t, matched)
 						require.NotContains(t, rec.Body.String(), "filter_matched")
 
+						if rig.pinecone != nil {
+							rig.pinecone.searches = nil
+						}
 						rig.embedder.calls = 0
 						for name, nothing := range map[string]string{
 							"unknown key":                 `"filter_metadata":[{"key":"another key","op":"eq","value":"` + privateValue + `"}]`,
@@ -198,6 +254,9 @@ func TestQueryFiltersDocumentsByMetadata(t *testing.T) {
 							require.Empty(t, rig.converser.prompts, name)
 						}
 						require.Zero(t, rig.embedder.calls, "nothing is embedded when nothing matches")
+						if rig.pinecone != nil {
+							require.Empty(t, rig.pinecone.searches)
+						}
 					})
 				}
 			}

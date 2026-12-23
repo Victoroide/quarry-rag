@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
@@ -152,7 +154,7 @@ func refuseMetadataFilter(ctx context.Context, w http.ResponseWriter, grants boo
 	case grants:
 		recordSecurityAuditBestEffort(ctx, audit, subject, nil, "query", "deny", "metadata_unsupported", "", "")
 		writeJSONError(ctx, w, http.StatusBadRequest, "validation", "filter_metadata is unavailable with AUTHZ_MODE=grants")
-	case pool == nil || !ret.SupportsMetadataFilter():
+	case pool == nil || !ret.SupportsDocumentFilter():
 		writeJSONError(ctx, w, http.StatusServiceUnavailable, "unavailable", "metadata filters are unavailable")
 	default:
 		return false
@@ -160,22 +162,58 @@ func refuseMetadataFilter(ctx context.Context, w http.ResponseWriter, grants boo
 	return true
 }
 
-// matchMetadata reports whether a document in the scope of the request satisfies
-// its conditions, or nil without conditions. If none does, the scope becomes
-// empty, so that nothing is embedded or searched.
-func (req *QueryRequest) matchMetadata(ctx context.Context, pool *pgstore.Pool) (*bool, error) {
+// errMetadataMatchesTooMany reports conditions that match more documents than a
+// store without the metadata can be asked for.
+var errMetadataMatchesTooMany = errors.New("metadata conditions match more documents than a query can list")
+
+// failMetadataMatch answers a query that ended before anything was embedded. Too
+// many matches are a refusal of the request, as a scope is that is too large.
+func failMetadataMatch(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errMetadataMatchesTooMany) {
+		writeJSONError(r.Context(), w, http.StatusUnprocessableEntity, "scope_too_large", "filter_metadata matches more documents than one query can search; add a condition or a collection")
+		return
+	}
+	writeQueryError(w, r, err)
+}
+
+// metadataMatch is what the stored metadata says about a query before anything
+// is embedded.
+type metadataMatch struct {
+	// found reports whether a document in scope satisfies the conditions. It is
+	// nil without conditions.
+	found *bool
+	// search holds the conditions that the vector store applies itself.
+	search []domain.MetadataCondition
+}
+
+// matchMetadata looks for documents in the scope of the request that satisfy its
+// conditions. If there are none, the scope becomes empty, so that nothing is
+// embedded or searched. For a store that does not have the metadata, the
+// matching documents, at most listed, replace the allowlist of the request.
+func (req *QueryRequest) matchMetadata(ctx context.Context, pool *pgstore.Pool, ret *retriever.Retriever, listed int) (metadataMatch, error) {
 	if len(req.FilterMetadata) == 0 {
-		return nil, nil
+		return metadataMatch{}, nil
+	}
+	match, limit := metadataMatch{search: req.FilterMetadata}, 1
+	if !ret.SupportsMetadataFilter() {
+		match.search, limit = nil, listed+1
 	}
 	ids, err := pgstore.MatchingDocuments(ctx, pool, domain.VectorFilter{
 		DocType: req.FilterDocType, Collection: req.Collection, DocumentIDs: req.AllowedDocumentIDs, Metadata: req.FilterMetadata,
-	}, 1)
+	}, limit)
 	if err != nil {
-		return nil, err
+		return metadataMatch{}, err
 	}
-	matched := len(ids) != 0
-	if !matched {
+	found := len(ids) != 0
+	match.found = &found
+	switch {
+	case !found:
 		req.AllowedDocumentIDs = []string{}
+	case match.search == nil && len(ids) > listed:
+		return metadataMatch{}, errMetadataMatchesTooMany
+	case match.search == nil:
+		slices.Sort(ids)
+		req.AllowedDocumentIDs = ids
 	}
-	return &matched, nil
+	return match, nil
 }
