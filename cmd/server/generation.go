@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -41,15 +42,28 @@ func newPostgresVectors(ctx context.Context, cfg *config.Config, pg *pgstore.Cli
 	generation := cfg.ActiveVectorGeneration()
 	exactScope := pgstore.WithExactScopeMax(cfg.PGVectorExactScopeMax)
 	if generation == domain.LegacyGeneration {
-		return pgstore.NewVectorStore(ctx, pg, cfg.EmbeddingDimensions, exactScope)
+		store, err := pgstore.NewVectorStore(ctx, pg, cfg.EmbeddingDimensions, exactScope)
+		return store, nameDimensionSetting(err)
 	}
 	store, err := pgstore.OpenGenerationVectorStore(ctx, pg, cfg.EmbeddingDimensions, generation, exactScope)
 	if err != nil {
-		return nil, err
+		return nil, nameDimensionSetting(err)
 	}
 	if indexErr := store.EnsureExactScopeIndexes(ctx); indexErr != nil {
 		return nil, indexErr
 	}
 	store.RouteCompletion()
 	return store, nil
+}
+
+// nameDimensionSetting adds the setting to a mismatch between the configured
+// size and the stored vectors. Both sizes are safe to show in grants mode.
+func nameDimensionSetting(err error) error {
+	var mismatch *pgstore.VectorDimensionError
+	if !errors.As(err, &mismatch) {
+		return err
+	}
+	advice := fmt.Sprintf("EMBEDDING_DIMENSIONS is %d, but the vectors in this database have %d dimensions; set EMBEDDING_DIMENSIONS=%d, or reindex to change the size",
+		mismatch.Configured, mismatch.Stored, mismatch.Stored)
+	return &config.Error{Safe: advice, Full: "embedding dimension mismatch: " + advice, Err: err}
 }

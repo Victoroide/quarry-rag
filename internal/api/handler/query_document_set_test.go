@@ -242,6 +242,8 @@ func TestInvalidReferencesReturnBadRequest(t *testing.T) {
 	}
 }
 
+const documentSetsDisabled = "document_set_id is not supported: document sets are disabled on this server; leave the field out, or ask the administrator to enable them"
+
 func TestReferenceIsRefusedWhereSetsAreNotEnabled(t *testing.T) {
 	body := setBody(setFull, "")
 	t.Run("disabled in grants mode", func(t *testing.T) {
@@ -251,7 +253,7 @@ func TestReferenceIsRefusedWhereSetsAreNotEnabled(t *testing.T) {
 			for _, set := range []string{setFull, setAbsent} {
 				rec := rig.serve(t, userA1, setBody(set, ""), acceptJSON)
 				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-				requireErrorBody(t, rec.Body.String(), "validation", "document_set_id is not supported")
+				requireErrorBody(t, rec.Body.String(), "validation", documentSetsDisabled)
 			}
 			rec := rig.serve(t, userA1, setBody("not-a-uuid", ""), acceptJSON)
 			require.Equal(t, http.StatusBadRequest, rec.Code, "a malformed reference is refused whether or not sets are enabled")
@@ -269,7 +271,7 @@ func TestReferenceIsRefusedWhereSetsAreNotEnabled(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		requireErrorBody(t, rec.Body.String(), "validation", "document_set_id is not supported")
+		requireErrorBody(t, rec.Body.String(), "validation", documentSetsDisabled)
 	})
 }
 

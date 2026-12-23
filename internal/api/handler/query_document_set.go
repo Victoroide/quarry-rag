@@ -14,6 +14,7 @@ const (
 	defaultDocumentSetMaxMembers = config.DocumentSetMembersLimit
 	defaultDocumentSetMaxBatches = config.DocumentSetBatchesLimit
 	documentSetNotFoundMessage   = "document set not found"
+	documentSetsDisabledMessage  = "document_set_id is not supported: document sets are disabled on this server; leave the field out, or ask the administrator to enable them"
 )
 
 // documentSets serves queries that select documents through a subject-bound
@@ -80,7 +81,7 @@ func requestedDocumentSet(req *QueryRequest, enabled bool) (id string, supplied 
 		return "", false, nil
 	}
 	if !enabled {
-		return "", true, &APIError{Error: "validation", Message: "document_set_id is not supported"}
+		return "", true, &APIError{Error: "validation", Message: documentSetsDisabledMessage}
 	}
 	return string(req.DocumentSetID), true, nil
 }
