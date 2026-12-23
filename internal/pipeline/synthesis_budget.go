@@ -145,6 +145,8 @@ func budgetLocalStrictInput(
 	chunks []domain.ScoredChunk,
 	truncated []bool,
 ) (strictBudgetOutcome, error) {
+	// Every trial repeats the start of the full request, so count that part once.
+	ctx = llm.WithCountReuse(ctx)
 	measure := func(chunks []domain.ScoredChunk, cuts []bool) (strictBudgetOutcome, error) {
 		return builder.measure(ctx, amb, cfg, nil, chunks, cuts)
 	}

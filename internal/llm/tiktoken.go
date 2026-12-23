@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,16 +131,21 @@ func chatClass(contains func(rune) bool) string {
 	return out.String()
 }
 
+// validText matches encoding/json's replacement of each invalid input byte.
+func validText(input string) string {
+	if !utf8.ValidString(input) {
+		return string([]rune(input))
+	}
+	return input
+}
+
 // pieces calls visit with each pre-tokenization piece of input in order.
 // Invalid UTF-8 is replaced first, one U+FFFD per invalid byte.
 func (c *chatTokenizer) pieces(ctx context.Context, input string, visit func(piece string)) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	// Match encoding/json's replacement of each invalid input byte.
-	if !utf8.ValidString(input) {
-		input = string([]rune(input))
-	}
+	input = validText(input)
 	consumed := 0
 	match, err := c.split.FindStringMatch(input)
 	for match != nil && err == nil {
@@ -163,8 +169,26 @@ func (c *chatTokenizer) pieces(ctx context.Context, input string, visit func(pie
 }
 
 func (c *chatTokenizer) count(ctx context.Context, input string, memo map[string]int) (int, error) {
-	total := 0
-	err := c.pieces(ctx, input, func(piece string) {
+	total, _, err := c.countAfter(ctx, countedText{}, input, memo)
+	return total, err
+}
+
+// countAfter counts input, but tokenizes only what follows the part it shares
+// with counted. It also returns the longer of the two texts for the next call.
+func (c *chatTokenizer) countAfter(ctx context.Context, counted countedText, input string, memo map[string]int) (int, countedText, error) {
+	input = validText(input)
+	kept := counted.shared(input)
+	next := countedText{text: input, marks: slices.Clip(counted.marks[:kept])}
+	var start countMark
+	if kept > 0 {
+		start = next.marks[kept-1]
+	}
+	pos, total, marked := start.offset, start.tokens, start.offset
+	err := c.pieces(ctx, input[start.offset:], func(piece string) {
+		if pos-marked >= countMarkSpacing && settledBoundary(input, pos) {
+			next.marks = append(next.marks, countMark{pos, total})
+			marked = pos
+		}
 		n, ok := memo[piece]
 		if !ok {
 			n = c.countPiece(piece)
@@ -172,12 +196,16 @@ func (c *chatTokenizer) count(ctx context.Context, input string, memo map[string
 				memo[piece] = n
 			}
 		}
+		pos += len(piece)
 		total += n
 	})
 	if err != nil {
-		return 0, err
+		return 0, counted, err
 	}
-	return total, nil
+	if len(input) < len(counted.text) {
+		next = counted
+	}
+	return total, next, nil
 }
 
 type bytePair struct {

@@ -197,12 +197,13 @@ func countOpenAIChatTokens(ctx context.Context, modelID string, r Request) (int,
 	const replyPrimingTokens = 3
 	total := replyPrimingTokens
 	memo := make(map[string]int)
-	for _, msg := range chatReq.Messages {
+	reuse, _ := ctx.Value(countReuseKey{}).(*countReuse)
+	for i, msg := range chatReq.Messages {
 		roleTokens, err := codec.count(ctx, msg.Role, memo)
 		if err != nil {
 			return 0, "", fmt.Errorf("%w: %w", ErrProviderCountFailed, err)
 		}
-		contentTokens, err := codec.count(ctx, msg.Content, memo)
+		contentTokens, err := reuse.count(ctx, codec, i, msg.Content, memo)
 		if err != nil {
 			return 0, "", fmt.Errorf("%w: %w", ErrProviderCountFailed, err)
 		}

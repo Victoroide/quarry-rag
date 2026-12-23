@@ -147,6 +147,49 @@ func TestStrictLocalSelectionWithDistinctFixedBoundaries(t *testing.T) {
 	require.Equal(t, countedContents[0], countedContents[1])
 }
 
+// The search for the longest excerpt that fits counts many requests with the same
+// start. Allocations follow the number of tokenized pieces, whatever the machine.
+func TestStrictLocalSelectionCountsSharedTextOnce(t *testing.T) {
+	server := httptest.NewServer(nil)
+	t.Cleanup(server.Close)
+	const model = "gpt-4-0613"
+	cfg := &config.Config{
+		LLMProvider: "openai", OpenAIBaseURL: server.URL, OpenAIChatModel: model, SynthesisInputProfile: "strict",
+		SynthesisOpenAIDeployment: "chatml-v1|" + model + "|" + server.URL,
+	}
+	require.NoError(t, llm.ValidateSynthesisProfile(cfg))
+	amb := llm.NewAmbassador(cfg)
+	client, err := llm.NewOpenAIClient(cfg)
+	require.NoError(t, err)
+	amb.SetGenerator(client)
+	builder := synthesisPromptBuilder{question: "Summarize archive records", boundary: "000123456789012345678", modelID: model, maxTokens: 1024}
+	for _, repeats := range []int{250, 500, 1000} {
+		var chunks []domain.ScoredChunk
+		for _, name := range []string{"alpha", "beta", "gamma"} {
+			chunks = append(chunks, domain.ScoredChunk{Chunk: domain.Chunk{Text: strings.Repeat("archive 12 records "+name+" ", repeats)}})
+		}
+		cuts := make([]bool, len(chunks))
+		var full, out strictBudgetOutcome
+		once := testing.AllocsPerRun(1, func() {
+			full, err = builder.measure(t.Context(), amb, cfg, nil, chunks, cuts)
+			require.NoError(t, err)
+		})
+		inputBudget := full.count.InputTokens * 3 / 4
+		search := testing.AllocsPerRun(1, func() {
+			out, err = budgetLocalStrictInput(t.Context(), amb, cfg, builder, inputBudget, chunks, cuts)
+			require.NoError(t, err)
+		})
+		require.Less(t, search, 2*once, "%d repeats", repeats)
+		require.Len(t, out.chunks, 3)
+		require.True(t, out.truncated[2])
+		require.LessOrEqual(t, out.count.InputTokens, inputBudget)
+		alone, _, countErr := llm.CountOpenAIChatTokens(model, out.request)
+		require.NoError(t, countErr)
+		require.Equal(t, alone, out.count.InputTokens)
+		t.Logf("%d repeats: %.0f allocations for one count, %.0f for the search", repeats, once, search)
+	}
+}
+
 func TestStrictRemoteFitsHeterogeneousAndMinimalEvidence(t *testing.T) {
 	bodyPattern := regexp.MustCompile(`(?s)<excerpt-[^ ]+ id="\d+">\n(.*?)\n</excerpt-`)
 	for _, tc := range []struct {
