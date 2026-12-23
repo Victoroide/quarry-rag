@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -31,6 +32,7 @@ type Client struct {
 	legacy           legacySlots
 	hostedManifests  atomic.Bool
 	now              func() time.Time
+	rulesVersion     func(extractor.FileType) int
 	scopedHooks      *scopedDeletionHooks
 	// metadataSchema is the bound metadata schema, or empty when metadata
 	// objects resolve through the search path.

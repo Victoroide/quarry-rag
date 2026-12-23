@@ -341,13 +341,13 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 		}
 	}
 	insert := `INSERT INTO documents(id,content,content_preview,metadata,chunk_count,
-		file_name,file_type,s3_key,doc_type,status,fingerprint,collection,content_dedup,scoped_vectors)
-		VALUES($1,$2,$3,$4,0,$5,$6,$7,$8,'processing',$9,$10,$11,$12)`
-	args := []any{string(req.Document.ID), req.Document.Content, string(preview), encoded, req.Document.FileName, req.Document.FileType, req.Document.S3Key, metadata["doc_type"], fingerprint, req.Collection, req.ContentDedup, scoped}
+		file_name,file_type,s3_key,doc_type,status,fingerprint,collection,content_dedup,scoped_vectors,text_extraction_version)
+		VALUES($1,$2,$3,$4,0,$5,$6,$7,$8,'processing',$9,$10,$11,$12,$13)`
+	args := []any{string(req.Document.ID), req.Document.Content, string(preview), encoded, req.Document.FileName, req.Document.FileType, req.Document.S3Key, metadata["doc_type"], fingerprint, req.Collection, req.ContentDedup, scoped, c.textExtractionVersion(req.Document)}
 	if owned {
 		insert = `INSERT INTO documents(id,content,content_preview,metadata,chunk_count,
-		file_name,file_type,s3_key,doc_type,status,fingerprint,collection,content_dedup,scoped_vectors,incarnation)
-		VALUES($1,$2,$3,$4,0,$5,$6,$7,$8,'processing',$9,$10,$11,$12,$13::uuid)`
+		file_name,file_type,s3_key,doc_type,status,fingerprint,collection,content_dedup,scoped_vectors,text_extraction_version,incarnation)
+		VALUES($1,$2,$3,$4,0,$5,$6,$7,$8,'processing',$9,$10,$11,$12,$13,$14::uuid)`
 		args = append(args, req.Owner.Incarnation)
 	}
 	if req.EvaluationReceipt == "" {
@@ -379,7 +379,7 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 		}
 	}
 	if req.PDF != nil {
-		err = insertPDFJob(ctx, tx, req)
+		err = c.insertPDFJob(ctx, tx, req)
 	} else {
 		_, err = tx.Exec(ctx, `INSERT INTO ingest_jobs(document_id) VALUES($1)`, string(req.Document.ID))
 	}
@@ -846,8 +846,9 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 	vectorIncarnationRequired := slices.ContainsFunc(chunks, func(ch domain.Chunk) bool { return ch.VectorIncarnation != "" })
 	if _, err = tx.Exec(ctx, `UPDATE documents SET status='completed',chunk_count=$2,completed_at=statement_timestamp(),updated_at=statement_timestamp(),last_error=NULL,
         index_visibility=NULLIF($3,''),index_visibility_observed_at=CASE WHEN $3='transactional' THEN statement_timestamp() ELSE $4 END,
-        vector_attempt=CASE WHEN scoped_vectors THEN $5::uuid ELSE NULL END,vector_incarnation_required=$6
-        WHERE id=$1`, j.Document.ID, len(chunks), observation.Visibility, observation.ObservedAt, j.LeaseToken, vectorIncarnationRequired); err != nil {
+        vector_attempt=CASE WHEN scoped_vectors THEN $5::uuid ELSE NULL END,vector_incarnation_required=$6,
+        extraction_version=CASE WHEN text_extraction_version IS NOT NULL THEN LEAST(text_extraction_version,$7) END
+        WHERE id=$1`, j.Document.ID, len(chunks), observation.Visibility, observation.ObservedAt, j.LeaseToken, vectorIncarnationRequired, c.extractionVersion(j.Document.FileType)); err != nil {
 		return false, err
 	}
 	if j.RevisionID != "" {
@@ -1077,8 +1078,8 @@ func (c *Client) StoreOCRText(ctx context.Context, j domain.Job, text string) er
 		preview = preview[:120]
 	}
 	// Recheck the lease after any wait for the document and job row locks.
-	tag, err := tx.Exec(ctx, `UPDATE documents d SET content=$2,content_preview=$3,text_source='ocr',updated_at=NOW() WHERE d.id=$1
-		AND EXISTS(SELECT 1 FROM ingest_jobs j WHERE j.document_id=d.id AND j.lease_until>clock_timestamp())`, j.Document.ID, text, string(preview))
+	tag, err := tx.Exec(ctx, `UPDATE documents d SET content=$2,content_preview=$3,text_source='ocr',text_extraction_version=$4,updated_at=NOW() WHERE d.id=$1
+		AND EXISTS(SELECT 1 FROM ingest_jobs j WHERE j.document_id=d.id AND j.lease_until>clock_timestamp())`, j.Document.ID, text, string(preview), c.extractionVersion(j.Document.FileType))
 	if err != nil {
 		return err
 	}

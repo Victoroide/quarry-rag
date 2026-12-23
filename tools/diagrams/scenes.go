@@ -144,11 +144,12 @@ func dataModel() diagram {
 			{"vector_delete_uncertain", "BOOLEAN", "", ""},
 			{"vector_mutation_pending", "BOOLEAN", "", ""}, {"vector_mutation_uncertain", "BOOLEAN", "", ""},
 			{"vector_mutation_claim", "UUID", "", ""}, {"vector_mutation_until", "TIMESTAMPTZ", "", ""},
-			{"untagged_since", "XID8", "", ""}}},
+			{"untagged_since", "XID8", "", ""},
+			{"text_extraction_version", "INTEGER", "", ""}, {"extraction_version", "INTEGER", "", ""}}},
 		{ID: "chunks", Title: "chunks", Columns: []column{{"id", "UUID", "PK", ""}, {"document_id", "UUID", "FK", "documents.id"}, {"chunk_index", "INTEGER", "", ""}, {"text", "TEXT", "", ""}, {"token_count", "INTEGER", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"source_line_boundaries", "INTEGER[]", "", ""}}},
 		{ID: "document_fingerprints", Title: "document_fingerprints", Columns: []column{{"fingerprint", "TEXT", "PK", ""}, {"document_id", "UUID", "FK", "documents.id"}, {"created_at", "TIMESTAMPTZ", "", ""}}},
 		{ID: "ingest_jobs", Title: "ingest_jobs", Columns: []column{{"document_id", "UUID", "PK/FK", "documents.id"}, {"state", "TEXT", "", ""}, {"attempts", "INTEGER", "", ""}, {"lease_owner", "TEXT", "", ""}, {"lease_until", "TIMESTAMPTZ", "", ""}, {"next_attempt_at", "TIMESTAMPTZ", "", ""}, {"last_error", "TEXT", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"updated_at", "TIMESTAMPTZ", "", ""}, {"pdf_required", "BOOLEAN", "", ""}, {"pdf_claim_attempt", "INTEGER", "", ""}, {"lease_token", "UUID", "", ""}, {"layout_claim_attempt", "INTEGER", "", ""}}},
-		{ID: "document_pdf_extractions", Title: "document_pdf_extractions", Columns: []column{{"document_id", "UUID", "PK/FK", "documents.id"}, {"profile", "TEXT", "", ""}, {"manifest", "JSONB", "", ""}, {"coverage", "TEXT", "", ""}, {"page_results", "JSONB", "", ""}, {"window_id", "UUID", "", ""}, {"started_at", "TIMESTAMPTZ", "", ""}, {"start_bound_at", "TIMESTAMPTZ", "", ""}, {"accepted_at", "TIMESTAMPTZ", "", ""}}},
+		{ID: "document_pdf_extractions", Title: "document_pdf_extractions", Columns: []column{{"document_id", "UUID", "PK/FK", "documents.id"}, {"profile", "TEXT", "", ""}, {"manifest", "JSONB", "", ""}, {"coverage", "TEXT", "", ""}, {"page_results", "JSONB", "", ""}, {"window_id", "UUID", "", ""}, {"started_at", "TIMESTAMPTZ", "", ""}, {"start_bound_at", "TIMESTAMPTZ", "", ""}, {"accepted_at", "TIMESTAMPTZ", "", ""}, {"manifest_extraction_version", "INTEGER", "", ""}}},
 		{ID: "evaluation_fixtures", Title: "evaluation_fixtures", Columns: []column{
 			{"document_id", "UUID", "PK", ""}, {"receipt", "UUID", "", ""}, {"incarnation", "UUID", "", ""}, {"active_document_id", "UUID", "FK", "documents.id"}, {"vector_identity", "TEXT", "", ""}}},
 		{ID: "source_uploads", Title: "source_uploads", Columns: []column{
@@ -158,20 +159,27 @@ func dataModel() diagram {
 		id, to, card  string
 		x, sourceY, y float64
 	}{
-		{"documents-chunks", "chunks", "0..n", 452, 126, 138},
-		{"documents-fingerprints", "document_fingerprints", "0..n", 440, 138, 314},
-		{"documents-jobs", "ingest_jobs", "0..1", 428, 150, 400},
-		{"documents-pdf-extractions", "document_pdf_extractions", "0..1", 416, 162, 684},
-		{"documents-evaluation", "evaluation_fixtures", "0..1", 404, 174, 950},
+		{"documents-chunks", "chunks", "0..n", 462, 126, 138},
+		{"documents-fingerprints", "document_fingerprints", "0..n", 450, 138, 314},
+		{"documents-jobs", "ingest_jobs", "0..1", 438, 150, 400},
+		{"documents-uploads", "source_uploads", "0..1", 426, 162, 882},
 	} {
-		l := &label{Text: v.card, X: 479, Y: v.y - 14, Size: edgeLabelSize, Kind: "muted", Owner: v.id}
-		d.Edges = append(d.Edges, edge{ID: v.id, From: "documents", To: v.to, Label: l, Points: []point{{368, v.sourceY}, {v.x, v.sourceY}, {v.x, v.y}, {484, v.y}}})
+		l := &label{Text: v.card, X: 489, Y: v.y - 14, Size: edgeLabelSize, Kind: "muted", Owner: v.id}
+		d.Edges = append(d.Edges, edge{ID: v.id, From: "documents", To: v.to, Label: l, Points: []point{{356, v.sourceY}, {v.x, v.sourceY}, {v.x, v.y}, {494, v.y}}})
 	}
-	uploadCardinality := &label{Text: "0..1", X: 437, Y: 912, Size: edgeLabelSize, Kind: "muted", Owner: "documents-uploads"}
-	d.Edges = append(d.Edges, edge{ID: "documents-uploads", From: "documents", To: "source_uploads", Label: uploadCardinality,
-		Points: []point{{368, 186}, {392, 186}, {392, 926}, {368, 926}}})
+	// These tables are below documents, so their lines return to the same column.
+	for _, v := range []struct {
+		id, to        string
+		x, sourceY, y float64
+	}{
+		{"documents-evaluation", "evaluation_fixtures", 382, 174, 1048},
+		{"documents-pdf-extractions", "document_pdf_extractions", 370, 186, 764},
+	} {
+		l := &label{Text: "0..1", X: 415, Y: v.y - 14, Size: edgeLabelSize, Kind: "muted", Owner: v.id}
+		d.Edges = append(d.Edges, edge{ID: v.id, From: "documents", To: v.to, Label: l, Points: []point{{356, v.sourceY}, {v.x, v.sourceY}, {v.x, v.y}, {356, v.y}}})
+	}
 	schedule(&d, []string{"documents-chunks", "documents-fingerprints", "documents-jobs", "documents-pdf-extractions", "documents-evaluation", "documents-uploads"})
-	d.Labels = []label{{Text: "PK: primary key · FK: foreign key · 0..n: zero or more · 0..1: zero or one.", X: 16, Y: 1128, Size: sublabelSize, Kind: "muted"}}
+	d.Labels = []label{{Text: "PK: primary key · FK: foreign key · 0..n: zero or more · 0..1: zero or one.", X: 16, Y: 1124, Size: sublabelSize, Kind: "muted"}}
 	return d
 }
 

@@ -130,7 +130,7 @@ func findSharedPDF(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest) (id
 	return id, state, err
 }
 
-func insertPDFJob(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest) error {
+func (c *Client) insertPDFJob(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest) error {
 	if req.PDF.Coverage == domain.PDFPending || req.PDF.Profile == domain.LayoutPDFProfile {
 		if err := requirePDFQueueCompatibility(ctx, tx, req.PDF.Profile); err != nil {
 			return err
@@ -141,8 +141,8 @@ func insertPDFJob(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest) erro
 		return err
 	}
 	id := string(req.Document.ID)
-	if _, err = tx.Exec(ctx, `INSERT INTO document_pdf_extractions(document_id,profile,manifest,coverage) VALUES($1,$2,$3,$4)`,
-		id, req.PDF.Profile, manifest, req.PDF.Coverage); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO document_pdf_extractions(document_id,profile,manifest,coverage,manifest_extraction_version) VALUES($1,$2,$3,$4,$5)`,
+		id, req.PDF.Profile, manifest, req.PDF.Coverage, c.extractionVersion(req.Document.FileType)); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO ingest_jobs(document_id,pdf_required) VALUES($1,$2)`,
@@ -281,7 +281,10 @@ func (c *Client) StorePDFOCR(ctx context.Context, job domain.Job, result domain.
 		if job.PDF.Profile == domain.LayoutPDFProfile {
 			textSource = "pdf_layout"
 		}
-		_, err = tx.Exec(ctx, `UPDATE documents SET content=$2,content_preview=$3,text_source=$4,updated_at=NOW() WHERE id=$1`, id, result.Text, string(preview), textSource)
+		// The text joins pages that the accepting server read with those read here.
+		_, err = tx.Exec(ctx, `UPDATE documents SET content=$2,content_preview=$3,text_source=$4,text_extraction_version=(
+			SELECT CASE WHEN p.manifest_extraction_version IS NOT NULL THEN LEAST(p.manifest_extraction_version,$5) END
+			FROM document_pdf_extractions p WHERE p.document_id=documents.id),updated_at=NOW() WHERE id=$1`, id, result.Text, string(preview), textSource, c.extractionVersion(job.Document.FileType))
 		return err
 	})
 }

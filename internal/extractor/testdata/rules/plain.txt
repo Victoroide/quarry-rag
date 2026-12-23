@@ -1,0 +1,12 @@
+Station  report	2026
+
+The train arrives at 10:45 a.m. on Mon. 3 March. It leaves at 11:00! Does it wait?
+A line that ends with a hyphen-
+ated word, ﬁve ligatures and full-width ＡＢＣ１２３.
+
+...........................
+Page 1 of 3
+
+日本語の文章です。次の文も続きます。終わり。
+Dr. Ruiz measured 3.5 kg, i.e. more than before.
+A sentence for the split of long text follows here and goes on. Another sentence for the split of long text follows here and goes on. One more sentence for the split of long text follows here and goes on. The last sentence for the split of long text follows here and ends.
