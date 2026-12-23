@@ -777,9 +777,7 @@ components:
       content:
         application/json:
           schema:
-            oneOf:
-              - $ref: '#/components/schemas/APIError'
-              - $ref: '#/components/schemas/ExtractionError'
+            $ref: '#/components/schemas/IngestError'
   schemas:
     HealthStatus:
       type: object
@@ -1233,6 +1231,19 @@ components:
           type: string
         message:
           type: string
+    IngestError:
+      type: object
+      description: 'See [error envelopes](api.md) and [extraction error codes](api.md#variant-b-multipart-form-upload).'
+      additionalProperties: false
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        code:
+          type: string
+          description: 'Present when `error` is `extraction`: the reason why the file was refused or could not be extracted.'
     ExtractionError:
       type: object
       description: 'See [extraction error codes](api.md#variant-b-multipart-form-upload).'
