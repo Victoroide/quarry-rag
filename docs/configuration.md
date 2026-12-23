@@ -248,7 +248,7 @@ To rebuild existing completed documents, replay stored document text into an iso
 
 ## Strict synthesis budgets
 
-With `SYNTHESIS_INPUT_PROFILE=strict`, startup checks every reachable synthesis model. With the setting empty, queries use the existing excerpt estimate.
+With `SYNTHESIS_INPUT_PROFILE=strict`, startup checks every reachable synthesis model. With the setting empty, queries use the existing excerpt estimate, which counts each Chinese, Japanese and Korean character as one token ([token estimation](architecture.md#token-estimation-and-chunk-labels)). A model can count more, so the excerpts of such text can need more tokens than `SYNTHESIS_CONTEXT_TOKENS`. Strict mode counts the whole prompt with the token count of the model instead.
 
 For Bedrock, choose an exact model or inference profile ID and source Region from the table. Startup sends one synthetic Converse-form `CountTokens` request to the regional Bedrock Runtime endpoint for each distinct reachable model. The request includes text guardrail blocks when configured. The configured deployment must accept that shape and return a valid count before the server starts. Custom runtime endpoints are unsupported. Strict mode requires replacing the default fallback model. See [Bedrock IAM permissions](deployment.md#aws-bedrock-models).
 

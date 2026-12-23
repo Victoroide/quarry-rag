@@ -69,9 +69,10 @@ export SERVER_HOST=127.0.0.1
 go run ./cmd/server
 ```
 
-3. In another terminal, check readiness:
+3. In another terminal, set the token that the examples below send, and check readiness:
 
 ```sh
+export QUARRY_SERVICE_TOKEN=dev-token
 curl localhost:8081/readyz
 ```
 
@@ -85,23 +86,29 @@ To run the service with PostgreSQL and pgvector on your machine, create `.env.lo
 (umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
 ```
 
+The examples below send the token from `QUARRY_SERVICE_TOKEN` in your shell. A value exported in the shell wins over `.env.local`, so set it from the file before you start the stack:
+
+```sh
+export QUARRY_SERVICE_TOKEN="$(sed -n 's/^QUARRY_SERVICE_TOKEN=//p' .env.local)"
+```
+
 Start the stack and wait until it is ready. The service listens only on `127.0.0.1:8081` and the database publishes no port:
 
 ```sh
 docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
 ```
 
-Send the `QUARRY_SERVICE_TOKEN` value from `.env.local` as the `X-Service-Token` header in the examples below. Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect.
+Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect.
 
 Offline mode is the default. It checks the installation and gives sample answers, but it keeps vectors in memory, so after a restart documents still show as completed while queries find nothing.
 
-To use an OpenAI-compatible model server on the host, first remove the volume with `docker compose -f docker-compose.local.yml --env-file .env.local down -v`. Then set `QUARRY_FAKE_MODE=false`, `QUARRY_OPENAI_CHAT_MODEL`, `QUARRY_OPENAI_EMBEDDING_MODEL` and `QUARRY_EMBEDDING_DIMENSIONS` in `.env.local`, and optionally `QUARRY_OPENAI_BASE_URL` and `QUARRY_OPENAI_API_KEY`. Both model names are required when offline mode is off.
+To use an OpenAI-compatible model server on the host, first remove the volume with `docker compose -f docker-compose.local.yml --env-file .env.local down -v`. This deletes every document in the stack. Then set `QUARRY_FAKE_MODE=false`, `QUARRY_OPENAI_CHAT_MODEL`, `QUARRY_OPENAI_EMBEDDING_MODEL` and `QUARRY_EMBEDDING_DIMENSIONS` in `.env.local`, and optionally `QUARRY_OPENAI_BASE_URL` and `QUARRY_OPENAI_API_KEY`. Both model names are required when offline mode is off.
 
 If the service does not become healthy, or you change the database password later, see [Local Compose stack](docs/deployment.md#local-compose-stack).
 
 For a complete setup with chat and embeddings on this machine, see [Local Model Server](docs/deployment.md#local-model-server).
 
-To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker-compose up --build -d`.
+To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker compose up --build -d`.
 
 ## Usage
 
@@ -109,7 +116,7 @@ To run only the application container against an existing database and external 
 
 ```sh
 curl -X POST localhost:8081/ingest \
-  -H "X-Service-Token: dev-token" \
+  -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "The storage engine distributes records across replicated partitions for fault tolerance.",
@@ -122,7 +129,7 @@ curl -X POST localhost:8081/ingest \
 Replace `<document_id>` with the identifier returned by ingestion:
 
 ```sh
-curl "localhost:8081/documents/<document_id>" -H "X-Service-Token: dev-token"
+curl "localhost:8081/documents/<document_id>" -H "X-Service-Token: $QUARRY_SERVICE_TOKEN"
 ```
 
 Ingestion is asynchronous: query after `status` changes from `processing` to `completed`; failed documents report `last_error`.
@@ -131,13 +138,15 @@ Ingestion is asynchronous: query after `status` changes from `processing` to `co
 
 ```sh
 curl -X POST localhost:8081/query \
-  -H "X-Service-Token: dev-token" \
+  -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "query": "How does the storage engine achieve fault tolerance?",
     "mode": "auto"
   }'
 ```
+
+In offline mode the vectors are a hash of the text, so the order of the results means nothing unless the query repeats a passage exactly. Relevant results need a model server.
 
 For incremental answers, see [streamed query answers](docs/api.md#streamed-query-answers).
 
