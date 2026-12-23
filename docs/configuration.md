@@ -590,7 +590,7 @@ Metrics use Prometheus text format:
 - `quarry_pipeline_stage_duration_seconds{stage}` observes executed ingestion and retrieval stages, including stages that return an error.
 - `quarry_ingest_jobs_total{result}` counts successful `completed`, `retried`, `failed` and `released` transitions made by the ingestion processor. Rejected or failed state updates do not increment counters. Expired-lease cleanup performed by the claim query is outside these processor outcome counters.
 - `quarry_ingest_leases_expired_total` counts jobs that a claim found with an ended lease and no result, for example after a worker crashed. The claim starts the next attempt, or fails the job when none is left. A rising value means that attempts are lost. A replica of an older version does not count the jobs that it takes up, so the value can be too low during an upgrade.
-- While the database cannot be reached, the first failed claim of a job writes one `claim ingestion job` ERROR line at once. After that the whole server writes one such line every 10 seconds, with `suppressed`, the number of failures left out, and one `claim ingestion job works again` INFO line when a claim works. A claim that fails for another reason writes its line every time.
+- While the database cannot be reached, the first failed claim of a job writes one `claim ingestion job` ERROR line at once. After that the whole server writes one such line every 10 seconds, with `suppressed`, the number of failures left out, and one `claim ingestion job works again` INFO line when a claim works. A refused login or a full connection limit counts as not reached. A claim that fails for another reason writes its line every time.
 - Each counted `retried` transition writes one WARN line and each counted `failed` transition one ERROR line, with the attempt and the cause. A retry line adds the delay and any wait the provider asked for. A state update that fails is not counted; its `update ingestion state` line names the cause too.
 - An attempt that ends with its lease counts nothing and writes one `ingestion attempt ended with its lease` line: ERROR with the last renewal error, or WARN when the job is no longer owned, for example because its document was deleted. A `renew ingestion lease` line alone does not end an attempt. When the ownership check before a final failure fails until the lease ends, the `update ingestion state` line names the cause instead.
 - In grants mode these lines have no document ID and give only the category of each error. When `INGEST_JOB_TIMEOUT` ended the attempt, the recorded reason starts with `ingestion did not finish within INGEST_JOB_TIMEOUT`.
@@ -610,7 +610,7 @@ Metrics use Prometheus text format:
 
 The `route` label holds the matched method and path pattern, or `unmatched` for requests with no matching pattern. All durations are in seconds. Histograms use boundaries 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and 120 seconds, plus the cumulative positive-infinity bucket. Counters and histograms describe the current process and reset on restart. Labels take values from fixed lists. One process has at most 18 series of `quarry_queries_total`, 20 of `quarry_model_calls_total` and 6 of `quarry_model_tokens_total`.
 
-This example of a Prometheus rule reports a queue that does not move: a job is unfinished for more than 30 minutes, and no job completed or failed in that time. A long queue that moves gives no alert. After a long stop of the service, it reports an old queue until the first job ends. While the database cannot be read, the age keeps its last value, so this rule does not report a database failure; `GET /readyz` does. Keep both times above `INGEST_JOB_TIMEOUT`, or one long document gives an alert.
+`QuarryIngestionStuck` in this example of Prometheus rules reports a queue that does not move: a job is unfinished for more than 30 minutes, and no job completed or failed in that time. A long queue that moves gives no alert. After a long stop of the service, it reports an old queue until the first job ends. While the database cannot be read, the age keeps its last value, so this rule does not report a database failure; `GET /readyz` does. Keep both times above `INGEST_JOB_TIMEOUT`, or one long document gives an alert.
 
 ```yaml
 groups:
@@ -621,4 +621,11 @@ groups:
           max(quarry_ingest_oldest_job_age_seconds) > 1800
           unless sum(increase(quarry_ingest_jobs_total{result=~"completed|failed"}[30m])) > 0
         for: 5m
+      - alert: QuarryModelServerAway
+        expr: >-
+          sum by (purpose) (increase(quarry_model_calls_total{result=~"failed|timeout"}[5m])) > 0
+          unless sum by (purpose) (increase(quarry_model_calls_total{result="completed"}[5m])) > 0
+        for: 5m
 ```
+
+`QuarryModelServerAway` reports a model server that is away: for one `purpose`, calls failed or timed out for more than 5 minutes and none completed. Throttled and rejected calls are counted apart, so they give no alert. Only calls count: a server that is called less often than every 5 minutes gives none either, so with little traffic raise `[5m]` in both lines. The `/readyz` and `/health` probes do not call model servers, so this rule is the check for them. Outside grants mode, the log line of a failed call names the cause: see the [troubleshooting table](deployment.md#troubleshooting).
