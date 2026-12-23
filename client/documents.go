@@ -43,9 +43,10 @@ type DocumentSummary struct {
 	IndexVisibilityObservedAt *time.Time `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               string     `json:"pdf_coverage,omitempty"`
 	// Metadata holds stored caller metadata when requested. Numbers arrive as
-	// float64, so an integer beyond 2^53 loses precision. It is nil when not
-	// requested or omitted by an older server, and an empty non-nil map when
-	// requested and nothing is stored.
+	// float64, so an integer beyond 2^53 loses precision; a client built with
+	// WithExactMetadataNumbers returns every number as a json.Number instead. It
+	// is nil when not requested or omitted by an older server, and an empty
+	// non-nil map when requested and nothing is stored.
 	Metadata map[string]any `json:"metadata,omitzero"`
 }
 
@@ -123,7 +124,7 @@ func (c *Client) listDocuments(ctx context.Context, opts ListOptions, includeInc
 	if opts.IncludeMetadata {
 		query.Set("include_metadata", "true")
 	}
-	return c.jsonRequest(ctx, http.MethodGet, "/documents?"+query.Encode(), nil, response)
+	return c.documentRequest(ctx, "/documents?"+query.Encode(), response)
 }
 
 // GetDocument retrieves a document's ingestion status and summary.
@@ -213,7 +214,7 @@ func (c *Client) readDocument(ctx context.Context, id string, response any, proj
 	if len(query) != 0 {
 		path += "?" + query.Encode()
 	}
-	return c.jsonRequest(ctx, http.MethodGet, path, nil, response)
+	return c.documentRequest(ctx, path, response)
 }
 
 // DeleteDocument removes a document and its stored chunks, vectors and original file.

@@ -23,7 +23,7 @@ func (c *Client) GetEvaluationFixture(ctx context.Context, id string, opts ...Re
 		return nil, err
 	}
 	var response DocumentIncarnationSummary
-	if err := c.jsonRequest(ctx, http.MethodGet, evaluationFixtures+"/"+url.PathEscape(id), nil, &response, opts...); err != nil {
+	if err := c.documentRequest(ctx, evaluationFixtures+"/"+url.PathEscape(id), &response, opts...); err != nil {
 		return nil, err
 	}
 	return &response, nil

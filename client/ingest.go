@@ -75,7 +75,7 @@ func (c *Client) IngestFile(ctx context.Context, upload FileUpload) (*IngestResp
 		_ = writer.CloseWithError(err)
 	}()
 	var response IngestResponse
-	if err := c.doJSON(req, credentials, &response); err != nil {
+	if err := c.doJSON(req, credentials, &response, false); err != nil {
 		return nil, err
 	}
 	return &response, nil
