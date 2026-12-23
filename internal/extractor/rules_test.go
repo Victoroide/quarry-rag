@@ -39,6 +39,13 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 					`<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>`+
 					`<w:p><w:r><w:t>10</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>6</w:t></w:r><w:r><w:tab/><w:t>N</w:t><w:br/><w:t>next line</w:t></w:r></w:p>`+
 					`<w:tbl><w:tr><w:tc>`+docxtest.Paragraph("North")+`</w:tc><w:tc>`+docxtest.Paragraph("06:00")+`</w:tc></w:tr><w:tr><w:tc>`+docxtest.Paragraph("South")+`</w:tc><w:tc>`+docxtest.Paragraph("07:30")+`</w:tc></w:tr></w:tbl>`),
+		}), "equations": docxtest.Package(t, map[string]string{
+			"_rels/.rels": docxtest.Relationships(docxtest.Relationship(wordprocessingml.OfficeRelationships, "officeDocument", "r1", "word/document.xml")),
+			"word/document.xml": strings.Replace(docxtest.Document(wordprocessingml.Word, wordprocessingml.OfficeRelationships,
+				`<w:p><w:r><w:t xml:space="preserve">The mean is </w:t></w:r><m:oMath><m:f><m:num><m:r><m:t>1+2</m:t></m:r></m:num><m:den><m:r><m:t>3</m:t></m:r></m:den></m:f></m:oMath>`+
+					`<w:r><w:t xml:space="preserve"> of </w:t></w:r><m:oMath><m:sSup><m:e><m:r><m:t>10</m:t></m:r></m:e><m:sup><m:r><m:t>6</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>`+
+					`<w:p><m:oMath><m:rad><m:deg/><m:e><m:r><m:t>x+1</m:t></m:r></m:e></m:rad><m:r><m:t>=</m:t></m:r><m:f><m:num><m:func><m:fName><m:r><m:t>sin</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func></m:num>`+
+					`<m:den><m:r><m:t>2a</m:t></m:r></m:den></m:f><m:r><m:t>y</m:t></m:r><m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>27</m:t></m:r></m:e></m:rad></m:oMath></w:p>`), " ", ` xmlns:m="`+wordprocessingml.Math+`" `, 1),
 		})},
 		extractor.FileTypeDOC: {},
 	}
