@@ -197,6 +197,9 @@ func runServer(ctx context.Context) (fatalStage, error) {
 			fixtureVectorIdentity = domain.FixtureVectorIdentity("postgres", "", "")
 		} else {
 			pcClient, pcErr := openPineconeVectors(startupCtx, cfg, pgClient, pcstore.NewPineconeClient)
+			if errors.As(pcErr, new(*pgstore.GenerationProfileError)) {
+				return fatalVectorGeneration, fmt.Errorf("startup: %w", pcErr)
+			}
 			if pcErr != nil {
 				return fatalPinecone, fmt.Errorf("startup: pinecone: %w", pcErr)
 			}

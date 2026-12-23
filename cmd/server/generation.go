@@ -20,9 +20,20 @@ func pinVectorGeneration(ctx context.Context, cfg *config.Config, pg servingVect
 	generation := cfg.ActiveVectorGeneration()
 	store, target := cfg.VectorTarget()
 	if err := pg.PinVectorGeneration(ctx, generation, store, target, host, cfg.EmbeddingSettings()); err != nil {
+		if errors.As(err, new(*pgstore.GenerationProfileError)) {
+			return nameProfileSettings(generation, err)
+		}
 		return fmt.Errorf("vector generation %q: %w", generation, err)
 	}
 	return nil
+}
+
+// nameProfileSettings lists the settings of a recorded profile. The message cannot
+// say which one differs, because the serving login may read only the hash.
+func nameProfileSettings(generation string, err error) error {
+	text := fmt.Sprintf("the settings differ from the profile recorded for generation %q. It covers EMBEDDING_PROVIDER, the embedding model, EMBEDDING_MODEL_REVISION, EMBEDDING_DIMENSIONS, EMBEDDING_INPUT_PROFILE, EXTRACTION_CHUNK_VERSION, CHUNK_TOKEN_SIZE, CHUNK_OVERLAP, OCR_PROVIDER, DOC_STORIES and DOCX_STORIES",
+		generation)
+	return &config.Error{Safe: text, Full: "vector generation: " + text, Err: err}
 }
 
 func openPineconeVectors(ctx context.Context, cfg *config.Config, pg servingVectorPinner, open func(context.Context, *config.Config) (*pcstore.Client, error)) (*pcstore.Client, error) {

@@ -301,7 +301,7 @@ func TestServerFatalStageCoverage(t *testing.T) {
 	require.Equal(t, []string{
 		"fatalConfiguration", "fatalConfiguration", "fatalConfiguration", "fatalSynthesisProfile", "fatalNoEvidenceCatalog", "fatalCitationVerifier", "fatalTracing",
 		"fatalPostgres", "fatalMigrations", "fatalSubjectVerifier", "fatalSubjectTrust",
-		"fatalPostgresVectors", "fatalVectorGeneration", "fatalPinecone",
+		"fatalPostgresVectors", "fatalVectorGeneration", "fatalVectorGeneration", "fatalPinecone",
 		"fatalEmbedder", "fatalLLMClient", "fatalS3", "fatalQueryComponents", "fatalReranker",
 		"fatalHostname", "fatalOCR", "fatalAPIListen", "fatalMetricsListen", "fatalMCPListen", "fatalServe",
 	}, stages)
