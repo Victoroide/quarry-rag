@@ -439,10 +439,7 @@ func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.Inde
 	})
 	result, err := reconcileRevisions(ctx, pg, &indexChecker{conn: conn, writers: writers}, conn, writers, deleteNamespace, lookup, pg.WithAdmissionPaused, opts,
 		sweepSettings{DrainDelay: cfg.HostedVectorDrainDelay, WriteFence: cfg.IndexVisibilityMode == "lsn"}, os.Stderr)
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	return errors.Join(err, json.NewEncoder(os.Stdout).Encode(result))
 }
 
 func runSourceUploads(opts options) error {

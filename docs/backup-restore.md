@@ -256,7 +256,7 @@ The index is not part of the dump. If it survived, it is newer than the restored
      make reconcile ARGS="-apply -limit=<orphan_vectors>"
    ```
 
-   Repeat steps 1 and 2 until step 1 prints `"orphan_vectors":0`.
+   Repeat steps 1 and 2 until step 1 ends without an error and prints `"orphan_vectors":0`.
 
 3. **Warning:** This command writes into `<new-index>` and refuses only the active index, so create an empty index of the same dimension for it. It copies existing vectors and stops at the first document that has none.
 
