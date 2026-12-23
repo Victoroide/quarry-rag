@@ -33,6 +33,7 @@ var directoryDescriptions = map[string]string{
 	"internal/embeddinginput": "Model input profiles",
 	"internal/evaluation":     "Versioned corpus and evidence labels",
 	"internal/ocr":            "Asynchronous PDF text detection",
+	"internal/mcphttp":        "MCP tools over HTTP",
 	"internal/mcptools":       "Shared MCP tool definitions",
 	"internal/logctx":         "Request log attributes", "internal/metrics": "Prometheus text metrics", "internal/pipeline": "Ingestion and query stages", "internal/retriever": "LOCAL and GLOBAL retrieval",
 	"internal/store": "Storage adapters", "internal/store/memory": "Offline vector index", "internal/store/pinecone": "Hosted vector index", "internal/store/postgres": "Documents, chunks and durable jobs", "internal/store/s3": "Original files and signed downloads",
