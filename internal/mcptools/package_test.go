@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,7 +42,7 @@ func TestReadOnlyLeavesOutTheToolsThatWrite(t *testing.T) {
 		readOnly bool
 		want     []string
 	}{
-		{false, []string{"quarry_query", "quarry_list_documents", "quarry_get_document", "quarry_ingest_text", "quarry_delete_document"}},
+		{false, []string{"quarry_query", "quarry_list_documents", "quarry_get_document", "quarry_ingest_text", "quarry_delete_document", "quarry_update_document"}},
 		{true, []string{"quarry_query", "quarry_list_documents", "quarry_get_document"}},
 	} {
 		cs := connectServer(t, config{baseURL: "http://127.0.0.1:1", timeout: time.Second, readOnly: tc.readOnly})
@@ -52,5 +53,11 @@ func TestReadOnlyLeavesOutTheToolsThatWrite(t *testing.T) {
 			names = append(names, tool.Name)
 		}
 		assert.ElementsMatch(t, tc.want, names)
+		if tc.readOnly {
+			for _, name := range []string{"quarry_ingest_text", "quarry_delete_document", "quarry_update_document"} {
+				_, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{"document_id": updateID}})
+				require.ErrorContains(t, err, "unknown tool", name)
+			}
+		}
 	}
 }

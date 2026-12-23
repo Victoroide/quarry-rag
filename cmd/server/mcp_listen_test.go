@@ -91,6 +91,7 @@ func TestMCPListenerServesItsCallersOnly(t *testing.T) {
 			require.Equal(t, tc.status, status, answer)
 			require.Contains(t, answer, tc.want)
 			require.NotContains(t, answer, `"name":"quarry_delete_document"`, "MCP_HTTP_READ_ONLY leaves out the tools that write")
+			require.NotContains(t, answer, `"name":"quarry_update_document"`, "MCP_HTTP_READ_ONLY leaves out the tools that write")
 		})
 	}
 }

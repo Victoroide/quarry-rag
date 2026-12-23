@@ -132,7 +132,7 @@ func TestStdioSession(t *testing.T) {
 	require.NoError(t, err)
 	var listed mcp.ListToolsResult
 	require.NoError(t, json.Unmarshal(call(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`), &listed))
-	assert.Len(t, listed.Tools, 5)
+	assert.Len(t, listed.Tools, 6)
 	assert.Zero(t, calls.Load())
 	var result struct {
 		IsError           bool `json:"isError"`
@@ -212,7 +212,7 @@ func TestToolRegistration(t *testing.T) {
 		roots    bool
 		readOnly bool
 		count    int
-	}{{"full", true, false, 6}, {"without files", false, false, 5}, {"read only", true, true, 3}} {
+	}{{"full", true, false, 7}, {"without files", false, false, 6}, {"read only", true, true, 3}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
@@ -228,7 +228,7 @@ func TestToolRegistration(t *testing.T) {
 			assert.Zero(t, calls.Load(), "initialization and discovery must not contact the API")
 			expectedNames := []string{"quarry_query", "quarry_list_documents", "quarry_get_document"}
 			if !tc.readOnly {
-				expectedNames = append(expectedNames, "quarry_ingest_text", "quarry_delete_document")
+				expectedNames = append(expectedNames, "quarry_ingest_text", "quarry_delete_document", "quarry_update_document")
 				if tc.roots {
 					expectedNames = append(expectedNames, "quarry_ingest_file")
 				}
@@ -265,7 +265,7 @@ func TestToolRegistration(t *testing.T) {
 					require.NotNil(t, tool.Annotations.DestructiveHint)
 					assert.False(t, *tool.Annotations.DestructiveHint)
 					assert.False(t, tool.Annotations.IdempotentHint, "a repeated call can store a second document")
-				case "quarry_delete_document":
+				case "quarry_delete_document", "quarry_update_document":
 					assert.False(t, tc.readOnly)
 					require.NotNil(t, tool.Annotations.DestructiveHint)
 					assert.True(t, *tool.Annotations.DestructiveHint)

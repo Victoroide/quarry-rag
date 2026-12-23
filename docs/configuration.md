@@ -86,7 +86,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `MCP_HTTP_CONCURRENCY` | `8` | Integer, 1 to 1024. MCP requests that one replica answers at the same time; a further one gets `503`. Keep it below `pool_max_conns`. |
 | `MCP_HTTP_ENABLED` | `false` | Boolean. Serves the [MCP tools over HTTP](mcp.md#http-endpoint) on a separate listener; `true` requires a service token. |
 | `MCP_HTTP_OAUTH_DISCOVERY` | `false` | Boolean. Tells MCP clients [where to get a subject token](mcp.md#authorization-discovery); `true` requires grants mode. |
-| `MCP_HTTP_READ_ONLY` | `false` | Boolean. Leaves out the MCP tools over HTTP that ingest or delete documents. |
+| `MCP_HTTP_READ_ONLY` | `false` | Boolean. Leaves out the MCP tools over HTTP that ingest, delete or change documents. |
 | `METRICS_ADDR` | `""` (disabled) | Optional listen address `host:port` or `:port` for the separate metrics listener; not the host and port of the API. See [Metrics](deployment.md#metrics). |
 | `MIN_RELEVANCE_SCORE` | `0` | Float64, 0 to 1, finite. Absolute relevance floor before adaptive context selection; zero disables this floor. |
 | `NO_EVIDENCE_CATALOG_FILE` | `""` | Empty or readable local file path for the optional [no-evidence translation catalog](#no-evidence-translation-catalog). |

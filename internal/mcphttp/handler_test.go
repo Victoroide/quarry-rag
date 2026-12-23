@@ -460,7 +460,7 @@ func TestToolsHaveNoAccessToFiles(t *testing.T) {
 		}
 		return names
 	}
-	require.ElementsMatch(t, []string{"quarry_query", "quarry_list_documents", "quarry_get_document", "quarry_ingest_text", "quarry_delete_document"}, names(server))
+	require.ElementsMatch(t, []string{"quarry_query", "quarry_list_documents", "quarry_get_document", "quarry_ingest_text", "quarry_delete_document", "quarry_update_document"}, names(server))
 	readOnly := serve(t, noAPI(t), serviceGate, func(o *Options) { o.ReadOnly = true })
 	require.ElementsMatch(t, []string{"quarry_query", "quarry_list_documents", "quarry_get_document"}, names(readOnly))
 
@@ -471,7 +471,7 @@ func TestToolsHaveNoAccessToFiles(t *testing.T) {
 		require.True(t, failed)
 		require.Contains(t, text, "additional properties")
 	}
-	for _, name := range []string{"quarry_ingest_text", "quarry_delete_document"} {
+	for _, name := range []string{"quarry_ingest_text", "quarry_delete_document", "quarry_update_document"} {
 		got := post(t, readOnly, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{"content":"a","document_id":"a"}}}`)
 		require.Contains(t, got.body, `unknown tool`)
 	}

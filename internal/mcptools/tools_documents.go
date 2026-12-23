@@ -131,10 +131,7 @@ var deleteSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	}
 	// Only one canonical UUID names a lifetime. A null, empty or malformed
 	// value fails validation, so it can never become an ID-only request.
-	incarnation := schema.Properties["incarnation"]
-	incarnation.Types, incarnation.Type = nil, "string"
-	incarnation.MinLength, incarnation.MaxLength = new(36), new(36)
-	incarnation.Pattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+	requireCanonicalIncarnation(schema.Properties["incarnation"])
 	return schema, nil
 })
 
@@ -201,6 +198,7 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, opts Options, inte
 			}
 			return api.DeleteDocument(ctx, input.DocumentID)
 		})
+		return registerUpdateTool(s, api, opts.Token)
 	}
 	return nil
 }

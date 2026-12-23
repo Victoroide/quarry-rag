@@ -45,7 +45,7 @@ func TestMCPStdioGrantsThroughPostgres(t *testing.T) {
 
 			toolNames := []string{
 				"quarry_ingest_text", "quarry_ingest_file", "quarry_list_documents",
-				"quarry_get_document", "quarry_query", "quarry_delete_document",
+				"quarry_get_document", "quarry_query", "quarry_delete_document", "quarry_update_document",
 			}
 			for _, process := range []*grantsStdio{owner, forbidden} {
 				var tools mcp.ListToolsResult
@@ -94,6 +94,11 @@ func TestMCPStdioGrantsThroughPostgres(t *testing.T) {
 			require.Equal(t, fileDoc.ID, gotQuery.Chunks[0].DocID)
 			require.Equal(t, fileText, gotQuery.Chunks[0].Text)
 			require.Empty(t, toolOutput[queryOutput](t, forbidden.tool(t, toolNames[4], query)).Chunks)
+
+			change := map[string]any{"document_id": fileDoc.ID, "set_metadata": map[string]any{"department": "legal"}}
+			for _, process := range []*grantsStdio{owner, forbidden} {
+				requireToolError(t, process.tool(t, toolNames[6], change), "400 validation: metadata changes are unavailable with AUTHZ_MODE=grants")
+			}
 
 			del := map[string]any{"document_id": fileDoc.ID, "incarnation": fileDoc.Incarnation}
 			requireToolError(t, forbidden.tool(t, toolNames[5], del), "404 not_found: document not found")

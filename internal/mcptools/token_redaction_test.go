@@ -31,6 +31,7 @@ func TestNoToolReturnsTheToken(t *testing.T) {
 		"quarry_get_document":    {"document_id": mcpDeleteID},
 		"quarry_delete_document": {"document_id": mcpDeleteID},
 		"quarry_ingest_text":     {"content": "synthetic text"},
+		"quarry_update_document": {"document_id": mcpDeleteID, "remove_metadata": []string{"draft"}},
 	}
 	listed, err := cs.ListTools(t.Context(), nil)
 	require.NoError(t, err)

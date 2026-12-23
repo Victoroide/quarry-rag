@@ -21,7 +21,7 @@ import (
 type Options struct {
 	// Token is replaced in every error message.
 	Token string
-	// ReadOnly leaves out the tools that ingest or delete documents.
+	// ReadOnly leaves out the tools that ingest, delete or change documents.
 	ReadOnly bool
 	// ProtocolVersions limits the versions that the server accepts. Empty
 	// accepts every version that the SDK knows.

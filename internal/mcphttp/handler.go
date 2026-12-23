@@ -32,7 +32,7 @@ type Options struct {
 	Concurrency int
 	// CallTimeout limits a tool call, with all the API requests that it sends.
 	CallTimeout time.Duration
-	// ReadOnly leaves out the tools that ingest or delete documents.
+	// ReadOnly leaves out the tools that ingest, delete or change documents.
 	ReadOnly bool
 }
 
