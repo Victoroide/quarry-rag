@@ -43,6 +43,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `EMBED_TIMEOUT` | `15s` | Duration, 1s to 2m. Deadline per embedding call after acquiring a slot, including AWS SDK retries. See [Providers](#providers-embeddings-and-synthesis). |
 | `EMBEDDING_DIMENSIONS` | `1024` | Integer: Bedrock 256, 512 or 1024; OpenAI 1 to 4096; PostgreSQL at most 2000. See [Providers](#providers-embeddings-and-synthesis). |
 | `EMBEDDING_INPUT_PROFILE` | `""` (disabled) | File path to a local JSON profile for the configured embedding provider and model. See [Embedding input profiles](#embedding-input-profiles). |
+| `EMBEDDING_MODEL_CHECK` | `true` | Boolean. Refuse the start when another model wrote the stored vectors. `false` can mix vectors of two models: [Check at the start](deployment.md#check-at-the-start). |
 | `EMBEDDING_MODEL_REVISION` | `""` | Immutable model or deployment identity for recorded profiles. See [Providers](#providers-embeddings-and-synthesis). |
 | `EMBEDDING_PROVIDER` | `bedrock` | Embedding backend: `bedrock` or `openai`; selected independently of the synthesis provider. |
 | `EVALUATION_COLLECTION_PREFIX` | `""` | 1–40 lowercase ASCII letters, digits or hyphens starting with letter or digit; enables [staging fixture routes and query diagnostic](development.md#evidence-evaluation) for that prefix. |
