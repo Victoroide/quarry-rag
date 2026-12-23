@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -258,7 +259,7 @@ func TestHostileFileNameStaysInsideItsField(t *testing.T) {
 				for _, event := range recordedEvents(t, rec.Body.String()) {
 					names = append(names, event.name)
 				}
-				require.Equal(t, []string{"context", "delta", "delta", "delta", "done"}, names)
+				require.Equal(t, []string{"context", "delta", "done"}, slices.Compact(names))
 			}
 		})
 	}

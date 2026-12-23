@@ -74,6 +74,7 @@ func TestAuthorizedQueryRevocationAfterStreamingBeginsEndsWithABoundedError(t *t
 			for _, frame := range []int{1, 2, 3} {
 				t.Run(fmt.Sprintf("%s/%s/frame%d", kind, name, frame), func(t *testing.T) {
 					rig := newGrantRig(t, kind, nil)
+					rig.converser.apart = true
 					rig.converser.beforeFrame = func(n int) {
 						if n == frame {
 							revoke(rig.w)
@@ -109,6 +110,7 @@ func TestAuthorizedQueryRevocationBeforeTheClosingFrame(t *testing.T) {
 		for name, revoke := range revocations {
 			t.Run(string(kind)+"/"+name, func(t *testing.T) {
 				rig := newGrantRig(t, kind, nil)
+				rig.converser.apart = true
 				rig.converser.afterFrames = func() { revoke(rig.w) }
 				rec := rig.serve(t, userA1, `{"query":"What do the archive documents say?","mode":"global","include_citations":true}`, acceptSSE)
 				events := recordedEvents(t, rec.Body.String())
@@ -264,6 +266,7 @@ func TestAuthorizedQueryDependencyFailureAfterHeadersEndsWithABoundedError(t *te
 		} {
 			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
 				rig := newGrantRig(t, kind, nil)
+				rig.converser.apart = true
 				rig.converser.beforeFrame = func(n int) {
 					if n == 2 {
 						tc.fail(rig.w)
