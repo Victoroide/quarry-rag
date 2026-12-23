@@ -124,7 +124,7 @@ Open a new shell for the restore, with these variables. The notes on `pool_` set
 
 9. With Pinecone, [check the index](#check-a-pinecone-index).
 
-10. Ask a question whose answer you know, download one file, and open the service for users. Make a new backup.
+10. Ask a question whose answer you know and, if the service has a bucket, download one file. Then open the service for users and make a new backup.
 
 ### Release for the restore
 

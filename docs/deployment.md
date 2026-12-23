@@ -387,6 +387,8 @@ Stop clients from sending options that the older release does not know. Then fol
 
 An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)).
 
+A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. If you want the new size for them too, replace the documents whose [`created_at`](api.md#get-documents) is before the change. Once a [vector profile](development.md#vector-reindex-scriptsreindex) is recorded, by a reindex or an attestation, these settings are fixed: a server with other values does not start.
+
 ## Document Extraction Processes
 
 Each concurrent multipart upload spawns at most one extraction child process. The runtime filesystem and process policy must allow the binary to execute itself and each child to lower its address space limit.
@@ -1021,6 +1023,35 @@ Run a compatible rerank server and set `RERANK_BASE_URL` and `RERANK_MODEL`. It 
 - **Originals and downloads**: Stores originals for [multipart uploads](api.md#variant-b-multipart-form-upload) (including recognized plain text and binary files) and serves [presigned GET URLs](api.md#get-documentsdoc_idfile) (downloaders need no expected-owner header). Temporary signing credentials cap new downloads at session end; revoking read permission, deleting/deactivating the signing key or tightening IAM/bucket policies can end access early.
 - **IAM permissions**: `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::{bucket}/documents/*`; `s3:ListBucket` on `arn:aws:s3:::{bucket}` (for startup and health `HeadBucket`).
 
+#### Move the files to another bucket
+
+The documents record the key of each file, not its bucket, so a move needs a copy of the files and a new `S3_BUCKET`. Uploads and deletions pause for a few minutes. Questions and downloads continue. Do not combine the move with a reindex. Set `OLD_BUCKET` and `NEW_BUCKET` to the two names, and create a directory for the comparison and set `BACKUP_DIR` to it.
+
+1. Create the new bucket with the same permissions and settings as the old one. Check that `make cleanup IDS="--list-held"` prints `{"held":[]}`. If it lists deletions, finish them as in step 2 of [Recover open deletion receipts](#recover-open-deletion-receipts), because a receipt names the old bucket.
+2. With `SOURCE_UPLOAD_JOURNAL=true`, run `make reconcile ARGS="-source-uploads -apply"`, because the command sees only the configured bucket. Then copy the files while the service runs. This takes the longest.
+
+   ```sh
+   aws s3 sync "s3://${OLD_BUCKET:?}/documents/" "s3://${NEW_BUCKET:?}/documents/"
+   ```
+
+3. Pause uploads and deletions. They get `503` with `Retry-After` until step 7. The name `files` only labels the pause. The command takes at least one minute and reports `"Settled":true`.
+
+   ```sh
+   make reindex ARGS="-freeze -apply -generation files"
+   ```
+
+4. Copy what has changed since. **Warning:** `--delete` removes every file from the new bucket that the old one does not have. Check both names first.
+
+   ```sh
+   aws s3 sync --delete "s3://${OLD_BUCKET:?}/documents/" "s3://${NEW_BUCKET:?}/documents/"
+   ```
+
+5. [Compare the files](backup-restore.md#compare-the-files) with `S3_BUCKET` set to the new bucket. No file may be missing; if one is, repeat step 4. A file without a document was in the old bucket too.
+6. Start every server with the new `S3_BUCKET`, and with the `S3_EXPECTED_BUCKET_OWNER` of the new bucket if you use it. Stop all old servers and download one file.
+7. Resume with `make reindex ARGS="-thaw -apply"`. The report shows `"frozen":false`.
+
+Until step 7 you can go back by starting the old settings again. Afterwards new files exist only in the new bucket. Keep the old bucket for at least 15 minutes, because download links that were given out still point to it. Then delete it, or the files of documents that users delete later stay there.
+
 ### Source Upload Journal
 
 Verify [writer journal durability](#postgresql-writer-journal-durability) if upload intents must survive primary loss.
@@ -1350,7 +1381,7 @@ Before activation, ID-only deletion uses [legacy deletion reservations](api.md#i
 
 - **Live row with reservation**: A live document with a reservation (for example after a failed hosted call) still serves status, signed file URLs and same-content duplicates until an activated request qualifies the original incarnation, converting the reservation and fencing the document. With the PostgreSQL vector store, the next delete or server start [finishes the deletion](api.md#id-only-deletion-across-activation), and until then an upload of the same content returns `409`.
 - **Older servers with the PostgreSQL vector store**: Releases before 0.7.1 do not reserve the document in this mode, but refuse a delete while a newer server runs one. If such a server finishes a deletion that a newer server left open, the UUID stays reserved until a newer server starts or receives a delete for it. After going back to an older release, use [hold release](#quarantine-and-hold-release).
-- **Before you change `S3_BUCKET`**: A receipt names its bucket. Finish open deletions first (`make cleanup IDS="--list-held"` lists them), because with another bucket the delete returns `500` and the document stays, and hold release refuses a live document.
+- **Before you change `S3_BUCKET`**: A receipt names its bucket. Finish open deletions first (`make cleanup IDS="--list-held"` lists them), because with another bucket the delete returns `500` and the document stays, and hold release refuses a live document. To move the files, follow [Move the files to another bucket](#move-the-files-to-another-bucket).
 - **Deletion open and its bucket gone**: Every delete of the document returns `500`, or `503` if `S3_BUCKET` is unset, and uploads under its UUID return `409`. Set `S3_BUCKET` to the `source_bucket` that `make cleanup IDS="--list-held"` shows. If that bucket no longer exists, create an empty one with its name and region. Then start the server or repeat the delete. No other command frees the UUID.
 - **Dedicated sessions and concurrency**: [`LEGACY_DELETION_CONCURRENCY`](configuration.md#environment-variables) bounds the guarded ID-only cleanups per replica, each on its own session ([Concurrency Limits](#concurrency-limits)); qualified requests are not counted, and standalone `make cleanup` runs one at a time. A server start finishes open deletions one after another and uses one of these places. Excess requests return `503` [`busy`](api.md#delete-documentsdoc_id) before taking a lock or connection.
 - **Qualified rollout**: Older endpoints can treat a qualified request as ID-only; send qualified deletions only after every endpoint enforces `X-Document-Incarnation`.
