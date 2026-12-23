@@ -60,7 +60,7 @@ By default Docker kills a container ten seconds after `docker stop`, which can i
 
 In a container, including one started from `docker-compose.yml`, leave [`SERVER_HOST`](configuration.md#environment-variables) empty. A set value stops Docker port publishing and the container health check from reaching the server.
 
-Restrict host reachability with `-p 127.0.0.1:8081:8081`. When you run the server directly on a host, set `SERVER_HOST=127.0.0.1` (or `::1`) to accept local connections only, especially in offline mode without service tokens.
+Restrict host reachability with `-p 127.0.0.1:8081:8081`. `docker-compose.yml` publishes port 8081 on every address of the host; write `127.0.0.1:8081:8081` under `ports` when only this machine needs it, as `docker-compose.local.yml` does. When you run the server directly on a host, set `SERVER_HOST=127.0.0.1` (or `::1`) to accept local connections only, especially in offline mode without service tokens. Releases before 0.5.0 ignore `SERVER_HOST` and listen on every interface. Before you go back to one, close the port in the host firewall, or run the release in a container with `-p 127.0.0.1:8081:8081`.
 
 ### Local Compose Stack
 
@@ -267,6 +267,51 @@ gh attestation verify "oci://ghcr.io/victoroide/quarry-rag:$version" --repo Vict
 ```
 
 The license count must be greater than zero, and the image manifest must include `linux/amd64` and `linux/arm64`. On macOS, substitute `shasum -a 256 -c` for `sha256sum -c` if needed.
+
+## Upgrades and Going Back
+
+This section covers releases from 0.3.0 on. To come from 0.2.1 or older, follow the 0.3.0 entry of the changelog first.
+
+### Upgrade
+
+1. Read the changelog entries between your version and the new one. Look for a migration, a new setting and a stated order, such as "upgrade the servers first". Back up as [Backup and Restore](backup-restore.md) describes.
+2. Start one replica of the new version next to the running ones. If it refuses a setting, it stops before it opens the database. Then it applies new migrations, which can make the running replicas wait: when an entry names one, read the [Migration Notes](configuration.md#migration-notes) first.
+3. Check it: `GET /readyz` returns 200, and a query sent to this replica returns an answer.
+4. Replace the other replicas one after the other, and check `GET /readyz` on each.
+5. Ingest a short text, wait for `completed` and query for it ([API Reference](api.md)). Any replica can take the job, so this checks the new version only when no old replica runs.
+
+With only one replica, stop it before you start the new version. Requests fail in between.
+
+Old and new replicas can share the database and the job queue while you replace them, with these limits:
+
+- **OCR**: first replace replicas up to 0.5.0 that run without OCR. While PDFs wait for OCR, they can stop ingesting and can fail scans ([Optional PDF OCR](#optional-pdf-ocr)).
+- **New request options**: upgrade the servers before the clients that use them. An older server answers `400` to a JSON field it does not know, such as `include_file_name` (0.5.0). It ignores an unknown query parameter, such as `include_metadata` (0.5.0).
+- **Switch of the index**: finish the upgrade first. With `HOSTED_VECTOR_MANIFEST=true`, a replica up to 0.5.1 that still runs on the old index can drop cleanup records of the new one, and the replaced vectors stay there.
+
+### What stays the same
+
+- **Migrations**: every release since 0.3.0 has the same ones, 001 to 054. An upgrade between them applies nothing, and there is nothing to undo.
+- **Older release, newer schema**: it starts, because it applies and checks only the migrations it knows. Only a backup restores an older schema. When a release adds a migration, its changelog entry says what an older release cannot do after it.
+- **Settings**: since 0.3.0 none was renamed or removed, no default changed, and the same ones are required. An older release ignores a setting it does not know, without a message. 0.5.0 added `SERVER_HOST`, `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_API_KEY`, `RERANK_BASE_URL`, `RERANK_MODEL` and `RERANK_API_KEY`.
+- **Port**: the server listens on 8081 unless `SERVER_PORT` is set.
+
+Tested: 0.3.0 started on a database that a version after 0.5.1 had migrated, and completed a document. Two replicas of that later version started at the same time on one database. Not tested: replacing replicas while uploads arrive.
+
+### Going back
+
+Stop clients from sending options that the older release does not know. Then follow the order of an upgrade with the older release. Check these points before you start it:
+
+- **Separate embedding server**: releases before 0.5.0 ignore `OPENAI_EMBEDDING_BASE_URL` and send the texts to embed to `OPENAI_BASE_URL`, with `OPENAI_API_KEY`. If that address is empty, they stop at start with `config: OPENAI_BASE_URL must be an absolute HTTP address without credentials, query or fragment`.
+  - If chat does not use an OpenAI-compatible server, set `OPENAI_BASE_URL` and `OPENAI_API_KEY` to the values of the embedding server.
+  - If chat uses another OpenAI-compatible server, stay on 0.5.0 or later, or [reindex](#changing-models-or-vector-stores) to a model that the chat server offers.
+- **Other settings of 0.5.0**: without `SERVER_HOST` the server is open on every interface ([Container Image](#container-image)). Without `RERANK_BASE_URL` results keep the retrieval order.
+- **PDFs that wait for OCR**: complete or delete them before you start a release up to 0.5.0 without OCR.
+- **Activated checkpointed deletion**: it stays active. Every release since 0.3.0 respects it and answers a bare `DELETE` of a live document with `428`; see [Rollback after activation](#rollback-after-activation). Going back was not tested on an activated database.
+- **Switched index**: the older release starts only with the `VECTOR_GENERATION`, embedding settings and, with Pinecone, `PINECONE_INDEX_NAME` of the index in use. The old index lacks everything written since the switch; to use it again, [reindex back](#changing-models-or-vector-stores).
+
+### Documents stored before
+
+An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. The database does not record which release extracted a document, so use the upload date. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)).
 
 ## Document Extraction Processes
 
