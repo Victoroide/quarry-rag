@@ -21,13 +21,16 @@ type Client struct {
 	token      string
 	subject    SubjectCredentialProvider
 	httpClient *http.Client
+	// exactNumbers decodes the numbers of document metadata as json.Number.
+	exactNumbers bool
 }
 
 type options struct {
-	token      string
-	subject    SubjectCredentialProvider
-	httpClient *http.Client
-	timeout    *time.Duration
+	token        string
+	subject      SubjectCredentialProvider
+	httpClient   *http.Client
+	timeout      *time.Duration
+	exactNumbers bool
 }
 
 // Option configures a Client.
@@ -62,6 +65,17 @@ func WithTimeout(timeout time.Duration) Option {
 	}
 }
 
+// WithExactMetadataNumbers decodes every number in the metadata of a document
+// as a json.Number that holds the digits as stored, where it would otherwise be
+// a float64 that rounds an integer beyond 2^53 and a decimal with more than 15
+// digits. It applies to DocumentSummary.Metadata, whether it comes from a
+// document read, a list or a page, and to nothing else. The type of the field
+// stays map[string]any, so a program that converts a metadata number with
+// .(float64) needs to change before it enables the option.
+func WithExactMetadataNumbers() Option {
+	return func(o *options) error { o.exactNumbers = true; return nil }
+}
+
 // New constructs a client for an absolute HTTP or HTTPS base URL, including any path prefix.
 // The default timeout is 90 seconds. Redirects are returned as API errors.
 func New(baseURL string, opts ...Option) (*Client, error) {
@@ -86,10 +100,20 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 		hc.Timeout = *o.timeout
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{baseURL: strings.TrimRight(u.String(), "/"), token: o.token, subject: o.subject, httpClient: &hc}, nil
+	return &Client{baseURL: strings.TrimRight(u.String(), "/"), token: o.token, subject: o.subject, httpClient: &hc, exactNumbers: o.exactNumbers}, nil
 }
 
 func (c *Client) jsonRequest(ctx context.Context, method, path string, body, output any, opts ...RequestOption) error {
+	return c.request(ctx, method, path, body, output, false, opts...)
+}
+
+// documentRequest reads an answer that can hold document metadata, so it keeps
+// the digits of its numbers when the client was built with WithExactMetadataNumbers.
+func (c *Client) documentRequest(ctx context.Context, path string, output any, opts ...RequestOption) error {
+	return c.request(ctx, http.MethodGet, path, nil, output, c.exactNumbers, opts...)
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body, output any, exactNumbers bool, opts ...RequestOption) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -106,7 +130,7 @@ func (c *Client) jsonRequest(ctx context.Context, method, path string, body, out
 	if err != nil {
 		return err
 	}
-	return c.doJSON(req, credentials, output)
+	return c.doJSON(req, credentials, output, exactNumbers)
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader, contentType, accept string, opts ...RequestOption) (*http.Request, requestCredentials, error) {
@@ -187,7 +211,7 @@ func (c *Client) perform(req *http.Request, credentials requestCredentials) (*ht
 	return resp, nil
 }
 
-func (c *Client) doJSON(req *http.Request, credentials requestCredentials, output any) error {
+func (c *Client) doJSON(req *http.Request, credentials requestCredentials, output any, exactNumbers bool) error {
 	resp, err := c.perform(req, credentials)
 	if err != nil {
 		return err
@@ -197,6 +221,9 @@ func (c *Client) doJSON(req *http.Request, credentials requestCredentials, outpu
 		return decodeAPIError(resp, credentials)
 	}
 	decoder := json.NewDecoder(resp.Body)
+	if exactNumbers {
+		decoder.UseNumber()
+	}
 	if err := decoder.Decode(output); err != nil {
 		return newResponseError(resp, credentials, fmt.Errorf("decode response: %w", credentials.safeError(withoutBodyText(err))))
 	}
