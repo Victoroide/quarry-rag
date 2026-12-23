@@ -46,7 +46,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `EMBEDDING_MODEL_REVISION` | `""` | Immutable model or deployment identity for recorded profiles. See [Providers](#providers-embeddings-and-synthesis). |
 | `EMBEDDING_PROVIDER` | `bedrock` | Embedding backend: `bedrock` or `openai`; selected independently of the synthesis provider. |
 | `EVALUATION_COLLECTION_PREFIX` | `""` | 1–40 lowercase ASCII letters, digits or hyphens starting with letter or digit; enables [staging fixture routes and query diagnostic](development.md#evidence-evaluation) for that prefix. |
-| `EXTRACT_CONCURRENCY` | `2` | Integer, 1 to 64. Maximum concurrent multipart handlers, including upload reads and extraction. |
+| `EXTRACT_CONCURRENCY` | `2` | Integer, 1 to 64. Upload slots of one replica. See [Concurrency Limits](deployment.md#concurrency-limits). |
 | `EXTRACT_ISOLATION` | `true` | Boolean. Extract PDF, DOCX and DOC text in a separate process. See [Extraction](#extraction-ocr-and-chunking). |
 | `EXTRACT_MEMORY_LIMIT_MB` | `512` | Integer, 64 to 8192. Go memory limit per extraction child in MiB. See [Extraction](#extraction-ocr-and-chunking). |
 | `EXTRACT_QUEUE_TIMEOUT` | `5s` | Duration, 0s to 60s. Maximum wait for an upload slot; zero rejects immediately when full. |

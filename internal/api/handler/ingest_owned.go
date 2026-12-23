@@ -314,7 +314,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if o.opts.limiter != nil {
-		release, err := o.opts.limiter.Acquire(r.Context())
+		release, err := o.opts.limiter.AcquireFor(r.Context(), o.principal)
 		if err != nil {
 			if o.expired(rw, r, "") {
 				return
