@@ -20,6 +20,11 @@ func NewMCPHandler(deps *RouterDeps, router http.Handler, opts mcphttp.Options) 
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	if deps.Config.MCPHTTP.OAuthDiscovery {
+		if endpoint, err = publishAuthorizationServer(mux, endpoint, deps.Config); err != nil {
+			return nil, err
+		}
+	}
 	mux.Handle("POST /mcp", endpoint)
 	return observe(deps, mux), nil
 }

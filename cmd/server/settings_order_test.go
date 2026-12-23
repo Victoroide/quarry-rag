@@ -40,6 +40,7 @@ func TestSettingsAreCheckedBeforeTheDatabase(t *testing.T) {
 		{"MCP without a service token", map[string]string{"MCP_HTTP_ENABLED": "true"}, "MCP_HTTP_ENABLED"},
 		{"MCP address without a host", map[string]string{"MCP_HTTP_ENABLED": "true", "SERVICE_TOKEN": "token", "MCP_HTTP_ADDR": ":8082"}, "MCP_HTTP_ADDR"},
 		{"MCP for the pages of every site", map[string]string{"MCP_HTTP_ENABLED": "true", "SERVICE_TOKEN": "token", "MCP_HTTP_ALLOWED_ORIGINS": "*"}, "MCP_HTTP_ALLOWED_ORIGINS"},
+		{"MCP discovery in service mode", map[string]string{"MCP_HTTP_ENABLED": "true", "SERVICE_TOKEN": "token", "MCP_HTTP_OAUTH_DISCOVERY": "true"}, "MCP_HTTP_OAUTH_DISCOVERY"},
 		{"database address of spaces", map[string]string{"DATABASE_URL": "   "}, "DATABASE_URL"},
 		{"duration without a unit", map[string]string{"QUERY_TIMEOUT": "abc"}, "QUERY_TIMEOUT"},
 		{"dimensions above the PostgreSQL limit", map[string]string{"GO_RAG_FAKE_MODE": "false", "SERVICE_TOKEN": "token", "VECTOR_STORE": "postgres", "EMBEDDING_PROVIDER": "openai", "OPENAI_BASE_URL": provider, "OPENAI_EMBEDDING_MODEL": "embed", "LLM_PROVIDER": "openai", "OPENAI_CHAT_MODEL": "chat", "EMBEDDING_DIMENSIONS": "3000"}, "EMBEDDING_DIMENSIONS"},
