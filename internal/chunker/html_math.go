@@ -456,7 +456,7 @@ func (w *mathWriter) scripts(e *mathElement) mathChain {
 	all := w.joined(part, before, gapDigits, base, e.row, gap)
 	all.large = base.large
 	if e.signed && base.first == 0 && !e.above && !e.below {
-		all.sign = html.UnescapeString(w.raisedSign(e.row))
+		all.sign = strings.ReplaceAll(html.UnescapeString(w.raisedSign(e.row)), string(mathRing), "°")
 	}
 	return all
 }
@@ -622,8 +622,12 @@ func (w *mathWriter) shortText(c mathChain) string {
 	return ""
 }
 
-// raisedSign returns the text of a superscript that holds only prime signs or a degree
-// sign, which mean the same without "^", or else "". Longer texts are not read, since
+// mathRing is the sign that LaTeX writes for a degree, as in 90^\circ. As text between
+// two terms it is an operator.
+const mathRing = '\u2218'
+
+// raisedSign returns the text of a superscript that holds only prime signs, a degree sign
+// or a ring, which mean the same without "^", or else "". Longer texts are not read, since
 // every script around this one asks again.
 func (w *mathWriter) raisedSign(c mathChain) string {
 	text, at := w.pieces[c.first].text, c.first
@@ -637,7 +641,7 @@ func (w *mathWriter) raisedSign(c mathChain) string {
 	if len(text) > longestEntity {
 		return ""
 	}
-	if signs := html.UnescapeString(text); signs == "°" || strings.Trim(signs, "'\u2019\u2032\u2033\u2034") == "" {
+	if signs := html.UnescapeString(text); signs == "°" || signs == string(mathRing) || strings.Trim(signs, "'\u2019\u2032\u2033\u2034") == "" {
 		return text
 	}
 	return ""
@@ -674,9 +678,9 @@ func (gap mathGap) space(last, first rune, begins bool) string {
 	digits := unicode.IsDigit(last) && unicode.IsDigit(first)
 	kind := mathKindOf(first)
 	switch {
-	case begins && (first == '_' || first == '^' || kind == mathAccent || kind == mathUnit):
+	case begins && (first == '_' || first == '^' || first == mathRing || kind == mathAccent || kind == mathUnit):
 		// Leading scripts would belong to any term before them.
-		if isMathWord(last) || slices.Contains([]mathKind{mathClose, mathAccent, mathUnit}, mathKindOf(last)) {
+		if isMathWord(last) || last == mathRing || slices.Contains([]mathKind{mathClose, mathAccent, mathUnit}, mathKindOf(last)) {
 			return " "
 		}
 	case gap&gapBegins != 0 && (begins || strings.ContainsRune(largeOperators, first)),
