@@ -61,7 +61,7 @@ Place HTTP handlers and middleware under `internal/api`, pipeline stages under `
 
 ## Database changes
 
-Add a new numbered SQL file under `internal/store/postgres/migrations` using the next unused three-digit number and a descriptive suffix. Never edit an applied migration; add a new numbered file instead. Test both a fresh database and an upgrade from the previous schema with existing documents. See [Schema Migrations](docs/configuration.md#schema-migrations) for how migrations are embedded, locked and recorded.
+Add a new numbered SQL file under `internal/store/postgres/migrations` using the next unused three-digit number and a descriptive suffix. Never edit an applied migration; add a new numbered file instead. Add its digest to `test/unit/testdata/migrations.sha256`, and name it under [Upgrades and Going Back](docs/deployment.md#upgrades-and-going-back). Test both a fresh database and an upgrade from the previous schema with existing documents. See [Schema Migrations](docs/configuration.md#schema-migrations) for how migrations are embedded, locked and recorded.
 
 ## Documentation
 
