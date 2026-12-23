@@ -70,6 +70,9 @@ func run() error {
 }
 
 func runServer(ctx context.Context) (fatalStage, error) {
+	// The check of the embedding model can stop a running server.
+	ctx, stopServer := context.WithCancelCause(ctx)
+	defer stopServer(nil)
 	cfg, err := config.Load()
 	if err != nil {
 		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", err)
@@ -173,6 +176,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		vectorStore           domain.VectorStore
 		amb                   *llm.Ambassador
 		s3Client              *s3store.Client
+		stored                storedVectors
 		fixtureVectorIdentity string
 	)
 
@@ -193,7 +197,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 			if pinErr := pinVectorGeneration(startupCtx, cfg, pgClient, ""); pinErr != nil {
 				return fatalVectorGeneration, fmt.Errorf("startup: %w", pinErr)
 			}
-			vectorStore = pgVectors
+			vectorStore, stored = pgVectors, pgVectors
 			fixtureVectorIdentity = domain.FixtureVectorIdentity("postgres", "", "")
 		} else {
 			pcClient, pcErr := openPineconeVectors(startupCtx, cfg, pgClient, pcstore.NewPineconeClient)
@@ -208,7 +212,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 					slog.ErrorContext(ctx, "close pinecone", "error", tracing.ErrorForTelemetry(ctx, closeErr))
 				}
 			}()
-			vectorStore = pcstore.NewDriver(pcClient)
+			vectorStore, stored = pcstore.NewDriver(pcClient), pcClient
 			fixtureVectorIdentity = pcClient.FixtureVectorIdentity()
 		}
 
@@ -284,6 +288,12 @@ func runServer(ctx context.Context) (fatalStage, error) {
 			return fatalOCR, fmt.Errorf("startup: ocr: %w", detectorErr)
 		}
 		textDetector = detector
+	}
+	// The last step before the worker, because it can cost requests to the model
+	// and no vector may be written before its result.
+	modelCheck := newEmbeddingCheck(cfg, stored, emb)
+	if modelErr := modelCheck.start(ctx); modelErr != nil {
+		return fatalEmbeddingModel, modelErr
 	}
 	owner := hostname + "-" + uuid.NewString()
 	w := worker.New(pgClient, ingestStages, vecDeleter, worker.Options{FixtureVectorIdentity: fixtureVectorIdentity, HostedVectorManifest: cfg.HostedVectorManifest, Metrics: serviceMetrics, Workers: cfg.IngestWorkers, MaxAttempts: cfg.IngestMaxAttempts, Lease: cfg.IngestLease, JobTimeout: cfg.IngestJobTimeout, PollInterval: cfg.IngestPollInterval, Owner: owner, OCR: textDetector, RedactTelemetry: cfg.AuthzMode == config.AuthzModeGrants})
@@ -382,7 +392,15 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		additional = append(additional, endpoint)
 	}
 	logger.Info("starting server", "address", srv.Addr)
-	return fatalServe, serve(signalCtx, srv, listener, probes, cfg.ShutdownDrainDelay, additional...)
+	defer modelCheck.repeat(signalCtx, stopServer)()
+	serveErr := serve(signalCtx, srv, listener, probes, cfg.ShutdownDrainDelay, additional...)
+	if cause := context.Cause(ctx); errors.As(cause, new(*config.Error)) {
+		if serveErr != nil {
+			slog.ErrorContext(ctx, "shutdown", "error", tracing.ErrorForTelemetry(ctx, serveErr))
+		}
+		return fatalEmbeddingModel, cause
+	}
+	return fatalServe, serveErr
 }
 
 // newAPIServer returns the API server; its address is the one the listener

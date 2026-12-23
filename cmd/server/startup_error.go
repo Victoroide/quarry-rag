@@ -30,6 +30,7 @@ const (
 	fatalReranker
 	fatalHostname
 	fatalOCR
+	fatalEmbeddingModel
 	fatalAPIListen
 	fatalMetricsListen
 	fatalMCPListen
@@ -76,6 +77,8 @@ func (stage fatalStage) label() string {
 		return "startup: hostname"
 	case fatalOCR:
 		return "startup: ocr"
+	case fatalEmbeddingModel:
+		return "startup: embedding model"
 	case fatalAPIListen:
 		return "server: listen"
 	case fatalMetricsListen:
@@ -97,7 +100,7 @@ func fatalErrorForTelemetry(ctx context.Context, stage fatalStage, err error) er
 		return err
 	}
 	switch stage {
-	case fatalConfiguration, fatalSynthesisProfile, fatalPostgresVectors, fatalVectorGeneration:
+	case fatalConfiguration, fatalSynthesisProfile, fatalPostgresVectors, fatalVectorGeneration, fatalEmbeddingModel:
 		if detail, ok := config.SafeError(err); ok {
 			return errors.New(stage.label() + ": " + detail)
 		}

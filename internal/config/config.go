@@ -80,6 +80,8 @@ type Config struct {
 	LLMProvider            string
 	EmbeddingProvider      string
 	EmbeddingModelRevision string
+	// EmbeddingModelCheck compares the embedding model with the stored vectors when the server starts.
+	EmbeddingModelCheck    bool
 	ExtractionChunkVersion string
 	OpenAIBaseURL          string
 	OpenAIAPIKey           string
@@ -432,6 +434,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.FakeMode, err = envBoolOrDefault("GO_RAG_FAKE_MODE", false); err != nil {
+		return nil, err
+	}
+	if cfg.EmbeddingModelCheck, err = envBoolOrDefault("EMBEDDING_MODEL_CHECK", true); err != nil {
 		return nil, err
 	}
 	if cfg.ExtractIsolation, err = envBoolOrDefault("EXTRACT_ISOLATION", true); err != nil {
