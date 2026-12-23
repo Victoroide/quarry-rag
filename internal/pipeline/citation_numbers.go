@@ -116,11 +116,7 @@ func newExcerptNumbers(text string) *excerptNumbers {
 		}
 		add(n.implied)
 	}
-	for word := range strings.FieldsFuncSeq(strings.ToLower(normalized), func(r rune) bool { return !unicode.IsLetter(r) }) {
-		if month, ok := monthNames[word]; ok {
-			add([]string{monthPrefix + strconv.Itoa(month)})
-		}
-	}
+	e.addWords(normalized)
 	var compact strings.Builder
 	for i := 0; i < len(normalized); {
 		if !asciiDigit(normalized, i) {
@@ -325,6 +321,7 @@ func readNumber(s string, i int) textNumber {
 	if next, _ := utf8.DecodeRuneInString(s[n.end:]); next == '月' || next == '월' {
 		n.implied = append(n.implied, monthPrefix+canonicalNumber(first, ""))
 	}
+	n.readings = append(n.readings, scaledReadings(s, n)...)
 	n.name = digitAfterLetters(s, n.end)
 	return n
 }
