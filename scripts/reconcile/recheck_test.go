@@ -17,12 +17,16 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+// withoutPause stands for a database in which no document is uploaded.
+func withoutPause(ctx context.Context, work func(context.Context) error) error { return work(ctx) }
+
 // recheckIndex is a fake index with the tags of each vector. It calls listed after
 // each page and onDelete after each delete request.
 type recheckIndex struct {
 	reconcileFakeIndex
 	metadata map[string]map[string]string
 	fetched  []int
+	gone     bool // the vectors are listed but no longer stored
 	listed   func(call int)
 	onDelete func()
 }
@@ -39,6 +43,9 @@ func (f *recheckIndex) FetchVectors(_ context.Context, ids []string) (*pinecone.
 	f.fetched = append(f.fetched, len(ids))
 	res := &pinecone.FetchVectorsResponse{Vectors: map[string]*pinecone.Vector{}}
 	for _, id := range ids {
+		if f.gone {
+			break
+		}
 		fields := make(map[string]*structpb.Value)
 		for key, value := range f.metadata[id] {
 			fields[key] = structpb.NewStringValue(value)
@@ -82,7 +89,7 @@ func TestReconcileKeepsADocumentCompletedDuringTheScan(t *testing.T) {
 				}
 			}
 			lookup := func(context.Context, []string) (map[string]documentState, error) { return maps.Clone(states), nil }
-			result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, options{Apply: true, Limit: 100, Page: 1}, &bytes.Buffer{})
+			result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: true, Limit: 100, Page: 1}, &bytes.Buffer{})
 			require.NoError(t, err)
 			require.Equal(t, 2, result.OrphanVectors)
 			require.Equal(t, 1, result.SkippedVectors)
@@ -102,7 +109,7 @@ func TestReconcileChecksDocumentsBeforeEveryDeleteRequest(t *testing.T) {
 	idx.counts = map[string]uint32{storedID: 1}
 	idx.onDelete = func() { states[storedID] = documentState{Status: "completed"} }
 	lookup := func(context.Context, []string) (map[string]documentState, error) { return maps.Clone(states), nil }
-	result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, options{Apply: true, Limit: 2000, Page: 1000}, &bytes.Buffer{})
+	result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: true, Limit: 2000, Page: 1000}, &bytes.Buffer{})
 	require.NoError(t, err)
 	require.Equal(t, 1, result.SkippedVectors)
 	require.Equal(t, 1, result.SkippedNamespaces)
@@ -117,7 +124,7 @@ func TestReconcileReadsVectorsInPages(t *testing.T) {
 	for i := range 250 {
 		idx.add(fmt.Sprint("orphan-", i), map[string]string{"doc_id": missingID})
 	}
-	_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, options{Apply: true, Limit: 1000, Page: 100}, &bytes.Buffer{})
+	_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, noDocuments, withoutPause, options{Apply: true, Limit: 1000, Page: 100}, &bytes.Buffer{})
 	require.NoError(t, err)
 	require.Equal(t, []int{100, 100, 50, 100, 100, 50}, idx.fetched)
 	require.Equal(t, []int{250}, idx.deleteSize)
@@ -153,7 +160,7 @@ func TestReconcileSelectsVectorsOfEarlierAttempts(t *testing.T) {
 			lookup := func(ctx context.Context, ids []string) (map[string]documentState, error) {
 				return lookupDocuments(ctx, pg, ids)
 			}
-			result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, options{Apply: apply, Limit: 100, Page: 10}, &bytes.Buffer{})
+			result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: apply, Limit: 100, Page: 10}, &bytes.Buffer{})
 			require.NoError(t, err)
 			require.Equal(t, 1, result.OrphanVectors)
 			require.Equal(t, []string{"vector:earlier"}, result.Sample)
@@ -184,7 +191,7 @@ func TestReconcileStopsWhenTheCheckBeforeADeletionFails(t *testing.T) {
 				}
 				return nil, nil
 			}
-			_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, options{Apply: true, Limit: 10, Page: 10}, &bytes.Buffer{})
+			_, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: true, Limit: 10, Page: 10}, &bytes.Buffer{})
 			require.ErrorIs(t, err, lost)
 			require.Empty(t, idx.deleted)
 			require.Empty(t, idx.namespaces)

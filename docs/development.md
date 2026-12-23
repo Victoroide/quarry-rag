@@ -358,7 +358,7 @@ make cleanup IDS="--activate-deletion"
 
 ### Orphan Reconciliation (`scripts/reconcile`)
 
-Configure hosted mode with `DATABASE_URL`, `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` on a database with ingestion job migrations applied. Pause ingestion and other index writers so document checks and namespace counts stay valid through deletion. A vector without `vector_attempt` or `revision_id` keeps its ID when its document is ingested again, so an upload that completes between the last check and the delete request loses its vectors. Always run a dry run first:
+Configure hosted mode with `DATABASE_URL`, `PINECONE_API_KEY` and `PINECONE_INDEX_NAME` on a database with ingestion job migrations applied. Pause ingestion and other index writers so document checks and namespace counts stay valid through deletion. Always run a dry run first:
 
 ```sh
 make reconcile
@@ -383,7 +383,13 @@ After reviewing the dry run, apply deletions with the same bounds:
 make reconcile ARGS="-apply -limit=10000 -page=100"
 ```
 
-Default-namespace IDs delete in batches of at most 1000, and legacy namespaces delete whole. PostgreSQL rows and source objects stay untouched. Directly before each delete request, the command reads the vectors and their documents again and keeps what is no longer orphaned: `skipped_vectors` (including vectors that are already gone) and `skipped_namespaces` count these entries, which stay in the `orphan_` counts. A read or delete error stops further deletions and exits nonzero while keeping earlier deletions. Rerun the dry run after convergence to verify remaining selections.
+Default-namespace IDs delete in batches of at most 1000, and legacy namespaces delete whole. PostgreSQL rows and source objects stay untouched. Directly before each delete request, the command reads the vectors and their documents again and keeps what is no longer orphaned: `skipped_vectors` (including vectors that are already gone) and `skipped_namespaces` count these entries, which stay in the `orphan_` counts.
+
+From the check of the documents to the answer of Pinecone, uploads wait, because they can write the same vector IDs again. They wait at most 6 seconds for each delete request of vectors, and then continue. Uploads that already wait go before the next delete request, so the number of vectors in a run does not make one wait longer. Waiting uploads keep their upload slot and a PostgreSQL connection, so other requests can wait or get `503` meanwhile.
+
+The command does not queue for its turn: when a [writer freeze](deployment.md#changing-models-or-vector-stores), another applied run or many uploads leave none for 5 seconds, it stops. Run it again after the freeze or with fewer uploads; it selects the vectors that remain. A delete request without an answer after 5 seconds also stops it. Pinecone can still carry out such a request later, so keep ingestion paused until a new dry run no longer selects these vectors.
+
+A read or delete error stops further deletions and exits nonzero while keeping earlier deletions. Rerun the dry run after convergence to verify remaining selections.
 
 ### Superseded Bare Vectors (`scripts/reconcile`)
 

@@ -72,7 +72,7 @@ func TestReconcileRoutesGuardedDeletes(t *testing.T) {
 				writers = fake
 			}
 			remove := namespaceDeleter(writers, index.deleteNamespace)
-			_, err := reconcile(ctx, index, writers, remove, noDocumentStates, options{Apply: true, Limit: 10, Page: 10}, &bytes.Buffer{})
+			_, err := reconcile(ctx, index, writers, remove, noDocumentStates, withoutPause, options{Apply: true, Limit: 10, Page: 10}, &bytes.Buffer{})
 			require.NoError(t, err)
 			if tt.routed {
 				require.Equal(t, []string{"orphan"}, fake.ids)

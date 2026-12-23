@@ -76,7 +76,7 @@ func (*stubbornVectors) ListPrefixVectorIDs(context.Context, string, string, int
 
 func revisionRun(ctx context.Context, store *retiredStore, apply bool) (report, error) {
 	idx := &reconcileFakeIndex{refs: []vectorRef{{ID: "legacy-orphan", DocID: missingID}}}
-	return reconcileRevisions(ctx, store, &stubbornVectors{ids: store.task.VectorIDs}, idx, nil, idx.deleteNamespace, noDocuments,
+	return reconcileRevisions(ctx, store, &stubbornVectors{ids: store.task.VectorIDs}, idx, nil, idx.deleteNamespace, noDocuments, withoutPause,
 		options{Apply: apply, Limit: 10, Page: 5}, sweepSettings{DrainDelay: 45 * time.Second}, &bytes.Buffer{})
 }
 
