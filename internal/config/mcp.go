@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,9 @@ type MCPHTTPConfig struct {
 	AllowedOrigins []string
 	Concurrency    int
 	ReadOnly       bool
+	// OAuthDiscovery tells clients which authorization server issues the subject
+	// tokens. The audience of the tokens is then the address of the endpoint.
+	OAuthDiscovery bool
 }
 
 // LoadMCPHTTP reads and checks the settings of the MCP endpoint over HTTP. The
@@ -61,13 +65,52 @@ func (c *Config) LoadMCPHTTP(ctx context.Context) error {
 	if settings.ReadOnly, err = envBoolOrDefault("MCP_HTTP_READ_ONLY", false); err != nil {
 		return err
 	}
+	if settings.OAuthDiscovery, err = envBoolOrDefault("MCP_HTTP_OAUTH_DISCOVERY", false); err != nil {
+		return err
+	}
+	if settings.OAuthDiscovery {
+		if discoveryErr := c.checkMCPDiscovery(); discoveryErr != nil {
+			return discoveryErr
+		}
+	}
 	c.MCPHTTP = settings
 	return nil
+}
+
+// checkMCPDiscovery checks that clients can use what the endpoint would publish.
+func (c *Config) checkMCPDiscovery() error {
+	if c.AuthzMode != AuthzModeGrants {
+		return ruleError("MCP_HTTP_OAUTH_DISCOVERY=true requires AUTHZ_MODE=grants")
+	}
+	if !validEndpointAddress(c.SubjectAuthority.Audience) {
+		return ruleError("MCP_HTTP_OAUTH_DISCOVERY=true requires AUTHZ_AUDIENCE to be the public address of the MCP endpoint: https, a host in lower case, a port only if it is not 443, and the path, without a user, query or fragment")
+	}
+	return nil
+}
+
+// validEndpointAddress accepts an HTTPS address in the one spelling that every
+// client keeps. Clients compare the address with their own and ask for a token
+// with it as the audience, and both comparisons are exact.
+func validEndpointAddress(address string) bool {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || strings.ContainsAny(address, "?#") || address != parsed.String() {
+		return false
+	}
+	if clean := path.Clean("/" + parsed.Path); parsed.Path != "" && parsed.Path != clean && parsed.Path != clean+"/" {
+		return false
+	}
+	return validOrigin(parsed.Scheme + "://" + parsed.Host)
 }
 
 // warnMCPSettingsNotUsed reports the settings that are set while the endpoint is
 // off. A value equal to the default, as in .env.example, is not reported.
 func (c *Config) warnMCPSettingsNotUsed() {
+	isOff := func(key string) func(string) bool {
+		return func(string) bool {
+			on, err := envBoolOrDefault(key, false)
+			return err == nil && !on
+		}
+	}
 	for _, setting := range []struct {
 		key       string
 		isDefault func(string) bool
@@ -75,10 +118,8 @@ func (c *Config) warnMCPSettingsNotUsed() {
 		{"MCP_HTTP_ADDR", func(value string) bool { return value == defaultMCPAddr }},
 		{"MCP_HTTP_ALLOWED_ORIGINS", func(string) bool { return false }},
 		{"MCP_HTTP_CONCURRENCY", func(value string) bool { return value == strconv.Itoa(defaultMCPConcurrency) }},
-		{"MCP_HTTP_READ_ONLY", func(string) bool {
-			readOnly, err := envBoolOrDefault("MCP_HTTP_READ_ONLY", false)
-			return err == nil && !readOnly
-		}},
+		{"MCP_HTTP_OAUTH_DISCOVERY", isOff("MCP_HTTP_OAUTH_DISCOVERY")},
+		{"MCP_HTTP_READ_ONLY", isOff("MCP_HTTP_READ_ONLY")},
 	} {
 		if value := os.Getenv(setting.key); value != "" && !setting.isDefault(value) {
 			c.warnSetting(setting.key, stateNotUsed, "MCP_HTTP_ENABLED is false, so the service does not serve MCP")

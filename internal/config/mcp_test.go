@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -131,9 +132,72 @@ func TestMCPOriginsAreExact(t *testing.T) {
 	requireStops(t, mcpEnv("MCP_HTTP_ALLOWED_ORIGINS", strings.Join(many, ",")), "MCP_HTTP_ALLOWED_ORIGINS", "at most 32")
 }
 
+// discoveryEnv is a valid configuration in grants mode that publishes the
+// authorization server.
+func discoveryEnv(t *testing.T, trust, audience string) {
+	t.Helper()
+	configureValidGrantsEnv(t, trust)
+	for key, value := range map[string]string{"MCP_HTTP_ENABLED": "true", "MCP_HTTP_OAUTH_DISCOVERY": "true", "AUTHZ_AUDIENCE": audience} {
+		t.Setenv(key, value)
+	}
+}
+
+func startMCP(t *testing.T) (*Config, error) {
+	t.Helper()
+	cfg, err := Load()
+	require.NoError(t, err)
+	err = cfg.LoadMCPHTTP(t.Context())
+	return cfg, err
+}
+
+func TestMCPDiscoveryNeedsGrantsMode(t *testing.T) {
+	requireStops(t, mcpEnv("MCP_HTTP_OAUTH_DISCOVERY", valueMarker), "MCP_HTTP_OAUTH_DISCOVERY", "true or false")
+	requireStops(t, mcpEnv("MCP_HTTP_OAUTH_DISCOVERY", "true", "AUTHZ_AUDIENCE", "https"+"://mcp.example.com/mcp"), "MCP_HTTP_OAUTH_DISCOVERY", "AUTHZ_MODE=grants")
+}
+
+func TestMCPDiscoveryNeedsAnAddressAsTheAudience(t *testing.T) {
+	trust := writeValidJWKSFixture(t, time.Now().Add(time.Hour))
+	const secure = "https" + "://"
+	for _, audience := range []string{valueMarker, "http://" + valueMarker + "/mcp", "http://127.0.0.1:8082/mcp", "//" + valueMarker + "/mcp", "https:" + valueMarker, secure, secure + "/mcp",
+		secure + valueMarker + "/mcp?", secure + valueMarker + "/mcp?a=b", secure + valueMarker + "/mcp#", secure + valueMarker + "/mcp#a",
+		secure + "user@" + valueMarker + "/mcp", secure + "user:secret@" + valueMarker + "/mcp", secure + "@" + valueMarker + "/mcp",
+		" " + secure + valueMarker + "/mcp", secure + valueMarker + "/mcp ", secure + valueMarker + "/m cp", secure + valueMarker + "/mcp\"", secure + valueMarker + "/mcp\\", secure + valueMarker + "/é",
+		secure + "Host." + valueMarker + "/mcp", "HTTPS://" + valueMarker + "/mcp", secure + valueMarker + ":443/mcp", secure + valueMarker + ":/mcp", secure + valueMarker + ":0/mcp",
+		secure + "*/mcp", secure + "bücher.example/mcp", secure + valueMarker + "//mcp", secure + valueMarker + "/a/../mcp", secure + valueMarker + "/%2e%2e/mcp", secure + valueMarker + "/./mcp",
+		secure + valueMarker + "/%zz"} {
+		t.Run(audience, func(t *testing.T) {
+			discoveryEnv(t, trust, audience)
+			_, err := startMCP(t)
+			require.Error(t, err)
+			safe, ok := SafeError(err)
+			require.True(t, ok)
+			for _, text := range []string{err.Error(), safe} {
+				require.Contains(t, text, "MCP_HTTP_OAUTH_DISCOVERY")
+				require.Contains(t, text, "AUTHZ_AUDIENCE to be the public address of the MCP endpoint")
+				require.NotContains(t, text, valueMarker)
+			}
+			t.Setenv("MCP_HTTP_OAUTH_DISCOVERY", "false")
+			cfg, err := startMCP(t)
+			require.NoError(t, err, "any audience is accepted without the setting")
+			require.False(t, cfg.MCPHTTP.OAuthDiscovery)
+		})
+	}
+	for _, audience := range []string{secure + "mcp.example.com/mcp", secure + "mcp.example.com", secure + "mcp.example.com/", secure + "mcp.example.com/mcp/", secure + "mcp.example.com:8443/a/b", secure + "192.0.2.10/mcp",
+		secure + "[2001:db8::1]:8443/mcp", secure + "mcp.example.com/a%2Fb"} {
+		t.Run("accepts "+audience, func(t *testing.T) {
+			discoveryEnv(t, trust, audience)
+			cfg, err := startMCP(t)
+			require.NoError(t, err)
+			require.True(t, cfg.MCPHTTP.OAuthDiscovery)
+			require.Equal(t, audience, cfg.SubjectAuthority.Audience)
+		})
+	}
+}
+
 func TestMCPSettingsWarnWhileTheEndpointIsOff(t *testing.T) {
 	for setting, value := range map[string]string{
 		"MCP_HTTP_ADDR": valueMarker, "MCP_HTTP_ALLOWED_ORIGINS": valueMarker, "MCP_HTTP_CONCURRENCY": valueMarker, "MCP_HTTP_READ_ONLY": valueMarker,
+		"MCP_HTTP_OAUTH_DISCOVERY": valueMarker,
 	} {
 		t.Run(setting, func(t *testing.T) {
 			cfg, err := startChecks(t, map[string]string{setting: value})
@@ -144,9 +208,18 @@ func TestMCPSettingsWarnWhileTheEndpointIsOff(t *testing.T) {
 			require.NotContains(t, cfg.Warnings[0], valueMarker)
 		})
 	}
-	cfg, err := startChecks(t, map[string]string{"MCP_HTTP_ADDR": "127.0.0.1:8082", "MCP_HTTP_CONCURRENCY": "8", "MCP_HTTP_READ_ONLY": "false"})
+	cfg, err := startChecks(t, map[string]string{"MCP_HTTP_ADDR": "127.0.0.1:8082", "MCP_HTTP_CONCURRENCY": "8", "MCP_HTTP_READ_ONLY": "false", "MCP_HTTP_OAUTH_DISCOVERY": "false"})
 	require.NoError(t, err)
 	require.Empty(t, cfg.Warnings, "the values of .env.example are the defaults")
+}
+
+// Turning the endpoint off must not end the API, also when discovery stays on.
+func TestMCPDiscoveryDoesNotStopTheStartWhileTheEndpointIsOff(t *testing.T) {
+	cfg, err := startChecks(t, map[string]string{"MCP_HTTP_ENABLED": "false", "MCP_HTTP_OAUTH_DISCOVERY": "true"})
+	require.NoError(t, err)
+	require.False(t, cfg.MCPHTTP.OAuthDiscovery)
+	require.Len(t, cfg.Warnings, 1)
+	require.Contains(t, cfg.Warnings[0], "MCP_HTTP_OAUTH_DISCOVERY")
 }
 
 // The operator commands read the same environment and open no listener.

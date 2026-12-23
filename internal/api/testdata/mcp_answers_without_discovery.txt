@@ -1,0 +1,167 @@
+== no credential
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== no service token
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== wrong service token
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== no subject token
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== malformed subject token
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== expired subject token
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== token for another audience
+401
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"unauthorized","message":"invalid or missing credentials"}
+
+== unknown subject
+403
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"forbidden","message":"access denied"}
+
+== origin not allowed
+403
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"forbidden","message":"origin not allowed"}
+
+== accepted
+200
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"jsonrpc":"2.0","id":1,"result":{}}
+== tool call
+200
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"documents\":[],\"next_after\":null}"}],"structuredContent":{"documents":[],"next_after":null}}}
+== malformed message
+400
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"validation","message":"request body must be one JSON-RPC request or notification"}
+
+== batch
+400
+Cache-Control: private, no-store
+Content-Type: application/json
+X-Request-Id: discovery-request
+
+{"error":"validation","message":"batches are not supported; send one message per request"}
+
+== GET of the endpoint
+405
+Allow: POST
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+Method Not Allowed
+
+== OPTIONS of the endpoint
+405
+Allow: POST
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+Method Not Allowed
+
+== metadata
+404
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+404 page not found
+
+== metadata of the path
+404
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+404 page not found
+
+== HEAD of the metadata
+404
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+404 page not found
+
+== POST to the metadata
+404
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+404 page not found
+
+== authorization server metadata
+404
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+404 page not found
+
+== other path
+404
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+X-Request-Id: discovery-request
+
+404 page not found
+
