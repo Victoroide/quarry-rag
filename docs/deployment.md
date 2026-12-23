@@ -51,9 +51,12 @@ docker run -d \
   --name quarry-rag \
   --user 10001:10001 \
   --env-file .env \
+  --stop-timeout 75 \
   -p 8081:8081 \
   quarry-rag:local
 ```
+
+Docker kills a container ten seconds after `docker stop` unless told otherwise, and the service can need much longer to finish a job. `--stop-timeout 75` and the `stop_grace_period: 75s` of both Compose files cover the longest [shutdown](#graceful-shutdown) with the default drain delay and leave 10 seconds of room. Raise them when you raise `SHUTDOWN_DRAIN_DELAY`.
 
 In a container, including one started from `docker-compose.yml`, leave [`SERVER_HOST`](configuration.md#environment-variables) empty. A set value stops Docker port publishing and the container health check from reaching the server.
 
@@ -1205,7 +1208,7 @@ Three unauthenticated probe endpoints are exposed (see [Endpoints](api.md#endpoi
 
 ## Graceful Shutdown
 
-Set the termination grace period to at least `SHUTDOWN_DRAIN_DELAY + 40s` so traffic removal, HTTP requests, worker completion and lease release settle before `SIGKILL`; no preStop hook is needed. See [Graceful Shutdown Sequence](architecture.md#graceful-shutdown-sequence).
+Set the termination grace period to at least `SHUTDOWN_DRAIN_DELAY + 60s`, which is 60 seconds with the default delay, so traffic removal, HTTP requests, the vector sweeper, worker completion, lease release and trace export settle before `SIGKILL`; no preStop hook is needed. Without the vector sweeper, which needs `VECTOR_STORE=pinecone`, `HOSTED_VECTOR_MANIFEST=true` and a nonzero `HOSTED_VECTOR_SWEEP_INTERVAL`, `SHUTDOWN_DRAIN_DELAY + 40s` is enough. See [Graceful Shutdown Sequence](architecture.md#graceful-shutdown-sequence).
 
 ---
 

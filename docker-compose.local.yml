@@ -54,6 +54,7 @@ services:
       retries: 30
       start_period: 5s
     restart: unless-stopped
+    stop_grace_period: 75s
 
 volumes:
   pgdata:
