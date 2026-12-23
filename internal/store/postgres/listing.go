@@ -4,9 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
+)
+
+// ingestionNextAttempt is the time from which the job of a document may be claimed again, or NULL while an attempt
+// holds a live lease. A queued job is due at its scheduled time. A running job whose lease ended without a result is
+// due from the end of the lease: a server stopped in the middle of the attempt, and the next claim takes it over.
+// The database clock decides, as it does for the claim.
+const ingestionNextAttempt = `CASE WHEN j.state='pending' THEN j.next_attempt_at
+	WHEN j.lease_until<=clock_timestamp() THEN j.lease_until END`
+
+// ingestionColumns and ingestionJoin add the attempts of a document that is being processed to the lookup of one
+// status. The job is found by its primary key, only for a document in that status, and in the same statement, so the
+// status and the attempts come from one snapshot.
+const (
+	ingestionColumns = `, ingest_attempts, ingest_next_attempt_at`
+	ingestionJoin    = ` LEFT JOIN LATERAL (SELECT j.attempts AS ingest_attempts, ` + ingestionNextAttempt + ` AS ingest_next_attempt_at
+		FROM ingest_jobs j WHERE j.document_id=documents.id AND documents.status='processing') ingest ON true`
 )
 
 const summaryColumns = `id::text, doc_type, collection, s3_key, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, last_error, COALESCE(index_visibility,'unknown'), index_visibility_observed_at,
@@ -79,7 +96,8 @@ func (c documentLister) columns() string {
 	return columns
 }
 
-func (c documentLister) scanDocumentSummary(row pgx.Row) (*domain.DocumentSummary, error) {
+// scanDocumentSummary reads a row of columns(), followed by the attempts of the job when the query joined them.
+func (c documentLister) scanDocumentSummary(row pgx.Row, withIngestion bool) (*domain.DocumentSummary, error) {
 	var doc domain.DocumentSummary
 	dest := []any{&doc.ID, &doc.DocType, &doc.Collection, &doc.S3Key, &doc.Status, &doc.ChunkCount, &doc.FileName, &doc.FileType, &doc.CreatedAt, &doc.UpdatedAt, &doc.CompletedAt, &doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage}
 	if c.includeIncarnation {
@@ -92,11 +110,19 @@ func (c documentLister) scanDocumentSummary(row pgx.Row) (*domain.DocumentSummar
 	if c.includeExtraction {
 		dest = append(dest, &version)
 	}
+	var attempts *int
+	var nextAttemptAt *time.Time
+	if withIngestion {
+		dest = append(dest, &attempts, &nextAttemptAt)
+	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 	if c.includeExtraction {
 		doc.Extraction = documentExtraction(&doc, version, c.rulesVersion)
+	}
+	if attempts != nil {
+		doc.Ingestion = &domain.DocumentIngestion{Attempt: *attempts, NextAttemptAt: nextAttemptAt}
 	}
 	return &doc, nil
 }
@@ -135,7 +161,7 @@ func (c documentLister) StreamDocumentsInCollection(ctx context.Context, collect
 	}
 	defer rows.Close()
 	for rows.Next() {
-		doc, err := c.scanDocumentSummary(rows)
+		doc, err := c.scanDocumentSummary(rows, false)
 		if err != nil {
 			return fmt.Errorf("postgres: scan document summary: %w", err)
 		}
@@ -180,7 +206,7 @@ func (c documentLister) ListDocumentsPageInCollection(ctx context.Context, after
 	docs := make([]domain.DocumentSummary, 0)
 	size := 0
 	for rows.Next() {
-		doc, err := c.scanDocumentSummary(rows)
+		doc, err := c.scanDocumentSummary(rows, false)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: scan document summary: %w", err)
 		}
@@ -196,13 +222,14 @@ func (c documentLister) ListDocumentsPageInCollection(ctx context.Context, after
 	return docs, nil
 }
 
-// GetDocumentSummary returns nil when the document does not exist.
+// GetDocumentSummary returns nil when the document does not exist. A document that is being processed carries the
+// attempts of its job.
 func (c *Client) GetDocumentSummary(ctx context.Context, id domain.DocumentID) (*domain.DocumentSummary, error) {
 	return (documentLister{pool: c.Pool}).GetDocumentSummary(ctx, id)
 }
 
 func (c documentLister) GetDocumentSummary(ctx context.Context, id domain.DocumentID) (*domain.DocumentSummary, error) {
-	doc, err := c.scanDocumentSummary(c.pool.QueryRow(ctx, `SELECT `+c.columns()+` FROM documents WHERE id = $1 AND status <> 'deleting'`, string(id)))
+	doc, err := c.scanDocumentSummary(c.pool.QueryRow(ctx, `SELECT `+c.columns()+ingestionColumns+` FROM documents`+ingestionJoin+` WHERE id = $1 AND status <> 'deleting'`, string(id)), true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -279,7 +306,8 @@ func (c *Client) listScopedDocumentsPage(ctx context.Context, principal domain.P
 }
 
 // GetScopedDocumentSummary returns one readable summary for the verified principal,
-// or nil when the document is missing, unassigned or denied.
+// or nil when the document is missing, unassigned or denied. A document that is being
+// processed carries the attempts of its job, read in the snapshot of the status.
 func (c *Client) GetScopedDocumentSummary(ctx context.Context, principal domain.Principal, id domain.DocumentID, includeIncarnation bool) (domain.ScopedDocumentSummary, error) {
 	return c.getScopedDocumentSummary(ctx, principal, id, includeIncarnation, false)
 }
@@ -307,7 +335,28 @@ func (c *Client) getScopedDocumentSummary(ctx context.Context, principal domain.
 	if err != nil {
 		return domain.ScopedDocumentSummary{}, fmt.Errorf("postgres: get scoped document summary: %w", err)
 	}
+	if doc.Status == "processing" {
+		if doc.Ingestion, err = readIngestion(ctx, tx, string(id)); err != nil {
+			return domain.ScopedDocumentSummary{}, err
+		}
+	}
 	return domain.ScopedDocumentSummary{Active: true, Revision: state.Revision, CatalogRevision: state.CatalogRevision, Document: doc}, tx.Commit(ctx)
+}
+
+// readIngestion reads the attempts of the job of a document, or nil when it has none.
+func readIngestion(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, id string) (*domain.DocumentIngestion, error) {
+	var ingestion domain.DocumentIngestion
+	err := db.QueryRow(ctx, `SELECT j.attempts, `+ingestionNextAttempt+` FROM ingest_jobs j WHERE j.document_id=$1::uuid`, id).
+		Scan(&ingestion.Attempt, &ingestion.NextAttemptAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("postgres: get scoped document ingestion: %w", err)
+	}
+	return &ingestion, nil
 }
 
 func readScopedPolicyState(ctx context.Context, db interface {

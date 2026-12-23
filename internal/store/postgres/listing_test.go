@@ -255,6 +255,11 @@ func TestDocumentMetadataProjection(t *testing.T) {
 
 	const columns = `id::text, doc_type, collection, s3_key, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, last_error, COALESCE(index_visibility,'unknown'), index_visibility_observed_at,
 	COALESCE((SELECT coverage FROM document_pdf_extractions WHERE document_id=documents.id),'')`
+	// Only the read of one status joins the job, and it takes the number of attempts and a time from it.
+	const ingestionColumns = `, ingest_attempts, ingest_next_attempt_at`
+	const ingestionJoin = ` LEFT JOIN LATERAL (SELECT j.attempts AS ingest_attempts, CASE WHEN j.state='pending' THEN j.next_attempt_at
+	WHEN j.lease_until<=clock_timestamp() THEN j.lease_until END AS ingest_next_attempt_at
+		FROM ingest_jobs j WHERE j.document_id=documents.id AND documents.status='processing') ingest ON true`
 	for _, tc := range []struct {
 		lister  domain.DocumentLister
 		columns string
@@ -270,12 +275,15 @@ func TestDocumentMetadataProjection(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tc.lister.GetDocumentSummary(t.Context(), listingFirstID)
 		require.NoError(t, err)
-		selects := slices.DeleteFunc(recorder.statements, func(sql string) bool { return !strings.Contains(sql, "FROM documents WHERE") })
+		selects := slices.DeleteFunc(recorder.statements, func(sql string) bool { return !strings.Contains(sql, "FROM documents") })
+		for _, sql := range selects {
+			require.NotContains(t, sql, "metadata", "metadata is read only on request")
+		}
 		require.Equal(t, []string{
 			`SELECT ` + tc.columns + ` FROM documents WHERE status <> 'deleting' ORDER BY documents.id`,
 			`SELECT ` + tc.columns + ` FROM documents WHERE status <> 'deleting' AND ($1::text = '' OR id > NULLIF($1::text, '')::uuid) ORDER BY documents.id LIMIT $2`,
 			`SELECT ` + tc.columns + ` FROM documents WHERE status <> 'deleting' AND ($1::text = '' OR id > NULLIF($1::text, '')::uuid) AND collection = $3 ORDER BY documents.id LIMIT $2`,
-			`SELECT ` + tc.columns + ` FROM documents WHERE id = $1 AND status <> 'deleting'`,
+			`SELECT ` + tc.columns + ingestionColumns + ` FROM documents` + ingestionJoin + ` WHERE id = $1 AND status <> 'deleting'`,
 		}, selects, "statements without the metadata projection must not change")
 	}
 }

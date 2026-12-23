@@ -27,6 +27,9 @@ type DocumentSummary struct {
 	Metadata                  json.RawMessage `json:"-"`
 	// Extraction is nil unless the extraction projection read it.
 	Extraction *DocumentExtraction `json:"extraction,omitempty"`
+	// Ingestion is set by the lookup of one status for a document that is being processed. It has a limit of
+	// attempts only after Bound, and the JSON form omits it without one.
+	Ingestion *DocumentIngestion `json:"ingestion,omitempty"`
 }
 
 // DocumentExtraction tells which extraction rules produced a document's text and
@@ -38,11 +41,39 @@ type DocumentExtraction struct {
 	Outdated bool `json:"outdated"`
 }
 
+// DocumentIngestion tells how far the attempts to ingest a document have come. It holds no text of an error:
+// the cause of a failed attempt stays in the log and, after the last attempt, in the last error of the document.
+// Attempt counts the present or last attempt, and is 0 before the first. NextAttemptAt is the time from which the
+// next attempt may start, and is nil while an attempt runs. A time in the past means that the attempt is due and no
+// worker has taken it yet.
+type DocumentIngestion struct {
+	Attempt       int        `json:"attempt"`
+	MaxAttempts   int        `json:"max_attempts"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+}
+
+// Bound sets the number of attempts after which the document fails, which is a setting of the service and not of the
+// stored job. The job counts the claim that exceeds the limit and fails the document at once, so Attempt never
+// passes the limit. It returns nil when the limit is unknown, because the object would then mislead. An object
+// without a limit is never written as JSON, so a lookup that skips Bound shows none.
+func (i *DocumentIngestion) Bound(maxAttempts int) *DocumentIngestion {
+	if i == nil || maxAttempts < 1 {
+		return nil
+	}
+	bounded := *i
+	bounded.MaxAttempts = maxAttempts
+	bounded.Attempt = min(bounded.Attempt, maxAttempts)
+	return &bounded
+}
+
 type documentSummaryJSON DocumentSummary
 
 func (d DocumentSummary) jsonFields() documentSummaryJSON {
 	if d.Status != "failed" {
 		d.LastError = nil
+	}
+	if d.Status != "processing" || d.Ingestion != nil && d.Ingestion.MaxAttempts < 1 {
+		d.Ingestion = nil
 	}
 	return documentSummaryJSON(d)
 }
