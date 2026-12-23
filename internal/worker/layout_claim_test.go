@@ -16,6 +16,7 @@ import (
 type profileClaimCall struct {
 	method         string
 	vectorIdentity string
+	text           bool
 	mixed          bool
 	layout         bool
 }
@@ -30,10 +31,10 @@ func newProfileCapableStore(base *leaseTestStore) *profileCapableStore {
 	return &profileCapableStore{pdfTestStore: &pdfTestStore{ocrLeaseStore: &ocrLeaseStore{leaseTestStore: base}}}
 }
 
-func (s *profileCapableStore) ClaimPDFProfilesForFixtureStore(_ context.Context, owner string, _ time.Duration, _ int, vectorIdentity string, mixed, layout bool) (*domain.Job, error) {
+func (s *profileCapableStore) ClaimPDFProfilesForFixtureStore(_ context.Context, owner string, _ time.Duration, _ int, vectorIdentity string, text, mixed, layout bool) (*domain.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls = append(s.calls, profileClaimCall{method: "profiles", vectorIdentity: vectorIdentity, mixed: mixed, layout: layout})
+	s.calls = append(s.calls, profileClaimCall{method: "profiles", vectorIdentity: vectorIdentity, text: text, mixed: mixed, layout: layout})
 	for i, j := range s.jobs {
 		isLayout := j.PDF != nil && j.PDF.Profile == domain.LayoutPDFProfile
 		isMixed := j.PDF != nil && j.PDF.Profile == domain.MixedPDFProfile
@@ -168,6 +169,7 @@ func TestWorkerClaimsPDFProfilesFromOCRCapabilities(t *testing.T) {
 			require.Equal(t, []profileClaimCall{{
 				method:         "profiles",
 				vectorIdentity: "postgres",
+				text:           tc.extractor != nil,
 				mixed:          tc.mixed,
 				layout:         tc.layout,
 			}}, s.calls)

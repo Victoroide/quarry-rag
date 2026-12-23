@@ -605,7 +605,7 @@ func TestCorpusModeMismatchReleasesOwnedLease(t *testing.T) {
 			claimed, err := w.claim(t.Context())
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			require.Equal(t, []profileClaimCall{{method: "profiles", layout: tc.hosted}}, store.calls)
+			require.Equal(t, []profileClaimCall{{method: "profiles", text: tc.hosted, layout: tc.hosted}}, store.calls)
 			job := *claimed
 			var wantDeletes []revisionVectorDelete
 			if tc.hosted {

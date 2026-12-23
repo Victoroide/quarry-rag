@@ -435,9 +435,12 @@ func recordOwnedIngestAudit(ctx context.Context, tx pgx.Tx, req domain.AcceptReq
 	})
 }
 
+// Every claim sets pdf_claim_attempt, with or without OCR. It tells the database that this
+// binary reads pdf_required and leaves the jobs it cannot run. Binaries from before migration
+// 015 do not set it, so the database refuses their claims while such a job is queued.
 const claimJobUpdateHeader = `WITH claimed AS (
 	UPDATE ingest_jobs j SET state='running',attempts=j.attempts+1,lease_owner=$1,lease_until=clock_timestamp()+make_interval(secs=>$2),
-		pdf_claim_attempt=CASE WHEN ($3 OR $4) THEN j.attempts+1 END`
+		pdf_claim_attempt=j.attempts+1`
 
 const claimJobSetLayout = `,
 		layout_claim_attempt=CASE WHEN $4 AND EXISTS(
@@ -446,24 +449,26 @@ const claimJobSetLayout = `,
 
 const claimJobTail = `,lease_token=gen_random_uuid(),updated_at=now()`
 
+const claimCandidates = `ingest_jobs ready
+		JOIN documents candidate ON candidate.id=ready.document_id AND candidate.status='processing'
+		LEFT JOIN document_pdf_extractions candidate_pdf ON candidate_pdf.document_id=ready.document_id`
+
 const claimReadyPrefix = `
 	FROM documents d WHERE j.document_id=d.id AND d.status='processing'
-	AND j.document_id=(SELECT ready.document_id FROM ingest_jobs ready
-		JOIN documents candidate ON candidate.id=ready.document_id AND candidate.status='processing'
-		LEFT JOIN document_pdf_extractions candidate_pdf ON candidate_pdf.document_id=ready.document_id
-		WHERE (($3 OR $4) OR NOT EXISTS(SELECT 1 FROM ingest_jobs WHERE pdf_required))
-		AND `
+	AND j.document_id=(SELECT ready.document_id FROM ` + claimCandidates + `
+		WHERE `
 
-const claimProfileCurrent = `(
-			(candidate_pdf.document_id IS NULL AND NOT ready.pdf_required)
-			OR (candidate_pdf.profile='` + domain.MixedPDFProfile + `' AND (NOT ready.pdf_required OR $3))
-			OR (candidate_pdf.profile='` + domain.LayoutPDFProfile + `' AND $4)
+// claimProfileRule selects the jobs that a worker can run. The arguments are SQL conditions that
+// tell whether it detects text in whole documents, detects text on the pages of mixed PDFs, and
+// analyzes PDF layouts. A scan that waits for whole-document detection has only its text source
+// as a mark.
+func claimProfileRule(text, mixed, layout string) string {
+	return `(
+			(candidate_pdf.document_id IS NULL AND NOT ready.pdf_required AND (candidate.text_source<>'ocr_pending' OR ` + text + `))
+			OR (candidate_pdf.profile='` + domain.MixedPDFProfile + `' AND (NOT ready.pdf_required OR ` + mixed + `))
+			OR (candidate_pdf.profile='` + domain.LayoutPDFProfile + `' AND ` + layout + `)
 		)`
-
-const claimProfileLegacy = `(
-			(candidate_pdf.document_id IS NULL AND NOT ready.pdf_required)
-			OR (candidate_pdf.profile='` + domain.MixedPDFProfile + `' AND (NOT ready.pdf_required OR $3))
-		)`
+}
 
 const claimReadySchedule = `
 		AND ((ready.state='pending' AND ready.next_attempt_at<=(SELECT clock_timestamp()))
@@ -484,17 +489,19 @@ const claimJobSuffix = `
 // privilege on the receipt table to lease ordinary work. An unfinished or held
 // deletion receipt keeps a worker from leasing the document, so no new broad
 // vector work starts under a reservation.
-const claimFixturePredicate = `evaluation_fixture_claimable(ready.document_id, NULLIF($5::text, ''))
+const claimFixturePredicate = `evaluation_fixture_claimable(ready.document_id, NULLIF($6::text, ''))
 		AND NOT document_deletion_reserved(ready.document_id)`
 
 const claimBeforeFixturePredicate = `to_regclass('evaluation_fixtures') IS NULL`
 
 func claimStatement(hasLayoutColumn, hasFixtureGuards bool) string {
+	// Before migration 040 no worker may claim a layout job. The condition still names $4,
+	// because every variant of the statement gets the same arguments.
 	layoutSet := ""
-	profileRule := claimProfileLegacy
+	profileRule := claimProfileRule("$5", "$3", "$4 AND FALSE")
 	if hasLayoutColumn {
 		layoutSet = claimJobSetLayout
-		profileRule = claimProfileCurrent
+		profileRule = claimProfileRule("$5", "$3", "$4")
 	}
 	guard := claimBeforeFixturePredicate
 	if hasFixtureGuards {
@@ -510,7 +517,7 @@ func (c *Client) ClaimJob(ctx context.Context, owner string, lease time.Duration
 
 // ClaimJobForFixtureStore permits fixture jobs only for their reserved vector store.
 func (c *Client) ClaimJobForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string) (*domain.Job, error) {
-	return c.ClaimPDFProfilesForFixtureStore(ctx, owner, lease, maxAttempts, vectorIdentity, false, false)
+	return c.ClaimPDFProfilesForFixtureStore(ctx, owner, lease, maxAttempts, vectorIdentity, false, false, false)
 }
 
 // ClaimPDFJob also leases jobs that require a mixed-PDF worker.
@@ -520,12 +527,26 @@ func (c *Client) ClaimPDFJob(ctx context.Context, owner string, lease time.Durat
 
 // ClaimPDFJobForFixtureStore applies both the PDF and fixture claim rules.
 func (c *Client) ClaimPDFJobForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string) (*domain.Job, error) {
-	return c.ClaimPDFProfilesForFixtureStore(ctx, owner, lease, maxAttempts, vectorIdentity, true, false)
+	return c.ClaimPDFProfilesForFixtureStore(ctx, owner, lease, maxAttempts, vectorIdentity, true, true, false)
 }
 
-// ClaimPDFProfilesForFixtureStore leases jobs matching the worker's PDF OCR capabilities and fixture store binding.
-func (c *Client) ClaimPDFProfilesForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, mixed, layout bool) (*domain.Job, error) {
-	return c.claimGuarded(ctx, owner, lease, maxAttempts, mixed, layout, vectorIdentity)
+// ClaimPDFProfilesForFixtureStore leases jobs matching the worker's OCR capabilities and fixture store binding.
+func (c *Client) ClaimPDFProfilesForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool) (*domain.Job, error) {
+	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity)
+}
+
+// CountJobsWaitingForOCR counts the queued jobs that no worker runs at the moment and that a worker
+// with the given capabilities leaves to others.
+// The rule is NULL for a scan, which has no extraction record.
+func (c *Client) CountJobsWaitingForOCR(ctx context.Context, text, mixed, layout bool) (int64, error) {
+	var count int64
+	err := c.Pool.QueryRow(ctx, `SELECT count(*) FROM `+claimCandidates+`
+		WHERE (ready.state='pending' OR ready.lease_until<=clock_timestamp())
+		AND `+claimProfileRule("$1", "$2", "$3")+` IS NOT TRUE`, text, mixed, layout).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: count jobs waiting for OCR: %w", err)
+	}
+	return count, nil
 }
 
 func (c *Client) isLayoutClaimColumnMissing(ctx context.Context) (bool, error) {
@@ -540,8 +561,8 @@ func (c *Client) isLayoutClaimColumnMissing(ctx context.Context) (bool, error) {
 	return false, fmt.Errorf("postgres: check layout claim column: %w", err)
 }
 
-func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, mixed, layout bool, vectorIdentity string) (*domain.Job, error) {
-	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true), owner, lease.Seconds(), mixed, layout, vectorIdentity)
+func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity string) (*domain.Job, error) {
+	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 	if err == nil {
 		return job, nil
 	}
@@ -556,14 +577,14 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			return nil, err
 		}
 		hasLayoutCol = false
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true), owner, lease.Seconds(), mixed, layout, vectorIdentity)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 		if err == nil {
 			return job, nil
 		}
 	}
 	if errors.As(err, &pgErr) && pgErr.Code == "42883" {
 		// Before the fixture migration, only claim while the reservation table is absent.
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false), owner, lease.Seconds(), mixed, layout)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false), owner, lease.Seconds(), mixed, layout, text)
 		if err != nil && hasLayoutCol && errors.As(err, &pgErr) && pgErr.Code == "42703" {
 			missing, checkErr := c.isLayoutClaimColumnMissing(ctx)
 			if checkErr != nil {
@@ -572,7 +593,7 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			if !missing {
 				return nil, err
 			}
-			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false), owner, lease.Seconds(), mixed, layout)
+			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false), owner, lease.Seconds(), mixed, layout, text)
 		}
 	}
 	return job, err

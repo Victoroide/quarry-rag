@@ -52,6 +52,9 @@ var errShutdown = errors.New("ingestion shutdown")
 // stateTimeout bounds one change of a job or a cleanup task in the store.
 const stateTimeout = 5 * time.Second
 
+// waitingJobsInterval is the time between two reports of jobs that wait for a worker with OCR.
+const waitingJobsInterval = 10 * time.Minute
+
 // lease is the time in which this process may work on a job or a cleanup task that it claimed.
 //
 // Its end is counted on the monotonic clock of this process, from before the last call that
@@ -282,7 +285,48 @@ func (w *Worker) Start(ctx context.Context) {
 	for range w.opts.Workers {
 		w.wg.Go(func() { w.loop(jobCtx) })
 	}
+	store, ok := w.store.(waitingJobsStore)
+	if text, mixed, layout := w.ocrCapabilities(); ok && (!text || !mixed || !layout) {
+		w.wg.Go(func() {
+			w.reportWaitingJobs(jobCtx, func(ctx context.Context) (int64, error) {
+				return store.CountJobsWaitingForOCR(ctx, text, mixed, layout)
+			})
+		})
+	}
 }
+
+// waitingJobsStore counts the queued jobs that a worker with the given capabilities skips.
+type waitingJobsStore interface {
+	CountJobsWaitingForOCR(ctx context.Context, text, mixed, layout bool) (int64, error)
+}
+
+// reportWaitingJobs warns about the jobs that this worker skips, at the start and then at each
+// interval while there are any. Without it, nothing tells why their documents stay in processing.
+func (w *Worker) reportWaitingJobs(ctx context.Context, count func(context.Context) (int64, error)) {
+	ticker := time.NewTicker(waitingJobsInterval)
+	defer ticker.Stop()
+	for {
+		countCtx, cancel := context.WithTimeout(ctx, stateTimeout)
+		jobs, err := count(countCtx)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			slog.WarnContext(ctx, "count ingestion jobs that wait for OCR", "error", tracing.ErrorForTelemetry(ctx, err))
+		case jobs > 0:
+			slog.WarnContext(ctx, "ingestion jobs wait for a worker with OCR", "jobs", jobs)
+		}
+		select {
+		case <-w.stop:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func (w *Worker) loop(ctx context.Context) {
 	ticker := time.NewTicker(w.opts.PollInterval)
 	defer ticker.Stop()
@@ -317,13 +361,19 @@ func (w *Worker) loop(ctx context.Context) {
 	}
 }
 
+// ocrCapabilities tells which jobs the configured OCR can run: whole scans, mixed PDFs and layout PDFs.
+func (w *Worker) ocrCapabilities() (text, mixed, layout bool) {
+	_, mixed = w.opts.OCR.(pdfDetector)
+	_, layout = w.opts.OCR.(pdfAnalyzer)
+	return w.opts.OCR != nil, mixed, layout
+}
+
 func (w *Worker) claim(ctx context.Context) (*domain.Job, error) {
-	_, hasDetector := w.opts.OCR.(pdfDetector)
-	_, hasAnalyzer := w.opts.OCR.(pdfAnalyzer)
+	hasOCR, hasDetector, hasAnalyzer := w.ocrCapabilities()
 	if store, ok := w.store.(interface {
-		ClaimPDFProfilesForFixtureStore(context.Context, string, time.Duration, int, string, bool, bool) (*domain.Job, error)
+		ClaimPDFProfilesForFixtureStore(context.Context, string, time.Duration, int, string, bool, bool, bool) (*domain.Job, error)
 	}); ok {
-		return store.ClaimPDFProfilesForFixtureStore(ctx, w.opts.Owner, w.opts.Lease, w.opts.MaxAttempts, w.opts.FixtureVectorIdentity, hasDetector, hasAnalyzer)
+		return store.ClaimPDFProfilesForFixtureStore(ctx, w.opts.Owner, w.opts.Lease, w.opts.MaxAttempts, w.opts.FixtureVectorIdentity, hasOCR, hasDetector, hasAnalyzer)
 	}
 	if hasDetector {
 		if store, ok := w.store.(interface {

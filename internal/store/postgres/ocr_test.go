@@ -39,7 +39,7 @@ func TestOCRTextRequiresLiveLease(t *testing.T) {
 	req.Document.S3Key = &key
 	_, err := c.AcceptDocument(t.Context(), req)
 	require.NoError(t, err)
-	j, err := c.ClaimJob(t.Context(), "current", time.Minute, 5)
+	j, err := c.ClaimPDFJob(t.Context(), "current", time.Minute, 5)
 	require.NoError(t, err)
 	require.Equal(t, "ocr_pending", j.Document.TextSource)
 	stale := *j
