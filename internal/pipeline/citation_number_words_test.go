@@ -3,14 +3,13 @@ package pipeline
 import (
 	"fmt"
 	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -215,23 +214,14 @@ func spellSpanish(n int, feminine bool) string {
 
 var plainSpanish = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u")
 
-// TestNumberTablesAreReadOnce compares a table with one of four times the length. The
-// time grows about sixteen times if each number searches the rest of the table for a
-// word, and about four times if it does not.
+// TestNumberTablesAreReadOnce fails if each number of a table searches the rest of the
+// table for a word.
 func TestNumberTablesAreReadOnce(t *testing.T) {
-	fastest := func(numbers int) time.Duration {
-		excerpts := numberExcerpts(strings.Repeat("1 ", numbers))
-		best := time.Duration(math.MaxInt64)
-		for range 5 {
-			start := time.Now()
-			_, citations := VerifyCitations("It has 98 parts [1].", excerpts)
-			best = min(best, time.Since(start))
-			require.Equal(t, []string{"98"}, citations[0].UnmatchedNumbers)
-		}
-		return best
-	}
-	short, long := fastest(1<<13), fastest(1<<15)
-	require.Less(t, long, 9*short, "%v for the short table", short)
+	linear, short, long := testutil.GrowsLinearly(1<<13, func(numbers int) {
+		_, citations := VerifyCitations("It has 98 parts [1].", numberExcerpts(strings.Repeat("1 ", numbers)))
+		require.Equal(t, []string{"98"}, citations[0].UnmatchedNumbers)
+	})
+	require.True(t, linear, "%v, and %v for four times the numbers", short, long)
 }
 
 // TestNumberWordsHaveOneValue spells numbers in the usual ways; each excerpt
