@@ -98,7 +98,7 @@ Start the stack and wait until it is ready. The service listens only on `127.0.0
 docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
 ```
 
-Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect.
+Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect. Every [setting of the service](docs/configuration.md#environment-variables) is read under its name with that prefix, for example `QUARRY_QUERY_TIMEOUT` for `QUERY_TIMEOUT`; see [Local Compose stack](docs/deployment.md#local-compose-stack).
 
 Offline mode is the default. It checks the installation and gives sample answers, but it keeps vectors in memory, so after a restart documents still show as completed while queries find nothing.
 
@@ -108,7 +108,7 @@ If the service does not become healthy, or you change the database password late
 
 For a complete setup with chat and embeddings on this machine, see [Local Model Server](docs/deployment.md#local-model-server).
 
-To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker compose up --build -d`.
+To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker compose up --build -d`. The container publishes the port that `SERVER_PORT` names, 8081 when it is empty. For a file that a setting names, such as a routing profile, see [Files that Settings Name](docs/deployment.md#files-that-settings-name).
 
 ## Usage
 
