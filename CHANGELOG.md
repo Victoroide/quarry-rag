@@ -4,6 +4,33 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
+### Changed
+
+- `quarry_model_calls_total` has the results `throttled` (rate limit or overload) and `rejected` (the provider refused the request itself), for every purpose and provider. `result="failed"` counts fewer calls than before: queries that sum all results are unchanged, but an alert on `failed` alone no longer sees throttled or rejected calls.
+- `quarry_rerank_total` has a `cause` label, empty for `reranked`, and each series starts at zero when reranking is configured. A query on `result="fallback"` still matches; a rate of it without `sum` now returns one series for each cause.
+- Streamed answers need far less memory and database work, and a fast model finishes sooner. Text that arrives less than 50 ms after the last `delta` event is joined into the next one, so events are fewer and longer. The first text still goes out at once, and the evidence check still precedes every event.
+
+### Fixed
+
+- An embedding of the wrong length now fails with `got 3 dimensions, want 1024`, naming the configured and the received length, in place of `unexpected dimensions or response cardinality`. The status stays 500, because the setting is wrong, and ingestion keeps its retries.
+- An OpenAI-compatible server that reports a rate limit or an overloaded model in an error object inside a 200 chat answer, complete or streamed, now gets `upstream_throttled` (503, or an error event) like status 429, not `model_failed`. The code of the object decides, also as the number 429 or 503, and the type only without a code. Spent credit stays `model_failed`. No text of the provider reaches a message.
+- When an answer ends without text because the model refused or the provider filtered it, the log now names that, beside the output limit, for OpenAI-compatible servers and for Bedrock content filters and guardrails. The status stays `502` `synthesis`.
+- The warning of a reranking that kept the vector order now carries a `cause`: `status`, `invalid_response`, `incomplete`, `timeout`, `network` or `other`, also when identifiers are redacted.
+- `SYNTHESIS_CONTEXT_TOKENS` counts each Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese and Tibetan character as one token, not a quarter. Questions about such texts get fewer excerpts, whose size is much closer to the budget, and `context_tokens` is higher. A model can still count more. Other text is counted as before.
+- The `overlap` of a citation treats full-width letters and digits, and half-width kana, like the normal ones, so an answer with `30` for `３０` in the excerpt is no longer marked as unverified for that reason.
+- A query whose documents change while it runs now answers `503` with `Retry-After: 1` and the error code `evidence_changed`, instead of `500`. Send the query again, a few times at most. A stream ends with the same code. The server logs it at `INFO`, and the query metric has the outcome `evidence_changed`. In grants mode most of these changes still answer `403`.
+- A failed request to a model server (chat, embeddings or reranker) now ends its log line with the cause: `connection refused`, `host name lookup failed`, `TLS failure`, `timed out`, `connection closed by the server` or `network error`. Before, all read `openai: HTTP request failed`. No host, port or address is added. In grants mode the line keeps only the category of the error.
+- Every start writes one `WARN` line that begins with `database schema is newer than this server`, with `newest_applied_migration` and `newest_known_migration`, when the database was migrated by a newer release. The start goes on as before.
+- While the database cannot be reached, the ingestion workers write the first `claim ingestion job` error at once, then at most one line every 10 seconds for the whole server with the number of lines left out, and one line when a claim works. Before, each worker wrote one every second.
+- The fatal line for an unreachable database at the start reads `startup: postgres: ping: connection refused`. It repeated `postgres:` before.
+- The trace attribute `gen_ai.response.finish_reasons` holds a finish reason that is documented for the model servers, and `other` for any other text, also when identifiers are redacted.
+- The configuration guide has an alert rule for a model server that is away, and the API guide says that the probes do not call model servers.
+- With vectors in PostgreSQL, a delete now reserves the document before it removes the original file, as with Pinecone. Before, a database error between the two steps could leave a document without its file.
+- With vectors in PostgreSQL, two simultaneous deletes of the same document no longer end with 500. The second one gets 503 `busy` with `Retry-After: 5`.
+- With vectors in PostgreSQL, a delete that was cut short, because the server stopped or the bucket did not answer, is finished by the next delete of that document or the next server start. Until then, an upload with that document ID is refused with 409, and the same content without an ID is stored as a new document.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added
