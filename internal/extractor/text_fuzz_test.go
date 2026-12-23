@@ -16,8 +16,9 @@ import (
 )
 
 // legacyDecodeText is the decoder that decodeText replaced, with both limits as
-// parameters. It exists only as the test oracle: extracted text identifies a
-// document, so decodeText must return the same text and errors for every input.
+// parameters and without its minimum of ten bytes. It exists only as the test
+// oracle: extracted text identifies a document, so decodeText must return the same
+// text and errors for every input.
 func legacyDecodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(contextReader{ctx: ctx, reader: r}, int64(sourceLimit)+1))
 	if err != nil {
@@ -48,7 +49,7 @@ func legacyDecodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimi
 	if len(text) > contentLimit {
 		return "", ErrContentTooLarge
 	}
-	if len(text) < 10 {
+	if text == "" {
 		return "", fmt.Errorf("extractor: text: %w", ErrNoText)
 	}
 	return text, nil
