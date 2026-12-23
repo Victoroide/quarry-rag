@@ -22,18 +22,22 @@ import (
 var errNotVerified = errors.New("the target did not pass verification")
 
 type verifyReport struct {
-	Action       string           `json:"action"`
-	Generation   string           `json:"generation"`
-	ProfileHash  string           `json:"profile_hash"`
-	CorpusDigest string           `json:"corpus_digest"`
-	Passed       bool             `json:"passed"`
-	Recorded     bool             `json:"recorded"`
-	Failures     []string         `json:"failures"`
-	Expected     expectedCounts   `json:"expected"`
-	Coverage     coverageReport   `json:"coverage"`
-	Unexpected   unexpectedReport `json:"unexpected"`
-	Sample       sampleReport     `json:"sample"`
-	Reopened     int              `json:"reopened_documents,omitempty"`
+	Action       string   `json:"action"`
+	Generation   string   `json:"generation"`
+	ProfileHash  string   `json:"profile_hash"`
+	CorpusDigest string   `json:"corpus_digest"`
+	Passed       bool     `json:"passed"`
+	Recorded     bool     `json:"recorded"`
+	Failures     []string `json:"failures"`
+	// BaselineCompared is false when the old index was lost. The new one was
+	// then compared only with PostgreSQL and with itself.
+	BaselineCompared bool             `json:"baseline_compared"`
+	SourceLost       *sourceLoss      `json:"source_lost,omitempty"`
+	Expected         expectedCounts   `json:"expected"`
+	Coverage         coverageReport   `json:"coverage"`
+	Unexpected       unexpectedReport `json:"unexpected"`
+	Sample           sampleReport     `json:"sample"`
+	Reopened         int              `json:"reopened_documents,omitempty"`
 	// damaged lists the documents with missing, invalid or different records.
 	damaged []string
 }
@@ -75,6 +79,7 @@ type sampleReport struct {
 	MeanRecall      float64      `json:"mean_recall"`
 	HitRate         float64      `json:"self_hit_rate"`
 	ForbiddenHits   int          `json:"forbidden_hits"`
+	NotFoundChunks  []namedChunk `json:"chunks_not_found,omitempty"`
 	OwnerQueries    int          `json:"owner_queries,omitempty"`
 	OwnerMisses     int          `json:"owner_queries_without_hits,omitempty"`
 	P95Milliseconds float64      `json:"p95_ms"`
@@ -118,10 +123,12 @@ type sampleChunk struct {
 // verifier compares a staged target with PostgreSQL, the authority, and with the
 // current target, using only scoped queries.
 type verifier struct {
-	corpus          corpus
-	ledger          ledger
-	target          vectorReader
+	corpus corpus
+	ledger ledger
+	target vectorReader
+	// source is the baseline. It is nil only together with sourceLost.
 	source          vectorReader
+	sourceLost      *sourceLoss
 	generation      string
 	profile         domain.EmbeddingProfile
 	sourceProfile   domain.EmbeddingProfile
@@ -141,7 +148,7 @@ func (v *verifier) fail(rep *verifyReport, format string, args ...any) {
 }
 
 func (v *verifier) run(ctx context.Context) (verifyReport, error) {
-	rep := verifyReport{Action: string(actionVerify), Generation: v.generation, ProfileHash: v.profile.Hash(), Failures: []string{}}
+	rep := verifyReport{Action: string(actionVerify), Generation: v.generation, ProfileHash: v.profile.Hash(), Failures: []string{}, BaselineCompared: v.sourceLost == nil, SourceLost: v.sourceLost}
 	rep.Sample = sampleReport{Requested: v.opts.SampleSize, MinRecall: v.opts.MinRecall, MaxP95: v.opts.MaxP95.String(), TopK: v.opts.TopK, ScopeDocuments: v.opts.ScopeDocuments, SourceQueryOnly: v.sourceQueryOnly}
 	rep.Unexpected.Sample = []string{}
 	expected := map[string]scopeDoc{}
@@ -493,7 +500,7 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 	for _, c := range sorted {
 		q, ok := queries[c.id]
 		if !ok || q.TextHash != hex.EncodeToString(c.textHash[:]) ||
-			validVector(q.Source, v.sourceProfile.Dimensions) != nil || validVector(q.Target, v.profile.Dimensions) != nil {
+			v.sourceLost == nil && validVector(q.Source, v.sourceProfile.Dimensions) != nil || validVector(q.Target, v.profile.Dimensions) != nil {
 			rep.Sample.skip(c)
 			continue
 		}
@@ -509,9 +516,11 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		if err != nil {
 			return fmt.Errorf("query the target: %w", err)
 		}
-		sourceHits, err := v.source.QueryFiltered(ctx, q.Source, v.opts.TopK, filter)
-		if err != nil {
-			return fmt.Errorf("query the current target: %w", err)
+		var sourceHits []domain.ScoredChunk
+		if v.sourceLost == nil {
+			if sourceHits, err = v.source.QueryFiltered(ctx, q.Source, v.opts.TopK, filter); err != nil {
+				return fmt.Errorf("query the current target: %w", err)
+			}
 		}
 		allowed := map[string]struct{}{}
 		for _, id := range allow {
@@ -531,6 +540,7 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 			return true
 		}
 		inTarget := map[string]struct{}{}
+		equalText := false
 		for _, h := range targetHits {
 			key := hitKey(h.Chunk)
 			if !expectedHit(h.Chunk, key) {
@@ -538,6 +548,7 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 				continue
 			}
 			inTarget[key] = struct{}{}
+			equalText = equalText || sha256.Sum256([]byte(h.Chunk.Text)) == c.textHash
 		}
 		baseline := make(map[string]struct{}, len(sourceHits))
 		for _, h := range sourceHits {
@@ -549,7 +560,7 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 				baseline[key] = struct{}{}
 			}
 		}
-		if len(baseline) == 0 {
+		if v.sourceLost == nil && len(baseline) == 0 {
 			rep.Sample.skip(c)
 			continue
 		}
@@ -567,6 +578,13 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		}
 		if _, ok := inTarget[c.id]; ok {
 			hits++
+		} else if !equalText {
+			// Chunks with equal text have equal vectors, and more of them than
+			// -top-k can push each other out of the results.
+			rep.Sample.NotFoundChunks = nameChunk(rep.Sample.NotFoundChunks, c)
+		}
+		if v.sourceLost != nil {
+			continue
 		}
 		overlap := 0
 		for id := range baseline {
@@ -673,6 +691,8 @@ func (v *verifier) judge(rep *verifyReport) {
 	switch {
 	case rep.Expected.Chunks == 0:
 		v.fail(rep, "no chunks exist, so no acceptance sample can be drawn")
+	case v.sourceLost != nil && s.Queries < s.Requested:
+		v.fail(rep, "only %d of %d sample queries ran (%d unmeasurable)", s.Queries, s.Requested, s.Skipped)
 	case s.Queries == 0 || s.Queries < s.Requested:
 		v.fail(rep, "only %d of %d sample queries ran with a usable baseline (%d unmeasurable)", s.Queries, s.Requested, s.Skipped)
 	}
@@ -681,6 +701,9 @@ func (v *verifier) judge(rep *verifyReport) {
 	}
 	if s.OwnerMisses > 0 {
 		v.fail(rep, "%d of %d queries with the access of the document's tenant found nothing", s.OwnerMisses, s.OwnerQueries)
+	}
+	if v.sourceLost != nil && len(s.NotFoundChunks) > 0 {
+		v.fail(rep, "a query with the vector of a sampled chunk did not find that chunk; see sample.chunks_not_found, and verify again with a higher -top-k")
 	}
 	if s.Queries > 0 && s.MeanRecall < s.MinRecall {
 		v.fail(rep, "mean recall %.3f is below the declared %.3f", s.MeanRecall, s.MinRecall)
@@ -756,6 +779,12 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 	if err != nil {
 		return err
 	}
+	if opts.SourceLost {
+		in.sourceLost, err = d.proveSourceLoss(ctx, p.live, in.sourceHost, in.sourceProfile.Dimensions, in.row)
+		if err != nil {
+			return err
+		}
+	}
 	target, source, closeStores, err := d.openVerifyStores(ctx, p, in)
 	if err != nil {
 		return err
@@ -818,6 +847,8 @@ type verifyInputs struct {
 	sourceProfile   domain.EmbeddingProfile
 	sourceHost      string
 	sourceQueryOnly bool
+	// sourceLost is the proof that there is no baseline, or nil.
+	sourceLost *sourceLoss
 }
 
 // sameVerifyInputs reports whether b binds the same target, current target and profiles as a. It ignores the state and
@@ -886,12 +917,16 @@ func (d deps) verifyPreconditions(ctx context.Context, opts options, p targetPla
 	return verifyInputs{row: row, sourceProfile: *sourceProfile, sourceHost: sourceHost, sourceQueryOnly: sourceQueryOnly}, nil
 }
 
-// openVerifyStores opens the target and the current target the scan reads. The returned function closes both.
+// openVerifyStores opens the target and the current target the scan reads. The returned function closes both. The source
+// is nil if it is proven lost.
 func (d deps) openVerifyStores(ctx context.Context, p targetPlan, in verifyInputs) (target, source vectorReader, closeStores func(), err error) {
 	row := in.row
 	target, closeTarget, _, err := d.openBound(ctx, targetSpec{Store: row.Store, Target: row.Target, Generation: row.Name, Dimensions: row.Profile.Dimensions}, row.Host)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open the target: %w", err)
+	}
+	if in.sourceLost != nil {
+		return target, nil, closeTarget, nil
 	}
 	source, closeSource, _, err := d.openBound(ctx, targetSpec{Store: p.live.store, Target: p.live.target, Generation: p.live.generation, Dimensions: in.sourceProfile.Dimensions}, in.sourceHost)
 	if err != nil {
@@ -906,7 +941,7 @@ func (d deps) openVerifyStores(ctx context.Context, p targetPlan, in verifyInput
 // pgstore.ErrGenerationCommitUnconfirmed, may have been recorded.
 func (d deps) scanTarget(ctx context.Context, opts options, p targetPlan, in verifyInputs, target, source vectorReader, fence *pgstore.GenerationFence, frozenAt time.Time) (verifyReport, error) {
 	row := in.row
-	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: in.sourceProfile, sourceQueryOnly: in.sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
+	v := &verifier{corpus: d.pg, ledger: d.pg, target: target, source: source, sourceLost: in.sourceLost, generation: row.Name, sourceTagged: p.live.store == "pinecone", profile: row.Profile, sourceProfile: in.sourceProfile, sourceQueryOnly: in.sourceQueryOnly, taggedTarget: row.Store == "pinecone", opts: opts, now: time.Now}
 	rep, err := v.run(ctx)
 	if err != nil {
 		return verifyReport{}, err

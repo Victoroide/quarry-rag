@@ -25,6 +25,9 @@ type controlReport struct {
 	Quiesce          *pgstore.Quiesce `json:"quiesce,omitempty"`
 	Ready            *bool            `json:"ready,omitempty"`
 	Reasons          []string         `json:"reasons,omitempty"`
+	// BaselineCompared is set to false for an approval without a baseline.
+	BaselineCompared *bool       `json:"baseline_compared,omitempty"`
+	SourceLost       *sourceLoss `json:"source_lost,omitempty"`
 
 	HostedManifestCutover *pgstore.HostedManifestCutoverCounts `json:"hosted_manifest_cutover,omitempty"`
 	Settlement            *settlementReport                    `json:"settlement,omitempty"`
@@ -302,6 +305,21 @@ func (d deps) activate(ctx context.Context, opts options, out io.Writer) error {
 	digest, err := d.activationDigest(ctx, opts, &rep)
 	if err != nil {
 		return err
+	}
+	if rep.SourceLost, err = approvedSourceLoss(row); err != nil {
+		return err
+	}
+	if rep.SourceLost != nil {
+		rep.BaselineCompared = new(bool)
+		if len(rep.Reasons) == 0 {
+			reason, confirmErr := d.confirmSourceLoss(ctx, d.resolve(opts).live, row)
+			if confirmErr != nil {
+				return confirmErr
+			}
+			if reason != "" {
+				rep.Reasons = append(rep.Reasons, reason)
+			}
+		}
 	}
 	ready := len(rep.Reasons) == 0
 	rep.Ready = &ready

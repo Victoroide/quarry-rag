@@ -569,7 +569,7 @@ At most one mode flag may be passed, and every write requires `-apply`.
 
 #### Flags
 
-Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-sample-size`, `-min-recall`, `-max-p95`) have no defaults and must be declared for `-verify`.
+Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-sample-size`, `-min-recall`, `-max-p95`) have no defaults and must be declared for `-verify`, except `-min-recall` with `-source-lost`.
 
 | Flag | Default | Meaning and bounds |
 |---|---|---|
@@ -582,7 +582,7 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 | `-max-documents` | `1000` | Positive maximum documents scanned per run (including current checkpoints) and orphan cleanup limit. |
 | `-max-embed-calls` | `0` | Nonnegative maximum embedding provider calls; `0` forbids them. |
 | `-max-p95` | none | Positive maximum 95th-percentile target query latency; required for `-verify`. |
-| `-min-recall` | none | Minimum mean overlap with the current target's results (above `0`, at most `1`); required for `-verify`. |
+| `-min-recall` | none | Minimum mean overlap with the current target's results, above `0`, at most `1`. Required for `-verify`, refused with `-source-lost`. |
 | `-page` | `100` | Documents per source page, `1` to `1000`. |
 | `-profile` | none | Path to JSON embedding profile of target (or source with `-attest-source`). |
 | `-prune-after` | none | Continue frozen rollback target-key scan from `next_prune_after`; staging with `-apply` only. |
@@ -591,6 +591,7 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 | `-sample-size` | none | Deterministic matched-query sample count, `1` to `100000`; required for `-verify`. |
 | `-scope-documents` | `5` | Positive total documents per matched query's allowed scope (chunk's document plus others of its collection). |
 | `-settle-after` | none | Continue `-settle-writers` after reported `next_settle_after` position; supplied once. |
+| `-source-lost` | off | Verify without a baseline after the loss of the active Pinecone index; `-verify` only. See [Lost baseline](#lost-baseline). |
 | `-target-index` | none | Existing, ready cosine Pinecone index of the profile's dimension; required for `-target-store pinecone`. |
 | `-target-store` | `VECTOR_STORE` | Target store: `postgres` or `pinecone`. |
 | `-timeout` | `30m` | Positive maximum duration of the run. |
@@ -641,6 +642,16 @@ It then runs matched queries for a deterministic sample of `-sample-size` stored
 - **Chunks without a baseline**: `sample.skipped_chunks` names up to 20 sampled chunks that could not be compared, with their documents.
 - **Different space or unattested legacy target**: Run `-verify` without `-apply` to obtain `sample.chunk_ids`, `sample.source_profile_hash` and `profile_hash`. For an unknown legacy profile, run with live replicas' serving encoder settings (exact model revision and effective text settings); `sample.source_profile_query_only` marks a query-encoder hash while baseline still queries the bound live target and checkpoints must show all vectors recomputed.
 - **Query fixtures**: Embed each selected chunk's stored text independently with source query and target encoders into a JSON file passed to `-query-fixtures` (bounded by `-max-bytes`, no provider calls) containing `source_profile_hash`, `target_profile_hash` and `queries` keyed by chunk ID (`text_sha256` lowercase hex SHA-256 of stored text, numeric `source` and `target` embeddings). Regenerate fixtures if catch-up changes the sample.
+
+#### Lost baseline
+
+`-verify -source-lost` approves an index that was rebuilt after the active one was lost. The [backup guide](backup-restore.md#lost-index) gives the steps.
+
+- **Proof of the loss**: Pinecone answers `NOT_FOUND` for the recorded index name. The host must also show that the API key belongs to the recorded project, because the key of another project gets the same answer. An index of that name at another host, a timeout, a refused key, a rate limit, an error of a proxy, an index of another shape, or a host without the form `<index>-<project>.<domain>` proves nothing.
+- **Refusal**: If the recorded index can be opened or the loss is not proven, the command stops before it revokes an earlier approval or reads the target. `-activate` asks again before the switch.
+- **What is checked**: Everything except the comparison of results. Each sampled chunk is queried with its own vector from the new index and must be among the `-top-k` results, or a chunk with the same text must be; `sample.chunks_not_found` names up to 20 that were not. This finds an index that does not answer correctly, but not vectors of a wrong model.
+- **Record**: The report, the stored approval and the activation report contain `"baseline_compared":false` and the answer of Pinecone in `source_lost`.
+- **Limits**: The old and the new index must both be Pinecone indexes. `-min-recall` and `-query-fixtures` are refused, because they need the old index.
 
 #### Freeze and activation
 

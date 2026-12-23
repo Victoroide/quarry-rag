@@ -41,6 +41,9 @@ type options struct {
 
 	Verify, Freeze, Thaw, Activate, Attest, SettleWriters, CheckActive bool
 
+	// SourceLost lets -verify run without the baseline of the active index.
+	SourceLost bool
+
 	After         string
 	PruneAfter    string
 	SettleAfter   pgstore.WriterSettlementPosition
@@ -134,6 +137,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.DurationVar(&opts.Timeout, "timeout", 30*time.Minute, "maximum duration of the run")
 	flags.DurationVar(&opts.Quiesce, "quiesce", domain.WriteRequestTimeout, "settling time after the freeze before activation")
 	flags.IntVar(&opts.SampleSize, "sample-size", 0, "matched queries to run for acceptance")
+	flags.BoolVar(&opts.SourceLost, "source-lost", false, "verify without a baseline; only if Pinecone confirms that the active index is gone")
 	flags.StringVar(&opts.QueryFixtures, "query-fixtures", "", "path to independently computed vectors for different spaces or an unattested legacy source")
 	flags.IntVar(&opts.TopK, "top-k", 10, "results compared per matched query (1-100)")
 	flags.IntVar(&opts.ScopeDocuments, "scope-documents", 5, "documents in each query's allowed scope")
@@ -166,6 +170,9 @@ func (o options) validate(positional int, declared map[string]bool) error {
 	act := o.action()
 	if o.QueryFixtures != "" && act != actionVerify {
 		return errors.New("-query-fixtures applies only to -verify")
+	}
+	if o.SourceLost && act != actionVerify {
+		return errors.New("-source-lost applies only to -verify")
 	}
 	if (o.ConfirmTargetDrained != uuid.Nil || o.PruneAfter != "") && act != actionStage {
 		return errors.New("-confirm-target-drained and -prune-after apply only to staging with -apply")
@@ -257,7 +264,16 @@ func (o options) validateTarget() error {
 }
 
 func (o options) validateThresholds(declared map[string]bool) error {
-	for _, name := range []string{"sample-size", "min-recall", "max-p95"} {
+	required := []string{"sample-size", "min-recall", "max-p95"}
+	if o.SourceLost {
+		for _, name := range []string{"min-recall", "query-fixtures"} {
+			if declared[name] {
+				return fmt.Errorf("-%s compares with the old index, so it cannot be used with -source-lost", name)
+			}
+		}
+		required = []string{"sample-size", "max-p95"}
+	}
+	for _, name := range required {
 		if !declared[name] {
 			return fmt.Errorf("-%s must be declared before verification", name)
 		}
@@ -265,7 +281,7 @@ func (o options) validateThresholds(declared map[string]bool) error {
 	switch {
 	case o.SampleSize < 1 || o.SampleSize > 100000:
 		return errors.New("-sample-size must be between 1 and 100000")
-	case !(o.MinRecall > 0 && o.MinRecall <= 1):
+	case !o.SourceLost && !(o.MinRecall > 0 && o.MinRecall <= 1):
 		return errors.New("-min-recall must be above 0 and at most 1")
 	case o.MaxP95 <= 0:
 		return errors.New("-max-p95 must be positive")
