@@ -20,6 +20,10 @@ const (
 type recordingLedger struct {
 	ledger
 	begun, completed []string
+	// missing is what the ledger counts at the end of a run: the documents of
+	// the corpus that this fake never saw, such as those before a cursor.
+	missing    int
+	countError error
 }
 
 func (l *recordingLedger) GenerationCheckpoints(context.Context, string, []string) (map[string]pg.Checkpoint, error) {
@@ -42,6 +46,10 @@ func (l *recordingLedger) OrphanedGenerationDocuments(context.Context, string, i
 
 func (l *recordingLedger) HasOrphanedGenerationDocuments(context.Context, string) (bool, error) {
 	return false, nil
+}
+
+func (l *recordingLedger) CountMissingGenerationDocuments(context.Context, string) (int, error) {
+	return l.missing, l.countError
 }
 
 func incarnationSnapshot(doc docSpec) pg.DocumentSnapshot {
