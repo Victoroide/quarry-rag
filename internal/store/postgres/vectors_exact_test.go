@@ -306,10 +306,16 @@ func TestExactScope(t *testing.T) {
 		}))
 		require.NoError(t, c.DeleteDocument(t.Context(), domain.DocumentID(deletedDoc)))
 
-		got, report, qErr := v.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{DocumentIDs: []string{largeDoc}})
+		got, report, qErr := v.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{Collection: "big"})
 		require.NoError(t, qErr)
 		require.Equal(t, SearchStrategyHNSW, report.Strategy)
 		require.Equal(t, 11, report.Candidates)
+		require.Len(t, got, 5)
+
+		got, report, qErr = v.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{DocumentIDs: []string{largeDoc}})
+		require.NoError(t, qErr)
+		require.Equal(t, SearchStrategyExact, report.Strategy, "a list is exact above a lower setting")
+		require.Equal(t, 2000, report.Candidates)
 		require.Len(t, got, 5)
 
 		got, report, qErr = v.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{})
@@ -327,7 +333,7 @@ func TestExactScope(t *testing.T) {
 		require.NoError(t, qErr)
 		require.Equal(t, SearchStrategyExact, report.Strategy)
 		require.Equal(t, SearchStatusOK, report.Status)
-		require.Equal(t, 2, report.Candidates)
+		require.Equal(t, 52, report.Candidates, "a list is counted without the state of its documents")
 		require.Equal(t, []domain.ChunkID{"small-a-1", "small-a-2"}, []domain.ChunkID{got[0].Chunk.ID, got[1].Chunk.ID})
 
 		revokedIDs := []string{smallDocB, deletedDoc}
@@ -953,17 +959,22 @@ func TestExactScope(t *testing.T) {
 		hnswForcedStore, storeErr := NewVectorStore(t.Context(), hnswForcedClient, 3)
 		require.NoError(t, storeErr)
 
-		forcedRarePlan := explainFilter(hnswForcedStore, rareFilter)
-		require.Contains(t, forcedRarePlan, "idx_chunk_vectors_embedding")
-		gotForcedRare, rptForcedRare, qErr := hnswForcedStore.QueryFilteredDetailed(t.Context(), queryVec, 10, rareFilter)
-		require.NoError(t, qErr)
-		checkHNSWResults(t, gotForcedRare, rptForcedRare, rareDoc, "shared", 10, wantRare, 6, "hnsw forced-index rare", forcedRarePlan)
+		// The index would miss the listed chunks behind the distractors, so their
+		// search is exact without the setting too.
+		require.Contains(t, explainFilter(hnswForcedStore, rareFilter), "idx_chunk_vectors_embedding")
+		for _, store := range []*VectorStore{hnswForcedStore, hnswStore} {
+			gotListed, rptListed, listErr := store.QueryFilteredDetailed(t.Context(), queryVec, 10, rareFilter)
+			require.NoError(t, listErr)
+			require.Equal(t, SearchStrategyExact, rptListed.Strategy)
+			require.Equal(t, 6, rptListed.Candidates)
+			requireExactScoredParity(t, wantRare, gotListed)
+		}
 
-		defaultRarePlan := explainFilter(hnswStore, rareFilter)
-		gotApproxRare, rptApproxRare, qErr := hnswStore.QueryFilteredDetailed(t.Context(), queryVec, 10, rareFilter)
+		defaultMediumPlan := explainFilter(hnswStore, mediumFilter)
+		gotApprox, rptApprox, qErr := hnswStore.QueryFilteredDetailed(t.Context(), queryVec, 10, mediumFilter)
 		require.NoError(t, qErr)
-		require.False(t, rptApproxRare.Probed)
-		checkHNSWResults(t, gotApproxRare, rptApproxRare, rareDoc, "shared", 10, wantRare, 6, "hnsw default-planner rare", defaultRarePlan)
+		require.False(t, rptApprox.Probed)
+		checkHNSWResults(t, gotApprox, rptApprox, mediumDoc, "medium", 10, wantMedium, 10, "hnsw default-planner medium", defaultMediumPlan)
 
 		gotExactRare, rptExactRare, qErr := exactStore.QueryFilteredDetailed(t.Context(), queryVec, 10, rareFilter)
 		require.NoError(t, qErr)
@@ -974,7 +985,7 @@ func TestExactScope(t *testing.T) {
 		requireExactScoredParity(t, wantRare, gotExactRare)
 		require.Equal(t, 1.0, recallAtK(wantRare, gotExactRare, 6))
 
-		defaultMediumPlan := explainFilter(exactStore, mediumFilter)
+		defaultMediumPlan = explainFilter(exactStore, mediumFilter)
 		gotMedium, rptMedium, qErr := exactStore.QueryFilteredDetailed(t.Context(), queryVec, 10, mediumFilter)
 		require.NoError(t, qErr)
 		require.True(t, rptMedium.Probed)
@@ -1783,16 +1794,16 @@ func TestPgvectorReportsRankedVectorIdentity(t *testing.T) {
 			}
 			_, err := c.Pool.Exec(ctx, `INSERT INTO documents
  (id, incarnation, content, status, doc_type, collection, scoped_vectors, vector_attempt, vector_mutation_pending, vector_incarnation_required)
- VALUES ($1,$2,'Ranked record.','completed','report','ranked',$3,$4,$5,$6)`,
-				id, storedIncarnation, tc.scoped, tc.attempt, tc.pending, tc.required)
+ VALUES ($1,$2,'Ranked record.','completed','report',$7,$3,$4,$5,$6)`,
+				id, storedIncarnation, tc.scoped, tc.attempt, tc.pending, tc.required, tc.name)
 			require.NoError(t, err)
-			legacyMetadata := map[string]any{"doc_type": "report", "collection": "ranked", "kind": "body", "quality": "good"}
+			legacyMetadata := map[string]any{"doc_type": "report", "collection": tc.name, "kind": "body", "quality": "good"}
 			input := domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: domain.DocumentID(id), Text: "Ranked record.",
 				TokenCount: 2, Embedding: retrievalQuery, VectorIncarnation: uuid.NewString(), Metadata: legacyMetadata}
 			input.Metadata[domain.VectorRevisionKey] = uuid.NewString()
 			input.Metadata[domain.VectorAttemptKey] = uuid.NewString()
 			require.NoError(t, vs.Upsert(ctx, "", []domain.Chunk{input}))
-			wantMetadata := map[string]any{"doc_type": "report", "collection": "ranked", "kind": "body", "quality": "good"}
+			wantMetadata := map[string]any{"doc_type": "report", "collection": tc.name, "kind": "body", "quality": "good"}
 			wantVectorIncarnation := ""
 			if tc.required {
 				wantVectorIncarnation = incarnation
@@ -1805,7 +1816,7 @@ func TestPgvectorReportsRankedVectorIdentity(t *testing.T) {
 			for _, limit := range []int{0, 10} {
 				vs.exactScopeMax = limit
 				for _, k := range []int{0, 1} {
-					got, exact, err := vs.QueryFilteredWithExactness(ctx, retrievalQuery, k, domain.VectorFilter{Collection: "ranked", DocumentIDs: []string{id}})
+					got, exact, err := vs.QueryFilteredWithExactness(ctx, retrievalQuery, k, domain.VectorFilter{Collection: tc.name})
 					require.NoError(t, err)
 					require.Equal(t, limit > 0, exact)
 					require.Len(t, got, 1)
@@ -2219,4 +2230,176 @@ func applyPlannerSettings(t *testing.T, tx pgx.Tx, settings string) {
  ARRAY['enable_hashjoin','enable_mergejoin','enable_seqscan','jit','max_parallel_workers_per_gather','plan_cache_mode'],
  $1::text[]) s(name, value)`, strings.Fields(settings))
 	require.NoError(t, err)
+}
+
+// The server reuses one plan for every list from the sixth execution on, which
+// changes both the time and the hits of a repeated question.
+func TestListedDocumentSearchIsPlannedForItsOwnList(t *testing.T) {
+	c, _ := vectorDatabase(t)
+	kept, extra, moved := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	seedCompletedDocument(t, c, kept, "report", "team")
+	seedCompletedDocument(t, c, extra, "report", "other")
+	seedCompletedDocument(t, c, moved, "report", "other")
+	_, err := c.Pool.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
+ SELECT 'kept-'||i, $1::uuid, i, 'report', 'team', 'kept', 1, ('[1,'||($2::int-i+1)*0.0001||',0]')::vector FROM generate_series(1,$2::int) i
+ UNION ALL SELECT 'extra-1', $3::uuid, 1, 'report', 'other', 'extra', 1, '[1,0,0]'
+ UNION ALL SELECT 'moved-1', $4::uuid, 1, 'report', 'team', 'moved', 1, '[1,0,0]'`, kept, listedExactScopeMax, extra, moved)
+	require.NoError(t, err)
+	_, err = c.Pool.Exec(t.Context(), `ANALYZE chunk_vectors`)
+	require.NoError(t, err)
+	// The nearest chunk of the long document is stored last, so a search that
+	// ranks only some of its chunks misses it.
+	last := fmt.Sprintf("kept-%d", listedExactScopeMax)
+	mostlyUnknown := []string{kept}
+	for range listedExactScopeMax {
+		mostlyUnknown = append(mostlyUnknown, uuid.NewString())
+	}
+
+	for _, tc := range []struct {
+		name     string
+		limit    int
+		filter   domain.VectorFilter
+		strategy SearchStrategy
+		nearest  string
+	}{
+		{"up to the limit", 0, domain.VectorFilter{DocumentIDs: []string{kept}}, SearchStrategyExact, last},
+		{"above the limit", 0, domain.VectorFilter{DocumentIDs: []string{kept, extra}}, SearchStrategyHNSW, ""},
+		{"a longer list with few stored documents", 0, domain.VectorFilter{DocumentIDs: mostlyUnknown}, SearchStrategyExact, last},
+		{"above the limit, up to it by label", 0, domain.VectorFilter{DocumentIDs: []string{kept, extra}, Collection: "team"}, SearchStrategyExact, last},
+		{"a lower setting", 1, domain.VectorFilter{DocumentIDs: []string{kept}}, SearchStrategyExact, last},
+		{"a higher setting", listedExactScopeMax + 1, domain.VectorFilter{DocumentIDs: []string{kept, extra}}, SearchStrategyExact, "extra-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, tracer, session := singleConnection(t, c)
+			vectors := &VectorStore{client: client, dimensions: 3, table: "chunk_vectors", exactScopeMax: tc.limit}
+			backend, initial := session()
+			require.True(t, strings.HasSuffix(initial, " auto"), initial)
+			planned := strings.TrimSuffix(initial, "auto") + "force_custom_plan"
+			for range 10 {
+				tracer.statements = nil
+				chunks, report, searchErr := vectors.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, tc.filter)
+				require.NoError(t, searchErr)
+				require.NoError(t, tracer.err)
+				require.Len(t, chunks, 5)
+				require.Equal(t, tc.strategy, report.Strategy)
+				if tc.nearest != "" {
+					require.Equal(t, tc.nearest, string(chunks[0].Chunk.ID))
+				}
+				var searched int
+				for _, statement := range tracer.statements {
+					if strings.Contains(statement.sql, "chunk_vectors") {
+						require.Equal(t, planned, statement.settings, statement.sql)
+						searched++
+					}
+				}
+				require.Equal(t, 2, searched, "one count and one ranking")
+			}
+			var generic int64
+			require.NoError(t, client.Pool.QueryRow(t.Context(),
+				`SELECT sum(generic_plans) FROM pg_prepared_statements WHERE statement LIKE $1`, "%chunk_vectors%").Scan(&generic))
+			require.Zero(t, generic)
+			after, settings := session()
+			require.Equal(t, backend, after, "the searches must share the connection")
+			require.Equal(t, initial, settings, "the setting must end with the search")
+		})
+	}
+
+	// A label counts only when the document has it too, with both kinds of search.
+	vectors := &VectorStore{client: c, dimensions: 3, table: "chunk_vectors"}
+	for _, tc := range []struct {
+		name     string
+		ids      []string
+		strategy SearchStrategy
+		found    int
+	}{
+		{"label of the chunks only, up to the limit", []string{moved}, SearchStrategyExact, 0},
+		{"label of the chunks only, above the limit", []string{kept, moved}, SearchStrategyHNSW, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks, report, searchErr := vectors.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{DocumentIDs: tc.ids, Collection: "team"})
+			require.NoError(t, searchErr)
+			require.Equal(t, tc.strategy, report.Strategy)
+			require.Len(t, chunks, tc.found)
+			require.NotContains(t, documentIDs(chunks), moved)
+		})
+	}
+
+	_, err = c.Pool.Exec(t.Context(), `UPDATE documents SET status='deleting' WHERE id=$1`, kept)
+	require.NoError(t, err)
+	chunks, report, err := vectors.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{DocumentIDs: []string{kept, extra}})
+	require.NoError(t, err)
+	require.Equal(t, SearchStrategyHNSW, report.Strategy, "the count includes a document that is being deleted")
+	require.Equal(t, SearchStatusPartial, report.Status)
+	require.NotContains(t, documentIDs(chunks), kept)
+}
+
+// Only a list of documents needs a plan of its own and a count that no setting asked for.
+func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
+	f := newRetrievalFixture(t)
+	set := f.createSet(t, f.owner, "unchanged", f.own)
+	client, tracer, session := singleConnection(t, f.c)
+	vectors := &VectorStore{client: client, dimensions: 3, table: "chunk_vectors"}
+	_, initial := session()
+	owner := domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}
+	inSet := owner
+	inSet.DocumentSet = &domain.DocumentSetRef{ID: set.ID}
+	for name, filter := range map[string]domain.VectorFilter{
+		"everything":            {},
+		"type":                  {DocType: "guide"},
+		"collection":            {Collection: "team"},
+		"grants":                {Authorized: &owner},
+		"document set":          {Authorized: &inSet},
+		"grants and a document": {Authorized: &owner, DocumentIDs: []string{f.own}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tracer.statements = nil
+			_, report, err := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, filter)
+			require.NoError(t, err)
+			require.False(t, report.ProbeAttempted)
+			query, _, ok := searchSQL("chunk_vectors", "[1,0,0]", 10, filter, false)
+			require.True(t, ok)
+			var statements []string
+			for _, statement := range tracer.statements {
+				statements = append(statements, statement.sql)
+				require.Equal(t, initial, statement.settings, statement.sql)
+			}
+			require.Equal(t, []string{"begin read only", `SET LOCAL hnsw.iterative_scan = strict_order`, query, "rollback"}, statements)
+		})
+	}
+}
+
+// A search of listed documents looks at more chunks than the server's default,
+// never at fewer than the operator set, and leaves the session as it was.
+func TestListedDocumentSearchSettings(t *testing.T) {
+	c, _ := vectorDatabase(t)
+	client, _, session := singleConnection(t, c)
+	backend, _ := session()
+	const setting = `current_setting('hnsw.ef_search', true)`
+	for _, tc := range []struct {
+		name, before, want string
+	}{
+		{"before the extension is loaded", `SELECT 1`, "400"},
+		{"after an earlier search ended", `SELECT 1`, "400"},
+		{"with the default", `SELECT '[1,0,0]'::vector <=> '[1,0,0]'::vector`, "400"},
+		{"with a higher value of the server", `SET hnsw.ef_search = 800`, "800"},
+		{"with a lower value of the server", `SET hnsw.ef_search = 10`, "400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.Pool.Exec(t.Context(), tc.before)
+			require.NoError(t, err)
+			var before, after, inside, isolation, readOnly, scan string
+			require.NoError(t, client.Pool.QueryRow(t.Context(), `SELECT coalesce(`+setting+`, '')`).Scan(&before))
+			tx, err := client.Pool.BeginTx(t.Context(), pgx.TxOptions{BeginQuery: beginListedSearchSQL})
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			require.NoError(t, tx.QueryRow(t.Context(), `SELECT `+setting+`, current_setting('transaction_isolation'),
+ current_setting('transaction_read_only'), current_setting('hnsw.iterative_scan')`).Scan(&inside, &isolation, &readOnly, &scan))
+			require.NoError(t, tx.Rollback(t.Context()))
+			require.Equal(t, []string{tc.want, "repeatable read", "on", "strict_order"}, []string{inside, isolation, readOnly, scan})
+			require.NoError(t, client.Pool.QueryRow(t.Context(), `SELECT coalesce(`+setting+`, '')`).Scan(&after))
+			require.Equal(t, before, after)
+		})
+	}
+	after, _ := session()
+	require.Equal(t, backend, after, "the searches must share the connection")
 }
