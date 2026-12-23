@@ -4,6 +4,36 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-23
+
+### Documentation
+
+- The deployment guide asks for a grace period of `SHUTDOWN_DRAIN_DELAY + 60s` while the vector sweeper runs, 20 seconds more than before, and names the two cases that can need longer, and the shutdown sequence in the architecture guide lists the sweeper. The guide also gives the steps to change the database password of the local stack without losing documents, and says why the document of a killed server stays in `processing` until its lease ends.
+- The README says that offline mode ranks a passage first only for a query with its exact text, sends `$QUARRY_SERVICE_TOKEN` in the examples instead of `dev-token`, warns that `down -v` deletes every document, and uses `docker compose` in every command.
+- The API reference says that unknown routes and unsupported methods answer in plain text, and that an `include_` option applies only as a single `true`. The configuration guide says that the excerpt estimate counts each Chinese, Japanese and Korean character as one token, which a model can exceed.
+- The deployment guide has a section "Upgrades and Going Back": the order of an upgrade, the limits while old and new replicas run together, what is the same in every release since 0.3.0, and what to check before you start an older release.
+- The deployment guide says that releases before 0.5.0 ignore `SERVER_HOST` and listen on every interface, and that `docker-compose.yml` publishes port 8081 on every address of the host, while `docker-compose.local.yml` publishes it on loopback only.
+
+### Changed
+
+- The text of a `client.APIError` now ends with the extraction code and the request ID, and the text of a `client.StreamError` with the request ID, for example `503 overloaded: too many concurrent queries (request 0190…)`. A part is left out when the response had none or it is not a plain identifier. The earlier text stays at the start, so code that compares the whole text of an error must change. `quarry-mcp` shows the same texts.
+- A response that arrives and cannot be read, such as a 200 that is not JSON or a stream with another content type, returns the new `*client.ResponseError`. Its text ends with the status, the media type and the request ID, and never quotes a value of the body: for a value of the wrong type it names only the kind and the expected type. `quarry-mcp` shows it instead of `request failed`. `errors.Is` and `errors.As` reach the cause as before.
+- `quarry_get_document`, `quarry_delete_document` and the Go client methods that take a document ID refuse an empty ID before they send a request, with the new `client.ErrDocumentIDRequired`. The `max_chunks` description of `quarry_query` now says that a value above 100 is refused and that a value above the service maximum is capped.
+- A caller that leaves no longer makes an `ERROR` line. An abandoned query is logged at `INFO` as `query canceled by the caller`, for complete and streamed answers, and so is a read of the document list, a status or a file address. A stop of the service, an expired query time limit and a failed provider stay at `ERROR`.
+
+### Fixed
+
+- The MCP tool `quarry_query` refuses `null` for `allowed_document_ids` and an empty `document_set_id`. It used to leave them out of the request, which ran the query without that restriction. A client that sends one of these values has to omit the argument or send a list or a set ID. The HTTP API does not change.
+- An excerpt that is shortened to fit the token budget no longer ends inside a number, version or file name. Before, "2.5 mg" could reach the model as "2.", and the citation check then accepted the wrong number. Full stops such as `。` now also end a sentence. With the default selection, a later excerpt is left out if no sentence or line ends after at least 64 estimated tokens; a period inside a number or name no longer counts.
+- The lexical citation check compares the whole sentence with the excerpt. A decimal point, thousands separator, version, file name or common abbreviation no longer starts a new sentence, so `overlap` and `verified` can change. A marker after the final period, as in "The dose is 4.7 mg. [1]", now belongs to that sentence instead of giving an overlap of 0. The limit of 0.30 is unchanged.
+- Citation assessment leaves list items `unchecked` when the text before the list ends in a colon or question mark. Before, "The plan does not cover:" with the item "Dental care" was sent to the verifier as "Dental care", which could report a wrong answer as `supported`. Lists without such an introduction are assessed as before.
+- Both Compose files give the service 75 seconds to stop. Docker used to kill it after ten seconds, in the middle of a job or a request. A killed job kept its lease and waited for it to end, up to two minutes, before a server could continue, and every kill used one of the five attempts. The `docker run` example in the deployment guide sets `--stop-timeout 75`.
+- `docker-compose.yml` no longer has the obsolete `version` line, so Docker Compose stops warning about it.
+- `make reconcile` finds vectors of a deleted document whose ID a completed document uses again, and `-apply` deletes them. It selects them by their `document_revision` tag, and only while the document has no ingestion job and no pending vector change. Vectors without a valid tag stay. After an upgrade, a dry run can therefore list more vectors than before.
+- `make reconcile` prints its report also when a run stops with an error, and still exits nonzero. The new fields `deleted_vectors` and `deleted_namespaces` count what Pinecone acknowledged as deleted. `orphan_vectors` stays the number of selected vectors; after an error, a zero there does not mean that the index has none.
+- With Pinecone and `HOSTED_VECTOR_MANIFEST=false`, an ingestion attempt is logged and retried after the usual delay when PostgreSQL stores the success of a vector request too late. Before, nothing was logged, the job waited until its lease ended, and a last attempt was stored as `exceeded maximum attempts`. The late success does not count: a document from before the activation of tagged vectors ends as `failed`, as after a timeout. The architecture guide says how to recover it.
+- `make reindex` finds a document with a vector record that Pinecone cannot store before it embeds the document, so the document costs no embedding call in any run. The run goes on with the other documents, lists every such document in `oversized_documents`, leaves `complete` false and ends with an error, so the generation cannot be verified until the document is split or deleted.
+
 ## [0.5.2] - 2026-12-23
 
 ### Documentation
