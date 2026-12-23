@@ -79,6 +79,9 @@ type vectorIndex interface {
 type report struct {
 	OrphanVectors    int `json:"orphan_vectors"`
 	OrphanNamespaces int `json:"orphan_namespaces"`
+	// The deleted counts are the entries whose delete request was acknowledged.
+	DeletedVectors    int `json:"deleted_vectors"`
+	DeletedNamespaces int `json:"deleted_namespaces"`
 	// The skipped counts are the selected entries that the check before the deletion kept.
 	SkippedVectors      int      `json:"skipped_vectors,omitempty"`
 	SkippedNamespaces   int      `json:"skipped_namespaces,omitempty"`
@@ -90,6 +93,12 @@ type report struct {
 	SweptVectors        int      `json:"swept_vectors,omitempty"`
 	SweepError          string   `json:"sweep_error,omitempty"`
 	Sample              []string `json:"sample"`
+}
+
+func (r *report) addSweep(swept worker.SweepReport) {
+	r.SweptRevisions = swept.TasksCompleted
+	r.SweptVectors = swept.VectorsDeleted
+	r.SweepError = swept.LastError
 }
 
 func selectOrphanVectors(refs []vectorRef, states map[string]documentState, limit int) []string {
@@ -148,25 +157,27 @@ func currentOrphans(ctx context.Context, lookup documentLookup, refs []vectorRef
 	return selectOrphanVectors(refs, states, limit), nil
 }
 
-// deleteOrphans deletes the vectors that are still orphaned and returns their number.
+// deleteOrphans deletes the vectors that are still orphaned. It returns the number that
+// Pinecone acknowledged and the number that the check kept, also with an error that
+// comes later.
 //
 // The order is: read the tags, pause the admission, read the documents, delete by ID. A
 // vector without an attempt or a revision keeps its ID when its document is ingested
 // again, so no document may be accepted between the check and the answer.
-func deleteOrphans(ctx context.Context, idx vectorIndex, writers writerDeletes, lookup documentLookup, pause admissionPauser, ids []string, page int) (int, error) {
+func deleteOrphans(ctx context.Context, idx vectorIndex, writers writerDeletes, lookup documentLookup, pause admissionPauser, ids []string, page int) (deleted, kept int, err error) {
 	refs, err := readReferences(ctx, idx, ids, page)
 	if err != nil {
-		return 0, fmt.Errorf("check vectors before deleting them: %w", err)
+		return 0, 0, fmt.Errorf("check vectors before deleting them: %w", err)
 	}
 	if len(refs) == 0 {
-		return 0, nil
+		return 0, len(ids), nil
 	}
-	deleted := 0
 	err = pause(ctx, func(ctx context.Context) error {
 		orphans, checkErr := currentOrphans(ctx, lookup, refs, len(refs))
 		if checkErr != nil {
 			return fmt.Errorf("check documents before deleting vectors: %w", checkErr)
 		}
+		kept = len(ids) - len(orphans)
 		if len(orphans) == 0 {
 			return nil
 		}
@@ -176,7 +187,7 @@ func deleteOrphans(ctx context.Context, idx vectorIndex, writers writerDeletes, 
 		deleted = len(orphans)
 		return nil
 	})
-	return deleted, err
+	return deleted, kept, err
 }
 
 func selectOrphanNamespaces(counts map[string]uint32, states map[string]documentState, limit int) []string {
@@ -205,6 +216,7 @@ func selectOrphanNamespaces(counts map[string]uint32, states map[string]document
 	return selected
 }
 
+// reconcile returns with an error the report of what it did until then.
 func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, opts options, warnings io.Writer) (report, error) {
 	result := report{Sample: []string{}}
 	if opts.Limit <= 0 {
@@ -215,6 +227,10 @@ func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, dele
 		return result, fmt.Errorf("describe index statistics: %w", err)
 	}
 	ids, err := scanVectors(ctx, idx, lookup, opts, warnings)
+	result.OrphanVectors = len(ids)
+	for _, id := range ids[:min(len(ids), 20)] {
+		result.Sample = append(result.Sample, "vector:"+id)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -237,11 +253,7 @@ func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, dele
 		}
 	}
 	namespaces := selectOrphanNamespaces(counts, states, opts.Limit-len(ids))
-	result.OrphanVectors = len(ids)
 	result.OrphanNamespaces = len(namespaces)
-	for _, id := range ids[:min(len(ids), 20)] {
-		result.Sample = append(result.Sample, "vector:"+id)
-	}
 	for _, name := range namespaces[:min(len(namespaces), 20-len(result.Sample))] {
 		result.Sample = append(result.Sample, "namespace:"+name)
 	}
@@ -250,11 +262,12 @@ func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, dele
 	}
 	// The scan can take long, so its own check does not count here.
 	for batch := range slices.Chunk(ids, 1000) {
-		deleted, err := deleteOrphans(ctx, idx, writers, lookup, pause, batch, opts.Page)
+		deleted, kept, err := deleteOrphans(ctx, idx, writers, lookup, pause, batch, opts.Page)
+		result.DeletedVectors += deleted
+		result.SkippedVectors += kept
 		if err != nil {
 			return result, err
 		}
-		result.SkippedVectors += len(batch) - deleted
 	}
 	for _, name := range namespaces {
 		states, err := lookup(ctx, []string{name})
@@ -268,6 +281,7 @@ func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, dele
 		if err := deleteNamespace(ctx, name); err != nil {
 			return result, fmt.Errorf("delete orphaned namespace %q: %w", name, err)
 		}
+		result.DeletedNamespaces++
 	}
 	return result, nil
 }
@@ -296,6 +310,7 @@ func namespaceDeleter(writers writerDeletes, sdkDelete func(context.Context, str
 	}
 }
 
+// scanVectors returns with an error the vectors that it selected until then.
 func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, opts options, warnings io.Writer) ([]string, error) {
 	var selected []string
 	var token *string
@@ -303,7 +318,7 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 	for len(selected) < opts.Limit {
 		pageSize := min(opts.Page, opts.Limit-len(selected))
 		if pageSize < 1 || pageSize > 1000 {
-			return nil, fmt.Errorf("vector listing page size must be between 1 and 1000")
+			return selected, fmt.Errorf("vector listing page size must be between 1 and 1000")
 		}
 		page := uint32(pageSize)
 		res, err := idx.ListVectors(ctx, &pinecone.ListVectorsRequest{Limit: &page, PaginationToken: token})
@@ -314,7 +329,7 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 				}
 				return nil, nil
 			}
-			return nil, fmt.Errorf("list vectors: %w", err)
+			return selected, fmt.Errorf("list vectors: %w", err)
 		}
 		var ids []string
 		for _, id := range res.VectorIds {
@@ -325,11 +340,11 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 		if len(ids) > 0 {
 			refs, fetchErr := fetchReferences(ctx, idx, ids)
 			if fetchErr != nil {
-				return nil, fetchErr
+				return selected, fetchErr
 			}
 			orphans, orphanErr := currentOrphans(ctx, lookup, refs, opts.Limit-len(selected))
 			if orphanErr != nil {
-				return nil, orphanErr
+				return selected, orphanErr
 			}
 			selected = append(selected, orphans...)
 		}
@@ -338,7 +353,7 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 			break
 		}
 		if seen[*token] {
-			return nil, fmt.Errorf("vector listing repeated a pagination token")
+			return selected, fmt.Errorf("vector listing repeated a pagination token")
 		}
 		seen[*token] = true
 	}
@@ -398,7 +413,8 @@ type sweepSettings struct {
 // reconcileRevisions sweeps retired revisions when applying, then scans for
 // legacy orphans and reports both. Residue and a deferred provider failure are
 // outcomes of the sweep and appear in the report. Only a failure that aborts the
-// sweep, such as a claim or database error, stops the run.
+// sweep, such as a claim or database error, stops the run, and the report then has what
+// was done until then.
 func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker domain.VectorPresenceChecker, idx vectorIndex,
 	writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, opts options, settings sweepSettings, warnings io.Writer) (report, error) {
 	var swept worker.SweepReport
@@ -415,7 +431,9 @@ func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker
 		var sweepErr error
 		swept, sweepErr = sweeper.SweepOnce(ctx)
 		if sweepErr != nil && !isUndefinedTable(sweepErr) {
-			return report{Sample: []string{}}, sweepErr
+			stopped := report{Sample: []string{}}
+			stopped.addSweep(swept)
+			return stopped, sweepErr
 		}
 	}
 	scanOpts := opts
@@ -423,12 +441,10 @@ func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker
 		scanOpts.Limit = max(opts.Limit-swept.VectorsDeleted, 0)
 	}
 	result, err := reconcile(ctx, idx, writers, deleteNamespace, lookup, pause, scanOpts, warnings)
+	result.addSweep(swept)
 	if err != nil {
 		return result, err
 	}
-	result.SweptRevisions = swept.TasksCompleted
-	result.SweptVectors = swept.VectorsDeleted
-	result.SweepError = swept.LastError
 	cleanups, listErr := store.ListPendingVectorCleanups(ctx, opts.Limit)
 	if listErr != nil {
 		if isUndefinedTable(listErr) {

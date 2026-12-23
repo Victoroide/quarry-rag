@@ -365,10 +365,10 @@ make reconcile
 make reconcile ARGS="-limit=10000 -page=100"
 ```
 
-Output JSON reports `orphan_vectors`, `orphan_namespaces` and up to 20 sample IDs prefixed with `vector:`, `namespace:` or `retired:`. Vector counts cover the default namespace:
+Output JSON reports `orphan_vectors`, `orphan_namespaces`, the `deleted_vectors` and `deleted_namespaces` whose delete request Pinecone acknowledged, and up to 20 sample IDs prefixed with `vector:`, `namespace:` or `retired:`. Vector counts cover the default namespace:
 
 - **Selected**: Vectors with missing/invalid `doc_id`, missing document row, or `failed` document with no `ingest_jobs` row; for a completed document without an `ingest_jobs` row or a pending vector change, vectors of an earlier ingestion attempt (`vector_attempt` tag) and of a deleted document that had the same ID (`document_revision` tag); and UUID-named legacy namespaces with no document row (other namespace names are ignored).
-- **Preserved**: Retryable failures, processing documents, and vectors tagged with an active, writing or cleanup-tracked `revision_id` are preserved until revision cleanup finishes. This holds even if the document row was deleted or reused. When an ID is used again, vectors with neither a valid `document_revision` nor a `revision_id` tag stay, because nothing shows which document they belong to.
+- **Preserved**: Retryable failures, processing documents, and vectors tagged with an active, writing or cleanup-tracked `revision_id` are preserved until revision cleanup finishes. This holds even if the document row was deleted or reused. When an ID is used again, vectors with neither a valid `document_revision` nor a `revision_id` tag stay, even if their `document_incarnation` tag names the deleted document.
 - **Retired revisions**: Reported as `retired_revisions` and `retired_vectors` (`retired:` samples). Revisions with post-delete verification residue count in `unresolved_revisions` and `unresolved_vectors` (recorded IDs). With `-apply`, `swept_revisions` and `swept_vectors` report completed cleanups and `sweep_error` carries the last deferred residue or provider failure without stopping the orphan scan or hiding the report; claim or database failures exit nonzero.
 
 Bounds and fetch behavior:
@@ -389,7 +389,7 @@ From the check of the documents to the answer of Pinecone, uploads wait, because
 
 The command does not queue for its turn: when a [writer freeze](deployment.md#changing-models-or-vector-stores), another applied run or many uploads leave none for 5 seconds, it stops. Run it again after the freeze or with fewer uploads; it selects the vectors that remain. A delete request without an answer after 5 seconds also stops it. Pinecone can still carry out such a request later, so keep ingestion paused until a new dry run no longer selects these vectors.
 
-A read or delete error stops further deletions and exits nonzero while keeping earlier deletions. Rerun the dry run after convergence to verify remaining selections.
+A read or delete error stops further deletions and exits nonzero while keeping earlier deletions. A run that stops this way prints the report of what it did until then, so after an error `"orphan_vectors":0` does not mean that the index has none. Selected entries that are neither deleted nor skipped were not reached, or Pinecone did not acknowledge their request, which it can still carry out. Rerun the dry run after convergence to verify remaining selections.
 
 ### Superseded Bare Vectors (`scripts/reconcile`)
 
