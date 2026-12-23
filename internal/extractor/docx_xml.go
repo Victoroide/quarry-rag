@@ -292,31 +292,37 @@ func isDOCXRun(name xml.Name) bool {
 	return name.Local == "r" && (isDOCXWordNamespace(name.Space) || isDOCXMathNamespace(name.Space))
 }
 
-// docxParagraph is an open paragraph. Its digits stay apart when an argument
-// set off the baseline, such as a numerator or a script, lies between them. A
-// paragraph that continues one whose mark was deleted starts with the tail of
-// that text, so the same rule applies across the joined mark. align is the
-// vertical alignment of its last visible text. style and number are the paragraph
-// style and the numbering properties set on the paragraph itself.
+// docxParagraph is an open paragraph. gap is what the next visible text must stay
+// apart from, such as a numerator or a script before it. A paragraph that continues
+// one whose mark was deleted starts with the tail of that text, so the same rule
+// applies across the joined mark. align is the vertical alignment of its last visible
+// text. style and number are the paragraph style and the numbering properties set on
+// the paragraph itself.
 type docxParagraph struct {
-	text       *strings.Builder
-	joinNext   bool
-	cell       docxCell
-	splitDigit bool
-	flow       int
-	carry      docxTail
-	align      wordAlign
-	style      string
-	number     docxNumberProperties
-	mark       docxRunState // Of the paragraph mark.
+	text     *strings.Builder
+	joinNext bool
+	cell     docxCell
+	gap      docxGap
+	flow     int
+	carry    docxTail
+	align    wordAlign
+	style    string
+	number   docxNumberProperties
+	mark     docxRunState // Of the paragraph mark.
+	// insertions are the parentheses of equations, and spaces before them, that text
+	// does not hold yet. enclosed is the end of the last part in them, and joins are
+	// the places where text follows a part without a space.
+	insertions []int
+	enclosed   int
+	joins      []docxJoin
 }
 
 // docxTail is what a paragraph inherits from the text it continues: the last
-// rune written, whether the next visible text must keep its digits apart, and
-// the alignment of the last visible text.
+// rune written, what the next visible text must stay apart from, and the
+// alignment of the last visible text.
 type docxTail struct {
 	last  rune
-	split bool
+	gap   docxGap
 	align wordAlign
 }
 
@@ -324,6 +330,9 @@ type docxTail struct {
 func (paragraph *docxParagraph) last() rune {
 	if paragraph.text.Len() == 0 {
 		return paragraph.carry.last
+	}
+	if paragraph.enclosed == paragraph.text.Len() {
+		return ')'
 	}
 	last, _ := utf8.DecodeLastRuneInString(paragraph.text.String())
 	return last
@@ -338,10 +347,12 @@ func (paragraph *docxParagraph) alignment() wordAlign {
 	return paragraph.align
 }
 
-// splitting reports whether the next visible text must keep its digits apart
-// from the preceding ones.
-func (paragraph *docxParagraph) splitting() bool {
-	return paragraph.splitDigit || paragraph.text.Len() == 0 && paragraph.carry.split
+// openGap returns what must stay apart from the next visible text.
+func (paragraph *docxParagraph) openGap() docxGap {
+	if paragraph.text.Len() == 0 {
+		return max(paragraph.gap, paragraph.carry.gap)
+	}
+	return paragraph.gap
 }
 
 type docxStoryParser struct {
@@ -363,6 +374,7 @@ type docxStoryParser struct {
 	math           [maxDOCXXMLDepth]docxMathFrame
 	mathPending    [maxDOCXXMLDepth]docxMathMark
 	mathPendings   int
+	mathPart       int // The depth of the innermost open argument, or zero.
 	deletions      int
 	// styleHides and styleFonts hold, at each depth, whether the style of the
 	// enclosing paragraph hides text and its fonts, runs the state of the open run,
@@ -407,14 +419,24 @@ func (run docxRunState) isHidden() bool {
 
 // docxMathFrame is the state of one open math element. A structure records
 // whether an argument has started and one has written text, the deletions seen
-// before it, its fraction type, and the delimiter and n-ary characters read
-// from its properties. A set character of zero writes nothing.
+// before it, its fraction type, which arguments are hidden, and the delimiter and
+// n-ary characters read from its properties. A set character of zero writes nothing.
+// An argument also records its paragraph, its text and the depth of the argument
+// around it, and a structure what its arguments were: how many had text, the first
+// and the second one, whether it wrote scripts, and whether the subscript is a count.
 type docxMathFrame struct {
-	argument, opened, written      bool
-	deletions                      int
-	noBar                          bool
-	beg, sep, end, chr             rune
-	begSet, sepSet, endSet, chrSet bool
+	argument, opened, written        bool
+	deletions                        int
+	noBar, hideDeg, hideSub, hideSup bool
+	hideBase, zeroWidth              bool // Of a phantom.
+	beg, sep, end, chr               rune
+	begSet, sepSet, endSet, chrSet   bool
+
+	paragraph, outer, parts   int
+	part, lead, rest          docxMathPart
+	sub, sup, count, operator bool
+	degreeOpen                bool   // No radicand has followed it yet.
+	accent                    string // The superscript, if it is a degree sign or holds only primes.
 }
 
 // docxMathMark is the separator or character that precedes the text of the
@@ -426,6 +448,7 @@ type docxMathMark struct {
 	separator        string
 	character        rune
 	spaceAfterWord   bool
+	begins           bool // Its structure starts with it.
 }
 
 func (p *docxPackage) readStory(ctx context.Context, name, root, label string, refs *docxStoryReferences, text *docxText, capture bool) error {
@@ -530,21 +553,33 @@ func (p *docxStoryParser) shownText(run int, text []byte) ([]byte, error) {
 // writeText writes the text of the run at index run. Visible text is preceded by
 // the marks and spaces that its position needs.
 func (p *docxStoryParser) writeText(run int, text []byte) error {
-	if len(bytes.TrimSpace(text)) > 0 {
+	paragraph := &p.paragraphs[len(p.paragraphs)-1]
+	visible := bytes.TrimSpace(text)
+	if p.openMathPart() != nil {
+		visible = bytes.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || isDOCXMathInvisible(r) })
+	}
+	if len(visible) > 0 {
 		if err := p.writeMathMarks(); err != nil {
 			return err
 		}
+		marked := paragraph.text.Len()
 		if err := p.alignText(run, text); err != nil {
 			return err
 		}
-		if err := p.separateDigits(text); err != nil {
+		if err := p.separateText(text, false); err != nil {
 			return err
+		}
+		if part := p.openMathPart(); part != nil {
+			part.addText([]byte(paragraph.text.String()[marked:]))
 		}
 	}
 	if err := p.text.addBytes(len(text)); err != nil {
 		return err
 	}
-	_, _ = p.paragraphs[len(p.paragraphs)-1].text.Write(text)
+	if part := p.openMathPart(); part != nil {
+		part.addText(text)
+	}
+	_, _ = paragraph.text.Write(text)
 	return nil
 }
 
@@ -552,13 +587,14 @@ func (p *docxStoryParser) finishParagraph(flowDepth int) error {
 	index := len(p.paragraphs) - 1
 	paragraph := p.paragraphs[index]
 	p.paragraphs = p.paragraphs[:index]
-	tail := docxTail{last: paragraph.last(), split: paragraph.splitting(), align: paragraph.alignment()}
+	paragraph.writeInsertions()
+	tail := docxTail{last: paragraph.last(), gap: paragraph.openGap(), align: paragraph.alignment()}
 	if joined, ok := p.joins[flowDepth]; ok {
 		joined.text.WriteString(paragraph.text.String())
 		paragraph.text, paragraph.cell = joined.text, joined.cell
 	}
 	if paragraph.joinNext {
-		paragraph.carry, paragraph.splitDigit = tail, false
+		paragraph.carry, paragraph.gap = tail, docxGapNone
 		if p.joins == nil {
 			p.joins = make(map[int]docxParagraph)
 		}
@@ -724,6 +760,14 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	if isDOCXMathNamespace(element.Name.Space) {
 		p.math[depth-1] = docxMathFrame{}
 		if p.capture && len(p.paragraphs) > 0 {
+			if p.math[depth-2].hides(p.elements[depth-2].Local, element.Name.Local) {
+				p.skipDepth, p.skipDeleted = depth, true
+				if frame := &p.math[depth-2]; frame.hideBase && !frame.zeroWidth {
+					// Word leaves the place of a phantom blank.
+					p.paragraphs[len(p.paragraphs)-1].widenGap(docxGapWords)
+				}
+				return nil
+			}
 			p.startMath(element, depth)
 		}
 		return nil
@@ -859,7 +903,7 @@ func (p *docxStoryParser) startMath(element xml.StartElement, depth int) {
 			p.textDepth = depth
 		}
 		return
-	case "type", "begChr", "sepChr", "endChr", "chr":
+	case "type", "degHide", "subHide", "supHide", "show", "zeroWid", "begChr", "sepChr", "endChr", "chr":
 		if isDOCXMathNamespace(p.elements[depth-3].Space) {
 			p.math[depth-3].setProperty(parent.Local, element)
 		}
@@ -877,14 +921,16 @@ func (p *docxStoryParser) startMath(element xml.StartElement, depth int) {
 		structure.opened = true
 		switch parent.Local {
 		case "d":
-			p.addMathMark(docxMathMark{depth: depth - 1, character: docxMathCharacter(structure.beg, structure.begSet, '(')})
+			p.addMathMark(docxMathMark{depth: depth - 1, character: docxMathCharacter(structure.beg, structure.begSet, '('), begins: true})
 		case "nary":
-			p.addMathMark(docxMathMark{depth: depth - 1, character: docxMathCharacter(structure.chr, structure.chrSet, '∫')})
+			p.addMathMark(docxMathMark{depth: depth - 1, character: docxMathCharacter(structure.chr, structure.chrSet, '∫'), begins: true})
 		}
 	}
-	p.math[depth-1].argument = true
+	frame := &p.math[depth-1]
+	frame.argument, frame.paragraph, frame.outer = true, len(p.paragraphs), p.mathPart
+	p.mathPart = depth
 	if docxMathOffBaseline(parent.Local, element.Name.Local) {
-		p.paragraphs[len(p.paragraphs)-1].splitDigit = true
+		p.paragraphs[len(p.paragraphs)-1].widenGap(docxGapDigits)
 	}
 	mark := structure.mark(parent.Local, element.Name.Local)
 	mark.depth = depth
@@ -897,21 +943,30 @@ func (p *docxStoryParser) endMath(name string, depth int) error {
 	frame := &p.math[depth-1]
 	pending := p.mathPendings > 0 && p.mathPending[p.mathPendings-1].depth == depth
 	if frame.argument {
+		if frame.opened { // A matrix row.
+			if err := p.endMathStructure(name, frame); err != nil {
+				return err
+			}
+		}
+		p.mathPart = frame.outer
 		if pending {
 			p.mathPendings--
 		} else {
 			p.math[depth-2].written = true
+			if err := p.endMathPart(name, depth); err != nil {
+				return err
+			}
 			if docxMathOffBaseline(p.elements[depth-2].Local, name) {
-				p.paragraphs[len(p.paragraphs)-1].splitDigit = true
+				p.paragraphs[len(p.paragraphs)-1].widenGap(docxGapDigits)
 			}
 		}
 		return nil
 	}
-	if !frame.opened || name != "d" && name != "nary" {
+	if !frame.opened {
 		return nil
 	}
 	if pending {
-		if p.deletions != frame.deletions {
+		if p.deletions != frame.deletions || !frame.shows(name) {
 			p.mathPendings--
 			return nil
 		}
@@ -920,9 +975,14 @@ func (p *docxStoryParser) endMath(name string, depth int) error {
 		}
 	}
 	if name == "d" {
-		return p.writeMathRune(docxMathCharacter(frame.end, frame.endSet, ')'))
+		if docxMathCharacter(frame.end, frame.endSet, ')') != 0 {
+			p.paragraphs[len(p.paragraphs)-1].gap = docxGapNone
+		}
+		if err := p.writeMathRune(docxMathCharacter(frame.end, frame.endSet, ')')); err != nil {
+			return err
+		}
 	}
-	return nil
+	return p.endMathStructure(name, frame)
 }
 
 // docxMathOffBaseline reports whether an argument is displayed above, below or
@@ -935,25 +995,6 @@ func docxMathOffBaseline(structure, argument string) bool {
 		return structure == "rad" || structure == "mr" || structure == "eqArr"
 	}
 	return false
-}
-
-// separateDigits writes a space where text set off the baseline would
-// otherwise join two numbers, as in 1 1/2 or log_2 8.
-func (p *docxStoryParser) separateDigits(next []byte) error {
-	paragraph := &p.paragraphs[len(p.paragraphs)-1]
-	if !paragraph.splitting() {
-		return nil
-	}
-	last := paragraph.last()
-	paragraph.splitDigit, paragraph.carry.split = false, false
-	first, _ := utf8.DecodeRune(next)
-	if !unicode.IsDigit(last) || !unicode.IsDigit(first) {
-		return nil
-	}
-	if err := p.text.addBytes(1); err != nil {
-		return err
-	}
-	return paragraph.text.WriteByte(' ')
 }
 
 // docxAlignment maps a vertAlign value. Any other value is the baseline.
@@ -984,7 +1025,7 @@ func (p *docxStoryParser) alignText(run int, next []byte) error {
 		return nil
 	}
 	last := paragraph.last()
-	paragraph.splitDigit = true
+	paragraph.widenGap(docxGapDigits)
 	first, _ := utf8.DecodeRune(next)
 	mark := scriptMark(align, last, first)
 	if mark == 0 {
@@ -1000,6 +1041,7 @@ func (frame *docxMathFrame) setProperty(properties string, element xml.StartElem
 	value := docxAttr(element, "val", isDOCXMathNamespace)
 	// Only the first rune counts, and only when it is visible.
 	character, _ := utf8.DecodeRuneInString(value)
+	on := value != "0" && value != "false" && value != "off"
 	if character == utf8.RuneError || character == ' ' || !unicode.IsPrint(character) {
 		character = 0
 	}
@@ -1007,6 +1049,10 @@ func (frame *docxMathFrame) setProperty(properties string, element xml.StartElem
 	case "fPr":
 		if element.Name.Local == "type" {
 			frame.noBar = value == "noBar"
+		}
+	case "radPr":
+		if element.Name.Local == "degHide" {
+			frame.hideDeg = on
 		}
 	case "dPr":
 		switch element.Name.Local {
@@ -1017,35 +1063,65 @@ func (frame *docxMathFrame) setProperty(properties string, element xml.StartElem
 		case "endChr":
 			frame.end, frame.endSet = character, true
 		}
+	case "phantPr":
+		switch element.Name.Local {
+		case "show":
+			frame.hideBase = !on
+		case "zeroWid":
+			frame.zeroWidth = on
+		}
 	case "naryPr":
-		if element.Name.Local == "chr" {
+		switch element.Name.Local {
+		case "chr":
 			frame.chr, frame.chrSet = character, true
+		case "subHide":
+			frame.hideSub = on
+		case "supHide":
+			frame.hideSup = on
 		}
 	}
 }
 
-// mark returns what precedes an argument of the structure. Scripts and
+// hides reports whether Word keeps the argument of the structure but does not show it.
+func (frame *docxMathFrame) hides(structure, argument string) bool {
+	switch structure {
+	case "rad":
+		return argument == "deg" && frame.hideDeg
+	case "nary":
+		return argument == "sub" && frame.hideSub || argument == "sup" && frame.hideSup
+	case "phant":
+		return argument == "e" && frame.hideBase
+	}
+	return false
+}
+
+// mark returns what precedes an argument of the structure. Scripts, degrees and
 // radicands have a prefix. Other separators stand between arguments with text.
-// A numerator and a degree start after a space when a word or number precedes
-// them, as function names do.
+// A numerator starts after a space when a word or number precedes it, as function
+// names do.
 func (frame *docxMathFrame) mark(structure, argument string) docxMathMark {
-	if argument == "num" || argument == "deg" {
+	if argument == "num" {
 		return docxMathMark{spaceAfterWord: true}
 	}
 	switch structure {
 	case "sSup", "sSub", "sSubSup", "sPre", "nary":
 		switch argument {
 		case "sub":
-			return docxMathMark{separator: "_"}
+			return docxMathMark{separator: "_", begins: structure == "sPre"}
 		case "sup":
-			return docxMathMark{separator: "^"}
+			return docxMathMark{separator: "^", begins: structure == "sPre" && !frame.written}
 		}
 		if structure != "nary" {
 			return docxMathMark{}
 		}
 	case "rad":
-		if argument == "e" {
-			return docxMathMark{separator: "√"}
+		switch {
+		case argument == "deg":
+			return docxMathMark{separator: "√_", begins: true}
+		case argument == "e" && frame.degreeOpen:
+			return docxMathMark{} // A space follows the degree.
+		case argument == "e":
+			return docxMathMark{separator: "√", begins: true}
 		}
 		return docxMathMark{}
 	case "func":
@@ -1084,8 +1160,11 @@ func (p *docxStoryParser) addMathMark(mark docxMathMark) {
 	p.mathPendings++
 }
 
-// dropMathMarks removes the marks of skipped elements at or below depth.
+// dropMathMarks removes the marks and arguments of skipped elements at or below depth.
 func (p *docxStoryParser) dropMathMarks(depth int) {
+	for p.mathPart >= depth {
+		p.mathPart = p.math[p.mathPart-1].outer
+	}
 	for p.mathPendings > 0 && p.mathPending[p.mathPendings-1].depth >= depth {
 		p.mathPendings--
 	}
@@ -1098,18 +1177,30 @@ func (p *docxStoryParser) writeMathMarks() error {
 	for first > 0 && p.mathPending[first-1].paragraph == len(p.paragraphs) {
 		first--
 	}
+	paragraph := &p.paragraphs[len(p.paragraphs)-1]
 	for _, mark := range p.mathPending[first:p.mathPendings] {
 		separator := mark.separator
 		if mark.spaceAfterWord {
-			last := p.paragraphs[len(p.paragraphs)-1].last()
+			last := paragraph.lastVisible()
 			if unicode.IsLetter(last) || unicode.IsDigit(last) {
 				separator = " "
 			}
 		}
-		if err := p.text.addBytes(len(separator)); err != nil {
+		if err := p.separateText([]byte(separator), mark.begins); err != nil {
 			return err
 		}
-		_, _ = p.paragraphs[len(p.paragraphs)-1].text.WriteString(separator)
+		if separator != "^" { // It counts when its argument ends and keeps it.
+			if err := p.text.addBytes(len(separator)); err != nil {
+				return err
+			}
+		}
+		_, _ = paragraph.text.WriteString(separator)
+		p.math[mark.depth-1].part.start = paragraph.text.Len()
+		if mark.character != 0 {
+			if err := p.separateText([]byte(string(mark.character)), mark.begins); err != nil {
+				return err
+			}
+		}
 		if err := p.writeMathRune(mark.character); err != nil {
 			return err
 		}

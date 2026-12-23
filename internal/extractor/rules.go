@@ -7,7 +7,7 @@ package extractor
 var rulesVersions = map[FileType]int{
 	FileTypeText: 1,
 	FileTypePDF:  1,
-	FileTypeDOCX: 2,
+	FileTypeDOCX: 3,
 	FileTypeDOC:  2,
 }
 

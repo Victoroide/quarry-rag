@@ -86,7 +86,7 @@ func TestDOCXEquationStructureSeparators(t *testing.T) {
 		{"subscript", element("sSub", element("e", r("H")), element("sub", r("2"))) + r("O"), "H_2O"},
 		{"subscript and superscript", element("sSubSup", element("e", r("x")), element("sub", r("i")), element("sup", r("2"))), "x_i^2"},
 		{"leading scripts", element("sPre", element("sub", r("6")), element("sup", r("14")), element("e", r("C"))), "_6^14C"},
-		{"radical with degree", element("rad", element("deg", r("3")), element("e", r("x+1"))), "3√x+1"},
+		{"radical with degree", element("rad", element("deg", r("3")), element("e", r("x+1"))), "√_3 (x+1)"},
 		{"radical with hidden degree", element("rad", `<m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/>`, element("e", r("2"))), "√2"},
 		{"matrix", element("m", element("mr", element("e", r("1")), element("e", r("2"))), element("mr", element("e", r("3")), element("e", r("4")))), "1 2; 3 4"},
 		{"equation array", element("eqArr", element("e", r("x=1")), element("e", r("y=2"))), "x=1; y=2"},
@@ -98,14 +98,14 @@ func TestDOCXEquationStructureSeparators(t *testing.T) {
 		{"replacement character delimiter", element("d", `<m:dPr><m:begChr m:val="&#xFFFD;"/></m:dPr>`, element("e", r("a"))), "a)"},
 		{"nested delimiters", element("d", element("e", element("d", `<m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr>`, element("e", r("a"))), r("+b"))), "([a]+b)"},
 		{"default operator", integral(""), "∫_0^1 f dx"},
-		{"operator character", element("nary", `<m:naryPr><m:chr m:val="∑"/></m:naryPr>`, element("sub", r("k=0")), element("sup", r("n")), element("e", r("x"))), "∑_k=0^n x"},
+		{"operator character", element("nary", `<m:naryPr><m:chr m:val="∑"/></m:naryPr>`, element("sub", r("k=0")), element("sup", r("n")), element("e", r("x"))), "∑_(k=0)^n x"},
 		{"operator without a value", integral(`<m:naryPr><m:chr/></m:naryPr>`), "_0^1 f dx"},
 		{"function after a digit", r("2") + function("sin"), "2 sin θ"},
 		{"function after an operator", r("+") + function("cos"), "+cos θ"},
 		{"lower limit", element("limLow", element("e", r("lim")), element("lim", r("n→∞"))), "lim n→∞"},
 		{"accent", element("acc", "<m:accPr><m:chr m:val=\"\u0302\"/></m:accPr>", element("e", r("x"))), "x"},
-		{"quadratic formula", docxQuadraticXML, "x=-b±√b^2-4ac/2a"},
-		{"binomial theorem", docxBinomialXML, "(x+a)^n=∑_k=0^n (n k)x^ka^n-k"},
+		{"quadratic formula", docxQuadraticXML, "x=(-b±√(b^2-4ac))/(2a)"},
+		{"binomial theorem", docxBinomialXML, "(x+a)^n=∑_(k=0)^n (n k)x^k a^(n-k)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const prefix = "Formula text: "
@@ -126,7 +126,7 @@ func TestDOCXEquationKeepsDigitsOfNeighborsApart(t *testing.T) {
 	}
 	for _, tt := range []struct{ name, math, want string }{
 		{"number before a fraction", r("1") + fraction(r("1"), r("2")), "1 1/2"},
-		{"number before a root with a degree", r("2") + element("rad", element("deg", r("3")), element("e", r("5"))), "2 3√5"},
+		{"number before a root with a degree", r("2") + element("rad", element("deg", r("3")), element("e", r("5"))), "2√_3 5"},
 		{"subscript before a number", script("sSub", r("log"), "sub", r("2")) + r("8"), "log_2 8"},
 		{"two powers", script("sSup", r("2"), "sup", r("3")) + script("sSup", r("3"), "sup", r("2")), "2^3 3^2"},
 		{"two fractions", fraction(r("1"), r("2")) + fraction(r("1"), r("3")), "1/2 1/3"},
@@ -143,7 +143,7 @@ func TestDOCXEquationKeepsDigitsOfNeighborsApart(t *testing.T) {
 		{"runs after a script", script("sSup", r("x"), "sup", r("2")) + r("+1") + r("5"), "x^2+15"},
 		{"script base after a number", r("2") + script("sSup", r("1"), "sup", r("3")), "21^3"},
 		{"subscript before a letter", script("sSub", r("H"), "sub", r("2")) + r("O"), "H_2O"},
-		{"fraction before a letter", fraction(r("1"), r("2")) + r("x"), "1/2x"},
+		{"fraction before a letter", fraction(r("1"), r("2")) + r("x"), "1/2 x"},
 		{"fraction before an operator", fraction(r("1"), r("2")) + r("+3"), "1/2+3"},
 		{"digits of another script", fraction(r("1"), r("2")) + r("٣"), "1/2 ٣"},
 	} {
@@ -192,7 +192,7 @@ func TestDOCXEquationKeepsDigitsApartAcrossDeletedParagraphMarks(t *testing.T) {
 		{"script before a short joined paragraph", joined(square, joined(text("3")), paragraph(text("4"))), "x^2 34"},
 		{"script before a moved paragraph mark", `<w:p>` + moved + square + `</w:p>` + paragraph(text("3 apples")), "x^2 3 apples"},
 		{"adjacent numbers", joined(text("1"), paragraph(text("5"))), "15"},
-		{"script before a letter", joined(square, paragraph(text("y"))), "x^2y"},
+		{"script before a letter", joined(square, paragraph(text("y"))), "x^2 y"},
 		{"script and plain runs", joined(square, paragraph(text("+1")+text("5"))), "x^2+15"},
 		{"later cell", docxTableXML(docxRowXML(docxCellXML(joined(text("1"))), docxCellXML(paragraph(fraction)))), "1\t1/2"},
 		{"text box between the paragraphs", joined(text("1"), `<w:p><w:r><w:drawing><w:txbxContent>`+docxtest.Paragraph("Box")+`</w:txbxContent></w:drawing></w:r>`+fraction+`</w:p>`), "1\n\nBox\n\n1/2"},
@@ -260,7 +260,7 @@ func TestDOCXEquationsFollowRevisionAndStoryRules(t *testing.T) {
 			r("gone") + `</m:e></m:d></w:del>` + r("kept") + `</m:oMath></w:p>`, "Formula text: kept"},
 		{"equations in table cells", docxTableXML(docxRowXML(
 			docxCellXML(`<w:p><m:oMath>`+docxEquationXML+`</m:oMath></w:p>`), docxCellXML(`<w:p><m:oMath>`+docxQuadraticXML+`</m:oMath></w:p>`))),
-			"E=mc^2\tx=-b±√b^2-4ac/2a"},
+			"E=mc^2\tx=(-b±√(b^2-4ac))/(2a)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := extractDOCXMathBody(t, tt.body)
@@ -319,7 +319,7 @@ func TestDOCXEquationOperandsWithoutTextHaveNoSeparator(t *testing.T) {
 		{"function argument", element("func", operand("fName", "sin"), operand("e", "")) + r("=1"), "sin=1"},
 		{"blank run", element("sSup", operand("e", "c"), element("sup", `<m:r><m:t xml:space="preserve"> </m:t></m:r>`)) + r("=1"), "c =1"},
 		{"nested empty scripts", element("sSup", operand("e", "c"), element("sup", element("sSub", operand("e", ""), operand("sub", "")))), "c"},
-		{"nested script text", element("sSup", operand("e", "c"), element("sup", element("sSub", operand("e", ""), operand("sub", "2")))), "c^_2"},
+		{"nested script text", element("sSup", operand("e", "c"), element("sup", element("sSub", operand("e", ""), operand("sub", "2")))), "c^(_2)"},
 		{"non-breaking hyphen", element("sSup", operand("e", "c"), element("sup", `<m:r><w:noBreakHyphen/></m:r>`)), "c^-"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -348,7 +348,7 @@ func TestDOCXDeletedEquationStructuresWriteNothing(t *testing.T) {
 		{"limLow", []string{"e", "lim"}, []string{"kept", "kept"}},
 		{"limUpp", []string{"e", "lim"}, []string{"kept", "kept"}},
 		{"nary", []string{"sub", "sup", "e"}, []string{"∫_kept", "∫^kept", "∫kept"}},
-		{"rad", []string{"deg", "e"}, []string{"kept", "√kept"}},
+		{"rad", []string{"deg", "e"}, []string{"√_kept", "√kept"}},
 		{"d", []string{"e", "e"}, []string{"(kept)", "(kept)"}},
 		{"eqArr", []string{"e", "e"}, []string{"kept", "kept"}},
 		{"func", []string{"fName", "e"}, []string{"kept", "kept"}},
