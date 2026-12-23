@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"go.opentelemetry.io/otel"
@@ -22,7 +25,7 @@ func Setup(ctx context.Context, cfg config.TracingConfig, version string) (func(
 		return func(context.Context) error { return nil }, nil
 	}
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-		var exportErr langSmithExportError
+		var exportErr exportStatusError
 		if errors.As(err, &exportErr) {
 			slog.Warn("trace export failed", "http.response.status_code", exportErr.status)
 			return
@@ -38,7 +41,7 @@ func Setup(ctx context.Context, cfg config.TracingConfig, version string) (func(
 	var exporters []sdktrace.SpanExporter
 	var destinations []string
 	if cfg.Exporter == "otlp" {
-		exporter, exportErr := otlptracehttp.New(ctx)
+		exporter, exportErr := otlptracehttp.New(ctx, otlptracehttp.WithProxy(exportProxy))
 		if exportErr != nil {
 			return nil, fmt.Errorf("tracing: OTLP exporter initialization failed")
 		}
@@ -71,4 +74,27 @@ func Setup(ctx context.Context, cfg config.TracingConfig, version string) (func(
 		}
 		return err
 	}, nil
+}
+
+// exportStatusError is a failed export with the HTTP status that explains it.
+type exportStatusError struct {
+	error
+	status int
+}
+
+func (e exportStatusError) Unwrap() error { return e.error }
+
+// exportProxy keeps a generic export on its configured host and on HTTPS: any
+// other redirect is a failed export and is logged with its status. The library
+// asks for the proxy before it connects to a new address. An HTTP client of our
+// own would switch off its certificate and timeout variables.
+func exportProxy(r *http.Request) (*url.URL, error) {
+	if r.Response != nil {
+		from := r.Response.Request.URL
+		leavesHTTPS := from.Scheme == "https" && r.URL.Scheme != "https"
+		if leavesHTTPS || !strings.EqualFold(r.URL.Hostname(), from.Hostname()) {
+			return nil, exportStatusError{errors.New("tracing: export redirected to another address"), r.Response.StatusCode}
+		}
+	}
+	return http.ProxyFromEnvironment(r)
 }
