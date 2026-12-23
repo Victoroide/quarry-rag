@@ -12,10 +12,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// maxExactInteger is the largest magnitude below which every integer has an
+// exact float64 representation.
+const maxExactInteger = 1 << 53
+
+// fractionalArgumentMessage is the whole answer to a fractional value for the
+// integer argument name.
+func fractionalArgumentMessage(name string) string {
+	return `validating "arguments": validating root: validating /properties/` + name + `: type: value has a fractional part, want "integer"`
+}
+
 // assertNoGoTypeNames fails when a tool result exposes Go decoding details.
 func assertNoGoTypeNames(t *testing.T, text string) {
 	t.Helper()
 	assert.NotContains(t, text, "main.")
+	assert.NotContains(t, text, "mcptools.")
 	assert.NotContains(t, text, "Go struct")
 	assert.NotContains(t, text, "of type int")
 	assert.NotContains(t, text, "cannot unmarshal")

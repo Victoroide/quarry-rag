@@ -30,6 +30,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const mcpDeleteID = "00000000-0000-4000-8000-000000000001"
+
+// queryOutput holds the fields of a quarry_query result that the tests read.
+type queryOutput struct {
+	Answer           string            `json:"answer"`
+	FinishReason     string            `json:"finish_reason"`
+	CountMethod      string            `json:"count_method"`
+	ModelInputTokens int               `json:"model_input_tokens"`
+	TokenUsage       client.TokenUsage `json:"token_usage"`
+	Chunks           []struct {
+		DocID      string `json:"doc_id"`
+		ChunkIndex int    `json:"chunk_index"`
+		Text       string `json:"text"`
+	} `json:"chunks"`
+	Citations []client.CitationResponse `json:"citations"`
+}
+
 func stdioPipes(t *testing.T) (input, output, logs *os.File) {
 	t.Helper()
 	inR, inW, err := os.Pipe()
@@ -172,6 +189,11 @@ func connectServer(t *testing.T, cfg config) *mcp.ClientSession {
 	t.Helper()
 	s, err := newServer(cfg)
 	require.NoError(t, err)
+	return connect(t, s)
+}
+
+func connect(t *testing.T, s *mcp.Server) *mcp.ClientSession {
+	t.Helper()
 	ct, st := mcp.NewInMemoryTransports()
 	ss, err := s.Connect(t.Context(), st, nil)
 	require.NoError(t, err)

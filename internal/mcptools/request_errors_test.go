@@ -1,4 +1,4 @@
-package main
+package mcptools
 
 import (
 	"encoding/json"
@@ -79,7 +79,7 @@ func TestEmptyDocumentIDIsRefusedWithoutARequest(t *testing.T) {
 }
 
 func TestQueryToolMaxChunksDescriptionAgreesWithTheSchema(t *testing.T) {
-	cs, _, _ := newArgumentTestServer(t)
+	cs, _ := newArgumentTestServer(t)
 	listed, err := cs.ListTools(t.Context(), nil)
 	require.NoError(t, err)
 	for _, tool := range listed.Tools {

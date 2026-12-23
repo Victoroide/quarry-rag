@@ -1,6 +1,6 @@
 {
   "Width": 840,
-  "Height": 1068,
+  "Height": 1056,
   "Nodes": {
     "client": {
       "X": 444,
@@ -54,217 +54,223 @@
       "X": 52,
       "Y": 108,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/api/handler": {
       "X": 76,
-      "Y": 134,
+      "Y": 133,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/api/middleware": {
       "X": 76,
-      "Y": 160,
+      "Y": 158,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/awsconf": {
       "X": 52,
-      "Y": 186,
+      "Y": 183,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/chunker": {
       "X": 52,
-      "Y": 212,
+      "Y": 208,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/citationsupport": {
       "X": 52,
-      "Y": 238,
+      "Y": 233,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/cleanup": {
       "X": 52,
-      "Y": 264,
+      "Y": 258,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/config": {
       "X": 52,
-      "Y": 290,
+      "Y": 283,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/credential": {
       "X": 52,
-      "Y": 316,
+      "Y": 308,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/domain": {
       "X": 52,
-      "Y": 342,
+      "Y": 333,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/embedder": {
       "X": 52,
-      "Y": 368,
+      "Y": 358,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/embeddinginput": {
       "X": 52,
-      "Y": 394,
+      "Y": 383,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/evaluation": {
       "X": 52,
-      "Y": 420,
+      "Y": 408,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/extractor": {
       "X": 52,
-      "Y": 446,
+      "Y": 433,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/llm": {
       "X": 52,
-      "Y": 472,
+      "Y": 458,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/logctx": {
       "X": 52,
-      "Y": 498,
+      "Y": 483,
       "W": 344,
-      "H": 26
+      "H": 25
+    },
+    "internal/mcptools": {
+      "X": 52,
+      "Y": 508,
+      "W": 344,
+      "H": 25
     },
     "internal/metrics": {
       "X": 52,
-      "Y": 524,
+      "Y": 533,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/ocr": {
       "X": 52,
-      "Y": 550,
+      "Y": 558,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/pipeline": {
       "X": 52,
-      "Y": 576,
+      "Y": 583,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/retriever": {
       "X": 52,
-      "Y": 602,
+      "Y": 608,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/store": {
       "X": 52,
-      "Y": 628,
+      "Y": 633,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/store/memory": {
       "X": 76,
-      "Y": 654,
+      "Y": 658,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/store/pinecone": {
       "X": 76,
-      "Y": 680,
+      "Y": 683,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/store/postgres": {
       "X": 76,
-      "Y": 706,
+      "Y": 708,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/store/s3": {
       "X": 76,
-      "Y": 732,
+      "Y": 733,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/subjectauth": {
       "X": 52,
       "Y": 758,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/testutil": {
       "X": 52,
-      "Y": 784,
+      "Y": 783,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/testutil/docxtest": {
       "X": 76,
-      "Y": 810,
+      "Y": 808,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/testutil/grantse2e": {
       "X": 76,
-      "Y": 836,
+      "Y": 833,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/testutil/pgtest": {
       "X": 76,
-      "Y": 862,
+      "Y": 858,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/testutil/pineconetest": {
       "X": 76,
-      "Y": 888,
+      "Y": 883,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/testutil/rulestest": {
       "X": 76,
-      "Y": 914,
+      "Y": 908,
       "W": 320,
-      "H": 26
+      "H": 25
     },
     "internal/textutil": {
       "X": 52,
-      "Y": 940,
+      "Y": 933,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/tracing": {
       "X": 52,
-      "Y": 966,
+      "Y": 958,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/wordprocessingml": {
       "X": 52,
-      "Y": 992,
+      "Y": 983,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "internal/worker": {
       "X": 52,
-      "Y": 1018,
+      "Y": 1008,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts": {
       "X": 444,
@@ -276,119 +282,119 @@
       "X": 468,
       "Y": 428,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/cleanup": {
       "X": 468,
-      "Y": 454,
+      "Y": 453,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/document-sets": {
       "X": 468,
-      "Y": 480,
+      "Y": 478,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/evidenceeval": {
       "X": 468,
-      "Y": 506,
+      "Y": 503,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/fuzz": {
       "X": 468,
-      "Y": 532,
+      "Y": 528,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/grant-catalog": {
       "X": 468,
-      "Y": 558,
+      "Y": 553,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/langeval": {
       "X": 468,
-      "Y": 584,
+      "Y": 578,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/postgres-durability": {
       "X": 468,
-      "Y": 610,
+      "Y": 603,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/reconcile": {
       "X": 468,
-      "Y": 636,
+      "Y": 628,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/reindex": {
       "X": 468,
-      "Y": 662,
+      "Y": 653,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/simulate": {
       "X": 468,
-      "Y": 688,
+      "Y": 678,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "scripts/validate": {
       "X": 468,
-      "Y": 714,
+      "Y": 703,
       "W": 344,
-      "H": 26
+      "H": 25
     },
     "test": {
       "X": 444,
-      "Y": 772,
+      "Y": 760,
       "W": 368,
       "H": 30
     },
     "test/integration": {
       "X": 468,
-      "Y": 802,
+      "Y": 790,
       "W": 344,
       "H": 30
     },
     "test/smoke": {
       "X": 468,
-      "Y": 832,
+      "Y": 820,
       "W": 344,
       "H": 30
     },
     "test/unit": {
       "X": 468,
-      "Y": 862,
+      "Y": 850,
       "W": 344,
       "H": 30
     },
     "tools": {
       "X": 444,
-      "Y": 924,
+      "Y": 912,
       "W": 368,
       "H": 30
     },
     "tools/diagrams": {
       "X": 468,
-      "Y": 954,
+      "Y": 942,
       "W": 344,
       "H": 30
     },
     "tools/diagrams/fonts": {
       "X": 492,
-      "Y": 984,
+      "Y": 972,
       "W": 320,
       "H": 30
     },
     "tools/imagecheck": {
       "X": 468,
-      "Y": 1014,
+      "Y": 1002,
       "W": 344,
       "H": 30
     }
@@ -400,7 +406,7 @@
         "X": 16,
         "Y": 72,
         "W": 392,
-        "H": 980
+        "H": 968
       }
     },
     {
@@ -436,14 +442,14 @@
         "X": 432,
         "Y": 392,
         "W": 392,
-        "H": 356
+        "H": 344
       }
     },
     {
       "Title": "",
       "Box": {
         "X": 432,
-        "Y": 764,
+        "Y": 752,
         "W": 392,
         "H": 136
       }
@@ -452,7 +458,7 @@
       "Title": "",
       "Box": {
         "X": 432,
-        "Y": 916,
+        "Y": 904,
         "W": 392,
         "H": 136
       }

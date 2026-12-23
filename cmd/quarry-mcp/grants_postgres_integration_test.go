@@ -57,7 +57,7 @@ func TestMCPStdioGrantsThroughPostgres(t *testing.T) {
 				require.ElementsMatch(t, toolNames, names)
 			}
 
-			text := textInput{Content: textContent, Collection: grantse2e.Collection}
+			text := map[string]any{"content": textContent, "collection": grantse2e.Collection}
 			file := fileInput{Path: filePath, Collection: grantse2e.Collection, DocType: grantse2e.FileType}
 			textAccepted := toolOutput[client.IngestResponse](t, owner.tool(t, toolNames[0], text))
 			fileAccepted := toolOutput[client.IngestResponse](t, owner.tool(t, toolNames[1], file))
@@ -73,21 +73,21 @@ func TestMCPStdioGrantsThroughPostgres(t *testing.T) {
 				requireToolError(t, forbidden.tool(t, input.tool, input.args), "403 forbidden: access denied")
 			}
 
-			list := listInput{Limit: 20}
-			requireStdioPage(t, toolOutput[listOutput](t, owner.tool(t, toolNames[2], list)),
+			list := map[string]any{"limit": 20}
+			requireStdioPage(t, toolOutput[client.DocumentPage](t, owner.tool(t, toolNames[2], list)),
 				docs.First.ID, docs.Second.ID, docs.Text.ID, textDoc.ID, fileDoc.ID)
-			requireStdioPage(t, toolOutput[listOutput](t, forbidden.tool(t, toolNames[2], list)))
+			requireStdioPage(t, toolOutput[client.DocumentPage](t, forbidden.tool(t, toolNames[2], list)))
 
-			get := getDocumentInput{documentInput: documentInput{DocumentID: fileDoc.ID}}
+			get := map[string]any{"document_id": fileDoc.ID}
 			got := toolOutput[client.DocumentSummary](t, owner.tool(t, toolNames[3], get))
 			require.Equal(t, fileDoc.ID, got.ID)
 			require.Equal(t, "completed", got.Status)
 			requireToolError(t, forbidden.tool(t, toolNames[3], get), "404 not_found: document not found")
-			foreign := getDocumentInput{documentInput: documentInput{DocumentID: docs.Foreign.ID}}
+			foreign := map[string]any{"document_id": docs.Foreign.ID}
 			requireToolError(t, owner.tool(t, toolNames[3], foreign), "404 not_found: document not found")
 
-			query := queryInput{Query: grantse2e.Prompt, Mode: "global",
-				AnswerMode: client.AnswerModeEvidence, AllowedDocumentIDs: []string{fileDoc.ID, docs.Foreign.ID}}
+			query := map[string]any{"query": grantse2e.Prompt, "mode": "global",
+				"answer_mode": client.AnswerModeEvidence, "allowed_document_ids": []string{fileDoc.ID, docs.Foreign.ID}}
 			gotQuery := toolOutput[queryOutput](t, owner.tool(t, toolNames[4], query))
 			require.Equal(t, client.FinishReasonEvidenceOnly, gotQuery.FinishReason)
 			require.Len(t, gotQuery.Chunks, 1)
@@ -95,13 +95,13 @@ func TestMCPStdioGrantsThroughPostgres(t *testing.T) {
 			require.Equal(t, fileText, gotQuery.Chunks[0].Text)
 			require.Empty(t, toolOutput[queryOutput](t, forbidden.tool(t, toolNames[4], query)).Chunks)
 
-			del := deleteInput{documentInput: documentInput{DocumentID: fileDoc.ID}, Incarnation: &fileDoc.Incarnation}
+			del := map[string]any{"document_id": fileDoc.ID, "incarnation": fileDoc.Incarnation}
 			requireToolError(t, forbidden.tool(t, toolNames[5], del), "404 not_found: document not found")
 			f.Grant(t, f.Other, true, false, fileDoc)
-			requireStdioPage(t, toolOutput[listOutput](t, forbidden.tool(t, toolNames[2], list)), fileDoc.ID)
+			requireStdioPage(t, toolOutput[client.DocumentPage](t, forbidden.tool(t, toolNames[2], list)), fileDoc.ID)
 			require.Equal(t, fileDoc.ID, toolOutput[client.DocumentSummary](t, forbidden.tool(t, toolNames[3], get)).ID)
 			f.Grant(t, f.Other, false, false, fileDoc)
-			requireStdioPage(t, toolOutput[listOutput](t, forbidden.tool(t, toolNames[2], list)))
+			requireStdioPage(t, toolOutput[client.DocumentPage](t, forbidden.tool(t, toolNames[2], list)))
 			requireToolError(t, forbidden.tool(t, toolNames[3], get), "404 not_found: document not found")
 
 			deleted := toolOutput[client.DeleteResponse](t, owner.tool(t, toolNames[5], del))
@@ -115,7 +115,7 @@ func TestMCPStdioGrantsThroughPostgres(t *testing.T) {
 	}
 }
 
-func requireStdioPage(t *testing.T, page listOutput, want ...string) {
+func requireStdioPage(t *testing.T, page client.DocumentPage, want ...string) {
 	t.Helper()
 	var ids []string
 	for _, doc := range page.Documents {

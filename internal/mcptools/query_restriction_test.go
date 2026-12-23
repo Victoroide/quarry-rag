@@ -1,4 +1,4 @@
-package main
+package mcptools
 
 import (
 	"encoding/json"
@@ -10,7 +10,7 @@ import (
 )
 
 func TestQueryToolRestrictionValues(t *testing.T) {
-	cs, recorder, _ := newArgumentTestServer(t)
+	cs, recorder := newArgumentTestServer(t)
 	const id = "10000000-0000-4000-8000-000000000001"
 
 	tests := []struct {

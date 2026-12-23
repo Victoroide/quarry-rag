@@ -25,7 +25,7 @@ func TestProgramsRunOnMacOSAndWindows(t *testing.T) {
 	}, job["strategy"])
 
 	steps := workflowSteps(t, job)
-	index := stepIndex(t, steps, runs("go test -short -count=1 -p 2 -timeout 3m ./client ./cmd/quarry-mcp"))
+	index := stepIndex(t, steps, runs("go test -short -count=1 -p 2 -timeout 3m ./client ./cmd/quarry-mcp ./internal/mcptools"))
 	require.GreaterOrEqual(t, index, 0)
 	require.NotContains(t, steps[index], "if")
 	require.NotContains(t, steps[index], "continue-on-error")
