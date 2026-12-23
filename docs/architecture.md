@@ -119,6 +119,8 @@ Before chunking, documents with recognizable HTML markup undergo cleanup. Change
 - Unless the document starts with an HTML doctype or `html` element, Markdown code spans and closed fenced code blocks outside HTML blocks stay verbatim. An indented code block also stays when the text has a backtick or `~~~` fence and another block (not a closed fence or indented block) precedes it after any earlier HTML block.
 - A code span is not preserved if a comment, `script`, or `style` element that Markdown ends earlier than removal precedes it in the same paragraph. Link reference definitions are read as text, so code spans in them stay.
 - Outside code, tags are stripped if closing, self-closing, paired with a closing tag outside code, or named as an all-lower or all-upper HTML element, preserving generics such as `List<String>`. Plain text without markup keeps comparison operators and literal entities.
+- In a document that starts with an HTML doctype or `html` element, a tag ends at the next `>` outside a quoted value, as in a browser.
+- In all other text, `<name` starts a tag only if nothing but attributes follows up to the `>`, also across lines. Any other text is kept, as in `if a <b and c > 5`. A word without a value counts mainly beside an attribute with a value or if HTML uses it that way, as in `<details open>`. For names of one letter, which can be variables, the rule is stricter. A space after `<` always keeps the text.
 
 Text normalization:
 

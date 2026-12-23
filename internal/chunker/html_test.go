@@ -116,7 +116,7 @@ func TestStripHTMLKeepsSectionsApart(t *testing.T) {
 		{"question", "<details><summary>Can I return it?</summary>Yes</details>", "Can I return it?\n\nYes"},
 		{"comparison", "<summary>a <b</summary>12 mg <pre>c > 5</pre>", "a <b\n\n12 mg\n\nc > 5"},
 		{"rule", "<b>10</b><hr>20<hr/>30", "10\n\n20\n\n30"},
-		{"name as a word", "<br>Write <summary of the issue> and <title> here.", "Write and here."},
+		{"name as a word", "<br>Write <summary of the issue> and <title> here.", "Write <summary of the issue> and here."},
 		{"buttons", "<button>Save</button><button>Cancel</button>", "Save Cancel"},
 		{"button before other markup", "<button>Save</button> 5<b>0</b>", "Save 50"},
 		{"label", "<label>Price</label>$20", "Price $20"},
@@ -329,6 +329,95 @@ func TestStripHTMLKeepsTextAfterComparisons(t *testing.T) {
 	chunks := NewChunker(512, 64).Chunk(domain.DocumentID("rules"), "<ul>\n<li>if a <b</li>\n<li>give 12 mg</li>\n<li>stop when c > 5</li>\n</ul>")
 	require.Len(t, chunks, 1)
 	assert.Contains(t, chunks[0].Text, "give 12 mg")
+}
+
+func TestStripHTMLKeepsMarkdownAfterComparisons(t *testing.T) {
+	for _, tt := range []struct{ name, input string }{
+		{"list items", "# Rules\n\n- if a <b\n- give 12 mg\n- stop when c > 5\n"},
+		{"paragraphs", "If a <b\n\nGive 12 mg.\n\nStop when c > 5.\n"},
+		{"words only", "If a <b\n\ngive aspirin and stop when c > 5"},
+		{"one line", "if a <b and c > 5"},
+		{"table row", "| a <b | c > 5 |\n|---|---|\n| x <i | y > 2 |"},
+		{"quote", "> if a <b\n> then c > 5"},
+		{"quote in a list", "1. > if a <b\n   >\n   > then c > 5"},
+		{"assignment of a known name", "If a <b\n\nid = 7 > 5"},
+		{"attribute of another element", "If a <b\n\nrequired > 5 or open > 3"},
+		{"hyphen", "If a <b\n\nhalf-life > 5"},
+		{"assignment", "for a <b\nc = 7 > d and e=5 > 3"},
+		{"names beside a value", "a <b and c=\"5\" > 3 or a <b href=5 and c > 3"},
+		{"longer names", "x <time and y > 5; x <table @user > 5; x <input localhost:80 > 5; x <data y = 5 and z > 3"},
+		{"braces", "a <b\n{1, 2} > c"},
+		{"punctuation", "a <b, c > 5; a <b (c > 5); a <b\n(c) > 5; a <b\n12 > 5"},
+		{"unfinished quote", "a <b x=\"then give 12 mg if c > 5"},
+		{"entity", "if a <b write &lt; and if c > 5 write &gt;"},
+		{"code", "if a <b then use `c > 5` and `x<i>` now"},
+		{"code as a value", "if a <b x=`c > 5` or a <b x=\"`c > 5` now"},
+		{"fence", "if a <b\n\n~~~\nc > 5 <i>\n~~~\n"},
+		{"indented code", "if a <b then `c`\n\n    c > 5 <i>\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.input, stripHTML(tt.input))
+			assert.Equal(t, strippedIntro+tt.input, strings.NewReplacer("write < and", "write &lt; and", "write >", "write &gt;").Replace(stripHTML(htmlIntro+tt.input)))
+			chunks := NewChunker(512, 64).Chunk(domain.DocumentID("rules"), tt.input)
+			require.Len(t, chunks, 1)
+			assert.Equal(t, textutil.NormalizeForIngest(tt.input), chunks[0].Text)
+		})
+	}
+}
+
+func TestStripHTMLRemovesTagsWithAttributes(t *testing.T) {
+	for _, tag := range []string{
+		"<iframe\n  src='x'\n\n  width=\"5\"\n\n  allowfullscreen>", "<td nowrap>", "<TD NOWRAP align=center>", "<p hidden>",
+		"<input type=checkbox checked disabled/>", "<a href=/a/b?c=d>", "<a href=/a/>", "<a href = 'x' >", "<p class=x id=y>",
+		"<img alt='a > b' src=x>", "<img alt=\"use `x`\" / >", "<a href=\"x\"\">", "<a href=\"x\"class='y'>", "<a href=\"#x>",
+		"<div data-open>", "<div b-t8plk12apk>", "<a b-t8plk12apk href='x'>", "<div {...props}>", "<div {% if x %}hidden{% endif %}>",
+		"<b title='x' {y}>", "<span\n  ><b\n  >", "<div style={{ width: 5 }}>", "<time datetime=2026>", "<my-tag flag other></my-tag>",
+		"<Tab value='x' default></Tab>", "<a on:click='x' @y='z' [q]=\"r\">", "</p >", "<br/>", "<br clear=all/>",
+		"<a href=/x onclick=go()>", "<p onclick=go()>", "<b onmouseover=go()>", "<img src=x onerror>", "<img src=x alt>",
+		"<iframe sandbox src=\"x\">", "<table border>", "<input type=\"text\" value>", "<div class id=\"x\">", "<a class href=\"y\">",
+		"<a href=/x tabindex=0 role=button hreflang=en itemprop=url>", "<q cite=/x>", "<a href=\"x\" download>",
+		"<ng-template #loading></ng-template>", "<template #header>", "<Demo locale=\"en\" client:visible />",
+		"<button title aria-checked='false'>", "<span class='x' tooltip>", "<div x-transition:enter.opacity>",
+	} {
+		assert.Equal(t, "x y", strings.Join(strings.Fields(stripHTML("<i></i>x "+tag+" y")), " "), tag)
+	}
+	assert.Equal(t, "> x  id='b'>y", stripHTML("> x <a href='a'\n> id='b'>y"))
+	for _, start := range []string{"", "<html>"} {
+		for _, tag := range []string{"<img src='y'\n  >", "<i\n  >"} {
+			got := stripHTML(start + "<b>A</b\n  > " + tag + "\n  Results when c > 5")
+			assert.Equal(t, "A Results when c > 5", strings.Join(strings.Fields(got), " "), start+tag)
+		}
+	}
+	for _, text := range []string{
+		"<Tab flag, other>", "<b x= >", "<b x==y>", "<b / x>", "<b {x>", "<b \"x\">", "<input 5>",
+		"<b \"\">", "<time x=`c>", "<time x=\"`c>", "<time `c`=\"x\">", "<time =\"x\">", "<time =c=\"x\">", "<time `=\"x\">", "<time x=a`c>",
+	} {
+		assert.Equal(t, text, stripHTML("<i></i>"+text+"</tab>"), text)
+	}
+}
+
+func TestStripHTMLRemovesAnyTagOfAPage(t *testing.T) {
+	for _, tag := range []string{
+		"<button type=\"button\" title aria-checked=\"false\">", "<span class=\"devsite-nav-text\" tooltip>", "<div on:visible is:raw>",
+		"<button type=button @click=copy()>", "<a class=menu__link tabindex=0 href=/docs/cli>", "<a class=x width=100% z>",
+		"<title of the page>", "<b and c >", "<p x=\"two words>", "<img alt='a > b' src=x>", "<option value>", "<b {x>", "<p a, b>",
+	} {
+		for _, start := range []string{"<!doctype html>", "\n<!-- c --><html lang=en>", "<html @x=y>"} {
+			got := strings.TrimPrefix(stripHTML(start+"<p>x "+tag+" y"), "<!doctype html>")
+			assert.Equal(t, "x y", strings.Join(strings.Fields(got), " "), start+tag)
+		}
+	}
+}
+
+func TestStripHTMLReadsFormattedTags(t *testing.T) {
+	for name, tt := range map[string][2]string{
+		"issue":           {"<p>\n  <b>A</b\n  > <a\n    href=\"y\"\n  >Report</a\n  >\n</p>", "A Report"},
+		"after a tag end": {"<p\n  ><b\n  >A</b\n  > <i\n  >B</i\n  > <a\n  ><b>C</b></a\n  >\n</p>", "A B C"},
+	} {
+		for _, start := range []string{"", "<html>"} {
+			assert.Equal(t, tt[1], strings.Join(strings.Fields(stripHTML(start+tt[0])), " "), name+start)
+		}
+	}
 }
 
 func TestStripHTMLRemovesMarkupAsBefore(t *testing.T) {
