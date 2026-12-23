@@ -149,7 +149,7 @@ func acceptIngestRollbackJob(ctx context.Context, t *testing.T, c *Client, req d
 	require.NoError(t, err)
 	require.Equal(t, domain.AcceptAccepted, accepted.Outcome)
 	for {
-		job, err := c.ClaimJob(ctx, ingestRollbackOwner, time.Minute, ingestMaxAttempts)
+		job, err := c.ClaimPDFJob(ctx, ingestRollbackOwner, time.Minute, ingestMaxAttempts)
 		require.NoError(t, err)
 		require.NotNil(t, job, "queue drained before document %s was leased", accepted.DocumentID)
 		if job.Document.ID == accepted.DocumentID {

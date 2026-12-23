@@ -196,7 +196,7 @@ func TestPrivateOCRRetryKeepsAcceptedSource(t *testing.T) {
 	require.Len(t, objects.removed, 1)
 	require.NotEqual(t, *key, objects.removed[0])
 
-	job, err := c.ClaimJob(ctx, "ocr", time.Minute, 5)
+	job, err := c.ClaimPDFJob(ctx, "ocr", time.Minute, 5)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.Equal(t, domain.DocumentID(id), job.Document.ID)

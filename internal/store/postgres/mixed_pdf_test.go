@@ -14,6 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// preMixedClaimSQL is the claim statement of binaries from before migration 015.
+// They know neither pdf_required nor pdf_claim_attempt.
+const preMixedClaimSQL = `UPDATE ingest_jobs j SET state='running',attempts=j.attempts+1,lease_owner=$1,lease_until=NOW()+make_interval(secs=>$2),updated_at=NOW()
+	WHERE j.document_id=(SELECT document_id FROM ingest_jobs WHERE (state='pending' AND next_attempt_at<=NOW()) OR (state='running' AND lease_until<NOW()) ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+	RETURNING j.document_id::text,j.attempts`
+
 func mixedPDFRequest() domain.AcceptRequest {
 	key := uuid.NewString() + "/original.pdf"
 	req := jobsRequest("")
@@ -179,9 +185,7 @@ func TestMixedPDFClaimAndCheckpoint(t *testing.T) {
 	// Run the pre-migration claim statement against the released job.
 	var claimedID string
 	var attempt int
-	err = c.Pool.QueryRow(ctx, `UPDATE ingest_jobs j SET state='running',attempts=j.attempts+1,lease_owner=$1,lease_until=NOW()+make_interval(secs=>$2),updated_at=NOW()
-		WHERE j.document_id=(SELECT document_id FROM ingest_jobs WHERE (state='pending' AND next_attempt_at<=NOW()) OR (state='running' AND lease_until<NOW()) ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-		RETURNING j.document_id::text,j.attempts`, "legacy-owner", 60.0).Scan(&claimedID, &attempt)
+	err = c.Pool.QueryRow(ctx, preMixedClaimSQL, "legacy-owner", 60.0).Scan(&claimedID, &attempt)
 	requireIncompatiblePDFLease(t, err)
 	current, err := c.ClaimPDFJob(ctx, "new-owner", time.Minute, 5)
 	require.NoError(t, err)
@@ -330,26 +334,153 @@ func TestMixedPDFClaimCannotCheckpointReclaimedAttempt(t *testing.T) {
 func TestMixedPDFActivationRejectsIncompatibleClaims(t *testing.T) {
 	c := jobsDatabase(t)
 	ctx := t.Context()
-	legacyID := jobsAccept(t, c, "Legacy text in shared queue")
-	legacy, err := c.ClaimJob(ctx, "legacy", time.Minute, 5)
+	textID := jobsAccept(t, c, "Legacy text in shared queue")
+	oldClaim := func() (string, error) {
+		var id string
+		var attempt int
+		err := c.Pool.QueryRow(ctx, preMixedClaimSQL, "old-binary", 60.0).Scan(&id, &attempt)
+		return id, err
+	}
+	release := func() {
+		_, err := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET state='pending',lease_owner=NULL,lease_until=NULL,next_attempt_at=NOW() WHERE document_id=$1`, string(textID))
+		require.NoError(t, err)
+	}
+	claimed, err := oldClaim()
 	require.NoError(t, err)
-	require.NotNil(t, legacy)
+	require.Equal(t, string(textID), claimed)
 	req := mixedPDFRequest()
 	_, err = c.AcceptDocument(ctx, req)
 	require.ErrorContains(t, err, "requires compatible ingestion consumers")
-	require.NoError(t, c.ReleaseJob(ctx, *legacy))
+	release()
+
+	// A current worker without OCR marks its claims, so it does not hold back a mixed PDF.
+	current, err := c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.Equal(t, textID, current.Document.ID)
 	mixed, err := c.AcceptDocument(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, domain.AcceptAccepted, mixed.Outcome)
-	_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET state='running',attempts=attempts+1,lease_owner='old-binary',lease_until=NOW()+interval '1 minute' WHERE document_id=$1`, string(legacyID))
+	require.NoError(t, c.ReleaseJob(ctx, *current))
+
+	// While the PDF waits, the old binary does not even get the text job at the head of the queue.
+	// The current worker still gets it.
+	_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=NOW()-interval '1 minute' WHERE document_id=$1`, string(textID))
+	require.NoError(t, err)
+	_, err = oldClaim()
 	requireIncompatiblePDFLease(t, err)
-	legacy, err = c.ClaimJob(ctx, "legacy", time.Minute, 5)
+	current, err = c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
 	require.NoError(t, err)
-	require.Nil(t, legacy)
+	require.NotNil(t, current)
+	require.Equal(t, textID, current.Document.ID)
+	require.NoError(t, c.ReleaseJob(ctx, *current))
+
 	require.NoError(t, c.DeleteDocument(ctx, mixed.DocumentID))
-	legacy, err = c.ClaimJob(ctx, "legacy", time.Minute, 5)
+	claimed, err = oldClaim()
 	require.NoError(t, err)
-	require.Equal(t, legacyID, legacy.Document.ID)
+	require.Equal(t, string(textID), claimed)
+}
+
+func TestClaimWithoutOCRSkipsOnlyPDFJobs(t *testing.T) {
+	c := jobsDatabase(t)
+	ctx := t.Context()
+	accept := func(req domain.AcceptRequest) domain.DocumentID {
+		t.Helper()
+		result, err := c.AcceptDocument(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, domain.AcceptAccepted, result.Outcome)
+		return result.DocumentID
+	}
+	const saved = "Text that detection stored earlier"
+	extracted := mixedPDFRequest()
+	extracted.Fingerprint = chunker.Fingerprint("extracted original")
+	extracted.Document.Content = saved
+	extracted.PDF.Coverage = domain.PDFComplete
+	extracted.PDF.Pages = domain.PDFPages{{Number: 1, Evidence: domain.PDFEmbedded, Text: saved}}
+
+	key := "originals/scan.pdf"
+	scan := jobsRequest("")
+	scan.Fingerprint = chunker.Fingerprint("scan")
+	scan.Document.TextSource, scan.Document.S3Key = "ocr_pending", &key
+
+	mixedID := accept(mixedPDFRequest())
+	scanID := accept(scan)
+	firstID := jobsAccept(t, c, "First text document")
+	layoutID := accept(layoutPDFRequest("", "waiting layout"))
+	secondID := jobsAccept(t, c, "Second text document")
+	extractedID := accept(extracted)
+	thirdID := jobsAccept(t, c, "Third text document")
+	base := time.Now().UTC().Add(-time.Minute)
+	for i, id := range []domain.DocumentID{mixedID, scanID, firstID, layoutID, secondID, extractedID, thirdID} {
+		_, err := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=$2 WHERE document_id=$1`, string(id), base.Add(time.Duration(i)*time.Second))
+		require.NoError(t, err)
+	}
+	waiting := func(text, mixed, layout bool) int64 {
+		t.Helper()
+		jobs, err := c.CountJobsWaitingForOCR(ctx, text, mixed, layout)
+		require.NoError(t, err)
+		return jobs
+	}
+	require.EqualValues(t, 3, waiting(false, false, false))
+	require.EqualValues(t, 2, waiting(true, false, false))
+	require.EqualValues(t, 1, waiting(true, true, false))
+	require.EqualValues(t, 1, waiting(true, false, true))
+	require.Zero(t, waiting(true, true, true))
+
+	type row struct{ job, doc, pdf string }
+	read := func(id domain.DocumentID) row {
+		job, doc, pdf := snapshotJobAndDoc(ctx, t, c, id)
+		return row{job, doc, pdf}
+	}
+	mixedBefore, scanBefore, layoutBefore := read(mixedID), read(scanID), read(layoutID)
+	for _, want := range []domain.DocumentID{firstID, secondID, extractedID, thirdID} {
+		job, err := c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		require.Equal(t, want, job.Document.ID)
+		done, err := c.CompleteJob(ctx, *job, nil, domain.IndexObservation{})
+		require.NoError(t, err)
+		require.True(t, done)
+	}
+	job, err := c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
+	require.NoError(t, err)
+	require.Nil(t, job)
+	require.Equal(t, mixedBefore, read(mixedID))
+	require.Equal(t, scanBefore, read(scanID))
+	require.Equal(t, layoutBefore, read(layoutID))
+
+	// A worker that reads only whole documents takes the scan. Once its text is saved, no OCR is needed.
+	job, err = c.ClaimPDFProfilesForFixtureStore(ctx, "whole-documents", time.Minute, 5, "", true, false, false)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, scanID, job.Document.ID)
+	require.NoError(t, c.StoreOCRText(ctx, *job, saved))
+	require.NoError(t, c.ReleaseJob(ctx, *job))
+	require.EqualValues(t, 2, waiting(false, false, false))
+	job, err = c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, scanID, job.Document.ID)
+	require.Equal(t, saved, job.Document.Content)
+	done, err := c.CompleteJob(ctx, *job, nil, domain.IndexObservation{})
+	require.NoError(t, err)
+	require.True(t, done)
+
+	// A job that a worker with OCR runs does not wait. After its lease ends, it waits again.
+	job, err = c.ClaimPDFJob(ctx, "with-ocr", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, mixedID, job.Document.ID)
+	require.EqualValues(t, 1, waiting(false, false, false))
+	_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE document_id=$1`, string(mixedID))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, waiting(false, false, false))
+	job, err = c.ClaimJob(ctx, "without-ocr", time.Minute, 5)
+	require.NoError(t, err)
+	require.Nil(t, job)
+	require.NoError(t, c.DeleteDocument(ctx, mixedID))
+	require.NoError(t, c.DeleteDocument(ctx, layoutID))
+	require.Zero(t, waiting(false, false, false))
 }
 
 func requireIncompatiblePDFLease(t *testing.T, err error) {
@@ -595,7 +726,7 @@ func TestLayoutPDFProfileAdmissionIsolationAndCheckpoint(t *testing.T) {
 
 	// Claim and checkpoint layout sections, then verify retry preserves sections.
 	for range 2 {
-		job, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "layout-worker", time.Minute, 5, "", true, true)
+		job, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "layout-worker", time.Minute, 5, "", true, true, true)
 		require.NoError(t, claimErr)
 		require.NotNil(t, job)
 		if job.Document.ID == mixedRes.DocumentID {
@@ -627,7 +758,7 @@ func TestLayoutPDFProfileAdmissionIsolationAndCheckpoint(t *testing.T) {
 		require.NoError(t, c.StorePDFOCR(ctx, *job, checkpoint))
 		require.NoError(t, c.ReleaseJob(ctx, *job))
 
-		reclaimed, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "layout-worker", time.Minute, 5, "", false, true)
+		reclaimed, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "layout-worker", time.Minute, 5, "", true, false, true)
 		require.NoError(t, claimErr)
 		require.NotNil(t, reclaimed)
 		require.Len(t, reclaimed.PDF.PageResults, 1)

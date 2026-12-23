@@ -886,11 +886,15 @@ Textract asynchronous PDF detection supports at most 3,000 pages and 500 MB per 
 
 Canceled mixed and layout PDF OCR transactions have three seconds to roll back in PostgreSQL; after a pre-commit rollback, the worker can retry with the same lease while valid.
 
+You can switch OCR off while PDFs wait for it. A server without OCR skips image-only scans and mixed PDFs whose text is not detected yet, and all layout PDFs, and ingests everything else. The skipped PDFs stay `processing` and count toward [`WORKER_QUEUE_SIZE`](configuration.md#environment-variables). The server logs the warning `ingestion jobs wait for a worker with OCR` with their number at the start and every 10 minutes. Start a server with OCR to complete them, or delete the documents.
+
+Upgrade servers up to 0.5.0 before you switch OCR off. Without OCR they claim nothing while a mixed or layout PDF waits, their running jobs refuse new mixed and layout uploads, and they fail image-only scans.
+
 ### Mixed PDF OCR Rollout
 
 Deploy migration 015 with `OCR_PDF_MODE=image_only`. If serving and metadata-owner logins are separate, have the metadata owner apply the `document_pdf_extractions` grant from [role provisioning](grant-catalog.md#database-roles) before starting the upgraded binary (required even under `image_only` because listing and job claims read that table).
 
-Upgrade every upload and queue-consumer replica and stop earlier consumers before enabling `OCR_PDF_MODE=mixed`, keeping Textract configured on processing replicas. The database refuses new mixed work while an incompatible consumer holds a live lease, and only compatible consumers can start new leases while mixed work is queued. Each claim gets a distinct lease identifier, including reclaims by the same replica after release or terminal retry.
+Upgrade every upload and queue-consumer replica and stop earlier consumers before enabling `OCR_PDF_MODE=mixed`, keeping Textract configured on processing replicas. The database refuses new mixed work while an incompatible consumer holds a live lease, and only compatible consumers can start new leases while mixed work is queued. Binaries from before migration 015 and servers up to 0.5.0 without OCR are incompatible. Each claim gets a distinct lease identifier, including reclaims by the same replica after release or terminal retry.
 
 Mixed mode keeps the parser's 1,000-page cap on originals, and Textract bills every submitted page including pages whose text Quarry already extracted.
 
@@ -909,7 +913,7 @@ WHERE j.state = 'running' AND j.lease_until > clock_timestamp()
 
 The migration locks `ingest_jobs` for `ALTER TABLE` and aborts without changing the schema or invalidating live attempts if any unexpired layout lease runs; pending, failed and expired rows do not block it.
 
-- **Claim routing and permissions**: `PDF_LAYOUT_MODE` controls only new admissions (failing closed without migration `040`); worker claim filtering uses each worker's OCR interfaces. Text-detection workers skip queued layout jobs and keep claiming mixed or ordinary jobs, workers with neither capability remain under the queue-wide PDF guard, and pending layout jobs wait for a layout-capable worker with `textract:StartDocumentAnalysis` and `textract:GetDocumentAnalysis`.
+- **Claim routing and permissions**: `PDF_LAYOUT_MODE` controls only new admissions (failing closed without migration `040`); worker claim filtering uses each worker's OCR interfaces. Text-detection workers skip queued layout jobs and keep claiming mixed or ordinary jobs, workers without OCR skip every job that needs it and keep claiming ordinary jobs, and pending layout jobs wait for a layout-capable worker with `textract:StartDocumentAnalysis` and `textract:GetDocumentAnalysis`.
 - **Mixed versions and billing**: Pre-`040` binaries cannot lease layout jobs (including checkpointed retries) and stall without consuming attempts or tokens whenever a layout job sits at the head of their queue, so keep at least one layout-capable worker running. Layout mode sends eligible new PDFs (including born-digital pages) to Textract `StartDocumentAnalysis` (`LAYOUT` and `TABLES`) at document analysis per-page pricing. `GO_RAG_FAKE_MODE=true` invokes neither S3 nor Textract.
 - **Rollback**: Set `PDF_LAYOUT_MODE=plain` on all upload replicas, retain migration `040` (`layout_claim_attempt` and its trigger), and keep a layout-capable worker running until `SELECT count(*) FROM ingest_jobs j JOIN document_pdf_extractions p ON p.document_id = j.document_id WHERE p.profile = 'quarry.pdf.layout.v1'` returns `0` before rolling back worker binaries.
 

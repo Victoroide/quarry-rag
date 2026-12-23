@@ -262,7 +262,7 @@ func TestMixedPDFAnonymousRetryUsesLegacyOCROriginal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			accepted := privateResponse(t, send(t, legacy, tc.data, "archive"), http.StatusAccepted)
-			job, err := store.ClaimJob(ctx, "legacy", time.Minute, 5)
+			job, err := store.ClaimPDFJob(ctx, "legacy", time.Minute, 5)
 			require.NoError(t, err)
 			require.NotNil(t, job)
 			require.Equal(t, accepted.DocumentID, string(job.Document.ID))
@@ -288,7 +288,7 @@ func TestMixedPDFAnonymousRetryUsesLegacyOCROriginal(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, summary)
 				require.Equal(t, domain.PDFPending, summary.PDFCoverage)
-				// Drain mixed-PDF work so subsequent legacy ClaimJob calls are not blocked by pdf_required jobs.
+				// Finish the mixed PDF here, so that the next claim gets the next upload.
 				mixedJob, err := store.ClaimPDFJob(ctx, "mixed", time.Minute, 5)
 				require.NoError(t, err)
 				require.NotNil(t, mixedJob)

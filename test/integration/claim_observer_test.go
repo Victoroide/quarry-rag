@@ -19,17 +19,17 @@ func (s leasedClaims) ClaimJobForFixtureStore(context.Context, string, time.Dura
 	return &s.job, nil
 }
 
-func (s leasedClaims) ClaimPDFProfilesForFixtureStore(context.Context, string, time.Duration, int, string, bool, bool) (*domain.Job, error) {
+func (s leasedClaims) ClaimPDFProfilesForFixtureStore(context.Context, string, time.Duration, int, string, bool, bool, bool) (*domain.Job, error) {
 	return &s.job, nil
 }
 
 type profileClaimSource struct {
 	leasedClaims
-	claim func(context.Context, string, time.Duration, int, string, bool, bool) (*domain.Job, error)
+	claim func(context.Context, string, time.Duration, int, string, bool, bool, bool) (*domain.Job, error)
 }
 
-func (s profileClaimSource) ClaimPDFProfilesForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, mixed, layout bool) (*domain.Job, error) {
-	return s.claim(ctx, owner, lease, maxAttempts, vectorIdentity, mixed, layout)
+func (s profileClaimSource) ClaimPDFProfilesForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool) (*domain.Job, error) {
+	return s.claim(ctx, owner, lease, maxAttempts, vectorIdentity, text, mixed, layout)
 }
 
 func TestClaimObserverRecordsProfileAwareLeaseOnce(t *testing.T) {
@@ -39,26 +39,27 @@ func TestClaimObserverRecordsProfileAwareLeaseOnce(t *testing.T) {
 	calls := 0
 	source := profileClaimSource{
 		leasedClaims: leasedClaims{want},
-		claim: func(gotCtx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, mixed, layout bool) (*domain.Job, error) {
+		claim: func(gotCtx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool) (*domain.Job, error) {
 			calls++
 			require.Equal(t, ctx, gotCtx)
 			require.Equal(t, want.LeaseOwner, owner)
 			require.Equal(t, time.Second, lease)
 			require.Equal(t, 3, maxAttempts)
 			require.Equal(t, "fixture-target", vectorIdentity)
+			require.True(t, text)
 			require.False(t, mixed)
 			require.True(t, layout)
 			return &want, nil
 		},
 	}
 	store := observedRevisionJobs{claimed: claimed, source: source, claimedOnce: new(bool)}
-	job, err := store.ClaimPDFProfilesForFixtureStore(ctx, want.LeaseOwner, time.Second, 3, "fixture-target", false, true)
+	job, err := store.ClaimPDFProfilesForFixtureStore(ctx, want.LeaseOwner, time.Second, 3, "fixture-target", true, false, true)
 	require.NoError(t, err)
 	require.Equal(t, &want, job)
 	require.Len(t, claimed, 1)
 	require.Equal(t, want, <-claimed)
 
-	job, err = store.ClaimPDFProfilesForFixtureStore(ctx, want.LeaseOwner, time.Second, 3, "fixture-target", false, true)
+	job, err = store.ClaimPDFProfilesForFixtureStore(ctx, want.LeaseOwner, time.Second, 3, "fixture-target", true, false, true)
 	require.NoError(t, err)
 	require.Nil(t, job)
 	require.Equal(t, 1, calls)
@@ -87,7 +88,7 @@ func TestClaimObserverYieldsToCancellation(t *testing.T) {
 	store := observedRevisionJobs{claimed: claimed, source: leasedClaims{}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	job, err := store.ClaimPDFProfilesForFixtureStore(ctx, "same-worker", time.Second, 3, "", false, false)
+	job, err := store.ClaimPDFProfilesForFixtureStore(ctx, "same-worker", time.Second, 3, "", false, false, false)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 }

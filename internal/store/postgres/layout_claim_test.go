@@ -55,7 +55,7 @@ func layoutPDFRequest(collection, tag string) domain.AcceptRequest {
 }
 
 func claimLayoutForCorpusTest(ctx context.Context, c *Client, owner string, maxAttempts int) (*domain.Job, error) {
-	return c.ClaimPDFProfilesForFixtureStore(ctx, owner, time.Minute, maxAttempts, "", false, true)
+	return c.ClaimPDFProfilesForFixtureStore(ctx, owner, time.Minute, maxAttempts, "", true, false, true)
 }
 
 func seedLayoutDocumentPre040(t *testing.T, c *Client, collection, tag string) domain.DocumentID {
@@ -249,7 +249,7 @@ func TestLayoutClaimGuardMigrationWithOutstandingLeases(t *testing.T) {
 		require.ErrorIs(t, c.FailJob(ctx, *oldJob, "stale"), domain.ErrJobNotOwned)
 
 		// Reclaiming with an analyzer stamps layout_claim_attempt and takes over cleanly.
-		reclaimed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer", time.Minute, 5, "", false, true)
+		reclaimed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, reclaimed)
 		require.Equal(t, 2, reclaimed.Attempts)
@@ -284,7 +284,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 	require.Equal(t, beforePDF, afterPDF)
 
 	// New analyzer claims pending layout job immediately.
-	analyzerJob, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer", time.Minute, 5, "", false, true)
+	analyzerJob, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, analyzerJob)
 	require.Equal(t, pendingRes.DocumentID, analyzerJob.Document.ID)
@@ -317,7 +317,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 	require.Equal(t, beforePDF, afterPDF)
 
 	// Analyzer claims checkpointed layout job and sees saved PageResults, then its lease expires.
-	reclaimed, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer-2", time.Minute, 5, "", false, true)
+	reclaimed, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer-2", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, reclaimed)
 	require.Len(t, reclaimed.PDF.PageResults, 1)
@@ -364,7 +364,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 	require.Equal(t, beforePDF, afterPDF)
 
 	// New analyzer claims the expired layout job immediately.
-	analyzerReclaimed, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer-3", time.Minute, 5, "", false, true)
+	analyzerReclaimed, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "new-analyzer-3", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, analyzerReclaimed)
 	require.Equal(t, pendingRes.DocumentID, analyzerReclaimed.Document.ID)
@@ -432,7 +432,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 					require.NoError(t, claimErr)
 					require.Nil(t, job)
 
-					job, claimErr = serving.ClaimPDFProfilesForFixtureStore(ctx, "current-incompatible", time.Minute, 5, "", mixed, false)
+					job, claimErr = serving.ClaimPDFProfilesForFixtureStore(ctx, "current-incompatible", time.Minute, 5, "", mixed, mixed, false)
 					require.NoError(t, claimErr)
 					require.Nil(t, job)
 
@@ -442,7 +442,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 					require.Equal(t, beforePDF, afterPDF)
 				}
 
-				analyzer, claimErr := serving.ClaimPDFProfilesForFixtureStore(ctx, "restored-analyzer", time.Minute, 5, "", false, true)
+				analyzer, claimErr := serving.ClaimPDFProfilesForFixtureStore(ctx, "restored-analyzer", time.Minute, 5, "", true, false, true)
 				require.NoError(t, claimErr)
 				require.NotNil(t, analyzer)
 				require.Equal(t, id, analyzer.Document.ID)
@@ -475,7 +475,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 			requeue(serving, afterPending)
 			verify(afterPending, nil)
 			requeue(serving, afterExpired)
-			lease, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "analyzer-before-expiry", time.Minute, 5, "", false, true)
+			lease, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "analyzer-before-expiry", time.Minute, 5, "", true, false, true)
 			require.NoError(t, err)
 			require.NotNil(t, lease)
 			require.Equal(t, afterExpired.Document.ID, lease.Document.ID)
@@ -492,7 +492,7 @@ func TestHistoricalPendingLayoutClaimAllowsOCR(t *testing.T) {
 	_, err := owner.Pool.Exec(ctx, `UPDATE ingest_jobs SET pdf_required=FALSE WHERE document_id=$1`, id)
 	require.NoError(t, err)
 
-	job, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "layout-ocr", time.Minute, 5, "", false, true)
+	job, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "layout-ocr", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.Equal(t, id, job.Document.ID)
@@ -536,26 +536,31 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// "none" cannot claim while pdf_required jobs exist.
-	noneJob, err := c.ClaimPDFProfilesForFixtureStore(ctx, "none", time.Minute, 5, "", false, false)
+	// "none" skips every PDF job and claims the plain one behind them, and nothing else.
+	noneJob, err := c.ClaimPDFProfilesForFixtureStore(ctx, "none", time.Minute, 5, "", false, false, false)
 	require.NoError(t, err)
-	require.Nil(t, noneJob)
+	require.NotNil(t, noneJob)
+	require.Equal(t, plainRes.DocumentID, noneJob.Document.ID)
+	noneSkip, err := c.ClaimPDFProfilesForFixtureStore(ctx, "none", time.Minute, 5, "", false, false, false)
+	require.NoError(t, err)
+	require.Nil(t, noneSkip)
+	require.NoError(t, c.ReleaseJob(ctx, *noneJob))
 
 	// "detector" skips layout head and claims ready mixed and plain jobs across collections.
-	det1, err := c.ClaimPDFProfilesForFixtureStore(ctx, "detector", time.Minute, 5, "", true, false)
+	det1, err := c.ClaimPDFProfilesForFixtureStore(ctx, "detector", time.Minute, 5, "", true, true, false)
 	require.NoError(t, err)
 	require.NotNil(t, det1)
 	require.Equal(t, mixedRes.DocumentID, det1.Document.ID)
 	require.Equal(t, "col-b", det1.Collection)
 
-	det2, err := c.ClaimPDFProfilesForFixtureStore(ctx, "detector", time.Minute, 5, "", true, false)
+	det2, err := c.ClaimPDFProfilesForFixtureStore(ctx, "detector", time.Minute, 5, "", true, true, false)
 	require.NoError(t, err)
 	require.NotNil(t, det2)
 	require.Equal(t, plainRes.DocumentID, det2.Document.ID)
 	require.Equal(t, "col-c", det2.Collection)
 
 	// Detector cannot claim unknown or inconsistent rows or layout head.
-	det3, err := c.ClaimPDFProfilesForFixtureStore(ctx, "detector", time.Minute, 5, "", true, false)
+	det3, err := c.ClaimPDFProfilesForFixtureStore(ctx, "detector", time.Minute, 5, "", true, true, false)
 	require.NoError(t, err)
 	require.Nil(t, det3)
 
@@ -564,7 +569,7 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, ana)
 	require.Equal(t, layoutHead.DocumentID, ana.Document.ID)
-	bothSkip, err := c.ClaimPDFProfilesForFixtureStore(ctx, "both", time.Minute, 5, "", true, true)
+	bothSkip, err := c.ClaimPDFProfilesForFixtureStore(ctx, "both", time.Minute, 5, "", true, true, true)
 	require.NoError(t, err)
 	require.Nil(t, bothSkip)
 
@@ -579,7 +584,7 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	require.True(t, done2)
 	require.NoError(t, c.ReleaseJob(ctx, *ana))
 
-	// Checkpointed mixed job (pdf_required=false) can be claimed by analyzer and none (if no other pdf_required jobs exist).
+	// Checkpointed mixed job (pdf_required=false) can be claimed by analyzer and none.
 	require.NoError(t, c.DeleteDocument(ctx, layoutHead.DocumentID))
 	chkMixedReq := mixedPDFRequest()
 	chkMixedReq.Document.Content = "Already extracted digital text"
@@ -587,12 +592,12 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	chkMixedReq.PDF.Pages = domain.PDFPages{{Number: 1, Evidence: domain.PDFEmbedded, Text: "Already extracted digital text"}}
 	chkMixed, err := c.AcceptDocument(ctx, chkMixedReq)
 	require.NoError(t, err)
-	noneMixed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "none", time.Minute, 5, "", false, false)
+	noneMixed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "none", time.Minute, 5, "", false, false, false)
 	require.NoError(t, err)
 	require.NotNil(t, noneMixed)
 	require.Equal(t, chkMixed.DocumentID, noneMixed.Document.ID)
 	require.NoError(t, c.ReleaseJob(ctx, *noneMixed))
-	anaMixed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+	anaMixed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, anaMixed)
 	require.Equal(t, chkMixed.DocumentID, anaMixed.Document.ID)
@@ -603,7 +608,7 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=clock_timestamp()+interval '1 hour' WHERE document_id=$1`, string(futureLayout.DocumentID))
 	require.NoError(t, err)
-	notReady, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+	notReady, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.Nil(t, notReady)
 	require.NoError(t, c.DeleteDocument(ctx, futureLayout.DocumentID))
@@ -617,10 +622,10 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	fixtureReq.EvaluationVectorIdentity = "pinecone:bound"
 	_, err = c.AcceptDocument(ctx, fixtureReq)
 	require.NoError(t, err)
-	wrongStore, err := c.ClaimPDFProfilesForFixtureStore(ctx, "wrong", time.Minute, 5, "postgres", false, true)
+	wrongStore, err := c.ClaimPDFProfilesForFixtureStore(ctx, "wrong", time.Minute, 5, "postgres", true, false, true)
 	require.NoError(t, err)
 	require.Nil(t, wrongStore)
-	rightStore, err := c.ClaimPDFProfilesForFixtureStore(ctx, "right", time.Minute, 5, "pinecone:bound", false, true)
+	rightStore, err := c.ClaimPDFProfilesForFixtureStore(ctx, "right", time.Minute, 5, "pinecone:bound", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, rightStore)
 	require.Equal(t, fixtureID, rightStore.Document.ID)
@@ -644,13 +649,13 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 				heldLayout.DocumentID, receipt.kind, receipt.mode, receipt.held, receipt.finalized)
 			require.NoError(t, insertErr)
 			require.EqualValues(t, 1, tag.RowsAffected())
-			heldClaim, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+			heldClaim, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 			require.NoError(t, claimErr)
 			require.Nil(t, heldClaim)
 			_, removeErr := c.Pool.Exec(ctx, `DELETE FROM document_deletions WHERE document_id=$1`, heldLayout.DocumentID)
 			require.NoError(t, removeErr)
 
-			unheldClaim, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+			unheldClaim, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 			require.NoError(t, claimErr)
 			require.NotNil(t, unheldClaim)
 			require.Equal(t, heldLayout.DocumentID, unheldClaim.Document.ID)
@@ -661,12 +666,12 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	// Writer freeze blocks claims and unfreeze resumes.
 	_, err = c.Pool.Exec(ctx, `UPDATE vector_state SET frozen=TRUE`)
 	require.NoError(t, err)
-	frozenClaim, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+	frozenClaim, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.Nil(t, frozenClaim)
 	_, err = c.Pool.Exec(ctx, `UPDATE vector_state SET frozen=FALSE`)
 	require.NoError(t, err)
-	unfrozen, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+	unfrozen, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, unfrozen)
 	require.Equal(t, heldLayout.DocumentID, unfrozen.Document.ID)
@@ -675,7 +680,7 @@ func TestProfileClaimsSkipIncompatibleHead(t *testing.T) {
 	// Max attempts fails the exhausted job cleanly.
 	_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET attempts=5 WHERE document_id=$1`, string(heldLayout.DocumentID))
 	require.NoError(t, err)
-	exhaustedClaim, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", false, true)
+	exhaustedClaim, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer", time.Minute, 5, "", true, false, true)
 	require.NoError(t, err)
 	require.Nil(t, exhaustedClaim)
 	summary, err := c.GetDocumentSummary(ctx, heldLayout.DocumentID)
@@ -706,7 +711,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 					accepted, err := serving.AcceptDocument(ctx, req)
 					require.NoError(t, err)
 					require.Equal(t, domain.AcceptAccepted, accepted.Outcome)
-					job, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "checkpoint", time.Minute, 5, "", false, true)
+					job, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "checkpoint", time.Minute, 5, "", true, false, true)
 					require.NoError(t, err)
 					require.NotNil(t, job)
 					failCheckpointedLayout(ctx, t, serving, job, domain.PDFPartial)
@@ -839,7 +844,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 		} {
 			workers.Go(func() {
 				<-start
-				job, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, caps.owner, time.Minute, 5, "", caps.mixed, caps.lay)
+				job, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, caps.owner, time.Minute, 5, "", caps.mixed || caps.lay, caps.mixed, caps.lay)
 				if claimErr != nil {
 					t.Error(claimErr)
 				}
@@ -940,7 +945,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 		require.NoError(t, err)
 		cancelClaimCtx, cancelClaim := context.WithCancel(subCtx)
 		cancelClaim()
-		_, err = c.ClaimPDFProfilesForFixtureStore(cancelClaimCtx, "canceled", time.Minute, 5, "", true, true)
+		_, err = c.ClaimPDFProfilesForFixtureStore(cancelClaimCtx, "canceled", time.Minute, 5, "", true, true, true)
 		require.ErrorIs(t, err, context.Canceled)
 		require.NoError(t, jobLockTx.Rollback(subCtx))
 		require.NoError(t, c.DeleteDocument(subCtx, queuedID))
@@ -956,7 +961,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 		// Claim expiredRes with an analyzer and expire its lease.
 		_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=clock_timestamp()+interval '1 minute' WHERE document_id=$1`, string(pendingRes.DocumentID))
 		require.NoError(t, err)
-		claimedExp, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer-before-rollback", time.Minute, 5, "", false, true)
+		claimedExp, err := c.ClaimPDFProfilesForFixtureStore(ctx, "analyzer-before-rollback", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, claimedExp)
 		require.Equal(t, expiredRes.DocumentID, claimedExp.Document.ID)
@@ -972,7 +977,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 
 		// Compatible layout worker restores progress without re-upload.
 		for range 2 {
-			j, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "restored-analyzer", time.Minute, 5, "", false, true)
+			j, claimErr := c.ClaimPDFProfilesForFixtureStore(ctx, "restored-analyzer", time.Minute, 5, "", true, false, true)
 			require.NoError(t, claimErr)
 			require.NotNil(t, j)
 			require.Equal(t, domain.LayoutPDFProfile, j.PDF.Profile)
@@ -1014,7 +1019,7 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		require.Nil(t, got)
 
 		// Current analyzer on the restricted role claims and completes the layout job.
-		claimed, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "serving-analyzer", time.Minute, 5, "", false, true)
+		claimed, err := serving.ClaimPDFProfilesForFixtureStore(ctx, "serving-analyzer", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		require.Equal(t, layoutRes.DocumentID, claimed.Document.ID)
@@ -1059,7 +1064,7 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		got, err = corpusServing.claimJob(ctx, "corpus-old-mixed", 5, preChangeMixedClaimSQL, "corpus-old-mixed", 60.0, true, "")
 		require.NoError(t, err)
 		require.Nil(t, got)
-		corpusClaimed, err := corpusServing.ClaimPDFProfilesForFixtureStore(ctx, "corpus-analyzer", time.Minute, 5, "", false, true)
+		corpusClaimed, err := corpusServing.ClaimPDFProfilesForFixtureStore(ctx, "corpus-analyzer", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, corpusClaimed)
 		require.Equal(t, corpusLayout.DocumentID, corpusClaimed.Document.ID)
@@ -1072,12 +1077,12 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		require.NoError(t, err)
 
 		grantExec(t, owner, `REVOKE SELECT ON public.document_pdf_extractions FROM `+pgx.Identifier{roles.name("quarry_service")}.Sanitize())
-		_, err = serving.ClaimPDFProfilesForFixtureStore(ctx, "no-priv", time.Minute, 5, "", true, true)
+		_, err = serving.ClaimPDFProfilesForFixtureStore(ctx, "no-priv", time.Minute, 5, "", true, true, true)
 		requireSQLState(t, err, "42501")
 
 		grantExec(t, owner, `GRANT SELECT ON public.document_pdf_extractions TO `+pgx.Identifier{roles.name("quarry_service")}.Sanitize())
 		grantExec(t, owner, `REVOKE UPDATE ON public.ingest_jobs FROM `+pgx.Identifier{roles.name("quarry_service")}.Sanitize())
-		_, err = serving.ClaimPDFProfilesForFixtureStore(ctx, "no-update", time.Minute, 5, "", true, true)
+		_, err = serving.ClaimPDFProfilesForFixtureStore(ctx, "no-update", time.Minute, 5, "", true, true, true)
 		requireSQLState(t, err, "42501")
 	})
 
@@ -1101,26 +1106,40 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		ordID := jobsAccept(t, c, "pre040 ordinary")
 
 		// Analyzer-only cannot claim layout without migration 040, and cannot claim mixed.
-		got, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-ana-pre040", time.Minute, 5, "", false, true)
+		got, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-ana-pre040", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, got)
 		require.Equal(t, ordID, got.Document.ID)
-		got2, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-ana-pre040", time.Minute, 5, "", false, true)
+		got2, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-ana-pre040", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.Nil(t, got2)
 
 		// Both-capable worker on pre-040 claims mixed, never layout.
-		gotMixed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-both-pre040", time.Minute, 5, "", true, true)
+		gotMixed, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-both-pre040", time.Minute, 5, "", true, true, true)
 		require.NoError(t, err)
 		require.NotNil(t, gotMixed)
 		require.Equal(t, mixedRes.DocumentID, gotMixed.Document.ID)
-		gotNone, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-both-pre040", time.Minute, 5, "", true, true)
+		gotNone, err := c.ClaimPDFProfilesForFixtureStore(ctx, "new-both-pre040", time.Minute, 5, "", true, true, true)
 		require.NoError(t, err)
 		require.Nil(t, gotNone)
 
 		var attempts int
 		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT attempts FROM ingest_jobs WHERE document_id=$1`, string(preLayoutID)).Scan(&attempts))
 		require.Zero(t, attempts)
+
+		// A scan that waits for text detection also needs a worker with OCR on this schema.
+		key := "originals/scan.pdf"
+		scan := jobsRequest("")
+		scan.Document.TextSource, scan.Document.S3Key = "ocr_pending", &key
+		scanRes, err := c.AcceptDocument(ctx, scan)
+		require.NoError(t, err)
+		gotNone, err = c.ClaimJob(ctx, "without-ocr-pre040", time.Minute, 5)
+		require.NoError(t, err)
+		require.Nil(t, gotNone)
+		gotScan, err := c.ClaimPDFProfilesForFixtureStore(ctx, "whole-documents-pre040", time.Minute, 5, "", true, false, false)
+		require.NoError(t, err)
+		require.NotNil(t, gotScan)
+		require.Equal(t, scanRes.DocumentID, gotScan.Document.ID)
 	})
 
 	t.Run("pre-fixture fallback preserves layout capability and profile rules", func(t *testing.T) {
@@ -1129,11 +1148,11 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		applyMigrationsExcept(t, c, 17, 18, 19)
 
 		layoutID := seedLayoutDocumentPre040(t, c, "", "pre-fixture-layout")
-		detSkip, err := c.ClaimPDFProfilesForFixtureStore(ctx, "det", time.Minute, 5, "", true, false)
+		detSkip, err := c.ClaimPDFProfilesForFixtureStore(ctx, "det", time.Minute, 5, "", true, true, false)
 		require.NoError(t, err)
 		require.Nil(t, detSkip)
 
-		anaJob, err := c.ClaimPDFProfilesForFixtureStore(ctx, "ana", time.Minute, 5, "", false, true)
+		anaJob, err := c.ClaimPDFProfilesForFixtureStore(ctx, "ana", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, anaJob)
 		require.Equal(t, layoutID, anaJob.Document.ID)
@@ -1233,7 +1252,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		require.Equal(t, domain.AcceptConflict, wrongUUID.Outcome)
 
 		// Claim, fail without checkpoint -> anonymous returns AcceptOCRRetryRequired, UUID returns AcceptRequeued.
-		job, err := c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", false, true)
+		job, err := c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		require.NoError(t, c.FailJob(entryCtx, *job, "provider failed"))
@@ -1263,7 +1282,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		requireLayoutJobPDFRequired(anonRes.DocumentID)
 
 		// Claim, checkpoint usable partial text, then fail -> AcceptExistingPDF requeues with pdf_required=TRUE.
-		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", false, true)
+		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		_, err = c.BeginPDFOCR(entryCtx, *job)
@@ -1281,7 +1300,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		requireLayoutJobPDFRequired(anonRes.DocumentID)
 
 		// Complete, then verify AcceptDuplicate.
-		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", false, true)
+		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		done, err := c.CompleteJob(entryCtx, *job, nil, domain.IndexObservation{})
@@ -1295,7 +1314,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		staleReq := layoutPDFRequest("entry", "stale-checkpoint")
 		staleRes, err := c.AcceptDocument(entryCtx, staleReq)
 		require.NoError(t, err)
-		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", false, true)
+		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "ana", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		_, err = c.BeginPDFOCR(entryCtx, *job)
 		require.NoError(t, err)
@@ -1332,7 +1351,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		require.Equal(t, domain.AcceptAccepted, ownedRes.Outcome)
 		requireLayoutJobPDFRequired(ownedRes.DocumentID)
 
-		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "owned-ana", time.Minute, 5, "", false, true)
+		job, err = c.ClaimPDFProfilesForFixtureStore(entryCtx, "owned-ana", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		_, err = c.BeginPDFOCR(entryCtx, *job)
@@ -1356,7 +1375,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		// Missing original on reclaimed/accepted job fails cleanly in worker/store guard.
 		_, err = c.Pool.Exec(entryCtx, `UPDATE documents SET s3_key=NULL WHERE id=$1`, string(ownedRes.DocumentID))
 		require.NoError(t, err)
-		missingOrig, err := c.ClaimPDFProfilesForFixtureStore(entryCtx, "owned-ana-2", time.Minute, 5, "", false, true)
+		missingOrig, err := c.ClaimPDFProfilesForFixtureStore(entryCtx, "owned-ana-2", time.Minute, 5, "", true, false, true)
 		require.NoError(t, err)
 		require.NotNil(t, missingOrig)
 		require.Nil(t, missingOrig.Document.S3Key)
@@ -1370,7 +1389,7 @@ func TestLayoutRetryAndProfileIsolation(t *testing.T) {
 		require.NoError(t, c.ReleaseJob(entryCtx, *missingOrig))
 		_, err = c.Pool.Exec(entryCtx, `UPDATE document_pdf_extractions SET profile='quarry.pdf.layout.v1 ' WHERE document_id=$1`, string(ownedRes.DocumentID))
 		require.NoError(t, err)
-		skipped, err := c.ClaimPDFProfilesForFixtureStore(entryCtx, "exact-profile", time.Minute, 5, "", true, true)
+		skipped, err := c.ClaimPDFProfilesForFixtureStore(entryCtx, "exact-profile", time.Minute, 5, "", true, true, true)
 		require.NoError(t, err)
 		require.Nil(t, skipped)
 	})
