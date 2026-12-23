@@ -62,7 +62,7 @@ The `quarry_query` filters are document type and collection, and the allowlist h
 
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
-The ingestion tools keep every digit of a metadata number, except that a number below 2^53 with no fractional part, such as `2.0` or `1E5`, is sent in integer form, which is the same value. `quarry_get_document` with `include_metadata` returns metadata numbers as 64-bit floating point values, so an integer beyond 2^53 or a decimal with more than 15 digits can change in its answer, while the service stores and returns every digit.
+The ingestion tools keep every digit of a metadata number, except that a number below 2^53 with no fractional part, such as `2.0` or `1E5`, is sent in integer form, which is the same value. `quarry_get_document` with `include_metadata` writes each number in its answer with the digits that the service stores, at any depth.
 
 `quarry_list_documents` has no `include_metadata` argument because a page of metadata can reach 8 MiB. In grants mode, `quarry_get_document` with `include_metadata` returns the service's `400` as a tool error; see [document metadata](api.md#document-metadata).
 
@@ -132,7 +132,9 @@ func ingestInCollection(ctx context.Context, c *client.Client, content string) (
 }
 ```
 
-Set `DocumentOptions.IncludeMetadata` with `GetDocumentWithOptions`, or `ListOptions.IncludeMetadata` with either list method, to populate `DocumentSummary.Metadata` with stored [document metadata](api.md#document-metadata). JSON numbers in `Metadata` decode as `float64`, so an integer beyond 2^53 can change; the field is `nil` when not requested or omitted by an older service, and an empty non-nil map when nothing is stored.
+Set `DocumentOptions.IncludeMetadata` with `GetDocumentWithOptions`, or `ListOptions.IncludeMetadata` with either list method, to populate `DocumentSummary.Metadata` with stored [document metadata](api.md#document-metadata). The field is `nil` when not requested or omitted by an older service, and an empty non-nil map when nothing is stored. JSON numbers in `Metadata` decode as `float64`, so an integer beyond 2^53 or a decimal with more than 15 digits can change.
+
+Construct the client with `client.WithExactMetadataNumbers` to receive every number, at any depth, as a `json.Number` with the digits as stored. The field keeps the type `map[string]any`, so read the number with `json.Number.String`, `Int64` or `Float64` where a program now converts it with `.(float64)`. The option covers `Metadata` in every document read and list, and nothing else; without it every value keeps its type and value.
 
 ## Troubleshooting
 
