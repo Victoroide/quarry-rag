@@ -58,6 +58,12 @@ func (c *Client) withAdmissionPaused(ctx context.Context, limits admissionPause,
 	if err != nil {
 		return fmt.Errorf("postgres: begin admission pause: %w", err)
 	}
+	defer func() {
+		// The end of the session releases the lock too, but only after Close has returned.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limits.grace)
+		defer cancel()
+		_ = tx.Rollback(cleanupCtx)
+	}()
 	if _, err = tx.Exec(ctx, `SELECT set_config('idle_in_transaction_session_timeout', $1, true)`,
 		fmt.Sprintf("%dms", (limits.hold+limits.grace).Milliseconds())); err != nil {
 		return fmt.Errorf("postgres: limit admission pause: %w", err)

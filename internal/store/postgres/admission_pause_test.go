@@ -220,6 +220,14 @@ func TestAdmissionPauseLimitsTheWork(t *testing.T) {
 	failed := errors.New("delete refused")
 	require.Equal(t, failed, c.withAdmissionPaused(t.Context(), testPause, func(context.Context) error { return failed }))
 	require.Zero(t, admissionLocks(t.Context(), t, c, true))
+
+	// The lock is free at once, also when the caller has given up.
+	callerCtx, giveUp := context.WithCancel(t.Context())
+	require.ErrorIs(t, c.withAdmissionPaused(callerCtx, testPause, func(ctx context.Context) error {
+		giveUp()
+		return ctx.Err()
+	}), context.Canceled)
+	require.Zero(t, admissionLocks(t.Context(), t, c, true))
 	result, err := c.AcceptDocument(t.Context(), jobsRequest("after the pause"))
 	require.NoError(t, err)
 	require.Equal(t, domain.AcceptAccepted, result.Outcome)
