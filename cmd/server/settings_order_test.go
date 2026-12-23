@@ -37,6 +37,9 @@ func TestSettingsAreCheckedBeforeTheDatabase(t *testing.T) {
 	}{
 		{"metrics address without a port", map[string]string{"METRICS_ADDR": "notanaddress"}, "METRICS_ADDR"},
 		{"metrics address of the API", map[string]string{"SERVER_HOST": "127.0.0.1", "SERVER_PORT": "18081", "METRICS_ADDR": "127.0.0.1:18081"}, "METRICS_ADDR"},
+		{"MCP without a service token", map[string]string{"MCP_HTTP_ENABLED": "true"}, "MCP_HTTP_ENABLED"},
+		{"MCP address without a host", map[string]string{"MCP_HTTP_ENABLED": "true", "SERVICE_TOKEN": "token", "MCP_HTTP_ADDR": ":8082"}, "MCP_HTTP_ADDR"},
+		{"MCP for the pages of every site", map[string]string{"MCP_HTTP_ENABLED": "true", "SERVICE_TOKEN": "token", "MCP_HTTP_ALLOWED_ORIGINS": "*"}, "MCP_HTTP_ALLOWED_ORIGINS"},
 		{"database address of spaces", map[string]string{"DATABASE_URL": "   "}, "DATABASE_URL"},
 		{"duration without a unit", map[string]string{"QUERY_TIMEOUT": "abc"}, "QUERY_TIMEOUT"},
 		{"dimensions above the PostgreSQL limit", map[string]string{"GO_RAG_FAKE_MODE": "false", "SERVICE_TOKEN": "token", "VECTOR_STORE": "postgres", "EMBEDDING_PROVIDER": "openai", "OPENAI_BASE_URL": provider, "OPENAI_EMBEDDING_MODEL": "embed", "LLM_PROVIDER": "openai", "OPENAI_CHAT_MODEL": "chat", "EMBEDDING_DIMENSIONS": "3000"}, "EMBEDDING_DIMENSIONS"},

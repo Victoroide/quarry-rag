@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -63,6 +64,29 @@ func TestRunBoundsListenFailures(t *testing.T) {
 		rebound, err := cfg.Listen(t.Context(), "tcp", ":"+apiPort)
 		require.NoError(t, err, "the failed metrics bind must close the API listener")
 		require.NoError(t, rebound.Close())
+	})
+
+	t.Run("mcp listener", func(t *testing.T) {
+		// The garbage collector closes a listener that nothing uses any more,
+		// which would hide one that the start left open.
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+		held, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, held.Close()) })
+		apiAddr, apiPort := freeAddr(t)
+		metricsAddr, _ := freeAddr(t)
+		t.Setenv("SERVER_HOST", "127.0.0.1")
+		t.Setenv("SERVER_PORT", apiPort)
+		t.Setenv("METRICS_ADDR", metricsAddr)
+		t.Setenv("MCP_HTTP_ENABLED", "true")
+		t.Setenv("MCP_HTTP_ADDR", held.Addr().String())
+
+		require.EqualError(t, run(), "mcp: listen: operation failed")
+		for _, addr := range []string{apiAddr, metricsAddr} {
+			rebound, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
+			require.NoError(t, err, "the failed MCP bind must close the listeners that are open")
+			require.NoError(t, rebound.Close())
+		}
 	})
 }
 
