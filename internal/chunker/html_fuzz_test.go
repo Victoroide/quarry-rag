@@ -50,8 +50,7 @@ func stripHTMLPasses(s string) string {
 	if !looksLikeHTML(s, page) {
 		return s
 	}
-	empty := func(s string) string { return passEmptyCells(s, page) }
-	return passSeparators(stripPasses(s, page, empty, func(tag string, closed []string) string {
+	return passSeparators(stripPasses(s, page, passEmptyCells, func(tag string, closed []string) string {
 		name := passName(tag)
 		switch name {
 		case "td", "/td", "th", "/th", "dt", "/dt", "dd", "/dd", "option", "/option":
@@ -88,18 +87,20 @@ func stripTagsOnly(s string) string {
 	if !looksLikeHTML(s, page) {
 		return s
 	}
-	return stripPasses(s, page, func(s string) string { return s }, func(string, []string) string { return "" })
+	return stripPasses(s, page, func(string, [][]int) []int { return nil }, func(string, []string) string { return "" })
 }
 
 // stripPasses calls element with each tag that the text holds without its comments,
-// scripts and styles, and with the names of the closing tags.
-func stripPasses(s string, page bool, mark func(string) string, element func(tag string, closed []string) string) string {
+// scripts and styles, and with the names of the closing tags. mark returns the ends of
+// the tags behind which a "|" replaces the white space. All tags are found in the text
+// as it was, because a mark could change whether a "<" stands in a Markdown quote.
+func stripPasses(s string, page bool, mark func(s string, tags [][]int) []int, element func(tag string, closed []string) string) string {
 	s = htmlCommentRe.ReplaceAllString(s, "")
 	s = htmlScriptRe.ReplaceAllString(s, "")
 	s = htmlStyleRe.ReplaceAllString(s, "")
-	s = mark(s)
-	var closed []string
 	tags := passTags(s, page)
+	marks := mark(s, tags)
+	var closed []string
 	for _, tag := range tags {
 		if name := passName(s[tag[0]:tag[1]]); name[0] == '/' {
 			closed = append(closed, name)
@@ -109,6 +110,10 @@ func stripPasses(s string, page bool, mark func(string) string, element func(tag
 	for _, tag := range tags {
 		out += s[last:tag[0]] + element(s[tag[0]:tag[1]], closed)
 		last = tag[1]
+		if slices.Contains(marks, last) {
+			out += "|"
+			last = len(s) - len(strings.TrimLeftFunc(s[last:], unicode.IsSpace)) // the white space of the cell
+		}
 	}
 	return html.UnescapeString(out + s[last:])
 }
@@ -231,14 +236,13 @@ func passTagLen(s string) int {
 	}
 }
 
-// passEmptyCells writes "|" into each cell without content that a cell with text
-// follows in its row. It reads the tables as a tree.
-func passEmptyCells(s string, page bool) string {
+// passEmptyCells returns the end of the opening tag of each cell without content that a
+// cell with text follows in its row. It reads the tables as a tree.
+func passEmptyCells(s string, tags [][]int) []int {
 	type cell struct {
 		start          int
 		text, embedded bool
 	}
-	tags := passTags(s, page)
 	var marks []int
 	next, last := 0, 0
 	var readTable func(nested bool) (text, embedded bool)
@@ -289,11 +293,7 @@ func passEmptyCells(s string, page bool) string {
 		return text, embedded
 	}
 	readTable(false)
-	slices.Sort(marks)
-	for _, at := range slices.Backward(marks) {
-		s = s[:at] + "|" + strings.TrimLeftFunc(s[at:], unicode.IsSpace) // the white space of the cell
-	}
-	return s
+	return marks
 }
 
 // passSeparators replaces each run of placeholders by what separates the characters
@@ -521,6 +521,8 @@ func FuzzStripHTMLMatchesPlainHTML(f *testing.F) {
 	f.Add([]byte{13, 52, 20, 77, 48, 20, 77, 22, 19, 8, 48}) // a comparison in a list item, ">" in a later item
 	f.Add([]byte{13, 52, 21, 48, 21, 71, 19, 8, 48})         // and in paragraphs
 	f.Add([]byte{13, 78, 21, 72, 21, 75, 21, 8, 41})         // attributes with blank lines between them
+	f.Add([]byte{8, 8, 56, 32, 37, 8})                       // a tag at a quote sign after an empty cell
+	f.Add([]byte{8, 8, 37, 8, 56, 32, 56, 48, 37, 8, 48})    // and after a cell with a space and one more tag
 	for i := range pieces {
 		f.Add([]byte{byte(i), 22, 14, byte(i), 14})
 		f.Add([]byte{48, 65, 19, byte(i), 55, 48})             // white space around a break
