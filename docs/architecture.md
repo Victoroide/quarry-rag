@@ -104,7 +104,7 @@ sequenceDiagram
    - Visibility polling uses either the `sample` probe (searches with the last embedded chunk, filtered to the document, limit 10, checking write-time incarnation, tagged attempt, and `revision_id` for manifested writes) or the `lsn` probe (compares indexed watermark with the largest batch receipt).
    - Both probes start immediately, back off from 200 ms to 2 s within the configured wait, and hold their worker. Timeout logs a warning and allows completion; cancellation or lease loss ends the attempt.
 4. **Transactional completion**:
-   - Replaces chunk metadata (and embeddings for pgvector), then commits completion and index visibility observation together, guarded by document incarnation, status, and claim token.
+   - Replaces chunk metadata (and embeddings for pgvector), then commits completion, [extraction version](api.md#extraction-version) and index visibility observation together, guarded by document incarnation, status, and claim token.
    - Writes chunks, vectors, and fingerprints before locking the job row so lease renewals continue during slow persistence; the final lock retests the lease against the database clock. Content, metadata, preview, and fingerprint already exist before acceptance returns.
    - With manifested writes, completion retires all other unretired revisions of the document into `hosted_vector_cleanups` (at most one manifest is active) and records the winning revision in `hosted_vector_revisions`; document deletion and job failure retire remaining revisions via owner-defined triggers. After `HOSTED_VECTOR_DRAIN_DELAY`, the leased sweeper deletes recorded IDs, verifies none remain, and removes the cleanup and manifest rows.
 

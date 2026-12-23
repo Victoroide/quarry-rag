@@ -60,16 +60,18 @@ func listDocumentSummaries(w http.ResponseWriter, r *http.Request, lister domain
 	if len(docs) == limit || (projection.metadata && len(docs) > 0) {
 		next = &docs[len(docs)-1].ID
 	}
-	documents := make([]any, len(docs))
-	for i, doc := range docs {
-		documents[i] = projection.body(doc)
+	documents := make([]any, 0, len(docs))
+	for _, doc := range docs {
+		if projection.selects(doc) {
+			documents = append(documents, projection.body(doc))
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(struct {
 		Documents []any   `json:"documents"`
 		Count     int     `json:"count"`
 		NextAfter *string `json:"next_after"`
-	}{documents, len(docs), next}); err != nil {
+	}{documents, len(documents), next}); err != nil {
 		slog.ErrorContext(r.Context(), "encode document list", "error", tracing.ErrorForTelemetry(r.Context(), err))
 	}
 }
@@ -79,6 +81,9 @@ func streamDocumentSummaries(w http.ResponseWriter, r *http.Request, lister doma
 	started := false
 	var writeErr error
 	visit := func(doc domain.DocumentSummary) error {
+		if !projection.selects(doc) {
+			return nil
+		}
 		encoded, err := json.Marshal(projection.body(doc))
 		if err != nil {
 			return err
@@ -161,12 +166,16 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 			return
 		}
 		projection := documentSummaryOptions(query)
+		if projection.outdatedOnly, apiErr = outdatedExtractionFilter(query); apiErr != nil {
+			writeJSONError(r.Context(), w, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+			return
+		}
 		if projection.metadata {
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", "deny", "metadata_unsupported", "", "")
 			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", metadataGrantsMessage)
 			return
 		}
-		lister, capable := cs.(domain.ScopedDocumentLister)
+		lister, capable := selectScopedLister(cs, projection)
 		if !capable {
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_list", "error", "inventory_unavailable", "", "")
 			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "document inventory is unavailable")
@@ -211,16 +220,18 @@ func scopedListDocumentsHandler(cs domain.ChunkStore, opts documentListOptions) 
 		if len(page.Documents) == limit {
 			next = &page.Documents[len(page.Documents)-1].ID
 		}
-		documents := make([]any, len(page.Documents))
-		for i, doc := range page.Documents {
-			documents[i] = projection.body(redactScopedSummary(doc))
+		documents := make([]any, 0, len(page.Documents))
+		for _, doc := range page.Documents {
+			if projection.selects(doc) {
+				documents = append(documents, projection.body(redactScopedSummary(doc)))
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(struct {
 			Documents []any   `json:"documents"`
 			Count     int     `json:"count"`
 			NextAfter *string `json:"next_after"`
-		}{documents, len(page.Documents), next}); err != nil {
+		}{documents, len(documents), next}); err != nil {
 			slog.ErrorContext(r.Context(), "encode scoped document list", "error", tracing.ErrorForTelemetry(r.Context(), err))
 		}
 	}
@@ -297,6 +308,18 @@ func streamScopedDocumentSummaries(
 			if !live(r.Context()) {
 				return
 			}
+			if !projection.selects(doc) {
+				// The first examined document starts the answer, also without being part of
+				// it: the listing is audited once and ends when the policy changes.
+				if !started {
+					w.Header().Set("Content-Type", "application/json")
+					started = true
+					if _, err := io.WriteString(w, `{"documents":[`); err != nil {
+						return
+					}
+				}
+				continue
+			}
 			encoded, err := json.Marshal(projection.body(redactScopedSummary(doc)))
 			if err != nil {
 				slog.ErrorContext(r.Context(), "encode scoped document summary", "error", tracing.ErrorForTelemetry(r.Context(), err))
@@ -305,11 +328,14 @@ func streamScopedDocumentSummaries(
 				}
 				return
 			}
-			prefix := ","
-			if !started {
+			prefix := ""
+			switch {
+			case !started:
 				w.Header().Set("Content-Type", "application/json")
 				started = true
 				prefix = `{"documents":[`
+			case count > 0:
+				prefix = ","
 			}
 			if _, err := io.WriteString(w, prefix); err != nil {
 				return

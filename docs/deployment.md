@@ -287,7 +287,7 @@ With only one replica, stop it before you start the new version. Requests fail i
 Old and new replicas can share the database and the job queue while you replace them, with these limits:
 
 - **OCR**: first replace replicas up to 0.5.0 that run without OCR. While PDFs wait for OCR, they can stop ingesting and can fail scans ([Optional PDF OCR](#optional-pdf-ocr)).
-- **New request options**: upgrade the servers before the clients that use them. An older server answers `400` to a JSON field it does not know, such as `include_file_name` (0.5.0). It ignores an unknown query parameter, such as `include_metadata` (0.5.0).
+- **New request options**: upgrade the servers before the clients that use them. An older server answers `400` to a JSON field it does not know, such as `include_file_name` (0.5.0). It ignores an unknown query parameter, such as `include_metadata` (0.5.0). With `outdated_extraction` (0.6.0) it therefore lists every document.
 - **Switch of the index**: finish the upgrade first. With `HOSTED_VECTOR_MANIFEST=true`, a replica up to 0.5.1 that still runs on the old index can drop cleanup records of the new one, and the replaced vectors stay there.
 
 ### What stays the same
@@ -313,7 +313,7 @@ Stop clients from sending options that the older release does not know. Then fol
 
 ### Documents stored before
 
-An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. The database does not record which release extracted a document, so use the upload date. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)).
+An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)).
 
 ## Document Extraction Processes
 

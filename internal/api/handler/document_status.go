@@ -62,6 +62,10 @@ type documentSummaryProjection struct {
 	indexVisibility bool
 	pdfCoverage     bool
 	metadata        bool
+	extraction      bool
+	// outdatedOnly is the listing filter. It applies to the documents of a page
+	// after they are read, so the cursor is the last document examined.
+	outdatedOnly bool
 }
 
 func documentSummaryOptions(query url.Values) documentSummaryProjection {
@@ -74,6 +78,7 @@ func documentSummaryOptions(query url.Values) documentSummaryProjection {
 		indexVisibility: enabled("include_index_visibility"),
 		pdfCoverage:     enabled("include_pdf_coverage"),
 		metadata:        enabled("include_metadata"),
+		extraction:      enabled("include_extraction"),
 	}
 }
 
@@ -93,8 +98,46 @@ func selectDocumentLister(cs domain.ChunkStore, projection documentSummaryProjec
 		}
 		source = lister.WithDocumentMetadata()
 	}
+	if projection.extraction || projection.outdatedOnly {
+		lister, ok := source.(domain.DocumentExtractionLister)
+		if !ok {
+			return nil, false
+		}
+		source = lister.WithDocumentExtraction()
+	}
 	lister, ok := source.(domain.DocumentLister)
 	return lister, ok
+}
+
+// selectScopedLister returns the scoped lister with the fields that the projection needs.
+func selectScopedLister(cs domain.ChunkStore, projection documentSummaryProjection) (domain.ScopedDocumentLister, bool) {
+	if projection.extraction || projection.outdatedOnly {
+		lister, ok := cs.(domain.ScopedExtractionLister)
+		if !ok {
+			return nil, false
+		}
+		return lister.WithScopedExtraction(), true
+	}
+	lister, ok := cs.(domain.ScopedDocumentLister)
+	return lister, ok
+}
+
+// outdatedExtractionFilter reads the listing filter. An ignored value would list
+// every document as outdated, so anything but one literal true or false is refused.
+func outdatedExtractionFilter(query url.Values) (bool, *APIError) {
+	values, set := query["outdated_extraction"]
+	switch {
+	case !set, len(values) == 1 && values[0] == "false":
+		return false, nil
+	case len(values) == 1 && values[0] == "true":
+		return true, nil
+	}
+	return false, &APIError{Error: "validation", Message: "outdated_extraction must be true or false"}
+}
+
+// selects reports whether the listing contains a document that the page holds.
+func (p documentSummaryProjection) selects(doc domain.DocumentSummary) bool {
+	return !p.outdatedOnly || doc.Extraction != nil && doc.Extraction.Outdated
 }
 
 func (p documentSummaryProjection) body(doc domain.DocumentSummary) any {
@@ -106,6 +149,9 @@ func (p documentSummaryProjection) body(doc domain.DocumentSummary) any {
 	}
 	if !p.pdfCoverage {
 		doc.PDFCoverage = ""
+	}
+	if !p.extraction {
+		doc.Extraction = nil
 	}
 	if p.metadata {
 		return doc.WithMetadata(p.incarnation)
@@ -137,7 +183,7 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", metadataGrantsMessage)
 			return
 		}
-		lister, capable := cs.(domain.ScopedDocumentLister)
+		lister, capable := selectScopedLister(cs, projection)
 		if !capable {
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_status", "error", "status_unavailable", id.String(), "")
 			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "document status is unavailable")
