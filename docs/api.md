@@ -560,6 +560,7 @@ Sentence parsing and ambiguity rules for semantic assessment:
 
 - Recognizes Unicode punctuation, keeps decimals, leading-point names and recognizable abbreviations together, and retains punctuation inside quotations and inline code spans. Whitespace inside quotations and inline code spans is preserved in claims sent for assessment.
 - Balanced parentheses keep a soft-wrapped clause in the surrounding sentence. Straight single quotes can enclose quoted text, and apostrophes within words stay with the word. After quoted terminal punctuation, a lowercase continuation on the next line stays with the preceding text. Blank lines and list items remain boundaries. A marker must follow claim text in the same sentence to count.
+- The items of a list whose preceding text ends in a colon or question mark yield `unchecked`, because an item alone loses words such as "does not cover:". The list ends at unindented text after a blank line.
 - A period after a capitalized, short or dotted token before a capital letter or digit can be part of an abbreviation; these ambiguous periods, ellipses and possible line wraps keep the surrounding text together and yield `unchecked`.
 - When a quotation contains terminal punctuation, a capital letter, digit, uncased letter or another quotation later on the same line may start a new sentence; the parser keeps that text together and returns `unchecked`. An unclosed bracket, parenthesis, quotation or inline code span also yields `unchecked` for the affected text.
 

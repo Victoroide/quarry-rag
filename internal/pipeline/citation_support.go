@@ -53,11 +53,15 @@ func citationClaims(answer string, citations []Citation, cleanup *citationCleanu
 	brackets, parentheses, codeDelimiter := 0, 0, 0
 	hasText, ambiguous, quotedTerminal, quotedEnd := false, false, false, false
 	spacePending := false
+	// The items of an introduced list are fragments: the line before the list
+	// holds the rest of their meaning, such as a negation.
+	introduced, blankLine := false, false
+	var lineEnd rune // the last mark or letter of the text before the position
 	flush := func() {
 		if hasText {
 			sentences = append(sentences, citedSentence{
 				text: sentence.String(), citations: cited,
-				ambiguous: ambiguous || brackets != 0 || parentheses != 0 || len(quotes) != 0 || codeDelimiter != 0,
+				ambiguous: ambiguous || introduced || brackets != 0 || parentheses != 0 || len(quotes) != 0 || codeDelimiter != 0,
 			})
 		}
 		sentence.Reset()
@@ -69,7 +73,20 @@ func citationClaims(answer string, citations []Citation, cleanup *citationCleanu
 	markers := citationMarker.FindAllStringIndex(answer, -1)
 	for pos := 0; pos < len(answer); {
 		if pos == 0 || answer[pos-1] == '\n' || answer[pos-1] == '\r' {
-			pos += claimListPrefix(answer[pos:])
+			prefix := claimListPrefix(answer[pos:])
+			first, _ := utf8.DecodeRuneInString(answer[pos:])
+			switch {
+			case prefix > 0:
+				introduced = introduced || strings.ContainsRune(":：?？", lineEnd)
+				blankLine = false
+			case !isClaimContinuation(answer[pos:]):
+				blankLine = true
+			default:
+				// Only text at the margin after a blank line ends a list.
+				introduced = introduced && (!blankLine || horizontalSpace(first))
+				blankLine = false
+			}
+			pos += prefix
 			if pos == len(answer) {
 				break
 			}
@@ -96,6 +113,9 @@ func citationClaims(answer string, citations []Citation, cleanup *citationCleanu
 			}
 		}
 		r, size := utf8.DecodeRuneInString(answer[pos:])
+		if !unicode.IsSpace(r) && !closingMark(r) {
+			lineEnd = r
+		}
 		switch {
 		case r == '\n' || r == '\r':
 			line := afterClaimLineBreak(answer[pos:])
