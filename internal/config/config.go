@@ -240,8 +240,10 @@ type Config struct {
 	HTTPIdleTimeout   time.Duration
 	LogLevel          slog.Level
 	MetricsAddr       string
-	Warnings          []string
-	Tracing           TracingConfig
+	// MCPHTTP is filled by LoadMCPHTTP, which only the server calls.
+	MCPHTTP  MCPHTTPConfig
+	Warnings []string
+	Tracing  TracingConfig
 
 	// LegacyDeletionConcurrency caps the guarded ID-only deletions one replica
 	// runs at once. Zero derives the cap from the pool size.
