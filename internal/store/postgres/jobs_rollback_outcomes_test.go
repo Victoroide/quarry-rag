@@ -71,7 +71,7 @@ func testIngestClaimRollbackBeforeLayoutMigration(t *testing.T) {
 	accepted, err := c.AcceptDocument(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, domain.AcceptAccepted, accepted.Outcome)
-	trace := &ingestTxTrace{statement: claimStatement(false, true)}
+	trace := &ingestTxTrace{statement: claimStatement(false, true, true)}
 	opCtx := context.WithValue(ctx, ingestTraceKey{}, trace)
 	claimed, err := c.ClaimPDFProfilesForFixtureStore(opCtx, ingestRollbackOwner, time.Minute, ingestMaxAttempts, "", true, true, true)
 	require.NoError(t, err)

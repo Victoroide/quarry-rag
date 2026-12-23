@@ -184,6 +184,17 @@ func (s observedCompletionStore) CompleteJob(ctx context.Context, job domain.Job
 	return ok, err
 }
 
+// CheckPublication lets every attempt run to its completion, which has to refuse the document by itself too.
+func (observedCompletionStore) CheckPublication(context.Context, domain.Job) error { return nil }
+
+// RetryJob starts the second attempt at once, although a worker without manifests first leaves the job to the others.
+func (s observedCompletionStore) RetryJob(ctx context.Context, job domain.Job, delay time.Duration, reason string) error {
+	if job.Attempts == 1 {
+		delay = -5 * time.Minute
+	}
+	return s.Client.RetryJob(ctx, job, delay, reason)
+}
+
 func TestUnsettledSharedUpsertPreventsUntaggedPublication(t *testing.T) {
 	c := durableDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

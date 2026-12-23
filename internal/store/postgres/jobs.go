@@ -482,6 +482,19 @@ const claimReadySchedule = `
 		AND (candidate.vector_mutation_until IS NULL OR candidate.vector_mutation_until<=clock_timestamp())
 		AND `
 
+// manifestHeadStart is how long a worker without manifests leaves a job to the workers with them, when a write
+// without a known result allows only those to publish the document. A worker cannot see the settings of the others.
+// The time is that of the longest wait between two attempts.
+const manifestHeadStart = 5 * time.Minute
+
+// claimAfterHeadStart applies manifestHeadStart to untagged documents. After a delete without a known result no
+// worker can publish the document, so that job does not wait.
+var claimAfterHeadStart = fmt.Sprintf(`(candidate.scoped_vectors
+			OR NOT (candidate.vector_mutation_uncertain OR candidate.vector_mutation_pending)
+			OR candidate.vector_delete_uncertain OR candidate.vector_mutation_deletes
+			OR COALESCE(ready.lease_until,ready.next_attempt_at)<=clock_timestamp()-make_interval(secs=>%d))
+		AND `, int(manifestHeadStart.Seconds()))
+
 // prior is the job as it was before the claim, because the statement does not see its own update. A
 // job that was running then had a lease that ended without a result.
 const claimJobSuffix = `
@@ -503,7 +516,7 @@ const claimFixturePredicate = `evaluation_fixture_claimable(ready.document_id, N
 
 const claimBeforeFixturePredicate = `to_regclass('evaluation_fixtures') IS NULL`
 
-func claimStatement(hasLayoutColumn, hasFixtureGuards bool) string {
+func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool) string {
 	// Before migration 040 no worker may claim a layout job. The condition still names $4,
 	// because every variant of the statement gets the same arguments.
 	layoutSet := ""
@@ -515,6 +528,9 @@ func claimStatement(hasLayoutColumn, hasFixtureGuards bool) string {
 	guard := claimBeforeFixturePredicate
 	if hasFixtureGuards {
 		guard = claimFixturePredicate
+	}
+	if headStart {
+		guard = claimAfterHeadStart + guard
 	}
 	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + profileRule + claimReadySchedule + guard + claimJobSuffix
 }
@@ -571,7 +587,9 @@ func (c *Client) isLayoutClaimColumnMissing(ctx context.Context) (bool, error) {
 }
 
 func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity string) (*domain.Job, error) {
-	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+	// Vectors in PostgreSQL have no manifests, so no other worker could publish the document.
+	headStart := !c.hostedManifests.Load() && c.vectorDimensions.Load() == 0
+	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 	if err == nil {
 		return job, nil
 	}
@@ -586,14 +604,14 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			return nil, err
 		}
 		hasLayoutCol = false
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 		if err == nil {
 			return job, nil
 		}
 	}
 	if errors.As(err, &pgErr) && pgErr.Code == "42883" {
 		// Before the fixture migration, only claim while the reservation table is absent.
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false), owner, lease.Seconds(), mixed, layout, text)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart), owner, lease.Seconds(), mixed, layout, text)
 		if err != nil && hasLayoutCol && errors.As(err, &pgErr) && pgErr.Code == "42703" {
 			missing, checkErr := c.isLayoutClaimColumnMissing(ctx)
 			if checkErr != nil {
@@ -602,7 +620,7 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			if !missing {
 				return nil, err
 			}
-			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false), owner, lease.Seconds(), mixed, layout, text)
+			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart), owner, lease.Seconds(), mixed, layout, text)
 		}
 	}
 	return job, err
@@ -788,11 +806,11 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 		}
 		// Manifested revisions use disjoint keys from legacy upserts. A broad
 		// legacy delete can still match their metadata. The requests of a tagged
-		// attempt name its own vectors, so they never reach a manifested revision.
+		// attempt reach only tagged vectors, never those of a manifested revision.
 		safeToPublish = !pending && (scoped || !deleteUncertain)
 	}
 	if !safeToPublish {
-		return false, errors.New("vector mutation is unresolved for the publication target")
+		return false, domain.ErrVectorTargetUnresolved
 	}
 	if _, err = tx.Exec(ctx, `DELETE FROM chunks WHERE document_id=$1`, string(j.Document.ID)); err != nil {
 		return false, err

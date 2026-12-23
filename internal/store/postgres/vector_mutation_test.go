@@ -219,7 +219,7 @@ func TestExpiredMutationAtAttemptExhaustion(t *testing.T) {
 			requireMutationState(ctx, t, c, id, true, false)
 			_, err = c.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_until=clock_timestamp()-interval '1 second' WHERE id=$1`, id)
 			require.NoError(t, err)
-			_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE document_id=$1`, id)
+			_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-interval '5 minutes' WHERE document_id=$1`, id)
 			require.NoError(t, err)
 
 			next, err := c.ClaimJob(ctx, "replacement worker", time.Minute, 1)
@@ -357,7 +357,7 @@ func TestTimedOutVectorRequestLeavesTheJobToItsWorker(t *testing.T) {
 			require.NotErrorIs(t, err, domain.ErrJobNotOwned)
 			requireSettledMutation(ctx, t, c, id, deletes)
 
-			require.NoError(t, c.RetryJob(ctx, *job, 0, err.Error()))
+			require.NoError(t, c.RetryJob(ctx, *job, -manifestHeadStart, err.Error()))
 			var reason string
 			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT last_error FROM documents WHERE id=$1`, id).Scan(&reason))
 			require.Equal(t, context.DeadlineExceeded.Error(), reason)
@@ -383,7 +383,7 @@ func TestTimedOutVectorRequestOfALostJobChangesNothing(t *testing.T) {
 			callCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 			defer cancel()
 			err = c.mutateJobVectors(callCtx, *job, false, func(callCtx context.Context) error {
-				_, expireErr := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE document_id=$1`, id)
+				_, expireErr := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-interval '5 minutes' WHERE document_id=$1`, id)
 				require.NoError(t, expireErr)
 				<-callCtx.Done()
 				awaitClaimEnd(ctx, t, c, id)
@@ -464,7 +464,7 @@ func TestLateConfirmationLeavesTheJobToItsWorker(t *testing.T) {
 				require.NotErrorIs(t, err, domain.ErrJobNotOwned)
 				requireSettledMutation(ctx, t, c, id, deletes)
 
-				require.NoError(t, c.RetryJob(ctx, *job, 0, err.Error()))
+				require.NoError(t, c.RetryJob(ctx, *job, -manifestHeadStart, err.Error()))
 				next, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
 				require.NoError(t, err)
 				require.NotNil(t, next, "the next attempt does not wait for the lease")
@@ -589,6 +589,198 @@ func TestLateConfirmationDoesNotCountBecauseAnotherRequestCanStart(t *testing.T)
 			})
 		}
 	}
+}
+
+// The check before the paid work and the completion after it have to agree. A refusal is final: the completion
+// refuses the document too, also after a confirmed request of the same attempt.
+func TestPublicationCheckAgreesWithCompletion(t *testing.T) {
+	c := activatedDatabase(t)
+	c.EnableHostedVectorManifests(true)
+	const none, write, erase = "none", "write", "delete"
+	for _, tagged := range []bool{false, true} {
+		for _, manifest := range []bool{false, true} {
+			for _, unknown := range []string{none, write, erase} {
+				for _, stays := range []bool{false, true} {
+					if unknown == none && stays {
+						continue
+					}
+					t.Run(fmt.Sprintf("tagged %t, manifest %t, unknown %s, claim stays %t", tagged, manifest, unknown, stays), func(t *testing.T) {
+						ctx := t.Context()
+						id := acceptDocument(t, c, t.Name(), tagged, false).id
+						first, err := c.ClaimJob(ctx, "first", time.Minute, 5)
+						require.NoError(t, err)
+						if unknown != none {
+							_, err = c.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_pending=$2,vector_mutation_deletes=$2 AND $3,
+								vector_mutation_claim=CASE WHEN $2 THEN gen_random_uuid() END,
+								vector_mutation_until=CASE WHEN $2 THEN clock_timestamp()-interval '1 second' END,
+								vector_mutation_uncertain=NOT $2,vector_delete_uncertain=NOT $2 AND $3 WHERE id=$1`, id, stays, unknown == erase)
+							require.NoError(t, err)
+						}
+						require.NoError(t, c.RetryJob(ctx, *first, 0, "no answer"))
+						job, err := c.ClaimJob(ctx, "next", time.Minute, 5)
+						require.NoError(t, err)
+						require.NotNil(t, job)
+						attempt := manifestAttempt{job: *job, chunkID: uuid.NewString()}
+						if manifest {
+							attempt = persistManifestAttempt(t, c, id, *job)
+						}
+
+						before := publicationState(t, c, id)
+						refusal := c.CheckPublication(ctx, attempt.job)
+						require.Equal(t, before, publicationState(t, c, id), "the check changes nothing")
+						if !manifest {
+							legacyMutation(t, c, *job, false, nil)
+						}
+						published, err := c.CompleteJob(ctx, attempt.job, attempt.chunks(id, "text"), domain.IndexObservation{})
+						if !tagged && (unknown == erase || unknown == write && !manifest) {
+							require.ErrorIs(t, refusal, domain.ErrPermanent)
+							require.ErrorIs(t, refusal, domain.ErrVectorTargetUnresolved)
+							require.ErrorIs(t, err, domain.ErrVectorTargetUnresolved)
+							require.False(t, published)
+							require.NoError(t, c.FailJob(ctx, *job, refusal.Error()))
+							return
+						}
+						require.NoError(t, refusal)
+						require.NoError(t, err)
+						require.True(t, published)
+					})
+				}
+			}
+		}
+	}
+}
+
+// After a write without a known result, only a worker with manifests can publish an untagged document. So it gets the
+// job first, and a worker without manifests ends the job when none came.
+func TestWorkersWithManifestsClaimFirstAfterAnUnknownWrite(t *testing.T) {
+	c := activatedDatabase(t)
+	for _, tc := range []struct {
+		name            string
+		tagged          bool
+		pending, erases bool
+		unknown, waits  bool
+	}{
+		{name: "nothing unknown"},
+		{name: "unknown write", unknown: true, waits: true},
+		{name: "abandoned write", pending: true, waits: true},
+		{name: "unknown delete", unknown: true, erases: true},
+		{name: "abandoned delete", pending: true, erases: true},
+		{name: "unknown write of a tagged document", tagged: true, unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			id := acceptDocument(t, c, t.Name(), tc.tagged, false).id
+			_, err := c.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_pending=$2,vector_mutation_deletes=$2 AND $3,
+				vector_mutation_until=CASE WHEN $2 THEN clock_timestamp()-interval '1 second' END,
+				vector_mutation_claim=CASE WHEN $2 THEN gen_random_uuid() END,
+				vector_mutation_uncertain=$4,vector_delete_uncertain=$4 AND $3 WHERE id=$1`, id, tc.pending, tc.erases, tc.unknown)
+			require.NoError(t, err)
+			claim := func(manifests bool) *domain.Job {
+				c.EnableHostedVectorManifests(manifests)
+				job, claimErr := c.ClaimJob(ctx, "worker", time.Minute, 5)
+				require.NoError(t, claimErr)
+				return job
+			}
+			job := claim(false)
+			require.Equal(t, tc.waits, job == nil)
+			if tc.waits {
+				job = claim(true)
+				require.NotNil(t, job, "a worker with manifests does not wait")
+				require.NoError(t, c.CheckPublication(ctx, domain.Job{Document: job.Document, Incarnation: job.Incarnation, RevisionID: uuid.NewString()}))
+				// Its lease ends without a result, and it does not come back.
+				_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-make_interval(secs=>$2) WHERE document_id=$1`, id, manifestHeadStart.Seconds()-30)
+				require.NoError(t, err)
+				require.Nil(t, claim(false))
+				_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=clock_timestamp()-make_interval(secs=>$2) WHERE document_id=$1`, id, manifestHeadStart.Seconds())
+				require.NoError(t, err)
+				job = claim(false)
+				require.NotNil(t, job)
+				require.ErrorIs(t, c.CheckPublication(ctx, *job), domain.ErrPermanent)
+			}
+			require.NoError(t, c.FailJob(ctx, *job, "done"))
+		})
+	}
+}
+
+func TestPublicationCheckOrders(t *testing.T) {
+	c := jobsDatabase(t)
+	start := func(t *testing.T) domain.Job {
+		t.Helper()
+		id := jobsAccept(t, c, t.Name())
+		job, err := c.ClaimJob(t.Context(), "first", time.Minute, 5)
+		require.NoError(t, err)
+		require.Equal(t, id, job.Document.ID)
+		t.Cleanup(func() {
+			require.NoError(t, c.DeleteDocument(context.WithoutCancel(t.Context()), id))
+		})
+		return *job
+	}
+
+	t.Run("open request", func(t *testing.T) {
+		job := start(t)
+		require.NoError(t, c.mutateJobVectors(t.Context(), job, true, func(ctx context.Context) error {
+			return c.CheckPublication(ctx, job)
+		}), "a request with an open claim has no unknown result yet")
+	})
+
+	t.Run("lease lost during a request", func(t *testing.T) {
+		ctx := t.Context()
+		job := start(t)
+		var next *domain.Job
+		err := confirmLate(ctx, t, c, job, true, func() {
+			expireJobLeaseContext(ctx, t, c, job.Document.ID)
+			var claimErr error
+			next, claimErr = c.ClaimJob(ctx, "next", time.Minute, 5)
+			require.NoError(t, claimErr)
+			require.ErrorIs(t, c.CheckPublication(ctx, *next), domain.ErrPermanent, "the claim has ended, its outcome is not stored yet")
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, c.CheckPublication(ctx, *next), domain.ErrPermanent, "the late confirmation does not count")
+		requireStaleJobRejected(t, c, job)
+		require.NoError(t, c.FailJob(ctx, *next, "unresolved"))
+	})
+
+	t.Run("outcome is being stored", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		job := start(t)
+		_, err := c.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_pending=TRUE,vector_mutation_claim=gen_random_uuid(),
+			vector_mutation_until=clock_timestamp()-interval '1 second' WHERE id=$1`, job.Document.ID)
+		require.NoError(t, err)
+		tx, err := c.Pool.Begin(ctx)
+		require.NoError(t, err)
+		defer rollbackIngestTx(ctx, tx)
+		// The confirmation was in time, but its transaction is still open when the claim ends.
+		_, err = tx.Exec(ctx, `UPDATE documents SET vector_mutation_pending=FALSE,vector_mutation_claim=NULL,vector_mutation_until=NULL WHERE id=$1`, job.Document.ID)
+		require.NoError(t, err)
+		checked := make(chan error, 1)
+		go func() { checked <- c.CheckPublication(ctx, job) }()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			scanErr := c.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+				AND wait_event_type='Lock' AND query LIKE '%FOR SHARE) d')`).Scan(&waiting)
+			return scanErr == nil && (waiting || len(checked) == 1)
+		}, 5*time.Second, 5*time.Millisecond)
+		require.NoError(t, tx.Commit(ctx))
+		require.NoError(t, <-checked)
+	})
+
+	t.Run("replaced document", func(t *testing.T) {
+		ctx := t.Context()
+		job := start(t)
+		require.ErrorIs(t, c.mutateJobVectors(ctx, job, true, func(context.Context) error { return context.DeadlineExceeded }), context.DeadlineExceeded)
+		require.ErrorIs(t, c.CheckPublication(ctx, job), domain.ErrPermanent)
+		require.NoError(t, c.DeleteDocument(ctx, job.Document.ID))
+		require.NoError(t, c.CheckPublication(ctx, job), "a deleted document has no answer")
+		result, err := c.AcceptDocument(ctx, shapedRequest(job.Document.ID, "replacement"))
+		require.NoError(t, err)
+		require.Equal(t, domain.AcceptAccepted, result.Outcome)
+		next, err := c.ClaimJob(ctx, "next", time.Minute, 5)
+		require.NoError(t, err)
+		require.ErrorIs(t, c.mutateJobVectors(ctx, *next, true, func(context.Context) error { return context.DeadlineExceeded }), context.DeadlineExceeded)
+		require.NoError(t, c.CheckPublication(ctx, job), "the record of the replacement says nothing about the old job")
+		requireStaleJobRejected(t, c, job)
+	})
 }
 
 // A worker without manifests lost a tagged document during a request. The next one publishes a manifest, and then

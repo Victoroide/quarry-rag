@@ -244,7 +244,7 @@ func TestIngestClaimRollbackDeadlineAfterWriterGate(t *testing.T) {
 			before := ingestAdmissionState(ctx, t, observer, accepted.DocumentID)
 
 			var canceledJob *domain.Job
-			runCanceledIngestRollback(ctx, t, c, observer, releaseTrace, claimStatement(true, true),
+			runCanceledIngestRollback(ctx, t, c, observer, releaseTrace, claimStatement(true, true, true),
 				func(opCtx context.Context) { requireIngestWriterLocks(opCtx, t, observer, true) },
 				func(opCtx context.Context) error {
 					var claimErr error

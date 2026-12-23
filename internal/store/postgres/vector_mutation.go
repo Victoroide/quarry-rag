@@ -14,6 +14,40 @@ import (
 // errLateVectorOutcome reports a confirmed request whose claim expired before its outcome was stored.
 var errLateVectorOutcome = fmt.Errorf("vector request confirmed, but its outcome was stored too late: %w", context.DeadlineExceeded)
 
+// CheckPublication returns a permanent error when neither this attempt nor a later one with the same settings can
+// publish the document. Only untagged documents can be in this state, because all their attempts write the same
+// vector IDs. The record of an unknown result is never removed, so the answer stays true for this incarnation.
+//
+// An attempt with a manifest writes other IDs, which a late write cannot change. A late delete selects the vectors
+// of the document by their metadata and can remove those too.
+//
+// Another worker can use manifests while this one does not. The claim gives such a worker the job first, see
+// manifestHeadStart.
+func (c *Client) CheckPublication(ctx context.Context, job domain.Job) error {
+	if job.ScopedVectors {
+		return nil
+	}
+	var unknown, deleteUnknown bool
+	// The lock waits for an outcome that another session is storing. A claim that has ended counts as unknown,
+	// because its outcome does not count any more.
+	err := c.Pool.QueryRow(ctx, `SELECT vector_mutation_uncertain OR ended,vector_delete_uncertain OR (ended AND vector_mutation_deletes)
+		FROM (SELECT vector_mutation_uncertain,vector_delete_uncertain,vector_mutation_deletes,
+			vector_mutation_pending AND vector_mutation_until<=clock_timestamp() AS ended
+			FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 FOR SHARE) d`,
+		job.Document.ID, job.Incarnation).Scan(&unknown, &deleteUnknown)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil // The document was deleted or replaced, and the next state change of the job reports that.
+	case err != nil:
+		return fmt.Errorf("postgres: check vector publication: %w", err)
+	case deleteUnknown:
+		return domain.Permanent(fmt.Errorf("%w: an earlier vector delete has no known result; delete the document and upload it under a new ID", domain.ErrVectorTargetUnresolved))
+	case unknown && job.RevisionID == "":
+		return domain.Permanent(fmt.Errorf("%w: an earlier vector write has no known result; delete the document and upload it under a new ID, or with Pinecone send it again to a worker with HOSTED_VECTOR_MANIFEST=true", domain.ErrVectorTargetUnresolved))
+	}
+	return nil
+}
+
 // MutateJobVectors binds the job to each dispatched vector request.
 func (c *Client) MutateJobVectors(ctx context.Context, job domain.Job, mutate func(context.Context) error) error {
 	if !job.ScopedVectors {

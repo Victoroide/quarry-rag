@@ -130,5 +130,8 @@ var ErrPermanent = errors.New("permanent ingestion failure")
 // Permanent preserves the original error while marking it non-retryable.
 func Permanent(err error) error { return fmt.Errorf("%w: %w", ErrPermanent, err) }
 
+// ErrVectorTargetUnresolved refuses a publication that a request without a known result could still change.
+var ErrVectorTargetUnresolved = errors.New("vector mutation is unresolved for the publication target")
+
 // ErrJobNotOwned indicates that a lease transition did not apply.
 var ErrJobNotOwned = errors.New("ingestion job lease is not owned")

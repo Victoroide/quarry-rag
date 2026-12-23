@@ -148,7 +148,8 @@ func TestManifestedWorkerRecoversAfterLostLegacyUpsertAck(t *testing.T) {
 			if tc.before {
 				require.NoError(t, old.applyLate(ctx))
 			}
-			tag, err := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=clock_timestamp() WHERE document_id=$1 AND state='pending'`, id)
+			// A worker without manifests first leaves the job to those with manifests.
+			tag, err := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=clock_timestamp()-interval '5 minutes' WHERE document_id=$1 AND state='pending'`, id)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, tag.RowsAffected())
 
@@ -158,11 +159,13 @@ func TestManifestedWorkerRecoversAfterLostLegacyUpsertAck(t *testing.T) {
 			retry.Start(ctx)
 			defer retry.Shutdown()
 			if !tc.manifested || tc.loseDelete {
-				rejected := awaitMutationRetry(ctx, t, store)
+				durableStatus(t, c, string(id), "failed")
 				retry.Shutdown()
-				require.Equal(t, 2, rejected.job.Attempts)
-				require.Equal(t, first.job.Incarnation, rejected.job.Incarnation)
-				require.Contains(t, rejected.message, "vector mutation is unresolved for the publication target")
+				require.Empty(t, store.retries, "no later attempt can publish the document")
+				require.Empty(t, next.upserts)
+				var message string
+				require.NoError(t, c.Pool.QueryRow(ctx, `SELECT last_error FROM documents WHERE id=$1`, id).Scan(&message))
+				require.Contains(t, message, "vector mutation is unresolved for the publication target")
 				if tc.manifested {
 					require.Zero(t, next.bareDeletes)
 				} else {
@@ -196,7 +199,7 @@ func requireRejectedManifestRetry(t *testing.T, c *pgstore.Client, id domain.Doc
 		(SELECT count(*) FROM hosted_vector_manifests WHERE document_id=$1 AND state='active'),
 		(SELECT count(*) FROM hosted_vector_revisions WHERE document_id=$1)
 		FROM documents WHERE id=$1`, id).Scan(&status, &pending, &uncertain, &erase, &chunks, &active, &pointers))
-	require.Equal(t, "processing", status)
+	require.Equal(t, "failed", status)
 	require.False(t, pending)
 	require.True(t, uncertain)
 	require.Equal(t, deleteUncertain, erase)

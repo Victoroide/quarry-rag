@@ -601,6 +601,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 		}
 		stateCtx, stateCancel := held.stateContext(parent)
 		defer stateCancel()
+		cause = w.reasonAfterCleanup(stateCtx, job, cause)
 		message := cause.Error()
 		switch {
 		case errors.Is(err, ocr.ErrNoText):
@@ -792,12 +793,36 @@ func (w *Worker) release(ctx context.Context, held *lease, job domain.Job, cause
 	w.recordOutcome(releaseCtx, job, "released", w.store.ReleaseJob(releaseCtx, job), cause)
 }
 
+// publicationChecker refuses a job whose document no attempt with the settings of this one can publish.
+type publicationChecker interface {
+	CheckPublication(context.Context, domain.Job) error
+}
+
+// reasonAfterCleanup asks again why the document cannot be published. A cleanup without a known result leaves fewer
+// ways to publish it than the write before.
+func (w *Worker) reasonAfterCleanup(ctx context.Context, job domain.Job, cause error) error {
+	store, ok := w.store.(publicationChecker)
+	if !ok || !errors.Is(cause, domain.ErrVectorTargetUnresolved) {
+		return cause
+	}
+	if again := store.CheckPublication(ctx, job); errors.Is(again, domain.ErrVectorTargetUnresolved) {
+		return again
+	}
+	return cause
+}
+
 func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("ingestion panic: %v", recovered)
 		}
 	}()
+	// Extraction and embedding can cost money, so a document that cannot be published ends here.
+	if store, ok := w.store.(publicationChecker); ok {
+		if checkErr := store.CheckPublication(ctx, job); checkErr != nil {
+			return checkErr
+		}
+	}
 	switch {
 	case job.PDF != nil && job.PDF.Coverage == domain.PDFPending:
 		if extractErr := w.extractPDFText(ctx, job, ic); extractErr != nil {

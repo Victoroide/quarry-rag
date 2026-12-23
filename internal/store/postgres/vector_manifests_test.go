@@ -102,9 +102,10 @@ func expireJobLease(t *testing.T, c *Client, docID domain.DocumentID) {
 	expireJobLeaseContext(t.Context(), t, c, docID)
 }
 
+// expireJobLeaseContext ends the lease so long ago that a worker without manifests can take the job too.
 func expireJobLeaseContext(ctx context.Context, t *testing.T, c *Client, docID domain.DocumentID) {
 	t.Helper()
-	_, err := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until = NOW() - interval '1 second' WHERE document_id = $1`, string(docID))
+	_, err := c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until = NOW() - interval '5 minutes' WHERE document_id = $1`, string(docID))
 	require.NoError(t, err)
 }
 
