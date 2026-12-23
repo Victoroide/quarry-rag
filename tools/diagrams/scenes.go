@@ -67,7 +67,7 @@ func architecture() diagram {
 	add("client", "API clients", "Go · MCP stdio or HTTP")
 	add("router", "HTTP router", "ID · metrics · logs · auth", "GET /deletion-mode")
 	add("probes", "Public probes", "GET /health", "GET /livez", "GET /readyz")
-	add("documents", "Document handlers", "GET /", "GET /{doc_id}", "GET /{doc_id}/file", "DELETE /{doc_id}")
+	add("documents", "Document handlers", "GET /", "GET /{doc_id}", "GET /{doc_id}/file", "PATCH /{doc_id}", "DELETE /{doc_id}")
 	d.Nodes[len(d.Nodes)-1].Prefix = "/documents"
 	add("ingest", "IngestHandler", "POST /ingest")
 	add("sandbox", "Extraction sandbox", "Binary uploads · isolation")
@@ -96,7 +96,7 @@ func architecture() diagram {
 
 	e("client-router", "client", "router", point{200, 152}, point{224, 152})
 	e("router-probes", "router", "probes", point{408, 152}, point{432, 152})
-	e("router-documents", "router", "documents", point{368, 114}, point{368, 68}, point{732, 68}, point{732, 84})
+	e("router-documents", "router", "documents", point{368, 114}, point{368, 58}, point{732, 58}, point{732, 74})
 	e("router-ingest", "router", "ingest", point{260, 190}, point{260, 240}, point{108, 240}, point{108, 260})
 	e("router-query", "router", "query", point{316, 190}, point{316, 228}, point{524, 228}, point{524, 260})
 	e("ingest-sandbox", "ingest", "sandbox", point{200, 288}, point{224, 288})

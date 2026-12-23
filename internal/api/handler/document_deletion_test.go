@@ -338,7 +338,7 @@ func FuzzDeletionIncarnation(f *testing.F) {
 				headers[name] = append(headers[name], second)
 			}
 		}
-		incarnation, present, ok := deletionIncarnation(headers)
+		incarnation, present, ok := headerIncarnation(headers)
 		selected := strings.EqualFold(name, incarnationHeaderName)
 		require.Equal(t, selected, present)
 		if !present {

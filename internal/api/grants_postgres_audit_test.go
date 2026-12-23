@@ -65,6 +65,18 @@ func TestGrantsPostgresAuditAndRedaction(t *testing.T) {
 				})
 			}
 
+			t.Run("a metadata change is refused", func(t *testing.T) {
+				metadata := func() (text string) {
+					require.NoError(t, f.Admin.Pool.QueryRow(t.Context(), `SELECT metadata::text FROM documents WHERE id=$1`, docs.First.ID).Scan(&text))
+					return text
+				}
+				before := metadata()
+				resp := f.Raw(t, 0, http.MethodPatch, path, f.ServiceToken, f.Owner.Credential.Token, []byte(`{"set_metadata":{"department":"legal"}}`))
+				grantse2e.RequireDenied(t, resp, http.StatusBadRequest, "validation", "metadata changes are unavailable with AUTHZ_MODE=grants")
+				requireAudit(t, f, resp.Header.Get("X-Request-ID"), "ingest", "deny", f.Owner, f.Revision)
+				require.Equal(t, before, metadata())
+			})
+
 			t.Run("ingest rolls back", func(t *testing.T) {
 				rejectAudit(t, f, "ingest")
 				before := documentAndJobCounts(t, f)

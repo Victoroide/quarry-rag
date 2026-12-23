@@ -48,8 +48,12 @@ func WithCleanupTargets(targets cleanup.Targets) DeleteOption {
 	return func(opts *deleteOptions) { opts.targets = targets }
 }
 
-// incarnationHeaderName selects the document lifetime a deletion addresses.
-const incarnationHeaderName = "X-Document-Incarnation"
+// incarnationHeaderName selects the document lifetime a deletion or a change
+// addresses.
+const (
+	incarnationHeaderName    = "X-Document-Incarnation"
+	invalidIncarnationHeader = incarnationHeaderName + " must be exactly one canonical UUID"
+)
 
 // DeleteHandler returns an HTTP handler for DELETE /documents/{doc_id}. The
 // database selects the contract: before checkpointed deletion is active the
@@ -78,7 +82,7 @@ func DeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, objects 
 			writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "release_held must be a single true or false value")
 			return
 		}
-		incarnation, qualified, valid := deletionIncarnation(r.Header)
+		incarnation, qualified, valid := headerIncarnation(r.Header)
 
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), domain.WriteRequestTimeout)
 		defer cancel()
@@ -166,7 +170,7 @@ type deleteHTTPError struct {
 func (e *deleteHTTPError) Error() string { return e.message }
 
 func deleteIncarnationHeaderError() error {
-	return &deleteHTTPError{http.StatusBadRequest, "validation", incarnationHeaderName + " must be exactly one canonical UUID"}
+	return &deleteHTTPError{http.StatusBadRequest, "validation", invalidIncarnationHeader}
 }
 
 func writerDeleteTarget(id, incarnation string) string {
@@ -197,10 +201,10 @@ func parseReleaseHeld(query url.Values) (release, ok bool) {
 	}
 }
 
-// deletionIncarnation reads the optional incarnation header. It reports valid
-// as false for an empty, repeated or non-canonical value, so a malformed
-// qualifier can never select an unqualified deletion.
-func deletionIncarnation(headers http.Header) (incarnation string, present, valid bool) {
+// headerIncarnation reads the optional incarnation header. It reports valid as
+// false for an empty, repeated or non-canonical value, so a malformed qualifier
+// can never select an unqualified deletion or change.
+func headerIncarnation(headers http.Header) (incarnation string, present, valid bool) {
 	var values []string
 	for name, headerValues := range headers {
 		if strings.EqualFold(name, incarnationHeaderName) {
@@ -334,9 +338,9 @@ func scopedDeleteHandler(cs domain.ChunkStore, pcDriver domain.VectorDeleter, ob
 			writeJSONError(ctx, w, http.StatusPreconditionFailed, "precondition", "incarnation-qualified deletion and hold release are unavailable")
 			return
 		}
-		incarnation, _, valid := deletionIncarnation(r.Header)
+		incarnation, _, valid := headerIncarnation(r.Header)
 		if !valid || incarnation == uuid.Nil.String() {
-			writeJSONError(ctx, w, http.StatusBadRequest, "validation", incarnationHeaderName+" must be exactly one canonical UUID")
+			writeJSONError(ctx, w, http.StatusBadRequest, "validation", invalidIncarnationHeader)
 			return
 		}
 		canonical := parsedID.String()
