@@ -163,3 +163,41 @@ func TestIngestionContinuesWithoutOCR(t *testing.T) {
 		})
 	}
 }
+
+// A repeated upload of a PDF whose detection failed changes nothing until a server has OCR again.
+func TestFailedPDFKeepsItsErrorWithoutOCR(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mode   []handler.IngestOption
+		status int
+		body   string
+	}{
+		{"image-only scan", imageOnlyOCR, http.StatusUnprocessableEntity, `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`},
+		{"mixed PDF", mixedOCR, http.StatusServiceUnavailable, `{"error":"extraction","message":"document extraction is unavailable","code":"unavailable"}`},
+		{"layout PDF", layoutOCR, http.StatusConflict, `{"error":"conflict","message":"document_id already exists with different content"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newOCRServer(t)
+			scan := scannedPDF(600)
+			id := privateResponse(t, server.upload(t, scan, "", tc.mode...), http.StatusAccepted).DocumentID
+			server.run(t, scanReader{err: domain.Permanent(ocr.ErrDetectionFailed)}, func(*worker.Worker) { durableStatus(t, server.store, id, "failed") })
+			state := func() (document string, jobs int) {
+				t.Helper()
+				require.NoError(t, server.store.Pool.QueryRow(t.Context(), `SELECT jsonb_build_array(to_jsonb(d),to_jsonb(p))::text,(SELECT count(*) FROM ingest_jobs)
+					FROM documents d LEFT JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1`, id).Scan(&document, &jobs))
+				return document, jobs
+			}
+			before, _ := state()
+
+			refused := server.upload(t, scan, id)
+			require.Equal(t, tc.status, refused.Code, refused.Body.String())
+			require.JSONEq(t, tc.body, refused.Body.String())
+			after, jobs := state()
+			require.Equal(t, before, after)
+			require.Zero(t, jobs)
+
+			privateResponse(t, server.upload(t, scan, id, tc.mode...), http.StatusAccepted)
+			server.run(t, scanReader{}, func(*worker.Worker) { durableStatus(t, server.store, id, "completed") })
+		})
+	}
+}

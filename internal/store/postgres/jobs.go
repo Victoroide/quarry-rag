@@ -249,6 +249,11 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 				result.Outcome = domain.AcceptOCRRetryAfterExpiry
 				return result, nil
 			}
+			if req.OCRUnavailable && (reopenPDF || pdfProfile == domain.LayoutPDFProfile) {
+				// Only a worker with OCR can run this job, so the document keeps its error.
+				result.Outcome = domain.AcceptOCRUnavailable
+				return result, nil
+			}
 			rotateWindow = expired
 		}
 	}

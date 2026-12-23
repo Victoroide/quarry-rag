@@ -23,6 +23,8 @@ const (
 	AcceptNeedsPDFText
 	AcceptOCRRetryAfterExpiry
 	AcceptUploadExpired
+	// AcceptOCRUnavailable reports a stored PDF that needs text detection, which this server does not have.
+	AcceptOCRUnavailable
 	// AcceptDeletionConflict reports a document identity reserved by an unfinished or held deletion.
 	AcceptDeletionConflict
 	// AcceptNotFound reports a supplied identity that the caller cannot use.
@@ -61,6 +63,8 @@ type AcceptRequest struct {
 	LegacyParserFingerprint  string
 	LegacyOCRFingerprint     string
 	TryLegacyPDFText         bool
+	// OCRUnavailable refuses to queue a stored PDF for text detection.
+	OCRUnavailable bool
 	// SupportsScopedVectors permits tagged admission if the database is active.
 	SupportsScopedVectors bool
 	// SourceUpload, when set, must still be staged for the new document's original file.
