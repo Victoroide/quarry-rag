@@ -4,6 +4,33 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
+### Documentation
+
+- The deployment guide describes how to move the files to another bucket: a copy while the service runs, a short pause of uploads and deletions, a second copy that makes both buckets equal, and the switch of `S3_BUCKET`.
+- The restore guide asks for the file download only when the service has a bucket.
+- The guide for stored documents says that a new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads.
+
+### Added
+
+- `POST /query` accepts `filter_metadata`, a list of 1 to 8 conditions on the metadata stored with each document, such as `{"key": "year", "op": "gte", "value": 2024}`. The operators are `eq`, `in`, `gte` and `lte`. Only documents that satisfy every condition are searched. No migration and no new ingestion is needed.
+- With `filter_metadata`, the answer has `filter_matched`. It is `false` when no document in scope satisfies the conditions, for example because of a misspelled key. Nothing is embedded or searched then.
+- With PostgreSQL vectors, a search with `filter_metadata` compares the question with every matching chunk up to 250,000 chunks and misses none. Above that it uses the vector index, and hits can be missing without a sign in the answer. `PGVECTOR_EXACT_SCOPE_MAX` does not change this limit.
+- `AUTHZ_MODE=grants` answers 400 to `filter_metadata`. The filter only narrows a query: it is not access control and does not replace `allowed_document_ids`.
+- `filter_metadata` also works with Pinecone and in offline mode. The service finds the matching documents in PostgreSQL and searches only those. No vector is written again. Speed and cost at Pinecone were not measured, because no account was available.
+- With Pinecone or in offline mode, `filter_metadata` can match at most `MAX_ALLOWED_DOCUMENT_IDS` documents. If more match, `POST /query` answers 422 `scope_too_large` before anything is embedded; add a condition or a collection.
+- The Go client can limit a query to documents by their stored metadata: set `FilterMetadata` on a `QueryRequest`. `FilterMatched` on the answer, or on the context event of a stream, tells whether any document satisfied the conditions. An older service refuses the field with a validation error.
+- The `quarry_query` tool of the MCP server, over standard input and over HTTP, takes an optional `filter_metadata` list and returns `filter_matched`. Its description tells a model that a condition on an unknown key matches nothing, and that the filter is not an access restriction.
+- `GET /documents/{id}` shows an `ingestion` object while a document is `processing`: `attempt`, `max_attempts` and, while it waits, `next_attempt_at`. A time in the past means that the document waits for a free worker. It holds no error text, also in grants mode. The Go client returns it in `DocumentSummary.Ingestion`, and `quarry_get_document` shows it. Listings do not. A client that refuses unknown response fields must accept it before the upgrade.
+
+### Fixed
+
+- With `SYNTHESIS_INPUT_PROFILE=strict` and an OpenAI model, a request that is too long for the model is shortened 2 to 15 times faster. Before, this took 0.2 to 1 second of processor time in measurements with the largest `SYNTHESIS_CONTEXT_TOKENS`, and that time counts toward `SYNTHESIS_TIMEOUT`. The chosen excerpts and the token counts are the same.
+- With PostgreSQL vectors and without grants mode, a search limited by `allowed_document_ids` is now exact up to 250,000 matching chunks. Before, the limit was 10,000, and just above it the search could miss more than half of the hits when the documents were about other subjects than the question.
+- Above 250,000 matching chunks, such a search ranks 5,000 candidates from the vector index again. It can still miss hits there. `PGVECTOR_EXACT_SCOPE_MAX` no longer changes these limits.
+- An exact search takes longer the more chunks match. With 1,024 dimensions and all vectors in memory, 95 percent of the searches over 250,000 matching chunks took up to 0.7 seconds. If the vectors do not fit into memory, it takes several seconds.
+
 ## [0.7.2] - 2026-12-23
 
 ### Fixed
