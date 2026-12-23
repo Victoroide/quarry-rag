@@ -468,7 +468,7 @@ Each `citations` entry contains:
 | `doc_id` | string | Source document identifier |
 | `excerpt` | int | One-based index of the excerpt sent to synthesis |
 | `offset` | int | Zero-based Unicode code point index of the marker's `[` in the cleaned JSON answer or unchanged streamed answer; references in one list marker share the offset |
-| `overlap` | number | Fraction of distinct sentence tokens also found in the excerpt, rounded to two decimal places; zero for a sentence without tokens |
+| `overlap` | number | Fraction of distinct sentence tokens also in the excerpt, to two decimal places; zero without tokens. Full-width letters and digits equal normal ones |
 | `support` | object | Optional [semantic assessment](#citation-support) of the sentence against its cited excerpts |
 | `unmatched_numbers` | array | Optional [numbers that the cited excerpt does not contain](#unmatched-numbers), as the answer writes them |
 | `verified` | bool | Whether the rounded lexical overlap is at least 0.30; this is not an entailment check |
