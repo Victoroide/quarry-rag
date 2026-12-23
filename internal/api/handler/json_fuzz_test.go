@@ -17,6 +17,8 @@ func FuzzDecodeJSONObject(f *testing.F) {
 		`{"query":"first","query":"second"}`, `{"query":"first","QUERY":"second"}`,
 		`{"query":"first","\u0071uery":"second"}`, `{"unknown":true}`, `[]`, `null`, `{} {}`, `{"query":`,
 		`{"query":"Archive?","answer_mode":"evidence","allowed_document_ids":[]}`, `{"answer_mode":"evidence","ANSWER_MODE":"generated"}`,
+		`{"filter_metadata":[{"key":"year","op":"gte","value":2024.0},{"key":"tag","op":"in","value":["a",1,true]}]}`,
+		`{"filter_metadata":null}`, `{"filter_metadata":[{"key":"a","op":"eq","value":"\ud83d","key":"b"}]}`,
 		`{"answer_mode":null}`, `{"answer_mode":[]}`, `{"answer_mode":"generated"}`,
 	} {
 		f.Add([]byte(body))

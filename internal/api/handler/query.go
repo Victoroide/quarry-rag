@@ -43,6 +43,11 @@ type QueryRequest struct {
 
 	Collection string `json:"collection,omitempty"`
 
+	// FilterMetadata limits the query to documents whose stored metadata
+	// satisfies every condition. It only narrows the request and replaces neither
+	// AllowedDocumentIDs nor grants.
+	FilterMetadata metadataFilter `json:"filter_metadata,omitempty"`
+
 	// DocumentSetID optionally selects documents through an immutable,
 	// expiring set owned by the authenticated subject. A set only narrows the
 	// request: every document must also be readable now. It is accepted only
@@ -104,6 +109,7 @@ type QueryResponse struct {
 	CountMethod      string                `json:"count_method,omitempty"`
 	ModelInputTokens int                   `json:"model_input_tokens,omitempty"`
 	EarlyExit        bool                  `json:"early_exit,omitempty"`
+	FilterMatched    *bool                 `json:"filter_matched,omitempty"`
 	StageTimings     map[string]int64      `json:"stage_timings_ms,omitempty"`
 	TokenUsage       domain.TokenUsage     `json:"token_usage"`
 	ScoredChunks     []ScoredChunkResponse `json:"scored_chunks"`
@@ -226,6 +232,9 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			writeJSONError(r.Context(), w, status, apiErr.Error, apiErr.Message)
 			return
 		}
+		if len(req.FilterMetadata) != 0 && refuseMetadataFilter(r.Context(), w, authz != nil, &subject, options.audit, ret, pool) {
+			return
+		}
 		if req.IncludeFileName && authz == nil && pool == nil {
 			writeJSONError(r.Context(), w, http.StatusServiceUnavailable, "unavailable", "file names are unavailable")
 			return
@@ -242,6 +251,11 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 		defer cancel()
 
+		filterMatched, matchErr := req.matchMetadata(ctx, pool)
+		if matchErr != nil {
+			writeQueryError(w, r, matchErr)
+			return
+		}
 		routingCfg := pipeline.RoutingConfigFromConfig(cfg)
 		retrieval := pipeline.NewRetrievalStage(ret)
 		routing := pipeline.NewRoutingStageWithConfig(ret, nil, nil, routingCfg)
@@ -295,6 +309,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			IncludeCitations:     req.IncludeCitations,
 			PreserveCode:         req.PreserveCode,
 			AllowedDocumentIDs:   req.AllowedDocumentIDs,
+			FilterMetadata:       req.FilterMetadata,
 			AcceptLanguage:       strings.Join(r.Header.Values("Accept-Language"), ","),
 			Collection:           req.Collection,
 			RequireCitationScope: req.IncludeCitations && options.citationVerifier != nil,
@@ -313,6 +328,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		if acceptsQueryStream(r) {
 			stream = newQueryStream(ctx, w, r, qc)
 			stream.refused = recordRefusal
+			stream.filterMatched = filterMatched
 		}
 
 		if authz != nil {
@@ -322,7 +338,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			qc.HostedVisibilityRefill = cfg.HostedVisibilityRefill && ret.SupportsVisibilityRefill() && !hasSet
 			qc.HostedVisibilityExtraRequests = cfg.HostedVisibilityExtraRequests
 		} else if pool != nil {
-			visibility := pgstore.Visibility{Pool: pool, Collection: req.Collection, DocType: req.FilterDocType}
+			visibility := pgstore.Visibility{Pool: pool, Collection: req.Collection, DocType: req.FilterDocType, Metadata: req.FilterMetadata}
 			retrieval = pipeline.NewRetrievalStageWithVisibility(ret, visibility)
 			previews := pgstore.Previews{Pool: pool, Collection: req.Collection, DocType: req.FilterDocType}
 			routing = pipeline.NewRoutingStageWithConfig(ret, visibility, previews, routingCfg)
@@ -379,6 +395,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			CountMethod:      qc.CountMethod,
 			ModelInputTokens: qc.ModelInputTokens,
 			EarlyExit:        qc.EarlyExit,
+			FilterMatched:    filterMatched,
 			StageTimings:     qc.StageTimingsMS,
 			TokenUsage:       qc.TokenUsage,
 			ScoredChunks:     scoredChunks,

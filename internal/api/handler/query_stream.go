@@ -21,6 +21,7 @@ type QueryStreamContext struct {
 	Mode          string                `json:"mode"`
 	ChunksUsed    int                   `json:"chunks_used"`
 	ContextChunks int                   `json:"context_chunks"`
+	FilterMatched *bool                 `json:"filter_matched,omitempty"`
 	ScoredChunks  []ScoredChunkResponse `json:"scored_chunks"`
 }
 
@@ -52,6 +53,8 @@ type queryStream struct {
 	// refused records a failure of the check before the done frame. The caller
 	// has already recorded every earlier failure.
 	refused func(context.Context, error)
+	// filterMatched is nil without a metadata filter.
+	filterMatched *bool
 }
 
 func acceptsQueryStream(r *http.Request) bool {
@@ -82,7 +85,7 @@ func newQueryStream(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	s := &queryStream{w: w, r: r, ctx: ctx, qc: qc}
 	qc.Stream = &pipeline.QueryStream{
 		Context: func(stageCtx context.Context) error {
-			return s.event(stageCtx, "context", QueryStreamContext{Mode: qc.RetrievalMode, ChunksUsed: len(qc.RetrievedChunks), ContextChunks: qc.ContextChunks, ScoredChunks: queryScoredChunks(qc)})
+			return s.event(stageCtx, "context", QueryStreamContext{Mode: qc.RetrievalMode, ChunksUsed: len(qc.RetrievedChunks), ContextChunks: qc.ContextChunks, FilterMatched: s.filterMatched, ScoredChunks: queryScoredChunks(qc)})
 		},
 		Delta: func(stageCtx context.Context, text string) error {
 			return s.event(stageCtx, "delta", QueryStreamDelta{Text: text})

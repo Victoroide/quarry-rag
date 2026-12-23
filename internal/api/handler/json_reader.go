@@ -24,6 +24,11 @@ const (
 	// a mode. A number with more digits stays out of range or too precise.
 	maxShortStringBytes = 1024
 	maxShortDigits      = 400
+	// A condition on metadata compares its texts and numbers with stored ones. It
+	// has room for the longest text with each byte escaped, and for a number with
+	// the most digits after the point.
+	maxConditionStringBytes = 6*domain.MaxMetadataTextBytes + 2
+	maxConditionDigits      = maxNumberScale + maxShortDigits
 )
 
 // textLimit tells how a field that may hold a long text is read. The value keeps
@@ -42,8 +47,9 @@ var textLimits = map[string]textLimit{
 	"collection":      {bytes: textutil.MaxRawLabelBytes, trimmed: true},
 }
 
-// overlongString stands for a long string where only a short one can be valid.
-var overlongString = []byte(`"` + strings.Repeat("x", 200) + `"`)
+// overlongString stands for a long string where only a short one can be valid. It
+// is too long for each of these fields.
+var overlongString = []byte(`"` + strings.Repeat("x", domain.MaxMetadataTextBytes+1) + `"`)
 
 // damagedString stands for a long string that is not UTF-8. The decoder gets it in
 // its place, so an earlier syntax error is still reported first.
@@ -68,6 +74,9 @@ type jsonReader struct {
 	kept     []byte // what the decoder got since the value began
 	limit    textLimit
 	text     *string // the value, if it is a long text
+	strings  int     // the longest string that is passed on unchanged
+	digits   int     // the longest run of digits that is passed on unchanged
+	fewer    bool    // digits of the value were left out
 	raw      bool    // the value is passed on unchanged, up to rawLeft bytes
 	rawLeft  int
 	inString bool
@@ -77,7 +86,7 @@ type jsonReader struct {
 }
 
 func newJSONReader(src io.Reader) *jsonReader {
-	return &jsonReader{src: src, buf: make([]byte, jsonWindowBytes+2)}
+	return &jsonReader{src: src, buf: make([]byte, jsonWindowBytes+2), strings: maxShortStringBytes, digits: maxShortDigits}
 }
 
 func (r *jsonReader) beginName() {
@@ -97,6 +106,14 @@ func (r *jsonReader) beginValue(field string) {
 	r.inString, r.escaped = false, false
 	r.limit = textLimits[field]
 	r.raw, r.rawLeft = field == "metadata", maxRawMetadataBytes
+	r.strings, r.digits, r.fewer = maxShortStringBytes, maxShortDigits, false
+	if field == "filter_metadata" {
+		r.strings, r.digits = maxConditionStringBytes, maxConditionDigits
+		// The window must hold a whole string to pass it on.
+		buf := make([]byte, 2*jsonWindowBytes+2)
+		r.window = buf[1 : 1+copy(buf[1:], r.window)]
+		r.buf = buf
+	}
 	r.keep, r.kept = true, nil
 }
 
@@ -168,7 +185,7 @@ func (r *jsonReader) readPlain(p []byte) int {
 		case isJSONSpace(c):
 			kind, longest = ' ', 1
 		case '0' <= c && c <= '9':
-			kind, longest = '0', maxShortDigits
+			kind, longest = '0', r.digits
 		}
 		if c == '"' || r.raw && kind != ' ' && c != ':' {
 			break
@@ -179,6 +196,7 @@ func (r *jsonReader) readPlain(p []byte) int {
 		}
 		r.run++
 		if kind != 0 && r.run > longest {
+			r.fewer = r.fewer || kind == '0'
 			continue
 		}
 		p[written] = c
@@ -220,7 +238,7 @@ func (r *jsonReader) passed(n int) int {
 func (r *jsonReader) readString() error {
 	direct := !r.started
 	r.started, r.runKind = true, 0
-	size := maxShortStringBytes
+	size := r.strings
 	if r.name {
 		size = maxRawFieldNameBytes
 	}
