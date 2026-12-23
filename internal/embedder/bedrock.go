@@ -110,7 +110,7 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 		// The input profile can replace the provider's error, so the original decides.
 		switch {
 		case llm.BedrockThrottled(err):
-			cause = domain.ModelThrottled(cause)
+			cause = throttledError{domain.ModelThrottled(cause), requestedWait(err)}
 		case llm.BedrockRejected(err):
 			cause = domain.RejectedEmbedding(cause)
 		case llm.BedrockFailed(err):
@@ -139,6 +139,27 @@ func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) ([]float
 	return resp.Embedding, nil
 }
 
+// throttledError is a throttled call with the wait that Bedrock asked for. The text
+// is that of the call, because ingestion stores it as the failure reason of the document.
+type throttledError struct {
+	error
+	wait time.Duration
+}
+
+func (e throttledError) Unwrap() []error {
+	return []error{e.error, domain.UpstreamThrottled(e.wait)}
+}
+
+// requestedWait returns the wait that a throttled answer asks for in Retry-After, or
+// zero. The SDK reads only x-amz-retry-after.
+func requestedWait(err error) time.Duration {
+	var response *smithyhttp.ResponseError
+	if !llm.BedrockThrottled(err) || !errors.As(err, &response) || response.Response == nil || response.Response.Response == nil {
+		return 0
+	}
+	return llm.RetryAfter(response.Response.Header)
+}
+
 // maxRetryMargin bounds the time that a retry leaves for its request.
 const maxRetryMargin = time.Second
 
@@ -164,7 +185,8 @@ type deadlineRetryer struct {
 }
 
 // RetryDelay shortens the first wait when that leaves the margin, so that a call with
-// a short time limit still recovers from one failure.
+// a short time limit still recovers from one failure. No retry starts before the wait
+// that Bedrock asks for has passed.
 func (r *deadlineRetryer) RetryDelay(attempt int, err error) (time.Duration, error) {
 	delay, delayErr := r.RetryerV2.RetryDelay(attempt, err)
 	if delayErr != nil {
@@ -177,6 +199,7 @@ func (r *deadlineRetryer) RetryDelay(attempt int, err error) (time.Duration, err
 	if attempt == 1 {
 		delay = min(delay, left)
 	}
+	delay = max(delay, requestedWait(err))
 	if left <= 0 || retryWait(delay, err) > left {
 		return 0, err
 	}

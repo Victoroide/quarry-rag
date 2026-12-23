@@ -660,7 +660,7 @@ Exact messages, `Retry-After` headers and additional status details:
 - `502` `model_rejected`: Returns `model provider rejected the synthesis request` or `model provider rejected the embedding request`. Usual causes are a model identifier, request parameter, output limit, credential or permission the provider does not accept. Without an [embedding input profile](configuration.md#embedding-input-profiles), a query that is too long for the embedding model also gets this answer.
 - `502` `synthesis`: Returns `answer synthesis returned no text` (see [Synthesis Output Limit](deployment.md#synthesis-output-limit)) or `synthesis input counting failed` when strict counting failed or exhausted its attempts before confirming a fit.
 - `503` `overloaded`: Returns `too many concurrent queries`.
-- `503` `upstream_throttled`: Returns `upstream service is busy`. `Retry-After` is the wait an OpenAI-compatible provider asked for, in whole seconds from 2 to 120, and 2 when none is known.
+- `503` `upstream_throttled`: Returns `upstream service is busy`. `Retry-After` is the wait that an OpenAI-compatible provider, or Bedrock for an embedding, asked for, in whole seconds from 2 to 120, and 2 when none is known.
 - `504` `timeout`: Returns `query processing timed out` when the query, synthesis or PostgreSQL vector search deadline expired, the embedding or synthesis provider reported a timeout (HTTP 408 or 504), or PostgreSQL returned SQLSTATE `57014` (`query_canceled`, shared by statement timeouts and administrative cancellations) while the request context remained active.
 
 Example:
