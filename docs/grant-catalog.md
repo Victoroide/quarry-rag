@@ -13,6 +13,7 @@ In `AUTHZ_MODE=grants`, all six data routes (`POST /ingest`, `POST /query`, `GET
 - Must include subject, client ID, token ID, issued-at, and expiry claims with a positive lifetime of at most 5 minutes.
 - The issue time and, when present, `nbf` can be up to 30 seconds in the future. Expiry is always exact: a token is refused from its `exp` on, at admission and before each disclosure. Neither rule has a setting, so keep the clocks of the issuer and the service synchronized. One valid token can serve multiple requests.
 - Reserve the Quarry audience for delegated subject tokens at the issuer, exclude client-credentials grants from issuing tokens for it, and keep issuer subject identifiers stable.
+- With [authorization discovery](mcp.md#authorization-discovery), the audience is the public address of the MCP endpoint. Callers of the API then need tokens for the same audience.
 
 ### Trust key file
 
