@@ -119,6 +119,10 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 	return response, nil
 }
 
+// RetryAfter returns the wait that a response asks for in its Retry-After header, or
+// zero when it names none.
+func RetryAfter(header http.Header) time.Duration { return retryAfter(header, time.Now()) }
+
 // maxRetryAfter is the longest wait read from Retry-After. A longer value, or one
 // too large to represent, means at least this long.
 const maxRetryAfter = (1 << 31) * time.Second
@@ -144,7 +148,7 @@ func openAIStatusError(ctx context.Context, response *http.Response, embeddingEr
 	switch code {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		// The text does not change with the wait, because ingestion stores it as a reason.
-		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.UpstreamThrottled(retryAfter(response.Header, time.Now())))
+		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.UpstreamThrottled(RetryAfter(response.Header)))
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return fmt.Errorf("openai: HTTP status %d: %w", code, domain.ErrUpstreamTimeout)
 	}
