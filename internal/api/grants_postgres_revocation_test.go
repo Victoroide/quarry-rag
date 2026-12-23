@@ -11,6 +11,7 @@ import (
 	"github.com/Victoroide/quarry-rag/client"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/testutil/grantse2e"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,6 +58,14 @@ func TestGrantsPostgresReplicasObserveCommittedRevocation(t *testing.T) {
 				requireAPIError(t, err, http.StatusForbidden, "forbidden")
 				_, err = replicaB.DocumentFileURL(t.Context(), target.ID)
 				requireAPIError(t, err, http.StatusForbidden, "forbidden")
+				unknown := actor
+				unknown.Subject += "-unknown"
+				for _, caller := range []grantse2e.Actor{actor, unknown} {
+					token := f.Sign(t, caller, grantse2e.Audience, grantse2e.TokenLifetime).Token
+					refused := f.Raw(t, 1, http.MethodGet, "/documents", f.ServiceToken, token, nil)
+					grantse2e.RequireDenied(t, refused, http.StatusForbidden, "forbidden", "access denied")
+					requireUnresolvedRecord(t, f, refused)
+				}
 				resp, err := f.Client(t, 1, f.Reader).Query(t.Context(), grantse2e.Query("global", client.AnswerModeEvidence))
 				require.NoError(t, err)
 				requireEvidence(t, resp.ScoredChunks, docs.First)
@@ -66,6 +75,20 @@ func TestGrantsPostgresReplicasObserveCommittedRevocation(t *testing.T) {
 			})
 		})
 	}
+}
+
+// requireUnresolvedRecord waits for the record, which can be stored after the
+// answer. The gate reads active principals only, so the record has no IDs.
+func requireUnresolvedRecord(t *testing.T, f *grantse2e.Fixture, resp grantse2e.Response) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var records string
+		require.NoError(c, f.Auditor.Pool.QueryRow(t.Context(), `SELECT COALESCE(string_agg(
+			concat_ws(' ', action, outcome, reason, tenant_id, principal_id), ','), '')
+			FROM grant_catalog_security_audit WHERE request_id=$1`,
+			resp.Header.Get("X-Request-ID")).Scan(&records))
+		require.Equal(c, "subject_auth deny principal_missing_or_disabled", records)
+	}, 15*time.Second, 10*time.Millisecond)
 }
 
 func holdStream(t *testing.T, f *grantse2e.Fixture, c *client.Client, doc grantse2e.Document, commit func()) {
