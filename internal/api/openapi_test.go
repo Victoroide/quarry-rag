@@ -359,19 +359,23 @@ func checkOpenAPIType(t *testing.T, schemas, schema map[string]any, typ reflect.
 
 func TestOpenAPIMultipartFields(t *testing.T) {
 	fields := map[string]bool{}
-	ast.Inspect(sourceFunction(t, "handler/ingest.go", "handleFileIngest"), func(node ast.Node) bool {
-		switch expr := node.(type) {
-		case *ast.CallExpr:
-			if ident, ok := expr.Fun.(*ast.Ident); ok && ident.Name == "formField" {
-				fields[literalString(t, expr.Args[1])] = true
+	// The file part is read where the form is read, and the other fields where
+	// the upload is handled.
+	for _, read := range [][2]string{{"handler/ingest.go", "handleFileIngest"}, {"handler/upload_form.go", "readUploadFile"}} {
+		ast.Inspect(sourceFunction(t, read[0], read[1]), func(node ast.Node) bool {
+			switch expr := node.(type) {
+			case *ast.CallExpr:
+				if ident, ok := expr.Fun.(*ast.Ident); ok && ident.Name == "formField" {
+					fields[literalString(t, expr.Args[1])] = true
+				}
+			case *ast.IndexExpr:
+				if sel, ok := expr.X.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Value" || sel.Sel.Name == "File") {
+					fields[literalString(t, expr.Index)] = true
+				}
 			}
-		case *ast.IndexExpr:
-			if sel, ok := expr.X.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Value" || sel.Sel.Name == "File") {
-				fields[literalString(t, expr.Index)] = true
-			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 	schemas := openAPISchemas(t, readOpenAPI(t))
 	properties := openAPIObject(t, openAPIObject(t, schemas["MultipartIngestRequest"])["properties"])
 	require.Equal(t, slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(properties)), "multipart fields differ")

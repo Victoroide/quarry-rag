@@ -325,7 +325,6 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 	}
-	r.Body = http.MaxBytesReader(rw, r.Body, o.maxUpload)
 	defer func(ctx context.Context) {
 		if r.MultipartForm != nil {
 			if err := r.MultipartForm.RemoveAll(); err != nil {
@@ -333,23 +332,8 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}(r.Context())
-	if err := r.ParseMultipartForm(multipartMemoryBytes); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeJSONError(r.Context(), rw, http.StatusRequestEntityTooLarge, "validation", "request body exceeds maximum upload size")
-			return
-		}
-		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "file field is required")
-		return
-	}
-	files := r.MultipartForm.File["file"]
-	if len(files) != 1 {
-		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "file field is required")
-		return
-	}
-	header := files[0]
-	if nameErr := validateFileName(header.Filename); nameErr != nil {
-		writeJSONError(r.Context(), rw, http.StatusBadRequest, nameErr.Error, nameErr.Message)
+	header, ok := readUploadFile(rw, r, o.maxUpload)
+	if !ok {
 		return
 	}
 	fields, apiErr := parseOwnedFields(r.MultipartForm, header.Filename)
@@ -380,7 +364,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "failed to read file")
 		return
 	}
-	ft, extractCtx, err := extractor.ResolveForExtraction(r.Context(), header.Filename, fileData)
+	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData)
 	if err != nil {
 		if o.expired(rw, r, docID) {
 			return

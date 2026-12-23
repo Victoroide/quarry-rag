@@ -427,7 +427,7 @@ func TestOwnedMultipartRefusesARepeatedFileAndAnUnparseableQuery(t *testing.T) {
 	r.Header.Set("Content-Type", mw.FormDataContentType())
 	rec := h.serve(r)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.JSONEq(t, `{"error":"validation","message":"file field is required"}`, rec.Body.String())
+	require.JSONEq(t, `{"error":"validation","message":"file field must be supplied exactly once"}`, rec.Body.String())
 	require.Empty(t, h.store.authorized)
 
 	r = ownedUpload(t, false, []byte(ownedBody))

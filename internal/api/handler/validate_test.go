@@ -371,7 +371,7 @@ func TestMultipartFieldsComeOnlyFromTheBody(t *testing.T) {
 		{name: "repeated collection", target: "/ingest", parts: [][2]string{file, {"collection", "a"}, {"collection", "b"}},
 			status: http.StatusBadRequest, message: "collection must be supplied at most once"},
 		{name: "repeated file", target: "/ingest", parts: [][2]string{file, {"file", "second.pdf"}},
-			status: http.StatusBadRequest, message: "file field is required"},
+			status: http.StatusBadRequest, message: "file field must be supplied exactly once"},
 		{name: "unparseable query escape", target: "/ingest?doc_type=%zz", parts: [][2]string{file},
 			status: http.StatusBadRequest, message: "invalid query parameters"},
 		{name: "unparseable query separator", target: "/ingest?a=1;b=2", parts: [][2]string{file},

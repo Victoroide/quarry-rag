@@ -133,9 +133,18 @@ func referenceDecode(r *http.Request, dst any, limit int64) (code int, message s
 		return http.StatusOK, ""
 	}
 	var field fieldError
+	var wrongType *json.UnmarshalTypeError
 	switch text := err.Error(); {
 	case errors.As(err, &field):
 		return http.StatusBadRequest, field.message
+	case errors.As(err, &wrongType):
+		// The field is the top-level name as sent, in any letter case.
+		name, _, _ := strings.Cut(wrongType.Field, ".")
+		for candidate := range reflect.TypeOf(dst).Elem().Fields() {
+			if foldJSONField(jsonName(candidate)) == foldJSONField(name) {
+				return http.StatusBadRequest, jsonName(candidate) + " must be " + jsonTypeName(candidate.Type)
+			}
+		}
 	case strings.HasPrefix(text, "json: unknown field "), strings.HasPrefix(text, "duplicate field "):
 		return http.StatusBadRequest, strings.TrimPrefix(text, "json: ")
 	}

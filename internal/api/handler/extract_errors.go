@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -12,17 +13,36 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
 
+// errEmptyUpload marks an uploaded file with no bytes, which no format accepts.
+var errEmptyUpload = errors.New("uploaded file is empty")
+
+// resolveUploadType identifies the format of an upload. An empty file gets its
+// own error, because the extractor can only call it an unsupported type.
+func resolveUploadType(ctx context.Context, name string, data []byte) (extractor.FileType, context.Context, error) {
+	ft, extractCtx, err := extractor.ResolveForExtraction(ctx, name, data)
+	if err != nil && len(data) == 0 && errors.Is(err, extractor.ErrUnsupportedType) {
+		err = fmt.Errorf("%w: %w", errEmptyUpload, err)
+	}
+	return ft, extractCtx, err
+}
+
+// writeExtractionError answers a failed extraction. A refusal of the file is the
+// caller's mistake and is logged at the level of information; a failure of the
+// service or of an unknown cause is logged as an error.
 func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
-	slog.ErrorContext(r.Context(), "extract uploaded text", "error", tracing.ErrorForTelemetry(r.Context(), err))
+	level := slog.LevelInfo
 	status, code, message := http.StatusUnprocessableEntity, "unparseable", "document could not be parsed"
 	switch {
 	case extractionErrorIs(err, extractor.ErrTypeMismatch):
 		status, code, message = http.StatusUnsupportedMediaType, "type_mismatch", "file extension does not match its content"
+	case errors.Is(err, errEmptyUpload):
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "file is empty"
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):
-		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown"
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16"
 	case extractionErrorIs(err, extractor.ErrContentTooLarge):
 		code, message = "too_large", "extracted text exceeds the size limit"
 	case extractionErrorIs(err, extractor.ErrExtractionTimeout), extractionErrorIs(err, context.DeadlineExceeded):
+		level = slog.LevelError
 		code, message = "timeout", "document extraction exceeded the time limit"
 	case extractionErrorIs(err, extractor.ErrNoText):
 		code, message = "no_text", "document contains no readable text"
@@ -31,8 +51,12 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	case extractionErrorIs(err, extractor.ErrUnsupportedDocumentVersion):
 		code, message = "unsupported_version", "document version is not supported"
 	case extractionErrorIs(err, extractor.ErrExtractionUnavailable):
+		level = slog.LevelError
 		status, code, message = http.StatusServiceUnavailable, "unavailable", "document extraction is unavailable"
+	default:
+		level = slog.LevelError
 	}
+	slog.Log(r.Context(), level, "extract uploaded text", "error", tracing.ErrorForTelemetry(r.Context(), err))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(struct {

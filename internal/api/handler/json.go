@@ -87,17 +87,48 @@ func (values jsonValues) size() (size int64) {
 	return size
 }
 
-func (values jsonValues) decode(dst any) (err error) {
+// decode sets the fields, and reports the first field that is refused. A value of
+// the wrong type is refused with the name of its field and what it accepts.
+func (values jsonValues) decode(dst any) error {
 	target := reflect.ValueOf(dst).Elem()
+	var first error
 	for _, value := range values {
 		field := target.Field(value.field)
 		if value.text != nil {
 			field.SetString(*value.text)
-		} else if fieldErr := json.Unmarshal(value.raw, field.Addr().Interface()); err == nil {
-			err = fieldErr
+			continue
+		}
+		err := json.Unmarshal(value.raw, field.Addr().Interface())
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			err = fieldError{jsonName(target.Type().Field(value.field)) + " must be " + jsonTypeName(field.Type())}
+		}
+		if first == nil {
+			first = err
 		}
 	}
-	return err
+	return first
+}
+
+// jsonTypeName says what a field of the type accepts, for the types of the
+// request bodies.
+func jsonTypeName(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.String:
+		return "a string"
+	case reflect.Bool:
+		return "true or false"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return "an integer"
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.String {
+			return "an array of strings"
+		}
+		return "an array"
+	case reflect.Map:
+		return "an object"
+	}
+	return "a valid value"
 }
 
 // readJSONObject reads an object with the fields of the struct dst.
