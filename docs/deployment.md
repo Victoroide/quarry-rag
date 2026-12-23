@@ -722,7 +722,7 @@ Switching to unregistered `legacy` still resolves through the legacy binding, an
 
 Run `make reindex` as the metadata schema owner, or provision a dedicated maintenance login (`quarry_reindex`) with `CONNECT` on the metadata database following the [metadata schema rule](#postgresql-metadata-schema). Substitute your schema for `public` and your login for `quarry_reindex`.
 
-Every `make reindex` mode (inventory, staging, freeze, verification, activation, thaw, source attestation) requires these grants:
+Every `make reindex` mode (inventory, staging, freeze, verification, activation, thaw, source attestation, check of the active index) requires these grants:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO quarry_reindex;

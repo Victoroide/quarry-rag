@@ -239,7 +239,7 @@ Upload them after step 8 of the restore. If a document has several files, take t
 The index is not part of the dump. If it survived, it is newer than the restored database:
 
 - Vectors of documents that were uploaded after the backup are still there. Queries do not return them, because PostgreSQL does not know the documents.
-- Documents that were deleted after the backup have no vectors. Such a document shows as `completed`, no query finds it, and nothing reports it.
+- Documents that were deleted after the backup have no vectors. Such a document shows as `completed`, but no query finds it.
 
 1. Count the vectors without a document, as described in [vector index maintenance](deployment.md#vector-index-maintenance). Uploads must be paused. The command only reads:
 
@@ -258,27 +258,25 @@ The index is not part of the dump. If it survived, it is newer than the restored
 
    Repeat steps 1 and 2 until step 1 ends without an error and prints `"orphan_vectors":0`.
 
-3. **Warning:** This command writes into `<new-index>` and refuses only the active index, so create an empty index of the same dimension for it. It copies existing vectors and stops at the first document that has none.
+3. Name the documents without vectors. The command only reads, and the service can keep running:
 
    ```sh
-   make reindex ARGS="-generation <name> -target-store pinecone -target-index <new-index> -profile profile.json -apply"
+   make reindex ARGS="-check-active"
    ```
 
-   The [profile](development.md#profile) must be recorded or [attested](deployment.md#reindex-procedure) first, which needs a moment without running jobs. For more than 1,000 documents or 100,000 chunks, raise `-max-documents`, `-max-chunks` and `-max-bytes`. The output is one of these:
+   It succeeds only if every document has its vectors: `"complete":true` with `"affected_documents":0` and `"unchecked_documents":0`. Otherwise it exits with an error, and the output says why:
 
-   - `"complete":true`: Every document has its vectors.
-   - `"stopped":"document limit"` or `"stopped":"chunk or byte limit"`: Repeat the command with `-after <next_after>`.
-   - `"stopped":"embedding call budget"`: The first completed document after `next_after` has no vectors.
+   - `affected_document_ids`: Up to 20 documents with missing or unusable vectors. Continue with step 4.
+   - `"stopped":"document limit"` or `"stopped":"chunk or byte limit"`: The rest is not checked yet. Note the listed documents and repeat the command with `-after <next_after>`, or raise `-max-documents`, `-max-chunks` and `-max-bytes`. With `-after`, the output covers only the documents after that ID.
+   - `unchecked_document_ids`: Up to 20 documents that changed during the check or are in work. Repeat the command later.
+   - `"complete":false` without `stopped`: A read failed, and the error names the document. Repeat the command.
+   - No output, and an error that the index cannot be opened: If the index is gone, continue with [Lost index](#lost-index).
 
-4. Name that document. If the output has no `next_after`, use `00000000-0000-0000-0000-000000000000`.
+4. **Warning:** Compare `affected_documents` with `scanned_documents` before you delete anything. If all or nearly all documents are affected, delete none of them: the index was probably created again under the old name after a loss. Continue with [Lost index](#lost-index).
 
-   ```sh
-   psql "${DATABASE_URL:?}" -Atc "SELECT id FROM documents WHERE status = 'completed' AND id > '<next_after>' ORDER BY id LIMIT 1"
-   ```
+   Otherwise, delete each listed document that is a later deletion. Delete the others too, and upload their files again under new IDs. Repeat step 3 until it succeeds.
 
-   Delete it if it is a later deletion. Otherwise delete it and upload its file again under a new ID. Then repeat step 3.
-
-When staging is complete, either keep the old index and delete the new one, or continue with step 4 of the [reindex procedure](deployment.md#reindex-procedure) to switch. Do not switch while documents lack vectors: verification uses the vectors of the old index and fails.
+A document can be listed for a few seconds after its upload, until Pinecone shows its new vectors.
 
 ### Lost index
 
