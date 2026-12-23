@@ -62,6 +62,8 @@ The `quarry_query` filters are document type and collection, and the allowlist h
 
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
+The ingestion tools keep every digit of a metadata number, except that a number below 2^53 with no fractional part, such as `2.0` or `1E5`, is sent in integer form, which is the same value. `quarry_get_document` with `include_metadata` returns metadata numbers as 64-bit floating point values, so an integer beyond 2^53 or a decimal with more than 15 digits can change in its answer, while the service stores and returns every digit.
+
 `quarry_list_documents` has no `include_metadata` argument because a page of metadata can reach 8 MiB. In grants mode, `quarry_get_document` with `include_metadata` returns the service's `400` as a tool error; see [document metadata](api.md#document-metadata).
 
 `QUARRY_MCP_FILE_ROOTS` and `QUARRY_MCP_READ_ONLY` select which tools are registered; see [MCP server environment](configuration.md#mcp-server-environment). See the [HTTP API reference](api.md) for request fields, ingestion lifecycle and error semantics. API errors are tool results marked as errors, including HTTP status, service message and any retry delay. Calls are never retried automatically.
