@@ -476,3 +476,16 @@ func TestRestrictedServingLoginReleasesOfflineHeldReceipt(t *testing.T) {
 	require.True(t, receipt.finalized)
 	require.False(t, receipt.held)
 }
+
+// With Pinecone the receipt changes no answer, so an upload needs no right on it.
+func TestUploadBesideAHostedReservationNeedsNoReceiptRights(t *testing.T) {
+	owner, serving, roles := restrictedDatabase(t)
+	ctx := legacyContext(t)
+	grantExec(t, owner, `REVOKE ALL ON document_deletions FROM `+roles.name("quarry_service"))
+	doc := acceptDocument(t, owner, "hosted document", false, false)
+	require.NoError(t, legacySession(ctx, t, owner, doc.id, func(store *legacyDeletion) {
+		_, err := store.PrepareLegacyDeletion(ctx, doc.id, hostedSpec)
+		require.NoError(t, err)
+	}))
+	require.Equal(t, domain.AcceptInProgress, admit(ctx, t, serving, doc.id, "hosted document"))
+}

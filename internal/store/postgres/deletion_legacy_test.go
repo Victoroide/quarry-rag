@@ -18,6 +18,8 @@ var errTestStop = errors.New("stop after the fence")
 
 var hostedSpec = domain.LegacyDeletionSpec{Hosted: true, RevisionVectors: true, SourceAvailable: true, SourceBucket: "originals", VectorIndex: "index"}
 
+var localSpec = domain.LegacyDeletionSpec{SourceAvailable: true, SourceBucket: "originals"}
+
 func legacyContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -481,22 +483,124 @@ func TestPreparationOfScopedVectorsNeedsRevisionDeletion(t *testing.T) {
 	}))
 }
 
-func TestTransactionalVectorsNeedNoReservation(t *testing.T) {
+// The original file is deleted between the reservation and the removal of the
+// row. Without a reservation a new vector write could start in between, and the
+// removal was refused after the file was gone.
+func TestTransactionalVectorsAreReservedUntilTheRowIsGone(t *testing.T) {
 	parallelDatabaseTest(t)
 	c := jobsDatabase(t)
 	ctx := legacyContext(t)
-	doc := acceptDocument(t, c, "pgvector document", false, false)
+	doc := acceptDocument(t, c, "pgvector document", false, true)
+	job, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
 	require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
-		target, err := store.PrepareLegacyDeletion(ctx, doc.id, domain.LegacyDeletionSpec{})
-		require.NoError(t, err)
-		require.Empty(t, target.Claim)
+		target, prepareErr := store.PrepareLegacyDeletion(ctx, doc.id, localSpec)
+		require.NoError(t, prepareErr)
+		require.NotEmpty(t, target.Claim)
+		receipt := readLegacyReceipt(ctx, t, c, doc.id)
+		require.Equal(t, localVectors, receipt.mode)
+		require.Equal(t, doc.key, *receipt.source)
+		require.Equal(t, "originals", *receipt.bucket)
+		require.True(t, receipt.claimLive)
+		require.ErrorIs(t, c.mutateJobVectors(ctx, *job, false, func(context.Context) error { return nil }), domain.ErrJobNotOwned)
+		require.Equal(t, domain.AcceptDeletionConflict, admitReserved(ctx, t, c, doc.id))
+
 		require.NoError(t, store.RetireLegacyDocument(ctx, doc.id, target))
+		receipt = readLegacyReceipt(ctx, t, c, doc.id)
+		require.True(t, receipt.finalized, "the commit that removes the row finishes the reservation")
+		require.False(t, receipt.held)
+		require.Nil(t, receipt.source)
 		require.NoError(t, store.CompleteLegacyDeletion(ctx, doc.id, target, false))
-		require.NoError(t, store.NoteLegacyUncertain(ctx, doc.id, target))
 		store.AbandonLegacyDeletion(ctx, doc.id, target)
 	}))
-	require.Zero(t, receiptCount(ctx, t, c, doc.id))
 	require.Equal(t, domain.AcceptAccepted, admit(ctx, t, c, doc.id, "replacement"))
+}
+
+func TestUnknownVectorResultDoesNotHoldALocalDocument(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	ctx := legacyContext(t)
+	doc := acceptDocument(t, c, "unknown earlier result", false, false)
+	_, err := c.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_uncertain=TRUE WHERE id=$1`, string(doc.id))
+	require.NoError(t, err)
+	require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
+		target, prepareErr := store.PrepareLegacyDeletion(ctx, doc.id, localSpec)
+		require.NoError(t, prepareErr)
+		require.NoError(t, store.RetireLegacyDocument(ctx, doc.id, target))
+	}))
+	require.Equal(t, domain.AcceptAccepted, admit(ctx, t, c, doc.id, "replacement"))
+}
+
+func TestLocalRetirementNeedsTheClaimAndKeepsTheRowWithoutIt(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	ctx := legacyContext(t)
+	doc := acceptDocument(t, c, "claim taken over", false, true)
+	require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
+		target, err := store.PrepareLegacyDeletion(ctx, doc.id, localSpec)
+		require.NoError(t, err)
+		target.Claim = uuid.NewString()
+		require.ErrorIs(t, store.RetireLegacyDocument(ctx, doc.id, target), domain.ErrDeletionBusy)
+	}))
+	require.Equal(t, "processing", legacyStatus(ctx, t, c, doc.id))
+	require.False(t, readLegacyReceipt(ctx, t, c, doc.id).finalized)
+}
+
+func TestReservationWithoutARowIsResumed(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	ctx := legacyContext(t)
+	doc := acceptDocument(t, c, "row removed by an older server", false, true)
+	prepare := func(spec domain.LegacyDeletionSpec) (target domain.LegacyDeletionTarget, err error) {
+		require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
+			if target, err = store.PrepareLegacyDeletion(ctx, doc.id, spec); err == nil {
+				err = store.RetireLegacyDocument(ctx, doc.id, target)
+			}
+		}))
+		return target, err
+	}
+	require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
+		_, err := store.PrepareLegacyDeletion(ctx, doc.id, localSpec)
+		require.NoError(t, err)
+	}))
+	require.NoError(t, c.DeleteDocument(ctx, doc.id))
+
+	open, err := c.UnfinishedLocalDeletions(ctx)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	require.Equal(t, doc.id, open[0].ID)
+	require.Positive(t, open[0].ClaimedFor)
+	_, err = prepare(localSpec)
+	require.ErrorIs(t, err, domain.ErrDeletionBusy, "the first cleanup may still run")
+
+	_, err = c.Pool.Exec(ctx, `UPDATE document_deletions SET claim_until=clock_timestamp() WHERE document_id=$1`, string(doc.id))
+	require.NoError(t, err)
+	open, err = c.UnfinishedLocalDeletions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []domain.UnfinishedDeletion{{ID: doc.id}}, open)
+	_, err = prepare(hostedSpec)
+	require.ErrorIs(t, err, domain.ErrDocumentNotFound, "another vector store has nothing to continue")
+	_, err = prepare(domain.LegacyDeletionSpec{})
+	require.ErrorIs(t, err, domain.ErrFileStorageUnavailable)
+	_, err = prepare(domain.LegacyDeletionSpec{SourceAvailable: true, SourceBucket: "other"})
+	require.ErrorIs(t, err, domain.ErrDeletionTargetMismatch)
+	target, err := prepare(localSpec)
+	require.NoError(t, err)
+	require.Equal(t, doc.key, *target.SourceKey, "the file is deleted again, because nobody recorded its end")
+
+	open, err = c.UnfinishedLocalDeletions(ctx)
+	require.NoError(t, err)
+	require.Empty(t, open)
+	require.Equal(t, domain.AcceptAccepted, admit(ctx, t, c, doc.id, "replacement"))
+}
+
+// admitReserved repeats the upload of a failed document, which the reservation refuses.
+func admitReserved(ctx context.Context, t *testing.T, c *Client, id domain.DocumentID) domain.AcceptOutcome {
+	t.Helper()
+	_, err := c.Pool.Exec(ctx, `UPDATE documents SET status='failed' WHERE id=$1`, string(id))
+	require.NoError(t, err)
+	return admit(ctx, t, c, id, "pgvector document")
 }
 
 func TestAbsentDocumentReservesNothing(t *testing.T) {
@@ -799,8 +903,10 @@ func TestRetireRequiresTheObservedIncarnation(t *testing.T) {
 	ctx := legacyContext(t)
 	doc := acceptDocument(t, c, "stale target", false, false)
 	require.NoError(t, legacySession(ctx, t, c, doc.id, func(store *legacyDeletion) {
-		stale := domain.LegacyDeletionTarget{Incarnation: uuid.NewString()}
-		require.ErrorIs(t, store.RetireLegacyDocument(ctx, doc.id, stale), domain.ErrLiveVectorMutation)
+		stale := domain.LegacyDeletionTarget{Incarnation: uuid.NewString(), Claim: uuid.NewString()}
+		for _, stale.LocalVectors = range []bool{false, true} {
+			require.ErrorIs(t, store.RetireLegacyDocument(ctx, doc.id, stale), domain.ErrLiveVectorMutation)
+		}
 		require.Equal(t, "processing", legacyStatus(ctx, t, c, doc.id))
 	}))
 }

@@ -171,9 +171,26 @@ type LegacyDeletionTarget struct {
 	SourceKey *string
 	// ScopedVectors reports that the lifetime wrote incarnation-tagged vectors.
 	ScopedVectors bool
-	// Claim names the committed reservation this cleanup owns, or is empty when
-	// the vectors need none.
+	// LocalVectors reports that the vectors go with the row, so the commit that
+	// removes the row also finishes the reservation.
+	LocalVectors bool
+	// Claim names the committed reservation this cleanup owns.
 	Claim string
+}
+
+// UnfinishedDeletion is an ID-only deletion whose reservation is still open.
+type UnfinishedDeletion struct {
+	ID DocumentID
+	// ClaimedFor is the time for which a running cleanup may still own it.
+	ClaimedFor time.Duration
+}
+
+// LocalDeletionStore finds and continues the ID-only deletions of documents
+// whose vectors are in the metadata database.
+type LocalDeletionStore interface {
+	LegacyDeletionGuard
+	WriterOperationRunner
+	UnfinishedLocalDeletions(ctx context.Context) ([]UnfinishedDeletion, error)
 }
 
 // LegacyDocumentStore runs one ID-only cleanup against the original row. Its
@@ -185,7 +202,8 @@ type LegacyDocumentStore interface {
 	PrepareLegacyDeletion(ctx context.Context, id DocumentID, spec LegacyDeletionSpec) (LegacyDeletionTarget, error)
 	// NoteLegacyUncertain keeps the identity held although a later attempt may succeed.
 	NoteLegacyUncertain(ctx context.Context, id DocumentID, target LegacyDeletionTarget) error
-	// RetireLegacyDocument removes the observed row without completing its reservation.
+	// RetireLegacyDocument removes the observed row. It completes the reservation
+	// only when the vectors go with the row.
 	RetireLegacyDocument(ctx context.Context, id DocumentID, target LegacyDeletionTarget) error
 	// CompleteLegacyDeletion records that the last external effect returned.
 	CompleteLegacyDeletion(ctx context.Context, id DocumentID, target LegacyDeletionTarget, uncertain bool) error

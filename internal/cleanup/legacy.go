@@ -35,7 +35,9 @@ type legacyVectors struct {
 
 func removeLegacy(ctx context.Context, store domain.LegacyDocumentStore, vectors domain.VectorDeleter, objects ObjectDeleter, targets Targets, id domain.DocumentID) error {
 	if _, transactional := vectors.(domain.TransactionalVectorStore); transactional {
-		// The metadata removal cascades to the rows on the same connection.
+		// The metadata removal cascades to the rows on the same connection. The
+		// reservation still comes first: it keeps the row removable once the
+		// original file is gone.
 		vectors = nil
 	}
 	spec := domain.LegacyDeletionSpec{SourceAvailable: objects != nil, SourceBucket: targets.SourceBucket}

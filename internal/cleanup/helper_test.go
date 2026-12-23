@@ -453,9 +453,9 @@ func TestLegacyPostgresCleanupWithSingleConnection(t *testing.T) {
 	var remaining int
 	require.NoError(t, metadata.Pool.QueryRow(t.Context(), `SELECT count(*) FROM chunk_vectors WHERE document_id=$1`, string(id)).Scan(&remaining))
 	require.Zero(t, remaining)
-	var receipts int
-	require.NoError(t, metadata.Pool.QueryRow(t.Context(), `SELECT count(*) FROM document_deletions`).Scan(&receipts))
-	require.Zero(t, receipts, "transactional vectors need no reservation")
+	var open int
+	require.NoError(t, metadata.Pool.QueryRow(t.Context(), `SELECT count(*) FROM document_deletions WHERE held OR NOT finalized`).Scan(&open))
+	require.Zero(t, open, "the reservation ends with the row")
 
 	live := seed()
 	var incarnation string
