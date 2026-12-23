@@ -12,6 +12,7 @@ type fatalStage uint8
 
 const (
 	fatalConfiguration fatalStage = iota + 1
+	fatalSynthesisProfile
 	fatalNoEvidenceCatalog
 	fatalCitationVerifier
 	fatalTracing
@@ -19,7 +20,6 @@ const (
 	fatalMigrations
 	fatalSubjectVerifier
 	fatalSubjectTrust
-	fatalSynthesisProfile
 	fatalPostgresVectors
 	fatalVectorGeneration
 	fatalPinecone
@@ -93,7 +93,7 @@ func fatalErrorForTelemetry(ctx context.Context, stage fatalStage, err error) er
 	if !tracing.RedactIdentifiers(ctx) {
 		return err
 	}
-	if stage == fatalConfiguration {
+	if stage == fatalConfiguration || stage == fatalSynthesisProfile {
 		if detail, ok := config.SafeError(err); ok {
 			return errors.New(stage.label() + ": " + detail)
 		}

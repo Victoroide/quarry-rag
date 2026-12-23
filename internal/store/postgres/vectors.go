@@ -138,8 +138,8 @@ func (s *VectorStore) EnsureExactScopeIndexes(ctx context.Context) error {
 
 // ValidateVectorDimensions returns the bounded dimension supported by the pgvector index.
 func ValidateVectorDimensions(dimensions int) (int32, error) {
-	if dimensions < 1 || dimensions > 2000 {
-		return 0, fmt.Errorf("postgres: vector dimensions must be between 1 and 2000")
+	if dimensions < 1 || dimensions > domain.MaxPGVectorDimensions {
+		return 0, fmt.Errorf("postgres: vector dimensions must be between 1 and %d", domain.MaxPGVectorDimensions)
 	}
 	return int32(dimensions), nil
 }

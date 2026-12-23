@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -444,10 +445,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.DOCStories, err = extractor.ParseDOCStories(os.Getenv("DOC_STORIES")); err != nil {
-		return nil, detailError("DOC_STORIES must list unique valid DOC stories", fmt.Sprintf("config: DOC_STORIES: %v", err), err)
+		return nil, ruleError("DOC_STORIES must list body, footnotes, endnotes, headers, footers or comments, each once")
 	}
 	if cfg.DOCXStories, err = extractor.ParseDOCXStories(os.Getenv("DOCX_STORIES")); err != nil {
-		return nil, detailError("DOCX_STORIES must list unique valid DOCX stories", fmt.Sprintf("config: DOCX_STORIES: %v", err), err)
+		return nil, ruleError("DOCX_STORIES must list body, footnotes, endnotes, headers, footers or comments, each once")
 	}
 
 	if cfg.RequireDocumentAllowlist, err = envBoolOrDefault("REQUIRE_DOCUMENT_ALLOWLIST", false); err != nil {
@@ -619,7 +620,7 @@ func (c *Config) validate() error {
 	}
 	var missing []string
 	for _, r := range required {
-		if r.value == "" {
+		if c.requirementMissing(r.name, r.value) {
 			missing = append(missing, r.name)
 		}
 	}
@@ -629,14 +630,17 @@ func (c *Config) validate() error {
 	if err := c.validateAWS(); err != nil {
 		return err
 	}
+	if err := c.checkModelNames(); err != nil {
+		return err
+	}
 	if c.EmbedTimeout < time.Second || c.EmbedTimeout > 2*time.Minute {
 		return ruleError("EMBED_TIMEOUT must be between 1s and 2m")
 	}
 	if c.WorkerQueueSize < 1 || c.WorkerQueueSize > 100000 {
-		return detailError("WORKER_QUEUE_SIZE must be between 1 and 100000", fmt.Sprintf("config: WORKER_QUEUE_SIZE must be between 1 and 100000, got %d", c.WorkerQueueSize), nil)
+		return ruleError("WORKER_QUEUE_SIZE must be between 1 and 100000")
 	}
 	if c.EmbedConcurrency < 1 || c.EmbedConcurrency > 50 {
-		return detailError("EMBED_CONCURRENCY must be between 1 and 50", fmt.Sprintf("config: EMBED_CONCURRENCY must be between 1 and 50, got %d", c.EmbedConcurrency), nil)
+		return ruleError("EMBED_CONCURRENCY must be between 1 and 50")
 	}
 	if !validServerHost(c.ServerHost) {
 		return ruleError("SERVER_HOST must be an IP address without brackets or a host name")
@@ -661,6 +665,9 @@ func (c *Config) validate() error {
 		return ruleError("MAX_UPLOAD_BYTES must be between 1 and 104857600")
 	}
 	if err := ValidateEmbeddingDimensions(c.EmbeddingProvider, c.EmbeddingDimensions); err != nil {
+		return err
+	}
+	if err := c.checkPostgresVectorDimensions(); err != nil {
 		return err
 	}
 	if c.PineconeUpsertBatchSize < 1 || c.PineconeUpsertBatchSize > 1000 {
@@ -690,10 +697,8 @@ func (c *Config) validate() error {
 	if c.HostedVectorConvergenceDelay < 0 || c.HostedVectorConvergenceDelay > time.Hour {
 		return ruleError("HOSTED_VECTOR_CONVERGENCE_DELAY must be between 0s and 1h")
 	}
-	switch c.SynthesisModel {
-	case "primary", "fallback", "hybrid":
-	default:
-		return ruleError("SYNTHESIS_MODEL must be primary, fallback or hybrid")
+	if err := c.checkSynthesisModel(); err != nil {
+		return err
 	}
 	switch c.SynthesisInputProfile {
 	case "", "strict":
@@ -859,47 +864,63 @@ func (c *Config) validateAuthzMode() error {
 	return nil
 }
 
-func envBoolOrDefault(key string, fallback bool) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
-	case "":
-		return fallback, nil
-	case "1", "true", "yes", "y", "on":
-		return true, nil
-	case "0", "false", "no", "n", "off":
-		return false, nil
-	default:
-		return false, detailError(key+" must be a boolean", fmt.Sprintf("config: invalid %s", key), nil)
-	}
-}
 func envOrDefault(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
 	}
 	return fallback
 }
-func parseEnv[T any](key string, fallback T, rule string, parse func(string) (T, error)) (T, error) {
+
+// What a setting accepts, as a malformed value names it.
+const (
+	acceptsBool     = "true or false"
+	acceptsInteger  = "a whole number"
+	acceptsNumber   = "a number"
+	acceptsDuration = "a duration such as 30s"
+)
+
+// parseEnv reads one setting. Every malformed value gets the same message: the
+// name of the setting and what it accepts, never the value or the message of
+// the parser, because a value can be a secret.
+func parseEnv[T any](key string, fallback T, accepts string, parse func(string) (T, error)) (T, error) {
 	value := os.Getenv(key)
 	if value == "" {
 		return fallback, nil
 	}
 	parsed, err := parse(value)
 	if err != nil {
-		return parsed, detailError(key+" "+rule, fmt.Sprintf("config: invalid %s: %v", key, err), err)
+		var zero T
+		return zero, ruleError("%s must be %s", key, accepts)
 	}
 	return parsed, nil
 }
+
+func envBoolOrDefault(key string, fallback bool) (bool, error) {
+	return parseEnv(key, fallback, acceptsBool, func(value string) (bool, error) {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "":
+			return fallback, nil
+		case "1", "true", "yes", "y", "on":
+			return true, nil
+		case "0", "false", "no", "n", "off":
+			return false, nil
+		default:
+			return false, errors.New("not a boolean")
+		}
+	})
+}
 func envIntOrDefault(key string, fallback int) (int, error) {
-	return parseEnv(key, fallback, "must be an integer", strconv.Atoi)
+	return parseEnv(key, fallback, acceptsInteger, strconv.Atoi)
 }
 func envInt64OrDefault(key string, fallback int64) (int64, error) {
-	return parseEnv(key, fallback, "must be an integer", func(value string) (int64, error) { return strconv.ParseInt(value, 10, 64) })
+	return parseEnv(key, fallback, acceptsInteger, func(value string) (int64, error) { return strconv.ParseInt(value, 10, 64) })
 }
 func envFloat64OrDefault(key string, fallback float64) (float64, error) {
-	return parseEnv(key, fallback, "must be a number", func(value string) (float64, error) { return strconv.ParseFloat(value, 64) })
+	return parseEnv(key, fallback, acceptsNumber, func(value string) (float64, error) { return strconv.ParseFloat(value, 64) })
 }
 
 func envDurationOrDefault(key string, fallback time.Duration) (time.Duration, error) {
-	return parseEnv(key, fallback, "must be a duration", time.ParseDuration)
+	return parseEnv(key, fallback, acceptsDuration, time.ParseDuration)
 }
 
 // validateBedrockSampling checks the per-model sampling settings. A request

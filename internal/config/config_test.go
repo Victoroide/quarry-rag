@@ -561,8 +561,8 @@ func TestLoadPreserveSourceLineBoundaries(t *testing.T) {
 	}
 	t.Setenv("PRESERVE_SOURCE_LINE_BOUNDARIES", "sometimes")
 	_, err := Load()
-	if err == nil || !strings.Contains(err.Error(), "invalid PRESERVE_SOURCE_LINE_BOUNDARIES") {
-		t.Fatalf("expected invalid PRESERVE_SOURCE_LINE_BOUNDARIES error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "PRESERVE_SOURCE_LINE_BOUNDARIES must be true or false") {
+		t.Fatalf("expected PRESERVE_SOURCE_LINE_BOUNDARIES error, got %v", err)
 	}
 }
 
