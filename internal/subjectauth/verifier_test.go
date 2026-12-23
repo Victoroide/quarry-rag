@@ -160,6 +160,15 @@ func TestSubjectTokenProfile(t *testing.T) {
 	}
 }
 
+func TestRefusalKeepsItsReasonOutOfTheErrorText(t *testing.T) {
+	verifier, key, _ := newFixtureVerifier(t)
+	_, err := verifier.Verify(fixtureToken(t, key, fixtureHeader, fixtureClaims(t, map[string]any{"aud": "other"})))
+	require.Equal(t, RefusalAudience, RefusalOf(err))
+	require.ErrorIs(t, err, ErrInvalidCredential)
+	require.EqualError(t, err, ErrInvalidCredential.Error())
+	require.Empty(t, RefusalOf(ErrAuthorityUnavailable))
+}
+
 func TestSubjectTokenClockBoundaries(t *testing.T) {
 	verifier, key, _ := newFixtureVerifier(t)
 	now := fixtureTime.Unix()

@@ -22,18 +22,24 @@ func TestGrantsPostgresRouterIsolation(t *testing.T) {
 			reader := f.Client(t, 1, f.Reader)
 
 			t.Run("credentials", func(t *testing.T) {
-				for _, tc := range []struct{ name, service, token string }{
-					{"anonymous", "", ""},
-					{"missing service", "", f.Owner.Credential.Token},
-					{"missing subject", f.ServiceToken, ""},
-					{"wrong audience", f.ServiceToken, f.Sign(t, f.Owner, "other-audience", grantse2e.TokenLifetime).Token},
-					{"expired", f.ServiceToken, f.Sign(t, f.Owner, grantse2e.Audience, -grantse2e.TokenLifetime).Token},
+				for _, tc := range []struct{ name, service, token, reason string }{
+					{"anonymous", "", "", ""},
+					{"missing service", "", f.Owner.Credential.Token, ""},
+					{"missing subject", f.ServiceToken, "", "missing_subject_credential"},
+					{"wrong audience", f.ServiceToken, f.Sign(t, f.Owner, "other-audience", grantse2e.TokenLifetime).Token, "wrong_audience"},
+					{"expired", f.ServiceToken, f.Sign(t, f.Owner, grantse2e.Audience, -grantse2e.TokenLifetime).Token, "credential_expired"},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
 						resp := f.Raw(t, 1, http.MethodGet, "/documents", tc.service, tc.token, nil)
 						require.Equal(t, http.StatusUnauthorized, resp.Status)
 						require.Equal(t, "private, no-store", resp.Header.Get("Cache-Control"))
 						require.JSONEq(t, `{"error":"unauthorized","message":"invalid or missing credentials"}`, string(resp.Body))
+						// Without a service token the request leaves no record.
+						var reason string
+						require.NoError(t, f.Auditor.Pool.QueryRow(t.Context(), `SELECT COALESCE(string_agg(reason, ','), '')
+							FROM grant_catalog_security_audit WHERE request_id=$1 AND action='subject_auth' AND outcome='deny'`,
+							resp.Header.Get("X-Request-ID")).Scan(&reason))
+						require.Equal(t, tc.reason, reason)
 					})
 				}
 			})

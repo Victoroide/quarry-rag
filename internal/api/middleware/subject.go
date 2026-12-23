@@ -100,7 +100,11 @@ func RequireSubjectWithAudit(tokens []string, verifier *subjectauth.Verifier, re
 			return
 		}
 		if err != nil || !time.Now().Before(identity.ExpiresAt) {
-			recordSubjectAudit(r.Context(), auditor, "", "", "deny", "invalid_or_expired_token")
+			refusal := subjectauth.RefusalExpired
+			if err != nil {
+				refusal = subjectauth.RefusalOf(err)
+			}
+			recordSubjectAudit(r.Context(), auditor, "", "", "deny", string(refusal))
 			subjectUnauthorized(w)
 			return
 		}
