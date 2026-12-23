@@ -17,7 +17,7 @@ An unknown route returns `404` and an unsupported method on a known route return
 
 JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400. A value of the wrong type returns 400 with the field and what it accepts, such as `max_chunks must be an integer`, and an `answer_mode` that is not listed returns `answer_mode must be generated or evidence`. Neither message repeats the value.
 
-A body of `POST /ingest` or `POST /query` that is not complete within [`HTTP_READ_TIMEOUT`](configuration.md#environment-variables) returns 408 `timeout` with `request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT`. Nothing is stored, so the caller can send the body again. The time that an upload waits for a slot counts too. A body that is broken or ends early returns 400.
+A body of `POST /ingest`, `POST /query` or `PATCH /documents/{doc_id}` that is not complete within [`HTTP_READ_TIMEOUT`](configuration.md#environment-variables) returns 408 `timeout` with `request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT`. Nothing is stored, so the caller can send the body again. The time that an upload waits for a slot counts too. A body that is broken or ends early returns 400.
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
@@ -44,6 +44,7 @@ When `SERVICE_TOKEN` or `SERVICE_TOKENS` is configured, all mutating and sensiti
 - `GET /documents`
 - `GET /documents/{doc_id}`
 - `GET /documents/{doc_id}/file`
+- `PATCH /documents/{doc_id}`
 - `DELETE /documents/{doc_id}`
 - `GET /deletion-mode`
 
@@ -124,7 +125,7 @@ A document's `status` becomes `completed` after its vectors and chunks are store
 
 A supplied `document_id` is retained in canonical UUID form. Reusing it with the same content and collection follows the [retry rules](#queue-admission-and-retries). Reusing an ID with different content or collection returns 409 `conflict` with message `document_id already exists with different content`. Existing documents are never overwritten.
 
-An upload that resolves to an existing document, whether completed, in flight or failed and requeued, returns that document's ID and leaves the document as it is. Its `doc_type`, `metadata` and file name stay those of the first upload, and the labels of the new request are ignored, so a query with `filter_doc_type` set to the new `doc_type` does not find it. To change the labels, delete the document and upload it again, or upload it into a collection of its own.
+An upload that resolves to an existing document, whether completed, in flight or failed and requeued, returns that document's ID and leaves the document as it is. Its `doc_type`, `metadata` and file name stay those of the first upload, and the labels of the new request are ignored, so a query with `filter_doc_type` set to the new `doc_type` does not find it. To change its metadata, send [`PATCH /documents/{doc_id}`](#patch-documentsdoc_id). To change its `doc_type`, delete the document and upload it again, or upload it into a collection of its own.
 
 When a release or a setting such as `DOCX_STORIES`, `DOC_STORIES` or `PDF_LAYOUT_MODE` changes how a file format is extracted, existing documents keep their stored text, chunks and vectors and are not extracted or embedded again. Uploading an affected file again under its existing `document_id` returns 409, also when retrying a failed document, and an upload without an ID is stored as a new document. Upload it with a new ID and delete the old document once the replacement has completed. Deleting first and reusing the ID can return 409, because a deletion can keep the ID [reserved](#id-only-deletion-across-activation).
 
@@ -138,7 +139,7 @@ In-flight duplicates return 202 `processing` and completed duplicates return 200
 
 #### Writer pause
 
-While an operator [freezes writers](deployment.md#changing-models-or-vector-stores) for a vector migration, every ingestion and deletion request returns 503 with error category `frozen` and `Retry-After: 30`. An ingestion request stores nothing, including a duplicate, and removes an upload's source object; a deletion removes nothing. Queries, listings and downloads continue.
+While an operator [freezes writers](deployment.md#changing-models-or-vector-stores) for a vector migration, every ingestion, metadata change and deletion request returns 503 with error category `frozen` and `Retry-After: 30`. An ingestion request stores nothing, including a duplicate, and removes an upload's source object; a metadata change writes nothing and a deletion removes nothing. Queries, listings and downloads continue.
 
 #### Variant A: JSON Request
 
@@ -192,7 +193,7 @@ Error Status Codes:
 | `503 Service Unavailable` | `frozen` | Writers are paused; see [writer pause](#writer-pause) |
 | `503 Service Unavailable` | `unavailable` | Document lookup or atomic acceptance failed |
 
-Each replica has room for 64 MiB of complete JSON ingestion requests. Once its body is complete, a request takes room for its text and for 48 times its metadata as sent, and gives it back with its answer. All callers and `POST /evaluation/fixtures` share the room in order of arrival; a request that finds none within five seconds returns `busy`. Requests that are still arriving or waiting come on top: see [concurrency limits](deployment.md#concurrency-limits).
+Each replica has room for 64 MiB of complete JSON ingestion requests. Once its body is complete, a request takes room for its text and for 48 times its metadata as sent, and gives it back with its answer. All callers, `POST /evaluation/fixtures` and `PATCH /documents/{doc_id}` share the room in order of arrival; a request that finds none within five seconds returns `busy`. Requests that are still arriving or waiting come on top: see [concurrency limits](deployment.md#concurrency-limits).
 
 `content` that is missing, empty or only whitespace returns 400, and a non-empty `document_id` that is not a UUID returns `document_id must be a UUID`.
 
@@ -214,7 +215,7 @@ curl -X POST localhost:8081/ingest \
 
 #### JSON body rules
 
-`POST /ingest`, `POST /query` and `POST /evaluation/fixtures` read a JSON body by the same rules:
+`POST /ingest`, `POST /query`, `PATCH /documents/{doc_id}` and `POST /evaluation/fixtures` read a JSON body by the same rules:
 
 - **Text**: JSON is UTF-8. A string or field name with other bytes returns 400 with `<field> must be valid UTF-8`. For text inside `metadata`, the field is `metadata`. An escaped surrogate without its pair, such as `\ud83d` from a text cut inside an emoji, is read as `U+FFFD`.
 - **Content-Type**: Parameters such as `charset` have no effect. Text in another encoding is refused by its bytes.
@@ -902,7 +903,7 @@ curl 'localhost:8081/documents?limit=100&after=8a3e792c-5df6-4b6e-a612-4f7db4959
 
 `include_metadata=true` adds the metadata object stored in PostgreSQL and can be combined with the other `include_` parameters. The listing requires `limit` from 1 to 100, so the unpaginated form never returns metadata. A page ends once its metadata text reaches 8 MiB, so it can hold fewer than `limit` documents; follow `next_after` until it is null.
 
-The service sets `doc_type` on every ingested document and `source_file` on file uploads, replacing caller values under the same names. The object is `{}` when nothing is stored. Key order and duplicate keys are not preserved. Numbers come back with the digits that were stored.
+The service sets `doc_type` on every ingested document and `source_file` on file uploads, replacing caller values under the same names. Other fields can be [changed](#patch-documentsdoc_id) later. The object is `{}` when nothing is stored. Key order and duplicate keys are not preserved. Numbers come back with the digits that were stored.
 
 In grants mode, both routes answer 400 `include_metadata is unavailable with AUTHZ_MODE=grants`.
 
@@ -1027,6 +1028,68 @@ Example:
 curl localhost:8081/documents/8a3e792c-5df6-4b6e-a612-4f7db4959db2/file \
   -H "X-Service-Token: ${SERVICE_TOKEN}"
 ```
+
+---
+
+### PATCH /documents/{doc_id}
+
+Sets and removes [metadata](#document-metadata) fields of a stored document. Its text, chunks, vectors, incarnation and `updated_at` stay as they are, and nothing is embedded again.
+
+- **Auth**: Required (`X-Service-Token`, plus a delegated bearer token in grants mode)
+- **Parameters**: `doc_id` (path parameter, must be a valid UUID)
+- **Content-Type**: `application/json`, following the [JSON body rules](#json-body-rules)
+- **Body Limit**: 1,048,576 bytes
+
+```sh
+curl -X PATCH localhost:8081/documents/10000000-0000-4000-8000-000000000004 \
+  -H "X-Service-Token: dev-token" \
+  -H "Content-Type: application/json" \
+  -d '{"set_metadata": {"department": "legal", "year": 2024}, "remove_metadata": ["draft"]}'
+```
+
+The answer has the stored metadata after the change:
+
+```json
+{
+  "document_id": "10000000-0000-4000-8000-000000000004",
+  "incarnation": "20000000-0000-4000-8000-000000000005",
+  "metadata": {"doc_type": "contract", "department": "legal", "year": 2024}
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `set_metadata` | object | Fields to write, with the [metadata limits](#api-reference) of an upload |
+| `remove_metadata` | list of 1 to 100 strings | Names of fields to remove. A name that is not stored has no effect |
+
+- **At least one field**: The request names one field to set or to remove. `null` for either list means the same as leaving it out.
+- **Whole fields**: A field is replaced as a whole, also when it holds an object or a list. `null` is stored as a value; name the field in `remove_metadata` to remove it. Names are taken literally, so `a.b` is a field with that name.
+- **Repeated names**: If `set_metadata` names a field twice, the last value counts, as in a JSON upload.
+- **Service fields**: `doc_type` and `source_file` cannot be changed, also when a JSON upload brought its own `source_file`.
+- **Size**: The metadata after the change is limited to 65,536 bytes, measured as at the upload. The `doc_type` that the service adds does not count.
+- **Concurrent changes**: Changes to different fields never lose each other. For the same field, the last one wins.
+- **Same document**: Send the document's incarnation in the optional `X-Document-Incarnation` header to refuse the change with 412 when another document was uploaded under the ID.
+- **Repeating**: After a lost answer, send the same request again. A change to the values that are already stored writes nothing and returns 200.
+
+The change is possible while the document is processing, completed or failed. A [filtered query](#metadata-filters) sent after the answer uses the new values. One that is already running, and whose document no longer matches, ends with `evidence_changed` and can be sent again. With shared content, all uploads that returned this document ID see the change.
+
+| Status | Error Category | Condition |
+|---|---|---|
+| `400 Bad Request` | `validation` | Invalid ID, header, field or size; service field named; field in both lists; nothing to change |
+| `400 Bad Request` | `validation` | Grants mode: `metadata changes are unavailable with AUTHZ_MODE=grants` |
+| `401 Unauthorized` | `unauthorized` | Missing or invalid credentials |
+| `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
+| `404 Not Found` | `not_found` | No such document, or its checkpointed deletion has begun |
+| `408 Request Timeout` | `timeout` | The body is not complete within `HTTP_READ_TIMEOUT` |
+| `409 Conflict` | `conflict` | An unfinished deletion can still remove the document |
+| `412 Precondition Failed` | `precondition` | The stored document has another incarnation |
+| `413 Payload Too Large` | `validation` | The body exceeds its limit |
+| `415 Unsupported Media Type` | `validation` | Content-Type is not `application/json` |
+| `503 Service Unavailable` | `busy` | Another operation kept the change waiting for 5 seconds, or no room for the decoded request; `Retry-After: 5` |
+| `503 Service Unavailable` | `frozen` | Writers are paused; see [writer pause](#writer-pause) |
+| `503 Service Unavailable` | `unavailable` | The document store cannot make the change |
+
+A server from before this endpoint answers 405. During a rolling upgrade, send changes when every replica is upgraded.
 
 ---
 
