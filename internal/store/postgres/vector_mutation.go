@@ -3,12 +3,16 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+// errLateVectorOutcome reports a confirmed request whose claim expired before its outcome was stored.
+var errLateVectorOutcome = fmt.Errorf("vector request confirmed, but its outcome was stored too late: %w", context.DeadlineExceeded)
 
 // MutateJobVectors binds the job to each dispatched vector request.
 func (c *Client) MutateJobVectors(ctx context.Context, job domain.Job, mutate func(context.Context) error) error {
@@ -49,11 +53,15 @@ func (c *Client) mutateJobVectors(ctx context.Context, job domain.Job, deletes b
 		vector_delete_uncertain=d.vector_delete_uncertain OR (d.vector_mutation_deletes AND ($4 OR outcome.expired)),
 		vector_mutation_deletes=FALSE
 		FROM outcome WHERE d.id=outcome.id RETURNING outcome.expired`, job.Document.ID, job.Incarnation, claim, unknown).Scan(&expired)
-	// The claim of a request that timed out has expired as well. This does not show that the job is lost, so the
-	// failure stands alone. The next state change of the job checks the lease.
-	if errors.Is(err, pgx.ErrNoRows) || (expired && callErr == nil) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		err = domain.ErrJobNotOwned
+	case expired && callErr == nil:
+		// Another request for the document may have started since the claim expired, also one that left the claim
+		// in the row. So the confirmation does not count, and the attempt ends like one whose request timed out.
+		err = errLateVectorOutcome
 	}
+	// An expired claim does not show that the job is lost. The next state change of the job checks the lease.
 	return errors.Join(callErr, err)
 }
 
