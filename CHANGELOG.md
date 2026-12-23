@@ -4,6 +4,14 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
+### Added
+
+- MCP clients that cannot start a local process can use the tools over HTTP. `MCP_HTTP_ENABLED=true` serves them at `/mcp` on a separate listener, `127.0.0.1:8082` by default. Every request carries the credentials of its caller and passes the checks of the API. The guide describes the setup with a TLS proxy, the risks and when `quarry-mcp` is the better choice. Without the setting, the service opens no additional port.
+- `MCP_HTTP_ADDR`, `MCP_HTTP_ALLOWED_ORIGINS`, `MCP_HTTP_CONCURRENCY` and `MCP_HTTP_READ_ONLY` set the address, the allowed browser origins, the number of concurrent requests and a read-only mode. A wrong value stops the start with a message that says what the setting accepts. An address beyond this machine has to be written out and logs a warning, because the service has no TLS.
+- `MCP_HTTP_OAUTH_DISCOVERY` lets MCP clients find the authorization server of a service in grants mode and renew their tokens themselves. It is off by default and needs an `AUTHZ_AUDIENCE` that is the public HTTPS address of the MCP endpoint. `X-Service-Token` is still required. See [Authorization discovery](docs/mcp.md#authorization-discovery).
+
 ## [0.6.3] - 2026-12-23
 
 ### Documentation
