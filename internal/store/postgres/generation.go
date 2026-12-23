@@ -89,9 +89,12 @@ const maxReportedOpenDeletions = 20
 
 // Quiesce reports whether stopped writers have settled.
 type Quiesce struct {
-	Frozen          bool
-	Settled         bool
-	RunningJobs     int
+	Frozen      bool
+	Settled     bool
+	RunningJobs int
+	// UncommittedJobs counts the open transactions that have changed the job
+	// queue. RunningJobs is never below it.
+	UncommittedJobs int `json:"uncommitted_jobs,omitempty"`
 	OpenDeletions   int
 	OpenDeletionIDs []string `json:"open_deletion_ids,omitempty"`
 }
@@ -117,8 +120,17 @@ func (e *ActivationQuiesceError) Error() string {
 	if !e.Quiesce.Settled {
 		return fmt.Sprintf("postgres: the freeze is still settling; wait %s after freezing", e.Window)
 	}
-	return fmt.Sprintf("postgres: %d in-flight jobs and %d open deletions%s must finish before activation",
-		e.Quiesce.RunningJobs, e.Quiesce.OpenDeletions, FormatOpenDeletions(e.Quiesce.OpenDeletions, e.Quiesce.OpenDeletionIDs))
+	return fmt.Sprintf("postgres: %d in-flight jobs%s and %d open deletions%s must finish before activation",
+		e.Quiesce.RunningJobs, FormatUncommittedJobs(e.Quiesce.UncommittedJobs), e.Quiesce.OpenDeletions, FormatOpenDeletions(e.Quiesce.OpenDeletions, e.Quiesce.OpenDeletionIDs))
+}
+
+// FormatUncommittedJobs formats the number of open transactions that have
+// changed the job queue for status and error messages.
+func FormatUncommittedJobs(open int) string {
+	if open <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d with an open transaction)", open)
 }
 
 // FormatOpenDeletions formats bounded open deletion document IDs for status and error messages.
@@ -685,17 +697,53 @@ func (c *Client) ThawWriters(ctx context.Context) error {
 	return nil
 }
 
-// WriterQuiesce reports whether the freeze has settled for at least window and
-// no leased job or deletion receipt remains open.
+// WriterQuiesce reports whether the freeze has settled for at least window, no
+// job can still be completed and no deletion receipt remains open.
 func (c *Client) WriterQuiesce(ctx context.Context, window time.Duration) (Quiesce, error) {
-	return readWriterQuiesce(ctx, c.Pool, c.prefix, window)
+	var status Quiesce
+	err := withBoundedTx(ctx, c.Pool.BeginTx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
+		status, err = readWriterQuiesce(ctx, tx, c.prefix, window)
+		return err
+	})
+	return status, err
+}
+
+// countOpenJobChanges counts the open transactions that have changed the job
+// queue. A completion or a renewal that passed its lease check in time can
+// commit after the lease and its settling time, and its table lock shows it: a
+// statement that changes ingest_jobs takes ROW EXCLUSIVE before it tests the
+// lease and keeps it to the end of the transaction, also when that transaction
+// is prepared. Readers hold weaker locks and do not count. pg_locks is read
+// instead of locking the job rows because the maintenance login can only read
+// the table.
+//
+// The caller reads the jobs afterwards, in a later statement of the same READ
+// COMMITTED transaction. A change that ended before this read is then in the
+// snapshot of that statement. A change that begins after it comes too late for
+// every lease that the statement finds over, because NOW() is the start of the
+// transaction. In a single statement the snapshot is older than the lock read,
+// and a commit between the two would be in neither.
+func countOpenJobChanges(ctx context.Context, tx pgx.Tx, prefix string) (int, error) {
+	var open int
+	err := tx.QueryRow(ctx, `SELECT count(DISTINCT l.virtualtransaction) FROM pg_catalog.pg_locks l
+ WHERE l.locktype='relation' AND l.granted AND l.mode='RowExclusiveLock'
+  AND l.database=(SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database())
+  AND l.relation='`+strings.ReplaceAll(prefix+"ingest_jobs", "'", "''")+`'::pg_catalog.regclass`).Scan(&open)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: read open job changes: %w", err)
+	}
+	return open, nil
 }
 
 // writerQuiesceColumns reads running jobs and open deletions from the schema
-// prefix names, or through the search path when prefix is empty.
+// prefix names, or through the search path when prefix is empty. Once the
+// freeze has settled, a job counts until the settling time after its lease has
+// passed; before that, activation is refused anyway.
 func writerQuiesceColumns(prefix string) string {
+	jobs := prefix + "ingest_jobs"
 	return `frozen, COALESCE(frozen_at + make_interval(secs=>$1) <= NOW(), FALSE),
- (SELECT count(*) FROM ` + prefix + `ingest_jobs WHERE state='running' AND lease_until > NOW()),
+ (SELECT count(*) FROM ` + jobs + ` WHERE state='running' AND (lease_until > NOW()
+   OR frozen_at + make_interval(secs=>$1) <= NOW() AND lease_until + make_interval(secs=>$1) > NOW())),
  (SELECT count(*) FROM ` + prefix + `document_deletions WHERE NOT finalized),
  ARRAY(SELECT document_id::text FROM ` + prefix + `document_deletions WHERE NOT finalized ORDER BY document_id LIMIT $2)`
 }
@@ -703,29 +751,44 @@ func writerQuiesceColumns(prefix string) string {
 // ReadActivationReadiness observes quiescence and the requested generation's verification together.
 func (c *Client) ReadActivationReadiness(ctx context.Context, name string, window time.Duration) (ActivationReadiness, error) {
 	var result ActivationReadiness
-	row := c.Pool.QueryRow(ctx, `SELECT active_generation, COALESCE(freeze_generation, ''), frozen_at,
+	tx, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return result, fmt.Errorf("postgres: read activation readiness for generation %q: %w", name, err)
+	}
+	defer rollbackFencedWriterTx(ctx, tx)
+	open, err := countOpenJobChanges(ctx, tx, c.prefix)
+	if err != nil {
+		return result, err
+	}
+	row := tx.QueryRow(ctx, `SELECT active_generation, COALESCE(freeze_generation, ''), frozen_at,
  target.state, target.pending_write, COALESCE(target.corpus_digest, ''), `+writerQuiesceColumns(c.prefix)+`
  FROM `+c.prefix+`vector_state CROSS JOIN vector_generations AS target WHERE target.name=$3`, window.Seconds(), maxReportedOpenDeletions, name)
-	if err := scanWriterQuiesce(row, &result.Quiesce, &result.Active, &result.FreezeGeneration, &result.FrozenAt,
+	if err := scanWriterQuiesce(row, open, &result.Quiesce, &result.Active, &result.FreezeGeneration, &result.FrozenAt,
 		&result.TargetState, &result.PendingWrite, &result.CorpusDigest); err != nil {
 		return ActivationReadiness{}, fmt.Errorf("postgres: read activation readiness for generation %q: %w", name, err)
 	}
 	return result, nil
 }
 
-func readWriterQuiesce(ctx context.Context, q queryRower, prefix string, window time.Duration) (Quiesce, error) {
+func readWriterQuiesce(ctx context.Context, tx pgx.Tx, prefix string, window time.Duration) (Quiesce, error) {
 	var status Quiesce
-	row := q.QueryRow(ctx, `SELECT `+writerQuiesceColumns(prefix)+` FROM `+prefix+`vector_state`, window.Seconds(), maxReportedOpenDeletions)
-	if err := scanWriterQuiesce(row, &status); err != nil {
+	open, err := countOpenJobChanges(ctx, tx, prefix)
+	if err != nil {
+		return status, err
+	}
+	row := tx.QueryRow(ctx, `SELECT `+writerQuiesceColumns(prefix)+` FROM `+prefix+`vector_state`, window.Seconds(), maxReportedOpenDeletions)
+	if err := scanWriterQuiesce(row, open, &status); err != nil {
 		return status, fmt.Errorf("postgres: read writer state: %w", err)
 	}
 	return status, nil
 }
 
-func scanWriterQuiesce(row pgx.Row, status *Quiesce, fields ...any) error {
+func scanWriterQuiesce(row pgx.Row, openChanges int, status *Quiesce, fields ...any) error {
 	if err := row.Scan(append(fields, &status.Frozen, &status.Settled, &status.RunningJobs, &status.OpenDeletions, &status.OpenDeletionIDs)...); err != nil {
 		return err
 	}
+	status.UncommittedJobs = openChanges
+	status.RunningJobs = max(status.RunningJobs, openChanges)
 	if len(status.OpenDeletionIDs) == 0 {
 		status.OpenDeletionIDs = nil
 	}
@@ -870,7 +933,9 @@ func lockVectorState(ctx context.Context, tx pgx.Tx, prefix string) (VectorState
 
 // ActivateGeneration makes a verified generation the one replicas must serve.
 // It requires the freeze for that generation, a settled and idle system, and a
-// corpus unchanged since verification. Writers stay frozen until ThawWriters.
+// corpus unchanged since verification. The caller computes corpusDigest after a
+// quiet ReadActivationReadiness, because no job can be completed from then on.
+// Writers stay frozen until ThawWriters.
 func (c *Client) ActivateGeneration(ctx context.Context, name, corpusDigest string, window time.Duration) error {
 	fence, err := c.FenceGeneration(ctx, name)
 	if err != nil {

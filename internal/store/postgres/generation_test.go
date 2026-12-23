@@ -3,19 +3,23 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 )
 
 func generationProfile() domain.EmbeddingProfile {
@@ -719,6 +723,385 @@ func TestActivationBlockedByRunningLease(t *testing.T) {
 	require.ErrorContains(t, c.ActivateGeneration(t.Context(), "g2", "digest", 0), "in-flight")
 	require.NoError(t, c.FailJob(t.Context(), *job, "stop"))
 	require.NoError(t, c.ActivateGeneration(t.Context(), "g2", "digest", 0))
+}
+
+const (
+	holdPublication = 911001
+	holdCompletion  = 911002
+	holdActivation  = 911003
+	holdRead        = 911004
+)
+
+// holdCompletions stops every completion twice: after it published the document
+// but before it reads its job again, and at the commit. With renew, the job is
+// still leased for the completion after the first stop, whatever other sessions
+// see, as it is when the lease ends while the commit is on its way.
+func holdCompletions(t *testing.T, c *Client, renew bool) {
+	t.Helper()
+	renewal := ""
+	if renew {
+		renewal = `UPDATE ingest_jobs SET lease_until=clock_timestamp()+interval '1 hour' WHERE document_id=NEW.id;`
+	}
+	grantExec(t, c, fmt.Sprintf(`CREATE FUNCTION hold_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock_shared(%d); %s RETURN NULL; END $$;
+ CREATE FUNCTION hold_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock_shared(%d); RETURN NULL; END $$;
+ CREATE TRIGGER hold_publication AFTER UPDATE ON documents
+ FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION hold_publication();
+ CREATE CONSTRAINT TRIGGER hold_commit AFTER UPDATE ON documents
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION hold_commit()`,
+		holdPublication, renewal, holdCompletion))
+}
+
+// holdPoint closes one stop of holdCompletions and returns the function that opens it.
+func holdPoint(ctx context.Context, t *testing.T, c *Client, key int) (open func()) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, c.Pool.Config().ConnConfig)
+	require.NoError(t, err)
+	open = sync.OnceFunc(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	t.Cleanup(open)
+	_, err = conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, key)
+	require.NoError(t, err)
+	return open
+}
+
+// waitForHeld returns once a session waits at the stop.
+func waitForHeld(ctx context.Context, t *testing.T, c *Client, key int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := c.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objid=$1
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`, key).Scan(&waiting)
+		return err == nil && waiting
+	}, 20*time.Second, 10*time.Millisecond, "no session waits at stop %d", key)
+}
+
+type completionResult struct {
+	completed bool
+	err       error
+}
+
+func completeInBackground(ctx context.Context, c *Client, job domain.Job, chunks []domain.Chunk) <-chan completionResult {
+	result := make(chan completionResult, 1)
+	go func() {
+		completed, err := c.CompleteJob(ctx, job, chunks, domain.IndexObservation{})
+		result <- completionResult{completed, err}
+	}()
+	return result
+}
+
+func TestActivationRefusesACompletionThatCommitsAfterItsLease(t *testing.T) {
+	for _, manifested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifested=%t", manifested), func(t *testing.T) {
+			c := manifestDatabase(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			id := jobsAccept(t, c, "completed late")
+			claimed, err := c.ClaimJob(ctx, "worker", time.Hour, 5)
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			job, chunks := *claimed, []domain.Chunk(nil)
+			if manifested {
+				attempt := persistManifestAttempt(t, c, id, job)
+				job, chunks = attempt.job, attempt.chunks(id, "completed late")
+			}
+			generation := stagingGeneration("g2")
+			generation.Store, generation.Target, generation.Host = "pinecone", "new-index", "new-index-host"
+			_, err = c.RegisterGeneration(ctx, generation)
+			require.NoError(t, err)
+			require.NoError(t, c.FreezeWriters(ctx, "g2"))
+			require.NoError(t, c.RecordVerification(ctx, "g2", "digest", json.RawMessage(`{"passed":true}`)))
+
+			holdCompletions(t, c, true)
+			openPublication := holdPoint(ctx, t, c, holdPublication)
+			openCommit := holdPoint(ctx, t, c, holdCompletion)
+			result := completeInBackground(ctx, c, job, chunks)
+			waitForHeld(ctx, t, c, holdPublication)
+			expireJobLease(t, c, id)
+			openPublication()
+			waitForHeld(ctx, t, c, holdCompletion)
+
+			// The commit is still on its way, so this answer did not wait for it.
+			activationErr := c.ActivateGeneration(ctx, "g2", "digest", 0)
+			state, err := c.VectorState(ctx)
+			require.NoError(t, err)
+			status := documentStatus(t, c, id)
+			openCommit()
+			completion := <-result
+			require.NoError(t, completion.err)
+			t.Logf("activation: %v, active generation: %s, document status at activation: %s; completed: %t, status after commit: %s",
+				activationErr, state.Active, status, completion.completed, documentStatus(t, c, id))
+
+			var refusal *ActivationQuiesceError
+			require.ErrorAs(t, activationErr, &refusal)
+			require.Equal(t, 1, refusal.Quiesce.RunningJobs)
+			require.Equal(t, 1, refusal.Quiesce.UncommittedJobs)
+			require.Equal(t, LegacyGeneration, state.Active)
+			require.True(t, completion.completed)
+			require.Equal(t, "completed", documentStatus(t, c, id))
+			quiesce, err := c.WriterQuiesce(ctx, 0)
+			require.NoError(t, err)
+			require.True(t, quiesce.Quiet(), "the switch is possible again once the commit has returned")
+		})
+	}
+}
+
+// leasedJob freezes writers for g2 while a worker holds the only job, and
+// verifies g2 for the digest "digest".
+func leasedJob(t *testing.T, c *Client) domain.Job {
+	t.Helper()
+	jobsAccept(t, c, "leased")
+	job, err := c.ClaimJob(t.Context(), "worker", time.Hour, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	verifiedGeneration(t, c, "g2", "digest")
+	return *job
+}
+
+// requireNothingLeft proves that no path can still finish or renew the job.
+func requireNothingLeft(t *testing.T, c *Client, job domain.Job, completion completionResult) {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, completion.err)
+	require.False(t, completion.completed, "a completion reads its lease again in the statement that removes the job")
+	renewed, err := c.HeartbeatJob(ctx, job, time.Hour)
+	require.NoError(t, err)
+	require.False(t, renewed)
+	require.ErrorIs(t, c.RetryJob(ctx, job, 0, "retry"), domain.ErrJobNotOwned)
+	require.ErrorIs(t, c.FailJob(ctx, job, "stop"), domain.ErrJobNotOwned)
+	claimed, err := c.ClaimJob(ctx, "recovery", time.Hour, 5)
+	require.ErrorIs(t, err, domain.ErrGenerationMismatch)
+	require.Nil(t, claimed)
+	require.Equal(t, "processing", documentStatus(t, c, job.Document.ID))
+}
+
+func TestCompletionThatReadItsLeaseBeforeTheSwitchFailsAfterIt(t *testing.T) {
+	c := jobsDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	job := leasedJob(t, c)
+	holdCompletions(t, c, false)
+	open := holdPoint(ctx, t, c, holdPublication)
+	result := completeInBackground(ctx, c, job, nil)
+	waitForHeld(ctx, t, c, holdPublication)
+	expireJobLease(t, c, job.Document.ID)
+
+	quiesce, err := c.WriterQuiesce(ctx, 0)
+	require.NoError(t, err)
+	require.Zero(t, quiesce.UncommittedJobs, "the completion has only read the job queue")
+	require.NoError(t, c.ActivateGeneration(ctx, "g2", "digest", 0))
+	open()
+	requireNothingLeft(t, c, job, <-result)
+}
+
+func TestCompletionThatBeginsDuringTheSwitchFails(t *testing.T) {
+	c := jobsDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	job := leasedJob(t, c)
+	expireJobLease(t, c, job.Document.ID)
+	grantExec(t, c, fmt.Sprintf(`CREATE FUNCTION hold_switch() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock_shared(%d); RETURN NULL; END $$;
+ CREATE CONSTRAINT TRIGGER hold_switch AFTER UPDATE ON vector_state
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_switch()`, holdActivation))
+	open := holdPoint(ctx, t, c, holdActivation)
+	activated := make(chan error, 1)
+	go func() { activated <- c.ActivateGeneration(ctx, "g2", "digest", 0) }()
+	waitForHeld(ctx, t, c, holdActivation)
+
+	completed, err := c.CompleteJob(ctx, job, nil, domain.IndexObservation{})
+	renewed, renewErr := c.HeartbeatJob(ctx, job, time.Hour)
+	open()
+	require.NoError(t, <-activated)
+	require.NoError(t, renewErr)
+	require.False(t, renewed)
+	requireNothingLeft(t, c, job, completionResult{completed, err})
+}
+
+func TestActivationRefusesAPreparedCompletion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires a Docker daemon for a server that allows prepared transactions")
+	}
+	c := migrationTestClient(t, pgtest.StartIsolated(t, testcontainers.WithCmd("postgres",
+		"-c", "fsync=off", "-c", "max_prepared_transactions=1")))
+	ctx := t.Context()
+	require.NoError(t, c.RunMigrations(ctx))
+	job := leasedJob(t, c)
+	expireJobLease(t, c, job.Document.ID)
+	conn, err := pgx.ConnectConfig(ctx, c.Pool.Config().ConnConfig)
+	require.NoError(t, err)
+	for _, statement := range []string{`BEGIN`, `DELETE FROM ingest_jobs`, `PREPARE TRANSACTION 'completion'`} {
+		_, err = conn.Exec(ctx, statement)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Close(ctx), "a prepared transaction outlives its session")
+
+	require.ErrorContains(t, c.ActivateGeneration(ctx, "g2", "digest", 0), "1 in-flight jobs (1 with an open transaction)")
+	_, err = c.Pool.Exec(ctx, `ROLLBACK PREPARED 'completion'`)
+	require.NoError(t, err)
+	require.NoError(t, c.ActivateGeneration(ctx, "g2", "digest", 0))
+}
+
+// openTransaction leaves a transaction with the given statements open until
+// the returned function commits it.
+func openTransaction(ctx context.Context, t *testing.T, config *pgx.ConnConfig, statements ...string) (commit func()) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, config)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	for _, statement := range append([]string{`BEGIN`}, statements...) {
+		_, err = conn.Exec(ctx, statement)
+		require.NoError(t, err)
+	}
+	return func() {
+		_, err := conn.Exec(ctx, `COMMIT`)
+		require.NoError(t, err)
+	}
+}
+
+func TestQuiesceCountsOnlyOpenChangesOfItsOwnJobQueue(t *testing.T) {
+	ctx := t.Context()
+	dsn := startTestDatabase(t)
+	setup, err := NewClient(ctx, dsn)
+	require.NoError(t, err)
+	require.NoError(t, setup.RunMigrations(ctx))
+	job := leasedJob(t, setup)
+	expireJobLease(t, setup, job.Document.ID)
+	// A copy made from a template keeps the object identifiers of its source.
+	source := setup.Pool.Config().ConnConfig.Database
+	require.NoError(t, setup.Close(ctx))
+	admin, err := pgx.Connect(ctx, pgtest.Sibling(t, dsn))
+	require.NoError(t, err)
+	copied := pgx.Identifier{source + "_copy"}.Sanitize()
+	_, err = admin.Exec(ctx, `CREATE DATABASE `+copied+` TEMPLATE `+pgx.Identifier{source}.Sanitize())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, dropErr := admin.Exec(context.WithoutCancel(ctx), `DROP DATABASE `+copied+` WITH (FORCE)`)
+		require.NoError(t, dropErr)
+		require.NoError(t, admin.Close(context.WithoutCancel(ctx)))
+	})
+	c, err := NewClient(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, c.Close(context.Background())) })
+	own := c.Pool.Config().ConnConfig
+	other := own.Copy()
+	other.Database = source + "_copy"
+	grantExec(t, c, `CREATE SCHEMA elsewhere; CREATE TABLE elsewhere.ingest_jobs (LIKE ingest_jobs)`)
+
+	openTransaction(ctx, t, own, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`, `LOCK TABLE ingest_jobs IN ACCESS SHARE MODE`, `SELECT * FROM ingest_jobs`)
+	openTransaction(ctx, t, own, `INSERT INTO elsewhere.ingest_jobs SELECT * FROM ingest_jobs`)
+	openTransaction(ctx, t, other, `UPDATE ingest_jobs SET attempts=attempts`)
+	var sameTable int
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE relation='ingest_jobs'::regclass AND mode='RowExclusiveLock' AND granted`).Scan(&sameTable))
+	require.Equal(t, 1, sameTable, "the copy locks a table with the same identifier")
+	quiesce, err := c.WriterQuiesce(ctx, 0)
+	require.NoError(t, err)
+	require.True(t, quiesce.Quiet(), "a backup, another schema and another database do not block the switch: %+v", quiesce)
+
+	commit := openTransaction(ctx, t, own, `UPDATE ingest_jobs SET lease_until=clock_timestamp()+interval '1 hour'`)
+	quiesce, err = c.WriterQuiesce(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, quiesce.RunningJobs, "a renewal that is not committed yet keeps the job alive")
+	require.Equal(t, 1, quiesce.UncommittedJobs)
+	require.EqualError(t, c.ActivateGeneration(ctx, "g2", "digest", 0),
+		"postgres: 1 in-flight jobs (1 with an open transaction) and 0 open deletions must finish before activation")
+	commit()
+	quiesce, err = c.WriterQuiesce(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, quiesce.RunningJobs)
+	require.Zero(t, quiesce.UncommittedJobs)
+}
+
+// TestCheckRefusesAChangeThatCommitsWhileItReadsTheJobs ends the change after
+// the snapshot that the check reads the jobs with. That snapshot shows the ended
+// lease, and the lock is gone, so only a lock read before it has seen the change.
+func TestCheckRefusesAChangeThatCommitsWhileItReadsTheJobs(t *testing.T) {
+	checks := map[string]func(context.Context, *Client) (Quiesce, error){
+		"quiesce": func(ctx context.Context, c *Client) (Quiesce, error) { return c.WriterQuiesce(ctx, 0) },
+		"readiness": func(ctx context.Context, c *Client) (Quiesce, error) {
+			readiness, err := c.ReadActivationReadiness(ctx, "g2", 0)
+			return readiness.Quiesce, err
+		},
+		"activation": func(ctx context.Context, c *Client) (Quiesce, error) {
+			err := c.ActivateGeneration(ctx, "g2", "digest", 0)
+			var refusal *ActivationQuiesceError
+			if errors.As(err, &refusal) {
+				return refusal.Quiesce, nil
+			}
+			return Quiesce{Frozen: true, Settled: true}, err
+		},
+	}
+	for change, statement := range map[string]string{
+		"completion": `DELETE FROM ingest_jobs`,
+		"renewal":    `UPDATE ingest_jobs SET lease_until=clock_timestamp()+interval '1 hour'`,
+	} {
+		for name, check := range checks {
+			t.Run(change+" during "+name, func(t *testing.T) {
+				owner, _ := vectorDatabase(t)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				reader, role := provisionReindexRole(t, owner)
+				grantExec(t, owner, replaceReindexRole(readPublishedReindexGrantBlocks(t).base, role, ""))
+				jobsAccept(t, owner, "leased")
+				job, err := owner.ClaimJob(ctx, "worker", time.Hour, 5)
+				require.NoError(t, err)
+				require.NotNil(t, job)
+				verifiedGeneration(t, owner, "g2", "digest")
+				expireJobLease(t, owner, job.Document.ID)
+				// The policy stops the reader at the first job, after its snapshot.
+				grantExec(t, owner, fmt.Sprintf(`CREATE FUNCTION hold_read() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+ BEGIN PERFORM pg_advisory_xact_lock_shared(%d); RETURN TRUE; END $$;
+ ALTER TABLE ingest_jobs ENABLE ROW LEVEL SECURITY;
+ CREATE POLICY hold_read ON ingest_jobs FOR SELECT TO %s USING (hold_read())`, holdRead, pgx.Identifier{role}.Sanitize()))
+				open := holdPoint(ctx, t, owner, holdRead)
+				commit := openTransaction(ctx, t, owner.Pool.Config().ConnConfig, statement)
+
+				type answer struct {
+					quiesce Quiesce
+					err     error
+				}
+				answered := make(chan answer, 1)
+				go func() {
+					quiesce, checkErr := check(ctx, reader)
+					answered <- answer{quiesce, checkErr}
+				}()
+				waitForHeld(ctx, t, owner, holdRead)
+				commit()
+				open()
+				got := <-answered
+				require.NoError(t, got.err)
+				require.False(t, got.quiesce.Quiet(), "the check saw neither the change nor its lock: %+v", got.quiesce)
+				require.Equal(t, 1, got.quiesce.UncommittedJobs)
+				state, err := owner.VectorState(ctx)
+				require.NoError(t, err)
+				require.Equal(t, LegacyGeneration, state.Active)
+			})
+		}
+	}
+}
+
+func TestQuiesceCountsAJobUntilItsLeaseHasSettled(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	ctx := t.Context()
+	id := jobsAccept(t, c, "lease ended")
+	job, err := c.ClaimJob(ctx, "worker", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.NoError(t, c.FreezeWriters(ctx, "g2"))
+	_, err = c.Pool.Exec(ctx, `UPDATE vector_state SET frozen_at=NOW()-interval '3 hours'`)
+	require.NoError(t, err)
+
+	expireJobLease(t, c, id)
+	status, err := c.WriterQuiesce(ctx, time.Hour)
+	require.NoError(t, err)
+	require.True(t, status.Settled)
+	require.Equal(t, 1, status.RunningJobs, "the settling time after the lease has not passed")
+	_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET lease_until=NOW()-interval '2 hours'`)
+	require.NoError(t, err)
+	status, err = c.WriterQuiesce(ctx, time.Hour)
+	require.NoError(t, err)
+	require.True(t, status.Quiet(), "an abandoned job blocks the switch for a limited time")
 }
 
 const insertCutoverManifest = `INSERT INTO hosted_vector_manifests

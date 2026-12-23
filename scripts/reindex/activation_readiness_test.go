@@ -126,6 +126,12 @@ func TestAppendActivationQuiesceReasons(t *testing.T) {
 	require.Equal(t, blockers, rep.Reasons)
 }
 
+func TestAppendActivationQuiesceReasonsCountsOpenTransactions(t *testing.T) {
+	rep := controlReport{Generation: activationTarget, Frozen: true, FreezeGeneration: activationTarget}
+	appendActivationQuiesceReasons(&rep, pgstore.Quiesce{Frozen: true, Settled: true, RunningJobs: 2, UncommittedJobs: 1}, time.Minute)
+	require.Equal(t, []string{"2 in-flight jobs (1 with an open transaction) must finish before activation"}, rep.Reasons)
+}
+
 func TestActivationWriterBlockersSkipCorpusOverLimit(t *testing.T) {
 	h, opts := activationHarness(t)
 	pg := h.f.pg

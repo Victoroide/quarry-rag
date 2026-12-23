@@ -583,7 +583,7 @@ If activation reports `ready: false`, resolve each reported reason before retryi
 
 - **Missing or wrong freeze**: Freeze for the target generation; if another generation is frozen, thaw first.
 - **Freeze settling**: Wait until `-quiesce` has elapsed since freezing.
-- **Active work**: Let live ingestion leases finish or expire and [recover open deletion receipts](#recover-open-deletion-receipts).
+- **Active work**: Let live ingestion leases finish. A lease that expires counts until `-quiesce` has passed after it. `uncommitted_jobs` counts open transactions that have changed the job queue; each one blocks until it ends. `pg_locks` shows its `pid` (`RowExclusiveLock` on `ingest_jobs`); a row without a `pid` is a prepared transaction, listed in `pg_prepared_xacts`. Then [recover open deletion receipts](#recover-open-deletion-receipts).
 - **Missing verification or corpus drift**: Finish catch-up and verify again.
 - **Already active**: Continue with step 6 of the [reindex procedure](#reindex-procedure).
 - **Unconfirmed outcome**: Check the active generation before retrying.
