@@ -37,20 +37,26 @@ const (
 	ingestQueueTimeout  = 5 * time.Second
 )
 
-// ingestValues counts for every ingestion route of the process.
+// ingestValues counts for every route of the process that reads metadata.
 var ingestValues = semaphore.NewWeighted(maxIngestValueBytes)
 
-// decodeIngest reads a JSON body and reserves room for its values. It writes the
-// refusal and reports false, or returns the function that frees the room. expired
-// can answer first when the credential ended the wait; it is nil in service mode.
+// decodeIngest reads the JSON body of an ingestion as decodeInRoom does.
 func decodeIngest(rw http.ResponseWriter, r *http.Request, req *IngestRequest, expired func() bool) (release func(), ok bool) {
+	return decodeInRoom(rw, r, req, ingestJSONBodyLimit, expired)
+}
+
+// decodeInRoom reads a JSON body into dst and reserves room for its values. It
+// writes the refusal and reports false, or returns the function that frees the
+// room. expired can answer first when the credential ended the wait; it is nil in
+// service mode.
+func decodeInRoom(rw http.ResponseWriter, r *http.Request, dst any, limit int64, expired func() bool) (release func(), ok bool) {
 	release = func() {}
 	defer func() {
 		if !ok {
 			release()
 		}
 	}()
-	ok = decodeAdmittedJSON(rw, r, req, ingestJSONBodyLimit, func(ctx context.Context, size int64) bool {
+	ok = decodeAdmittedJSON(rw, r, dst, limit, func(ctx context.Context, size int64) bool {
 		size = min(size, maxIngestValueBytes)
 		wait, cancel := context.WithTimeout(ctx, ingestQueueTimeout)
 		defer cancel()

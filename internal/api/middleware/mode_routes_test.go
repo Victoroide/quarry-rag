@@ -36,7 +36,7 @@ const (
 	outageDetail   = "dial tcp 10.0.0.7:5432: connection refused"
 	storeDownBody  = `{"error":"unavailable","message":"document store unavailable"}`
 	authzDownBody  = `{"error":"unavailable","message":"authorization unavailable"}`
-	dataRouteCount = 6
+	dataRouteCount = 7
 )
 
 var errOutage = errors.New(outageDetail)

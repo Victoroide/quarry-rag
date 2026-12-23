@@ -47,6 +47,14 @@ var textLimits = map[string]textLimit{
 	"collection":      {bytes: textutil.MaxRawLabelBytes, trimmed: true},
 }
 
+// rawFields are the fields whose names and texts are kept as sent, with the
+// refusal of a value over maxRawMetadataBytes.
+var rawFields = map[string]string{
+	"metadata":        metadataTooLarge,
+	"set_metadata":    setMetadataTooLarge,
+	"remove_metadata": removeMetadataTooLarge,
+}
+
 // overlongString stands for a long string where only a short one can be valid. It
 // is too long for each of these fields.
 var overlongString = []byte(`"` + strings.Repeat("x", domain.MaxMetadataTextBytes+1) + `"`)
@@ -77,7 +85,7 @@ type jsonReader struct {
 	strings  int     // the longest string that is passed on unchanged
 	digits   int     // the longest run of digits that is passed on unchanged
 	fewer    bool    // digits of the value were left out
-	raw      bool    // the value is passed on unchanged, up to rawLeft bytes
+	raw      string  // if set, the value is passed on unchanged up to rawLeft bytes, and this refuses a longer one
 	rawLeft  int
 	inString bool
 	escaped  bool
@@ -105,7 +113,7 @@ func (r *jsonReader) beginValue(field string) {
 	r.name, r.started, r.text = false, false, nil
 	r.inString, r.escaped = false, false
 	r.limit = textLimits[field]
-	r.raw, r.rawLeft = field == "metadata", maxRawMetadataBytes
+	r.raw, r.rawLeft = rawFields[field], maxRawMetadataBytes
 	r.strings, r.digits, r.fewer = maxShortStringBytes, maxShortDigits, false
 	if field == "filter_metadata" {
 		r.strings, r.digits = maxConditionStringBytes, maxConditionDigits
@@ -156,7 +164,7 @@ func (r *jsonReader) read(p []byte) (int, error) {
 			return 0, r.srcErr
 		}
 		outside := isJSONSpace(window[0]) || window[0] == ':'
-		if r.raw && (r.started || !outside) {
+		if r.raw != "" && (r.started || !outside) {
 			r.started = true
 			return r.readRaw(p)
 		}
@@ -187,7 +195,7 @@ func (r *jsonReader) readPlain(p []byte) int {
 		case '0' <= c && c <= '9':
 			kind, longest = '0', r.digits
 		}
-		if c == '"' || r.raw && kind != ' ' && c != ':' {
+		if c == '"' || r.raw != "" && kind != ' ' && c != ':' {
 			break
 		}
 		r.started = r.started || kind != ' ' && c != ':'
@@ -208,7 +216,7 @@ func (r *jsonReader) readPlain(p []byte) int {
 
 func (r *jsonReader) readRaw(p []byte) (int, error) {
 	if r.rawLeft == 0 {
-		r.refused = fieldError{metadataTooLarge}
+		r.refused = fieldError{r.raw}
 		return 0, r.refused
 	}
 	n := 0

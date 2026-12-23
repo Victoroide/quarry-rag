@@ -336,6 +336,62 @@ paths:
         '503':
           $ref: '#/components/responses/RetryableError'
           description: Status unavailable, including four consecutive caller policy mismatches in grants mode.
+    patch:
+      operationId: changeDocument
+      summary: Change the metadata of a stored document
+      description: 'See [PATCH /documents/{doc_id}](api.md#patch-documentsdoc_id). Unavailable in grants mode.'
+      security:
+        - ServiceToken: []
+        - ServiceToken: []
+          SubjectToken: []
+      parameters:
+        - name: X-Document-Incarnation
+          in: header
+          description: 'Optional. The change is refused when the stored document has another incarnation.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentChangeRequest'
+      responses:
+        '200':
+          description: The stored metadata after the change
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentChangeResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: Invalid ID, header, field or size, or grants mode.
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: Access denied, including an inactive principal in grants mode.
+        '404':
+          $ref: '#/components/responses/Error'
+        '408':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: An unfinished deletion can still remove the document.
+        '412':
+          $ref: '#/components/responses/Error'
+          description: The stored document has another incarnation.
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/RetryableError'
+          description: The document is in use, there is no room for the request, writers are paused, or the document store is unavailable.
     delete:
       operationId: deleteDocument
       summary: Remove a document and its stored artifacts
@@ -1207,6 +1263,38 @@ components:
           type: [string, 'null']
           format: uuid
           description: 'Present when the request sets `limit`. Cursor for the next page, or null after the last one. With `include_metadata` or `outdated_extraction`, a page can hold fewer documents than `limit`, even none, and still have a cursor.'
+    DocumentChangeRequest:
+      type: object
+      description: 'At least one field to set or one name to remove. See [PATCH /documents/{doc_id}](api.md#patch-documentsdoc_id).'
+      additionalProperties: false
+      properties:
+        set_metadata:
+          type: [object, 'null']
+          description: 'Top-level metadata fields to write. Each one replaces the whole stored field.'
+          additionalProperties: true
+        remove_metadata:
+          type: [array, 'null']
+          description: 'Names of top-level metadata fields to remove. A name that is not stored has no effect.'
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+    DocumentChangeResponse:
+      type: object
+      description: 'See [PATCH /documents/{doc_id}](api.md#patch-documentsdoc_id).'
+      additionalProperties: false
+      required: [document_id, incarnation, metadata]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        incarnation:
+          type: string
+          format: uuid
+        metadata:
+          type: object
+          description: 'The stored metadata after the change.'
+          additionalProperties: true
     DocumentSummary:
       type: object
       description: 'See [document summaries](api.md#get-documents).'

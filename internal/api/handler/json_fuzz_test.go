@@ -19,6 +19,7 @@ func FuzzDecodeJSONObject(f *testing.F) {
 		`{"query":"Archive?","answer_mode":"evidence","allowed_document_ids":[]}`, `{"answer_mode":"evidence","ANSWER_MODE":"generated"}`,
 		`{"filter_metadata":[{"key":"year","op":"gte","value":2024.0},{"key":"tag","op":"in","value":["a",1,true]}]}`,
 		`{"filter_metadata":null}`, `{"filter_metadata":[{"key":"a","op":"eq","value":"\ud83d","key":"b"}]}`,
+		`{"set_metadata":{"year":2024.0,"tag":null},"remove_metadata":["","\ud83d"]}`, `{"set_metadata":{},"remove_metadata":null}`,
 		`{"answer_mode":null}`, `{"answer_mode":[]}`, `{"answer_mode":"generated"}`,
 	} {
 		f.Add([]byte(body))
@@ -29,6 +30,7 @@ func FuzzDecodeJSONObject(f *testing.F) {
 		}
 		checkJSONObjectRoundTrip[QueryRequest](t, body)
 		checkJSONObjectRoundTrip[IngestRequest](t, body)
+		checkJSONObjectRoundTrip[DocumentChangeRequest](t, body)
 	})
 }
 

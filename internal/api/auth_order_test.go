@@ -26,6 +26,7 @@ func TestDataRoutesAuthenticateBeforeAnyDatabaseAccess(t *testing.T) {
 		{http.MethodGet, "/documents"},
 		{http.MethodGet, "/documents/" + grantsQuarantineID},
 		{http.MethodGet, "/documents/" + grantsQuarantineID + "/file"},
+		{http.MethodPatch, "/documents/" + grantsQuarantineID},
 		{http.MethodDelete, "/documents/" + grantsQuarantineID},
 	}
 	credentials := []struct {
