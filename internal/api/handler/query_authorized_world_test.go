@@ -504,6 +504,8 @@ type grantConverser struct {
 	mu      sync.Mutex
 	prompts []string
 	deltas  []string
+	// apart pauses before each delta, so that each one gets its own frame.
+	apart bool
 	// beforeFrame runs before the numbered delta (1-based) is handed to the handler.
 	beforeFrame func(n int)
 	// afterGenerate runs once a non-streaming answer exists and before it is released.
@@ -543,6 +545,9 @@ func (c *grantConverser) ConverseStreamWithModelAndSystem(_ context.Context, _, 
 	c.w.send("llm")
 	c.record(messages)
 	for i, part := range []string{"Answer one [1]. ", "Answer two. ", "Answer three."} {
+		if c.apart {
+			time.Sleep(60 * time.Millisecond)
+		}
 		if c.beforeFrame != nil {
 			c.beforeFrame(i + 1)
 		}

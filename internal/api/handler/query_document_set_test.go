@@ -545,6 +545,7 @@ func TestExpiryBetweenAdmissionAndReleaseWithholdsEveryDisclosure(t *testing.T) 
 		}
 		t.Run(string(kind)+"/stream", func(t *testing.T) {
 			rig := newSetRig(t, kind, nil)
+			rig.converser.apart = true
 			rig.converser.beforeFrame = func(n int) {
 				if n == 2 {
 					rig.w.expireSet(setFull)

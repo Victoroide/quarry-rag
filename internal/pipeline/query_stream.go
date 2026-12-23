@@ -8,8 +8,10 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/llm"
 )
 
-// QueryStream receives context once, followed by incremental answer text.
-// Callbacks run synchronously and stop synthesis on their first error.
+// QueryStream receives context once, followed by incremental answer text. Text
+// that arrives close together shares a call of Delta. Callbacks never run at the
+// same time or after synthesis, but Delta can run on another goroutine. The first
+// error stops synthesis.
 type QueryStream struct {
 	Context func(context.Context) error
 	Delta   func(context.Context, string) error
@@ -65,9 +67,7 @@ func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request
 	if qc.Stream == nil {
 		result, err = s.ambassador.Generate(ctx, request)
 	} else {
-		result, err = s.ambassador.Stream(ctx, request, func(delta string) error {
-			return qc.Stream.Delta(ctx, delta)
-		})
+		result, err = s.streamAnswer(ctx, qc.Stream.Delta, request)
 	}
 	if guardErr := domain.RecordedEvidenceCheckError(ctx); guardErr != nil {
 		return nil, guardErr
@@ -79,6 +79,16 @@ func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request
 		return nil, ErrSynthesisEmpty
 	}
 	return result, nil
+}
+
+// streamAnswer returns after the last call of delta, also when the model panics.
+func (s *SynthesisStage) streamAnswer(ctx context.Context, delta func(context.Context, string) error, request llm.Request) (*llm.Response, error) {
+	modelCtx, stopModel := context.WithCancel(ctx)
+	defer stopModel()
+	joiner := newStreamJoiner(stopModel, delta)
+	defer joiner.stopTimer()
+	result, err := s.ambassador.Stream(modelCtx, request, func(text string) error { return joiner.add(ctx, text) })
+	return result, joiner.finish(ctx, err)
 }
 
 // withProviderEvidenceCheck attaches the current evidence scope check unless

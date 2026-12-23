@@ -118,6 +118,10 @@ func (s *queryStream) event(ctx context.Context, name string, value any) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	// ctx can outlive the request, and the client can leave during the check.
+	if endErr := s.requestEnded(); endErr != nil {
+		return endErr
+	}
 	if !s.started {
 		s.w.Header().Set("Content-Type", "text/event-stream")
 		if s.qc.Authorization != nil {

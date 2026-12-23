@@ -643,12 +643,14 @@ The same response-time checks apply to generated answers when [hosted visibility
 
 Send `Accept: text/event-stream` to receive server-sent events. An explicit `text/event-stream` preference with no `q` parameter or with `0 < q <= 1` selects streaming regardless of other listed types and weights. To get JSON, do not list it. Requests without a qualifying preference receive JSON, including when `Accept` is omitted, contains only wildcards, or gives `text/event-stream` a weight of zero.
 
-The first frame commits HTTP 200 with `Content-Type: text/event-stream`, `Cache-Control: no-cache` (`private, no-store` in grants mode) and `X-Accel-Buffering: no`. Each event is framed as `event: <name>`, a `data: <JSON>` line, and a blank line. Text, including newlines, is escaped inside JSON. Each frame is flushed. Bedrock generation uses ConverseStream, OpenAI-compatible generation uses the [streaming chat API](deployment.md#openai-compatible-providers), and offline generation emits words incrementally.
+The first frame commits HTTP 200 with `Content-Type: text/event-stream`, `Cache-Control: no-cache` (`private, no-store` in grants mode) and `X-Accel-Buffering: no`. Each event is framed as `event: <name>`, a `data: <JSON>` line, and a blank line. Text, including newlines, is escaped inside JSON. Each frame is flushed. Bedrock generation uses ConverseStream, OpenAI-compatible generation uses the [streaming chat API](deployment.md#openai-compatible-providers), and offline generation has no pauses, so its answer usually arrives in one or two `delta` events.
+
+The first text is sent at once. Text that arrives less than 50 ms after the last `delta` event is joined and sent when the 50 ms are over, also when the model pauses, or earlier when the answer ends or 64 KiB of text wait. An event ends only where a piece of text from the model ends. It never splits a character, but a word or a citation marker can continue in the next event, so read markers from the joined text.
 
 | Event | Payload | When |
 |---|---|---|
 | `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks` | Once, after evidence filtering and excerpt selection |
-| `delta` | `{"text":"..."}` | Incremental answer text; concatenate `text` values in order |
+| `delta` | `{"text":"..."}` | Incremental answer text, one or more pieces from the model; concatenate `text` values in order |
 | `done` | `finish_reason`, `token_usage`, `context_tokens`, `stage_timings_ms`, plus optional fields listed below | Successful completion with timings for the completed stages |
 | `error` | `{"error":"...","message":"..."}` | Failure after the first frame; categories and messages follow the table below, without `Retry-After` |
 
