@@ -22,8 +22,11 @@ type Citation struct {
 	Offset     int
 	Verified   bool
 	Overlap    float64
-	Support    *citationsupport.Assessment
-	markerByte int
+	// UnmatchedNumbers lists the numbers before the marker, as written, that no
+	// excerpt cited there contains. It is nil when there are none.
+	UnmatchedNumbers []string
+	Support          *citationsupport.Assessment
+	markerByte       int
 }
 
 // VerifyCitations cleans excerpt markers and checks their lexical overlap.
@@ -45,6 +48,16 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 	var sentence strings.Builder
 	ended := "" // the last complete sentence on the current line
 	previous, byteOffset, runeOffset := 0, 0, 0
+	sentenceStart, endedStart, citedEnd := 0, 0, 0
+	excerptValues := make(map[int]*excerptNumbers)
+	cited := &citedNumbers{}
+	closeRun := func() {
+		if missing := cited.missing(excerpts, excerptValues); missing != nil {
+			for _, i := range cited.citations {
+				citations[i].UnmatchedNumbers = missing
+			}
+		}
+	}
 	for _, match := range citationMarker.FindAllStringIndex(cleaned, -1) {
 		if overlapsCitationCode(match[0], match[1], literal) {
 			continue
@@ -63,27 +76,45 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 				if r == '\n' {
 					ended = ""
 				} else if text := sentence.String(); strings.ContainsFunc(text, unicode.IsLetter) {
-					ended = text
+					ended, endedStart = text, sentenceStart
 				} else if strings.ContainsFunc(text, unicode.IsDigit) {
 					ended = "" // a list number
 				}
 				sentence.Reset()
-				start = end
+				start, sentenceStart = end, end
 			}
 			pos = end
 		}
 		sentence.WriteString(cleaned[start:match[0]])
-		compared := sentence.String()
+		compared, comparedStart := sentence.String(), sentenceStart
 		if !strings.ContainsFunc(compared, citationWordRune) {
-			compared = ended
+			compared, comparedStart = ended, endedStart
+			if ended == "" {
+				comparedStart = match[0]
+			}
 		}
 		tokens := citationTokens(compared)
 		runeOffset += utf8.RuneCountInString(cleaned[byteOffset:match[0]])
 		byteOffset = match[0]
 		numbers := citationNumbers(cleaned[match[0]:match[1]])
+		opened := false
 		for i, number := range numbers {
 			if number < 1 || number > len(excerpts) || slices.Contains(numbers[:i], number) {
 				continue
+			}
+			if !opened {
+				// Numbers belong to the next marker; adjacent markers share them.
+				from := max(comparedStart, citedEnd)
+				own := cleaned[from:match[0]]
+				if from != citedEnd || citedEnd == 0 || strings.ContainsFunc(citationMarker.ReplaceAllString(own, ""), citationWordRune) {
+					closeRun()
+					cited = newCitedNumbers(own, from == 0 || cleaned[from-1] == '\n')
+				}
+				opened, citedEnd = true, match[1]
+			}
+			if !slices.Contains(cited.excerpts, number) {
+				cited.excerpts = append(cited.excerpts, number)
+				cited.citations = append(cited.citations, len(citations))
 			}
 			if _, ok := excerptTokens[number]; !ok {
 				excerptTokens[number] = citationTokens(excerpts[number-1].Chunk.Text)
@@ -103,6 +134,7 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 		}
 		previous = match[1]
 	}
+	closeRun()
 	return citations
 }
 
