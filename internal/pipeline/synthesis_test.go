@@ -68,7 +68,7 @@ func TestRerankingPrecedesSynthesisSelection(t *testing.T) {
 	require.Contains(t, qc.StageTimingsMS, "rerank")
 	var output strings.Builder
 	require.NoError(t, m.Registry.WriteText(&output))
-	require.Contains(t, output.String(), "quarry_rerank_total{result=\"reranked\"} 1\n")
+	require.Contains(t, output.String(), "quarry_rerank_total{result=\"reranked\",cause=\"\"} 1\n")
 }
 
 func TestSynthesisKeepsVectorThresholdAfterReranking(t *testing.T) {
@@ -87,7 +87,7 @@ func TestSynthesisKeepsVectorThresholdAfterReranking(t *testing.T) {
 }
 
 func TestRerankFallbackPreservesEvidenceAndOmitsScores(t *testing.T) {
-	for _, mode := range []string{"error", "api error", "mutated input", "timeout", "late success"} {
+	for mode, cause := range map[string]string{"error": "other", "api error": "status", "mutated input": "other", "timeout": "timeout", "late success": "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			m := metrics.NewService(nil)
 			in := []domain.ScoredChunk{sc("a", .9), sc("b", .8)}
@@ -126,7 +126,8 @@ func TestRerankFallbackPreservesEvidenceAndOmitsScores(t *testing.T) {
 			}
 			var output strings.Builder
 			require.NoError(t, m.Registry.WriteText(&output))
-			require.Contains(t, output.String(), "quarry_rerank_total{result=\"fallback\"} 1\n")
+			require.Contains(t, output.String(), "quarry_rerank_total{result=\"fallback\",cause=\""+cause+"\"} 1\n")
+			require.Regexp(t, `\scause=`+cause+`(\s|$)`, logs.String())
 		})
 	}
 }

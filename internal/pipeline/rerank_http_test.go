@@ -33,20 +33,26 @@ func TestHTTPRerankFallbackKeepsRetrievalOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		status     int
-		log        string
+		log, cause string
 		redact     bool
 	}{
-		{name: "400", status: 400, body: "private body", log: "http_status=400"},
-		{name: "401", status: 401, body: "private body", log: "http_status=401"},
-		{name: "429", status: 429, body: "private body", log: "http_status=429"},
-		{name: "500", status: 500, body: "private body", log: "http_status=500"},
-		{name: "redirect", status: 307, log: "http_status=307"},
-		{name: "invalid JSON", status: 200, body: "private body", log: "reason=upstream"},
-		{name: "short list", status: 200, body: `{"results":[{"index":1,"relevance_score":2}]}`, log: "reason=upstream"},
-		{name: "oversize", status: 200, body: valid + `,"padding":"` + strings.Repeat("x", 4<<20) + `"}`, log: "reason=upstream"},
-		{name: "unreachable", log: "reason=upstream"},
-		{name: "timeout", log: "reason=timeout"},
-		{name: "redacted", status: 500, body: "private body", log: `error="operation failed"`, redact: true},
+		{name: "400", status: 400, body: "private body", log: "http_status=400", cause: "status"},
+		{name: "401", status: 401, body: "private body", log: "http_status=401", cause: "status"},
+		{name: "429", status: 429, body: "private body", log: "http_status=429", cause: "status"},
+		{name: "500", status: 500, body: "private body", log: "http_status=500", cause: "status"},
+		{name: "redirect", status: 307, log: "http_status=307", cause: "status"},
+		{name: "invalid JSON", status: 200, body: "private body", log: "reason=upstream", cause: "invalid_response"},
+		{name: "short list", status: 200, body: `{"results":[{"index":1,"relevance_score":2}]}`, log: "reason=upstream", cause: "incomplete"},
+		{name: "empty list", status: 200, body: `{"results":[]}`, log: "reason=upstream", cause: "incomplete"},
+		{name: "error object in a 200 answer", status: 200, body: `{"error":{"message":"private body"}}`, log: "reason=upstream", cause: "incomplete"},
+		{name: "index out of range", status: 200, body: `{"results":[{"index":0,"relevance_score":1},{"index":7,"relevance_score":2}]}`, log: "reason=upstream", cause: "invalid_response"},
+		{name: "repeated index", status: 200, body: `{"results":[{"index":0,"relevance_score":1},{"index":0,"relevance_score":2}]}`, log: "reason=upstream", cause: "invalid_response"},
+		{name: "missing score", status: 200, body: `{"results":[{"index":0},{"index":1,"relevance_score":2}]}`, log: "reason=upstream", cause: "invalid_response"},
+		{name: "oversize", status: 200, body: valid + `,"padding":"` + strings.Repeat("x", 4<<20) + `"}`, log: "reason=upstream", cause: "invalid_response"},
+		{name: "unreachable", log: "reason=upstream", cause: "network"},
+		{name: "timeout", log: "reason=timeout", cause: "timeout"},
+		{name: "redacted", status: 500, body: "private body", log: `error="operation failed"`, cause: "status", redact: true},
+		{name: "redacted invalid JSON", status: 200, body: "private body", log: `error="operation failed"`, cause: "invalid_response", redact: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
@@ -80,6 +86,7 @@ func TestHTTPRerankFallbackKeepsRetrievalOrder(t *testing.T) {
 			require.Equal(t, []domain.ScoredChunk{sc("a", .9), sc("b", .8)}, qc.RetrievedChunks)
 			require.Contains(t, logs.String(), "WARN")
 			require.Contains(t, logs.String(), tc.log)
+			require.Regexp(t, `\scause=`+tc.cause+`(\s|$)`, logs.String())
 			require.NotContains(t, logs.String(), "private")
 			require.NotContains(t, logs.String(), server.Listener.Addr().String())
 			if tc.redact {
@@ -87,7 +94,7 @@ func TestHTTPRerankFallbackKeepsRetrievalOrder(t *testing.T) {
 			}
 			var output strings.Builder
 			require.NoError(t, m.Registry.WriteText(&output))
-			require.Contains(t, output.String(), "quarry_rerank_total{result=\"fallback\"} 1\n")
+			require.Contains(t, output.String(), "quarry_rerank_total{result=\"fallback\",cause=\""+tc.cause+"\"} 1\n")
 			require.NotContains(t, output.String(), "result=\"reranked\"")
 		})
 	}
@@ -109,7 +116,7 @@ func TestHTTPRerankSuccessLogsNothing(t *testing.T) {
 	require.Empty(t, logs.String())
 	var output strings.Builder
 	require.NoError(t, m.Registry.WriteText(&output))
-	require.Contains(t, output.String(), "quarry_rerank_total{result=\"reranked\"} 1\n")
+	require.Contains(t, output.String(), "quarry_rerank_total{result=\"reranked\",cause=\"\"} 1\n")
 }
 
 func TestHTTPRerankStopsOnRevokedEvidence(t *testing.T) {

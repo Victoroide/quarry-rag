@@ -51,7 +51,7 @@ func newService(pending, running, oldestAge func() float64) *Service {
 		IndexVisibility:      r.NewCounterVec("quarry_index_visibility_waits_total", "Index visibility wait outcomes.", "result"),
 		HostedRefill:         r.NewCounterVec("quarry_hosted_visibility_refill_total", "Hosted visibility refill outcomes.", "result"),
 		HostedVectorCleanups: r.NewCounterVec("quarry_hosted_vector_cleanups_total", "Hosted vector revision cleanup outcomes.", "result"),
-		Rerank:               r.NewCounterVec("quarry_rerank_total", "Reranking outcomes.", "result"),
+		Rerank:               r.NewCounterVec("quarry_rerank_total", "Reranking outcomes.", "result", "cause"),
 		PGVectorSearch:       r.NewCounterVec("quarry_pgvector_search_total", "pgvector search outcomes by strategy and status.", "strategy", "status"),
 		CitationSupport:      r.NewCounterVec("quarry_citation_support_total", "Answers with citations to assess, by outcome.", "result"),
 		Queries:              r.NewCounterVec("quarry_queries_total", "Queries by outcome.", "outcome"),
