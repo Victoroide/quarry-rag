@@ -495,7 +495,7 @@ func scopedChunks(ctx context.Context, qc *QueryContext, chunks []domain.ScoredC
 }
 
 func (qc *QueryContext) vectorFilter() domain.VectorFilter {
-	filter := domain.VectorFilter{DocType: qc.FilterDocType, DocumentIDs: qc.AllowedDocumentIDs, Collection: qc.Collection}
+	filter := domain.VectorFilter{DocType: qc.FilterDocType, DocumentIDs: qc.AllowedDocumentIDs, Collection: qc.Collection, Metadata: qc.FilterMetadata}
 	if qc.Authorization != nil {
 		scope := qc.Authorization.Scope
 		filter.Authorized = &scope

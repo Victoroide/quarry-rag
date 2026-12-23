@@ -2235,8 +2235,8 @@ func applyPlannerSettings(t *testing.T, tx pgx.Tx, settings string) {
 	require.NoError(t, err)
 }
 
-// The server reuses one plan for every list from the sixth execution on, which
-// changes both the time and the hits of a repeated question.
+// The server reuses one plan for every list or metadata condition from the sixth
+// execution on, which changes both the time and the hits of a repeated question.
 func TestListedDocumentSearchIsPlannedForItsOwnList(t *testing.T) {
 	c, _ := vectorDatabase(t)
 	kept, extra, moved := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -2248,6 +2248,8 @@ func TestListedDocumentSearchIsPlannedForItsOwnList(t *testing.T) {
  UNION ALL SELECT 'extra-1', $3::uuid, 1, 'report', 'other', 'extra', 1, '[1,0,0]'
  UNION ALL SELECT 'moved-1', $4::uuid, 1, 'report', 'team', 'moved', 1, '[1,0,0]'`, kept, listedExactScopeMax, extra, moved)
 	require.NoError(t, err)
+	_, err = c.Pool.Exec(t.Context(), `UPDATE documents SET metadata=jsonb_build_object('team', 'legal', 'extra', id<>$1)`, kept)
+	require.NoError(t, err)
 	_, err = c.Pool.Exec(t.Context(), `ANALYZE chunk_vectors`)
 	require.NoError(t, err)
 	// The nearest chunk of the long document is stored last, so a search that
@@ -2257,6 +2259,7 @@ func TestListedDocumentSearchIsPlannedForItsOwnList(t *testing.T) {
 	for range listedExactScopeMax {
 		mostlyUnknown = append(mostlyUnknown, uuid.NewString())
 	}
+	keptByMetadata := []domain.MetadataCondition{{Key: "team", Op: domain.MetadataEqual, Value: "legal"}, {Key: "extra", Op: domain.MetadataEqual, Value: false}}
 
 	for _, tc := range []struct {
 		name     string
@@ -2271,6 +2274,11 @@ func TestListedDocumentSearchIsPlannedForItsOwnList(t *testing.T) {
 		{"above the limit, up to it by label", 0, domain.VectorFilter{DocumentIDs: []string{kept, extra}, Collection: "team"}, SearchStrategyExact, last},
 		{"a lower setting", 1, domain.VectorFilter{DocumentIDs: []string{kept}}, SearchStrategyExact, last},
 		{"a higher setting", listedExactScopeMax + 1, domain.VectorFilter{DocumentIDs: []string{kept, extra}}, SearchStrategyExact, "extra-1"},
+		{"up to the limit by metadata", 0, domain.VectorFilter{Metadata: keptByMetadata}, SearchStrategyExact, last},
+		{"above the limit by metadata", 0, domain.VectorFilter{Metadata: keptByMetadata[:1]}, SearchStrategyHNSW, ""},
+		{"up to the limit by list and metadata", 0, domain.VectorFilter{Metadata: keptByMetadata, DocumentIDs: []string{kept, extra}}, SearchStrategyExact, last},
+		{"a lower setting by metadata", 1, domain.VectorFilter{Metadata: keptByMetadata}, SearchStrategyExact, last},
+		{"a higher setting by metadata", listedExactScopeMax + 2, domain.VectorFilter{Metadata: keptByMetadata[:1]}, SearchStrategyExact, "extra-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, tracer, session := singleConnection(t, c)

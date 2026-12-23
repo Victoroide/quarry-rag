@@ -31,6 +31,10 @@ type Visibility struct {
 	// DocumentSetID, with Subject, also requires every document to belong to
 	// that live set at its current incarnation.
 	DocumentSetID string
+	// Metadata also requires the current metadata of every verified hit to
+	// satisfy these conditions. VisibleDocumentIDs and VisibleRevisionChunks do
+	// not read them, as they do not read DocType.
+	Metadata []domain.MetadataCondition
 
 	fileNames bool
 }
@@ -212,6 +216,10 @@ func (v Visibility) visibleEvidenceProjection(ctx context.Context, source eviden
 	if v.fileNames {
 		projection += fmt.Sprintf(", CASE WHEN octet_length(d.file_name)<=%d THEN d.file_name END", maxQueryFileNameBytes)
 	}
+	conditions, args, err := appendMetadataPredicates(args, v.Metadata)
+	if err != nil {
+		return nil, nil, err
+	}
 	rows, err := source.Query(ctx, `
 SELECT hit.ord, d.doc_type, COALESCE(d.incarnation,d.id)::text,
        CASE WHEN d.id=ANY($11::uuid[]) THEN d.content_preview END`+projection+`
@@ -236,7 +244,7 @@ WHERE ($9='' OR d.collection=$9) AND ($10='' OR d.doc_type=$10)
        -- A visible row at or beyond the current xmax has a stamp from a logical restore.
        OR d.untagged_since >= pg_snapshot_xmax(pg_current_snapshot()))
   AND hosted_vector_revision_visible(d.id, hit.rev_id)
-  AND encode(digest(convert_to(c.text, 'UTF8'), 'sha256'), 'hex')=hit.hash
+  AND encode(digest(convert_to(c.text, 'UTF8'), 'sha256'), 'hex')=hit.hash`+conditions+`
 ORDER BY hit.ord`, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("postgres: visible evidence: %w", err)

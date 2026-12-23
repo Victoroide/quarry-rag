@@ -27,10 +27,11 @@ const maxExactScopeLimit = 100000
 // listed documents is exact, also when PGVECTOR_EXACT_SCOPE_MAX is lower. With
 // 6,000 listed chunks an exact search took about 45 ms, while the vector index
 // missed up to a third of the hits when the list was about another subject than
-// the question.
+// the question. It also applies to documents selected by their metadata.
 const listedExactScopeMax = 10000
 
-// beginListedSearchSQL opens the transaction of a search of listed documents.
+// beginListedSearchSQL opens the transaction of a search of listed documents or
+// of documents selected by their metadata.
 // The server would otherwise reuse one plan for all lists after a few searches.
 // The vector index visits few listed chunks: with 24,000 listed documents of
 // one chunk it missed up to 22 percent of the hits at its default
@@ -78,7 +79,8 @@ type VectorOption func(*VectorStore)
 
 // WithExactScopeMax enables exact cosine search for filtered queries whose
 // matching completed chunk count does not exceed limit. Zero disables it, except
-// for listed documents, whose limit is never below listedExactScopeMax.
+// for documents that are listed or selected by their metadata, whose limit is
+// never below listedExactScopeMax.
 func WithExactScopeMax(limit int) VectorOption {
 	return func(s *VectorStore) { s.exactScopeMax = limit }
 }
@@ -474,7 +476,7 @@ func (s *VectorStore) QueryFilteredWithExactness(ctx context.Context, embedding 
 // Probed=false. Single-statement paths (disabled or unfiltered) inherit the
 // pool isolation level, whereas probed filtered paths use RepeatableRead for a
 // consistent candidate count and ranking snapshot. A search of listed documents
-// is always probed.
+// or with metadata conditions is always probed.
 func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []float32, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	if topK > 10000 {
 		return nil, SearchReport{Status: SearchStatusError}, fmt.Errorf("postgres: topK must not exceed 10000")
@@ -486,7 +488,10 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	if err != nil {
 		return nil, SearchReport{Status: SearchStatusError}, err
 	}
-	if listsDocuments(filter) {
+	if _, _, err = appendMetadataPredicates(nil, filter.Metadata); err != nil {
+		return nil, SearchReport{Status: SearchStatusError}, err
+	}
+	if listsDocuments(filter) || len(filter.Metadata) != 0 {
 		return s.searchListed(ctx, literal, topK, filter)
 	}
 	// When probing, all ranking paths must use the probe's label eligibility.
@@ -545,13 +550,18 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	return finishVectorSearch(ctx, report, out, err)
 }
 
-// searchListed ranks the chunks of the documents that filter lists. It is exact
-// up to a limit, so that the same question finds the same hits on every call. A
-// list longer than the limit is counted too, because few of its documents may
-// be stored, and the vector index then misses most of their chunks.
+// searchListed ranks the chunks of the documents that filter lists or selects by
+// their metadata. It is exact up to a limit, so that the same question finds the
+// same hits on every call. A list longer than the limit is counted too, because
+// few of its documents may be stored, and the vector index then misses most of
+// their chunks.
 func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	limit := max(s.exactScopeMax, listedExactScopeMax)
-	countQuery, countArgs, ok := listedCountSQL(s.table, limit+1, filter)
+	countSQL := listedCountSQL
+	if len(filter.Metadata) != 0 {
+		countSQL = probeSQL // Only documents has the metadata.
+	}
+	countQuery, countArgs, ok := countSQL(s.table, limit+1, filter)
 	if !ok {
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
 	}
@@ -681,7 +691,7 @@ func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any)
 }
 
 func hasScopeFilter(filter domain.VectorFilter) bool {
-	return filter.DocType != "" || filter.Collection != "" || filter.DocumentIDs != nil || filter.Authorized != nil
+	return filter.DocType != "" || filter.Collection != "" || filter.DocumentIDs != nil || filter.Authorized != nil || len(filter.Metadata) != 0
 }
 
 // listsDocuments reports whether filter names its documents and nothing else
@@ -697,7 +707,14 @@ func (*VectorStore) GrantScope() domain.GrantScopeKind { return domain.GrantScop
 // query that carries a set is confined to it inside the ranking statement.
 func (*VectorStore) SupportsDocumentSets() bool { return true }
 
-var _ domain.DocumentSetScopedVectorStore = (*VectorStore)(nil)
+// SupportsMetadataFilter reports that the count and the ranking statement both
+// apply the metadata conditions of a filter.
+func (*VectorStore) SupportsMetadataFilter() bool { return true }
+
+var (
+	_ domain.DocumentSetScopedVectorStore = (*VectorStore)(nil)
+	_ domain.MetadataFilteredVectorStore  = (*VectorStore)(nil)
+)
 
 // authorizedJoin restricts the completed documents joined as d to those the
 // filter's subject may read at their current incarnation. The relation sits in
@@ -759,9 +776,21 @@ func appendLabelPredicates(args []any, filter domain.VectorFilter, documents str
 	return b.String(), args
 }
 
+// canonicalListedIDs keeps the IDs of an allowlist that are canonical UUIDs.
+func canonicalListedIDs(listed []string) []string {
+	ids := make([]string, 0, len(listed))
+	for _, id := range listed {
+		if parsed, err := uuid.Parse(id); err == nil && parsed.String() == id {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // appendFilterPredicates also reports the position of the document allowlist
 // argument, or zero without one. With grants the caller must pass it on to
-// authorizedJoin, because the predicates then do not hold the list.
+// authorizedJoin, because the predicates then do not hold the list. Metadata
+// conditions need the relation documents as d.
 func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumentLabels bool) (predicates string, nextArgs []any, documents int, matches bool) {
 	labeled := ""
 	if matchDocumentLabels {
@@ -769,12 +798,7 @@ func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumen
 	}
 	predicates, args = appendLabelPredicates(args, filter, labeled)
 	if filter.DocumentIDs != nil {
-		ids := make([]string, 0, len(filter.DocumentIDs))
-		for _, id := range filter.DocumentIDs {
-			if parsed, parseErr := uuid.Parse(id); parseErr == nil && parsed.String() == id {
-				ids = append(ids, id)
-			}
-		}
+		ids := canonicalListedIDs(filter.DocumentIDs)
 		if len(ids) == 0 {
 			return "", nil, 0, false
 		}
@@ -787,14 +811,19 @@ func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumen
 			predicates += fmt.Sprintf(" AND v.document_id=ANY($%d::uuid[])", documents)
 		}
 	}
-	return predicates, args, documents, true
+	conditions, args, err := appendMetadataPredicates(args, filter.Metadata)
+	if err != nil {
+		return "", nil, 0, false
+	}
+	return predicates + conditions, args, documents, true
 }
 
 // countsReadableDocuments reports whether filter selects everything its subject
 // may read, optionally by label. Only then may the count be planned to stop
-// early: a document set or a document list already bounds what is read.
+// early: a document set or a document list already bounds what is read, and
+// metadata conditions need the relation documents.
 func countsReadableDocuments(filter domain.VectorFilter) bool {
-	return filter.Authorized != nil && filter.Authorized.DocumentSet == nil && filter.DocumentIDs == nil
+	return filter.Authorized != nil && filter.Authorized.DocumentSet == nil && filter.DocumentIDs == nil && len(filter.Metadata) == 0
 }
 
 // probeSQL counts the filter's candidates up to limit.

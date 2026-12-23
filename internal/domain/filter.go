@@ -5,13 +5,18 @@ import (
 	"errors"
 )
 
-// VectorFilter restricts a search by collection, document type and document IDs.
+// VectorFilter restricts a search by collection, document type, document IDs and
+// document metadata.
 // A nil ID list is unrestricted; an empty non-nil list matches nothing.
 type VectorFilter struct {
 	DocType     string
 	DocumentIDs []string
 
 	Collection string
+
+	// Metadata lists conditions that must all hold for the stored metadata of a
+	// document. A store that cannot apply them must not receive any.
+	Metadata []MetadataCondition
 
 	// Authorized, when set, limits every search to the documents its subject may
 	// read. A store that cannot enforce it must refuse the search.
@@ -25,6 +30,16 @@ func (f VectorFilter) MatchesNothing() bool { return f.DocumentIDs != nil && len
 type FilteredVectorStore interface {
 	QueryFiltered(ctx context.Context, embedding []float32, topK int, filter VectorFilter) ([]ScoredChunk, error)
 }
+
+// MetadataFilteredVectorStore is a vector store that can apply the metadata
+// conditions of a filter inside its own search.
+type MetadataFilteredVectorStore interface {
+	SupportsMetadataFilter() bool
+}
+
+// ErrMetadataFilterUnsupported marks a search with metadata conditions that the
+// store would ignore.
+var ErrMetadataFilterUnsupported = errors.New("vector store cannot apply metadata conditions")
 
 // ErrVectorQueryBudget indicates an optional search could not fit its request budget.
 var ErrVectorQueryBudget = errors.New("vector query request budget exhausted")
