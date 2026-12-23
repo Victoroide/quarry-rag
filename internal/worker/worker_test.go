@@ -121,6 +121,101 @@ func TestPermanentErrorMarksDocumentFailed(t *testing.T) {
 	defer w.Shutdown()
 	leaseEvent(t, s, "failed")
 }
+
+// unpublishableStore answers whether a job can still be published.
+type unpublishableStore struct {
+	*leaseTestStore
+	answer error
+	asked  chan domain.Job
+}
+
+func (s unpublishableStore) CheckPublication(_ context.Context, job domain.Job) error {
+	s.asked <- job
+	return s.answer
+}
+
+func (unpublishableStore) StoreOCRText(context.Context, domain.Job, string) error { return nil }
+
+type countingExtractor struct{ calls atomic.Int64 }
+
+func (e *countingExtractor) Extract(context.Context, string) (string, error) {
+	e.calls.Add(1)
+	return "", errors.New("ocr: no answer")
+}
+
+func TestUnpublishableJobEndsBeforeItsPaidWork(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		answer    error
+		manifests bool
+		event     string
+		extracted int64
+	}{
+		{name: "no attempt can publish", answer: domain.Permanent(errors.New("unresolved")), event: "failed"},
+		{name: "no attempt with a manifest can publish", answer: domain.Permanent(errors.New("unresolved")), manifests: true, event: "failed"},
+		{name: "the check has no answer", answer: errors.New("connection refused"), event: "retry"},
+		{name: "publication is possible", event: "retry", extracted: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := unpublishableStore{leaseTestStore: leaseStore(1), answer: tc.answer, asked: make(chan domain.Job, 1)}
+			key := "scan.pdf"
+			s.jobs[0].Document.S3Key, s.jobs[0].Document.TextSource = &key, "ocr_pending"
+			extractor := &countingExtractor{}
+			stage := leaseTestStage{func(context.Context) error { t.Error("the document was embedded"); return nil }}
+			w := New(s, []pipeline.Stage{stage}, nil, Options{Workers: 1, MaxAttempts: 5, Lease: time.Second, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test", OCR: extractor, HostedVectorManifest: tc.manifests})
+			w.Start(t.Context())
+			defer w.Shutdown()
+			leaseEvent(t, s.leaseTestStore, tc.event)
+			require.Len(t, s.asked, 1)
+			require.Equal(t, tc.manifests, (<-s.asked).RevisionID != "", "the check knows whether the attempt uses a manifest")
+			require.Equal(t, tc.extracted, extractor.calls.Load())
+		})
+	}
+}
+
+// answersInTurn gives one answer before the attempt and the next one after its cleanup.
+type answersInTurn struct {
+	*leaseTestStore
+	answers []error
+	reason  chan string
+}
+
+func (s *answersInTurn) CheckPublication(context.Context, domain.Job) error {
+	answer := s.answers[0]
+	s.answers = s.answers[1:]
+	return answer
+}
+
+func (s *answersInTurn) FailJob(_ context.Context, _ domain.Job, reason string) error {
+	s.reason <- reason
+	return nil
+}
+
+func TestReasonOfAnUnpublishableDocumentIsReadAfterTheCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after error
+		want  string
+	}{
+		{name: "the cleanup lost its result", after: fmt.Errorf("%w: delete", domain.ErrVectorTargetUnresolved), want: "delete"},
+		{name: "the second check has no answer", after: errors.New("connection refused"), want: "write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := domain.Permanent(fmt.Errorf("%w: write", domain.ErrVectorTargetUnresolved))
+			s := &answersInTurn{leaseTestStore: leaseStore(1), answers: []error{before, tc.after}, reason: make(chan string, 1)}
+			w := New(s, nil, nil, Options{Workers: 1, MaxAttempts: 5, Lease: time.Second, JobTimeout: time.Second, PollInterval: time.Millisecond, Owner: "test"})
+			w.Start(t.Context())
+			defer w.Shutdown()
+			select {
+			case reason := <-s.reason:
+				require.Contains(t, reason, domain.ErrVectorTargetUnresolved.Error()+": "+tc.want)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the job did not end")
+			}
+		})
+	}
+}
+
 func TestHeartbeatLossCancelsJob(t *testing.T) {
 	s := leaseStore(1)
 	s.heartbeat = false

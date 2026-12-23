@@ -54,7 +54,8 @@ func (s *silentIndex) land(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// timedOutJobs reports how the first attempt ended and starts the next one without the usual delay.
+// timedOutJobs reports how the first attempt ended and starts the next one without the usual delay, also when the
+// worker would first leave the job to those with manifests.
 type timedOutJobs struct {
 	*pgstore.Client
 	retried chan scheduledRetry
@@ -70,7 +71,7 @@ type scheduledRetry struct {
 func (s timedOutJobs) RetryJob(ctx context.Context, job domain.Job, delay time.Duration, reason string) error {
 	s.retried <- scheduledRetry{job: job, delay: delay, reason: reason}
 	<-s.proceed
-	return s.Client.RetryJob(ctx, job, 0, reason)
+	return s.Client.RetryJob(ctx, job, -5*time.Minute, reason)
 }
 
 func TestTimedOutWriteIsRetriedAndLeavesNoVectorBehind(t *testing.T) {

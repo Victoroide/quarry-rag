@@ -434,6 +434,9 @@ func testUntaggedJobPublicationAfterWriteRetry(t *testing.T, db *pg.Client, upse
 		checkFirst(firstErr)
 	}
 	require.NoError(t, db.RetryJob(ctx, *job, 0, firstErr.Error()))
+	// A worker without manifests leaves the job to those with them for five minutes.
+	_, err = db.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=next_attempt_at-interval '5 minutes' WHERE document_id=$1`, string(id))
+	require.NoError(t, err)
 	retry, err := db.ClaimJob(ctx, "worker", 2*time.Minute, 2)
 	require.NoError(t, err)
 	require.NotNil(t, retry)
