@@ -38,17 +38,26 @@ type documentState struct {
 	ActiveRevision   string
 	PendingRevisions map[string]bool
 	TrackedRevisions map[string]bool
-	// PublishedIncarnation and PublishedAttempt name the attempt whose tagged vectors
-	// queries use. Both are empty unless the document is completed and the attempt is known.
+	// PublishedIncarnation is the only one whose tagged vectors queries can use. It is
+	// empty unless the document is completed and has no pending vector change.
 	PublishedIncarnation string
-	PublishedAttempt     string
+	// PublishedAttempt names the attempt of that incarnation whose vectors queries use.
+	// It is empty when the attempt is not known.
+	PublishedAttempt string
 }
 
-// supersedes reports whether ref belongs to an earlier attempt of the published
-// incarnation. Vectors without an attempt tag, such as those of a hosted manifest,
-// never do.
+// supersedes reports whether ref belongs to another incarnation than the published one,
+// such as that of a deleted document with the same ID, or to an earlier attempt of the
+// published one. Vectors without a valid incarnation tag, such as those of a hosted
+// manifest, never do.
 func (s documentState) supersedes(ref vectorRef) bool {
-	if s.PublishedAttempt == "" || s.HasJob || ref.Incarnation != s.PublishedIncarnation {
+	if s.PublishedIncarnation == "" || s.HasJob || !domain.ValidManifestIncarnation(ref.Incarnation) {
+		return false
+	}
+	if ref.Incarnation != s.PublishedIncarnation {
+		return true
+	}
+	if s.PublishedAttempt == "" {
 		return false
 	}
 	attempt, err := uuid.Parse(ref.Attempt)

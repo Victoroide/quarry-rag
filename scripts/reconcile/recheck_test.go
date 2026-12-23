@@ -162,10 +162,10 @@ func TestReconcileSelectsVectorsOfEarlierAttempts(t *testing.T) {
 			}
 			result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: apply, Limit: 100, Page: 10}, &bytes.Buffer{})
 			require.NoError(t, err)
-			require.Equal(t, 1, result.OrphanVectors)
-			require.Equal(t, []string{"vector:earlier"}, result.Sample)
+			require.Equal(t, 2, result.OrphanVectors)
+			require.Equal(t, []string{"vector:earlier", "vector:other incarnation"}, result.Sample)
 			if apply {
-				require.Equal(t, []string{"earlier"}, idx.deleted)
+				require.Equal(t, []string{"earlier", "other incarnation"}, idx.deleted)
 			} else {
 				require.Empty(t, idx.deleted)
 			}
@@ -217,7 +217,7 @@ func TestEarlierAttemptsNeedAPublishedOne(t *testing.T) {
 		{"earlier attempt", completed, incarnation, earlier, true},
 		{"published attempt", completed, incarnation, published, false},
 		{"published attempt in capitals", completed, incarnation, strings.ToUpper(published), false},
-		{"other incarnation", completed, "00000000-0000-4000-8000-0000000000b2", earlier, false},
+		{"other incarnation", completed, "00000000-0000-4000-8000-0000000000b2", earlier, true},
 		{"no attempt tag", completed, incarnation, "", false},
 		{"no tags", completed, "", "", false},
 		{"invalid attempt tag", completed, incarnation, "unknown", false},
@@ -245,8 +245,8 @@ func TestLookupNamesOnlyAKnownPublishedAttempt(t *testing.T) {
 		{"status = 'completed'", documentState{Status: "completed", PublishedIncarnation: incarnation, PublishedAttempt: published}},
 		{"vector_mutation_pending = TRUE", documentState{Status: "completed"}},
 		{"vector_mutation_pending = FALSE, status = 'processing'", documentState{Status: "processing"}},
-		{"status = 'completed', scoped_vectors = FALSE", documentState{Status: "completed"}},
-		{"scoped_vectors = TRUE, vector_attempt = NULL", documentState{Status: "completed"}},
+		{"status = 'completed', scoped_vectors = FALSE", documentState{Status: "completed", PublishedIncarnation: incarnation}},
+		{"scoped_vectors = TRUE, vector_attempt = NULL", documentState{Status: "completed", PublishedIncarnation: incarnation}},
 	} {
 		_, err := pg.Pool.Exec(t.Context(), "UPDATE documents SET "+tc.change+" WHERE id = $1", storedID)
 		require.NoError(t, err)
