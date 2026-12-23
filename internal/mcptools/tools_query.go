@@ -24,6 +24,8 @@ type queryInput struct {
 
 	Collection string `json:"collection,omitempty" jsonschema:"Only retrieve documents with this collection label; empty means all collections."`
 
+	FilterMetadata []client.MetadataCondition `json:"filter_metadata,omitempty" jsonschema:"Only search documents whose stored metadata satisfies every condition, 1 to 8. A condition is {key, op, value}: op eq, in (a list of 1 to 20 values), gte or lte. Types never convert: text 2024 is not the number 2024. A condition on a key that no document has matches nothing, so read the keys of a document first with quarry_get_document and include_metadata; filter_matched is false then. The filter narrows the search and is not an access restriction."`
+
 	DocumentSetID string `json:"document_set_id,omitempty" jsonschema:"UUID of a document set owned by the authenticated subject, where the service enabled document sets. It narrows the documents searched and grants no access. An empty value is refused."`
 }
 

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -18,11 +19,42 @@ const (
 	FinishReasonEvidenceOnly = "evidence_only"
 )
 
+// MetadataCondition compares one top-level field of the stored metadata of a
+// document with Value. Op is "eq" or "in" (the field equals the value, or one
+// of a list of 1 to 20 values) or "gte" or "lte" (the field is of the same type
+// and not smaller, or not larger). A value is a string, a number or a boolean,
+// and a list only for "in". Types never convert, so "2024" is not 2024, and text
+// is compared exactly, with upper and lower case. A field that holds a list
+// matches when one of its values does, and a document without the field never
+// matches. Use json.Number for a number whose digits a float64 cannot keep. The
+// service checks the condition and refuses a wrong one with a validation error.
+type MetadataCondition struct {
+	Key   string `json:"key"`
+	Op    string `json:"op"`
+	Value any    `json:"value"`
+}
+
+// UnmarshalJSON keeps every number as a json.Number, so that the digits of a
+// condition survive a round trip.
+func (c *MetadataCondition) UnmarshalJSON(data []byte) error {
+	type condition MetadataCondition
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode((*condition)(c))
+}
+
 // QueryRequest selects the question, retrieval mode and authorized document scope.
 // A nil allowlist is unrestricted; a non-nil empty allowlist denies all documents.
 // DocumentSetID names a document set owned by the authenticated subject, which
 // the service accepts only when it enabled document sets. The set narrows the
 // scope and grants no access. An empty value sends no reference.
+// FilterMetadata limits the query to documents whose stored metadata satisfies
+// every condition, from 1 to 8. It only narrows the scope, as a collection
+// does, and is not access control. A nil list sends nothing; an empty list is
+// sent, and the service refuses it. A condition on a key that no document
+// has matches nothing, so check QueryResponse.FilterMatched. An older server
+// refuses the field with a validation error. With Pinecone and in offline mode,
+// a filter that matches too many documents gets the code "scope_too_large".
 type QueryRequest struct {
 	Query            string     `json:"query"`
 	Mode             string     `json:"mode,omitempty"`
@@ -38,20 +70,28 @@ type QueryRequest struct {
 
 	Collection string `json:"collection,omitempty"`
 
+	FilterMetadata []MetadataCondition `json:"filter_metadata,omitempty"`
+
 	DocumentSetID string `json:"document_set_id,omitempty"`
 }
 
-// MarshalJSON preserves an explicitly empty authorization scope.
+// MarshalJSON preserves an explicitly empty authorization scope and an empty
+// list of metadata conditions, which the service refuses.
 func (q QueryRequest) MarshalJSON() ([]byte, error) {
 	type request QueryRequest
 	var ids *[]string
 	if q.AllowedDocumentIDs != nil {
 		ids = &q.AllowedDocumentIDs
 	}
+	var conditions *[]MetadataCondition
+	if q.FilterMetadata != nil {
+		conditions = &q.FilterMetadata
+	}
 	return json.Marshal(struct {
 		request
-		AllowedDocumentIDs *[]string `json:"allowed_document_ids,omitempty"`
-	}{request(q), ids})
+		AllowedDocumentIDs *[]string            `json:"allowed_document_ids,omitempty"`
+		FilterMetadata     *[]MetadataCondition `json:"filter_metadata,omitempty"`
+	}{request(q), ids, conditions})
 }
 
 // ScoredChunkResponse contains retrieved evidence and its similarity score.
@@ -122,6 +162,9 @@ type TokenUsage struct {
 }
 
 // QueryResponse contains the answer, retrieved evidence and synthesis diagnostics.
+// FilterMatched is set only for a request with FilterMetadata. It is false when
+// no document in scope satisfies the conditions, for example because of a
+// misspelled key, and true when at least one does.
 type QueryResponse struct {
 	FinishReason     string                `json:"finish_reason,omitempty"`
 	Answer           string                `json:"answer"`
@@ -132,6 +175,7 @@ type QueryResponse struct {
 	CountMethod      string                `json:"count_method,omitempty"`
 	ModelInputTokens int                   `json:"model_input_tokens,omitempty"`
 	EarlyExit        bool                  `json:"early_exit,omitempty"`
+	FilterMatched    *bool                 `json:"filter_matched,omitempty"`
 	StageTimings     map[string]int64      `json:"stage_timings_ms,omitempty"`
 	TokenUsage       TokenUsage            `json:"token_usage"`
 	ScoredChunks     []ScoredChunkResponse `json:"scored_chunks"`

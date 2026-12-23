@@ -277,9 +277,6 @@ func TestJSONContract(t *testing.T) {
 	})
 }
 
-// serverOnlyFields are fields of the HTTP API that the client does not offer yet.
-var serverOnlyFields = []string{"filter_metadata", "filter_matched"}
-
 func compareJSONTypes(t *testing.T, local, remote reflect.Type) {
 	t.Helper()
 	require.Equal(t, remote.Kind(), local.Kind())
@@ -291,10 +288,6 @@ func compareJSONTypes(t *testing.T, local, remote reflect.Type) {
 		compareJSONTypes(t, local.Elem(), remote.Elem())
 	case reflect.Struct:
 		left, right := jsonFields(local), jsonFields(remote)
-		for _, name := range serverOnlyFields {
-			require.NotContains(t, left, name, "the client offers the field, so compare it")
-			delete(right, name)
-		}
 		require.Len(t, left, len(right), "JSON fields must match in both directions")
 		for name, r := range right {
 			l, ok := left[name]
