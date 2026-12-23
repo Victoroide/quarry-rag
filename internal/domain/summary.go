@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -148,6 +149,39 @@ type DocumentIncarnationLister interface {
 // fewer documents than the limit without being the last one.
 type DocumentMetadataLister interface {
 	WithDocumentMetadata() DocumentLister
+}
+
+var (
+	// ErrDocumentDeletionOpen indicates that an unfinished deletion can still remove the document.
+	ErrDocumentDeletionOpen = errors.New("document has an open deletion")
+	// ErrDocumentBusy indicates that another operation held the document for longer than a change waits.
+	ErrDocumentBusy = errors.New("document is in use by another operation")
+)
+
+// DocumentMetadataChange names the top-level metadata fields to write and to remove. A field is written as a
+// whole. Fields that are not named stay as they are, so two changes to different fields never lose each other.
+type DocumentMetadataChange struct {
+	// Incarnation is the lifetime that the caller observed. Empty accepts any.
+	Incarnation string
+	Set         map[string]any
+	Remove      []string
+	// Accept can refuse the metadata that the change results in. Its error is returned, and nothing is written.
+	Accept func(metadata map[string]any) error
+}
+
+// ChangedDocumentMetadata is the stored metadata after a change. Written is false when the document already had
+// every value.
+type ChangedDocumentMetadata struct {
+	Incarnation string
+	Metadata    json.RawMessage
+	Written     bool
+}
+
+// DocumentMetadataChanger changes the metadata of a stored document. An absent document, or one whose
+// checkpointed deletion has begun, returns ErrDocumentNotFound, and another incarnation
+// ErrDeletionPreconditionFailed.
+type DocumentMetadataChanger interface {
+	ChangeDocumentMetadata(ctx context.Context, id DocumentID, change DocumentMetadataChange) (ChangedDocumentMetadata, error)
 }
 
 // DocumentExtractionLister provides a summary projection that reads the version of
