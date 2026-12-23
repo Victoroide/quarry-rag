@@ -56,7 +56,7 @@ When `AUTHZ_MODE=grants`, all these routes except `GET /deletion-mode` enforce t
 - Fail closed with `403` for unprovisioned or disabled principals and unauthorized operations, returning `not_found` for unauthorized status or file lookups where existence would leak.
 - Fail closed with `503` on verifier unavailability, audit failure or corpus mode mismatch, and disable `/evaluation/fixtures*` with `503`.
 - Send `Cache-Control: private, no-store` on every response.
-- Return `422 scope_too_large` on `POST /query` when a membership-filtered store scope exceeds `MAX_ALLOWED_DOCUMENT_IDS`.
+- Return `422 scope_too_large` on `POST /query` when a membership-filtered store scope exceeds `MAX_ALLOWED_DOCUMENT_IDS`. In service mode, a [metadata filter](#metadata-filters) can return it too.
 
 In service mode, all these routes except `GET /deletion-mode` return `503` `unavailable` with `document store unavailable` and `Retry-After: 30` while the service cannot read the authorization mode from PostgreSQL. The credentials are not the cause: repeat the same request when the database is reachable again. The server log names the cause.
 
@@ -572,11 +572,18 @@ The filter combines with `allowed_document_ids`, `collection` and `filter_doc_ty
 
 The answer has `filter_matched`. It is `false` when no document in scope satisfies the conditions, for example because a key is misspelled. The query then returns the [no-evidence answer](#allowlists-and-no-evidence-answers), and nothing is embedded or searched. If it is `true` and the answer still has no evidence, documents matched but held nothing relevant.
 
-Filters need PostgreSQL vectors (`VECTOR_STORE=postgres`). Other vector stores and offline mode answer 503 `metadata filters are unavailable`, and grants mode answers 400 `filter_metadata is unavailable with AUTHZ_MODE=grants`.
+Grants mode answers 400 `filter_metadata is unavailable with AUTHZ_MODE=grants`.
 
-**Missing hits**: Up to 10,000 matching chunks, the [search](architecture.md#postgresql-vector-schema) is exact. Above that, the nearest chunks can be missing, and the answer does not show it. In a test with generated vectors and 100 chunks per document, filters that matched 10,100 to 75,000 chunks found 88 to 99.7 percent of the ten nearest chunks. A filter that chose documents about other subjects than most questions found 44 percent. [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) raises the limit.
+How the filter is applied depends on the vector store:
 
-**Speed**: No index covers the metadata, so a filter with few matches reads the metadata of every document. A query looks for one matching document. If there is one, it runs one to three searches, and each search reads the metadata twice. One search, or one look without a match, took this long with 100,000 documents on a test machine (half of the calls, 95 percent of them):
+- **PostgreSQL vectors**: The conditions are part of each search, and any number of documents can match.
+- **Pinecone and offline mode**: The service finds the matching documents in PostgreSQL and then searches only those, as for `allowed_document_ids`. At most [`MAX_ALLOWED_DOCUMENT_IDS`](configuration.md#environment-variables) documents can match. With more, the query returns 422 `scope_too_large` before anything is embedded; add a condition or a collection.
+
+**Missing hits with PostgreSQL vectors**: Up to 10,000 matching chunks, the [search](architecture.md#postgresql-vector-schema) is exact. Above that, the nearest chunks can be missing, and the answer does not show it. In a test with generated vectors and 100 chunks per document, filters that matched 10,100 to 75,000 chunks found 88 to 99.7 percent of the ten nearest chunks. A filter that chose documents about other subjects than most questions found 44 percent. [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) raises the limit.
+
+No index covers the metadata, so a filter with few matches reads the metadata of every document.
+
+**Speed with PostgreSQL vectors**: A query looks for one matching document. If there is one, it runs one to three searches, and each search reads the metadata twice. One search, or one look without a match, took this long with 100,000 documents on a test machine (half of the calls, 95 percent of them):
 
 | Filter | About 300 bytes of metadata | About 1.7 KB of metadata |
 |---|---|---|
@@ -584,9 +591,13 @@ Filters need PostgreSQL vectors (`VECTOR_STORE=postgres`). Other vector stores a
 | One or two conditions, up to 10,000 chunks | 31 to 49 ms, 33 to 68 ms | 128 to 244 ms, 142 to 303 ms |
 | List of 20 values | 80 ms, 102 ms | 189 ms, 223 ms |
 | More than 10,000 chunks | 14 to 32 ms, 35 to 73 ms | 0.2 to 0.9 s, 0.3 to 3 s |
-| More than 10,000 chunks, list of 5 values | 87 to 135 ms, 113 to 194 ms | 0.2 s, 0.3 to 0.4 s |
+| 30,000 chunks, list of 5 values | 87 to 135 ms, 113 to 194 ms | 0.2 s, 0.3 to 0.4 s |
 
-Above about 1 KB, PostgreSQL keeps no statistics of the metadata and usually stores it apart from the record. Sixteen searches at the same time took three to eight times as long as one. Metadata that you filter by is best kept short.
+**Speed with Pinecone and in offline mode**: PostgreSQL reads the metadata of the documents once, before the question is embedded. With 100,000 documents on a test machine, half of the calls took up to 19 ms with one condition and 94 ms with a list of 20 values, at about 250 bytes of metadata. With 1.6 KB they took up to 123 ms and 172 ms.
+
+Each search then sends Pinecone one request for up to 10,000 matching documents and one more for each further 10,000. A question runs one to three searches, one of them for a single document. With 25,000 matching documents that is three to seven requests with 1 to 2 MB of document IDs, without retries and [visibility refill](architecture.md#hosted-visibility-refill). The speed and cost at Pinecone were not measured.
+
+Above about 1 KB, PostgreSQL keeps no statistics of the metadata and usually stores it apart from the record. For a list of several values it has no statistics at any length. It then usually ranks every matching chunk without the vector index, which finds every hit but takes longer the more chunks match. Sixteen searches at the same time took three to eight times as long as one. Metadata that you filter by is best kept short.
 
 #### Reranking and visibility
 
@@ -747,7 +758,7 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 | `408 Request Timeout` | `timeout` | The body is not complete within `HTTP_READ_TIMEOUT` | Send it faster; the operator can raise the limit |
 | `413 Payload Too Large` | `validation` or `input_too_large` | Body exceeds 1 MiB (`validation`), or strict counting finds that the input exceeds the model context window (`input_too_large`) | Reduce request or input size |
 | `415 Unsupported Media Type` | `validation` | Content-Type is not `application/json` | Fix header |
-| `422 Unprocessable Entity` | `scope_too_large` | Authorized grants scope exceeds limit or document set exceeds hosted search budget; nothing embedded or searched | Narrow the scope; a document set over the search budget can also use automatic mode |
+| `422 Unprocessable Entity` | `scope_too_large` | Grants scope or [metadata filter](#metadata-filters) exceeds limit, or document set exceeds hosted search budget; nothing embedded or searched | Narrow the scope; a document set over the search budget can also use automatic mode |
 | `500 Internal Server Error` | `pipeline` | Unsupported strict capability, unavailable AWS credentials, or other pipeline failure | Retry; if the failure persists, the operator checks the server logs |
 | `502 Bad Gateway` | `embedding_model_limit` | Provider reports a model-window violation with an input profile enabled | Shorten the query, or the operator corrects the profile |
 | `502 Bad Gateway` | `model_failed` | Embedding or synthesis provider failed without refusing the request | Retry with increasing backoff |
@@ -757,7 +768,7 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 | `503 Service Unavailable` | `overloaded` | Query admission exceeded `QUERY_QUEUE_TIMEOUT` | Retry after `Retry-After: 1` |
 | `503 Service Unavailable` | `unavailable` | `document store unavailable`: PostgreSQL cannot be read in service mode; see [authentication](#authentication) | Retry after `Retry-After: 30` |
 | `503 Service Unavailable` | `unavailable` | `authorization unavailable`: grants mode cannot check the authorization, or the vector store cannot confine the search to the scope | Retry later; an unsupported store needs a configuration change |
-| `503 Service Unavailable` | `unavailable` | `metadata filters are unavailable`: `filter_metadata` without a database or without PostgreSQL vectors | Leave the field out, or change the vector store |
+| `503 Service Unavailable` | `unavailable` | `metadata filters are unavailable`: the service has no database, or a store that cannot search a list of documents | Leave `filter_metadata` out |
 | `503 Service Unavailable` | `upstream_throttled` | Upstream throttling or exhausted quota, or a provider that is temporarily unavailable, not ready, or reports a rate limit or overload in a chat answer | Retry after `Retry-After` |
 | `504 Gateway Timeout` | `timeout` | A query, synthesis, search or provider deadline expired; details below | Retry later |
 

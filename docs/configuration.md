@@ -77,7 +77,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `LLM_PROVIDER` | `bedrock` | Answer synthesis backend: `bedrock` or `openai`. Bedrock guardrails with `openai` fail startup validation. |
 | `LOCAL_RETRIEVAL_THRESHOLD` | `0.70` | Float64, 0.0 to 1.0. Cosine similarity threshold for routing single-need queries to LOCAL retrieval mode. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (case-insensitive, trimmed). Minimum JSON severity on stderr; access logs use info, panics use error. |
-| `MAX_ALLOWED_DOCUMENT_IDS` | `25000` | Integer, 1 to 100000. Max allowlist entries per query before deduplication. See [Query and Routing](#query-document-sets-and-routing). |
+| `MAX_ALLOWED_DOCUMENT_IDS` | `25000` | Integer, 1 to 100000. Max allowlist entries per query before deduplication; also limits metadata filters. See [Query and Routing](#query-document-sets-and-routing). |
 | `MAX_CHUNKS_PER_QUERY` | `10` | Integer, 1 to 100. Max chunks per query; omitted or zero `max_chunks` uses this value, larger requests cap here. |
 | `MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | Int64, 1 to 104857600 (100 MiB). Maximum accepted request payload size for multipart file uploads in bytes. |
 | `MCP_HTTP_ADDR` | `127.0.0.1:8082` | Listen address `host:port` of the [MCP endpoint](mcp.md#http-endpoint). The host is required; `0.0.0.0` means every interface. |
@@ -232,7 +232,7 @@ Startup does not contact the server. A response over 4 MiB counts as a failure a
 - `DOCUMENT_SET_MAX_MEMBERS` is also read by the operator command, which rejects a manifest with more raw entries.
 - `DOCUMENT_SETS_ENABLED=true` accepts `document_set_id` on `POST /query`, the Go client and the stdio query tool. Serving logins need the [set privileges](grant-catalog.md#upgrade-an-existing-serving-role) first.
 - `HTTP_WRITE_TIMEOUT` does not count receiving the request body or pre-response work.
-- `MAX_ALLOWED_DOCUMENT_IDS` applies alongside the 1 MiB query body limit. Pinecone queries split lists into groups of at most 10000 IDs and merge the top results.
+- `MAX_ALLOWED_DOCUMENT_IDS` applies alongside the 1 MiB query body limit. It also limits how many documents a [metadata filter](api.md#metadata-filters) can match with Pinecone or in offline mode. Pinecone queries split lists into groups of at most 10000 IDs and merge the top results.
 - `ROUTING_POLICY=legacy` preserves single-document threshold and structural heuristics. `ROUTING_POLICY=evidence` requires calibration matching the active embedding profile and defaults conservatively to `GLOBAL` when missing or mismatched.
 
 ---
