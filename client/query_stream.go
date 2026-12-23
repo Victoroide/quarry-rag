@@ -20,11 +20,13 @@ type Event struct {
 	Data json.RawMessage
 }
 
-// QueryStreamContext is the payload of a context event.
+// QueryStreamContext is the payload of a context event. FilterMatched has the
+// meaning it has in QueryResponse.
 type QueryStreamContext struct {
 	Mode          string                `json:"mode"`
 	ChunksUsed    int                   `json:"chunks_used"`
 	ContextChunks int                   `json:"context_chunks"`
+	FilterMatched *bool                 `json:"filter_matched,omitempty"`
 	ScoredChunks  []ScoredChunkResponse `json:"scored_chunks"`
 }
 
