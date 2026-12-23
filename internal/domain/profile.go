@@ -45,6 +45,9 @@ const (
 	MaxProfileBytes      = 4096
 	MaxProfileFieldBytes = 200
 	MaxProfileDimensions = 4096
+	// MaxPGVectorDimensions is the largest vector that the pgvector index of the
+	// PostgreSQL vector store accepts.
+	MaxPGVectorDimensions = 2000
 )
 
 // EmbeddingProfile names the vector representation a target stores. Vectors

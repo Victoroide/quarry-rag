@@ -299,9 +299,9 @@ func TestServerFatalStageCoverage(t *testing.T) {
 		return true
 	})
 	require.Equal(t, []string{
-		"fatalConfiguration", "fatalNoEvidenceCatalog", "fatalCitationVerifier", "fatalTracing",
+		"fatalConfiguration", "fatalConfiguration", "fatalSynthesisProfile", "fatalNoEvidenceCatalog", "fatalCitationVerifier", "fatalTracing",
 		"fatalPostgres", "fatalMigrations", "fatalSubjectVerifier", "fatalSubjectTrust",
-		"fatalSynthesisProfile", "fatalPostgresVectors", "fatalVectorGeneration", "fatalPinecone",
+		"fatalPostgresVectors", "fatalVectorGeneration", "fatalPinecone",
 		"fatalEmbedder", "fatalLLMClient", "fatalS3", "fatalQueryComponents", "fatalReranker",
 		"fatalHostname", "fatalOCR", "fatalAPIListen", "fatalMetricsListen", "fatalServe",
 	}, stages)
@@ -315,7 +315,7 @@ func TestRunBoundsEarlyFatalErrors(t *testing.T) {
 	t.Run("grants configuration", func(t *testing.T) {
 		t.Setenv("WORKER_QUEUE_SIZE", configCanary)
 		err := run()
-		require.EqualError(t, err, "startup: configuration: WORKER_QUEUE_SIZE must be an integer")
+		require.EqualError(t, err, "startup: configuration: WORKER_QUEUE_SIZE must be a whole number")
 		require.NotContains(t, err.Error(), configCanary)
 	})
 	t.Run("service configuration", func(t *testing.T) {
@@ -323,7 +323,8 @@ func TestRunBoundsEarlyFatalErrors(t *testing.T) {
 		t.Setenv("WORKER_QUEUE_SIZE", configCanary)
 		err := run()
 		require.ErrorContains(t, err, "startup: configuration error:")
-		require.ErrorContains(t, err, configCanary)
+		require.ErrorContains(t, err, "WORKER_QUEUE_SIZE must be a whole number")
+		require.NotContains(t, err.Error(), configCanary)
 	})
 	t.Run("grants catalog", func(t *testing.T) {
 		require.EqualError(t, run(), "startup: no-evidence catalog: operation failed")

@@ -72,6 +72,14 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	if err != nil {
 		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", err)
 	}
+	// Everything below that reads only the configuration comes before the first
+	// connection, so a wrong setting never costs a database round trip.
+	if addrErr := cfg.ValidateMetricsAddr(ctx); addrErr != nil {
+		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", addrErr)
+	}
+	if profileErr := llm.ValidateSynthesisProfile(cfg); profileErr != nil {
+		return fatalSynthesisProfile, synthesisProfileError(profileErr)
+	}
 	noEvidenceCatalog, err := pipeline.LoadNoEvidenceCatalog(cfg.NoEvidenceCatalogFile)
 	if err != nil {
 		return fatalNoEvidenceCatalog, fmt.Errorf("startup: NO_EVIDENCE_CATALOG_FILE: %w", err)
@@ -80,7 +88,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	if !cfg.FakeMode {
 		citationVerifier, err = citationsupport.New(cfg.CitationSupportModel, cfg.CitationSupportEndpoint, cfg.CitationSupportToken, cfg.CitationSupportCalibrationFile)
 		if err != nil {
-			return fatalCitationVerifier, fmt.Errorf("startup: configure citation verifier: %w", err)
+			return fatalCitationVerifier, fmt.Errorf("startup: configure citation verifier: CITATION_SUPPORT_CALIBRATION_FILE: %w", err)
 		}
 	}
 	slog.SetDefault(newJSONLogger(os.Stderr, cfg.LogLevel))
@@ -164,9 +172,6 @@ func runServer(ctx context.Context) (fatalStage, error) {
 
 	if cfg.FakeMode {
 		pgClient.SetVectorGeneration(cfg.ActiveVectorGeneration())
-		if profileErr := llm.ValidateSynthesisProfile(cfg); profileErr != nil {
-			return fatalSynthesisProfile, fmt.Errorf("startup: synthesis profile: %w", profileErr)
-		}
 		logger.Warn("FAKE MODE ACTIVE: deterministic in-memory vector store, embedder, and LLM. No AWS/Pinecone/S3 calls will be made.")
 		mem := memstore.NewFakeVectorStore()
 		vectorStore = mem
@@ -344,9 +349,9 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	if cfg.MetricsAddr != "" {
 		metricsSrv := metricsServer(cfg.MetricsAddr, serviceMetrics.Registry)
 		metricsSrv.BaseContext = func(net.Listener) context.Context { return ctx }
-		metricsListener, listenErr := (&net.ListenConfig{}).Listen(signalCtx, "tcp", metricsSrv.Addr)
+		metricsListener, listenErr := listenMetrics(signalCtx, metricsSrv.Addr)
 		if listenErr != nil {
-			return fatalMetricsListen, errors.Join(fmt.Errorf("metrics: listen: %w", listenErr), listener.Close())
+			return fatalMetricsListen, errors.Join(listenErr, listener.Close())
 		}
 		additional = append(additional, httpEndpoint{metricsSrv, metricsListener})
 		logger.Info("starting metrics server", "address", metricsSrv.Addr)
@@ -369,7 +374,47 @@ func newAPIServer(cfg *config.Config, root http.Handler) *http.Server {
 }
 
 func listenAPI(ctx context.Context, addr string) (net.Listener, error) {
-	return (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, bindError("SERVER_HOST and SERVER_PORT", err)
+	}
+	return listener, nil
+}
+
+// listenMetrics opens the metrics listener. The configuration check has already
+// accepted the form of the address, so a failure here means that the system
+// refuses it, usually because another program holds the port.
+func listenMetrics(ctx context.Context, addr string) (net.Listener, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: listen: %w", bindError("METRICS_ADDR", err))
+	}
+	return listener, nil
+}
+
+// bindError names the settings of a listener and why it did not open. The
+// network errors repeat the address and the host name; the cause alone does not.
+func bindError(settings string, err error) error {
+	cause := err
+	if opErr := (*net.OpError)(nil); errors.As(err, &opErr) {
+		cause = opErr.Err
+	}
+	if dnsErr := (*net.DNSError)(nil); errors.As(err, &dnsErr) {
+		cause = errors.New(dnsErr.Err)
+	}
+	return fmt.Errorf("%s cannot be bound: %w", settings, cause)
+}
+
+// synthesisProfileError names the setting that asks for the profile. The error
+// of an unsupported profile repeats the configured model, so only its kind stays.
+func synthesisProfileError(err error) error {
+	if errors.Is(err, llm.ErrUnsupportedProfile) {
+		err = llm.ErrUnsupportedProfile
+	}
+	return fmt.Errorf("startup: synthesis profile: %w", &config.Error{
+		Safe: "SYNTHESIS_INPUT_PROFILE=strict does not support the configured model, region or deployment",
+		Err:  err,
+	})
 }
 
 // migrateCorpus applies the migrations and then verifies that the bound

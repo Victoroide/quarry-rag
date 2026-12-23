@@ -1,6 +1,6 @@
 # Configuration
 
-Configuration parameters are loaded exclusively from environment variables at startup via `internal/config/config.go`. Startup fails if required variables are missing, configured values are outside their allowed bounds, or numbers, booleans and durations cannot be parsed. Malformed values are errors rather than silent fallbacks.
+Configuration parameters are loaded exclusively from environment variables at startup via `internal/config/config.go`. A setting that is in use and is missing, empty after trimming, malformed or outside its limits stops the start before the first database connection; see [Start Checks](#start-checks).
 
 ## Environment Variables
 
@@ -17,12 +17,12 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `AWS_REGION` | `""` | Valid AWS region for Bedrock, Bedrock reranking and S3. Required outside offline mode when Bedrock, Bedrock reranking or S3 is used. |
 | `AWS_SECRET_ACCESS_KEY` | `""` | Optional static AWS secret access key; set together with `AWS_ACCESS_KEY_ID`, or leave both empty. |
 | `AWS_SESSION_TOKEN` | `""` | Session token for temporary static AWS credentials. |
-| `BEDROCK_EMBED_MODEL` | `"amazon.titan-embed-text-v2:0"` | Non-empty Bedrock model identifier used for generating text embeddings. |
-| `BEDROCK_FALLBACK_MODEL` | `"us.meta.llama4-maverick-17b-instruct-v1:0"` | Non-empty Bedrock model identifier for answer synthesis and fallback routing. |
+| `BEDROCK_EMBED_MODEL` | `"amazon.titan-embed-text-v2:0"` | Bedrock model identifier used for generating text embeddings; no whitespace or control characters. |
+| `BEDROCK_FALLBACK_MODEL` | `"us.meta.llama4-maverick-17b-instruct-v1:0"` | Bedrock model identifier for answer synthesis and fallback routing; no whitespace or control characters. |
 | `BEDROCK_FALLBACK_SAMPLING` | `auto` | Sampling for `BEDROCK_FALLBACK_MODEL`: `auto`, `temperature_top_p`, `temperature` or `none`. See [Providers](#providers-embeddings-and-synthesis). |
 | `BEDROCK_GUARDRAIL_ID` | `""` (disabled) | Optional Bedrock guardrail ID for Converse and ConverseStream; no whitespace or control characters. See [Providers](#providers-embeddings-and-synthesis). |
 | `BEDROCK_GUARDRAIL_VERSION` | `""` (disabled) | Guardrail version: `DRAFT` or positive decimal integer without leading zeros. Set with `BEDROCK_GUARDRAIL_ID`. |
-| `BEDROCK_PRIMARY_MODEL` | `"amazon.nova-micro-v1:0"` | Non-empty Bedrock model identifier for low-latency reasoning and fast answer synthesis. |
+| `BEDROCK_PRIMARY_MODEL` | `"amazon.nova-micro-v1:0"` | Bedrock model identifier for low-latency reasoning and fast answer synthesis; no whitespace or control characters. |
 | `BEDROCK_PRIMARY_SAMPLING` | `auto` | Sampling for `BEDROCK_PRIMARY_MODEL`; same values and rules as `BEDROCK_FALLBACK_SAMPLING`. See [Providers](#providers-embeddings-and-synthesis). |
 | `CHUNK_OVERLAP` | `64` | Integer, 0 to `CHUNK_TOKEN_SIZE/2` (integer division). Max estimated tokens kept from previous chunk. See [Extraction](#extraction-ocr-and-chunking). |
 | `CHUNK_TOKEN_SIZE` | `512` | Integer, 2 to 8192. Max estimated tokens per chunk; dense scripts count one token per character and chunks never exceed 30,000 bytes. |
@@ -80,7 +80,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `MAX_ALLOWED_DOCUMENT_IDS` | `25000` | Integer, 1 to 100000. Max allowlist entries per query before deduplication. See [Query and Routing](#query-document-sets-and-routing). |
 | `MAX_CHUNKS_PER_QUERY` | `10` | Integer, 1 to 100. Max chunks per query; omitted or zero `max_chunks` uses this value, larger requests cap here. |
 | `MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | Int64, 1 to 104857600 (100 MiB). Maximum accepted request payload size for multipart file uploads in bytes. |
-| `METRICS_ADDR` | `""` (disabled) | Optional TCP listen address for the separate metrics listener. See [Metrics](deployment.md#metrics). |
+| `METRICS_ADDR` | `""` (disabled) | Optional listen address `host:port` or `:port` for the separate metrics listener; not the host and port of the API. See [Metrics](deployment.md#metrics). |
 | `MIN_RELEVANCE_SCORE` | `0` | Float64, 0 to 1, finite. Absolute relevance floor before adaptive context selection; zero disables this floor. |
 | `NO_EVIDENCE_CATALOG_FILE` | `""` | Empty or readable local file path for the optional [no-evidence translation catalog](#no-evidence-translation-catalog). |
 | `OCR_PDF_MODE` | `image_only` | `image_only` or `mixed`; selects whole-document or page-aware PDF detection. See [Extraction](#extraction-ocr-and-chunking). |
@@ -88,12 +88,12 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `OCR_TIMEOUT` | `10m` | Duration, positive; below `INGEST_JOB_TIMEOUT` with OCR enabled. Total Textract start, polling and paging time per attempt; earlier job cancellation wins. |
 | `OPENAI_API_KEY` | `""` | Optional secret bearer credential; no whitespace or control characters. See [Providers](#providers-embeddings-and-synthesis). |
 | `OPENAI_BASE_URL` | `""` | Absolute HTTP/HTTPS API base address; required when `openai` serves chat, or embeddings without their own address. See [Providers](#providers-embeddings-and-synthesis). |
-| `OPENAI_CHAT_MODEL` | `""` | Chat completion model name; required when `LLM_PROVIDER=openai`. Replaces Bedrock synthesis routing for this provider. |
+| `OPENAI_CHAT_MODEL` | `""` | Chat completion model name without control characters; required when `LLM_PROVIDER=openai`. Replaces Bedrock synthesis routing for this provider. |
 | `OPENAI_CHAT_SAMPLING` | `temperature` | `temperature` or `none` (`none` requires `LLM_PROVIDER=openai`). Controls `temperature` in [OpenAI chat requests](deployment.md#openai-chat-request-parameters). |
 | `OPENAI_CHAT_TOKEN_LIMIT_FIELD` | `max_tokens` | `max_tokens` or `max_completion_tokens` (`max_completion_tokens` requires `LLM_PROVIDER=openai`). Token limit field in [OpenAI chat requests](deployment.md#openai-chat-request-parameters). |
 | `OPENAI_EMBEDDING_API_KEY` | `""` | Optional secret bearer credential for `OPENAI_EMBEDDING_BASE_URL`; no whitespace or control characters; requires `OPENAI_EMBEDDING_BASE_URL`. See [Providers](#providers-embeddings-and-synthesis). |
 | `OPENAI_EMBEDDING_BASE_URL` | `""` | API base address for embeddings only; requires `EMBEDDING_PROVIDER=openai`. Empty uses `OPENAI_BASE_URL`. See [Providers](#providers-embeddings-and-synthesis). |
-| `OPENAI_EMBEDDING_MODEL` | `""` | Embedding model name; required when `EMBEDDING_PROVIDER=openai`. Choose a model and dimensions that the endpoint and the vector index support. |
+| `OPENAI_EMBEDDING_MODEL` | `""` | Embedding model name without control characters; required when `EMBEDDING_PROVIDER=openai`. The endpoint and the vector index must support it. |
 | `PDF_LAYOUT_MODE` | `plain` | `plain` or `textract`; controls new PDF upload admissions only. See [Extraction](#extraction-ocr-and-chunking). |
 | `PGVECTOR_EXACT_SCOPE_MAX` | `0` (disabled) | Integer, `0` to `100000`. PostgreSQL vectors only; matching completed chunk limit for exact cosine search. See [Storage](#storage-vectors-and-visibility). |
 | `PINECONE_API_KEY` | `""` | Non-empty API key for Pinecone vector indices; required when `GO_RAG_FAKE_MODE=false` and `VECTOR_STORE=pinecone`. |
@@ -129,7 +129,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `SYNTHESIS_CONTEXT_TOKENS` | `2400` | Integer, 256 to 100000. Max sum of estimated tokens in sanitized excerpt bodies; answers also include prompt instructions, question and markers. |
 | `SYNTHESIS_INPUT_PROFILE` | `""` | `""` or `"strict"`. Enables [strict synthesis budgets](#strict-synthesis-budgets); incompatible with `GO_RAG_FAKE_MODE=true`. |
 | `SYNTHESIS_MAX_OUTPUT_TOKENS` | `1024` | Integer, 1024 to 128000. Output token limit per answer, including reasoning tokens; see [synthesis output limit](deployment.md#synthesis-output-limit). |
-| `SYNTHESIS_MODEL` | `"fallback"` | `"primary"`, `"fallback"` or `"hybrid"`. Bedrock synthesis routing policy. See [Providers](#providers-embeddings-and-synthesis). |
+| `SYNTHESIS_MODEL` | `"fallback"` | `"primary"`, `"fallback"` or `"hybrid"`. Bedrock synthesis routing policy; not used with `LLM_PROVIDER=openai` outside offline mode. See [Providers](#providers-embeddings-and-synthesis). |
 | `SYNTHESIS_OPENAI_DEPLOYMENT` | `""` | `chatml-v1\|<model-revision>\|<base-address>`. Explicit deployment match for strict OpenAI-compatible synthesis. |
 | `SYNTHESIS_RELATIVE_SCORE_FLOOR` | `0.55` | Float64, 0 to 1, finite. Minimum candidate score relative to the best retrieved score. |
 | `SYNTHESIS_TIMEOUT` | `45s` | Duration, positive and below `QUERY_TIMEOUT`. Synthesis call budget, including SDK retries with Bedrock. |
@@ -138,6 +138,24 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `WORKER_QUEUE_SIZE` | `1000` | Integer, 1 to 100000. Maximum outstanding persisted ingestion jobs across replicas, including pending, delayed and running jobs. |
 
 `SERVER_HOST` configures only the API listener, not `METRICS_ADDR`, and an address the machine does not have stops the startup. A host name binds one address, the first IPv4 address when it has one, so `localhost` does not accept connections on `::1`. Use an IP address to choose. `0.0.0.0` and `::` listen on every interface, like the empty value.
+
+### Start Checks
+
+Every setting that is in use is checked before the first database connection and the first migration. A value that is missing, empty after trimming, malformed or outside its limits stops the start. The message names the setting and what it accepts, such as `true or false`, `a duration such as 30s` or a range, but never the value, because a value can be a secret. Only the path of a file that cannot be read is shown, except in grants mode.
+
+A `DATABASE_URL` of only whitespace counts as empty, unless `PGHOST`, `PGHOSTADDR` or `PGSERVICE` names the server: the driver then completes the connection from the PostgreSQL environment.
+
+`METRICS_ADDR` is checked for its form and for a clash with `SERVER_HOST` and `SERVER_PORT`. A port that another program holds stops the start at the listener, with a message that names `METRICS_ADDR`.
+
+These settings do not stop the start while nothing uses them, so that an upgrade does not break a running installation. The start logs one warning that names the setting and the reason:
+
+- The names of the Bedrock and OpenAI models, when the name is malformed and offline mode is on or the provider is not selected. A name for an OpenAI-compatible endpoint may contain spaces, so only a blank one is malformed; it stops the start when its provider is selected, also in offline mode.
+- `BEDROCK_PRIMARY_MODEL` and `BEDROCK_FALLBACK_MODEL`, when the name is malformed and `QUERY_ANSWER_POLICY=evidence_only`. The same holds for the primary model with `SYNTHESIS_MODEL=fallback`, and for the fallback model with `SYNTHESIS_MODEL=primary`, where only a very long context calls it.
+- `SYNTHESIS_MODEL` other than `fallback`, when `LLM_PROVIDER=openai` outside offline mode: this provider has one chat model and no routing.
+- `CITATION_SUPPORT_ENDPOINT`, `CITATION_SUPPORT_TOKEN`, `CITATION_SUPPORT_CALIBRATION_FILE`, `CITATION_SUPPORT_TIMEOUT` and `CITATION_SUPPORT_MAX_PAIRS`, when `CITATION_SUPPORT_MODEL` is empty or offline mode is on, and the model itself in offline mode. A timeout or number of pairs equal to its default gives no warning.
+- `EMBEDDING_DIMENSIONS` above 2000 with `VECTOR_STORE=postgres`, when offline mode keeps the vectors in memory.
+
+Every other setting is checked whether or not its feature is on.
 
 ### Authorization and Tokens
 
@@ -160,7 +178,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 - `BEDROCK_FALLBACK_SAMPLING` and `BEDROCK_PRIMARY_SAMPLING` require `LLM_PROVIDER=bedrock` for values other than `auto`, and both settings must match when `BEDROCK_PRIMARY_MODEL` and `BEDROCK_FALLBACK_MODEL` are the same. See [Bedrock sampling parameters](deployment.md#bedrock-sampling-parameters).
 - `BEDROCK_GUARDRAIL_ID` and `BEDROCK_GUARDRAIL_VERSION` require `LLM_PROVIDER=bedrock` and must be set together or both empty. See [synthesis behavior](architecture.md#query-stages) and [required permissions](deployment.md#bedrock-guardrails).
 - `EMBED_TIMEOUT`: the caller context also bounds waiting for a slot, and an earlier caller deadline takes precedence.
-- `EMBEDDING_DIMENSIONS` requests the vector size from Bedrock Titan or states the output size of an OpenAI-compatible model. Responses with a different length, missing values or non-finite values are rejected. It must match the vector index dimensions.
+- `EMBEDDING_DIMENSIONS` requests the vector size from Bedrock Titan or states the output size of an OpenAI-compatible model. Responses with a different length, missing values or non-finite values are rejected. It must match the vector index dimensions. With `VECTOR_STORE=postgres` it is at most 2000, the limit of the vector index, and a larger value stops the start.
 - `EMBEDDING_MODEL_REVISION` is required for recorded profiles when the configured model ID does not itself identify an immutable Bedrock foundation model version. For an OpenAI-compatible endpoint, use a deployment-specific revision and configure the endpoint to serve that exact revision for the model name.
 - `EXTRACTION_CHUNK_VERSION` is combined with the effective chunk size, overlap, OCR provider and Word story selections. See the [profile format](development.md#vector-reindex-scriptsreindex).
 - `OPENAI_API_KEY` is read only from configuration and sent only to the configured endpoint; redirects are rejected. Keep it in secret storage and out of logs.
