@@ -27,6 +27,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
+	"github.com/Victoroide/quarry-rag/internal/mcphttp"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/ocr"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
@@ -76,6 +77,9 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	// connection, so a wrong setting never costs a database round trip.
 	if addrErr := cfg.ValidateMetricsAddr(ctx); addrErr != nil {
 		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", addrErr)
+	}
+	if mcpErr := cfg.LoadMCPHTTP(ctx); mcpErr != nil {
+		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", mcpErr)
 	}
 	if profileErr := llm.ValidateSynthesisProfile(cfg); profileErr != nil {
 		return fatalSynthesisProfile, synthesisProfileError(profileErr)
@@ -311,7 +315,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 
 	// Build HTTP router.
 	probes := handler.NewProbes(vectorStore, pgClient, s3Client, cfg.HealthCacheTTL)
-	router := api.NewRouter(&api.RouterDeps{
+	deps := &api.RouterDeps{
 		FixtureVectorIdentity: fixtureVectorIdentity,
 		VectorStore:           vectorStore,
 		ChunkStore:            pgClient,
@@ -335,7 +339,8 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		// database decides the contract, and only the administrative
 		// activation command sets the marker.
 		LegacyDeletionReservations: true,
-	})
+	}
+	router := api.NewRouter(deps)
 
 	srv := newAPIServer(cfg, router)
 
@@ -348,13 +353,22 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	var additional []httpEndpoint
 	if cfg.MetricsAddr != "" {
 		metricsSrv := metricsServer(cfg.MetricsAddr, serviceMetrics.Registry)
-		metricsSrv.BaseContext = func(net.Listener) context.Context { return ctx }
 		metricsListener, listenErr := listenMetrics(signalCtx, metricsSrv.Addr)
 		if listenErr != nil {
 			return fatalMetricsListen, errors.Join(listenErr, listener.Close())
 		}
 		additional = append(additional, httpEndpoint{metricsSrv, metricsListener})
 		logger.Info("starting metrics server", "address", metricsSrv.Addr)
+	}
+	if cfg.MCPHTTP.Enabled {
+		endpoint, mcpErr := openMCP(signalCtx, cfg, deps, router)
+		if mcpErr != nil {
+			for _, opened := range append(additional, httpEndpoint{srv, listener}) {
+				mcpErr = errors.Join(mcpErr, opened.listener.Close())
+			}
+			return fatalMCPListen, mcpErr
+		}
+		additional = append(additional, endpoint)
 	}
 	logger.Info("starting server", "address", srv.Addr)
 	return fatalServe, serve(signalCtx, srv, listener, probes, cfg.ShutdownDrainDelay, additional...)
@@ -390,6 +404,44 @@ func listenMetrics(ctx context.Context, addr string) (net.Listener, error) {
 		return nil, fmt.Errorf("metrics: listen: %w", bindError("METRICS_ADDR", err))
 	}
 	return listener, nil
+}
+
+// maxMCPHeaderBytes holds both credentials of a caller with room to spare.
+const maxMCPHeaderBytes = 32 << 10
+
+// openMCP opens the listener of the MCP endpoint, whose tool calls go to router.
+func openMCP(ctx context.Context, cfg *config.Config, deps *api.RouterDeps, router http.Handler) (httpEndpoint, error) {
+	root, err := api.NewMCPHandler(deps, router, mcphttp.Options{
+		AllowedOrigins: cfg.MCPHTTP.AllowedOrigins,
+		Concurrency:    cfg.MCPHTTP.Concurrency,
+		CallTimeout:    cfg.HTTPWriteTimeout,
+		ReadOnly:       cfg.MCPHTTP.ReadOnly,
+	})
+	if err != nil {
+		return httpEndpoint{}, fmt.Errorf("mcp: %w", err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.MCPHTTP.Addr)
+	if err != nil {
+		return httpEndpoint{}, fmt.Errorf("mcp: listen: %w", bindError("MCP_HTTP_ADDR", err))
+	}
+	slog.Info("starting MCP server", "address", cfg.MCPHTTP.Addr, "read_only", cfg.MCPHTTP.ReadOnly)
+	// The address that was opened decides, because a host name can mean any.
+	if addr, ok := listener.Addr().(*net.TCPAddr); !ok || !addr.IP.IsLoopback() {
+		slog.Warn("MCP_HTTP_ADDR is not a loopback address: other machines can connect, and the service does not encrypt the connection, which carries credentials and documents; let only a TLS proxy reach this port", "opened", listener.Addr().String())
+	}
+	return httpEndpoint{newMCPServer(cfg, root), listener}, nil
+}
+
+func newMCPServer(cfg *config.Config, root http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              cfg.MCPHTTP.Addr,
+		Handler:           root,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       cfg.HTTPIdleTimeout,
+		ReadTimeout:       cfg.HTTPReadTimeout,
+		WriteTimeout:      cfg.HTTPWriteTimeout,
+		MaxHeaderBytes:    maxMCPHeaderBytes,
+	}
 }
 
 // bindError names the settings of a listener and why it did not open. The
@@ -490,16 +542,22 @@ func metricsServer(addr string, registry *metrics.Registry) *http.Server {
 var errServiceStopping = errors.New("the service is stopping")
 
 func serve(ctx context.Context, srv *http.Server, listener net.Listener, probes *handler.Probes, drain time.Duration, additional ...httpEndpoint) error {
-	// A request that outlives the grace period ends with a cause of its own, so
-	// that it is not taken for one whose caller left.
-	requests, stopRequests := context.WithCancelCause(context.WithoutCancel(ctx))
-	defer stopRequests(nil)
-	srv.BaseContext = func(net.Listener) context.Context { return requests }
 	endpoints := append([]httpEndpoint{{srv, listener}}, additional...)
 	results := make(chan error, len(endpoints))
-	for _, endpoint := range endpoints {
+	stops := make([]context.CancelCauseFunc, len(endpoints))
+	for i, endpoint := range endpoints {
+		// A request that outlives the grace period ends with a cause of its own,
+		// so that it is not taken for one whose caller left.
+		requests, stopRequests := context.WithCancelCause(context.WithoutCancel(ctx))
+		stops[i] = stopRequests
+		endpoint.server.BaseContext = func(net.Listener) context.Context { return requests }
 		go func() { results <- endpoint.server.Serve(endpoint.listener) }()
 	}
+	defer func() {
+		for _, stopRequests := range stops {
+			stopRequests(nil)
+		}
+	}()
 	remaining := len(endpoints)
 	var result error
 	select {
@@ -526,12 +584,10 @@ func serve(ctx context.Context, srv *http.Server, listener net.Listener, probes 
 	defer cancel()
 	shutdownErrors := make(chan error, len(endpoints))
 	var wg sync.WaitGroup
-	for _, endpoint := range endpoints {
+	for i, endpoint := range endpoints {
 		wg.Go(func() {
 			if err := endpoint.server.Shutdown(shutdownCtx); err != nil {
-				if endpoint.server == srv {
-					stopRequests(errServiceStopping)
-				}
+				stops[i](errServiceStopping)
 				shutdownErrors <- errors.Join(fmt.Errorf("server shutdown: %w", err), endpoint.server.Close())
 			}
 		})

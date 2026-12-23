@@ -299,11 +299,11 @@ func TestServerFatalStageCoverage(t *testing.T) {
 		return true
 	})
 	require.Equal(t, []string{
-		"fatalConfiguration", "fatalConfiguration", "fatalSynthesisProfile", "fatalNoEvidenceCatalog", "fatalCitationVerifier", "fatalTracing",
+		"fatalConfiguration", "fatalConfiguration", "fatalConfiguration", "fatalSynthesisProfile", "fatalNoEvidenceCatalog", "fatalCitationVerifier", "fatalTracing",
 		"fatalPostgres", "fatalMigrations", "fatalSubjectVerifier", "fatalSubjectTrust",
 		"fatalPostgresVectors", "fatalVectorGeneration", "fatalPinecone",
 		"fatalEmbedder", "fatalLLMClient", "fatalS3", "fatalQueryComponents", "fatalReranker",
-		"fatalHostname", "fatalOCR", "fatalAPIListen", "fatalMetricsListen", "fatalServe",
+		"fatalHostname", "fatalOCR", "fatalAPIListen", "fatalMetricsListen", "fatalMCPListen", "fatalServe",
 	}, stages)
 }
 
@@ -457,7 +457,7 @@ func configureFatalStartupTest(t *testing.T) {
 		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false",
 		"NO_EVIDENCE_CATALOG_FILE":                           "", "CITATION_SUPPORT_MODEL": "",
 		"CITATION_SUPPORT_ENDPOINT": "", "CITATION_SUPPORT_TOKEN": "", "CITATION_SUPPORT_CALIBRATION_FILE": "",
-		"S3_BUCKET": "", "RERANK_MODEL_ARN": "", "RERANK_BASE_URL": "", "RERANK_MODEL": "", "RERANK_API_KEY": "", "OCR_PROVIDER": "none", "METRICS_ADDR": "", "SERVER_HOST": "",
+		"S3_BUCKET": "", "RERANK_MODEL_ARN": "", "RERANK_BASE_URL": "", "RERANK_MODEL": "", "RERANK_API_KEY": "", "OCR_PROVIDER": "none", "METRICS_ADDR": "", "MCP_HTTP_ENABLED": "", "SERVER_HOST": "",
 	} {
 		t.Setenv(name, value)
 	}

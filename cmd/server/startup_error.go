@@ -32,6 +32,7 @@ const (
 	fatalOCR
 	fatalAPIListen
 	fatalMetricsListen
+	fatalMCPListen
 	fatalServe
 )
 
@@ -79,6 +80,8 @@ func (stage fatalStage) label() string {
 		return "server: listen"
 	case fatalMetricsListen:
 		return "metrics: listen"
+	case fatalMCPListen:
+		return "mcp: listen"
 	case fatalServe:
 		return "serve"
 	default:

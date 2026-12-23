@@ -48,6 +48,7 @@ func TestFatalErrorForTelemetryStages(t *testing.T) {
 		{fatalOCR, "startup: ocr"},
 		{fatalAPIListen, "server: listen"},
 		{fatalMetricsListen, "metrics: listen"},
+		{fatalMCPListen, "mcp: listen"},
 		{fatalServe, "serve"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
