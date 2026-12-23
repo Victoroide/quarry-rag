@@ -308,7 +308,7 @@ The server reads the file once at startup. An unreadable or invalid catalog prev
 
 ## Tracing
 
-Tracing is disabled unless a destination is explicitly enabled. Generic OTLP and LangSmith can be enabled together. Other OTLP exporter variables (including TLS and compression) and batch processor variables defined by the OpenTelemetry Go SDK pass through to the generic destination and processors respectively. LangSmith uses its own endpoint, headers, system trust store, protobuf encoding and 10-second export timeout, independent of generic exporter settings.
+Tracing is disabled unless a destination is explicitly enabled. Generic OTLP and LangSmith can be enabled together. Other OTLP exporter variables (including TLS and compression) and batch processor variables defined by the OpenTelemetry Go SDK pass through to the generic destination and processors respectively. LangSmith uses its own endpoint, headers, system trust store, protobuf encoding and 10-second export timeout, independent of generic exporter settings. LangSmith exports do not follow redirects, and generic exports follow one only on the same host, never from HTTPS to HTTP, so configure the final address. Otherwise the export fails, and the log gives the status.
 
 | Variable | Default | Meaning and bounds |
 |---|---|---|
