@@ -64,7 +64,13 @@ func answerEmptyPage(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, emptyPage)
 }
 
+// serve gives a body so much time to arrive that a busy machine does not refuse it.
 func serve(t *testing.T, api http.HandlerFunc, gate func(http.HandlerFunc) http.HandlerFunc, change ...func(*Options)) *httptest.Server {
+	t.Helper()
+	return serveWithReadTimeout(t, time.Minute, api, gate, change...)
+}
+
+func serveWithReadTimeout(t *testing.T, limit time.Duration, api http.HandlerFunc, gate func(http.HandlerFunc) http.HandlerFunc, change ...func(*Options)) *httptest.Server {
 	t.Helper()
 	opts := Options{Concurrency: 4, CallTimeout: 5 * time.Second}
 	for _, c := range change {
@@ -73,7 +79,7 @@ func serve(t *testing.T, api http.HandlerFunc, gate func(http.HandlerFunc) http.
 	h, err := New(api, gate, opts)
 	require.NoError(t, err)
 	server := httptest.NewUnstartedServer(middleware.RequestID(h))
-	server.Config.ReadTimeout = 500 * time.Millisecond
+	server.Config.ReadTimeout = limit
 	server.Start()
 	t.Cleanup(server.Close)
 	return server
@@ -258,7 +264,7 @@ func rawPost(t *testing.T, server *httptest.Server, declared int, part string) n
 }
 
 func TestBodyThatIsTooSlow(t *testing.T) {
-	server := serve(t, noAPI(t), serviceGate, func(o *Options) { o.Concurrency = 1 })
+	server := serveWithReadTimeout(t, 500*time.Millisecond, noAPI(t), serviceGate, func(o *Options) { o.Concurrency = 1 })
 	conn := rawPost(t, server, 100, `{"jsonrpc"`)
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
 	answer, err := io.ReadAll(conn)
