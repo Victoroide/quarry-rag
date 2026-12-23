@@ -149,6 +149,8 @@ func TestStrictBudgetQueryIntegration(t *testing.T) {
 		WorkerQueueSize:           10,
 		ExtractConcurrency:        1,
 	}
+	// The server loads the tokenizer at startup, before the time limit of a query.
+	require.NoError(t, llm.ValidateSynthesisProfile(cfg))
 	oaiClient, err := llm.NewOpenAIClient(cfg)
 	require.NoError(t, err)
 	amb := llm.NewAmbassador(cfg)

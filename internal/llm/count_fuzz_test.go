@@ -37,6 +37,11 @@ func FuzzCountOpenAIChatTokens(f *testing.F) {
 		for _, encoding := range []string{"cl100k_base", "o200k_base"} {
 			assertChatPretokenizationInvariants(t, encoding, system)
 			assertChatPretokenizationInvariants(t, encoding, user)
+			codec, err := cachedTiktoken(encoding)
+			if err != nil {
+				t.Fatalf("load %s: %v", encoding, err)
+			}
+			requireSettledBoundaries(t, codec, user, user[:len(user)/2]+system)
 		}
 		req := Request{
 			Model:    model,
