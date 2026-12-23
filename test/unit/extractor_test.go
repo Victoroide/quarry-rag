@@ -59,10 +59,13 @@ func TestDOCXExtractor(t *testing.T) {
 	assert.Contains(t, text, "This is a test paragraph")
 }
 
-func TestExtractorShortTextError(t *testing.T) {
-	// Text extractor with less than 10 chars should error.
+func TestExtractorShortText(t *testing.T) {
+	// Any text counts, but white space alone is no text.
 	ext := extractor.New(extractor.FileTypeText)
-	_, err := ext.Extract(context.Background(), strings.NewReader("Hi"))
+	text, err := ext.Extract(context.Background(), strings.NewReader("Hi"))
+	require.NoError(t, err)
+	assert.Equal(t, "Hi", text)
+	_, err = ext.Extract(context.Background(), strings.NewReader(" \n\t "))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no readable text found")
 }

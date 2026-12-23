@@ -60,7 +60,7 @@ func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int)
 	if d.tooLarge {
 		return "", ErrContentTooLarge
 	}
-	if d.end < 10 {
+	if d.end == 0 {
 		return "", fmt.Errorf("extractor: text: %w", ErrNoText)
 	}
 	return string(d.out[:d.end]), nil
