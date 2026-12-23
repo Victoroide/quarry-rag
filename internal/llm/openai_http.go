@@ -90,7 +90,7 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, openAIFailure("openai: HTTP request failed")
+		return nil, openAIFailureKind(ErrConnectionFailed, "openai: HTTP request failed")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer func() { _ = response.Body.Close() }()
@@ -197,6 +197,27 @@ func refusedInput(response *http.Response) bool {
 // openAIFailure reports a request that brought no usable answer.
 func openAIFailure(text string) error { return domain.ModelFailed(errors.New(text)) }
 
+// The kinds of failure that a caller can tell apart without reading the text.
+var (
+	// ErrConnectionFailed marks a request that got no complete answer.
+	ErrConnectionFailed = errors.New("no complete answer from the provider")
+	// ErrDamagedResponse marks an answer that arrived and cannot be used.
+	ErrDamagedResponse = errors.New("unusable answer from the provider")
+)
+
+// kindError is an error of a given kind, with the text of the error alone.
+type kindError struct {
+	error
+	kind error
+}
+
+func (e kindError) Unwrap() []error { return []error{e.kind, e.error} }
+
+// openAIFailureKind is openAIFailure with a kind that errors.Is finds.
+func openAIFailureKind(kind error, text string) error {
+	return domain.ModelFailed(kindError{errors.New(text), kind})
+}
+
 // Decode reads one bounded JSON response without exposing upstream response content.
 func (c *OpenAIHTTPClient) Decode(ctx context.Context, path string, payload, result any) error {
 	return c.decode(ctx, path, payload, result, false)
@@ -218,13 +239,13 @@ func (c *OpenAIHTTPClient) decode(ctx context.Context, path string, payload, res
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return openAIFailure("openai: response read failed")
+		return openAIFailureKind(ErrConnectionFailed, "openai: response read failed")
 	}
 	if len(body) > maxOpenAIResponseBytes {
-		return openAIFailure("openai: response exceeds size limit")
+		return openAIFailureKind(ErrDamagedResponse, "openai: response exceeds size limit")
 	}
 	if json.Unmarshal(body, result) != nil {
-		return openAIFailure("openai: invalid JSON response")
+		return openAIFailureKind(ErrDamagedResponse, "openai: invalid JSON response")
 	}
 	return nil
 }

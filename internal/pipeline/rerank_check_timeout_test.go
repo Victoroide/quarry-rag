@@ -114,7 +114,7 @@ func TestRerankTimeoutDuringEvidenceCheckKeepsRetrievalOrder(t *testing.T) {
 					require.NoError(t, ctx.Err(), "the query must still have time")
 					require.Equal(t, endsAt, got.reads)
 					require.Equal(t, checkedChunks(), got.qc.RetrievedChunks)
-					require.Contains(t, got.metric, "quarry_rerank_total{result=\"fallback\"} 1\n")
+					require.Contains(t, got.metric, "quarry_rerank_total{result=\"fallback\",cause=\"timeout\"} 1\n")
 					require.NotContains(t, got.metric, "result=\"reranked\"")
 					require.Equal(t, 1, strings.Count(got.logs, "\n"))
 					require.Contains(t, got.logs, `level=WARN msg="reranking failed; retaining vector order" reason=timeout`)

@@ -265,6 +265,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		}
 		return queue, queueErr
 	}))
+	startRerankSeries(serviceMetrics, reranker)
 
 	// Initialize worker.
 	hostname, err := os.Hostname()

@@ -82,7 +82,7 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 			return nil, fmt.Errorf("rerank: request: %w", llm.BedrockCallError(err))
 		}
 		if page == nil {
-			return nil, fmt.Errorf("rerank: empty response")
+			return nil, invalidRerank("rerank: empty response")
 		}
 		for _, result := range page.Results {
 			if err := addRerankResult(ranking, result.Index, result.RelevanceScore); err != nil {
@@ -94,13 +94,21 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 			break
 		}
 		if tokens[token] {
-			return nil, fmt.Errorf("rerank: repeated pagination token")
+			return nil, invalidRerank("rerank: repeated pagination token")
 		}
 		tokens[token] = true
 		in.NextToken = aws.String(token)
 	}
 	return ranking.sorted()
 }
+
+// errRerankIncomplete is a response that scores fewer candidates than were sent.
+var errRerankIncomplete = errors.New("rerank: incomplete results")
+
+// invalidRerank is a response that cannot be read as scores for the candidates.
+type invalidRerank string
+
+func (e invalidRerank) Error() string { return string(e) }
 
 // rerankRanking collects the results of one query under the rules shared by all
 // rerankers. It works on a copy, so a rejected response leaves the input unchanged.
@@ -119,11 +127,11 @@ func newRerankRanking(chunks []domain.ScoredChunk, n int) *rerankRanking {
 // score finite.
 func addRerankResult[I int | int32, S float32 | float64](r *rerankRanking, index *I, relevance *S) error {
 	if index == nil || relevance == nil {
-		return errors.New("rerank: missing result index or score")
+		return invalidRerank("rerank: missing result index or score")
 	}
 	i, score := int(*index), float64(*relevance)
 	if i < 0 || i >= len(r.seen) || r.seen[i] || math.IsNaN(score) || math.IsInf(score, 0) {
-		return errors.New("rerank: invalid result index or score")
+		return invalidRerank("rerank: invalid result index or score")
 	}
 	r.seen[i] = true
 	r.count++
@@ -135,7 +143,7 @@ func addRerankResult[I int | int32, S float32 | float64](r *rerankRanking, index
 // retrieval order, followed by the chunks that were not sent.
 func (r *rerankRanking) sorted() ([]domain.ScoredChunk, error) {
 	if r.count != len(r.seen) {
-		return nil, errors.New("rerank: incomplete results")
+		return nil, errRerankIncomplete
 	}
 	slices.SortStableFunc(r.chunks[:len(r.seen)], func(a, b domain.ScoredChunk) int {
 		return cmp.Compare(*b.RerankScore, *a.RerankScore)

@@ -10,6 +10,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	s3store "github.com/Victoroide/quarry-rag/internal/store/s3"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
@@ -33,6 +34,18 @@ func newReranker(ctx context.Context, cfg *config.Config) (retriever.Reranker, e
 		return retriever.NewBedrockReranker(ctx, cfg)
 	default:
 		return nil, nil
+	}
+}
+
+// startRerankSeries creates each series of the reranking counter when reranking is
+// configured, because Prometheus sees no increase in the first sample of a series.
+func startRerankSeries(service *metrics.Service, reranker retriever.Reranker) {
+	if reranker == nil {
+		return
+	}
+	service.Rerank.WithLabelValues("reranked", "")
+	for _, cause := range retriever.RerankCauses() {
+		service.Rerank.WithLabelValues("fallback", cause)
 	}
 }
 

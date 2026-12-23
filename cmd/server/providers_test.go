@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/stretchr/testify/require"
 )
@@ -185,4 +187,26 @@ func TestStrictSynthesisRejectsNovaProAtStartup(t *testing.T) {
 	}
 	_, err := newSynthesisProvider(t.Context(), cfg)
 	require.ErrorIs(t, err, llm.ErrUnsupportedProfile)
+}
+
+func TestRerankSeriesStartAtZero(t *testing.T) {
+	samples := func(reranker retriever.Reranker) (lines []string) {
+		service := metrics.NewService(nil)
+		startRerankSeries(service, reranker)
+		var text strings.Builder
+		require.NoError(t, service.Registry.WriteText(&text))
+		for line := range strings.Lines(text.String()) {
+			if strings.HasPrefix(line, "quarry_rerank_total{") {
+				lines = append(lines, strings.TrimSpace(line))
+			}
+		}
+		return lines
+	}
+	require.Empty(t, samples(nil))
+	lines := samples(&retriever.HTTPReranker{})
+	require.Len(t, lines, len(retriever.RerankCauses())+1)
+	require.Contains(t, lines, `quarry_rerank_total{result="reranked",cause=""} 0`)
+	for _, cause := range retriever.RerankCauses() {
+		require.Contains(t, lines, `quarry_rerank_total{result="fallback",cause="`+cause+`"} 0`)
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,21 +88,23 @@ func TestBedrockRerankBoundsAndPagination(t *testing.T) {
 
 func TestBedrockRerankRejectsIncompleteOrInvalidResults(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		out  *bedrockagentruntime.RerankOutput
-		err  error
+		name  string
+		out   *bedrockagentruntime.RerankOutput
+		err   error
+		cause string
 	}{
-		{"upstream error", nil, errors.New("unavailable")},
-		{"nil response", nil, nil},
-		{"missing result", &bedrockagentruntime.RerankOutput{}, nil},
-		{"duplicate", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(0, .9), rerankResult(0, .8)}}, nil},
-		{"negative index", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(-1, .9)}}, nil},
-		{"large index", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(2, .9)}}, nil},
-		{"missing index", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{{RelevanceScore: aws.Float32(.9)}}}, nil},
-		{"missing score", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{{Index: aws.Int32(0)}}}, nil},
-		{"nan score", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(0, float32(math.NaN()))}}, nil},
-		{"infinite score", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(0, float32(math.Inf(1)))}}, nil},
-		{"repeated token", &bedrockagentruntime.RerankOutput{NextToken: aws.String("repeat")}, nil},
+		{"upstream error", nil, errors.New("unavailable"), RerankCauseOther},
+		{"service error", nil, &smithy.GenericAPIError{Code: "ValidationException", Message: "private"}, RerankCauseStatus},
+		{"nil response", nil, nil, RerankCauseInvalidResponse},
+		{"missing result", &bedrockagentruntime.RerankOutput{}, nil, RerankCauseIncomplete},
+		{"duplicate", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(0, .9), rerankResult(0, .8)}}, nil, RerankCauseInvalidResponse},
+		{"negative index", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(-1, .9)}}, nil, RerankCauseInvalidResponse},
+		{"large index", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(2, .9)}}, nil, RerankCauseInvalidResponse},
+		{"missing index", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{{RelevanceScore: aws.Float32(.9)}}}, nil, RerankCauseInvalidResponse},
+		{"missing score", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{{Index: aws.Int32(0)}}}, nil, RerankCauseInvalidResponse},
+		{"nan score", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(0, float32(math.NaN()))}}, nil, RerankCauseInvalidResponse},
+		{"infinite score", &bedrockagentruntime.RerankOutput{Results: []types.RerankResult{rerankResult(0, float32(math.Inf(1)))}}, nil, RerankCauseInvalidResponse},
+		{"repeated token", &bedrockagentruntime.RerankOutput{NextToken: aws.String("repeat")}, nil, RerankCauseInvalidResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &BedrockReranker{client: rerankClientFunc(func(context.Context, *bedrockagentruntime.RerankInput) (*bedrockagentruntime.RerankOutput, error) {
@@ -110,6 +113,7 @@ func TestBedrockRerankRejectsIncompleteOrInvalidResults(t *testing.T) {
 			in := []domain.ScoredChunk{{Chunk: domain.Chunk{ID: "a"}, Score: .9}, {Chunk: domain.Chunk{ID: "b"}, Score: .8}}
 			_, err := r.Rerank(t.Context(), "archive", in)
 			require.Error(t, err)
+			require.Equal(t, tc.cause, RerankCause(err))
 			require.Nil(t, in[0].RerankScore)
 			require.Nil(t, in[1].RerankScore)
 		})

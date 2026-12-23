@@ -966,10 +966,12 @@ func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 		err = rerankCtx.Err()
 	}
 	if err != nil {
+		cause := retriever.RerankCause(err)
 		attrs := []any{"reason", "upstream"}
 		if rerankCtx.Err() != nil {
-			attrs[1] = "timeout"
+			attrs[1], cause = "timeout", retriever.RerankCauseTimeout
 		}
+		attrs = append(attrs, "cause", cause)
 		if tracing.RedactIdentifiers(rerankCtx) {
 			attrs = append(attrs, "error", tracing.ErrorForTelemetry(rerankCtx, err))
 		} else {
@@ -983,11 +985,11 @@ func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 			}
 		}
 		slog.WarnContext(rerankCtx, "reranking failed; retaining vector order", attrs...)
-		metrics.FromContext(ctx).Rerank.WithLabelValues("fallback").Inc()
+		metrics.FromContext(ctx).Rerank.WithLabelValues("fallback", cause).Inc()
 		return nil
 	}
 	qc.RetrievedChunks = chunks
-	metrics.FromContext(ctx).Rerank.WithLabelValues("reranked").Inc()
+	metrics.FromContext(ctx).Rerank.WithLabelValues("reranked", "").Inc()
 	return nil
 }
 
