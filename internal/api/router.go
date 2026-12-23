@@ -150,7 +150,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	}
 	mux.HandleFunc("POST /query", protectData(handler.QueryHandler(deps.Retriever, deps.Ambassador, deps.Config, deps.PGPool, queryOpts...)))
 	var listOpts []handler.DocumentListOption
-	var statusOpts []handler.DocumentStatusOption
+	statusOpts := []handler.DocumentStatusOption{handler.WithStatusMaxAttempts(deps.Config.IngestMaxAttempts)}
 	var fileOpts []handler.FileOption
 	if grantsMode {
 		listOpts = append(listOpts, handler.WithScopedListing(), handler.WithListingAudit(deps.AuditRecorder))

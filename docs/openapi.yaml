@@ -1223,6 +1223,24 @@ components:
           additionalProperties: true
         extraction:
           $ref: '#/components/schemas/DocumentExtraction'
+        ingestion:
+          $ref: '#/components/schemas/DocumentIngestion'
+    DocumentIngestion:
+      type: object
+      description: 'Present in the status of one document while it is `processing`; see [ingestion attempts](api.md#ingestion-attempts). It holds no text of an error.'
+      additionalProperties: false
+      required: [attempt, max_attempts]
+      properties:
+        attempt:
+          type: integer
+          description: Number of the present or last attempt, 0 before the first.
+        max_attempts:
+          type: integer
+          description: Attempts before the document fails.
+        next_attempt_at:
+          type: string
+          format: date-time
+          description: Time from which the next attempt may start. Absent while an attempt runs; a time in the past means that no worker has taken the attempt yet.
     DocumentExtraction:
       type: object
       description: 'Present when `include_extraction` is true; see [extraction version](api.md#extraction-version).'

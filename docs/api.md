@@ -793,6 +793,7 @@ Document summary fields:
 | `incarnation` | string | Opt-in UUID for one lifetime of a document; stable across status changes, new when a UUID is reused (note below) |
 | `index_visibility` | string | Opt-in evidence recorded for indexing during ingestion |
 | `index_visibility_observed_at` | string | RFC 3339 timestamp included with a recorded observation when opted in |
+| `ingestion` | object | Attempts of a document that is being processed, only in [the status of one document](#ingestion-attempts) |
 | `last_error` | string | Last ingestion error, included only for failed documents when recorded |
 | `metadata` | object | Opt-in [stored metadata](#document-metadata) |
 | `pdf_coverage` | string | Opt-in coverage (`pending`, `complete`, `partial`, or `failed`) from [mixed PDF OCR](#mixed-pdf-ocr) or [PDF layout analysis](#pdf-layout-analysis) |
@@ -885,6 +886,36 @@ Returns one document summary with the fields described above. Poll this endpoint
 - **Response**: The document summary object (200 OK)
 
 Use `include_extraction=true`, `include_incarnation=true`, `include_index_visibility=true`, `include_pdf_coverage=true` and `include_metadata=true` as for [inventory](#get-documents). The Go client reads any combination of the five with `GetDocumentWithOptions` and `DocumentOptions`, and keeps `GetDocumentWithIncarnation`, `GetDocumentWithIndexVisibility`, `GetDocumentWithPDFCoverage` and `GetDocumentWithIncarnationAndPDFCoverage`. For inventory, set `ListOptions.IncludeIndexVisibility`, `IncludePDFCoverage` or `IncludeMetadata` with either list method. The Go client reads metadata numbers as `float64` unless it is built with `WithExactMetadataNumbers`, which keeps every digit as a `json.Number` ([Go client](mcp.md#go-client)). The MCP tool `quarry_get_document` accepts all five arguments; `quarry_list_documents` accepts all but `include_metadata`. Older servers may omit these optional fields.
+
+#### Ingestion attempts
+
+While a document is `processing`, the answer has an object `ingestion` that tells how many attempts were made and when the next one may start. A document that is `completed` or `failed` has none, and nor has a listing.
+
+The Go client returns the object in `DocumentSummary.Ingestion`, and `quarry_get_document` shows it; neither needs an option, and an older server omits it. Grants mode returns the same fields to a caller who can read the document. No field holds the text of an error, because it can name internal addresses; the cause stays in the log and, after the last attempt, in `last_error`.
+
+| Field | Type | Description |
+|---|---|---|
+| `attempt` | int | Number of the present or last attempt, 0 before the first, never above `max_attempts` |
+| `max_attempts` | int | Attempts before the document fails: [`INGEST_MAX_ATTEMPTS`](configuration.md#environment-variables) of the server that answers |
+| `next_attempt_at` | string | RFC 3339 time from which the next attempt may start, absent while an attempt runs |
+
+| Situation | `attempt` | `next_attempt_at` |
+|---|---|---|
+| An attempt runs, also while it waits for a rate limit or for text detection | Its number | Absent |
+| An attempt failed and the document waits for a retry | The failed attempt | The time of the retry, in the future |
+| Accepted or due, and no worker has taken it: see the reasons below | The last attempt, 0 before the first | The time it became due, in the past |
+| A stopping server gave the document back and used no attempt | The attempt before it | The time of the release, in the past |
+| A server stopped in the middle and its lease ended | The attempt that stopped | The end of the lease, in the past |
+
+A time in the past means that the document is due and waits for a free worker. The caller has nothing to do, and sending the document again does not help. The more documents are in the queue, the longer the wait. If the same time stays for much longer than usual, the operator can look for one of these reasons:
+
+- All workers are busy with other documents, or no server with a worker runs.
+- No running server can read the document, such as a scan when none has text detection.
+- An earlier write of vectors ended without a known result. The document can then wait up to five minutes more.
+
+After a server stopped in the middle, its document is due when the lease ends, at most [`INGEST_LEASE`](configuration.md#environment-variables) later. The next claim counts as a new attempt. When `attempt` equals `max_attempts`, no attempt is left, and that claim fails the document at once.
+
+Use the same `INGEST_MAX_ATTEMPTS` on all servers. A server with a lower value shows its own limit, also for `attempt`, while another one still tries again. A `processing` document that has no job has no object.
 
 | Status | Error Category | Condition |
 |---|---|---|
