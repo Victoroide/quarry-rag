@@ -4,6 +4,35 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-23
+
+### Documentation
+
+- The backup guide lists every file that a setting names, including the tokenizer artifact of an embedding profile and the certificate files of `DATABASE_URL`. The deployment guide shows a read-only mount with the path in the environment file, and the owner and mode that the user of the image needs.
+
+### Changed
+
+- LangSmith exports no longer follow redirects, and generic OTLP exports follow one only on the same host, never from HTTPS to HTTP. Otherwise the export fails, and the log line `trace export failed` gives the status. If a trace endpoint of yours redirects, set it to the final address.
+
+### Fixed
+
+- `make cleanup` with several document IDs goes on after a document that is already gone or that the store refuses for its own reason. It prints one tab-separated line for each ID, in the order given, and succeeds only when every line says `deleted`. A fault that others would meet too, such as a lost database, stops the run and marks the rest `not_tried`. Each document has its own two-minute limit. Ctrl-C ends the run after the present document.
+- `docker-compose.yml` publishes the port that `SERVER_PORT` names and passes that value to the container, so the published port reaches the server. Without the setting both sides stay 8081. If `SERVER_PORT` is not 8081, the service is now reachable on that port on every address of the host; remove a port for it from your `docker-compose.override.yml`, or write `ports: !override` there.
+- The local Compose stack passes every setting of the service under its name with the prefix `QUARRY_`, for example `QUARRY_QUERY_TIMEOUT` for `QUERY_TIMEOUT`. Before, only 16 names reached the service, and every other name was ignored without a message. Check `.env.local` before the upgrade: names that were ignored now take effect. `QUARRY_SERVER_PORT` sets the published port and the health check of the stack.
+- DOCX and DOC: Basic letters, digits and signs typed in the Symbol or Wingdings font become the characters that the font shows, so a dose typed as `m` in Symbol reads `5 μg` and no longer `5 mg`. The font also comes from styles and the document defaults. Letters above U+007F, such as `£`, stay as stored ([DOCX extraction](docs/api.md#docx-story-selection)). Every DOCX and DOC file stored before counts as [outdated](docs/api.md#extraction-version) and changes only after a new upload.
+- A wrong setting now stops the start before the first database connection and migration. The message names the setting and what it accepts, such as `true or false`, `a whole number` or `a duration such as 30s`, and no longer repeats the value.
+- The start also checks a blank `DATABASE_URL`, a blank or malformed name of a Bedrock model that requests call, the form of `METRICS_ADDR` and its clash with the address of the API, and `EMBEDDING_DIMENSIONS` above 2000 with `VECTOR_STORE=postgres`. If another program holds the metrics port, the message names `METRICS_ADDR`.
+- A setting that nothing uses gives one warning at the start instead of silence: a malformed model name, the citation verifier settings without `CITATION_SUPPORT_MODEL`, `SYNTHESIS_MODEL` with `LLM_PROVIDER=openai`, and `EMBEDDING_DIMENSIONS` above the PostgreSQL limit in offline mode. See [Start Checks](docs/configuration.md#start-checks).
+- The Quick Start says that `go run` needs the source code and shows how to install the server without it. The API reference says that `pinecone` in `GET /health` reports the vector store in use.
+- `scripts/langeval` no longer reports a run that measured nothing as good. A query that cannot be sent, that the service refuses or that returns an unreadable answer prints its error, and the command exits with 1. A mistyped `-set` ID or a missing `-rescore` tag exits with 2. A run that answered nothing writes no report.
+- `scripts/langeval` counts `Grounded` only over questions that name a required text and reads `not measured` otherwise. Latencies cover answered queries, and the 95th percentile of 15 queries is the slowest, as in the evidence evaluation. Stored reports of earlier versions are read with the same rules.
+- `scripts/validate` and `scripts/simulate` connect to the address of `SERVER_HOST` and `SERVER_PORT`, or to `-base`, and keep `localhost` port `8081` as the default. `validate` reports a refused query with its status and message, such as `HTTP 401 unauthorized`, instead of a failed retrieval check.
+- `scripts/langeval`, `scripts/validate` and `scripts/simulate` report a redirect with its status, as the answer of the service, instead of following it.
+- `scripts/simulate` deletes the documents it created, also when a scenario fails or the run is stopped, and names each one it could not delete. Its texts carry a mark of their own, so it never uses or deletes a document of another client or of a second run.
+- `scripts/document-sets` refuses `-ttl 0` instead of creating a set that lives for one hour.
+- After a Pinecone request without a known result, an untagged document that no later attempt can publish is no longer extracted and embedded again. Its job ends at the next attempt, and the stored reason says what to do. Before, it was embedded up to four more times with the defaults. After a write, workers with `HOSTED_VECTOR_MANIFEST=true` can still publish the document, so workers without it leave the job to them for five minutes before they end it.
+- With `HOSTED_VECTOR_MANIFEST=true`, a tagged document is published again after a worker without manifests stopped during a Pinecone request. Before, all remaining attempts failed with `vector mutation is unresolved for the publication target`, although the open request had expired and could not reach the new vectors.
+
 ## [0.6.0] - 2026-12-23
 
 ### Documentation
