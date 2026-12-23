@@ -36,7 +36,7 @@ func DocumentStatusHandler(cs domain.ChunkStore, opts ...DocumentStatusOption) h
 		}
 		doc, err := lister.GetDocumentSummary(r.Context(), domain.DocumentID(id.String()))
 		if err != nil {
-			slog.ErrorContext(r.Context(), "look up document summary", "document_id", id, "error", tracing.ErrorForTelemetry(r.Context(), err))
+			slog.Log(r.Context(), failureLevel(r.Context(), err), "look up document summary", "document_id", id, "error", tracing.ErrorForTelemetry(r.Context(), err))
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to look up document")
 			return
 		}
@@ -146,7 +146,7 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 		summary, fetchErr := fetchVerifiedScopedSummary(r.Context(), lister, subject, now, domain.DocumentID(id.String()), projection.incarnation)
 		if fetchErr != nil {
 			if fetchErr.cause != nil {
-				slog.ErrorContext(r.Context(), "look up scoped document summary", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
+				slog.Log(r.Context(), failureLevel(r.Context(), fetchErr.cause), "look up scoped document summary", "error", tracing.ErrorForTelemetry(r.Context(), fetchErr.cause))
 			}
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "document_status", statusAuditOutcome(fetchErr.status), fetchErr.auditReason(), id.String(), "")
 			writeJSONError(r.Context(), w, fetchErr.status, fetchErr.errCode, fetchErr.message)

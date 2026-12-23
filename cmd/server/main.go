@@ -440,7 +440,15 @@ func metricsServer(addr string, registry *metrics.Registry) *http.Server {
 	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 }
 
+// errServiceStopping is the cause of a request that a stop of the service ended.
+var errServiceStopping = errors.New("the service is stopping")
+
 func serve(ctx context.Context, srv *http.Server, listener net.Listener, probes *handler.Probes, drain time.Duration, additional ...httpEndpoint) error {
+	// A request that outlives the grace period ends with a cause of its own, so
+	// that it is not taken for one whose caller left.
+	requests, stopRequests := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer stopRequests(nil)
+	srv.BaseContext = func(net.Listener) context.Context { return requests }
 	endpoints := append([]httpEndpoint{{srv, listener}}, additional...)
 	results := make(chan error, len(endpoints))
 	for _, endpoint := range endpoints {
@@ -475,6 +483,9 @@ func serve(ctx context.Context, srv *http.Server, listener net.Listener, probes 
 	for _, endpoint := range endpoints {
 		wg.Go(func() {
 			if err := endpoint.server.Shutdown(shutdownCtx); err != nil {
+				if endpoint.server == srv {
+					stopRequests(errServiceStopping)
+				}
 				shutdownErrors <- errors.Join(fmt.Errorf("server shutdown: %w", err), endpoint.server.Close())
 			}
 		})

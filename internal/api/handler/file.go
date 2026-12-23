@@ -58,12 +58,12 @@ func FileHandler(cs domain.ChunkStore, signer FileSigner, opts ...FileOption) ht
 			return signErr
 		})
 		if signErr != nil {
-			slog.ErrorContext(r.Context(), "presign document file", "document_id", docID, "error", tracing.ErrorForTelemetry(r.Context(), signErr))
+			slog.Log(r.Context(), failureLevel(r.Context(), signErr), "presign document file", "document_id", docID, "error", tracing.ErrorForTelemetry(r.Context(), signErr))
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to generate download URL")
 			return
 		}
 		if err != nil {
-			slog.ErrorContext(r.Context(), "get document file", "document_id", docID, "error", tracing.ErrorForTelemetry(r.Context(), err))
+			slog.Log(r.Context(), failureLevel(r.Context(), err), "get document file", "document_id", docID, "error", tracing.ErrorForTelemetry(r.Context(), err))
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to look up document")
 			return
 		}
@@ -151,13 +151,13 @@ func scopedFileHandler(cs domain.ChunkStore, signer FileSigner, opts fileOptions
 			return
 		}
 		if signErr != nil {
-			slog.ErrorContext(r.Context(), "presign scoped document file", "error", tracing.ErrorForTelemetry(r.Context(), signErr))
+			slog.Log(r.Context(), failureLevel(r.Context(), signErr), "presign scoped document file", "error", tracing.ErrorForTelemetry(r.Context(), signErr))
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "file_sign", "error", "presign_failed", parsedID.String(), "")
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to generate download URL")
 			return
 		}
 		if err != nil {
-			slog.ErrorContext(r.Context(), "get scoped document file", "error", tracing.ErrorForTelemetry(r.Context(), err))
+			slog.Log(r.Context(), failureLevel(r.Context(), err), "get scoped document file", "error", tracing.ErrorForTelemetry(r.Context(), err))
 			recordSecurityAuditBestEffort(r.Context(), opts.audit, &subject, nil, "file_sign", "error", "file_lookup_failed", parsedID.String(), "")
 			writeJSONError(r.Context(), w, http.StatusInternalServerError, "internal", "failed to look up document")
 			return
