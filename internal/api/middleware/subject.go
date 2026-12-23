@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	// subjectAuditTimeout limits the audit record of one denial.
+	// subjectAuditTimeout limits how long a caller waits for the audit record of
+	// one denial.
 	subjectAuditTimeout = 2 * time.Second
-	// failedLookupTimeout limits a failed principal lookup and its audit record
-	// together, because a database that did not answer the lookup rarely stores
-	// the record and the caller is still waiting.
+	// failedLookupTimeout limits how long a caller waits for a failed principal
+	// lookup and its audit record together, because a database that did not
+	// answer the lookup rarely stores the record soon.
 	failedLookupTimeout = gateReadTimeout + 500*time.Millisecond
 )
 
@@ -154,26 +155,21 @@ func recordSubjectAudit(ctx context.Context, auditor domain.SecurityAuditRecorde
 	recordSubjectAuditWithin(ctx, subjectAuditTimeout, auditor, tenantID, principalID, outcome, reason)
 }
 
-func recordSubjectAuditWithin(ctx context.Context, timeout time.Duration, auditor domain.SecurityAuditRecorder, tenantID, principalID, outcome, reason string) {
-	if auditor == nil {
-		return
-	}
-	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	defer cancel()
+// recordSubjectAuditWithin lets the caller wait for the record for at most wait.
+func recordSubjectAuditWithin(ctx context.Context, wait time.Duration, auditor domain.SecurityAuditRecorder, tenantID, principalID, outcome, reason string) {
 	const action = "subject_auth"
-	err := auditor.RecordSecurityAudit(auditCtx, domain.SecurityAuditEvent{
+	RecordRefusal(ctx, auditor, domain.SecurityAuditEvent{
 		TenantID:    tenantID,
 		PrincipalID: principalID,
 		Action:      action,
 		Outcome:     outcome,
 		Reason:      reason,
-	})
-	if err != nil {
+	}, wait, func(err error) {
 		// The store's error can quote the values it failed to insert.
 		redacted := tracing.WithRedactIdentifiers(ctx, true)
 		slog.WarnContext(redacted, "record security audit event", "action", action, "outcome", outcome, "reason", reason,
 			"error", tracing.ErrorForTelemetry(redacted, err))
-	}
+	})
 }
 
 func bearerToken(values []string) string {

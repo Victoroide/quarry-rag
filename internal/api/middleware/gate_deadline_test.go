@@ -26,6 +26,8 @@ const (
 	// slowWork outlasts the gate limit and stays below the 10 seconds that
 	// ingestion has for its own write.
 	slowWork = 8 * time.Second
+	// recordsEnd outlasts a record that is finished after its answer.
+	recordsEnd = 20 * time.Second
 )
 
 // hungStore accepts every call and never answers, like a paused database.
@@ -92,6 +94,7 @@ func TestDataRoutesAnswerWhileTheDatabaseHangs(t *testing.T) {
 						require.JSONEq(t, tc.body, rec.Body.String())
 						require.Equal(t, tc.retryAfter, rec.Result().Header.Get("Retry-After"))
 						require.Equal(t, "private, no-store", rec.Result().Header.Get("Cache-Control"))
+						time.Sleep(recordsEnd)
 					})
 					require.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
 					require.Contains(t, logs.String(), tc.warning)
@@ -114,7 +117,7 @@ func TestDataRoutesReportACredentialThatExpiresInTheModeRead(t *testing.T) {
 						Config:     &config.Config{AuthzMode: config.AuthzModeGrants, ServiceToken: serviceToken},
 						ChunkStore: store, VectorStore: memory.NewFakeVectorStore(),
 						SubjectVerifier: verifier, SubjectResolver: principals{},
-						// The record waits for its own limit, as it does while the database hangs.
+						// The record ends at its own limit, as it does while the database hangs.
 						AuditRecorder: auditFunc(func(ctx context.Context, event domain.SecurityAuditEvent) error {
 							events = append(events, event)
 							<-ctx.Done()
@@ -125,6 +128,7 @@ func TestDataRoutesReportACredentialThatExpiresInTheModeRead(t *testing.T) {
 					rec := send(t, router, op, serviceToken, bearer)
 					require.GreaterOrEqual(t, time.Since(start), lifetime)
 					require.Less(t, time.Since(start), answerLimit, "the read and the record share one limit")
+					synctest.Wait()
 					require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 					require.JSONEq(t, `{"error":"unauthorized","message":"invalid or missing credentials"}`, rec.Body.String())
 					require.Equal(t, "private, no-store", rec.Result().Header.Get("Cache-Control"))
@@ -132,6 +136,7 @@ func TestDataRoutesReportACredentialThatExpiresInTheModeRead(t *testing.T) {
 					require.Equal(t, domain.SecurityAuditEvent{TenantID: events[0].TenantID, PrincipalID: events[0].PrincipalID,
 						Action: "subject_auth", Outcome: "deny", Reason: "credential_expired"}, events[0])
 					require.NotEmpty(t, events[0].PrincipalID)
+					time.Sleep(recordsEnd)
 				})
 			})
 		}
@@ -184,19 +189,10 @@ func TestTokenThatExpiresWhileTheDatabaseHangsIsRefused(t *testing.T) {
 				require.LessOrEqual(t, elapsed, lifetime+2*time.Second, "the lookup ends with the token, before the audit record")
 				require.Equal(t, http.StatusUnauthorized, rec.Code)
 				require.JSONEq(t, `{"error":"unauthorized","message":"invalid or missing credentials"}`, rec.Body.String())
+				time.Sleep(recordsEnd)
 			})
 		})
 	}
-}
-
-// auditWait measures how long the gate lets the audit trail take.
-type auditWait struct{ waited *time.Duration }
-
-func (a auditWait) RecordSecurityAudit(ctx context.Context, _ domain.SecurityAuditEvent) error {
-	start := time.Now()
-	<-ctx.Done()
-	*a.waited = time.Since(start)
-	return ctx.Err()
 }
 
 // lookupAfter answers the principal lookup after a delay.
@@ -211,28 +207,44 @@ func (l lookupAfter) ResolvePrincipal(context.Context, string, string) (domain.P
 	return domain.Principal{}, l.found, l.err
 }
 
-func TestAuditOfARefusalKeepsItsTimeUnlessTheLookupUsedIt(t *testing.T) {
+func TestARefusalWaitsForItsRecordUnlessTheLookupUsedTheTime(t *testing.T) {
+	const slowLookup = 4900 * time.Millisecond
 	for _, tc := range []struct {
 		name   string
 		lookup middleware.SubjectResolver
 		status int
 		want   time.Duration
 	}{
-		{"unknown principal, slow lookup", lookupAfter{delay: 4900 * time.Millisecond}, http.StatusForbidden, 2 * time.Second},
+		{"unknown principal, slow lookup", lookupAfter{delay: slowLookup}, http.StatusForbidden, slowLookup + 2*time.Second},
 		{"lookup fails at once", lookupAfter{err: errOutage}, http.StatusServiceUnavailable, 2 * time.Second},
-		{"lookup runs out of time", hungStore{}, http.StatusServiceUnavailable, 500 * time.Millisecond},
+		{"lookup runs out of time", hungStore{}, http.StatusServiceUnavailable, gateLimit + 500*time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			captureWarnings(t)
+			logs := captureWarnings(t)
 			synctest.Test(t, func(t *testing.T) {
 				verifier, bearer := subjectCredential(t, 2*time.Minute)
-				var waited time.Duration
-				gate := middleware.RequireSubjectWithAudit([]string{serviceToken}, verifier, tc.lookup, auditWait{&waited},
+				answered := make(chan struct{})
+				stored := false
+				gate := middleware.RequireSubjectWithAudit([]string{serviceToken}, verifier, tc.lookup,
+					auditFunc(func(ctx context.Context, _ domain.SecurityAuditEvent) error {
+						select {
+						case <-answered:
+							stored = true
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}),
 					func(http.ResponseWriter, *http.Request) { t.Error("a request passed the gate") })
+				start := time.Now()
 				rec := send(t, gate, operation{http.MethodGet, "/documents"}, serviceToken, bearer)
 				require.Equal(t, tc.status, rec.Code)
-				require.Equal(t, tc.want, waited)
+				require.Equal(t, tc.want, time.Since(start))
+				close(answered)
+				synctest.Wait()
+				require.True(t, stored, "the record is stored after the answer")
 			})
+			require.Empty(t, logs.String(), "a stored record needs no warning")
 		})
 	}
 }

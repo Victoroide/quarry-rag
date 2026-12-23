@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
@@ -138,10 +139,21 @@ func grantActivationError(err error) error {
 	return errors.New("grants activation interrupted before confirmation")
 }
 
+// auditStatementLimit bounds how long one audit statement holds a connection.
+// A caller can wait longer than this for the connection itself.
+const auditStatementLimit = 2 * time.Second
+
 // RecordSecurityAudit persists a bounded security audit event using the
 // owner-defined audit entry point.
 func (c *Client) RecordSecurityAudit(ctx context.Context, event domain.SecurityAuditEvent) error {
-	return recordSecurityAuditTx(ctx, c.Pool, event)
+	conn, err := c.Pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("postgres: record security audit: %w", err)
+	}
+	defer conn.Release()
+	statementCtx, cancel := context.WithTimeout(ctx, auditStatementLimit)
+	defer cancel()
+	return recordSecurityAuditTx(statementCtx, conn, event)
 }
 
 type auditExecer interface {

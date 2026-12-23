@@ -465,7 +465,7 @@ The `legacy` generation is the target that existed before generations: the `chun
 3. Stop the hosted vector sweeper, if it runs, and wait up to 15 seconds for its pass; at the deadline, cancel it and release its lease under a detached 5-second context.
 4. Stop new worker claims, end visibility waits so documents complete, and wait up to 15 seconds for current jobs; at the deadline, cancel processing and release each lease under a detached 5-second context without consuming an attempt, leaving pending jobs in PostgreSQL.
 5. Close vector connections after workers stop.
-6. Close the PostgreSQL pool; another replica resumes pending work and expired leases recover work after abrupt process loss.
+6. Finish the audit records of refused requests that are still being stored, then close the PostgreSQL pool; another replica resumes pending work and expired leases recover work after abrupt process loss.
 7. Flush pending trace spans last with a 5-second deadline.
 
 ### Extraction Boundaries

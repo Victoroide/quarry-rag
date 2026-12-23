@@ -723,3 +723,22 @@ func TestCorpusModeAndSecurityAuditPrivilegesAndBlocking(t *testing.T) {
 	require.NoError(t, auditor.Pool.QueryRow(t.Context(), `SELECT count(*) FROM grant_catalog_security_audit`).Scan(&total))
 	require.GreaterOrEqual(t, total, 3)
 }
+
+// A locked audit table must not keep the connections of the pool for as long as
+// the callers of the record can wait.
+func TestSecurityAuditReturnsItsConnectionWhenTheTableIsLocked(t *testing.T) {
+	owner, serving, _ := restrictedDatabase(t)
+	tx, err := owner.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, tx.Rollback(t.Context())) }()
+	_, err = tx.Exec(t.Context(), "LOCK TABLE grant_catalog_security_audit IN SHARE MODE")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	err = serving.RecordSecurityAudit(ctx, domain.SecurityAuditEvent{Action: "query", Outcome: "deny"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, ctx.Err(), "the record ends before its caller gives up")
+	require.Eventually(t, func() bool { return serving.Pool.Stat().AcquiredConns() == 0 },
+		5*time.Second, 10*time.Millisecond, "the record holds no connection")
+}
