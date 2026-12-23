@@ -1954,6 +1954,7 @@ func TestCandidateCountSettingsNeverReachRanking(t *testing.T) {
 	require.True(t, strings.HasSuffix(initial, " auto"), "the count must have something to change: %s", initial)
 	early := strings.Replace(strings.Replace(initial, "on on on on", "off off off off", 1), "auto", "force_custom_plan", 1)
 	readable := domain.VectorFilter{Authorized: &domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}}
+	planned := strings.Replace(initial, "auto", "force_custom_plan", 1)
 	listed := readable
 	listed.DocumentIDs = []string{f.own, f.shared}
 	isCount := func(sql string) bool { return strings.HasPrefix(sql, "SELECT count(*) FROM (") }
@@ -1970,10 +1971,12 @@ func TestCandidateCountSettingsNeverReachRanking(t *testing.T) {
 		limit    int
 		strategy SearchStrategy
 		counting string
+		ranking  string
 	}{
-		{"exact", readable, 100, SearchStrategyExact, early},
-		{"index", readable, 1, SearchStrategyHNSW, early},
-		{"listed documents", listed, 100, SearchStrategyExact, initial},
+		{"exact", readable, 100, SearchStrategyExact, early, initial},
+		{"index", readable, 1, SearchStrategyHNSW, early, initial},
+		{"listed documents", listed, 100, SearchStrategyExact, planned, planned},
+		{"listed documents by index", listed, 1, SearchStrategyHNSW, planned, planned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vectors.exactScopeMax = tc.limit
@@ -1993,7 +1996,7 @@ func TestCandidateCountSettingsNeverReachRanking(t *testing.T) {
 				}
 			}
 			require.Equal(t, []string{tc.counting}, counts)
-			require.Equal(t, []string{initial}, rankings, "ranking keeps the server's settings")
+			require.Equal(t, []string{tc.ranking}, rankings, "only a list changes a setting of ranking")
 			unchanged(t)
 		})
 	}
@@ -2083,8 +2086,8 @@ func TestProbeSQLUsesTheReadableRelationAloneOnlyForReadableDocuments(t *testing
 		{"readable document list", domain.VectorFilter{Authorized: scope, DocumentIDs: []string{document}}, `SELECT count(*) FROM (
  SELECT 1
  FROM "chunk_vectors" v JOIN documents d ON d.id=v.document_id AND d.status='completed' JOIN grant_catalog_readable_documents g ON g.tenant_id=$2::uuid AND g.principal_id=$3::uuid
-  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id)` + candidateRestriction(1) + `
- WHERE TRUE AND v.document_id=ANY($1::uuid[])
+  AND g.document_id=d.id AND g.incarnation=COALESCE(d.incarnation,d.id) AND g.document_id=ANY($1::uuid[])
+ WHERE TRUE
  LIMIT $4
 ) s`, []any{[]string{document}, tenant, principal, 101}},
 		{"document set by label", domain.VectorFilter{Authorized: inSet, DocType: "guide"}, `SELECT count(*) FROM (
@@ -2333,7 +2336,8 @@ func TestListedDocumentSearchIsPlannedForItsOwnList(t *testing.T) {
 	require.NotContains(t, documentIDs(chunks), kept)
 }
 
-// Only a list of documents needs a plan of its own and a count that no setting asked for.
+// Only a list of documents without grants needs a count that no setting asked
+// for, and only a list needs a plan of its own.
 func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 	f := newRetrievalFixture(t)
 	set := f.createSet(t, f.owner, "unchanged", f.own)
@@ -2358,12 +2362,22 @@ func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 			require.False(t, report.ProbeAttempted)
 			query, _, ok := searchSQL("chunk_vectors", "[1,0,0]", 10, filter, false)
 			require.True(t, ok)
+			want := []string{"begin read only", `SET LOCAL hnsw.iterative_scan = strict_order`, query, "rollback"}
+			settings := initial
+			if filter.DocumentIDs != nil {
+				want = slices.Insert(want, 1, `SET LOCAL plan_cache_mode = force_custom_plan`)
+				settings = strings.Replace(initial, "auto", "force_custom_plan", 1)
+			}
 			var statements []string
 			for _, statement := range tracer.statements {
 				statements = append(statements, statement.sql)
-				require.Equal(t, initial, statement.settings, statement.sql)
+				if statement.sql == query {
+					require.Equal(t, settings, statement.settings)
+				}
 			}
-			require.Equal(t, []string{"begin read only", `SET LOCAL hnsw.iterative_scan = strict_order`, query, "rollback"}, statements)
+			require.Equal(t, want, statements)
+			_, after := session()
+			require.Equal(t, initial, after)
 		})
 	}
 }

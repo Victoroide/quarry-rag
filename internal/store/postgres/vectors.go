@@ -509,6 +509,12 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 
+	if filter.DocumentIDs != nil {
+		// One plan reused for every list reads the grants several times slower.
+		if err = forceCustomPlan(ctx, tx); err != nil {
+			return finishVectorSearch(ctx, report, nil, err)
+		}
+	}
 	if useProbe {
 		report.ProbeAttempted = true
 		candidates, countErr := s.countCandidates(ctx, tx, filter)
@@ -604,7 +610,7 @@ func (s *VectorStore) countCandidates(ctx context.Context, tx pgx.Tx, filter dom
 	}
 	// The best plan depends on how much the principal reads and how rare the
 	// labels are. A generic plan cached after large counts slows small ones.
-	_, err = savepoint.Exec(ctx, `SET LOCAL plan_cache_mode = force_custom_plan`)
+	err = forceCustomPlan(ctx, savepoint)
 	if err != nil {
 		return 0, err
 	}
@@ -619,6 +625,13 @@ func (s *VectorStore) countCandidates(ctx context.Context, tx pgx.Tx, filter dom
 		return 0, fmt.Errorf("restore planner settings: %w", err)
 	}
 	return candidates, nil
+}
+
+// forceCustomPlan plans the later statements of tx for their own arguments. The
+// server would otherwise reuse one plan for all of them after a few executions.
+func forceCustomPlan(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SET LOCAL plan_cache_mode = force_custom_plan`)
+	return err
 }
 
 func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]domain.ScoredChunk, error) {
@@ -747,7 +760,8 @@ func appendLabelPredicates(args []any, filter domain.VectorFilter, documents str
 }
 
 // appendFilterPredicates also reports the position of the document allowlist
-// argument, or zero without one, for authorizedJoin.
+// argument, or zero without one. With grants the caller must pass it on to
+// authorizedJoin, because the predicates then do not hold the list.
 func appendFilterPredicates(args []any, filter domain.VectorFilter, matchDocumentLabels bool) (predicates string, nextArgs []any, documents int, matches bool) {
 	labeled := ""
 	if matchDocumentLabels {
