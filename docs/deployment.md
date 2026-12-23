@@ -715,6 +715,24 @@ Resolve any name conflict or incompatible definition before enabling exact searc
 
 Changing only the chat model reuses existing vectors when the embedding model and dimensions stay the same. Changing the embedding model, its revision or dimensions, or the vector store moves the corpus to a new vector generation staged beside the live target while keeping every document and chunk identity, allowlist, citation and fingerprint valid. Configuration changes alone never copy completed documents; replicas sharing an ingestion queue must use the same vector store and embedding model. Use [`make reindex`](development.md#vector-reindex-scriptsreindex) in the order below.
 
+#### Check at the start
+
+Vectors of two embedding models cannot be compared, even if they have the same length. Before a server opens its port or processes a document, it embeds up to five stored chunks again and compares the results with the stored vectors. The text of these chunks goes to the configured embedding provider at each start. The name and address of the model do not matter.
+
+| Similarity of the samples | Reaction |
+|---|---|
+| All at least 0.9 | One info line |
+| All below 0.5 | The server does not start and exits with status 1: another model wrote the vectors |
+| Some below 0.5 | Start with a warning: vectors of two models are mixed |
+| Otherwise | Start with a warning: another version of the model, or a strong quantization |
+| No result within 10 seconds | Start with a warning, then a new attempt every 30 seconds until there is one |
+
+- **After a refusal**: Configure the model that wrote the vectors, or follow the [reindex procedure](#reindex-procedure). In a rolling change the new servers stop and the old ones keep answering. A restart policy repeats the start, and each one sends up to five chunks to the provider again.
+- **To start at once**: Set `EMBEDDING_MODEL_CHECK=false`, for example when the old model no longer exists. Search then does not find the old documents reliably, and new documents get vectors of the configured model next to the old ones. Reindex soon, then remove the setting, because without the check no later change of the model is noticed.
+- **No result**: The model server gave no vector, or the samples that it answered all differ and the others got no answer, for example at a rate limit.
+- **Late result**: If a later attempt finds another model, the running server finishes its open requests and stops with the same message and status 1. Documents uploaded before that attempt can hold vectors of the wrong model. Upload them again after the correction.
+- **Not checked**: An empty vector store, offline mode, and a Pinecone index that cannot list its keys, which logs one warning. A model that is exchanged while the server runs is noticed at the next start.
+
 #### Preconditions
 
 - **Migration 016 and live binding**: Run a release with migration 016 on every replica and worker first; earlier releases ignore the writer freeze and active-generation pin. Start a replica with the live configuration to bind the physical legacy target before running reindex.
