@@ -527,14 +527,29 @@ Run `go run ./scripts/citationsupport -input /path/to/calibration.json` and publ
 
 Moves completed documents to a new vector generation without changing document or chunk identities. PostgreSQL remains the source of truth: the command reads documents, chunks, document types and collections and never writes `documents`, `chunks`, `document_fingerprints` or `ingest_jobs`. Follow [Changing Models or Vector Stores](deployment.md#changing-models-or-vector-stores) for the rollout procedure and [vector reindex database privileges](deployment.md#vector-reindex-database-privileges) for non-owner maintenance logins.
 
-Configure the live deployment's `DATABASE_URL`, `VECTOR_STORE`, `VECTOR_GENERATION` and Pinecone settings for the source, plus the target embedding provider when staging with model calls. The database must already have migration 016 and an active target binding. Without `-apply`, every mode only reads. Output is JSON on stdout with nonzero exit on error; on Unix, a closed output pipe logs a write error to stderr and exits `1` instead of dying on SIGPIPE.
+One environment is enough for a change of the embedding model: `VECTOR_STORE`, `VECTOR_GENERATION` and `PINECONE_INDEX_NAME` name the live index until the servers switch, and the embedding settings name the new model. [Settings per command](#settings-per-command) lists the exceptions. The database must already have migration 016 and an active target binding. Without `-apply`, every mode only reads. Output is JSON on stdout with nonzero exit on error; on Unix, a closed output pipe logs a write error to stderr and exits `1` instead of dying on SIGPIPE.
 
 If a later step fails after `-freeze -apply`, `-thaw -apply` or `-verify -apply` changed state, stderr gives the error and names the freeze, thaw, or revoked/recorded approval. When the report cannot be written, stderr also names staging progress (`next_after`, `next_prune_after`), an attestation or an activation.
 
 ```sh
 make reindex ARGS="-generation g2 -profile profile.json"
 make reindex ARGS="-generation g2 -profile profile.json -apply -max-embed-calls 50000"
+make reindex ARGS="-generation g2 -verify -sample-size 50 -max-embed-calls 100 -min-recall 0.5 -max-p95 2s"
 ```
+
+#### Settings per command
+
+| Command | Reads the vector length from | Embedding settings to configure |
+|---|---|---|
+| Inventory | `-profile` | Either; the text settings must match the profile |
+| Staging with `-apply` | `-profile` | New model if it may call one; the text settings must match the profile |
+| `-verify` | Recorded profile and the live index | New model, with the text settings of the profile; live model only without `-max-embed-calls` for an unknown source |
+| `-activate`, `-thaw` | Nothing | Either |
+| `-attest-source` | `-profile`, which must equal the settings | Live model |
+| `-check-active` | Recorded profile, otherwise `EMBEDDING_DIMENSIONS` | Live model if no profile is recorded |
+| `-settle-writers`, `-freeze` | `EMBEDDING_DIMENSIONS`, only with Pinecone and no recorded profile | Live model in that case |
+
+`-freeze` first settles the writer journal. If the settings do not fit there, the freeze still succeeds.
 
 #### Target
 
@@ -556,6 +571,8 @@ A PostgreSQL target uses `chunk_vectors_<generation>`. Pinecone needs `-target-s
 `extraction_chunk_version` has the form `<EXTRACTION_CHUNK_VERSION>/size=<CHUNK_TOKEN_SIZE>/overlap=<CHUNK_OVERLAP>/ocr=<OCR_PROVIDER>/doc=<mask>/docx=<mask>`, appending an `/input=` fingerprint of limits and tokenizer when an embedding input profile is configured. Inventory reports the expected identity on mismatch; a known profile with different text settings requires separate re-extraction from original files.
 
 Story masks sum the selected values: for DOC, footnotes = 1, endnotes = 2, headers = 4, footers = 8 and comments = 16 (body is always included and adds 0; default mask `0`); for DOCX, body = 1, footnotes = 2, endnotes = 4, headers = 8, footers = 16 and comments = 32 (default mask `7`).
+
+A reindex keeps the stored chunks and does not cut documents again, whatever size the profile declares. In inventory, `chunk_sizes` shows the declared size, the largest stored chunk and, as `above_declared`, the number of chunks above the declared size, which another `CHUNK_TOKEN_SIZE` must have cut. This blocks nothing, because a corpus can hold chunks of several sizes. A declared size that is too large cannot be noticed.
 
 #### Modes
 
@@ -586,13 +603,13 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 | `-max-bytes` | `128 MiB` | Positive maximum stored chunk text bytes loaded into the command. |
 | `-max-chunks` | `100000` | Positive maximum chunks loaded, written or key-scanned per run. |
 | `-max-documents` | `1000` | Positive maximum documents scanned per run (including current checkpoints) and orphan cleanup limit. |
-| `-max-embed-calls` | `0` | Nonnegative maximum embedding provider calls; `0` forbids them. |
+| `-max-embed-calls` | `0` | Maximum embedding provider calls of staging or `-verify`; `0` forbids them. With `-verify`, at least `-sample-size`. |
 | `-max-p95` | none | Positive maximum 95th-percentile target query latency; required for `-verify`. |
 | `-min-recall` | none | Minimum mean overlap with the current target's results (above `0`, at most `1`); required for `-verify`. |
 | `-page` | `100` | Documents per source page, `1` to `1000`. |
 | `-profile` | none | Path to JSON embedding profile of target (or source with `-attest-source`). |
 | `-prune-after` | none | Continue frozen rollback target-key scan from `next_prune_after`; staging with `-apply` only. |
-| `-query-fixtures` | none | Path to JSON query vector fixtures for different spaces or unattested source; `-verify` only. |
+| `-query-fixtures` | none | Path to JSON query vectors from an independent source; `-verify` only and not together with `-max-embed-calls`. |
 | `-quiesce` | `60s` | Settling wait after freeze before activation; at least 60 seconds. |
 | `-sample-size` | none | Deterministic matched-query sample count, `1` to `100000`; required for `-verify`. |
 | `-scope-documents` | `5` | Positive total documents per matched query's allowed scope (chunk's document plus others of its collection). |
@@ -645,16 +662,23 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 It then runs matched queries for a deterministic sample of `-sample-size` stored chunks using vectors independent of the staged records, scoped to the chunk's document plus up to `-scope-documents` minus one others of its collection (`-scope-documents` total), comparing the top `-top-k` results without ever sending an unscoped query. Passing requires 100% key and profile coverage, zero out-of-scope records or query results, declared `-min-recall` and `-max-p95`, and a full sample. Targets that cannot list keys (such as pod-based Pinecone indexes) cannot pass. Wait for hosted write convergence before verifying; the report lists every failure.
 
 - **Queries as the owner**: On Pinecone, each sampled chunk of an assigned document is also queried as its owner would in grants mode, with the tenant, the document and its current incarnation. Verification fails if one of these queries finds nothing. `sample.owner_queries` counts them and `sample.owner_queries_without_hits` the ones without a result.
-- **Same embedding space**: Uses a current-target vector on both stores with the same source identity checks as staging: fetched records must match canonical document, logical chunk, position, text, active revision, supplied incarnation (and separate hosted incarnation stamp when required), nonempty tenant and hosted tagged revision/attempt/tenant. Malformed tenant labels are rejected. Bare and manifested records may keep historical empty labels. Rejected seeds skip without querying, leaving an incomplete sample that fails.
+- **Origin of the queries**: `sample.query_vectors` is `stored`, `computed` or `fixtures`, and `sample.embedding_calls` counts the calls to the model. The query for the current target is always the stored vector of the chunk there, except with fixtures.
+- **Same embedding space** (`stored`): Uses a current-target vector on both stores with the same source identity checks as staging: fetched records must match canonical document, logical chunk, position, text, active revision, supplied incarnation (and separate hosted incarnation stamp when required), nonempty tenant and hosted tagged revision/attempt/tenant. Malformed tenant labels are rejected. Bare and manifested records may keep historical empty labels. Rejected seeds skip without querying, leaving an incomplete sample that fails.
 - **Chunks without a baseline**: `sample.skipped_chunks` names up to 20 sampled chunks that could not be compared, with their documents.
-- **Different space or unattested legacy target**: Run `-verify` without `-apply` to obtain `sample.chunk_ids`, `sample.source_profile_hash` and `profile_hash`. For an unknown legacy profile, run with live replicas' serving encoder settings (exact model revision and effective text settings); `sample.source_profile_query_only` marks a query-encoder hash while baseline still queries the bound live target and checkpoints must show all vectors recomputed.
-- **Query fixtures**: Embed each selected chunk's stored text independently with source query and target encoders into a JSON file passed to `-query-fixtures` (bounded by `-max-bytes`, no provider calls) containing `source_profile_hash`, `target_profile_hash` and `queries` keyed by chunk ID (`text_sha256` lowercase hex SHA-256 of stored text, numeric `source` and `target` embeddings). Regenerate fixtures if catch-up changes the sample.
+- **Another or an unknown model** (`computed`): Pass `-max-embed-calls`. The command sends the text of the sampled chunks to the configured model, which must match the recorded target profile, and queries the target with these new vectors. It never queries the target with its own vectors, because that would compare it with itself. For an unknown source, `sample.source_profile_query_only` is `true` and checkpoints must show all vectors recomputed.
+- **Rate limits**: Verification waits as staging does. Each refused request counts as a call, so allow more calls than `-sample-size` for a provider with a limit.
+- **Wrong model in the target**: With computed queries, verification also compares each new vector with the staged one. If their similarity is below 0.9, another model wrote the staged vector, and verification fails whatever `-min-recall` says.
+- **What the sample cannot show**: It can miss a few vectors of another model. A sample of 50 chunks finds a share of 6% in 95 of 100 cases, a sample of 300 a share of 1%. If a wrong model answers during staging and verification alike, only a fixture file with vectors from another source can show it. Two models rank differently, so choose `-min-recall` lower than for the same model.
+- **Short documents**: Recall says something only if the documents of a query hold more chunks than `-top-k`. Otherwise both indexes return all of them, and every model reaches a recall of 1. Raise `-scope-documents` then.
+- **Preview for a fixture file**: `-verify` with neither `-max-embed-calls` nor `-query-fixtures` fails, but without `-apply` it reports the `sample.chunk_ids`, `sample.source_profile_hash` and `profile_hash` that such a file needs. For an unknown source, run it and the verification with the file under the exact embedding and text settings of the live servers.
+- **Query fixtures** (`fixtures`): Embed each selected chunk's stored text independently with source query and target encoders into a JSON file passed to `-query-fixtures` (bounded by `-max-bytes`, no provider calls) containing `source_profile_hash`, `target_profile_hash` and `queries` keyed by chunk ID (`text_sha256` lowercase hex SHA-256 of stored text, numeric `source` and `target` embeddings). Regenerate fixtures if catch-up changes the sample.
 
 #### Freeze and activation
 
 - **`-freeze -apply -generation g2`**: Drains admitted work at admission, claim, deletion and maintenance barriers before recording the freeze, then waits until `-quiesce` has passed since the freeze and since the end of every job lease, and no uncommitted job change or open deletion receipt remains.
 - **Open deletion receipts**: Inventory, `-freeze -apply` timeouts, `-activate` previews and activation errors list up to 20 document IDs (`open_deletion_ids`, with `+<N> more` if truncated; inventory does not block live staging). See [Changing Models or Vector Stores](deployment.md#changing-models-or-vector-stores) for open deletion recovery.
-- **Applied verification**: Runs read-only checks and opens both targets first (failures preserve prior approval), then revokes prior approval before scanning. If a revoke or approval commit reply is lost, the command warns the change may have taken effect. Check `target.state` via inventory. Approval needs usable scoped baseline results per sampled query and a complete scan and sample under the same freeze. Rerun `-verify -apply` with the updated CLI under the same freeze if an earlier CLI recorded same-space approval.
+- **Applied verification**: Runs read-only checks, opens both targets and compares the configured model with the target profile first. A failure there preserves prior approval, which is revoked before the scan. The model is called after that, so a refused key or a limit costs the approval. Run `-verify` without `-apply` first, which sends the sample once more.
+- **Lost replies and approval**: If a revoke or approval commit reply is lost, the command warns the change may have taken effect. Check `target.state` via inventory. Approval needs usable scoped baseline results per sampled query and a complete scan and sample under the same freeze. Rerun `-verify -apply` with the updated CLI under the same freeze if an earlier CLI recorded same-space approval.
 - **Activation**: `-activate -apply` requires current approval and an unchanged digest of eligible documents and revisions. Traffic switches when replicas start with `VECTOR_GENERATION` set to the new generation.
 
 ### Language Evaluation (`scripts/langeval`)
