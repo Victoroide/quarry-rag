@@ -140,7 +140,7 @@ While an operator [freezes writers](deployment.md#changing-models-or-vector-stor
 
 #### Variant A: JSON Request
 
-- **Content-Type**: `application/json` (accepts standard parameters such as `charset=utf-8`)
+- **Content-Type**: `application/json`, following the [JSON body rules](#json-body-rules)
 - **Body Limit**: 8,097,152 bytes (six times the decoded-content limit for sixfold JSON escaping plus 2 MiB of metadata overhead)
 
 Request fields:
@@ -177,7 +177,7 @@ Error Status Codes:
 
 | Status | Error Category | Condition |
 |---|---|---|
-| `400 Bad Request` | `validation` | Invalid `content`, JSON syntax or structure, label, metadata, or non-empty `document_id` (details below) |
+| `400 Bad Request` | `validation` | Invalid `content`, JSON syntax, structure or text, label, metadata, or non-empty `document_id` (details below); body field in the address |
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
 | `403 Forbidden` | `forbidden` | Grants mode denies the principal (`access denied`) |
 | `404 Not Found` | `not_found` | In grants mode, `document_id` names no document the principal can address, including an unused UUID (`document not found`) |
@@ -210,6 +210,14 @@ curl -X POST localhost:8081/ingest \
   }'
 ```
 
+#### JSON body rules
+
+`POST /ingest`, `POST /query` and `POST /evaluation/fixtures` read a JSON body by the same rules:
+
+- **Text**: JSON is UTF-8. A string or field name with other bytes returns 400 with `<field> must be valid UTF-8`. For text inside `metadata`, the field is `metadata`. An escaped surrogate without its pair, such as `\ud83d` from a text cut inside an emoji, is read as `U+FFFD`.
+- **Content-Type**: Parameters such as `charset` have no effect. Text in another encoding is refused by its bytes.
+- **Query parameters**: A query parameter with the name of a body field returns 400 with `<field> must be sent in the JSON body`, even with an empty value. The name must be spelled as listed, and other query parameters are ignored.
+
 #### Variant B: Multipart Form Upload
 
 - **Content-Type**: `multipart/form-data`
@@ -223,7 +231,7 @@ Form fields:
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
 | `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
-| `metadata` | JSON object string | no | Optional metadata with JSON ingestion limits; duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
+| `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
 
@@ -239,7 +247,7 @@ Uploads are identified by content:
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 
-Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, replaces invalid encoding sequences, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file without any text with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
+Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, replaces invalid encoding sequences, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
 
 Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis) modes, plain-text PDF extraction (`PDF_LAYOUT_MODE=plain`) derives word and line breaks from text positions and does not reconstruct table structure or guarantee reading order in complex layouts. It includes the text of forms that a page draws and skips images, including inline images. A page that cannot be interpreted fails the whole upload with `unparseable`. Text in composite fonts without a Unicode map or a Unicode-based predefined encoding cannot be decoded and is left out; when that is all the text of a page, the server logs a warning with the number of such pages.
 
@@ -405,7 +413,7 @@ The [re-upload rule](#document-identity) also applies when `PDF_LAYOUT_MODE` cha
 Executes vector similarity search and returns a grounded answer or selected excerpts. Before routing or selecting evidence, PostgreSQL checks each hit against the current completed document, caller scope, chunk identity and text. New Pinecone and memory vectors carry the document incarnation at write time. Historical untagged hits are accepted only for a document version whose untagged state PostgreSQL had committed before searching. pgvector reads the incarnation with the score. The service rechecks the accepted incarnations before releasing evidence. Responses identify chunks by their logical IDs.
 
 - **Auth**: Required (`X-Service-Token`)
-- **Content-Type**: `application/json`
+- **Content-Type**: `application/json`, following the [JSON body rules](#json-body-rules)
 - **Body Limit**: 1 MiB (1,048,576 bytes)
 
 Request fields:
@@ -669,7 +677,7 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 
 | Status | Error Category | Cause | Retry |
 |---|---|---|---|
-| `400 Bad Request` | `validation` | Invalid query field, filter, JSON body or `document_set_id`; details below | Fix request; do not retry unchanged |
+| `400 Bad Request` | `validation` | Invalid query field, filter, JSON body or `document_set_id`, or body field in the address; details below | Fix request; do not retry unchanged |
 | `400 Bad Request` | `embedding_input_too_long` | Query exceeds the [embedding input profile](configuration.md#embedding-input-profiles) (skipped for an empty allowlist) | Shorten query; do not retry unchanged |
 | `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header | Fix credentials |
 | `403 Forbidden` | `forbidden` | Deployed answer policy disallows generated answers, or grants mode denies the principal (`access denied`) | Use `evidence` mode or change the policy; a denied principal needs access |
@@ -752,7 +760,7 @@ Response fields (200 OK):
 |---|---|---|
 | `count` | int | Number of documents returned in this response |
 | `documents` | array | Document summaries; always an array, including when empty |
-| `next_after` | string or null | Present for paginated responses; UUID of the last document examined when more can follow; otherwise null |
+| `next_after` | string or null | Present only when the request sets `limit`: UUID of the last document examined when more can follow, otherwise null |
 
 Use `next_after` as the next request's `after` value and keep the same `limit` and `collection`. Only a null `next_after` ends the listing: a page with `include_metadata` or `outdated_extraction` can hold fewer documents than `limit`, and a full final page may lead to one empty page. Each request reads the current inventory; concurrent ingestion and deletion can change later pages.
 

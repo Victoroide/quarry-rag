@@ -830,7 +830,7 @@ components:
           type: string
     IngestRequest:
       type: object
-      description: 'See [JSON ingestion](api.md#variant-a-json-request).'
+      description: 'See [JSON ingestion](api.md#variant-a-json-request) and the [JSON body rules](api.md#json-body-rules).'
       additionalProperties: false
       required: [content]
       properties:
@@ -879,7 +879,7 @@ components:
           type: string
     QueryRequest:
       type: object
-      description: 'See [POST /query](api.md#post-query).'
+      description: 'See [POST /query](api.md#post-query) and the [JSON body rules](api.md#json-body-rules).'
       additionalProperties: false
       required: [query]
       properties:

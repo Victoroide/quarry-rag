@@ -9,12 +9,16 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
+// isJSONRequest ignores the parameters of the type. JSON has no charset parameter,
+// and text in another encoding is refused by its bytes.
 func isJSONRequest(r *http.Request) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	return err == nil && mediaType == "application/json"
@@ -25,6 +29,18 @@ type fieldError struct{ message string }
 
 func (e fieldError) Error() string { return e.message }
 
+// errNotUTF8 refuses a string whose bytes a decoder would replace without a word.
+var errNotUTF8 = errors.New("must be valid UTF-8")
+
+// inField returns the refusal of a value, with the name of its field if its text
+// is not UTF-8.
+func inField(name string, err error) error {
+	if errors.Is(err, errNotUTF8) {
+		return fieldError{name + " " + errNotUTF8.Error()}
+	}
+	return err
+}
+
 // decodeJSON reads the body into dst, or writes the refusal and reports false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	return decodeAdmittedJSON(w, r, dst, limit, func(context.Context, int64) bool { return true })
@@ -34,7 +50,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bo
 // its values can take. An admit that reports false has written the response.
 func decodeAdmittedJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64, admit func(context.Context, int64) bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	values, err := readJSONObject(r.Body, dst)
+	var values jsonValues
+	err := fieldInAddress(r.URL.RawQuery, dst)
+	if err == nil {
+		values, err = readJSONObject(r.Body, dst)
+	}
 	// A refusal waits for the end of the body, so a client that is still sending
 	// can read it, and the size of the body is checked first.
 	if _, readErr := io.Copy(io.Discard, r.Body); readErr != nil {
@@ -135,6 +155,25 @@ func jsonTypeName(t reflect.Type) string {
 	return "a valid value"
 }
 
+// fieldInAddress refuses a query parameter with the name of a field of the struct
+// dst, whatever its value, so a caller learns that it had no effect. Proxies and
+// clients add parameters of their own, so any other text is ignored.
+func fieldInAddress(rawQuery string, dst any) error {
+	for parameter := range strings.SplitSeq(rawQuery, "&") {
+		escaped, _, _ := strings.Cut(parameter, "=")
+		name, err := url.QueryUnescape(escaped)
+		if err != nil {
+			continue
+		}
+		for field := range reflect.TypeOf(dst).Elem().Fields() {
+			if jsonName(field) == name {
+				return fieldError{name + " must be sent in the JSON body"}
+			}
+		}
+	}
+	return nil
+}
+
 // readJSONObject reads an object with the fields of the struct dst.
 func readJSONObject(body io.Reader, dst any) (values jsonValues, err error) {
 	source := newJSONReader(body)
@@ -169,7 +208,7 @@ func readJSONObject(body io.Reader, dst any) (values jsonValues, err error) {
 			source.stopKeeping()
 		}
 		if readErr := skipJSONValue(decoder); readErr != nil {
-			return readErr
+			return inField(jsonName(target.Field(index)), readErr)
 		}
 		if value.text = source.text; value.text == nil && !refused {
 			value.raw = source.keptValue(len(decoder.UnreadBuffer()))
@@ -177,7 +216,7 @@ func readJSONObject(body io.Reader, dst any) (values jsonValues, err error) {
 		values = append(values, value)
 		return nil
 	})
-	return values, err
+	return values, inField("a field name", err)
 }
 
 func jsonName(field reflect.StructField) string {
@@ -185,11 +224,32 @@ func jsonName(field reflect.StructField) string {
 	return name
 }
 
+// readJSONString returns the next string or field name as sent, and refuses bytes
+// that are not UTF-8. An escaped surrogate without its pair is valid JSON, which
+// clients send for text cut inside a character, so it becomes U+FFFD later.
+func readJSONString(decoder *jsontext.Decoder) (jsontext.Value, error) {
+	raw, err := decoder.ReadValue()
+	if err == nil && !utf8.Valid(raw) {
+		err = errNotUTF8
+	}
+	return raw, err
+}
+
 // skipJSONValue reads a value token by token and checks what encoding/json
-// checks in a token: its syntax and the range of a number.
+// checks in a token: its syntax and the range of a number. It also refuses text
+// that is not UTF-8, which encoding/json does not.
 func skipJSONValue(decoder *jsontext.Decoder) error {
 	depth := decoder.StackDepth()
 	for {
+		if decoder.PeekKind() == '"' {
+			if _, err := readJSONString(decoder); err != nil {
+				return err
+			}
+			if decoder.StackDepth() == depth {
+				return nil
+			}
+			continue
+		}
 		token, err := decoder.ReadToken()
 		if err != nil {
 			return err
@@ -220,10 +280,13 @@ func walkJSONObject(body io.Reader, names func(next bool), value func(decoder *j
 	names(true)
 	seen := make(map[string]bool)
 	for decoder.PeekKind() == '"' {
-		if token, err = decoder.ReadToken(); err != nil {
-			return err
+		raw, nameErr := readJSONString(decoder)
+		if nameErr != nil {
+			return nameErr
 		}
-		name := token.String()
+		// The name is valid, so an error only reports a replaced surrogate.
+		unquoted, _ := jsontext.AppendUnquote(nil, raw)
+		name := string(unquoted)
 		folded := foldJSONField(name)
 		if seen[folded] {
 			return fmt.Errorf("duplicate field %q", name)
