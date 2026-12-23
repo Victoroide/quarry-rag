@@ -24,6 +24,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
+	"github.com/Victoroide/quarry-rag/internal/mcphttp"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
@@ -76,6 +77,7 @@ type Fixture struct {
 	Admin, Operator, Auditor                             *pgstore.Client
 	Serving                                              [2]*pgstore.Client
 	Servers                                              [2]*httptest.Server
+	MCPServers                                           [2]*httptest.Server
 	Metrics                                              [2]*metrics.Service
 	OperatorLogin, ServiceToken, LegacyID                string
 	workers                                              [2]*worker.Worker
@@ -112,12 +114,7 @@ func New(t *testing.T, backend string, activateDeletion deletionActivator, setup
 	var err error
 	f.key, err = rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	jwks, err := json.Marshal(map[string]any{
-		"expires_at": time.Now().Add(time.Hour),
-		"keys":       []jose.JSONWebKey{{Key: f.key.Public(), KeyID: "fixture"}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(f.jwksPath, jwks, 0o600))
+	f.writeKey(t, f.key, "fixture")
 
 	tenantA, tenantB := uuid.NewString(), uuid.NewString()
 	f.Owner = f.actor(t, tenantA)
@@ -448,9 +445,32 @@ func (f *Fixture) startReplica(t *testing.T, cfg *config.Config, host string, s3
 		defer cancel()
 		require.NoError(t, deps.Worker.ShutdownContext(shutdown))
 	})
-	server := httptest.NewServer(api.NewRouter(deps))
+	router := api.NewRouter(deps)
+	endpoint, err := api.NewMCPHandler(deps, router, mcphttp.Options{Concurrency: 16, CallTimeout: 30 * time.Second})
+	require.NoError(t, err)
+	f.MCPServers[replica] = httptest.NewServer(endpoint)
+	t.Cleanup(f.MCPServers[replica].Close)
+	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	return server
+}
+
+// RemoveKey stops trusting the key that signed every credential.
+func (f *Fixture) RemoveKey(t *testing.T) {
+	t.Helper()
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	f.writeKey(t, other, "other")
+}
+
+func (f *Fixture) writeKey(t *testing.T, key *rsa.PrivateKey, id string) {
+	t.Helper()
+	jwks, err := json.Marshal(map[string]any{
+		"expires_at": time.Now().Add(time.Hour),
+		"keys":       []jose.JSONWebKey{{Key: key.Public(), KeyID: id}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(f.jwksPath, jwks, 0o600))
 }
 
 // MoveToPinecone stops both replicas, lets move fill and activate the hosted
@@ -484,6 +504,7 @@ func (f *Fixture) StopReplicas(t *testing.T) {
 	defer cancel()
 	for i, server := range f.Servers {
 		server.Close()
+		f.MCPServers[i].Close()
 		require.NoError(t, f.workers[i].ShutdownContext(ctx))
 	}
 }
