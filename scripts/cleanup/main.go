@@ -189,10 +189,16 @@ func parseReleaseCommand(args []string) (command, error) {
 }
 
 func run() error {
-	return runArgs(os.Args[1:], os.Stdout)
+	return runWith(os.Args[1:], os.Stdout, watchInterrupt)
 }
 
 func runArgs(args []string, stdout io.Writer) error {
+	return runWith(args, stdout, func() (context.Context, func()) { return context.Background(), func() {} })
+}
+
+// runWith runs one command. watch starts the observation of Ctrl-C for the
+// action that works through a list of documents.
+func runWith(args []string, stdout io.Writer, watch func() (context.Context, func())) error {
 	cmd, err := parseCommand(args)
 	if err != nil {
 		return err
@@ -223,7 +229,15 @@ func runArgs(args []string, stdout io.Writer) error {
 		return err
 	}
 	defer func() {
-		if closeErr := cleaner.Close(ctx); closeErr != nil {
+		closing := ctx
+		if cmd.action == actionDelete {
+			// A long list outlasts the limit of the setup, and the connections
+			// still have to be closed.
+			var stop context.CancelFunc
+			closing, stop = context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+			defer stop()
+		}
+		if closeErr := cleaner.Close(closing); closeErr != nil {
 			slog.Error("close document stores", "error", closeErr)
 		}
 	}()
@@ -262,17 +276,8 @@ func runArgs(args []string, stdout io.Writer) error {
 		}
 		return cleaner.ReleaseHeld(ctx, t.id, t.incarnation)
 	default:
-		for _, t := range cmd.targets {
-			var delErr error
-			if t.qualified {
-				delErr = cleaner.DeleteIncarnation(ctx, t.id, t.incarnation)
-			} else {
-				delErr = cleaner.Delete(ctx, t.id)
-			}
-			if delErr != nil {
-				return fmt.Errorf("delete %s: %w", t.id, delErr)
-			}
-		}
-		return nil
+		interrupt, release := watch()
+		defer release()
+		return deleteAll(interrupt, cleaner, cmd.targets, documentTimeout, stdout)
 	}
 }
