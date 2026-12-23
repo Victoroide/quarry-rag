@@ -898,6 +898,17 @@ components:
         collection:
           type: string
           description: 'Searches only this collection. Left out or empty, the search covers every collection.'
+        filter_metadata:
+          type: array
+          description: >-
+            Searches only documents whose stored metadata satisfies every condition. Left out, the search does not read
+            the metadata. The filter only narrows the search: it is not access control and does not replace
+            `allowed_document_ids`. Above 10,000 matching chunks the search can miss hits.
+            See [metadata filters](api.md#metadata-filters).
+          minItems: 1
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
         max_chunks:
           type: integer
           minimum: 0
@@ -924,6 +935,27 @@ components:
           type: string
           format: uuid
           description: 'Optional reference to a document set owned by the authenticated subject. Accepted only when `DOCUMENT_SETS_ENABLED` is true; see [document sets](api.md#document-sets).'
+    MetadataCondition:
+      type: object
+      description: 'See [metadata filters](api.md#metadata-filters).'
+      additionalProperties: false
+      required: [key, op, value]
+      properties:
+        key:
+          type: string
+          description: 'Name of a top-level metadata field, taken literally, with 1 to 256 bytes.'
+        op:
+          type: string
+          enum: [eq, in, gte, lte]
+        value:
+          type: [string, number, boolean, array]
+          description: >-
+            A string, number or boolean for `eq`, a list of 1 to 20 of them for `in`, and a string or number for
+            `gte` and `lte`. A string has at most 1,024 bytes.
+          minItems: 1
+          maxItems: 20
+          items:
+            type: [string, number, boolean]
     QueryResponse:
       type: object
       description: 'See [POST /query](api.md#post-query).'
@@ -951,6 +983,9 @@ components:
           minimum: 1
         early_exit:
           type: boolean
+        filter_matched:
+          type: boolean
+          description: 'Present only with `filter_metadata`. False when no document in scope satisfies the conditions.'
         stage_timings_ms:
           type: object
           additionalProperties:
@@ -1094,6 +1129,9 @@ components:
           type: integer
         context_chunks:
           type: integer
+        filter_matched:
+          type: boolean
+          description: 'As in the JSON answer.'
         scored_chunks:
           type: array
           items:

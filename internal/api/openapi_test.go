@@ -184,6 +184,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"IngestRequest":        reflect.TypeFor[handler.IngestRequest](),
 		"IngestResponse":       reflect.TypeFor[handler.IngestResponse](),
 		"QueryRequest":         reflect.TypeFor[handler.QueryRequest](),
+		"MetadataCondition":    reflect.TypeFor[domain.MetadataCondition](),
 		"QueryResponse":        reflect.TypeFor[handler.QueryResponse](),
 		"ScoredChunkResponse":  reflect.TypeFor[handler.ScoredChunkResponse](),
 		"QueryStreamContext":   reflect.TypeFor[handler.QueryStreamContext](),
@@ -345,6 +346,9 @@ func checkOpenAPIType(t *testing.T, schemas, schema map[string]any, typ reflect.
 		if typ.Elem().Kind() != reflect.Interface {
 			checkOpenAPIType(t, schemas, openAPIObject(t, schema["additionalProperties"]), typ.Elem())
 		}
+	case reflect.Interface:
+		require.IsType(t, []any{}, schema["type"], "a value of several types lists them")
+		return
 	case reflect.Slice:
 		want = "array"
 		checkOpenAPIType(t, schemas, openAPIObject(t, schema["items"]), typ.Elem())
@@ -666,6 +670,20 @@ func TestOpenAPIQueryScopeDescriptions(t *testing.T) {
 			require.Contains(t, openAPIObject(t, properties[field])["description"], term, field)
 		}
 	}
+}
+
+func TestOpenAPIMetadataFilterLimits(t *testing.T) {
+	schemas := openAPISchemas(t, readOpenAPI(t))
+	filter := openAPIObject(t, openAPIObject(t, openAPIObject(t, schemas["QueryRequest"])["properties"])["filter_metadata"])
+	require.EqualValues(t, 1, filter["minItems"])
+	require.EqualValues(t, domain.MaxMetadataConditions, filter["maxItems"])
+	require.Contains(t, filter["description"], "not access control")
+	condition := openAPIObject(t, openAPIObject(t, schemas["MetadataCondition"])["properties"])
+	require.Equal(t, []any{"eq", "in", "gte", "lte"}, openAPIObject(t, condition["op"])["enum"])
+	value := openAPIObject(t, condition["value"])
+	require.EqualValues(t, 1, value["minItems"])
+	require.EqualValues(t, domain.MaxMetadataValues, value["maxItems"])
+	require.Contains(t, openAPIObject(t, condition["key"])["description"], strconv.Itoa(domain.MaxMetadataKeyBytes))
 }
 
 func TestOpenAPIDocumentIncarnationSelectors(t *testing.T) {

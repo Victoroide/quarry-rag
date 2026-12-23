@@ -335,6 +335,11 @@ func randomBody(rng *sequence) []byte {
 			return pick(`"2f1d45e9-1111-4444-8888-abcdef123456"`, `""`, "null", value(0))
 		case "allowed_document_ids":
 			return pick(`["2f1d45e9-1111-4444-8888-abcdef123456"]`, "[]", "null", `[`+text()+`]`, value(0))
+		case "filter_metadata":
+			condition := func() string {
+				return `{"key":` + pick(`"a"`, `"\u0061"`, text(), value(2)) + `,"op":` + pick(`"eq"`, `"in"`, `"gte"`, `"ne"`, value(2)) + `,"value":` + pick(number(), `"b"`, `["b",1]`, value(2)) + pick("}", "}", "}", `,"key":"b"}`, `,"or":1}`)
+			}
+			return pick("["+condition()+"]", "["+condition()+","+condition()+"]", "[]", "null", value(0))
 		case "max_chunks":
 			return pick("3", "0", number(), value(0))
 		case "include_citations", "preserve_code", "include_file_name":
@@ -346,7 +351,7 @@ func randomBody(rng *sequence) []byte {
 	}
 	names := []string{"content", "document_id", "metadata", "doc_type", "collection"}
 	if rng.IntN(2) == 0 {
-		names = []string{"query", "mode", "answer_mode", "filter_doc_type", "max_chunks", "include_citations", "preserve_code", "include_file_name", "allowed_document_ids", "collection", "document_set_id"}
+		names = []string{"query", "mode", "answer_mode", "filter_doc_type", "max_chunks", "include_citations", "preserve_code", "include_file_name", "allowed_document_ids", "collection", "filter_metadata", "document_set_id"}
 	}
 	for i := range names {
 		j := i + rng.IntN(len(names)-i)

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Victoroide/quarry-rag/internal/domain"
 )
 
 // isJSONRequest ignores the parameters of the type. JSON has no charset parameter,
@@ -96,6 +98,7 @@ type jsonValue struct {
 	field int
 	text  *string
 	raw   []byte
+	fewer bool // raw has fewer digits than the body
 }
 
 type jsonValues []jsonValue
@@ -126,6 +129,9 @@ func (values jsonValues) decode(dst any) error {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
 			err = fieldError{jsonName(target.Type().Field(value.field)) + " must be " + jsonTypeName(field.Type())}
+		}
+		if _, compared := field.Interface().(metadataFilter); err == nil && compared && value.fewer {
+			err = fieldError{metadataFilterDigits}
 		}
 		if first == nil {
 			first = err
@@ -207,11 +213,22 @@ func readJSONObject(body io.Reader, dst any) (values jsonValues, err error) {
 			value.raw = []byte{byte(kind), byte(kind) + 2}
 			source.stopKeeping()
 		}
-		if readErr := skipJSONValue(decoder); readErr != nil {
+		tooMany := false
+		var readErr error
+		if target.Field(index).Type == reflect.TypeFor[metadataFilter]() && kind == '[' {
+			tooMany, readErr = skipJSONList(decoder, domain.MaxMetadataConditions, source.stopKeeping)
+		} else {
+			readErr = skipJSONValue(decoder)
+		}
+		if readErr != nil {
 			return inField(jsonName(target.Field(index)), readErr)
+		}
+		if tooMany {
+			value.raw, refused = tooManyConditions, true
 		}
 		if value.text = source.text; value.text == nil && !refused {
 			value.raw = source.keptValue(len(decoder.UnreadBuffer()))
+			value.fewer = source.fewer
 		}
 		values = append(values, value)
 		return nil
@@ -263,6 +280,25 @@ func skipJSONValue(decoder *jsontext.Decoder) error {
 			return nil
 		}
 	}
+}
+
+// skipJSONList reads an array as skipJSONValue does. It calls exceeded once if the
+// array has more than limit elements, and reports that.
+func skipJSONList(decoder *jsontext.Decoder, limit int, exceeded func()) (more bool, err error) {
+	if _, err = decoder.ReadToken(); err != nil {
+		return false, err
+	}
+	for n := 0; decoder.PeekKind() != ']'; n++ {
+		if n == limit {
+			more = true
+			exceeded()
+		}
+		if readErr := skipJSONValue(decoder); readErr != nil {
+			return more, readErr
+		}
+	}
+	_, err = decoder.ReadToken()
+	return more, err
 }
 
 // walkJSONObject calls value for each field of an object, with its name as sent
