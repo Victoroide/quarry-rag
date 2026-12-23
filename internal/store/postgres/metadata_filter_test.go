@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,30 +17,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMetadataPath(t *testing.T) {
+func TestMetadataPredicate(t *testing.T) {
+	const path, list = " AND d.metadata @? $3::jsonpath", " AND jsonb_path_query_array(d.metadata, $3::jsonpath, $4::jsonb) @> 'true'"
 	for _, tc := range []struct {
 		name string
 		in   domain.MetadataCondition
-		want string
+		sql  string
+		args []any
 	}{
-		{"text", domain.MetadataCondition{Key: "department", Op: domain.MetadataEqual, Value: "legal"}, `$."department" ? (@ == "legal")`},
-		{"number", domain.MetadataCondition{Key: "year", Op: domain.MetadataAtLeast, Value: json.Number("2024.0")}, `$."year" ? (@ >= 2024.0)`},
-		{"upper bound", domain.MetadataCondition{Key: "date", Op: domain.MetadataAtMost, Value: "2024-03-01"}, `$."date" ? (@ <= "2024-03-01")`},
-		{"list", domain.MetadataCondition{Key: "a.b", Op: domain.MetadataIn, Value: []any{"x", json.Number("-1"), true}}, `$."a.b" ? (@ == "x" || @ == -1 || @ == true)`},
-		{"quotes", domain.MetadataCondition{Key: `a" ? (true) \`, Op: domain.MetadataEqual, Value: "\") || (1 == 1\n\u2028<"}, `$."a\" ? (true) \\" ? (@ == "\") || (1 == 1\n\u2028\u003c")`},
-		{"unknown operator", domain.MetadataCondition{Key: "a", Op: "ne", Value: "x"}, ""},
-		{"no operator", domain.MetadataCondition{Key: "a", Value: "x"}, ""},
-		{"no value", domain.MetadataCondition{Key: "a", Op: domain.MetadataEqual}, ""},
-		{"list for one value", domain.MetadataCondition{Key: "a", Op: domain.MetadataEqual, Value: []any{"x"}}, ""},
-		{"one value for a list", domain.MetadataCondition{Key: "a", Op: domain.MetadataIn, Value: "x"}, ""},
-		{"empty list", domain.MetadataCondition{Key: "a", Op: domain.MetadataIn, Value: []any{}}, ""},
-		{"unknown type", domain.MetadataCondition{Key: "a", Op: domain.MetadataIn, Value: []any{"x", 1.5}}, ""},
-		{"malformed number", domain.MetadataCondition{Key: "a", Op: domain.MetadataEqual, Value: json.Number("1) || (1 == 1")}, ""},
+		{"text", domain.MetadataCondition{Key: "department", Op: domain.MetadataEqual, Value: "legal"}, path, []any{`$."department" ? (@ == "legal")`}},
+		{"number", domain.MetadataCondition{Key: "year", Op: domain.MetadataAtLeast, Value: json.Number("2024.0")}, path, []any{`$."year" ? (@ >= 2024.0)`}},
+		{"upper bound", domain.MetadataCondition{Key: "date", Op: domain.MetadataAtMost, Value: "2024-03-01"}, path, []any{`$."date" ? (@ <= "2024-03-01")`}},
+		{"list", domain.MetadataCondition{Key: "a.b", Op: domain.MetadataIn, Value: []any{"x", json.Number("-1"), true}}, list, []any{`$."a.b"[*] == $values[*]`, `{"values":["x",-1,true]}`}},
+		{"list of one value", domain.MetadataCondition{Key: "year", Op: domain.MetadataIn, Value: []any{json.Number("7")}}, path, []any{`$."year" ? (@ == 7)`}},
+		{"quotes", domain.MetadataCondition{Key: `a" ? (true) \`, Op: domain.MetadataEqual, Value: "\") || (1 == 1\n\u2028<"}, path, []any{`$."a\" ? (true) \\" ? (@ == "\") || (1 == 1\n\u2028\u003c")`}},
+		{"unknown operator", domain.MetadataCondition{Key: "a", Op: "ne", Value: "x"}, "", nil},
+		{"no operator", domain.MetadataCondition{Key: "a", Value: "x"}, "", nil},
+		{"no value", domain.MetadataCondition{Key: "a", Op: domain.MetadataEqual}, "", nil},
+		{"list for one value", domain.MetadataCondition{Key: "a", Op: domain.MetadataEqual, Value: []any{"x"}}, "", nil},
+		{"one value for a list", domain.MetadataCondition{Key: "a", Op: domain.MetadataIn, Value: "x"}, "", nil},
+		{"empty list", domain.MetadataCondition{Key: "a", Op: domain.MetadataIn, Value: []any{}}, "", nil},
+		{"unknown type", domain.MetadataCondition{Key: "a", Op: domain.MetadataIn, Value: []any{"x", 1.5}}, "", nil},
+		{"malformed number", domain.MetadataCondition{Key: "a", Op: domain.MetadataEqual, Value: json.Number("1) || (1 == 1")}, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, err := metadataPath(tc.in)
-			require.Equal(t, tc.want, path)
-			if tc.want == "" {
+			sql, args, err := metadataPredicate(tc.in, 3)
+			require.Equal(t, tc.sql, sql)
+			require.Equal(t, tc.args, args)
+			if tc.sql == "" {
 				require.Equal(t, errMetadataCondition, err, "a refusal repeats neither key nor value")
 				return
 			}
@@ -183,12 +188,40 @@ func FuzzMetadataCondition(f *testing.F) {
 			delete(metadata, key)
 		}
 
-		path, pathErr := metadataPath(condition)
-		require.NoError(t, pathErr)
 		document, marshalErr := json.Marshal(metadata)
 		require.NoError(t, marshalErr)
+		predicates, args, err := appendMetadataPredicates([]any{string(document)}, []domain.MetadataCondition{condition})
+		require.NoError(t, err)
 		var matched bool
-		require.NoError(t, conn.QueryRow(t.Context(), `SELECT $1::jsonb @? $2::jsonpath`, string(document), path).Scan(&matched), path)
-		require.Equal(t, metadataHolds(metadata, condition), matched, "%s on %s", path, document)
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM (SELECT $1::jsonb AS metadata) d WHERE true`+predicates+`)`, args...).Scan(&matched), args)
+		require.Equal(t, metadataHolds(metadata, condition), matched, "%v", args)
 	})
+}
+
+// A stored list is read once for each condition, however many values are wanted.
+func TestMetadataListsAreReadOnce(t *testing.T) {
+	conn, err := pgx.Connect(t.Context(), pgtest.Start(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close(context.WithoutCancel(t.Context()))) })
+	// Only the last value of the list is wanted, so every value is compared.
+	_, err = conn.Exec(t.Context(), `CREATE TEMP TABLE d AS SELECT jsonb_build_object('items', jsonb_agg(n/32000)) AS metadata FROM generate_series(1,32000) n`)
+	require.NoError(t, err)
+	values := make([]any, domain.MaxMetadataValues)
+	for i := range values {
+		values[i] = json.Number(strconv.Itoa(i + 2))
+	}
+	absent := domain.MetadataCondition{Key: "items", Op: domain.MetadataIn, Value: values}
+	present := domain.MetadataCondition{Key: "items", Op: domain.MetadataIn, Value: append(slices.Clone(values[1:]), json.Number("1"))}
+	conditions := append(slices.Repeat([]domain.MetadataCondition{present}, domain.MaxMetadataConditions-1), absent)
+	predicates, args, err := appendMetadataPredicates(nil, conditions)
+	require.NoError(t, err)
+	peak := func() (kib int) {
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT (regexp_match(pg_read_file('/proc/self/status'), 'VmHWM:\s+(\d+)'))[1]::int`).Scan(&kib))
+		return kib
+	}
+	before := peak()
+	var found int
+	require.NoError(t, conn.QueryRow(t.Context(), `SELECT count(*) FROM d WHERE true`+predicates, args...).Scan(&found))
+	require.Zero(t, found)
+	require.Less(t, peak()-before, 128<<10)
 }

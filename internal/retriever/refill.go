@@ -47,7 +47,7 @@ func (r *Retriever) RetrieveVisibleWithEmbedding(ctx context.Context, embedding 
 	if filter.MatchesNothing() {
 		return &Result{Mode: mode}, nil
 	}
-	if err := r.requireGrantScope(filter); err != nil {
+	if err := r.requireScope(filter); err != nil {
 		return nil, fmt.Errorf("retriever: %w", err)
 	}
 	if topK <= 0 {
@@ -107,7 +107,7 @@ func (r *Retriever) RetrieveVisibleFromProbe(ctx context.Context, embedding []fl
 	if !ok {
 		return nil, errors.New("retriever: vector store does not support visibility refill")
 	}
-	if err := r.requireGrantScope(filter); err != nil {
+	if err := r.requireScope(filter); err != nil {
 		return nil, fmt.Errorf("retriever: %w", err)
 	}
 	topK = r.ChunkLimit(topK)

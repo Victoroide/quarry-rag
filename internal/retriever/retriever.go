@@ -168,10 +168,13 @@ func (r *Retriever) GrantScope() (domain.GrantScopeKind, bool) {
 	}
 }
 
-// requireGrantScope refuses an authorized search that the store could not
-// confine. The check runs before any provider call, so a scoped request can
-// never be served by an unscoped code path.
-func (r *Retriever) requireGrantScope(filter domain.VectorFilter) error {
+// requireScope refuses a search with an authorized scope or metadata conditions
+// that the store could not enforce. The check runs before any provider call, so a
+// scoped request can never be served by an unscoped code path.
+func (r *Retriever) requireScope(filter domain.VectorFilter) error {
+	if len(filter.Metadata) != 0 && !r.SupportsMetadataFilter() {
+		return domain.ErrMetadataFilterUnsupported
+	}
 	if filter.Authorized == nil {
 		return nil
 	}
@@ -222,6 +225,16 @@ func (r *Retriever) SupportsDocumentSets() bool {
 	return capable && joins.SupportsDocumentSets()
 }
 
+// SupportsMetadataFilter reports whether the store applies metadata conditions
+// inside its searches.
+func (r *Retriever) SupportsMetadataFilter() bool {
+	if _, filtered := r.vectorStore.(domain.FilteredVectorStore); !filtered {
+		return false
+	}
+	store, ok := r.vectorStore.(domain.MetadataFilteredVectorStore)
+	return ok && store.SupportsMetadataFilter()
+}
+
 // Result holds the retrieval output.
 type Result struct {
 	Chunks   []domain.ScoredChunk
@@ -238,7 +251,7 @@ func (r *Retriever) Retrieve(ctx context.Context, query string, mode RetrievalMo
 	if filter.MatchesNothing() {
 		return &Result{Mode: mode}, nil
 	}
-	if err := r.requireGrantScope(filter); err != nil {
+	if err := r.requireScope(filter); err != nil {
 		return nil, fmt.Errorf("retriever: %w", err)
 	}
 	embedding, err := r.embed(ctx, query)
@@ -612,7 +625,7 @@ func (r *Retriever) embedQuery(ctx context.Context, query string, filter domain.
 	if filter.MatchesNothing() {
 		return nil, nil, false, nil
 	}
-	if err = r.requireGrantScope(filter); err != nil {
+	if err = r.requireScope(filter); err != nil {
 		return nil, nil, false, fmt.Errorf("retriever: %w", err)
 	}
 	embedding, err = r.embed(ctx, query)
@@ -641,7 +654,7 @@ func (r *Retriever) queryFiltered(ctx context.Context, embedding []float32, topK
 	if filter.MatchesNothing() {
 		return []domain.ScoredChunk{}, false, nil
 	}
-	if err := r.requireGrantScope(filter); err != nil {
+	if err := r.requireScope(filter); err != nil {
 		return nil, false, err
 	}
 	if store, ok := r.vectorStore.(domain.FilteredVectorStoreWithExactness); ok {

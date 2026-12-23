@@ -124,6 +124,10 @@ type QueryContext struct {
 	// allowlist BEFORE synthesis (tenant/role scoping). Nil = no restriction;
 	// non-nil empty = matches nothing.
 	AllowedDocumentIDs []string
+	// FilterMetadata restricts every search to documents whose stored metadata
+	// satisfies all conditions. EvidenceVisibility must check the same conditions,
+	// because hits do not carry the metadata.
+	FilterMetadata []domain.MetadataCondition
 
 	// AcceptLanguage selects the fixed answer when no evidence remains.
 	AcceptLanguage string

@@ -327,6 +327,13 @@ func (s *vectorStore) SupportsDocumentSets() bool {
 	return ok && scoped.SupportsDocumentSets()
 }
 
+// SupportsMetadataFilter reports whether the wrapped store applies the metadata
+// conditions of a filter inside its own search.
+func (s *vectorStore) SupportsMetadataFilter() bool {
+	filtered, ok := s.VectorStore.(domain.MetadataFilteredVectorStore)
+	return ok && filtered.SupportsMetadataFilter()
+}
+
 // SearchPartitions reports how many hosted requests a search over the given
 // members makes, when the wrapped store can say.
 func (s *vectorStore) SearchPartitions(members int) (int, bool) {
