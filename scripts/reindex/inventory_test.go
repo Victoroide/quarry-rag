@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math"
+	"strings"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/internal/chunker"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -209,6 +214,63 @@ func TestScanPlanTruncation(t *testing.T) {
 			require.Equal(t, tt.truncated, report.Truncated)
 			require.Equal(t, tt.staged, report.Plan.DocumentsToStage)
 			require.Equal(t, ledgerCounts{Missing: tt.staged}, report.Ledger)
+		})
+	}
+}
+
+// TestInventoryComparesTheChunkSize cuts documents with one size and declares another.
+func TestInventoryComparesTheChunkSize(t *testing.T) {
+	pg := vectorDB(t)
+	h := newHarness(t, &fixture{pg: pg}, "postgres")
+	text := strings.Repeat("The archive keeps records of every visit and of every loan in the reading room. ", 60)
+	insert := func(size int) {
+		var texts []string
+		for _, c := range chunker.NewChunker(size, size/8).Chunk("d", text) {
+			texts = append(texts, c.Text)
+		}
+		insertDoc(t, pg, newDoc("manuals", "manual", texts...))
+	}
+	inventory := func(t *testing.T, version string) (report map[string]any, stderr string) {
+		t.Helper()
+		var logs bytes.Buffer
+		testutil.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
+		h.deps.cfg.ChunkTokenSize, h.deps.cfg.ExtractionChunkVersion = 64, version
+		report, err := h.run(options{Generation: "g2", Profile: h.profileFile("target.json", h.deps.cfg.EmbeddingSettings())})
+		require.NoError(t, err)
+		require.Empty(t, report["blockers"])
+		return report, logs.String()
+	}
+
+	t.Run("no documents", func(t *testing.T) {
+		report, stderr := inventory(t, "chunk-1")
+		require.Equal(t, map[string]any{"declared": 64.0, "largest": 0.0, "above_declared": 0.0}, report["chunk_sizes"])
+		require.Empty(t, stderr)
+	})
+	insert(64)
+	// A chunk that fills the declared size is not above it.
+	_, err := pg.Pool.Exec(t.Context(), `UPDATE chunks SET token_count = 64 WHERE chunk_index = 0`)
+	require.NoError(t, err)
+	t.Run("the declared size", func(t *testing.T) {
+		report, stderr := inventory(t, "chunk-1")
+		sizes := report["chunk_sizes"].(map[string]any)
+		require.EqualValues(t, 0, sizes["above_declared"])
+		require.EqualValues(t, 64, sizes["largest"])
+		require.Empty(t, stderr)
+	})
+	insert(512)
+	// The operator's version text can look like a size.
+	for _, version := range []string{"chunk-1", "v2/size=9/overlap=1/ocr=x"} {
+		t.Run("larger chunks with version "+version, func(t *testing.T) {
+			report, stderr := inventory(t, version)
+			sizes := report["chunk_sizes"].(map[string]any)
+			require.EqualValues(t, 64, sizes["declared"])
+			require.Greater(t, sizes["largest"], 256.0)
+			var above int
+			require.NoError(t, pg.Pool.QueryRow(t.Context(), `SELECT count(*) FROM chunks WHERE token_count > 64`).Scan(&above))
+			require.Positive(t, above)
+			require.EqualValues(t, above, sizes["above_declared"])
+			require.Equal(t, 1, strings.Count(stderr, "\n"))
+			require.Contains(t, stderr, "stored chunks have more than 64 tokens. A reindex keeps the stored chunks and does not cut documents again")
 		})
 	}
 }
