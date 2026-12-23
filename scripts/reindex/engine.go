@@ -45,6 +45,16 @@ type vectorTarget interface {
 	DeleteIDs(ctx context.Context, ids []string) error
 }
 
+// recordChecker is implemented by a target that limits the size of a record. It
+// applies the limits of the write itself to a chunk whose vector has the given
+// number of dimensions, so that the check needs no vector.
+type recordChecker interface {
+	CheckRecord(c domain.Chunk, dimensions int) error
+}
+
+// errOversized marks a document with a record that the target cannot store.
+var errOversized = errors.New("the target cannot store a record of the document")
+
 // decideCopy reports whether stored vectors may be reused. Reuse needs a proven
 // source profile in the same embedding space; equal dimensions never suffice. A
 // different extraction or chunk version cannot be bridged here, because the
@@ -82,6 +92,7 @@ type stageReport struct {
 	Vanished       int      `json:"vanished_documents"`
 	Inconsistent   []string `json:"inconsistent_documents"`
 	Unsupported    []string `json:"unsupported_documents"`
+	Oversized      []string `json:"oversized_documents"`
 	Pruned         int      `json:"pruned_documents"`
 	PrunedKeys     int      `json:"pruned_keys"`
 	ScannedKeys    int      `json:"scanned_target_keys"`
@@ -145,7 +156,7 @@ func validVector(v []float32, dimensions int) error {
 }
 
 func (s *stager) run(ctx context.Context) (stageReport, error) {
-	rep := stageReport{Generation: s.generation, Inconsistent: []string{}, Unsupported: []string{}, NextAfter: s.opts.After, NextPruneAfter: s.opts.PruneAfter}
+	rep := stageReport{Generation: s.generation, Inconsistent: []string{}, Unsupported: []string{}, Oversized: []string{}, NextAfter: s.opts.After, NextPruneAfter: s.opts.PruneAfter}
 	for rep.Scanned < s.opts.MaxDocuments {
 		limit := min(s.opts.Page, s.opts.MaxDocuments-rep.Scanned)
 		page, err := s.corpus.DocumentRevisions(ctx, rep.NextAfter, limit)
@@ -203,7 +214,7 @@ func (s *stager) run(ctx context.Context) (stageReport, error) {
 		}
 	}
 	rep.NextAfter = ""
-	rep.Complete = len(rep.Inconsistent) == 0 && len(rep.Unsupported) == 0
+	rep.Complete = len(rep.Inconsistent) == 0 && len(rep.Unsupported) == 0 && len(rep.Oversized) == 0
 	return rep, nil
 }
 
@@ -218,11 +229,13 @@ func stopStage(rep *stageReport, err error) error {
 
 // stageDocument writes the vectors of one document. recorded holds the target
 // keys that the ledger has for it. The limits are checked before any vector is
-// computed, so a document that does not fit costs no embedding call.
+// computed, so a document that does not fit costs no embedding call. A document
+// with a record that the target refuses is listed and skipped.
 func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision, recorded []string, rep *stageReport) error {
 	snap, err := s.corpus.LoadDocumentSnapshotBounded(ctx, rev.ID, s.opts.MaxChunks-rep.loadedChunks, s.opts.MaxBytes-rep.loadedBytes)
 	if errors.Is(err, pgstore.ErrSnapshotLimit) {
-		if rep.Staged == 0 {
+		// A skipped document is loaded as well, so it uses up the bounds too.
+		if rep.loadedChunks == 0 {
 			return fmt.Errorf("document alone exceeds -max-chunks or -max-bytes: %w", err)
 		}
 		return errStop("chunk or byte limit")
@@ -258,6 +271,12 @@ func (s *stager) stageDocument(ctx context.Context, rev pgstore.DocumentRevision
 		return errStop("chunk or byte limit")
 	}
 	chunks, copied, embedded, err := s.vectors(ctx, snap)
+	if errors.Is(err, errOversized) {
+		// The document gets no current checkpoint, so the generation cannot be verified.
+		slog.WarnContext(ctx, "document skipped", "document_id", snap.ID, "error", err)
+		rep.Oversized = append(rep.Oversized, rev.ID)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -409,6 +428,9 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 	if s.embed == nil || s.calls+len(missing) > s.opts.MaxEmbedCalls {
 		return nil, 0, 0, errStop("embedding call budget")
 	}
+	if checkErr := s.checkRecords(chunks); checkErr != nil {
+		return nil, 0, 0, checkErr
+	}
 	// The provider can limit the rate. Each refused request is charged like any
 	// other, one request at a time finds out whether a wait was long enough, and a
 	// document that the run does not finish is staged again from its first chunk.
@@ -440,6 +462,23 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 		k, idle = k+1, 0
 	}
 	return chunks, copied, embedded, nil
+}
+
+// checkRecords finds a record that the target refuses before any vector is paid
+// for. It runs on the records as they will be written: labels, layout and tags
+// are final, and a vector that was copied or reused is already in place. A target
+// without a size limit accepts every record.
+func (s *stager) checkRecords(chunks []domain.Chunk) error {
+	checker, ok := s.target.(recordChecker)
+	if !ok {
+		return nil
+	}
+	for _, c := range chunks {
+		if err := checker.CheckRecord(c, s.profile.Dimensions); err != nil {
+			return fmt.Errorf("%w: %w", errOversized, err)
+		}
+	}
+	return nil
 }
 
 // reuseTargetVectors fills in the missing chunks whose vector the target already
