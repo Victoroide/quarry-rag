@@ -28,10 +28,12 @@ type StopReason string
 
 // Stop reasons retain Bedrock compatibility at the synthesis boundary.
 const (
-	StopEndTurn         StopReason = "end_turn"
-	StopSequence        StopReason = "stop_sequence"
-	StopMaxTokens       StopReason = "max_tokens"
-	StopFiltered        StopReason = "content_filtered"
+	StopEndTurn   StopReason = "end_turn"
+	StopSequence  StopReason = "stop_sequence"
+	StopMaxTokens StopReason = "max_tokens"
+	StopFiltered  StopReason = "content_filtered"
+	// StopRefused is a refusal of the model that came without any answer text.
+	StopRefused         StopReason = "refusal"
 	StopGuardrail       StopReason = "guardrail_intervened"
 	StopContextExceeded StopReason = "model_context_window_exceeded"
 )

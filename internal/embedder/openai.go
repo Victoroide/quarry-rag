@@ -70,10 +70,13 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) (_ []float32, c
 		return nil, err
 	}
 	call.Tokens(response.Usage.Tokens(), 0)
-	if len(response.Data) != 1 || response.Data[0].Index != 0 || len(response.Data[0].Embedding) != e.dimensions {
-		err := fmt.Errorf("%w: unexpected dimensions or response cardinality", ErrInvalidEmbedding)
-		// Another length is a wrong EMBEDDING_DIMENSIONS; anything else is no usable answer.
-		if len(response.Data) != 1 || response.Data[0].Index != 0 || len(response.Data[0].Embedding) == 0 {
+	if len(response.Data) != 1 || response.Data[0].Index != 0 {
+		return nil, domain.ModelFailed(fmt.Errorf("%w: unexpected response cardinality", ErrInvalidEmbedding))
+	}
+	if got := len(response.Data[0].Embedding); got != e.dimensions {
+		err := fmt.Errorf("%w: got %d dimensions, want %d", ErrInvalidEmbedding, got, e.dimensions)
+		// Another length is a wrong EMBEDDING_DIMENSIONS; no vector at all is no usable answer.
+		if got == 0 {
 			err = domain.ModelFailed(err)
 		}
 		return nil, err

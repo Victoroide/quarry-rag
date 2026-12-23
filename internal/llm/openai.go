@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
@@ -62,12 +63,23 @@ type openAIRequest struct {
 type openAIStreamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
+
+// openAIOutput is the part of a message or delta that the client reads. A refusal
+// is the model's own text that it declines the request; it is not an answer, so
+// only its presence is kept, and a value that is not text does not spoil the answer.
+type openAIOutput struct {
+	Content string          `json:"content"`
+	Refusal json.RawMessage `json:"refusal"`
+}
+
+func (o openAIOutput) refused() bool { return len(o.Refusal) > len(`""`) && o.Refusal[0] == '"' }
+
 type openAIResponse struct {
 	Choices []struct {
-		Index        int           `json:"index"`
-		Message      openAIMessage `json:"message"`
-		Delta        openAIMessage `json:"delta"`
-		FinishReason string        `json:"finish_reason"`
+		Index        int          `json:"index"`
+		Message      openAIOutput `json:"message"`
+		Delta        openAIOutput `json:"delta"`
+		FinishReason string       `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
 		InputTokens  int32 `json:"prompt_tokens"`
@@ -142,6 +154,38 @@ func (r openAIResponse) countTokens(call *metrics.ModelCall) {
 
 func (r openAIResponse) hasError() bool { return len(r.Error) > 0 && string(r.Error) != "null" }
 
+// openAIThrottleNames are the types and codes with which OpenAI documents a rate
+// limit or an overloaded model, and the statuses 429 and 503 that compatible
+// servers put in the code. Spend limits and exhausted credit are not among them,
+// because waiting does not end them.
+var openAIThrottleNames = map[string]bool{
+	"429": true, "503": true,
+	"rate_limit_error": true, "rate_limit_exceeded": true, "slow_down": true,
+	"server_is_overloaded": true, "service_unavailable_error": true,
+}
+
+// failure turns the error object of a 200 answer into an error with the given
+// text. The code decides the class, and the type only without a code, because one
+// type can cover a short limit and spent credit. The provider's message stays out
+// of the error, because it can hold content of the request.
+func (r openAIResponse) failure(text string) error {
+	var object struct {
+		Type json.RawMessage `json:"type"`
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(r.Error, &object) != nil {
+		return openAIFailure(text)
+	}
+	name := strings.Trim(string(object.Code), `"`)
+	if name == "" || name == "null" {
+		name = strings.Trim(string(object.Type), `"`)
+	}
+	if openAIThrottleNames[name] {
+		return domain.ModelThrottled(errors.New(text + ": rate limit or overload"))
+	}
+	return openAIFailure(text)
+}
+
 // Sampling reports which sampling parameters a chat request carries: the
 // temperature unless OPENAI_CHAT_SAMPLING is none, and never top_p. One setting
 // covers every model this client sends to.
@@ -178,11 +222,18 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (_ *Response, ca
 		return nil, err
 	}
 	response.countTokens(call)
-	if response.hasError() || len(response.Choices) != 1 || response.Choices[0].Index != 0 || response.Choices[0].FinishReason == "" {
+	if response.hasError() {
+		return nil, response.failure("openai: error object in completion response")
+	}
+	if len(response.Choices) != 1 || response.Choices[0].Index != 0 || response.Choices[0].FinishReason == "" {
 		return nil, openAIFailure("openai: invalid completion response")
 	}
 	choice := response.Choices[0]
-	return &Response{Text: choice.Message.Content, StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}, nil
+	out := &Response{Text: choice.Message.Content, StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}
+	if choice.Message.refused() && strings.TrimSpace(out.Text) == "" && out.StopReason == StopEndTurn {
+		out.StopReason = StopRefused
+	}
+	return out, nil
 }
 
 // Stream delivers SSE deltas synchronously until a finish reason and DONE marker.
@@ -212,7 +263,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	var text, event strings.Builder
 	out := &Response{}
-	done := false
+	done, refused := false, false
 	dispatch := func() error {
 		if event.Len() == 0 {
 			return nil
@@ -223,6 +274,9 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 			if out.StopReason == "" {
 				return openAIFailure("openai: incomplete response stream")
 			}
+			if refused && strings.TrimSpace(text.String()) == "" && out.StopReason == StopEndTurn {
+				out.StopReason = StopRefused
+			}
 			done = true
 			return nil
 		}
@@ -231,7 +285,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 			return openAIFailure("openai: invalid stream event")
 		}
 		if chunk.hasError() {
-			return openAIFailure("openai: upstream stream error")
+			return chunk.failure("openai: upstream stream error")
 		}
 		if chunk.Usage != nil {
 			out.Usage = chunk.usage()
@@ -244,6 +298,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 			if choice.Index != 0 || (out.StopReason != "" && (choice.Delta.Content != "" || choice.FinishReason != "")) {
 				return openAIFailure("openai: invalid stream sequence")
 			}
+			refused = refused || choice.Delta.refused()
 			if choice.Delta.Content != "" {
 				// The stream limit leaves room for reasoning chunks, which are not
 				// kept. The answer text is kept, so it has the bound of a response.

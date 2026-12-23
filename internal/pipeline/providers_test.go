@@ -253,11 +253,15 @@ func TestStrictSynthesisReservesOutputLimit(t *testing.T) {
 	}
 }
 
-func TestEmptySynthesisNamesOutputLimit(t *testing.T) {
+func TestEmptySynthesisNamesItsReason(t *testing.T) {
 	const length = `{"choices":[{"index":0,"message":{"content":null},"finish_reason":"length"}]}`
 	const stop = `{"choices":[{"index":0,"message":{"content":""},"finish_reason":"stop"}]}`
 	const lengthStream = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
 	const stopStream = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	const refused = `{"choices":[{"index":0,"message":{"content":null,"refusal":"private refusal text"},"finish_reason":"stop"}]}`
+	const refusedStream = "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"private refusal text\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	const filtered = `{"choices":[{"index":0,"message":{"content":null},"finish_reason":"content_filter"}]}`
+	const filteredStream = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n"
 	for _, tc := range []struct {
 		name    string
 		stream  bool
@@ -270,6 +274,10 @@ func TestEmptySynthesisNamesOutputLimit(t *testing.T) {
 		{"length at the default", false, length, 0, "synthesis returned no text: the model stopped at the limit of 1024 output tokens"},
 		{"stop", false, stop, 4096, "synthesis returned no text"},
 		{"stop streamed", true, stopStream, 4096, "synthesis returned no text"},
+		{"refusal", false, refused, 4096, "synthesis returned no text: the model refused to answer"},
+		{"refusal streamed", true, refusedStream, 4096, "synthesis returned no text: the model refused to answer"},
+		{"content filter", false, filtered, 4096, "synthesis returned no text: the provider filtered the answer"},
+		{"content filter streamed", true, filteredStream, 4096, "synthesis returned no text: the provider filtered the answer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -291,24 +299,37 @@ func TestEmptySynthesisNamesOutputLimit(t *testing.T) {
 			err = NewSynthesisStage(amb, cfg).Run(t.Context(), qc)
 			require.ErrorIs(t, err, ErrSynthesisEmpty)
 			require.Equal(t, tc.wantMsg, err.Error())
+			require.NotContains(t, err.Error(), "private")
 		})
 	}
 
-	t.Run("bedrock", func(t *testing.T) {
-		cfg := &config.Config{LLMProvider: "bedrock", SynthesisTimeout: time.Second, SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: 8000}
-		double := &calibratedBedrockDouble{converseFn: func(context.Context, string, string, []brtypes.Message, float32, int) (*bedrockruntime.ConverseOutput, error) {
-			return &bedrockruntime.ConverseOutput{
-				StopReason: brtypes.StopReasonMaxTokens,
-				Output: &brtypes.ConverseOutputMemberMessage{Value: brtypes.Message{
-					Role: brtypes.ConversationRoleAssistant, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: " "}},
-				}},
-			}, nil
-		}}
-		amb := llm.NewAmbassador(cfg)
-		amb.SetClient(double)
-		qc := &QueryContext{OriginalQuery: "synthetic question", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "synthetic evidence"}, Score: .9}}}
-		err := NewSynthesisStage(amb, cfg).Run(t.Context(), qc)
-		require.ErrorIs(t, err, ErrSynthesisEmpty)
-		require.Equal(t, "synthesis returned no text: the model stopped at the limit of 8000 output tokens", err.Error())
-	})
+	// Bedrock reports a filter or a guardrail as a stop reason of its own.
+	for _, tc := range []struct {
+		name    string
+		reason  brtypes.StopReason
+		wantMsg string
+	}{
+		{"bedrock limit", brtypes.StopReasonMaxTokens, "synthesis returned no text: the model stopped at the limit of 8000 output tokens"},
+		{"bedrock content filter", brtypes.StopReasonContentFiltered, "synthesis returned no text: the provider filtered the answer"},
+		{"bedrock guardrail", brtypes.StopReasonGuardrailIntervened, "synthesis returned no text: a guardrail stopped the answer"},
+		{"bedrock end of turn", brtypes.StopReasonEndTurn, "synthesis returned no text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{LLMProvider: "bedrock", SynthesisTimeout: time.Second, SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: 8000}
+			double := &calibratedBedrockDouble{converseFn: func(context.Context, string, string, []brtypes.Message, float32, int) (*bedrockruntime.ConverseOutput, error) {
+				return &bedrockruntime.ConverseOutput{
+					StopReason: tc.reason,
+					Output: &brtypes.ConverseOutputMemberMessage{Value: brtypes.Message{
+						Role: brtypes.ConversationRoleAssistant, Content: []brtypes.ContentBlock{&brtypes.ContentBlockMemberText{Value: " "}},
+					}},
+				}, nil
+			}}
+			amb := llm.NewAmbassador(cfg)
+			amb.SetClient(double)
+			qc := &QueryContext{OriginalQuery: "synthetic question", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "synthetic evidence"}, Score: .9}}}
+			err := NewSynthesisStage(amb, cfg).Run(t.Context(), qc)
+			require.ErrorIs(t, err, ErrSynthesisEmpty)
+			require.Equal(t, tc.wantMsg, err.Error())
+		})
+	}
 }

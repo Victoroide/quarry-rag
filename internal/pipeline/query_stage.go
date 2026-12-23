@@ -2741,10 +2741,7 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 	}
 	qc.FinalAnswer = result.Text
 	if strings.TrimSpace(qc.FinalAnswer) == "" {
-		if result.StopReason == llm.StopMaxTokens {
-			return fmt.Errorf("%w: the model stopped at the limit of %d output tokens", ErrSynthesisEmpty, request.MaxTokens)
-		}
-		return ErrSynthesisEmpty
+		return emptySynthesis(result.StopReason, request.MaxTokens)
 	}
 	if qc.IncludeCitations {
 		cancel()
