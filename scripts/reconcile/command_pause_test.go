@@ -27,7 +27,8 @@ func TestReconcileCommandPausesUploads(t *testing.T) {
 			return supersededWireFetch([]string{"untagged"}, "", nil, metadata), nil
 		case supersededDeleteMethod:
 			var locked bool
-			queryErr := pg.Pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted)`).Scan(&locked)
+			queryErr := pg.Pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted
+				AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&locked)
 			held = append(held, locked)
 			return nil, queryErr
 		}
