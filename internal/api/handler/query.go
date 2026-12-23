@@ -247,6 +247,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 		routing := pipeline.NewRoutingStageWithConfig(ret, nil, nil, routingCfg)
 		var authorization *pipeline.ReadAuthorization
 		var evidence domain.EvidenceVisibility
+		oneDocument := len(req.AllowedDocumentIDs) == 1 // before grants narrow the list
 		forceGlobal := false
 		if authz != nil {
 			if hasSet && !sets.capable {
@@ -295,6 +296,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			IncludeCitations:     req.IncludeCitations,
 			PreserveCode:         req.PreserveCode,
 			AllowedDocumentIDs:   req.AllowedDocumentIDs,
+			OneDocumentRequested: oneDocument,
 			AcceptLanguage:       strings.Join(r.Header.Values("Accept-Language"), ","),
 			Collection:           req.Collection,
 			RequireCitationScope: req.IncludeCitations && options.citationVerifier != nil,

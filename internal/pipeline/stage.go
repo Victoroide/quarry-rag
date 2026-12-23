@@ -124,6 +124,9 @@ type QueryContext struct {
 	// allowlist BEFORE synthesis (tenant/role scoping). Nil = no restriction;
 	// non-nil empty = matches nothing.
 	AllowedDocumentIDs []string
+	// OneDocumentRequested tells that the caller's own allowlist has one
+	// document. Explicit local then uses it even when the question excludes it.
+	OneDocumentRequested bool
 
 	// AcceptLanguage selects the fixed answer when no evidence remains.
 	AcceptLanguage string
@@ -138,6 +141,7 @@ type QueryContext struct {
 	previewNegativeMatch bool
 	scopedSearch         []domain.ScoredChunk
 	scopedSearchK        int
+	exclusions           *localExclusions
 	localDocumentKeys    []string
 	probeSaturated       bool
 	probeCutoff          *float64

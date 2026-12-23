@@ -220,6 +220,18 @@ func TestNameExclusionPhrases(t *testing.T) {
 							require.Equal(t, "heron", match.DocumentID, rule)
 						}
 					}
+					document := "heron"
+					if strings.Contains(query, "Porto Office") {
+						document = "porto"
+					} else if strings.Contains(query, "Expense Policy") {
+						document = "expense"
+					}
+					want := map[string]bool{}
+					if group.excluded {
+						want[document] = true
+					}
+					require.Equal(t, want, matchLocalNames(query, titles, order).excluded, "local")
+					require.Equal(t, want, matchLocalNames(whole, titles, order).excluded, "local with the whole title")
 				})
 			}
 		})

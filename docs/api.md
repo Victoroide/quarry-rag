@@ -426,9 +426,9 @@ Request fields:
 
 Additional request-field behavior:
 
-- **`mode`**: Automatic routing follows [`ROUTING_POLICY`](configuration.md#environment-variables). Explicit `local` answers mainly from the most relevant authorized document, topped up from the authorized scope when that document has fewer visible matching chunks than three or `max_chunks`, whichever is smaller; that document's chunks come first, followed by the top-up. With no visible candidate, `local` uses `global`. Explicit `global` skips the routing probe.
+- **`mode`**: Automatic routing follows [`ROUTING_POLICY`](configuration.md#environment-variables). Explicit `local` answers mainly from the most relevant authorized document, topped up from the authorized scope when that document has fewer visible matching chunks than three or `max_chunks`, whichever is smaller; that document's chunks come first, followed by the top-up. With no visible candidate, `local` uses `global`. `local` leaves out a document that the question [excludes by name](architecture.md#routingstage) and returns the no-information answer when nothing else is found. Explicit `global` skips the routing probe.
 - **`collection`**: Applied inside vector retrieval and routing, then checked against completed PostgreSQL documents. Intersects the type filter and document allowlist; vectors written before collection filtering need the [collection metadata backfill](development.md#collection-metadata-backfill).
-- **`allowed_document_ids`**: Tenant/role allowlist whose IDs are canonicalized and deduplicated. Omitted or `null` means unrestricted unless `REQUIRE_DOCUMENT_ALLOWLIST=true`, which makes a non-null field mandatory. An empty list (`[]`) returns the no-information answer without embedding or search.
+- **`allowed_document_ids`**: Tenant/role allowlist whose IDs are canonicalized and deduplicated. Omitted or `null` means unrestricted unless `REQUIRE_DOCUMENT_ALLOWLIST=true`, which makes a non-null field mandatory. An empty list (`[]`) returns the no-information answer without embedding or search. With one ID, `local` uses that document even when the question excludes it by name.
 - **`document_set_id`**: Only narrows the request; it grants no access, and a valid reference never causes an unrestricted query.
 
 Response fields (200 OK):

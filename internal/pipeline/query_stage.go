@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -130,6 +131,7 @@ func (s *RoutingStage) Run(ctx context.Context, qc *QueryContext) error {
 	qc.previewRouting = nil
 	qc.previewNegativeMatch = false
 	qc.scopedSearch, qc.scopedSearchK = nil, 0
+	qc.exclusions = s.localExclusions(qc)
 	qc.probeSaturated, qc.probeCutoff = false, nil
 	qc.localDocumentKeys = nil
 	policy := s.cfg.Policy
@@ -224,6 +226,17 @@ func (s *RoutingStage) Run(ctx context.Context, qc *QueryContext) error {
 		}
 	}
 	route := s.selectRoute(qc, previews, ids)
+	if qc.exclusions != nil {
+		if route.localDocumentID == "" {
+			if previews, err = s.searchPastExcluded(ctx, qc, previews); err != nil {
+				return fmt.Errorf("routing_stage: %w", err)
+			}
+			ids = candidateDocumentIDs(qc.Candidates)
+			route = s.selectRoute(qc, previews, ids)
+			qc.SkipRetrieval = route.localDocumentID == ""
+		}
+		qc.exclusions.add(previews, ids)
+	}
 	qc.RetrievalMode, qc.LocalDocumentID = route.mode, route.localDocumentID
 	qc.NamedEntity, qc.EntityDocumentID = route.namedEntity, route.entityDocumentID
 	qc.RouteReason = route.reason
@@ -252,11 +265,17 @@ func (s *RoutingStage) visibleProbes(ctx context.Context, qc *QueryContext, chun
 }
 
 func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string, ids []string) queryRoute {
-	first := qc.Candidates[0]
 	if qc.RequestedMode != "" && !strings.EqualFold(qc.RequestedMode, "auto") {
 		var route queryRoute
 		route.mode = strings.ToUpper(qc.RequestedMode)
 		named := matchDocumentName(qc.OriginalQuery, previews, ids)
+		var excluded map[string]bool
+		if qc.exclusions != nil {
+			names := qc.exclusions.match(qc.OriginalQuery, previews, ids)
+			if len(names.excluded) != 0 || named.Negated {
+				named, excluded = names.asked, names.excluded
+			}
+		}
 		route.namedEntity, route.entityDocumentID = named.Entity, named.DocumentID
 		if route.mode == string(retriever.RetrievalModeGlobal) {
 			route.reason = retriever.RouteReasonExplicitGlobal
@@ -265,7 +284,10 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 		route.reason = retriever.RouteReasonExplicitLocal
 		route.localDocumentID = route.entityDocumentID
 		if route.localDocumentID == "" {
-			route.localDocumentID = string(first.Chunk.DocumentID)
+			best := slices.IndexFunc(ids, func(id string) bool { return !excluded[id] })
+			if best >= 0 {
+				route.localDocumentID = ids[best]
+			}
 		}
 		return route
 	}
@@ -274,6 +296,7 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 		return s.selectEvidenceRoute(qc, previews, ids)
 	}
 
+	first := qc.Candidates[0]
 	named := matchDocumentName(qc.OriginalQuery, previews, ids)
 	decision := s.ret.DetermineLegacyRoute(len(qc.SubQueries), first.Score, named.Entity, string(first.Chunk.DocumentID), named.DocumentID)
 	if decision.Reason != retriever.RouteReasonMultiNeed {
@@ -291,6 +314,123 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 		namedEntity:      named.Entity,
 		entityDocumentID: named.DocumentID,
 	}
+}
+
+// localExclusions holds the names that explicit local compares with the
+// exclusions of the question.
+type localExclusions struct {
+	previews domain.DocumentPreviewer
+	names    map[string]string
+	order    []string
+
+	// The last match is kept because the choice is checked again before each
+	// part of a stream.
+	mu      sync.Mutex
+	ids     []string
+	titles  map[string]string
+	matched localNames
+}
+
+func (e *localExclusions) match(query string, previews map[string]string, ids []string) localNames {
+	titles := documentTitles(previews, ids)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.titles == nil || !slices.Equal(ids, e.ids) || !maps.Equal(titles, e.titles) {
+		e.ids, e.titles = slices.Clone(ids), titles
+		e.matched = matchLocalNames(query, titles, ids)
+	}
+	return e.matched
+}
+
+// localExclusions returns nil when no document can be excluded: in the other
+// modes, for a question without an exclusion, and for a caller that allows one
+// document only.
+func (s *RoutingStage) localExclusions(qc *QueryContext) *localExclusions {
+	if !strings.EqualFold(qc.RequestedMode, "local") || qc.OneDocumentRequested || !newNameQuery(qc.OriginalQuery).mayExclude() {
+		return nil
+	}
+	return &localExclusions{previews: s.previews, names: make(map[string]string)}
+}
+
+func (e *localExclusions) add(previews map[string]string, ids []string) {
+	for _, id := range ids {
+		if _, known := e.names[id]; !known {
+			e.names[id] = previews[id]
+			e.order = append(e.order, id)
+		}
+	}
+}
+
+// searchPastExcluded searches the scope once more when the question excludes
+// every document of the probe. An allowlist leaves out the excluded documents;
+// without one, the search takes as many hits as a query can request. Retrieval
+// uses the same hits for the top-up, so the route needs no further search.
+func (s *RoutingStage) searchPastExcluded(ctx context.Context, qc *QueryContext, previews map[string]string) (map[string]string, error) {
+	known := candidateDocumentIDs(qc.Candidates)
+	filter := qc.vectorFilter()
+	if filter.DocumentIDs != nil {
+		filter.DocumentIDs = slices.DeleteFunc(slices.Clone(filter.DocumentIDs), func(id string) bool { return slices.Contains(known, id) })
+	}
+	result, err := s.ret.RetrieveWithVisibility(ctx, qc.QueryEmbedding, retriever.RetrievalModeGlobal, "", domain.MaxQueryChunks, filter,
+		func(ctx context.Context, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+			return scopedChunks(ctx, qc, chunks, s.visibility)
+		})
+	if err != nil {
+		return nil, err
+	}
+	qc.scopedSearch, qc.scopedSearchK = result.Chunks, domain.MaxQueryChunks
+	// The best hit of each document is enough to choose one and to check the
+	// choice again before the response.
+	var found []string
+	for _, sc := range result.Chunks {
+		if id := string(sc.Chunk.DocumentID); !slices.Contains(known, id) && !slices.Contains(found, id) {
+			found = append(found, id)
+			qc.Candidates = append(qc.Candidates, sc)
+		}
+	}
+	if len(found) == 0 || s.previews == nil {
+		return previews, nil
+	}
+	more, err := s.previews.DocumentPreviews(ctx, found)
+	if err != nil {
+		return nil, fmt.Errorf("previews: %w", err)
+	}
+	all := maps.Clone(previews)
+	if all == nil {
+		all = make(map[string]string, len(found))
+	}
+	for _, id := range found {
+		all[id] = more[id]
+	}
+	return all, nil
+}
+
+// withoutExcluded removes the hits of the documents that the question excludes.
+// It reads the names of the documents that the probe did not return.
+func (qc *QueryContext) withoutExcluded(ctx context.Context, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
+	e := qc.exclusions
+	if e == nil || len(chunks) == 0 {
+		return chunks, nil
+	}
+	unknown := slices.DeleteFunc(candidateDocumentIDs(chunks), func(id string) bool {
+		_, known := e.names[id]
+		return known
+	})
+	if len(unknown) != 0 && e.previews != nil {
+		previews, err := e.previews.DocumentPreviews(ctx, unknown)
+		if err != nil {
+			return nil, fmt.Errorf("previews: %w", err)
+		}
+		e.add(previews, unknown)
+	}
+	excluded := e.match(qc.OriginalQuery, e.names, e.order).excluded
+	kept := make([]domain.ScoredChunk, 0, len(chunks))
+	for _, sc := range chunks {
+		if id := string(sc.Chunk.DocumentID); id == qc.LocalDocumentID || !excluded[id] {
+			kept = append(kept, sc)
+		}
+	}
+	return kept, nil
 }
 
 func (s *RoutingStage) selectEvidenceRoute(qc *QueryContext, previews map[string]string, ids []string) queryRoute {
@@ -819,10 +959,30 @@ func (s *RetrievalStage) retrieve(ctx context.Context, qc *QueryContext, mode re
 		return s.retrieveRoutedEvidence(ctx, qc, mode, filter)
 	}
 	if qc.HostedVisibilityRefill {
+		if qc.scopedSearchK > 0 {
+			probe := retriever.RoutedProbe{Candidates: qc.scopedSearch, SearchK: qc.scopedSearchK, Target: qc.LocalDocumentID}
+			return s.ret.RetrieveVisibleFromProbe(ctx, qc.QueryEmbedding, probe, qc.MaxChunks, filter, qc.HostedVisibilityExtraRequests, qc.verifyHostedEvidence)
+		}
 		return s.ret.RetrieveVisibleWithEmbedding(ctx, qc.QueryEmbedding, mode, qc.LocalDocumentID, qc.MaxChunks, filter, qc.HostedVisibilityExtraRequests, qc.verifyHostedEvidence)
 	}
 	check := func(ctx context.Context, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
-		return scopedChunks(ctx, qc, chunks, s.visibility)
+		visible, err := scopedChunks(ctx, qc, chunks, s.visibility)
+		if err != nil {
+			return nil, err
+		}
+		return qc.withoutExcluded(ctx, visible)
+	}
+	if qc.scopedSearchK > 0 {
+		result, err := s.ret.RetrieveEvidenceLocal(ctx, qc.QueryEmbedding, qc.LocalDocumentID, nil, qc.MaxChunks, filter)
+		if err != nil {
+			return nil, err
+		}
+		chunks, err := check(ctx, slices.Concat(result.Chunks, qc.scopedSearch))
+		if err != nil {
+			return nil, fmt.Errorf("visibility: %w", err)
+		}
+		result.Chunks = retriever.SelectRoutedChunks(chunks, qc.LocalDocumentID, s.ret.ChunkLimit(qc.MaxChunks))
+		return result, nil
 	}
 	return s.ret.RetrieveWithVisibility(ctx, qc.QueryEmbedding, mode, qc.LocalDocumentID, qc.MaxChunks, filter, check)
 }
@@ -833,7 +993,12 @@ func (qc *QueryContext) verifyHostedEvidence(ctx context.Context, chunks []domai
 		return chunks, false, nil
 	}
 	visible, err := qc.EvidenceVisibility.VisibleEvidence(ctx, qc.matchObservedEvidence(chunks))
-	return visible, len(visible) < len(chunks), err
+	if err != nil {
+		return nil, false, err
+	}
+	removed := len(visible) < len(chunks)
+	visible, err = qc.withoutExcluded(ctx, visible)
+	return visible, removed, err
 }
 
 // verifyRoutedHostedEvidence applies the logical scope to canonical IDs on both

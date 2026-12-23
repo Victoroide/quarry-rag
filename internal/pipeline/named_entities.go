@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -67,14 +69,7 @@ func isCapitalised(word string) bool {
 // match on several words of a name, one capitalised query word names a document
 // when no other candidate has that word in its name.
 func matchDocumentName(query string, previews map[string]string, order []string) EntityMatch {
-	titles := make(map[string]string, len(order))
-	for _, id := range order {
-		title := strings.TrimSpace(previews[id])
-		if end := strings.IndexAny(title, "\r\n"); end >= 0 {
-			title = title[:end]
-		}
-		titles[id] = title
-	}
+	titles := documentTitles(previews, order)
 	names := newNameQuery(query)
 	match := matchNamesInQuery(names, titles, order)
 	if match.OtherName {
@@ -83,40 +78,145 @@ func matchDocumentName(query string, previews map[string]string, order []string)
 	if match.DocumentID != "" || match.Ambiguous || match.Negated {
 		return match
 	}
-	words := capitalisedNameWords(query, titles)
-	if len(words) == 0 {
-		return match
-	}
-	for _, id := range order {
-		for _, phrase := range extractNamedEntityPhrases(titles[id]) {
-			var title []string
-			for _, token := range tokenizeForEvidenceEntity(phrase) {
-				title = append(title, token.norm)
-			}
-			for t, word := range title {
-				if !words[word] {
-					continue
-				}
-				for q, token := range names.tokens {
-					if token.norm != word || conflictingTitleNumber(names.tokens, title, q, t, 1) {
-						continue
-					}
-					if names.excludes(q, q+1) {
-						return EntityMatch{Negated: true}
-					}
-					if match.DocumentID == "" {
-						match = EntityMatch{Entity: phrase, DocumentID: id, MatchedDocs: 1}
-					} else if match.DocumentID != id {
-						match.Ambiguous = true
-					}
-				}
-			}
+	for _, hit := range matchNameWords(names, capitalisedNameWords(query, titles), titles, order) {
+		if hit.excluded {
+			return EntityMatch{Negated: true}
+		}
+		if match.DocumentID == "" {
+			match = EntityMatch{Entity: hit.entity, DocumentID: hit.docID, MatchedDocs: 1}
+		} else if match.DocumentID != hit.docID {
+			match.Ambiguous = true
 		}
 	}
 	if match.Ambiguous {
 		return EntityMatch{Ambiguous: true}
 	}
 	return match
+}
+
+// documentTitles returns the first line of each preview.
+func documentTitles(previews map[string]string, order []string) map[string]string {
+	titles := make(map[string]string, len(order))
+	for _, id := range order {
+		title := strings.TrimSpace(previews[id])
+		if end := strings.IndexAny(title, "\r\n"); end >= 0 {
+			title = title[:end]
+		}
+		titles[id] = title
+	}
+	return titles
+}
+
+// matchNameWords finds the given words of the query in the names of documents.
+func matchNameWords(names *nameQuery, words map[string]bool, titles map[string]string, order []string) []docEntityCandidate {
+	if len(words) == 0 {
+		return nil
+	}
+	var hits []docEntityCandidate
+	for _, id := range order {
+		known := make(map[int]int) // the hit of this document at a query position
+		for _, phrase := range extractNamedEntityPhrases(titles[id]) {
+			title := entityWords(phrase)
+			for t, word := range title {
+				if !words[word] {
+					continue
+				}
+				for q, token := range names.tokens {
+					if token.norm != word {
+						continue
+					}
+					i, repeated := known[q]
+					if repeated && !hits[i].otherName || conflictingTitleNumber(names.tokens, title, q, t, 1) {
+						continue
+					}
+					otherName := names.otherExcludedName(title, q, t)
+					if repeated {
+						hits[i].otherName = otherName
+						continue
+					}
+					known[q] = len(hits)
+					hits = append(hits, docEntityCandidate{
+						docID: id, entity: phrase, matchClass: 1, spanStart: q, spanEnd: q + 1, tokenCount: 1,
+						otherName: otherName, excluded: names.excludes(q, q+1),
+					})
+				}
+			}
+		}
+	}
+	return hits
+}
+
+func entityWords(text string) []string {
+	var words []string
+	for _, token := range tokenizeForEvidenceEntity(text) {
+		words = append(words, token.norm)
+	}
+	return words
+}
+
+// localNames is what the query says about the names of the documents.
+type localNames struct {
+	excluded map[string]bool
+	// asked is the only document that the query names without excluding it.
+	asked EntityMatch
+}
+
+// matchLocalNames tells which documents the query excludes by name. It uses the
+// rules of matchDocumentName, but relates each exclusion to its document: words
+// that belong to a longer name in the query count only for that name, and a
+// number or a negator inside a title is a part of the name.
+func matchLocalNames(query string, previews map[string]string, order []string) localNames {
+	titles := documentTitles(previews, order)
+	names := newNameQuery(query)
+	capitalised := capitalisedNameWords(query, titles)
+	// reach is the furthest end of the names that start at a position.
+	reach := make([]int, len(names.tokens)+1)
+	var hits []docEntityCandidate
+	for _, id := range order {
+		var found []docEntityCandidate
+		for _, phrase := range extractNamedEntityPhrases(titles[id]) {
+			parts, _ := matchPhraseInQuery(id, phrase, names)
+			found = append(found, parts...)
+		}
+		title := entityWords(titles[id])
+		found = append(found, names.wholeTitle(id, title)...)
+		found = append(found, names.numberedWords(id, title)...)
+		found = append(found, matchNameWords(names, capitalised, titles, []string{id})...)
+		hits = append(hits, names.longestNames(found, title, reach)...)
+	}
+	reachBefore := make([]int, len(reach))
+	for i := 1; i < len(reach); i++ {
+		reachBefore[i] = max(reachBefore[i-1], reach[i-1])
+	}
+	best := make(map[string]docEntityCandidate)
+	for _, hit := range hits {
+		if reach[hit.spanStart] > hit.spanEnd || reachBefore[hit.spanStart] >= hit.spanEnd {
+			continue
+		}
+		known, ok := best[hit.docID]
+		if !ok || hit.tokenCount > known.tokenCount || hit.tokenCount == known.tokenCount && hit.excluded && !known.excluded {
+			best[hit.docID] = hit
+		}
+	}
+
+	result := localNames{excluded: make(map[string]bool)}
+	var asked []docEntityCandidate
+	for _, id := range order {
+		hit, ok := best[id]
+		switch {
+		case !ok:
+		case hit.excluded:
+			result.excluded[id] = true
+		case len(asked) == 0 || (hit.tokenCount > 1) == (asked[0].tokenCount > 1):
+			asked = append(asked, hit)
+		case hit.tokenCount > 1:
+			asked = []docEntityCandidate{hit}
+		}
+	}
+	if len(asked) == 1 {
+		result.asked = EntityMatch{Entity: asked[0].entity, DocumentID: asked[0].docID, MatchedDocs: 1, VariantMatch: asked[0].variant}
+	}
+	return result
 }
 
 // capitalisedNameWords returns the normalized query words whose capital letter
@@ -244,6 +344,7 @@ type EntityMatch struct {
 type entityQueryToken struct {
 	norm     string
 	clauseID int
+	dash     bool // a dash between spaces comes before the token
 }
 
 type docEntityCandidate struct {
@@ -256,6 +357,7 @@ type docEntityCandidate struct {
 	runeLen    int
 	variant    bool
 	otherName  bool
+	excluded   bool // the query excludes the name
 }
 
 var nameConnectors = map[string]bool{
@@ -358,19 +460,16 @@ func betterEntityCandidate(a, b docEntityCandidate) bool {
 	return a.runeLen > b.runeLen
 }
 
+// matchPhraseInQuery finds a name and its parts in the query. The second value
+// tells whether the query excludes one of them.
 func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCandidate, bool) {
 	qTokens := query.tokens
-	pRaw := tokenizeForEvidenceEntity(phrase)
-	if len(pRaw) < 2 {
+	pTokens := entityWords(phrase)
+	if len(pTokens) < 2 {
 		return nil, false
-	}
-	pTokens := make([]string, len(pRaw))
-	for i, tok := range pRaw {
-		pTokens[i] = tok.norm
 	}
 
 	var hits []docEntityCandidate
-	negated := false
 	trySpan := func(start, length, class int, variant, otherName bool, label string) {
 		end := start + length
 		clause := qTokens[start].clauseID
@@ -378,10 +477,6 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 			if qTokens[k].clauseID != clause {
 				return
 			}
-		}
-		if query.excludes(start, start+length) {
-			negated = true
-			return
 		}
 		cand := docEntityCandidate{
 			docID:      docID,
@@ -393,6 +488,7 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 			runeLen:    utf8.RuneCountInString(label),
 			variant:    variant,
 			otherName:  otherName,
+			excluded:   query.excludes(start, end),
 		}
 		hits = append(hits, cand)
 	}
@@ -445,7 +541,11 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 					continue
 				}
 				if query.excludesWithin(from+offset, t+offset) {
-					return nil, true
+					hits = append(hits, docEntityCandidate{
+						docID: docID, entity: phrase, matchClass: 2, spanStart: from + offset, spanEnd: t + offset, tokenCount: t - from,
+						otherName: query.otherExcludedName(pTokens, from+offset, from), excluded: true,
+					})
+					continue
 				}
 				for from < t && isNumericComponent(pTokens[from]) {
 					from++
@@ -458,7 +558,7 @@ func matchPhraseInQuery(docID, phrase string, query *nameQuery) ([]docEntityCand
 		}
 	}
 
-	return hits, negated
+	return hits, slices.ContainsFunc(hits, func(hit docEntityCandidate) bool { return hit.excluded })
 }
 
 // conflictingTitleNumber checks both ends of an exact sub-phrase. A shorter
@@ -639,7 +739,7 @@ var objectStarts = map[string]map[string]bool{
 
 // documentWords stand for a document or its content between an exclusion and
 // the name, as in "not the one from" or "no la version de".
-var documentWords = foldedWords("one", "anything", "nada",
+var documentWords = foldedWords("one", "anything", "everything", "nada",
 	"manual", "document", "file", "policy", "policies", "plan", "guide", "report", "handbook",
 	"version", "edition", "section", "chapter", "page", "text", "content", "data", "information",
 	"documento", "archivo", "política", "guía", "informe", "reglamento", "edición", "sección",
@@ -657,37 +757,6 @@ func foldedWords(words ...string) map[string]bool {
 func isDocumentWord(word string) bool {
 	return documentWords[word] || documentWords[strings.TrimSuffix(word, "s")] ||
 		documentWords[strings.TrimSuffix(word, "es")]
-}
-
-// consultVerbs ask to use a source, for each negator. A negated request with one
-// of them excludes the source. The value tells whether a preposition can follow
-// the verb, as in "search in".
-var consultVerbs = map[string]map[string]bool{
-	"not": englishConsultVerbs, "never": englishConsultVerbs,
-	"no": spanishConsultVerbs, "sin": spanishConsultVerbs,
-	"without": {"using": false, "considering": false, "counting": false, "consulting": false},
-}
-
-var englishConsultVerbs = map[string]bool{
-	"use": false, "consider": false, "count": false, "consult": false, "check": false,
-	"read": false, "cite": false, "quote": false, "search": true, "look": true,
-}
-
-var spanishConsultVerbs = map[string]bool{
-	"uses": false, "usen": false, "usar": false,
-	"utilices": false, "utilice": false, "utilicen": false, "utilizar": false,
-	"consideres": false, "considere": false, "consideren": false, "considerar": false,
-	"cuentes": false, "cuente": false, "cuenten": false, "contar": false,
-	"consultes": false, "consulte": false, "consulten": false, "consultar": false,
-	"leas": false, "lea": false, "lean": false, "leer": false,
-	"cites": false, "citen": false, "citar": false,
-	"busques": true, "busque": true, "busquen": true, "buscar": true,
-}
-
-// accountVerbs form a consult verb together with "en cuenta".
-var accountVerbs = map[string]bool{
-	"tener": true, "tengas": true, "tenga": true, "tengan": true,
-	"tomar": true, "tomes": true, "tome": true, "tomen": true,
 }
 
 var coordinators = map[string]bool{"but": true, "and": true, "pero": true, "y": true, "e": true}
@@ -801,6 +870,13 @@ type nameQuery struct {
 	// excludedBefore tells whether the words before a position exclude a name
 	// that starts there. The second value ignores a negator directly before it.
 	excludedBefore [][2]bool
+	// leftOut tells what must follow a name at a position so that the request
+	// before it leaves the name out.
+	leftOut []nameTail
+	// dismissals are the requests that leave out a document named before them.
+	dismissals []int
+	// requestVerb tells which words are verbs of a request about a source.
+	requestVerb []bool
 	// afterModifiers is the position after the modifiers that start at a
 	// position, and negatedAhead tells whether one of them is a negator.
 	afterModifiers []int
@@ -813,6 +889,11 @@ type nameQuery struct {
 	// checkedTo is the last end of a sub-phrase that starts at a position and
 	// is known not to be excluded.
 	checkedTo []int
+	// runs compares the query with one title at a time.
+	runs titleRuns
+	// outside keeps the results of outsideExclusion: 1 for no and 2 for yes.
+	outside  []uint8
+	requests *nameQuery
 }
 
 func newNameQuery(query string) *nameQuery {
@@ -897,7 +978,8 @@ func (n *nameQuery) prepare() {
 	}
 	n.prepared = true
 	size := len(n.tokens)
-	n.excludedBefore = make([][2]bool, size)
+	n.excludedBefore, n.leftOut = make([][2]bool, size), make([]nameTail, size)
+	n.requestVerb = make([]bool, size)
 	n.afterModifiers, n.checkedTo = make([]int, size), make([]int, size)
 	n.negatedAhead, n.participleAhead = make([]bool, size), make([]bool, size)
 	n.properBefore = make([]int, size+1)
@@ -911,9 +993,12 @@ func (n *nameQuery) prepare() {
 		if !nameConnectors[token.norm] && !evidenceStopWords[token.norm] && !stopWords[token.norm] {
 			n.properBefore[i+1]++
 		}
+		verb := parseRequestVerb(token.norm)
+		n.requestVerb[i] = verb.use != 0
 		if i == 0 || n.tokens[i-1].clauseID != token.clauseID {
 			before = [2][2]bool{}
 			object.startClause(n.tokens, i)
+			n.dismissals = object.appendDismissal(n.dismissals, n.tokens, i, verb)
 		} else {
 			last := i - 1
 			object.extend(n.tokens, last)
@@ -930,6 +1015,8 @@ func (n *nameQuery) prepare() {
 			if object.excluded(n.tokens, i) {
 				n.excludedBefore[i] = [2]bool{true, true}
 			}
+			n.leftOut[i] = object.leavingOut(n.tokens, i)
+			n.dismissals = object.appendDismissal(n.dismissals, n.tokens, i, verb)
 			var walk [2][2]bool
 			for linked := range 2 {
 				for adjacent := range 2 {
@@ -967,6 +1054,9 @@ func (n *nameQuery) properWords(start, end int) int {
 // elsewhere in the clause does not discard a name it does not govern.
 func (n *nameQuery) excludes(start, end int) bool {
 	n.prepare()
+	if n.leftOut[start] != 0 && n.followedBy(n.leftOut[start], end) {
+		return true
+	}
 	excluded, negatorBeforeSubject := n.trailingExclusion(start, end)
 	if negatorBeforeSubject {
 		return excluded || n.excludedBefore[start][1]
@@ -990,6 +1080,258 @@ func (n *nameQuery) excludesWithin(start, end int) bool {
 		n.checkedTo[from] = end
 	}
 	return false
+}
+
+// mayExclude reports whether the query has any words that can exclude a name.
+func (n *nameQuery) mayExclude() bool {
+	n.prepare()
+	return slices.Contains(n.participleAhead, true) || len(n.dismissals) != 0 ||
+		slices.ContainsFunc(n.leftOut, func(tail nameTail) bool { return tail != 0 }) ||
+		slices.ContainsFunc(n.tokens, func(token entityQueryToken) bool { return asideWords[token.norm] }) ||
+		slices.ContainsFunc(n.excludedBefore, func(excluded [2]bool) bool { return excluded[0] })
+}
+
+// otherExcludedName reports whether an excluded part of a title belongs to
+// another name, as "Station Manual" in "excluding the Osprey Station Manual". A
+// word before the part that belongs to the exclusion itself is no name.
+func (n *nameQuery) otherExcludedName(title []string, qStart, tStart int) bool {
+	n.prepare()
+	return otherNameBefore(n.tokens, title, qStart, tStart) &&
+		(!n.excludedBefore[qStart][0] && n.leftOut[qStart] == 0 || n.excludedBefore[qStart-1][1] || n.leftOut[qStart-1] != 0)
+}
+
+// outsideExclusion reports whether an exclusion before a name does not remove
+// the document: a new request asks for it, as in "instead of the first use", or
+// the query asks what happens without it. A question to the reader, as in "can
+// you answer without", is a request.
+func (n *nameQuery) outsideExclusion(start int) bool {
+	if n.outside == nil {
+		n.outside = make([]uint8, len(n.tokens))
+		n.requests = n.splitRequests()
+	}
+	if n.outside[start] == 0 {
+		n.outside[start] = 1
+		if n.excludedBefore[start][0] && !n.requests.excludedBefore[start][0] || n.startsOutsideExclusion(start) {
+			n.outside[start] = 2
+		}
+	}
+	return n.outside[start] == 2
+}
+
+// splitRequests returns the query with a new clause at each request that follows
+// other words, because an exclusion does not reach into the next request.
+func (n *nameQuery) splitRequests() *nameQuery {
+	split := &nameQuery{tokens: slices.Clone(n.tokens)}
+	added := 0
+	for i := 1; i < len(n.tokens); i++ {
+		previous := n.tokens[i-1].norm
+		if n.tokens[i-1].clauseID == n.tokens[i].clauseID && requestVerbs[n.tokens[i].norm] &&
+			!negates(n.tokens, i-1) && !continuesRequest(previous) && exclusionMarkers[previous] == 0 &&
+			parseRequestVerb(previous).use == 0 {
+			added++
+		}
+		split.tokens[i].clauseID += added
+	}
+	split.prepare()
+	return split
+}
+
+func (n *nameQuery) startsOutsideExclusion(start int) bool {
+	clause := start
+	for clause > 0 && n.tokens[clause-1].clauseID == n.tokens[start].clauseID {
+		clause--
+	}
+	marker := start - 1
+	for ; marker > clause; marker-- {
+		word := n.tokens[marker].norm
+		if isNegator(word) {
+			return false
+		}
+		if exclusionMarkers[word] != 0 {
+			break
+		}
+	}
+	if marker <= clause {
+		return false
+	}
+	opener := n.tokens[clause].norm
+	if opener == "se" && marker-1 > clause {
+		opener = n.tokens[clause+1].norm
+	}
+	possible := isAuxiliary(opener) || opener == "puede" || opener == "puedo" || opener == "podemos" || opener == "pueden"
+	question := possible
+	for i, token := range n.tokens[clause:marker] {
+		word := token.norm
+		if word == "you" || requestVerbs[word] {
+			return false
+		}
+		question = question || clauseWords[word] || i == 0 && (word == "when" || word == "where")
+	}
+	switch n.tokens[marker].norm {
+	case "without", "sin":
+		return possible || question && marker == clause+2 ||
+			(question || opener == "how") && modalAuxiliaries[n.tokens[clause+1].norm]
+	}
+	return false
+}
+
+// numberedWords finds a number of a title next to another word of that title, as
+// in "the 2024 plan" for "Expense Plan 2024". Such words exclude a document only
+// as a complete phrase with a year or a document word:
+// "except valve 7" is not about "Valve Book 7", and "excluding 2024 plan
+// changes" is not about the plan.
+func (n *nameQuery) numberedWords(docID string, title []string) []docEntityCandidate {
+	var hits []docEntityCandidate
+	for i := range n.tokens {
+		last := i + 1
+		if last < len(n.tokens) && (n.tokens[last].norm == "de" || n.tokens[last].norm == "of" || n.tokens[last].norm == "from") {
+			last++ // "manual de 2023"
+		}
+		if last >= len(n.tokens) || n.tokens[i].clauseID != n.tokens[last].clauseID {
+			continue
+		}
+		number, word := n.tokens[i].norm, n.tokens[last].norm
+		if !isNumericComponent(number) {
+			number, word = word, number
+		}
+		if !isNumericComponent(number) || isNumericComponent(word) ||
+			isFunctionWord(word) && !isDocumentWord(word) ||
+			!slices.Contains(title, number) || !slices.Contains(title, word) {
+			continue
+		}
+		excluded := n.excludes(i, last+1)
+		if excluded && (!n.endsPhrase(last, title) || !isDocumentWord(word) && !isYear(number)) {
+			continue
+		}
+		hits = append(hits, docEntityCandidate{
+			docID: docID, entity: number + " " + word, matchClass: 2, spanStart: i, spanEnd: last + 1, tokenCount: 2,
+			excluded: excluded,
+		})
+	}
+	return hits
+}
+
+// wholeTitle finds the complete title, also when it has too few capitalised
+// words for a name, as in "Guia de VPN".
+func (n *nameQuery) wholeTitle(docID string, title []string) []docEntityCandidate {
+	if len(title) < 2 || !slices.ContainsFunc(title, func(word string) bool { return !isFunctionWord(word) && !isDocumentWord(word) }) {
+		return nil
+	}
+	var hits []docEntityCandidate
+	for i := 0; i+len(title) <= len(n.tokens); i++ {
+		end := i + len(title)
+		if n.tokens[i].clauseID == n.tokens[end-1].clauseID && slices.EqualFunc(n.tokens[i:end], title,
+			func(token entityQueryToken, word string) bool { return token.norm == word }) {
+			hits = append(hits, docEntityCandidate{
+				docID: docID, entity: strings.Join(title, " "), matchClass: 3, spanStart: i, spanEnd: end, tokenCount: len(title),
+			})
+		}
+	}
+	return hits
+}
+
+// endsPhrase reports whether no other noun follows the word at i.
+func (n *nameQuery) endsPhrase(i int, title []string) bool {
+	if i+1 == len(n.tokens) || n.tokens[i+1].clauseID != n.tokens[i].clauseID {
+		return true
+	}
+	next := n.tokens[i+1].norm
+	return isFunctionWord(next) || requestLinks[next] || requestVerbs[next] || slices.Contains(title, next)
+}
+
+func isYear(number string) bool {
+	return len(number) == 4 && (strings.HasPrefix(number, "19") || strings.HasPrefix(number, "20"))
+}
+
+// titleRuns holds the lengths of the equal words of a query and a title, after
+// and before each pair of positions.
+type titleRuns struct {
+	width         int
+	after, before []int32
+}
+
+func (r *titleRuns) compare(tokens []entityQueryToken, title []string) {
+	r.width = len(title) + 1
+	size := (len(tokens) + 1) * r.width
+	r.after = slices.Grow(r.after[:0], size)[:size]
+	r.before = slices.Grow(r.before[:0], size)[:size]
+	clear(r.after)
+	clear(r.before)
+	sameClause := func(q int) bool { return q > 0 && q < len(tokens) && tokens[q-1].clauseID == tokens[q].clauseID }
+	for q := len(tokens) - 1; q >= 0; q-- {
+		for t, word := range title {
+			if tokens[q].norm == word {
+				r.after[q*r.width+t] = 1
+				if sameClause(q + 1) {
+					r.after[q*r.width+t] += r.after[(q+1)*r.width+t+1]
+				}
+			}
+		}
+	}
+	for q := 1; q < len(tokens); q++ {
+		if !sameClause(q) {
+			continue
+		}
+		for t := 1; t < r.width; t++ {
+			if tokens[q-1].norm == title[t-1] {
+				r.before[q*r.width+t] = 1 + r.before[(q-1)*r.width+t-1]
+			}
+		}
+	}
+}
+
+// longestNames extends the names found for one document over the words around
+// them that its title has too, records their reach, and returns the longest
+// name at each position without the names of other documents.
+func (n *nameQuery) longestNames(found []docEntityCandidate, title []string, reach []int) []docEntityCandidate {
+	if len(found) == 0 {
+		return nil
+	}
+	n.runs.compare(n.tokens, title)
+	numbered := slices.ContainsFunc(title, isNumericComponent)
+	longest := make(map[int]docEntityCandidate)
+	for _, hit := range found {
+		n.includeTitleWords(&hit, title, numbered)
+		reach[hit.spanStart] = max(reach[hit.spanStart], hit.spanEnd)
+		if known, ok := longest[hit.spanStart]; !hit.otherName && (!ok || hit.spanEnd > known.spanEnd) {
+			longest[hit.spanStart] = hit
+		}
+	}
+	names := make([]docEntityCandidate, 0, len(longest))
+	for _, start := range slices.Sorted(maps.Keys(longest)) {
+		names = append(names, longest[start])
+	}
+	return names
+}
+
+// includeTitleWords extends a name over the words around it that its title has
+// too, and checks the exclusion again. The "not" in "Do Not Disturb Policy"
+// excludes nothing. A name next to a number that its title does not have is
+// another name when the title has a different number.
+func (n *nameQuery) includeTitleWords(hit *docEntityCandidate, title []string, numbered bool) {
+	start, end, first := hit.spanStart, hit.spanEnd, 0
+	row := hit.spanStart * n.runs.width
+	for t := range title {
+		to := hit.spanStart + int(n.runs.after[row+t])
+		before := int(n.runs.before[row+t])
+		if from := hit.spanStart - before; to >= hit.spanEnd && to-from > end-start {
+			start, end, first = from, to, t-before
+		}
+	}
+	if start < hit.spanStart {
+		hit.otherName = n.otherExcludedName(title, start, first)
+	}
+	hit.spanStart, hit.spanEnd, hit.tokenCount = start, end, end-start
+	hit.excluded = n.excludesDocument(start, end)
+	if !numbered {
+		return
+	}
+	for _, q := range []int{start - 1, end} {
+		if q >= 0 && q < len(n.tokens) && n.tokens[q].clauseID == n.tokens[start].clauseID &&
+			isNumericComponent(n.tokens[q].norm) && !slices.Contains(title, n.tokens[q].norm) {
+			hit.otherName = true
+		}
+	}
 }
 
 // exclusionStep is the effect of one word on the walk from a name back to an
@@ -1038,6 +1380,8 @@ type exclusionObject struct {
 	start  int // the first word of the object; the word before it can exclude
 	// asksWhy, asks and whole describe the clause before the word at start-1.
 	asksWhy, asks, whole bool
+	// anySource tells that "cualquier" stands before that word.
+	anySource bool
 	// why tells that the query has asked for a reason before that word.
 	why bool
 	// negator is the last word that negates the present request, or -1.
@@ -1094,13 +1438,14 @@ func (o *exclusionObject) passGovernor(tokens []entityQueryToken) {
 	}
 	o.asks = o.asks || clauseWords[word]
 	o.whole = o.whole || wholeWords[word]
+	o.anySource = o.anySource || word == "cualquier" || word == "cualquiera"
 }
 
 // extend adds the word at i, which is in the same clause as the next word.
 func (o *exclusionObject) extend(tokens []entityQueryToken, i int) {
 	word := tokens[i].norm
 	o.trackNegator(tokens, i)
-	inside := objectStarts["not"][word] || objectStarts["no"][word] || isDocumentWord(word)
+	inside := objectStarts["not"][word] || objectStarts["no"][word] || isDocumentWord(word) || isYear(word)
 	switch {
 	case word == "that":
 		// "that of" is a pronoun, and "that" begins a clause elsewhere.
@@ -1241,7 +1586,7 @@ func (o *exclusionObject) excluded(tokens []entityQueryToken, end int) bool {
 	case "aparte":
 		return (first == "de" || first == "del") && !o.keepsOnly(tokens, g, false)
 	case "fuera":
-		return first == "del" && !o.keepsOnly(tokens, g, false)
+		return first == "del" && !strings.HasPrefix(word(g-1), "qued") && !isAuxiliary(word(g-1)) && !o.keepsOnly(tokens, g, false)
 	case "vez":
 		return word(g-1) == "en" && (first == "de" || first == "del")
 	case "exception":
@@ -1255,29 +1600,6 @@ func (o *exclusionObject) excluded(tokens []entityQueryToken, end int) bool {
 			!o.keepsOnly(tokens, lead, false)
 	}
 
-	// A negated request, or "without", with a verb that uses a source.
-	verb := g
-	account := governor == "cuenta" && word(g-1) == "en" && accountVerbs[word(g-2)]
-	if account {
-		verb = g - 2
-	}
-	negator := word(verb - 1)
-	prepositional, consults := consultVerbs[negator][governor]
-	if linked && !prepositional {
-		return false
-	}
-	switch negator {
-	case "without", "sin":
-		return (account || consults) && !isPredicateModifier(word(verb-2)) && !o.requiresUse(tokens, verb-1)
-	case "not":
-		return consults && word(verb-2) == "do" && o.requests(tokens, verb-2)
-	case "never":
-		return consults && o.requests(tokens, verb-1)
-	case "no":
-		// "No usar" at the start of a query can be the subject of a question.
-		infinitive := strings.HasSuffix(word(verb), "ar") || strings.HasSuffix(word(verb), "er")
-		return (account || consults) && (!infinitive || verb-1 > 0) && o.requests(tokens, verb-1)
-	}
 	return false
 }
 
@@ -1361,15 +1683,6 @@ func (o *exclusionObject) contrasts(tokens []entityQueryToken, i int) bool {
 	}
 }
 
-// requests reports whether a negated verb that starts at i is a request.
-func (o *exclusionObject) requests(tokens []entityQueryToken, i int) bool {
-	if i == o.clause {
-		return true
-	}
-	lead := tokens[i-1].norm
-	return lead == "please" || lead == "favor" || o.coordinated(tokens, i) && !o.asks
-}
-
 // coordinated reports whether the word at i follows "but" or "and" after an
 // earlier statement. At the start of a query, "and not in" asks about the name.
 func (o *exclusionObject) coordinated(tokens []entityQueryToken, i int) bool {
@@ -1387,9 +1700,13 @@ func extractNamedEntityPhrases(text string) []string {
 		seenCharacters++
 	}
 	cleaned := stripFormatChars(width.Fold.String(norm.NFC.String(text)))
-	segments := strings.FieldsFunc(cleaned, func(r rune) bool {
-		return strings.ContainsRune(".,;:!?。！？；：()[]{}（）「」『』【】\"«»“”/|\n\r\t—–", r)
-	})
+	characters := []rune(cleaned)
+	for i := range characters {
+		if strings.ContainsRune(".,;:!?。！？；：()[]{}（）「」『』【】\"«»“”/|\n\r\t—–", characters[i]) && !isDecimalPoint(characters, i) {
+			characters[i] = '\n'
+		}
+	}
+	segments := strings.Split(string(characters), "\n")
 	var phrases []string
 	seen := make(map[string]struct{})
 	for _, seg := range segments {
@@ -1442,7 +1759,11 @@ func extractNamedEntityPhrases(text string) []string {
 // isNumericComponent reports whether a title word is a number or numbered
 // designator such as 11 or 2B. It can complete a title but never begin one.
 func isNumericComponent(word string) bool {
-	r, _ := utf8.DecodeRuneInString(cleanEntityWord(word))
+	word = cleanEntityWord(word)
+	if len(word) > 1 && (word[0] == 'v' || word[0] == 'V') {
+		word = word[1:]
+	}
+	r, _ := utf8.DecodeRuneInString(word)
 	return unicode.IsDigit(r)
 }
 
@@ -1531,12 +1852,20 @@ func tokenizeForEvidenceEntity(text string) []entityQueryToken {
 	var run []rune
 	clauseID := 0
 	prevGroup := 0 // 1 = dense, 2 = alphabetic/numeric
+	dash := false
 	emit := func(tok string) {
-		if tok == "cannot" {
-			tokens = append(tokens, entityQueryToken{norm: "can", clauseID: clauseID})
-			tok = "not"
+		switch {
+		case tok == "cannot":
+			tokens = append(tokens, entityQueryToken{norm: "can", clauseID: clauseID, dash: dash})
+			tok, dash = "not", false
+		case tok == "dont":
+			tokens = append(tokens, entityQueryToken{norm: "do", clauseID: clauseID, dash: dash})
+			tok, dash = "not", false
+		case len(tok) > 1 && tok[0] == 'v' && tok[1] >= '0' && tok[1] <= '9':
+			tok = tok[1:] // "v3.2" and "3.2" are the same version
 		}
-		tokens = append(tokens, entityQueryToken{norm: tok, clauseID: clauseID})
+		tokens = append(tokens, entityQueryToken{norm: tok, clauseID: clauseID, dash: dash})
+		dash = false
 	}
 	flush := func() {
 		if len(run) == 0 {
@@ -1575,13 +1904,23 @@ func tokenizeForEvidenceEntity(text string) []entityQueryToken {
 			run = append(run, r)
 			continue
 		}
+		if isDecimalPoint(cleaned, i) {
+			run = append(run, r)
+			continue
+		}
 		flush()
 		if strings.ContainsRune(".,;:!?。！？；：()[]{}（）「」『』—–/|\n\r", r) {
 			clauseID++
 		}
+		dash = dash || r == '-' && i > 0 && i+1 < len(cleaned) && unicode.IsSpace(cleaned[i-1]) && unicode.IsSpace(cleaned[i+1])
 	}
 	flush()
 	return tokens
+}
+
+// isDecimalPoint reports a point between two digits, as in "3.2".
+func isDecimalPoint(text []rune, i int) bool {
+	return text[i] == '.' && i > 0 && i+1 < len(text) && unicode.IsDigit(text[i-1]) && unicode.IsDigit(text[i+1])
 }
 
 func isDenseScriptRune(r rune) bool {
