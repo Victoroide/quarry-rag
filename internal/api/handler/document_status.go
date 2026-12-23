@@ -44,6 +44,7 @@ func DocumentStatusHandler(cs domain.ChunkStore, opts ...DocumentStatusOption) h
 			writeJSONError(r.Context(), w, http.StatusNotFound, "not_found", "document not found")
 			return
 		}
+		doc.Ingestion = doc.Ingestion.Bound(options.maxAttempts)
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(projection.body(*doc)); err != nil {
 			slog.ErrorContext(r.Context(), "encode document summary", "error", tracing.ErrorForTelemetry(r.Context(), err))
@@ -213,6 +214,7 @@ func scopedDocumentStatusHandler(cs domain.ChunkStore, opts documentStatusOption
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		summary.Document.Ingestion = summary.Document.Ingestion.Bound(opts.maxAttempts)
 		if err := json.NewEncoder(w).Encode(projection.body(redactScopedSummary(*summary.Document))); err != nil {
 			slog.ErrorContext(r.Context(), "encode scoped document summary", "error", tracing.ErrorForTelemetry(r.Context(), err))
 		}

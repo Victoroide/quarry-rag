@@ -58,9 +58,16 @@ func withListingClock(now func() time.Time) DocumentListOption {
 type DocumentStatusOption func(*documentStatusOptions)
 
 type documentStatusOptions struct {
-	scoped bool
-	now    func() time.Time
-	audit  domain.SecurityAuditRecorder
+	scoped      bool
+	now         func() time.Time
+	audit       domain.SecurityAuditRecorder
+	maxAttempts int
+}
+
+// WithStatusMaxAttempts sets the number of ingestion attempts after which a document fails. Without it the
+// status has no ingestion object, because that object would not say how many attempts remain.
+func WithStatusMaxAttempts(maxAttempts int) DocumentStatusOption {
+	return func(opts *documentStatusOptions) { opts.maxAttempts = maxAttempts }
 }
 
 // WithScopedStatus enforces tenant and read-grant checks on status lookups.
