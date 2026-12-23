@@ -903,7 +903,7 @@ components:
           description: >-
             Searches only documents whose stored metadata satisfies every condition. Left out, the search does not read
             the metadata. The filter only narrows the search: it is not access control and does not replace
-            `allowed_document_ids`. With PostgreSQL vectors, a search above 10,000 matching chunks can miss hits.
+            `allowed_document_ids`. With PostgreSQL vectors, a search above 250,000 matching chunks can miss hits.
             See [metadata filters](api.md#metadata-filters).
           minItems: 1
           maxItems: 8

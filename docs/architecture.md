@@ -433,12 +433,29 @@ With a positive setting, a filtered search or routing probe matches supplied typ
 
 - For one principal's readable documents without a document set or document list, the count disables hash joins, merge joins, sequential scans, and JIT compilation and forces a custom plan per call; these settings end with the count and never apply to ranking.
 - Within the limit, search materializes candidates and sorts by cosine distance and public chunk ID before taking top results. When both `LOCAL` searches select exact ranking, routed chunks and top-up hits preserve PostgreSQL order, including its collation for tied chunk IDs.
-- Without grants, a search limited to a list of documents, which includes a routed document, works this way at any setting. It is exact up to 10,000 chunks, or up to a higher `PGVECTOR_EXACT_SCOPE_MAX`. Above that it uses the query for larger scopes with `hnsw.ef_search` of at least 400. With grants, a list follows the setting.
-- The count of such a list does not join `documents`, so it includes chunks of documents that are not completed. PostgreSQL plans each call for its own list, so a repeated question keeps its plan while the stored data and its statistics stay the same.
+- Without grants, a search limited to a list of documents, which includes a routed document, or by [metadata conditions](api.md#metadata-filters) does not follow the setting. The number of its chunks decides how it ranks them ([below](#search-of-listed-documents)). With grants, a list follows the setting.
 - With grants, a list restricts the readable documents before their chunks are read, so the time grows with the length of the list. PostgreSQL plans these calls for their own list too.
-- A search with [metadata conditions](api.md#metadata-filters) follows the same limits and settings as a list, and above the limit it can [miss hits](api.md#metadata-filters). The count, the ranking and the evidence check read the conditions from `documents`, and the count joins that table. Before embedding, one more statement looks for a matching document.
 - Larger scopes and unfiltered searches run the HNSW-capable query with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL selects the scan from statistics and selectivity; under HNSW, `hnsw.max_scan_tuples` is an approximate bound on the tuples visited after the initial scan, strict ordering applies to found rows, and recall can vary.
 - On the reference corpus, PostgreSQL chose an exact plan whenever a search was limited to a document set or to one principal's readable documents, so [latency grows with the number of chunks in scope](grant-catalog.md#tune-pgvector-exact-search).
+
+#### Search of listed documents
+
+A search limited to a list of documents or by metadata conditions, without grants, ranks its chunks in one of three ways. Only the number of matching chunks decides which:
+
+| Matching chunks | Ranking | Result |
+|---|---|---|
+| Up to 10,000 | The materialized candidates above | Exact |
+| Up to 250,000 | Every matching chunk, by distance alone; the other columns are read for the hits only | Exact |
+| More | The vector index finds 5,000 matching chunks, which are ranked again | Can miss hits |
+
+- **Time**: An exact search takes longer the more chunks match. One at a time on ten cores, with 1,024 dimensions and all vectors in memory, half of the searches over 150,000 matching chunks took up to 0.41 s and 95 percent up to 0.47 s. Over 250,000 it was 0.63 s and 0.66 s.
+- **Memory**: An exact search reads every matching vector, about 4 KB each with 1,024 dimensions, so 250,000 need about 1 GB. If they do not fit into memory, the disk decides the time. In a container with 1 GB, the first search over 250,000 took 3.3 s on the disk of the test machine, and 23 s on a disk with 3,000 reads per second.
+- **Many searches at once**: Each one costs processor time in proportion to its matching chunks. With 75,000 of them, sixteen searches at once on ten cores took 0.5 to 0.7 s each, 95 percent of them up to 1 s. That is 21 to 31 searches per second.
+- **Shared memory**: These searches use no parallel workers. The workers need shared memory, of which a container has 64 MB by default, and many searches at once would fail for lack of it.
+- **Missing hits**: In a store of 1,000,000 generated vectors, the third way found 94 to 98 percent of the ten nearest chunks on average when at least a quarter of the store matched, and only five of ten for single questions. When a small part of a larger store matches, it finds clearly fewer.
+- **Vector index**: The third way always uses it, whatever PostgreSQL estimates, with `hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 1000`. It visits about 100,000 chunks at most, or more with a higher `hnsw.max_scan_tuples` on the server.
+- **Plan**: PostgreSQL plans each call for its own list, so a repeated question keeps its plan while the stored data and its statistics stay the same.
+- **Count**: It stops at 10,001 matching chunks if the whole store is within the exact limit. For a list it does not join `documents`, so it includes chunks of documents that are not completed. With metadata conditions the count, the ranking and the evidence check read them from `documents`, and one more statement looks for a matching document before embedding.
 
 ### Vector Generations
 

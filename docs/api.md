@@ -579,19 +579,19 @@ How the filter is applied depends on the vector store:
 - **PostgreSQL vectors**: The conditions are part of each search, and any number of documents can match.
 - **Pinecone and offline mode**: The service finds the matching documents in PostgreSQL and then searches only those, as for `allowed_document_ids`. At most [`MAX_ALLOWED_DOCUMENT_IDS`](configuration.md#environment-variables) documents can match. With more, the query returns 422 `scope_too_large` before anything is embedded; add a condition or a collection.
 
-**Missing hits with PostgreSQL vectors**: Up to 10,000 matching chunks, the [search](architecture.md#postgresql-vector-schema) is exact. Above that, the nearest chunks can be missing, and the answer does not show it. In a test with generated vectors and 100 chunks per document, filters that matched 10,100 to 75,000 chunks found 88 to 99.7 percent of the ten nearest chunks. A filter that chose documents about other subjects than most questions found 44 percent. [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) raises the limit.
+**Missing hits with PostgreSQL vectors**: Up to 250,000 matching chunks, the [search](architecture.md#search-of-listed-documents) compares the question with every one of them and misses none. Above that it uses the vector index. Some of the nearest chunks can then be missing, above all when the filter chooses documents about other subjects than the question, and the answer does not show it.
 
 No index covers the metadata, so a filter with few matches reads the metadata of every document.
 
-**Speed with PostgreSQL vectors**: A query looks for one matching document. If there is one, it runs one to three searches, and each search reads the metadata twice. One search, or one look without a match, took this long with 100,000 documents on a test machine (half of the calls, 95 percent of them):
+**Speed with PostgreSQL vectors**: A query looks for one matching document. If there is one, it runs one to three searches, and each search reads the metadata two or three times. One search, or one look without a match, took this long with 100,000 documents on a test machine (half of the calls, 95 percent of them):
 
 | Filter | About 300 bytes of metadata | About 1.7 KB of metadata |
 |---|---|---|
 | No match | 25 ms, 49 ms | 129 ms, 193 ms |
 | One or two conditions, up to 10,000 chunks | 31 to 49 ms, 33 to 68 ms | 128 to 244 ms, 142 to 303 ms |
 | List of 20 values | 80 ms, 102 ms | 189 ms, 223 ms |
-| More than 10,000 chunks | 14 to 32 ms, 35 to 73 ms | 0.2 to 0.9 s, 0.3 to 3 s |
-| 30,000 chunks, list of 5 values | 87 to 135 ms, 113 to 194 ms | 0.2 s, 0.3 to 0.4 s |
+| One condition, 10,100 to 75,000 chunks | 87 to 171 ms, 102 to 261 ms | 230 to 467 ms, 422 to 760 ms |
+| 30,000 chunks, list of 5 values | 152 ms, 194 ms | 362 ms, 1.2 s |
 
 **Speed with Pinecone and in offline mode**: PostgreSQL reads the metadata of the documents once, before the question is embedded. With 100,000 documents on a test machine, half of the calls took up to 19 ms with one condition and 94 ms with a list of 20 values, at about 250 bytes of metadata. With 1.6 KB they took up to 123 ms and 172 ms.
 
