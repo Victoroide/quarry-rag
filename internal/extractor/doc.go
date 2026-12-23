@@ -366,6 +366,12 @@ func (pieces docPieces) location(i int) (offset, width uint64) {
 	return offset, 2
 }
 
+// hasProperties reports whether a fast save stored properties with the piece. They
+// are not read, and they count after those of its runs.
+func (pieces docPieces) hasProperties(i int) bool {
+	return binary.LittleEndian.Uint16(pieces.plc[4*(pieces.count+1)+8*i+6:]) != 0
+}
+
 func (pieces docPieces) firstPiece(cp uint32) int {
 	return sort.Search(pieces.count, func(i int) bool { return pieces.cp(i+1) > cp })
 }
@@ -431,6 +437,9 @@ func (pieces docPieces) decode(ctx context.Context, span docCPRange, formats []d
 					boundary = uint64(run.start)
 				}
 			}
+			if pieces.hasProperties(i) {
+				format.fonts = wordSymbolFonts{} // The piece can name another font.
+			}
 			boundary += (boundary - from) % width
 			boundary = min(boundary, to)
 			if err := out.write(pieces.word[from:boundary], width, format); err != nil {
@@ -484,6 +493,11 @@ func (d *docTextDecoder) write(part []byte, width uint64, format docFormat) erro
 	decoded, err := decoder.Bytes(part)
 	if err != nil {
 		return errDOCCorrupt
+	}
+	if format.fonts != (wordSymbolFonts{}) && !format.special && format.symbol == 0 {
+		if decoded, err = format.fonts.shown(decoded, *d.decodedBytes); err != nil {
+			return err
+		}
 	}
 	*d.decodedBytes += len(decoded)
 	if err := checkTextLimit(*d.decodedBytes); err != nil {

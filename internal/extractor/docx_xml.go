@@ -364,14 +364,15 @@ type docxStoryParser struct {
 	mathPending    [maxDOCXXMLDepth]docxMathMark
 	mathPendings   int
 	deletions      int
-	// styleHides holds, at each depth, whether the style of the enclosing
-	// paragraph hides text, runs the state of the open run, and runProperties the
-	// depth of that run's open properties, or zero.
+	// styleHides and styleFonts hold, at each depth, whether the style of the
+	// enclosing paragraph hides text and its fonts, runs the state of the open run,
+	// and runProperties the depth of that run's open properties, or zero.
 	styles        *docxStyles
 	numbering     *docxNumbering
 	counts        []*docxNumberCounts // Of the open stories, the innermost last.
 	cells         [maxDOCXXMLDepth]docxCellNumber
 	styleHides    [maxDOCXXMLDepth]bool
+	styleFonts    [maxDOCXXMLDepth]wordRunFonts
 	runs          [maxDOCXXMLDepth]docxRunState
 	runProperties int
 }
@@ -386,10 +387,12 @@ type docxCellNumber struct {
 // docxRunState holds the properties of an open run that change the extracted text.
 type docxRunState struct {
 	align         wordAlign
-	documentHides bool       // Of the document defaults.
-	styleHides    bool       // Of the paragraph style.
-	runStyleHides bool       // Of the character style.
-	hidden        docxToggle // Set on the run itself.
+	documentHides bool         // Of the document defaults.
+	styleHides    bool         // Of the paragraph style.
+	runStyleHides bool         // Of the character style.
+	hidden        docxToggle   // Set on the run itself.
+	fonts         wordRunFonts // Set on the run itself.
+	runStyleFonts wordRunFonts // Of the character style.
 }
 
 // isHidden reports whether Word neither shows nor prints the run by default. The
@@ -496,10 +499,32 @@ func (p *docxStoryParser) visit(token xml.Token, depth int) error {
 		}
 	case xml.CharData:
 		if p.textDepth != 0 && depth == p.textDepth {
-			return p.writeText(p.textDepth-2, element)
+			text, err := p.shownText(p.textDepth-2, element)
+			if err != nil {
+				return err
+			}
+			return p.writeText(p.textDepth-2, text)
 		}
 	}
 	return nil
+}
+
+// shownText returns the characters that the run at index run shows for its text. Only
+// a symbol font changes them, and never in an equation.
+func (p *docxStoryParser) shownText(run int, text []byte) ([]byte, error) {
+	state := &p.runs[run]
+	if !p.styles.nameSymbol && !state.fonts.nameSymbol() || !docxElementIs(p.elements[run], "r") {
+		return text, nil
+	}
+	defaults := p.styles.defaultFonts
+	if p.contexts[run].row != 0 {
+		defaults = defaults.underTables()
+	}
+	fonts := state.fonts.over(state.runStyleFonts).over(p.styleFonts[run]).over(defaults).symbols()
+	if fonts == (wordSymbolFonts{}) {
+		return text, nil
+	}
+	return fonts.shown(text, p.text.textBytes)
 }
 
 // writeText writes the text of the run at index run. Visible text is preceded by
@@ -610,9 +635,9 @@ func (p *docxStoryParser) markProperty(element xml.StartElement) {
 func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 	p.elements[depth-1] = element.Name
 	if p.runProperties != 0 {
-		// Of a run's properties only its own vertical alignment and hidden text,
-		// also from its style, are read. Every child is skipped, so formatting
-		// recorded before a tracked change is never read.
+		// Of a run's properties only its own vertical alignment, and its hidden text
+		// and fonts, also from its style, are read. Every child is skipped, so
+		// formatting recorded before a tracked change is never read.
 		if isDOCXWordNamespace(element.Name.Space) {
 			run := &p.runs[p.runProperties-2]
 			switch element.Name.Local {
@@ -621,7 +646,11 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 			case "vanish":
 				run.hidden = docxToggleValue(element, "val")
 			case "rStyle":
-				run.runStyleHides = p.styles.hides("character", docxAttr(element, "val", isDOCXWordNamespace))
+				style := docxAttr(element, "val", isDOCXWordNamespace)
+				run.runStyleHides = p.styles.hides("character", style)
+				run.runStyleFonts = p.styles.fonts("character", style)
+			default:
+				run.fonts.setDOCX(element)
 			}
 		}
 		p.skipDepth = depth
@@ -654,9 +683,9 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		p.skipDepth, p.skipDeleted = depth, true
 		return nil
 	}
-	p.styleHides[depth-1] = p.styleHides[depth-2]
+	p.styleHides[depth-1], p.styleFonts[depth-1] = p.styleHides[depth-2], p.styleFonts[depth-2]
 	if isDOCXRun(element.Name) {
-		p.runs[depth-1] = docxRunState{documentHides: p.styles.defaults, styleHides: p.styleHides[depth-2], runStyleHides: p.styles.defaults}
+		p.runs[depth-1] = docxRunState{documentHides: p.styles.defaults, styleHides: p.styleHides[depth-2], runStyleHides: p.styles.defaults, runStyleFonts: p.styles.characterFonts}
 	}
 	if p.capture {
 		flowDepth := p.flowDepths[depth-2]
@@ -735,10 +764,11 @@ func (p *docxStoryParser) start(element xml.StartElement, depth int) error {
 		p.skipDepth = depth
 		return nil
 	case "p":
-		p.styleHides[depth-1] = p.styles.defaultHides
+		p.styleHides[depth-1], p.styleFonts[depth-1] = p.styles.defaultHides, p.styles.paragraphFonts
 	case "pStyle":
 		if docxElementIs(parent, "pPr") && docxElementIs(grandparent, "p") {
-			p.styleHides[depth-3] = p.styles.hides("paragraph", docxAttr(element, "val", isDOCXWordNamespace))
+			style := docxAttr(element, "val", isDOCXWordNamespace)
+			p.styleHides[depth-3], p.styleFonts[depth-3] = p.styles.hides("paragraph", style), p.styles.fonts("paragraph", style)
 		}
 	case "comment", "footnote", "endnote":
 		if depth != 2 || p.root != element.Name.Local+"s" {

@@ -214,8 +214,11 @@ func docStyleSheet(t testing.TB, size int, styles ...docStyleSource) []byte {
 			continue
 		}
 		sets := [][]byte{style.properties}
-		if style.kind == 1 {
+		switch style.kind {
+		case 1:
 			sets = [][]byte{{0, 0, 0x03, 0x24, 1}, style.properties} // Its paragraph properties have an odd size.
+		case 3:
+			sets = [][]byte{nil, {0, 0}, style.properties} // After the properties of its table and paragraphs.
 		}
 		record := u16(u16(u16(nil, 0x0FFE), style.kind|style.base<<4), uint16(len(sets)&0xf))
 		record = append(record, make([]byte, size-len(record))...)

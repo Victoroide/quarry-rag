@@ -2,7 +2,6 @@ package extractor
 
 import (
 	"strconv"
-	"strings"
 	"unicode"
 )
 
@@ -10,22 +9,15 @@ import (
 // so that its loss can be noticed.
 const wordUnknownSymbol = unicode.ReplacementChar
 
-// wordSymbol returns the character that a symbol code shows in a font. Word
-// writes the codes of a symbol font as its low byte, with or without the prefix
-// F0. Any other code is a Unicode character of an ordinary font.
-func wordSymbol(font string, code uint16) rune {
+// wordSymbol returns the character that a symbol code shows in a font.
+func wordSymbol(font string, code uint16) rune { return wordFontNamed(font).symbol(code) }
+
+// symbol returns the character that a symbol code shows in the font. Word writes the
+// codes of a symbol font as its low byte, with or without the prefix F0. Any other
+// code is a Unicode character of an ordinary font.
+func (font wordFont) symbol(code uint16) rune {
 	if prefix := code >> 8; prefix == 0 || prefix == 0xF0 {
-		var character rune
-		switch {
-		case strings.EqualFold(font, "Symbol"):
-			character = symbolCharacters[code&0xFF]
-		case strings.EqualFold(font, "Wingdings"):
-			character = wingdingsCharacters[code&0xFF]
-		}
-		if character != 0 {
-			return character
-		}
-		return wordUnknownSymbol
+		return font.character(byte(code & 0xFF))
 	}
 	if character := rune(code); unicode.IsGraphic(character) {
 		return character
