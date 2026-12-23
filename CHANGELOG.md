@@ -4,6 +4,15 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-23
+
+### Fixed
+
+- With PostgreSQL vectors and without grants mode, the same question with the same `allowed_document_ids` is searched the same way on every call. Before, the first five searches of a connection could miss hits, and later ones took up to two seconds for very long lists.
+- Such a search is exact up to 10,000 listed chunks, and slowest there: about 70 to 190 ms, against 20 to 30 ms for the fastest searches before. Longer lists stay approximate. They found 97 to 100 percent of the hits with one chunk per document, but as few as 77 percent with 100 chunks per document. A higher `PGVECTOR_EXACT_SCOPE_MAX` raises the limit.
+- `quarry_pgvector_search_total` counts these searches as `exact` up to the limit, also with `PGVECTOR_EXACT_SCOPE_MAX=0`. Before, they were `hnsw`, with `partial` when they found fewer hits than requested.
+- In grants mode with PostgreSQL vectors, a question with a long `allowed_document_ids` list is answered faster. One search of 6,000 documents with one passage each took 4 to 5 seconds and now takes about 0.1 on the same data. Access does not change. The hits can only differ among passages that are equally near.
+
 ## [0.7.1] - 2026-12-23
 
 ### Changed
