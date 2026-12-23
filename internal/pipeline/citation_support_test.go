@@ -107,6 +107,7 @@ func TestAssessCitationsPreservesClaimBoundariesAcrossResponses(t *testing.T) {
 		{"sentence after a long word", "Trains run daily. Dogs do not bark [1].", "Dogs do not bark", 2, 1},
 		{"sentence after an uncased short word", "열차는 정차하지 않는다. 금요일에는 정차한다 [1].", "금요일에는 정차한다", 2, 1},
 		{"ambiguous period", "Trains do not stop at the terminus. on Fridays [1].", "", 1, 1},
+		{"Spanish abbreviation before a number", "La dosis no supera aprox. 5 mg [1].", "", 1, 1},
 		{"ambiguous abbreviation", "Trains do not stop before approx. Noon [1].", "", 1, 1},
 		{"unclosed clause", "Trains do not stop [1] (except", "", 1, 1},
 		{"quoted exclamation", "The museum never advertised “Free entry!” and charged a fee [1].", "The museum never advertised “Free entry!” and charged a fee", 1, 1},

@@ -403,7 +403,7 @@ func TestSynthesisCitationsUseSentExcerptBody(t *testing.T) {
 
 func TestSynthesisTokenBudget(t *testing.T) {
 	first := strings.Repeat("a", 640)
-	sentence := strings.Repeat("界", 255) + "." + strings.Repeat("界", 80) + "."
+	sentence := strings.Repeat("界", 255) + ". " + strings.Repeat("界", 80) + "."
 	shortBodies := make([]string, 10)
 	for i := range shortBodies {
 		shortBodies[i] = strings.Repeat(strconv.Itoa(i), 100)
@@ -443,7 +443,7 @@ func TestSynthesisTokenBudget(t *testing.T) {
 		},
 		{
 			name: "last fitting sentence", budget: 256,
-			bodies: []string{first, sentence + strings.Repeat("界", 300), "last"},
+			bodies: []string{first, sentence + " " + strings.Repeat("界", 300), "last"},
 			want:   []string{first, sentence}, truncated: []bool{false, true},
 		},
 		{
@@ -458,17 +458,17 @@ func TestSynthesisTokenBudget(t *testing.T) {
 		},
 		{
 			name: "minimum partial excerpt", budget: 256,
-			bodies: []string{strings.Repeat("a", 768), strings.Repeat("b", 255) + ".tail"},
+			bodies: []string{strings.Repeat("a", 768), strings.Repeat("b", 255) + ". tail"},
 			want:   []string{strings.Repeat("a", 768), strings.Repeat("b", 255) + "."}, truncated: []bool{false, true},
 		},
 		{
 			name: "less than 64 tokens remain", budget: 256,
-			bodies: []string{strings.Repeat("a", 772), strings.Repeat("b", 251) + ".tail", "last"},
+			bodies: []string{strings.Repeat("a", 772), strings.Repeat("b", 251) + ". tail", "last"},
 			want:   []string{strings.Repeat("a", 772)}, truncated: []bool{false},
 		},
 		{
 			name: "boundary retains fewer than 64 tokens", budget: 256,
-			bodies: []string{first, strings.Repeat("b", 250) + "." + strings.Repeat("c", 200)},
+			bodies: []string{first, strings.Repeat("b", 250) + ". " + strings.Repeat("c", 200)},
 			want:   []string{first}, truncated: []bool{false},
 		},
 		{
