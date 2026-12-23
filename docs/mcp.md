@@ -57,7 +57,7 @@ The service can serve the tools itself at the path `/mcp`, on a listener of its 
 
 - The client can start a local command. Then no new port is needed.
 - The client ingests files. Over HTTP, `quarry_ingest_text` takes only text.
-- The service runs in grants mode and the client cannot renew its headers. A subject token is valid for at most five minutes, and `quarry-mcp` reads the current one from a file.
+- The service runs in grants mode, and the client can neither renew its headers nor use [authorization discovery](#authorization-discovery). A subject token is valid for at most five minutes, and `quarry-mcp` reads the current one from a file.
 
 ### Set up the endpoint
 
@@ -79,6 +79,23 @@ The service can serve the tools itself at the path `/mcp`, on a listener of its 
 
 The [`MCP_HTTP_` settings](configuration.md#environment-variables) choose the address, the number of requests at a time, the origins of browsers and a read-only mode.
 
+### Authorization discovery
+
+In grants mode, a client with a fixed `Authorization` header stops working when its token ends, after at most five minutes. With `MCP_HTTP_OAUTH_DISCOVERY=true`, a client that supports the authorization flow of the protocol finds your authorization server itself, gets a token there and renews it. The authorization server is the service that signs in your users and issues their tokens; `AUTHZ_ISSUER` names it.
+
+1. Register the client at the authorization server, and the public address of the endpoint as the audience of its tokens. The address is the one that clients use: the scheme `https`, the host name and the path, without a slash at the end.
+2. Set `AUTHZ_AUDIENCE` to exactly this address and `MCP_HTTP_OAUTH_DISCOVERY=true`, and restart the service. Callers of the API then need tokens for the same audience.
+3. Add the server to the client with the same address, and without the header `Authorization`. The [proxy example](deployment.md#mcp-endpoint-behind-a-proxy) needs no change; a proxy that forwards only `/mcp` must also forward `/.well-known/oauth-protected-resource` and the paths below it.
+4. Open `/.well-known/oauth-protected-resource` on the public host name in a browser. The document must show the address of step 1 and your authorization server.
+
+The endpoint then serves a small document with its address and the one of `AUTHZ_ISSUER` to everyone who can reach it, and every `401` names the address of that document. This is still needed:
+
+- **`X-Service-Token` in every request**, from the settings of the client or [from the proxy](deployment.md#mcp-endpoint-behind-a-proxy). Without it the answer is the same `401`, and the client can start a login that does not help. Some clients, such as those built with the TypeScript SDK, also send this header from their settings to the authorization server: keep it out of the logs there, and give each client a token of its own.
+- **Tokens that meet the [rules for subject tokens](grant-catalog.md#access-token).** The rules do not change. In particular, a token lives for at most five minutes, so the authorization server should issue refresh tokens; without them, the client starts a new authorization each time.
+- **The keys and the users.** The service never contacts the authorization server. It reads the keys from `AUTHZ_JWKS_FILE`, and the grant catalog must know each user.
+
+This was tested with the clients of the Go, Python and TypeScript SDKs and an authorization server written for the tests. No authorization server product was tried.
+
 ### Risks
 
 - **Service mode gives every token full access.** Whoever has one can read and delete every document. To separate users, use [grants mode](grant-catalog.md#subject-identity).
@@ -89,7 +106,7 @@ The [`MCP_HTTP_` settings](configuration.md#environment-variables) choose the ad
 
 ### Limits
 
-- The client must be able to send its own headers. The endpoint has no login of its own and does not support the OAuth flow of the protocol.
+- The client or the proxy must send `X-Service-Token`. The endpoint has no login of its own; in grants mode it can [name the authorization server](#authorization-discovery).
 - The endpoint answers `POST` requests of the protocol versions 2026-07-28, 2025-11-25 and 2025-06-18. It has no sessions, streams or subscriptions, and accepts one message per request.
 - A request has at most 8 MiB, 100,000 JSON values, 32 nested levels and 32 KiB of headers. One request above 256 KiB is handled at a time; a further one gets `503` with `Retry-After`.
 - A tool call ends after `HTTP_WRITE_TIMEOUT`. `quarry_list_documents` with `outdated_extraction` can need longer on about a million documents; select a `collection` then.
