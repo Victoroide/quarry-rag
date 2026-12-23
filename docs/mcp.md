@@ -183,7 +183,7 @@ A response that arrives but cannot be read returns `*client.ResponseError`, whic
 
 A method that takes a document ID returns `client.ErrDocumentIDRequired` for an empty one, before it sends a request.
 
-The package does not log or retry requests. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload. `IngestFile` can return while the reader is still in use, so open the source again for a new attempt instead of rewinding it.
+The package does not log or retry requests. A query changes nothing, so one that fails with the code `evidence_changed`, because documents changed while it ran, can be sent again after the `RetryAfter` of the `APIError`, or after a short pause when a `StreamError` reports it. Limit the attempts. A `FileUpload` streams its reader, which remains owned by the caller; close a blocking source when canceling an upload. `IngestFile` can return while the reader is still in use, so open the source again for a new attempt instead of rewinding it.
 
 The client stops after 90 seconds by default. Set `client.WithTimeout` by the same rule as [`QUARRY_TIMEOUT`](configuration.md#mcp-server-environment).
 
@@ -208,7 +208,7 @@ Construct the client with `client.WithExactMetadataNumbers` to receive every num
 
 ## Troubleshooting
 
-Configuration and session failures are JSON records on stderr. Tool failures are returned in the tool result: the HTTP status and service message followed by the request ID, which names the request in the service logs; the status and content type of a response that could not be read; the reason a file path was rejected; or `service unreachable` with its cause.
+Configuration and session failures are JSON records on stderr. Tool failures are returned in the tool result: the HTTP status and service message followed by the request ID, which names the request in the service logs; the status and content type of a response that could not be read; the reason a file path was rejected; or `service unreachable` with its cause. A `quarry_query` failure that ends with `retry after` can be repeated after that time, a few times at most; the tool only reads.
 
 Keep stdout connected directly to the protocol client; shell output mixed into that stream breaks the session. Configuration errors exit with status 2 before serving requests. If a tool fails, check that the HTTP service is running, the configured address includes any required path prefix and the service accepts the configured credential.
 

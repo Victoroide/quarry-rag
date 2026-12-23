@@ -391,6 +391,7 @@ Before each reranker or synthesis request, each JSON release, and each `context`
 | Credential expired | `401` `unauthorized` | terminal `error` event, `unauthorized` |
 | Database, trust data or scope capability unavailable | `503` `unavailable` | terminal `error` event, `unavailable` |
 | Grant, principal, document or preview changed | `403` `forbidden` | terminal `error` event, `forbidden` |
+| The document that evidence routing chose is no longer readable when it is searched | `503` `evidence_changed` | not applicable |
 | Scope above hosted capacity | `422` `scope_too_large` | not applicable |
 
 Each outcome uses a fixed message with no identifier or count. A failure cancels upstream work and sends nothing from the rejected disclosure. The decision for a send is bounded by its immediately preceding check. A read that was authorized at dispatch can still be in flight when a grant changes, so a revocation stops the next disclosure, not one already delivered or a request already accepted by a model provider.

@@ -225,7 +225,7 @@ paths:
                 $ref: '#/components/schemas/APIError'
         '503':
           $ref: '#/components/responses/RetryableError'
-          description: 'Service unavailable, including when document sets are enabled and the vector store cannot confine a search to the set.'
+          description: 'Service unavailable, including when document sets are enabled and the vector store cannot confine a search to the set, or when documents changed during the query and it can be sent again.'
         '504':
           $ref: '#/components/responses/Error'
           description: 'Query timeout. See the status conditions under [POST /query](api.md#post-query).'
