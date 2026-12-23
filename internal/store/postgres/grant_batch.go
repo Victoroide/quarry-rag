@@ -77,8 +77,9 @@ func (c *Client) ImportPreparedGrantBatch(ctx context.Context, batch GrantBatch,
 		if schemaErr := bindMetadataSchema(ctx, tx); schemaErr != nil {
 			return schemaErr
 		}
-		return tx.QueryRow(ctx, `SELECT resulting_revision, replayed FROM grant_catalog_import_batch($1,$2)`, batch.raw, dryRun).
-			Scan(&result.Revision, &result.Replayed)
+		return callCatalog(ctx, tx, func() error {
+			return importCatalogBatch(ctx, tx, batch.raw, dryRun, &result)
+		}, batch.explainRefusal)
 	})
 	if err != nil {
 		return GrantImportResult{}, grantBatchError(err)
@@ -90,10 +91,11 @@ func (c *Client) ImportPreparedGrantBatch(ctx context.Context, batch GrantBatch,
 func grantBatchError(err error) error {
 	var postgresErr *pgconn.PgError
 	if errors.As(err, &postgresErr) {
-		// The catalog raises these fixed messages. Other diagnostics can contain input values.
+		// These messages are fixed by the catalog or composed from its state. Other
+		// diagnostics can contain input values.
 		switch postgresErr.Code {
 		case "QG001", "QG002", "QG003", "QG004", "QG005":
-			return fmt.Errorf("grant import: %s", postgresErr.Message)
+			return fmt.Errorf("grant import: %s", refusalMessage(err, postgresErr))
 		default:
 			return fmt.Errorf("grant import failed (SQLSTATE %s)", postgresErr.Code)
 		}
@@ -114,7 +116,7 @@ func decodeGrantBatch(input io.Reader) ([]byte, error) {
 	}
 	var batch map[string]jsontext.Value
 	if err := json.Unmarshal(payload, &batch); err != nil {
-		return nil, errors.New("invalid grant batch JSON")
+		return nil, grantBatchSyntaxError(payload, err)
 	}
 	var expected *int64
 	if !validGrantField("batch_id", batch["batch_id"]) ||
