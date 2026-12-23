@@ -37,6 +37,12 @@ const preChangeMixedClaimSQL = `WITH claimed AS (
 	FROM claimed j JOIN documents d ON d.id=j.document_id
 	LEFT JOIN document_pdf_extractions p ON p.document_id=d.id`
 
+// claimWithPreChangeSQL sends that statement and reads the columns that it returns, as a deployed
+// binary does. The present statement returns one more.
+func claimWithPreChangeSQL(ctx context.Context, c *Client, owner string, mixed bool) (*domain.Job, error) {
+	return c.claimJobRow(ctx, owner, 5, preChangeMixedClaimSQL, []any{owner, 60.0, mixed, ""}, func() {})
+}
+
 func layoutPDFRequest(collection, tag string) domain.AcceptRequest {
 	key := uuid.NewString() + "/layout.pdf"
 	req := jobsRequest("")
@@ -168,12 +174,12 @@ func TestLayoutClaimGuardMigrationWithOutstandingLeases(t *testing.T) {
 		_, err = c.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=now()+interval '10 seconds' WHERE document_id=$1`, string(pendingLayoutID))
 		require.NoError(t, err)
 
-		liveLayout, err := c.claimJob(ctx, "old-layout-holder", 5, preChangeMixedClaimSQL, "old-layout-holder", 60.0, true, "")
+		liveLayout, err := claimWithPreChangeSQL(ctx, c, "old-layout-holder", true)
 		require.NoError(t, err)
 		require.NotNil(t, liveLayout)
 		require.Equal(t, layoutID, liveLayout.Document.ID)
 
-		liveMixed, err := c.claimJob(ctx, "old-mixed", 5, preChangeMixedClaimSQL, "old-mixed", 60.0, true, "")
+		liveMixed, err := claimWithPreChangeSQL(ctx, c, "old-mixed", true)
 		require.NoError(t, err)
 		require.NotNil(t, liveMixed)
 		require.Equal(t, mixedRes.DocumentID, liveMixed.Document.ID)
@@ -214,7 +220,7 @@ func TestLayoutClaimGuardMigrationWithOutstandingLeases(t *testing.T) {
 		applyMigrationPrefix(t, c, 30)
 
 		layoutID := seedLayoutDocumentPre040(t, c, "", "expired-layout")
-		oldJob, err := c.claimJob(ctx, "pre040-worker", 5, preChangeMixedClaimSQL, "pre040-worker", 60.0, true, "")
+		oldJob, err := claimWithPreChangeSQL(ctx, c, "pre040-worker", true)
 		require.NoError(t, err)
 		require.NotNil(t, oldJob)
 		require.Equal(t, layoutID, oldJob.Document.ID)
@@ -275,7 +281,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 	require.Equal(t, domain.AcceptAccepted, pendingRes.Outcome)
 
 	beforeJob, beforeDoc, beforePDF := snapshotJobAndDoc(ctx, t, owner, pendingRes.DocumentID)
-	got, err := serving.claimJob(ctx, "old-mixed-idle", 5, preChangeMixedClaimSQL, "old-mixed-idle", 60.0, true, "")
+	got, err := claimWithPreChangeSQL(ctx, serving, "old-mixed-idle", true)
 	require.NoError(t, err)
 	require.Nil(t, got)
 	afterJob, afterDoc, afterPDF := snapshotJobAndDoc(ctx, t, owner, pendingRes.DocumentID)
@@ -308,7 +314,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 
 	// 2. Checkpointed layout job cannot be claimed by old mixed SQL.
 	beforeJob, beforeDoc, beforePDF = snapshotJobAndDoc(ctx, t, owner, pendingRes.DocumentID)
-	got, err = serving.claimJob(ctx, "old-mixed-checkpointed", 5, preChangeMixedClaimSQL, "old-mixed-checkpointed", 60.0, true, "")
+	got, err = claimWithPreChangeSQL(ctx, serving, "old-mixed-checkpointed", true)
 	require.NoError(t, err)
 	require.Nil(t, got)
 	afterJob, afterDoc, afterPDF = snapshotJobAndDoc(ctx, t, owner, pendingRes.DocumentID)
@@ -326,7 +332,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 
 	// 3. Expired layout job cannot be reclaimed by old mixed SQL.
 	beforeJob, beforeDoc, beforePDF = snapshotJobAndDoc(ctx, t, owner, pendingRes.DocumentID)
-	got, err = serving.claimJob(ctx, "old-mixed-expired", 5, preChangeMixedClaimSQL, "old-mixed-expired", 60.0, true, "")
+	got, err = claimWithPreChangeSQL(ctx, serving, "old-mixed-expired", true)
 	require.NoError(t, err)
 	require.Nil(t, got)
 	afterJob, afterDoc, afterPDF = snapshotJobAndDoc(ctx, t, owner, pendingRes.DocumentID)
@@ -345,7 +351,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 	require.NoError(t, err)
 	_, err = owner.Pool.Exec(ctx, `UPDATE ingest_jobs SET next_attempt_at=clock_timestamp()-interval '1 minute' WHERE document_id=$1`, string(mixedRes.DocumentID))
 	require.NoError(t, err)
-	expMixed, err := serving.claimJob(ctx, "old-mixed", 5, preChangeMixedClaimSQL, "old-mixed", 60.0, true, "")
+	expMixed, err := claimWithPreChangeSQL(ctx, serving, "old-mixed", true)
 	require.NoError(t, err)
 	require.NotNil(t, expMixed)
 	require.Equal(t, mixedRes.DocumentID, expMixed.Document.ID)
@@ -353,7 +359,7 @@ func TestOldMixedClaimCannotLeaseLayout(t *testing.T) {
 	require.NoError(t, err)
 
 	// Old SQL reclaims the expired mixed job, still never touching the expired layout job.
-	reclaimedMixed, err := serving.claimJob(ctx, "old-mixed-reclaim", 5, preChangeMixedClaimSQL, "old-mixed-reclaim", 60.0, true, "")
+	reclaimedMixed, err := claimWithPreChangeSQL(ctx, serving, "old-mixed-reclaim", true)
 	require.NoError(t, err)
 	require.NotNil(t, reclaimedMixed)
 	require.Equal(t, mixedRes.DocumentID, reclaimedMixed.Document.ID)
@@ -381,7 +387,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 			seedFailed := func(tag string) domain.AcceptRequest {
 				req := layoutPDFRequest("", tag)
 				seedLegacyLayoutRequest(ctx, t, owner, req)
-				job, err := owner.claimJob(ctx, "old-layout", 5, preChangeMixedClaimSQL, "old-layout", 60.0, true, "")
+				job, err := claimWithPreChangeSQL(ctx, owner, "old-layout", true)
 				require.NoError(t, err)
 				require.NotNil(t, job)
 				require.Equal(t, req.Document.ID, job.Document.ID)
@@ -409,7 +415,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 			afterPending := seedFailed("post-migration pending retry")
 			afterExpired := seedFailed("post-migration expired retry")
 			requeue(owner, beforeExpired)
-			oldLease, err := owner.claimJob(ctx, "old-layout-retry", 5, preChangeMixedClaimSQL, "old-layout-retry", 60.0, true, "")
+			oldLease, err := claimWithPreChangeSQL(ctx, owner, "old-layout-retry", true)
 			require.NoError(t, err)
 			require.NotNil(t, oldLease)
 			require.Equal(t, beforeExpired.Document.ID, oldLease.Document.ID)
@@ -428,7 +434,7 @@ func TestHistoricalLayoutCheckpointClaims(t *testing.T) {
 				require.False(t, required, "the legacy retry must exercise the false-flag path")
 				beforeJob, beforeDoc, beforePDF := snapshotJobAndDoc(ctx, t, owner, id)
 				for _, mixed := range []bool{true, false} {
-					job, claimErr := serving.claimJob(ctx, "old-incompatible", 5, preChangeMixedClaimSQL, "old-incompatible", 60.0, mixed, "")
+					job, claimErr := claimWithPreChangeSQL(ctx, serving, "old-incompatible", mixed)
 					require.NoError(t, claimErr)
 					require.Nil(t, job)
 
@@ -778,7 +784,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 					}
 					claimed := make(chan claimResult, 1)
 					go func() {
-						job, claimErr := serving.claimJob(ctx, "old-racer", 5, preChangeMixedClaimSQL, "old-racer", 60.0, true, "")
+						job, claimErr := claimWithPreChangeSQL(ctx, serving, "old-racer", true)
 						claimed <- claimResult{job, claimErr}
 					}()
 					waitForQueueLock("RowExclusiveLock")
@@ -813,7 +819,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 				require.NoError(t, c.Pool.QueryRow(ctx, `SELECT pdf_required FROM ingest_jobs WHERE document_id=$1`, req.Document.ID).Scan(&required))
 				require.Equal(t, !legacy, required)
 				beforeJob, beforeDoc, beforePDF := snapshotJobAndDoc(ctx, t, c, req.Document.ID)
-				job, err := serving.claimJob(ctx, "old-racer", 5, preChangeMixedClaimSQL, "old-racer", 60.0, true, "")
+				job, err := claimWithPreChangeSQL(ctx, serving, "old-racer", true)
 				require.NoError(t, err)
 				require.Nil(t, job)
 				afterJob, afterDoc, afterPDF := snapshotJobAndDoc(ctx, t, c, req.Document.ID)
@@ -971,7 +977,7 @@ func TestProfileLeaseAndAdmissionRace(t *testing.T) {
 		require.NoError(t, err)
 
 		// Rolled-back pre-layout binary runs preChangeMixedClaimSQL; neither job can be leased.
-		got, err := c.claimJob(ctx, "rolled-back-mixed", 5, preChangeMixedClaimSQL, "rolled-back-mixed", 60.0, true, "")
+		got, err := claimWithPreChangeSQL(ctx, c, "rolled-back-mixed", true)
 		require.NoError(t, err)
 		require.Nil(t, got)
 
@@ -1014,7 +1020,7 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		shadowServing := grantRoleClient(t, owner.Pool.Config().ConnString(),
 			roles.sql(`SET SESSION AUTHORIZATION {quarry_service}; SET search_path TO shadow, public`))
 		// Even with shadow ahead on search_path, the trigger resolves TG_TABLE_SCHEMA (public) and blocks old mixed SQL.
-		got, err := shadowServing.claimJob(ctx, "shadow-old", 5, preChangeMixedClaimSQL, "shadow-old", 60.0, true, "")
+		got, err := claimWithPreChangeSQL(ctx, shadowServing, "shadow-old", true)
 		require.NoError(t, err)
 		require.Nil(t, got)
 
@@ -1061,7 +1067,7 @@ func TestLayoutQueueRestrictedRoleAndSchemaIsolation(t *testing.T) {
 		_, err = owner.Pool.Exec(ctx, `INSERT INTO document_pdf_extractions(document_id,profile,manifest,coverage) VALUES($1,$2,'[]','pending')`,
 			string(corpusLayout.DocumentID), domain.MixedPDFProfile)
 		require.NoError(t, err)
-		got, err = corpusServing.claimJob(ctx, "corpus-old-mixed", 5, preChangeMixedClaimSQL, "corpus-old-mixed", 60.0, true, "")
+		got, err = claimWithPreChangeSQL(ctx, corpusServing, "corpus-old-mixed", true)
 		require.NoError(t, err)
 		require.Nil(t, got)
 		corpusClaimed, err := corpusServing.ClaimPDFProfilesForFixtureStore(ctx, "corpus-analyzer", time.Minute, 5, "", true, false, true)

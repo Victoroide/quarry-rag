@@ -5,7 +5,9 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -108,4 +110,54 @@ func TestCachedGauge(t *testing.T) {
 	require.Equal(t, 2.0, read())
 	require.Equal(t, 2.0, read())
 	require.Equal(t, 3, calls)
+}
+
+func TestScrapesDoNotWaitForASlowDatabase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int64 // A refresh can still run while the test reads it.
+		service := NewServiceForJobs(CachedGauge(10*time.Second, func() (JobQueue, error) {
+			read := reads.Add(1)
+			if read > 1 {
+				time.Sleep(5 * time.Second)
+			}
+			if read == 3 {
+				return JobQueue{}, errors.New("unavailable")
+			}
+			return JobQueue{Known: true, Pending: read, Running: 2, OldestAge: 90 * time.Second}, nil
+		}))
+		scrape := func(wait time.Duration, pending string) {
+			t.Helper()
+			start := time.Now()
+			var text strings.Builder
+			require.NoError(t, service.Registry.WriteText(&text))
+			require.Equal(t, wait, time.Since(start))
+			require.Contains(t, text.String(), "\nquarry_ingest_jobs_pending "+pending+"\n")
+			require.Contains(t, text.String(), "\nquarry_ingest_jobs_running 2\n")
+			require.Contains(t, text.String(), "\nquarry_ingest_oldest_job_age_seconds 90\n")
+		}
+		scrape(0, "1")
+		time.Sleep(10 * time.Second)
+		scrape(time.Second, "1") // One wait for the three gauges, and then the last values.
+		scrape(0, "1")
+		require.EqualValues(t, 2, reads.Load(), "one refresh runs at a time")
+		time.Sleep(5 * time.Second)
+		scrape(0, "2")
+		time.Sleep(10 * time.Second)
+		scrape(time.Second, "2")
+		time.Sleep(5 * time.Second)
+		scrape(0, "2") // The failed refresh keeps the last values.
+		require.EqualValues(t, 3, reads.Load())
+	})
+}
+
+func TestJobGaugesAreUnknownBeforeTheFirstRead(t *testing.T) {
+	service := NewServiceForJobs(CachedGauge(time.Minute, func() (JobQueue, error) { return JobQueue{}, errors.New("unavailable") }))
+	var text strings.Builder
+	require.NoError(t, service.Registry.WriteText(&text))
+	for _, name := range []string{"quarry_ingest_jobs_pending", "quarry_ingest_jobs_running", "quarry_ingest_oldest_job_age_seconds"} {
+		require.Contains(t, text.String(), "\n"+name+" NaN\n")
+	}
+	for _, sample := range []string{"leases_expired_total", `jobs_total{result="completed"}`, `jobs_total{result="failed"}`} {
+		require.Contains(t, text.String(), "\nquarry_ingest_"+sample+" 0\n", "an alert needs the series before its first increase")
+	}
 }

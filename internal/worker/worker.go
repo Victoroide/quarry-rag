@@ -384,6 +384,7 @@ func (w *Worker) ocrCapabilities() (text, mixed, layout bool) {
 }
 
 func (w *Worker) claim(ctx context.Context) (*domain.Job, error) {
+	ctx = metrics.WithService(ctx, w.opts.Metrics) // The store counts the leases that ended without a result.
 	hasOCR, hasDetector, hasAnalyzer := w.ocrCapabilities()
 	if store, ok := w.store.(interface {
 		ClaimPDFProfilesForFixtureStore(context.Context, string, time.Duration, int, string, bool, bool, bool) (*domain.Job, error)

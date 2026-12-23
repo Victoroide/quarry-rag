@@ -22,15 +22,24 @@ type Service struct {
 	Queries              *CounterVec
 	ModelCalls           *CounterVec
 	ModelTokens          *CounterVec
+	IngestLeasesExpired  *CounterVec
 }
 
-// NewService creates the fixed metric families and pending-job gauge.
+// NewService creates the fixed metric families. The queue shows the pending jobs
+// alone; NewServiceForJobs shows all of it.
 func NewService(pending func() float64) *Service {
-	r := NewRegistry()
+	zero := func() float64 { return 0 }
 	if pending == nil {
-		pending = func() float64 { return 0 }
+		pending = zero
 	}
+	return newService(pending, zero, zero)
+}
+
+func newService(pending, running, oldestAge func() float64) *Service {
+	r := NewRegistry()
 	r.NewGaugeFunc("quarry_ingest_jobs_pending", "Pending ingestion jobs in the shared database.", pending)
+	r.NewGaugeFunc("quarry_ingest_jobs_running", "Running ingestion jobs in the shared database.", running)
+	r.NewGaugeFunc("quarry_ingest_oldest_job_age_seconds", "Seconds since the oldest unfinished ingestion job was accepted.", oldestAge)
 	return &Service{
 		Registry:             r,
 		HTTPRequests:         r.NewCounterVec("quarry_http_requests_total", "HTTP requests.", "route", "code"),
@@ -48,6 +57,7 @@ func NewService(pending func() float64) *Service {
 		Queries:              r.NewCounterVec("quarry_queries_total", "Queries by outcome.", "outcome"),
 		ModelCalls:           r.NewCounterVec("quarry_model_calls_total", "Calls to model providers by purpose, configured model and result.", "purpose", "model", "result"),
 		ModelTokens:          r.NewCounterVec("quarry_model_tokens_total", "Tokens reported by model providers.", "purpose", "model", "direction"),
+		IngestLeasesExpired:  r.NewCounterVec("quarry_ingest_leases_expired_total", "Ingestion jobs taken up again after their lease ended without a result."),
 	}
 }
 

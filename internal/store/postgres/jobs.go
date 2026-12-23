@@ -12,6 +12,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -481,13 +482,16 @@ const claimReadySchedule = `
 		AND (candidate.vector_mutation_until IS NULL OR candidate.vector_mutation_until<=clock_timestamp())
 		AND `
 
+// prior is the job as it was before the claim, because the statement does not see its own update. A
+// job that was running then had a lease that ended without a result.
 const claimJobSuffix = `
 		ORDER BY ready.next_attempt_at,ready.created_at FOR UPDATE OF ready SKIP LOCKED LIMIT 1)
 	RETURNING j.document_id,j.attempts,j.lease_token)
 	SELECT d.id::text,j.attempts,d.content,d.metadata,d.file_name,d.file_type,d.s3_key,d.doc_type,d.fingerprint,d.collection,
 		d.text_source,COALESCE(d.incarnation,d.id)::text,j.lease_token::text,d.scoped_vectors,p.profile,p.coverage,p.manifest,p.page_results,
-		d.grant_catalog_assigned
+		d.grant_catalog_assigned,prior.state='running'
 	FROM claimed j JOIN documents d ON d.id=j.document_id
+	JOIN ingest_jobs prior ON prior.document_id=j.document_id
 	LEFT JOIN document_pdf_extractions p ON p.document_id=d.id`
 
 // The reservation predicates are owner-defined, so a serving login needs no
@@ -605,6 +609,17 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 }
 
 func (c *Client) claimJob(ctx context.Context, owner string, maxAttempts int, statement string, args ...any) (*domain.Job, error) {
+	var leaseExpired bool
+	return c.claimJobRow(ctx, owner, maxAttempts, statement, args, func() {
+		if leaseExpired {
+			metrics.FromContext(ctx).IngestLeasesExpired.WithLabelValues().Inc()
+		}
+	}, &leaseExpired)
+}
+
+// claimJobRow claims with a statement that returns the columns of a job and then those of extra.
+// It calls claimed after each committed lease, also for a job that has no attempts left.
+func (c *Client) claimJobRow(ctx context.Context, owner string, maxAttempts int, statement string, args []any, claimed func(), extra ...any) (*domain.Job, error) {
 	for range 10 {
 		j := &domain.Job{LeaseOwner: owner}
 		var id string
@@ -613,8 +628,8 @@ func (c *Client) claimJob(ctx context.Context, owner string, maxAttempts int, st
 		var coverage *domain.PDFCoverage
 		var assigned bool
 		err := c.claimJobLease(ctx, statement, args, func(row pgx.Row) error {
-			return row.Scan(&id, &j.Attempts, &j.Document.Content, &metadata, &j.Document.FileName, &j.Document.FileType,
-				&j.Document.S3Key, &j.DocType, &fingerprint, &j.Collection, &j.Document.TextSource, &j.Incarnation, &j.LeaseToken, &j.ScopedVectors, &profile, &coverage, &manifest, &pageResults, &assigned)
+			return row.Scan(append([]any{&id, &j.Attempts, &j.Document.Content, &metadata, &j.Document.FileName, &j.Document.FileType,
+				&j.Document.S3Key, &j.DocType, &fingerprint, &j.Collection, &j.Document.TextSource, &j.Incarnation, &j.LeaseToken, &j.ScopedVectors, &profile, &coverage, &manifest, &pageResults, &assigned}, extra...)...)
 		})
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, domain.ErrWritersFrozen) {
 			return nil, nil
@@ -622,6 +637,7 @@ func (c *Client) claimJob(ctx context.Context, owner string, maxAttempts int, st
 		if err != nil {
 			return nil, fmt.Errorf("postgres: claim job: %w", err)
 		}
+		claimed()
 		j.Document.ID = domain.DocumentID(id)
 		if profile != nil && coverage != nil {
 			j.PDF = &domain.PDFExtraction{Profile: *profile, Coverage: *coverage}
