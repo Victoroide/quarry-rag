@@ -43,19 +43,41 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 	citations := make([]Citation, 0)
 	excerptTokens := make(map[int]map[string]struct{})
 	var sentence strings.Builder
+	ended := "" // the last complete sentence on the current line
 	previous, byteOffset, runeOffset := 0, 0, 0
 	for _, match := range citationMarker.FindAllStringIndex(cleaned, -1) {
 		if overlapsCitationCode(match[0], match[1], literal) {
 			continue
 		}
-		text := cleaned[previous:match[0]]
-		if boundary := strings.LastIndexFunc(text, citationSentenceBoundary); boundary >= 0 {
-			sentence.Reset()
-			_, size := utf8.DecodeRuneInString(text[boundary:])
-			text = text[boundary+size:]
+		start := previous
+		for pos := previous; pos < match[0]; {
+			r, size := utf8.DecodeRuneInString(cleaned[pos:])
+			end, boundary := sentenceEnd(cleaned, pos)
+			if !boundary {
+				end = pos + size
+				// A mark right after a marker ends the cited sentence even without a space.
+				boundary = r == '\n' || (pos == previous && pos > 0 && unicode.Is(unicode.Sentence_Terminal, r))
+			}
+			if boundary {
+				sentence.WriteString(cleaned[start:end])
+				if r == '\n' {
+					ended = ""
+				} else if text := sentence.String(); strings.ContainsFunc(text, unicode.IsLetter) {
+					ended = text
+				} else if strings.ContainsFunc(text, unicode.IsDigit) {
+					ended = "" // a list number
+				}
+				sentence.Reset()
+				start = end
+			}
+			pos = end
 		}
-		sentence.WriteString(text)
-		tokens := citationTokens(sentence.String())
+		sentence.WriteString(cleaned[start:match[0]])
+		compared := sentence.String()
+		if !strings.ContainsFunc(compared, citationWordRune) {
+			compared = ended
+		}
+		tokens := citationTokens(compared)
 		runeOffset += utf8.RuneCountInString(cleaned[byteOffset:match[0]])
 		byteOffset = match[0]
 		numbers := citationNumbers(cleaned[match[0]:match[1]])
@@ -203,8 +225,8 @@ func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup
 	return string(out), literal
 }
 
-func citationSentenceBoundary(r rune) bool {
-	return strings.ContainsRune(".!?。！？\n", r)
+func citationWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func citationDenseRune(r rune) bool {

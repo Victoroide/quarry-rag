@@ -475,7 +475,8 @@ Code handling with `preserve_code`:
 
 Sentence segmentation and token counting for lexical citation checks:
 
-- The referencing sentence begins after the previous `.`, `!`, `?`, `。`, `！`, `？` or newline before the marker and excludes other citation markers.
+- The referencing sentence begins after the previous end of a sentence or newline before the marker and excludes other citation markers. If no word stands between them, as in `The dose is 4.7 mg. [1]`, the sentence that ends before the marker on the same line is compared.
+- `.`, `!` and `?` end a sentence only before white space, a marker or the end of the text, after any closing quotation marks and brackets. Other sentence marks, such as `。` and `।`, always do. Periods in numbers, versions, file names, titles, initials and likely abbreviations do not.
 - Tokens are maximal runs of letters, combining marks and digits after NFC normalization and lowercasing, ignoring invisible format characters; runs of at least three code points or containing a digit are kept.
 - Dense-script runs (Han, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar and Tibetan) use character bigrams, and script-neutral letters such as `ー` stay in the run they follow.
 - Lexical checks use the actual sanitized, possibly truncated excerpt body rather than the response snippet.

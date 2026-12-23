@@ -73,3 +73,42 @@ func TestVerifyCitationsDenseScripts(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyCitationsComparesWholeSentence(t *testing.T) {
+	for _, tc := range []struct {
+		name, excerpt, answer string
+		overlap               float64
+	}{
+		{"decimal", "The maximum dose is 4.7.", "The minimum age is 9.7 [1].", .4},
+		{"thousands separators", "El importe es de 1.250.000 euros.", "El importe es de 9.250.000 euros [1].", .8},
+		{"marker after the period", "The maximum dose is 4.7 mg.", "The maximum dose is 4.7 mg. [1]", 1},
+		{"marker after the period and a wrong sentence", "The maximum dose is 4.7 mg.", "Dental care needs approval. [1]", 0},
+		{"markers after the period", "The maximum dose is 4.7 mg.", "The maximum dose is 4.7 mg. [1] [1]", 1},
+		{"marker after a quotation", "The sign says closed.", "“The sign says closed.” [1]", 1},
+		{"marker after a Chinese full stop", "最大剂量是五毫克。", "最大剂量是五毫克。[1]", 1},
+		{"version", "Install release 0.4.1 first.", "Remove every plugin before 0.4.1 [1].", .43},
+		{"file name", "Edit config.yaml first.", "Nobody ever reads config.yaml [1].", .4},
+		{"title", "Dr. Smith signed.", "Nobody ever met Dr. Smith [1].", .25},
+		{"abbreviation", "The dose is 5 mg.", "Children never receive approx. 5 mg [1].", .2},
+		{"Spanish abbreviation", "Consulte la pág. 12.", "Ningún anexo menciona la pág. 12 [1].", .4},
+		{"digit after a longer capitalized word", "The office is in Madrid.", "The office is in Madrid. 30 cats sleep daily [1].", 0},
+		{"digit after a short capitalized word", "The rule is new.", "The rule applies from Sept. 2024 [1].", .33},
+		{"list number", "Rinse the filter.", "1. Open the lid.\n2. Rinse the filter [1].", 1},
+		{"list number on one line", "Rinse the filter.", "1. Open the lid. 2. Rinse the filter [1].", 1},
+		{"marker after a list number", "Rinse the filter.", "Rinse the filter. 2. [1] Dry the lid.", 0},
+		{"sentence that ends with a number", "The dose is 5 mg.", "Nobody used it in 2019. The dose is 5 mg [1].", 1},
+		{"next sentence without a space", "Archive records persist.", "Unrelated words [1].Archive records persist [1].", 1},
+		{"danda", "रेल शुक्रवार को चलती है।", "पहली बात गलत है। रेल शुक्रवार को चलती है [1]।", 1},
+		{"marker on its own line", "The maximum dose is 4.7 mg.", "The maximum dose is 4.7 mg.\n[1]", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			excerpts := []domain.ScoredChunk{{Chunk: domain.Chunk{Text: tc.excerpt}}}
+			_, citations := VerifyCitations(tc.answer, excerpts)
+			require.Equal(t, citations, VerifyStreamCitations(tc.answer, excerpts))
+			require.NotEmpty(t, citations)
+			last := citations[len(citations)-1]
+			require.Equal(t, tc.overlap, last.Overlap)
+			require.Equal(t, tc.overlap >= .3, last.Verified)
+		})
+	}
+}
