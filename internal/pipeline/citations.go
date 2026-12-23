@@ -13,6 +13,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/width"
 )
 
 // Citation reports the lexical overlap of a sentence with a numbered excerpt.
@@ -276,7 +277,7 @@ func citationTokens(text string) map[string]struct{} {
 		}
 		run, digit = run[:0], false
 	}
-	for _, r := range strings.ToLower(norm.NFC.String(text)) {
+	for _, r := range strings.ToLower(norm.NFC.String(width.Fold.String(text))) {
 		// Excerpts lose format characters before synthesis, so they never split words.
 		if unicode.Is(unicode.Cf, r) {
 			continue
