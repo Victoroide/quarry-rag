@@ -239,7 +239,7 @@ Upload them after step 8 of the restore. If a document has several files, take t
 The index is not part of the dump. If it survived, it is newer than the restored database:
 
 - Vectors of documents that were uploaded after the backup are still there. Queries do not return them, because PostgreSQL does not know the documents.
-- Documents that were deleted after the backup have no vectors. Such a document shows as `completed`, no query finds it, and nothing reports it.
+- Documents that were deleted after the backup have no vectors. Such a document shows as `completed`, but no query finds it.
 
 1. Count the vectors without a document, as described in [vector index maintenance](deployment.md#vector-index-maintenance). Uploads must be paused. The command only reads:
 
@@ -258,33 +258,118 @@ The index is not part of the dump. If it survived, it is newer than the restored
 
    Repeat steps 1 and 2 until step 1 ends without an error and prints `"orphan_vectors":0`.
 
-3. **Warning:** This command writes into `<new-index>` and refuses only the active index, so create an empty index of the same dimension for it. It copies existing vectors and stops at the first document that has none.
+3. Name the documents without vectors. The command only reads, and the service can keep running:
 
    ```sh
-   make reindex ARGS="-generation <name> -target-store pinecone -target-index <new-index> -profile profile.json -apply"
+   make reindex ARGS="-check-active"
    ```
 
-   The [profile](development.md#profile) must be recorded or [attested](deployment.md#reindex-procedure) first, which needs a moment without running jobs. For more than 1,000 documents or 100,000 chunks, raise `-max-documents`, `-max-chunks` and `-max-bytes`. The output is one of these:
+   It succeeds only if every document has its vectors: `"complete":true` with `"affected_documents":0` and `"unchecked_documents":0`. Otherwise it exits with an error, and the output says why:
 
-   - `"complete":true`: Every document has its vectors.
-   - `"stopped":"document limit"` or `"stopped":"chunk or byte limit"`: Repeat the command with `-after <next_after>`.
-   - `"stopped":"embedding call budget"`: The first completed document after `next_after` has no vectors.
+   - `affected_document_ids`: Up to 20 documents with missing or unusable vectors. Continue with step 4.
+   - `"stopped":"document limit"` or `"stopped":"chunk or byte limit"`: The rest is not checked yet. Note the listed documents and repeat the command with `-after <next_after>`, or raise `-max-documents`, `-max-chunks` and `-max-bytes`. With `-after`, the output covers only the documents after that ID.
+   - `unchecked_document_ids`: Up to 20 documents that changed during the check or are in work. Repeat the command later.
+   - `"complete":false` without `stopped`: A read failed, and the error names the document. Repeat the command.
+   - No output, and an error that the index cannot be opened: If the index is gone, continue with [Lost index](#lost-index).
 
-4. Name that document. If the output has no `next_after`, use `00000000-0000-0000-0000-000000000000`.
+4. **Warning:** Before you delete anything, compare `affected_documents` with the number of documents that were deleted after the backup. If many more are affected, delete none of them: the index was probably created again under the old name after a loss. Continue with [Lost index](#lost-index).
 
-   ```sh
-   psql "${DATABASE_URL:?}" -Atc "SELECT id FROM documents WHERE status = 'completed' AND id > '<next_after>' ORDER BY id LIMIT 1"
-   ```
+   Otherwise, delete each listed document that is a later deletion. Delete the others too, and upload their files again under new IDs. Repeat step 3 until it succeeds.
 
-   Delete it if it is a later deletion. Otherwise delete it and upload its file again under a new ID. Then repeat step 3.
-
-When staging is complete, either keep the old index and delete the new one, or continue with step 4 of the [reindex procedure](deployment.md#reindex-procedure) to switch. Do not switch while documents lack vectors: verification uses the vectors of the old index and fails.
+A document can be listed for a few seconds after its upload, until Pinecone shows its new vectors.
 
 ### Lost index
 
-**Warning:** If the active Pinecone index is lost, the present version cannot return the corpus to service. Staging computes all vectors again from PostgreSQL, but verification needs the old index, so the new one cannot be activated. Turn on deletion protection for the index in Pinecone.
+If the active Pinecone index is deleted, build a new one from the text in PostgreSQL. This costs one embedding call for each chunk. Documents, IDs and permissions stay as they are. Until step 8 is done, no query finds anything.
 
-An index with another name, or with the same name on another host, is refused with `vector generation identity drifted`. The way out is a new installation into which you upload the documents again. The text of documents that were sent as JSON is in the column `documents.content`.
+Turn on deletion protection for the index in Pinecone, so that you never need this section.
+
+Before you start:
+
+- Do not create an index with the old name. If somebody did, step 1 shows how to recognize it.
+- Use the API key of the same Pinecone project. With the key of another project, the old index also looks lost, so the commands compare the projects and stop.
+- Keep the old settings, also `PINECONE_INDEX_NAME` and `VECTOR_GENERATION`, until step 7.
+- For more than 1,000 documents or 100,000 chunks, add `-max-documents`, `-max-chunks` and `-max-bytes` with higher values to every command except `-freeze` and `-thaw`.
+
+Do the steps in this order, and go on only if the step before has succeeded:
+
+1. **Check that the index is lost.**
+
+   ```sh
+   make reindex ARGS="-check-active"
+   ```
+
+   Continue only if the command prints no report and the error contains `open the active index` and `NOT_FOUND`. After any other error, such as a timeout or a refused key, correct the cause and repeat the step.
+
+   After a report, an index with the old name exists:
+
+   - **Many documents are affected**: The index was created again after the loss and holds only later uploads. Their number grows, so the affected documents can also be fewer than half. Look up its number of records in Pinecone. If it holds no more than the uploads since the loss, delete it and repeat the step. If it holds more, stop and find out what they are.
+   - **Few or none are affected**: The index is not lost. Go back to [Check a Pinecone index](#check-a-pinecone-index).
+
+2. **Create the new index.** Make an empty serverless index in Pinecone with a new name, the same dimension and the metric `cosine`. Then set a name for the new generation, for example `rebuilt`, and the name of the index:
+
+   ```sh
+   export GENERATION=<name> NEW_INDEX=<new-index>
+   ```
+
+3. **Stage.** The first command only reads. It prints the number of chunks as `embedding_calls_upper_bound`. `blockers` must be empty, and `open_deletions` must be 0, because step 4 cannot finish otherwise. Use that number for `<calls>` in the second command. Both need the [profile](development.md#profile) of the embedding model.
+
+   ```sh
+   make reindex ARGS="-generation ${GENERATION:?} -target-store pinecone -target-index ${NEW_INDEX:?} -profile profile.json"
+   make reindex ARGS="-generation ${GENERATION:?} -target-store pinecone -target-index ${NEW_INDEX:?} -profile profile.json -apply -max-embed-calls <calls>"
+   ```
+
+   Repeat the second command until it prints `"complete":true`. Vectors that are done are not computed again.
+
+4. **Freeze.** Uploads and deletions pause, for at least one minute. The command prints `"RunningJobs":0` and `"OpenDeletions":0`, and exits without an error.
+
+   ```sh
+   make reindex ARGS="-freeze -apply -generation ${GENERATION:?}"
+   ```
+
+   Then repeat the second command of step 3 until it prints `"complete":true`, for documents that changed in between.
+
+5. **Verify.** The first command changes nothing. If only it fails because records are missing, wait a minute and repeat it. The second one records the approval. `<chunks>` is the number of test queries, for example 100, and at most the number of chunks.
+
+   ```sh
+   make reindex ARGS="-verify -source-lost -generation ${GENERATION:?} -sample-size <chunks> -max-p95 1s" &&
+     make reindex ARGS="-verify -source-lost -apply -generation ${GENERATION:?} -sample-size <chunks> -max-p95 1s"
+   ```
+
+   Both print `"passed":true` and `"baseline_compared":false`: the new index is complete, but nothing could be compared with the old one. The second one also prints `"recorded":true`.
+
+6. **Activate.** The command prints `"applied":true`.
+
+   ```sh
+   make reindex ARGS="-activate -apply -generation ${GENERATION:?}"
+   ```
+
+7. **Check again**, now with the new settings. The command prints `"complete":true` and `"affected_documents":0`.
+
+   ```sh
+   export PINECONE_INDEX_NAME="${NEW_INDEX:?}" VECTOR_GENERATION="${GENERATION:?}"
+   make reindex ARGS="-check-active"
+   ```
+
+8. **Return to service.** Start all replicas with the two new settings, and ask a question whose answer you know. Then resume uploads. The command prints `"frozen":false`.
+
+   ```sh
+   make reindex ARGS="-thaw -apply"
+   ```
+
+There is no way back to the old generation, because its index is gone.
+
+If a step stops:
+
+- `-source-lost is refused`: An index with the old name exists again. Keep the new index. Repeat step 1, which shows what the other one is. If it was created again, delete it as described there, and repeat the step that stopped. If it is the old index with its vectors, thaw and keep it. Delete the new one only after `-check-active` succeeds, because that shows that the old one is complete.
+- `exists at another host`: As before, but step 1 cannot open that index. Its number of records in Pinecone shows whether it was created again.
+- `this does not prove that the recorded index is gone`: Pinecone did not answer, refused the key, or the key belongs to another project. Correct that and repeat the step.
+- `vector generation identity drifted`: The settings are not the old ones, or an index with the old name exists at another host.
+- `chunks_not_found` in step 5: A query missed a chunk that is in the index. Repeat the step with `-top-k 100`.
+- `does not name its project`: This version cannot prove the loss of this index.
+- `deletions open` in step 4, with a number above 0: A deletion had begun before the loss. Thaw, and [recover the open deletions](deployment.md#recover-open-deletion-receipts). One with `"document_present":true` needs the old index and cannot finish. This version has no command for it.
+
+If the loss cannot be proven, if a deletion cannot finish, or if the whole Pinecone project is gone, the way out is a new installation into which you upload the documents again. The text of documents that were sent as JSON is in the column `documents.content`.
 
 ### Grants mode
 

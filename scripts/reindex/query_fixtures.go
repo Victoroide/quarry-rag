@@ -33,6 +33,23 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 			sourceKeys[i] = c.id
 		}
 	}
+	if v.sourceLost != nil {
+		// Without a baseline the only vector of a stored chunk is the one in the
+		// target. A query with it still shows whether the index answers scoped
+		// queries and ranks a record by its own vector.
+		held, err := fetchAll(ctx, v.target, ids)
+		if err != nil {
+			return nil, err
+		}
+		queries := make(map[string]queryVectors, len(held))
+		for _, c := range sample {
+			chunk, ok := held[c.id]
+			if c.sourceIdentity.matches(v.taggedTarget, chunk, ok) && sha256.Sum256([]byte(chunk.Text)) == c.textHash {
+				queries[c.id] = queryVectors{TextHash: fmt.Sprintf("%x", c.textHash), Target: chunk.Embedding}
+			}
+		}
+		return queries, nil
+	}
 	if !v.sourceQueryOnly && v.sourceProfile.SameEmbeddingSpace(v.profile) {
 		if v.opts.QueryFixtures != "" {
 			return nil, errors.New("-query-fixtures is only needed for different embedding spaces")

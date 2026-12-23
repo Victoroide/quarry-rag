@@ -1,6 +1,7 @@
 docs/
 # Documents read by the test stage.
 !docs/api.md
+!docs/backup-restore.md
 !docs/configuration.md
 !docs/deployment.md
 !docs/development.md

@@ -655,6 +655,7 @@ If activation reports `ready: false`, resolve each reported reason before retryi
 - **Freeze settling**: Wait until `-quiesce` has elapsed since freezing.
 - **Active work**: Let live ingestion leases finish. A lease that expires counts until `-quiesce` has passed after it. `uncommitted_jobs` counts open transactions that have changed the job queue; each one blocks until it ends. `pg_locks` shows its `pid` (`RowExclusiveLock` on `ingest_jobs`); a row without a `pid` is a prepared transaction, listed in `pg_prepared_xacts`. Then [recover open deletion receipts](#recover-open-deletion-receipts).
 - **Missing verification or corpus drift**: Finish catch-up and verify again.
+- **Loss of the old index not confirmed**: The approval was given with `-source-lost`, but Pinecone gave no clear answer, or an index with the old name exists again. In the first case retry. In the second case keep both indexes and follow the end of [Lost index](backup-restore.md#lost-index).
 - **Already active**: Continue with step 6 of the [reindex procedure](#reindex-procedure).
 - **Unconfirmed outcome**: Check the active generation before retrying.
 
@@ -724,7 +725,7 @@ Switching to unregistered `legacy` still resolves through the legacy binding, an
 
 Run `make reindex` as the metadata schema owner, or provision a dedicated maintenance login (`quarry_reindex`) with `CONNECT` on the metadata database following the [metadata schema rule](#postgresql-metadata-schema). Substitute your schema for `public` and your login for `quarry_reindex`.
 
-Every `make reindex` mode (inventory, staging, freeze, verification, activation, thaw, source attestation) requires these grants:
+Every `make reindex` mode (inventory, staging, freeze, verification, activation, thaw, source attestation, check of the active index) requires these grants:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO quarry_reindex;

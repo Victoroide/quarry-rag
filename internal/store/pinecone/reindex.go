@@ -2,9 +2,11 @@ package pinecone
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -39,6 +41,31 @@ func reindexChunkIndex(md *structpb.Struct) int {
 		return invalidReindexChunkIndex
 	}
 	return int(n)
+}
+
+// IndexNotFound reports whether err is Pinecone's own answer that the project
+// of the API key has no index of the requested name. Every other failure, also a
+// 404 that does not come from Pinecone, says nothing about the index.
+func IndexNotFound(err error) bool {
+	var answer *pinecone.PineconeError
+	if !errors.As(err, &answer) || answer.Code != http.StatusNotFound || answer.Msg == nil {
+		return false
+	}
+	var body struct {
+		ErrorCode string `json:"error_code"`
+	}
+	return json.Unmarshal([]byte(answer.Msg.Error()), &body) == nil && body.ErrorCode == "NOT_FOUND"
+}
+
+// HostProject returns the part of an index host that identifies the project, or
+// "" if the host does not have the form <index>-<project>.<domain>.
+func HostProject(index, host string) string {
+	label, _, _ := strings.Cut(strings.TrimPrefix(host, "https://"), ".")
+	project, ok := strings.CutPrefix(label, index+"-")
+	if !ok || index == "" || strings.Contains(project, "-") {
+		return ""
+	}
+	return project
 }
 
 // ParseTaggedVectorID splits a revision- and attempt-qualified vector ID. It
