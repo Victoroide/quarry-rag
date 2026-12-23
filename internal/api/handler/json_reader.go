@@ -45,6 +45,10 @@ var textLimits = map[string]textLimit{
 // overlongString stands for a long string where only a short one can be valid.
 var overlongString = []byte(`"` + strings.Repeat("x", 200) + `"`)
 
+// damagedString stands for a long string that is not UTF-8. The decoder gets it in
+// its place, so an earlier syntax error is still reported first.
+var damagedString = []byte("\"\xff\"")
+
 // jsonReader passes a JSON body to a decoder as it arrives. The decoder holds
 // every token as a whole, so the reader decodes long strings itself, piece by
 // piece, and shortens long numbers and white space. No Read goes past the start
@@ -56,7 +60,7 @@ type jsonReader struct {
 	window  []byte // the unread part of buf
 	out     []byte // what the next Read returns first
 	tooLong error  // what follows out, if a field name is too long
-	refused error
+	refused error  // the decoder can ask again after an error, so the first one stays
 
 	name     bool // the next string is a field name
 	started  bool // the value has started
@@ -122,6 +126,9 @@ func (r *jsonReader) Read(p []byte) (int, error) {
 }
 
 func (r *jsonReader) read(p []byte) (int, error) {
+	if r.refused != nil {
+		return 0, r.refused
+	}
 	for len(r.out) == 0 {
 		if r.tooLong != nil {
 			r.refused = r.tooLong
@@ -137,8 +144,8 @@ func (r *jsonReader) read(p []byte) (int, error) {
 			return r.readRaw(p)
 		}
 		if window[0] == '"' {
-			if err := r.readString(); err != nil {
-				return 0, err
+			if r.refused = r.readString(); r.refused != nil {
+				return 0, r.refused
 			}
 		} else if n := r.readPlain(p); n > 0 {
 			return n, nil
@@ -238,28 +245,38 @@ func (r *jsonReader) readString() error {
 		return nil
 	}
 	if !direct || r.limit.bytes == 0 {
-		r.out = overlongString
-		return r.readText(func([]byte) {})
+		valid, err := r.readText(func([]byte) {})
+		if r.out = overlongString; !valid {
+			r.out = damagedString
+		}
+		return err
 	}
 	text := limitedText{limit: r.limit}
 	r.out = []byte(`""`)
-	if err := r.readText(text.add); err != nil {
+	valid, err := r.readText(text.add)
+	if err != nil {
 		return err
+	}
+	if !valid {
+		r.out = damagedString
+		return nil
 	}
 	value := text.value()
 	r.text = &value
 	return nil
 }
 
-// readText decodes the string at the start of the window piece by piece.
-func (r *jsonReader) readText(add func([]byte)) error {
+// readText decodes the string at the start of the window piece by piece, and
+// reports whether it is UTF-8.
+func (r *jsonReader) readText(add func([]byte)) (valid bool, err error) {
 	r.window = r.window[1:]
+	valid = true
 	var decoded []byte
 	for {
 		// A surrogate pair is the longest character, with twelve bytes.
 		n, closed := splitJSONString(r.fill(12))
 		if n == 0 && !closed {
-			return errors.New("unterminated JSON string")
+			return false, errors.New("unterminated JSON string")
 		}
 		first := cap(r.buf) - cap(r.window)
 		last := first + n
@@ -267,16 +284,17 @@ func (r *jsonReader) readText(add func([]byte)) error {
 		r.buf[first-1], r.buf[last] = '"', '"'
 		piece := r.buf[first-1 : last+1]
 		if !json.Valid(piece) {
-			return errors.New("invalid JSON string")
+			return false, errors.New("invalid JSON string")
 		}
-		// The piece is valid, so an error only reports replaced characters.
+		valid = valid && utf8.Valid(piece)
+		// The syntax is valid, so an error only reports replaced characters.
 		decoded, _ = jsontext.AppendUnquote(decoded[:0], piece)
 		add(decoded)
 		r.buf[last] = next
 		r.window = r.window[n:]
 		if closed {
 			r.window = r.window[1:]
-			return nil
+			return valid, nil
 		}
 	}
 }

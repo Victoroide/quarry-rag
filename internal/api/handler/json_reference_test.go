@@ -12,12 +12,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
-// The reference reads the whole body and leaves every token to encoding/json.
+// The reference reads the whole body and leaves every token to encoding/json,
+// except for text that is not UTF-8, which encoding/json replaces.
 
 var errPastLimit = errors.New("JSON value exceeds its limit")
 
@@ -43,6 +45,15 @@ func (b *jsonBody) Read(p []byte) (int, error) {
 // passed reports whether the decoder needed more than limit for its last token.
 func (b *jsonBody) passed(decoder *json.Decoder, err error) bool {
 	return errors.Is(err, errPastLimit) || decoder.InputOffset() > int64(b.limit)
+}
+
+// referenceText refuses the string that ends the text read so far if it is not
+// UTF-8.
+func referenceText(field string, raw []byte) error {
+	if !utf8.Valid(raw) {
+		return fieldError{field + " must be valid UTF-8"}
+	}
+	return nil
 }
 
 func referenceDecodeObject(body []byte, dst any) error {
@@ -71,6 +82,7 @@ func referenceDecodeObject(body []byte, dst any) error {
 				return fmt.Errorf("json: unknown field %q", name[1:maxRawFieldNameBytes])
 			}
 		}
+		start := decoder.InputOffset()
 		key, tokenErr := decoder.Token()
 		if tokenErr != nil {
 			return tokenErr
@@ -79,27 +91,42 @@ func referenceDecodeObject(body []byte, dst any) error {
 		if !ok {
 			return errors.New("invalid JSON object key")
 		}
+		if refusal := referenceText("a field name", body[start:decoder.InputOffset()]); refusal != nil {
+			return refusal
+		}
 		foldedField := foldJSONField(field)
-		repeated, known := seen[foldedField]
-		if !known {
+		repeated, listed := seen[foldedField]
+		if !listed {
 			return fmt.Errorf("json: unknown field %q", field)
 		}
 		if repeated {
 			return fmt.Errorf("duplicate field %q", field)
 		}
 		seen[foldedField] = true
+		var fieldName string
+		for candidate := range reflect.TypeOf(dst).Elem().Fields() {
+			if foldJSONField(jsonName(candidate)) == foldedField {
+				fieldName = jsonName(candidate)
+			}
+		}
 		if ingest && foldedField == foldJSONField("metadata") {
 			value := bytes.TrimLeft(body[decoder.InputOffset():], " \t\r\n:")
 			source.limit = min(len(body), len(body)-len(value)+maxRawMetadataBytes)
 		}
 		depth := 0
 		for {
+			valueStart := decoder.InputOffset()
 			value, valueErr := decoder.Token()
 			if source.passed(decoder, valueErr) {
 				return fieldError{metadataTooLarge}
 			}
 			if valueErr != nil {
 				return valueErr
+			}
+			if _, isText := value.(string); isText {
+				if refusal := referenceText(fieldName, body[valueStart:decoder.InputOffset()]); refusal != nil {
+					return refusal
+				}
 			}
 			if delim, isDelim := value.(json.Delim); isDelim {
 				switch delim {

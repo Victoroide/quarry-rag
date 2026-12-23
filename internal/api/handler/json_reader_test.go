@@ -73,9 +73,10 @@ func TestLongValuesKeepTheirAnswers(t *testing.T) {
 		"content at the limit without NUL":   {fields: `"content":"` + strings.Repeat(`\u0000a`, 1_000_000) + `"`, content: strings.Repeat("a", 1_000_000)},
 		"content over the limit":             {fields: `"content":` + text("a", 1_000_001), message: "content exceeds maximum length of 1000000 bytes"},
 		"content over the limit, last wide":  {fields: `"content":"` + strings.Repeat("a", 999_998) + `語"`, message: "content exceeds maximum length of 1000000 bytes"},
-		"content over the limit, invalid":    {fields: `"content":` + text("\xff", 333_334), message: "content exceeds maximum length of 1000000 bytes"},
+		"content over the limit, invalid":    {fields: `"content":` + text("\xff", 333_334), message: "content must be valid UTF-8"},
 		"content, white space over limit":    {fields: `"content":` + text(" ", 2_000_000), message: "content is required"},
 		"content, text after white space":    {fields: `"content":"` + strings.Repeat(" ", 2_000_000) + `a"`, message: "content exceeds maximum length of 1000000 bytes"},
+		"content, invalid, no colon":         {fields: `"content"` + text("\xff", 2000), message: notJSON},
 		"content, bad escape after limit":    {fields: `"content":"` + strings.Repeat("a", 2_000_000) + `\q"`, message: notJSON},
 		"content, control byte after limit":  {fields: `"content":"` + strings.Repeat("a", 2_000_000) + "\x01\"", message: notJSON},
 		"content, number":                    {fields: `"content":` + strings.Repeat("1", 6_000_000), message: notJSON},
@@ -114,6 +115,7 @@ func TestRefusalWaitsForTheBody(t *testing.T) {
 		message string
 	}{
 		"unknown field":        {`{"other":1` + filler + `}`, 400, `unknown field "other"`},
+		"damaged text":         {`{"collection":"` + "\xe9" + `"` + filler + `}`, 400, "collection must be valid UTF-8"},
 		"syntax":               {`{"collection":nul` + filler + `}`, 400, "invalid JSON body"},
 		"long name":            {`{"` + strings.Repeat("n", 600) + `":1` + filler + `}`, 400, `unknown field "` + strings.Repeat("n", 511) + `"`},
 		"metadata":             {`{"metadata":{"a":"` + strings.Repeat("a", 400_000) + `"}` + filler + `}`, 400, metadataSizeMessage},

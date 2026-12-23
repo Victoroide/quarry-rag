@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -63,6 +64,9 @@ func decodeFormMetadata(raw string) (map[string]any, *APIError) {
 	}
 	var metadata map[string]any
 	err := walkJSONObject(strings.NewReader(raw), func(bool) {}, func(decoder *jsontext.Decoder, _, _ string) error { return skipJSONValue(decoder) })
+	if errors.Is(err, errNotUTF8) {
+		return nil, &APIError{Error: "validation", Message: inField("metadata", err).Error()}
+	}
 	if err != nil || unmarshalKeepingNumbers([]byte(raw), &metadata) != nil {
 		return nil, &APIError{Error: "validation", Message: "metadata must be a JSON object without duplicate keys or trailing data"}
 	}
