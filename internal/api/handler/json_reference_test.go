@@ -121,7 +121,10 @@ func referenceDecodeObject(body []byte, dst any) error {
 	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("trailing JSON data")
 	}
-	return json.Unmarshal(body, dst)
+	// Numbers of the metadata stay as the text that was sent.
+	whole := json.NewDecoder(bytes.NewReader(body))
+	whole.UseNumber()
+	return whole.Decode(dst)
 }
 
 func referenceDecode(r *http.Request, dst any, limit int64) (code int, message string) {

@@ -21,6 +21,8 @@ Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid U
 
 Metadata is stored only in PostgreSQL. Its serialized JSON representation is limited to 65,536 bytes (64 KiB), including JSON escaping, with at most eight nested object or array levels counting the root object as level one. As sent, including escaping and white space, it is limited to 393,216 bytes. Keys and string values must contain no NUL characters. Metadata keys do not become vector search filters. Service mode accepts any key.
 
+A number keeps every digit that was sent. PostgreSQL stores it without an exponent, so `1E5` reads back as `100000`, keeps trailing zeros, as in `1.50`, and reads `-0` back as `0`. The size limit counts a number as sent or as stored, whichever is longer, so `1e-9999` counts as 10,001 bytes. A number outside the range of a 64-bit floating point value, such as `1e400`, a number with more than 16,383 digits after the decimal point, and a number with an exponent above 1,000,000 or below -1,000,000 return 400.
+
 In grants mode, these top-level metadata keys return 400 `metadata contains a reserved field name` in any letter case:
 
 - **Ownership**: `tenant`, `tenant_id`, `owner`, `owner_id`, `principal` and `principal_id`.
@@ -784,7 +786,7 @@ curl 'localhost:8081/documents?limit=100&after=8a3e792c-5df6-4b6e-a612-4f7db4959
 
 `include_metadata=true` adds the metadata object stored in PostgreSQL and can be combined with the other `include_` parameters. The listing requires `limit` from 1 to 100, so the unpaginated form never returns metadata. A page ends once its metadata text reaches 8 MiB, so it can hold fewer than `limit` documents; follow `next_after` until it is null.
 
-The service sets `doc_type` on every ingested document and `source_file` on file uploads, replacing caller values under the same names. The object is `{}` when nothing is stored. Key order and duplicate keys are not preserved. Ingestion reads numbers as 64-bit floating point, so an integer beyond 2^53 can change; send long identifiers as strings.
+The service sets `doc_type` on every ingested document and `source_file` on file uploads, replacing caller values under the same names. The object is `{}` when nothing is stored. Key order and duplicate keys are not preserved. Numbers come back with the digits that were stored.
 
 In grants mode, both routes answer 400 `include_metadata is unavailable with AUTHZ_MODE=grants`.
 

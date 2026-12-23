@@ -102,7 +102,7 @@ func (values jsonValues) decode(dst any) error {
 			field.SetString(*value.text)
 			continue
 		}
-		err := json.Unmarshal(value.raw, field.Addr().Interface())
+		err := unmarshalKeepingNumbers(value.raw, field.Addr().Interface())
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
 			err = fieldError{jsonName(target.Type().Field(value.field)) + " must be " + jsonTypeName(field.Type())}

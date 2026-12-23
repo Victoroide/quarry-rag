@@ -63,7 +63,7 @@ func decodeFormMetadata(raw string) (map[string]any, *APIError) {
 	}
 	var metadata map[string]any
 	err := walkJSONObject(strings.NewReader(raw), func(bool) {}, func(decoder *jsontext.Decoder, _, _ string) error { return skipJSONValue(decoder) })
-	if err != nil || json.Unmarshal([]byte(raw), &metadata) != nil {
+	if err != nil || unmarshalKeepingNumbers([]byte(raw), &metadata) != nil {
 		return nil, &APIError{Error: "validation", Message: "metadata must be a JSON object without duplicate keys or trailing data"}
 	}
 	return metadata, validateMetadata(metadata)
@@ -82,6 +82,15 @@ func validateMetadata(metadata map[string]any) *APIError {
 	}
 	if metadataHasNUL(metadata) {
 		return &APIError{Error: "validation", Message: "metadata must not contain NUL characters"}
+	}
+	// PostgreSQL stores a number with all its digits, so the size is that of
+	// the text it keeps.
+	excess, apiErr := metadataNumberExcess(metadata, 0)
+	if apiErr != nil {
+		return apiErr
+	}
+	if len(data)+excess > maxMetadataBytes {
+		return &APIError{Error: "validation", Message: metadataTooLarge}
 	}
 	return nil
 }
