@@ -113,6 +113,14 @@ sequenceDiagram
 Before chunking, documents with recognizable HTML markup undergo cleanup. Changes to the cleanup and normalization rules affect only newly ingested chunks; existing chunks and raw-content fingerprints stay unchanged.
 
 - Comments, `script`, and `style` content are removed; block elements become paragraph breaks, line-break elements become newlines, remaining tags are stripped, and HTML entities are decoded.
+- In a document that starts with an HTML doctype or `html` element, `template` (without `shadowrootmode`) and `noscript` are removed. A `noscript` with a heading stays, because it can hold the whole page.
+- A hidden element of such a document is removed only if it is, or stands in, a control: `nav`, `menu`, `dialog`, `search`, `button`, `select`, `textarea`, `output`, or an element with the role `navigation`, `menu`, `menubar`, `dialog`, `alertdialog`, `search`, `status` or `alert`. A role counts before the name of the element.
+- Hidden means a `dialog` without `open`, `hidden` (but not `hidden="until-found"`), or an inline `display:none` or `visibility:hidden`. An inline `display` counts before the attributes. Hiding through a style sheet is not recognized.
+- All other hidden text stays, because lost content is worse than a menu too much. Tabs, answers, tooltips and steps of a form are hidden in the same way until a reader opens them, and some pages hide everything until a script ran. So a hidden `div` stays, also if it holds a menu without such a name.
+- In a control, an `article`, `main` or an element with the role `article`, `main`, `region` or `tabpanel` is content again. A hidden element or a control without an end tag loses nothing, since it could hold the rest of the page.
+- Any other text, such as Markdown or a part of a page, keeps all hidden elements, because it can be about HTML.
+- Items of ordered lists start with their number, as in `3. Text`, following `start`, `value`, `reversed`, `type` and an inline `list-style-type`. An item that already starts with its number, as in `3) Text`, gets none, and neither does a list whose items start with other numbers that rise by one.
+- MathML equations use the marks of [Word equations](api.md#docx-story-selection), such as `1/2`, `10^6`, `√2`, `√_3 27` and `1 2; 3 4` for a matrix. A part gets parentheses when the line would otherwise mean something else, as in `(1+2)/3` and `6÷(1/2)`, but not in `10^-6`. A space keeps the next term out of a part, as in `x^k a`, `1/2 √3`, `√2 a` and `sin x y`. Prime and degree signs need no `^`, as in `f′(x)` and `20°C`.
 - Block elements such as `summary`, `pre`, `blockquote` and `caption` need a closing tag in the text, because their names also occur as words in angle brackets. Buttons and labels are separated from adjoining words by a space.
 - Table cells, definition terms and options are separated by spaces. A cell without content reads `|` when a cell with text follows in its row, so that text does not move under the wrong heading. A cell with an image or other embedded element has content.
 - Superscripts and subscripts use the marks of [DOCX extraction](api.md#docx-story-selection), such as `10^6`, while `H2O` and `1st` keep their written form.
@@ -124,6 +132,8 @@ Before chunking, documents with recognizable HTML markup undergo cleanup. Change
 
 Text normalization:
 
+- In a table separated by tabs, an empty cell reads `|` when a cell with text follows in its line. A block of lines is such a table if its first line has text in at least three cells and none before them is empty, no line has text after them, and most have as many cells. Other text with tabs and Markdown code do not change.
+- In the text of Word and PDF files, only tags are removed. Hidden elements, list items, equations and tabs stay as the extraction wrote them.
 - Converts CRLF, CR, and Unicode line separators to newlines and Unicode paragraph separators to paragraph breaks.
 - Applies width folding, common Latin ligature expansion, and space-variant folding while preserving superscripts, fractions, and circled numbers.
 - Removes Unicode format characters and turns other controls (except newlines and tabs) into spaces. `textutil.SanitizeForPrompt` removes Unicode format characters and controls except newlines and tabs without otherwise normalizing text.

@@ -5,7 +5,7 @@ package extractor
 // splitting in the chunker. Raise the number of every type whose text a change
 // alters, and name the type in the changelog. HTML and Markdown are FileTypeText.
 var rulesVersions = map[FileType]int{
-	FileTypeText: 1,
+	FileTypeText: 2,
 	FileTypePDF:  1,
 	FileTypeDOCX: 2,
 	FileTypeDOC:  2,
