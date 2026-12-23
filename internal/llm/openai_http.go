@@ -95,9 +95,9 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer func() { _ = response.Body.Close() }()
 		err := openAIStatusError(ctx, response, embeddingErrors)
-		if rejectedStatus(response.StatusCode) {
+		if domain.StatusRejected(response.StatusCode) {
 			switch path {
-			case "/chat/completions":
+			case "/chat/completions", RerankPath:
 				err = markRejected(err)
 			case "/embeddings":
 				if refusedInput(response) {
@@ -177,7 +177,7 @@ func openAIStatusError(ctx context.Context, response *http.Response, embeddingEr
 			}
 		}
 	}
-	if rejectedStatus(code) {
+	if domain.StatusRejected(code) {
 		return fmt.Errorf("openai: HTTP status %d", code)
 	}
 	return openAIFailure(fmt.Sprintf("openai: HTTP status %d", code))

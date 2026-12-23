@@ -118,6 +118,9 @@ func readConverseStream(ctx context.Context, stream converseStream, call *metric
 		case event, ok := <-stream.Events():
 			if !ok {
 				if err := stream.Err(); err != nil {
+					if BedrockThrottled(err) {
+						return nil, fmt.Errorf("llm: read stream: %w", domain.ModelThrottled(err))
+					}
 					if BedrockRejected(err) {
 						return nil, fmt.Errorf("llm: read stream: %w", markRejected(err))
 					}

@@ -11,6 +11,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/awsconf"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime"
@@ -78,7 +79,7 @@ func (r *BedrockReranker) Rerank(ctx context.Context, question string, chunks []
 			o.HTTPClient = awsconf.GuardEvidenceSends(ctx, call.Sends(o.HTTPClient))
 		})
 		if err != nil {
-			return nil, fmt.Errorf("rerank: request: %w", err)
+			return nil, fmt.Errorf("rerank: request: %w", llm.BedrockCallError(err))
 		}
 		if page == nil {
 			return nil, fmt.Errorf("rerank: empty response")

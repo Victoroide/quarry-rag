@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
@@ -44,6 +45,18 @@ type StatusError struct{ Code int }
 
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("citation support: verifier HTTP status %d", e.Code)
+}
+
+// Unwrap gives the class that the status has for a model call: busy for 429 and
+// 503, refused for another client error. The metrics of the call count by it.
+func (e *StatusError) Unwrap() error {
+	switch {
+	case e.Code == http.StatusTooManyRequests || e.Code == http.StatusServiceUnavailable:
+		return domain.ErrUpstreamThrottled
+	case domain.StatusRejected(e.Code):
+		return domain.ErrModelRejected
+	}
+	return nil
 }
 
 // Assessment reports a sentence-level status and its cited excerpt numbers.
