@@ -3,6 +3,7 @@ package mcptools
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/Victoroide/quarry-rag/client"
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -55,10 +56,10 @@ type queryChunk struct {
 	Truncated  bool     `json:"truncated,omitempty"`
 }
 
-func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers integerArgumentNames) error {
+var querySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	schema, err := jsonschema.For[queryInput](nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	schema.Properties["answer_mode"].Enum = []any{string(client.AnswerModeGenerated), string(client.AnswerModeEvidence)}
 	schema.Properties["max_chunks"].Minimum = new(float64(0))
@@ -68,6 +69,14 @@ func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers
 	allowed := schema.Properties["allowed_document_ids"]
 	allowed.Types, allowed.Type = nil, "array"
 	schema.Properties["document_set_id"].MinLength = new(1)
+	return schema, nil
+})
+
+func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers integerArgumentNames) error {
+	schema, err := querySchema()
+	if err != nil {
+		return err
+	}
 	integers.record("quarry_query", schema)
 	mcp.AddTool(s, &mcp.Tool{Name: "quarry_query", Description: "Answer a question or retrieve evidence from indexed documents", Annotations: readAnnotations(), InputSchema: schema}, func(ctx context.Context, _ *mcp.CallToolRequest, input queryInput) (*mcp.CallToolResult, queryOutput, error) {
 		response, err := api.Query(ctx, client.QueryRequest(input))

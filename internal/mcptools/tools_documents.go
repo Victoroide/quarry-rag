@@ -3,6 +3,7 @@ package mcptools
 import (
 	"cmp"
 	"context"
+	"sync"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
@@ -110,14 +111,38 @@ func listOutdatedDocuments(ctx context.Context, api *client.Client, opts client.
 	return out, nil
 }
 
-func registerDocumentTools(s *mcp.Server, api *client.Client, opts Options, integers integerArgumentNames) error {
+// listSchema, deleteSchema and querySchema are each built once. Every server
+// shares them, so they must not change afterwards.
+var listSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	schema, err := jsonschema.For[listInput](nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	schema.Properties["limit"].Minimum = new(float64(1))
 	schema.Properties["limit"].Maximum = new(float64(1000))
 	schema.Properties["limit"].Default = []byte("100")
+	return schema, nil
+})
+
+var deleteSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	schema, err := jsonschema.For[deleteInput](nil)
+	if err != nil {
+		return nil, err
+	}
+	// Only one canonical UUID names a lifetime. A null, empty or malformed
+	// value fails validation, so it can never become an ID-only request.
+	incarnation := schema.Properties["incarnation"]
+	incarnation.Types, incarnation.Type = nil, "string"
+	incarnation.MinLength, incarnation.MaxLength = new(36), new(36)
+	incarnation.Pattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+	return schema, nil
+})
+
+func registerDocumentTools(s *mcp.Server, api *client.Client, opts Options, integers integerArgumentNames) error {
+	schema, err := listSchema()
+	if err != nil {
+		return err
+	}
 	integers.record("quarry_list_documents", schema)
 	AddTool(s, &mcp.Tool{Name: "quarry_list_documents", Description: "List a page of document summaries and ingestion statuses", Annotations: readAnnotations(), InputSchema: schema}, opts.Token, func(ctx context.Context, input listInput) (listOutput, error) {
 		opts := client.ListOptions{
@@ -166,17 +191,11 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, opts Options, inte
 		return document, nil
 	})
 	if !opts.ReadOnly {
-		deleteSchema, schemaErr := jsonschema.For[deleteInput](nil)
+		deletion, schemaErr := deleteSchema()
 		if schemaErr != nil {
 			return schemaErr
 		}
-		// Only one canonical UUID names a lifetime. A null, empty or malformed
-		// value fails validation, so it can never become an ID-only request.
-		incarnation := deleteSchema.Properties["incarnation"]
-		incarnation.Types, incarnation.Type = nil, "string"
-		incarnation.MinLength, incarnation.MaxLength = new(36), new(36)
-		incarnation.Pattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-		AddTool(s, &mcp.Tool{Name: "quarry_delete_document", Description: "Delete a document and its stored chunks, vectors and original file. Once the service has activated checkpointed deletion, pass the incarnation read with include_incarnation", Annotations: deleteAnnotations(), InputSchema: deleteSchema}, opts.Token, func(ctx context.Context, input deleteInput) (*client.DeleteResponse, error) {
+		AddTool(s, &mcp.Tool{Name: "quarry_delete_document", Description: "Delete a document and its stored chunks, vectors and original file. Once the service has activated checkpointed deletion, pass the incarnation read with include_incarnation", Annotations: deleteAnnotations(), InputSchema: deletion}, opts.Token, func(ctx context.Context, input deleteInput) (*client.DeleteResponse, error) {
 			if input.Incarnation != nil {
 				return api.DeleteDocumentIncarnation(ctx, input.DocumentID, *input.Incarnation)
 			}
