@@ -670,9 +670,9 @@ go run ./scripts/langeval -compare baseline,after
 
 - **Address and subset**: `-base` sets the service address (default `localhost` port `8081`). `-set` takes `slow` or query IDs such as `Q11,Q13`, and an ID that no query has is refused with exit code `2` before any request.
 - **Exit codes**: `0` when the service answered every query. `1` when a query failed (no connection, a status other than 200 or an answer that does not decode) or none was answered; each failure prints its status and message on standard error. `2` for a mistake in the arguments or a report that cannot be read or written. A run that answered nothing writes no report, so it cannot replace a stored one.
+- **Exit code of `go run`**: `go run` turns every failure into `1`. Build the command to tell `1` and `2` apart.
 - **Counts**: `Grounded` counts answers that contain every required text of a question, over the questions that name one, and reads `not measured` when none does (the built-in set names none). Latencies cover only the queries that the service answered. The 95th percentile is the nearest rank, as in the evidence evaluation, so for 15 queries it is the slowest.
 - **Stored reports**: `-compare` and `-rescore` read the reports of `-out` and refuse a missing tag with exit code `2`. A report of an earlier version is read again from its stored results with the rules above, and its grounded count reads `not measured`, because it also counted questions that name no required text. `-rescore` writes these values back.
-
 
 ### Evidence Evaluation
 
@@ -750,7 +750,7 @@ go run ./scripts/evidenceeval --annotate-report results.json --reviews labels.js
 
 ### End-to-End Simulation (`scripts/simulate`)
 
-Exercises sequential client interactions against a running instance on `localhost:8081` (health checks, JSON ingestion, upload identity, query modes and deletion), expecting the [`INGEST_CONTENT_DEDUP`](configuration.md#environment-variables) `collection` policy. `SERVER_HOST` must be empty or a loopback address. Scenarios fail if a request cannot be sent, returns an unexpected status or returns an undecodable body:
+Exercises sequential client interactions against a running instance (health checks, JSON ingestion, upload identity, query modes and deletion), expecting the [`INGEST_CONTENT_DEDUP`](configuration.md#environment-variables) `collection` policy. Scenarios fail if a request cannot be sent, returns an unexpected status or returns an undecodable body:
 
 ```sh
 go run ./scripts/simulate/main.go
@@ -762,6 +762,12 @@ When the service uses `off`, pass `INGEST_CONTENT_DEDUP=off` so the simulation v
 INGEST_CONTENT_DEDUP=off go run ./scripts/simulate/main.go
 ```
 
+- **Address**: The instance is at the address that local clients use for the listener that `SERVER_HOST` and `SERVER_PORT` configure (an empty or unspecified host means the loopback address), and at `localhost` port `8081` when neither is set. `-base <address>` names another instance and takes precedence. A redirect is not followed, so the service token reaches only this address.
+- **Cleanup**: The run deletes the guide, the incident report and the private repeat under `off`, also when a scenario fails or an interrupt or termination signal stops it.
+- **Cleanup failures**: `[CLEANUP]` lists each deletion and `NOT DELETED <id>` names each document that could not be deleted. The run then exits with `1`, even if every scenario passed.
+- **Other documents**: The run deletes only what it created. Its texts carry a mark of their own, so the service never matches them with a document of another client or of a second run. Before the first ingest it also lists the existing documents (up to 100,000, otherwise it stops) and never deletes one of them.
+- **Lost answers**: When an upload gets no answer, the run prints the mark, because the service may have kept the document.
+
 When `.env` in the working directory defines `DATABASE_URL`, the simulation also verifies stored status and `doc_type` via PostgreSQL (without `DATABASE_URL`, the check is skipped):
 
 - **Schema and query errors**: If `.env` also defines `DATABASE_SCHEMA`, the check binds to that schema like maintenance commands and reads its `documents` table (invalid or unmigrated schemas fail; process env `DATABASE_SCHEMA` is ignored). Invalid connection settings (for example zero or negative `pool_health_check_period`) or unreachable databases fail.
@@ -771,11 +777,13 @@ When `.env` in the working directory defines `DATABASE_URL`, the simulation also
 
 ### Retrieval Validation (`scripts/validate`)
 
-Dispatches predefined queries to a running instance to verify routing assigns LOCAL or GLOBAL modes and returns non-empty results:
+Dispatches predefined queries to a running instance to verify routing assigns LOCAL or GLOBAL modes and returns non-empty results. It finds the instance as `scripts/simulate` does, through `SERVER_HOST` and `SERVER_PORT` or `-base <address>`:
 
 ```sh
 go run ./scripts/validate/main.go
 ```
+
+A query that the service refuses or does not answer fails with its status and message (for example `HTTP 401 unauthorized` for a wrong `SERVICE_TOKEN`) and is not checked for chunks or mode. Any failed query makes the command exit with `1`.
 
 ---
 

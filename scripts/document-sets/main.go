@@ -63,6 +63,10 @@ func run(ctx context.Context, args []string, databaseURL, databaseSchema string,
 		return errors.New("use -purge-expired without other flags")
 	case !*purge && (*tenant == "" || *owner == ""):
 		return errors.New("-tenant and -owner are required")
+	case !*purge && *ttl == 0:
+		// The store reads a zero lifetime as "none given" and applies the default,
+		// so an explicit zero would silently create a set that lives for an hour.
+		return fmt.Errorf("-ttl must be a whole number of seconds from 1s to %gh; omit it for %gh", postgres.MaxDocumentSetTTL.Hours(), postgres.DefaultDocumentSetTTL.Hours())
 	}
 	if databaseURL == "" {
 		return errors.New("DATABASE_URL is required")

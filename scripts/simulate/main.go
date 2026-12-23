@@ -1,4 +1,11 @@
 // Package main exercises document ingestion, filtering and deletion against a running service.
+//
+//	go run ./scripts/simulate                        (service at SERVER_HOST and SERVER_PORT, default localhost:8081)
+//	go run ./scripts/simulate -base <address> (service at another address)
+//
+// The run deletes the documents that it created, also when a scenario fails or
+// the run is stopped, and names each one that it could not delete. It never
+// deletes a document that it did not create.
 package main
 
 import (
@@ -6,17 +13,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/signal"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Victoroide/quarry-rag/client"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
@@ -24,8 +37,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// The texts that the simulation ingests, before a run adds its mark.
 const (
-	baseURL = "http://localhost:8081"
+	guideText  = "Reference Guide: Cedar Archive. Covers Python, gRPC, PostgreSQL, Docker, AWS S3, Redis, REST APIs and JWT. Describes four years of archival system operation and document preservation."
+	reportText = "Incident Report: Cedar Archive. Describes a three-hour network outage. Systems: Python, gRPC, PostgreSQL, Docker, AWS. Follow-up: Redis caching, REST API health checks and recovery procedures."
+)
+
+// defaultBaseURL is the address of a service that listens on the default port.
+const defaultBaseURL = "http://localhost:8081"
+
+const (
 	// databaseOpenTimeout matches service startup and bounds the connection check.
 	databaseOpenTimeout = 30 * time.Second
 	// databaseRetryWait is how long the database check waits before it reads a
@@ -113,9 +134,111 @@ var (
 	passed   int
 	total    int
 	results  []scenarioResult
+
+	// baseURL is the address of the service under test.
+	baseURL = defaultBaseURL
+	// runCtx ends when the run is stopped. The scenarios send their requests
+	// with it, and the cleanup does not.
+	runCtx = context.Background()
+
+	// guideContent and reportContent are the texts of this run, and runMark is
+	// what makes them its own.
+	guideContent, reportContent = guideText, reportText
+	runMark                     string
 )
 
+// markDocuments gives the texts of the run a mark that no other upload has. The
+// service answers an upload of a text that it is still processing exactly as it
+// answers a new one, so with a shared text the run could take the document of
+// another client or of a second run for its own and delete it.
+func markDocuments() {
+	runMark = uuid.NewString()
+	guideContent = guideText + " Simulation run " + runMark + "."
+	reportContent = reportText + " Simulation run " + runMark + "."
+}
+
+// httpClient does not follow a redirect: it is the answer of the service, and
+// the scenario reports its status.
+func httpClient() *http.Client {
+	return &http.Client{
+		Timeout:       120 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// cleanupTimeout bounds the deletion of the documents that the run created,
+// which must still happen after the run was stopped.
+const cleanupTimeout = 60 * time.Second
+
+// documentListLimit is the page size of the listing of the documents that exist
+// before the run, and maxExistingPages bounds how many pages it reads.
+const documentListLimit = 1000
+
+var maxExistingPages = 100
+
+// workerWait is how long the run waits for the worker before it reads the database.
+var workerWait = 5 * time.Second
+
+// ownership records which documents the run may delete. A document belongs to
+// the run only when the service accepted it as new after the listing of the
+// documents that existed before the run.
+var ownership struct {
+	// recorded is true once the documents that existed before the run are known.
+	recorded bool
+	existing map[string]bool
+	// created lists the documents that the run made and has not deleted, in
+	// the order that it made them.
+	created []string
+}
+
+// foreign reports whether the run did not create id, so it must not delete it.
+func foreign(id string) bool {
+	return ownership.recorded && !slices.Contains(ownership.created, strings.ToLower(id))
+}
+
+// claim records that the run made the document id, when the response shows it.
+// An answer that names an existing document or a document of the listing is
+// not claimed, so the run never deletes it.
+func claim(status int, ir ingestResp) {
+	if !ownership.recorded || status != http.StatusAccepted || ir.Status != "processing" || !isValidUUID(ir.DocumentID) {
+		return
+	}
+	id := strings.ToLower(ir.DocumentID)
+	if ownership.existing[id] || slices.Contains(ownership.created, id) {
+		return
+	}
+	ownership.created = append(ownership.created, id)
+}
+
+// notCreated explains why the run does not go on with a document: its text is
+// new, so the service must accept it as a new document.
+func notCreated(status int, ir ingestResp) string {
+	return fmt.Sprintf("status=%d resp_status=%q: document %s is not a new one, so the run does not use or delete it", status, ir.Status, ir.DocumentID)
+}
+
+// release forgets a document that the run deleted or that was already gone.
+func release(id string) {
+	ownership.created = slices.DeleteFunc(ownership.created, func(owned string) bool { return owned == strings.ToLower(id) })
+}
+
 func doRequest(method, path string, body interface{}) (*responseStatus, []byte, error) {
+	return doRequestContext(runCtx, method, path, body)
+}
+
+// ingest uploads a document. The upload outlives a stop of the run, because the
+// service keeps a document that it accepted even when nobody reads its answer.
+func ingest(body interface{}) (*responseStatus, []byte, error) {
+	if err := runCtx.Err(); err != nil {
+		return nil, nil, err
+	}
+	resp, respBody, err := doRequestContext(context.WithoutCancel(runCtx), http.MethodPost, "/ingest", body)
+	if err != nil {
+		err = fmt.Errorf("%w (the service may have kept a document whose text names simulation run %s)", err, runMark)
+	}
+	return resp, respBody, err
+}
+
+func doRequestContext(ctx context.Context, method, path string, body interface{}) (*responseStatus, []byte, error) {
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -124,7 +247,7 @@ func doRequest(method, path string, body interface{}) (*responseStatus, []byte, 
 		}
 		reqBody = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), method, baseURL+path, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reqBody)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -132,7 +255,7 @@ func doRequest(method, path string, body interface{}) (*responseStatus, []byte, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Service-Token", os.Getenv("SERVICE_TOKEN"))
-	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -144,8 +267,64 @@ func doRequest(method, path string, body interface{}) (*responseStatus, []byte, 
 	return &responseStatus{StatusCode: resp.StatusCode}, respBody, nil
 }
 
-// exitProcess ends the run after a failed scenario; tests replace it.
+// exitProcess ends the run. A failed scenario reaches it through printScenario.
+// main replaces it with exitAfterCleanup, and tests replace it with their own.
 var exitProcess = os.Exit
+
+// exitAfterCleanup deletes what the run created and then ends the run.
+func exitAfterCleanup(code int) { os.Exit(codeAfterCleanup(code)) }
+
+// codeAfterCleanup deletes what the run created and returns the exit code. A
+// document that cannot be deleted turns a passing run into a failing one.
+func codeAfterCleanup(code int) int {
+	if failures := cleanupCreated(); failures > 0 && code == 0 {
+		return 1
+	}
+	return code
+}
+
+// cleanupCreated deletes the documents that the run created and returns how
+// many it could not delete, naming each of them.
+func cleanupCreated() int {
+	pending := slices.Clone(ownership.created)
+	if len(pending) == 0 {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), cleanupTimeout)
+	defer cancel()
+	fmt.Printf("\n[CLEANUP] deleting %d document(s) that this run created\n", len(pending))
+	failures := 0
+	for i := len(pending) - 1; i >= 0; i-- {
+		id := pending[i]
+		if err := deleteDocument(ctx, id); err != nil {
+			failures++
+			fmt.Printf("  NOT DELETED %s: %v\n", id, err)
+			continue
+		}
+		release(id)
+		fmt.Printf("  deleted %s\n", id)
+	}
+	if failures > 0 {
+		fmt.Printf("CLEANUP FAILED: %d document(s) created by this run still exist; delete them with scripts/cleanup\n", failures)
+	}
+	return failures
+}
+
+// deleteDocument deletes id. A document that is already gone counts as deleted.
+func deleteDocument(ctx context.Context, id string) error {
+	resp, body, err := doRequestContext(ctx, http.MethodDelete, "/documents/"+id, nil)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	var deleted deleteResp
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &deleted) != nil || !deleted.Deleted || deleted.DocID != id {
+		return fmt.Errorf("status=%d deleted=%v", resp.StatusCode, deleted.Deleted)
+	}
+	return nil
+}
 
 func printScenario(num int, name, method, path string, reqBody interface{}, status int, respBody []byte, pass bool, reason string) {
 	total++
@@ -579,18 +758,93 @@ func expectedIngestPolicy(value string) (domain.ContentDedup, error) {
 	}
 }
 
+// serviceBase returns the address of the service: the -base flag when it is
+// given, otherwise the address that local clients use for the listener that
+// SERVER_HOST and SERVER_PORT configure, and localhost:8081 when neither is set.
+func serviceBase(flagValue string, getenv func(string) string) (string, error) {
+	base := flagValue
+	if base == "" {
+		host, port := getenv("SERVER_HOST"), getenv("SERVER_PORT")
+		if host == "" && port == "" {
+			base = defaultBaseURL
+		} else {
+			if port == "" {
+				port = "8081"
+			}
+			if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
+				return "", errors.New("SERVER_PORT must be between 1 and 65535")
+			}
+			cfg := config.Config{ServerHost: host, ServerPort: port}
+			base = "http://" + cfg.LocalConnectAddr()
+		}
+	}
+	if _, err := client.New(base); err != nil {
+		return "", errors.New("the service address must be an absolute HTTP or HTTPS address without credentials, query or fragment")
+	}
+	return strings.TrimRight(base, "/"), nil
+}
+
+// emptyBase reports whether -base was given without a value, as an unset
+// variable of a script does. It must not select the default address.
+func emptyBase(flags *flag.FlagSet) bool {
+	empty := false
+	flags.Visit(func(f *flag.Flag) { empty = empty || f.Name == "base" && f.Value.String() == "" })
+	return empty
+}
+
 func main() {
+	flags := flag.NewFlagSet("simulate", flag.ContinueOnError)
+	baseFlag := flags.String("base", "", "service base URL (default: SERVER_HOST and SERVER_PORT, else "+defaultBaseURL+")")
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "simulate takes no arguments, only flags")
+		os.Exit(2)
+	}
+	if emptyBase(flags) {
+		fmt.Fprintln(os.Stderr, "-base needs an address")
+		os.Exit(2)
+	}
+	base, err := serviceBase(*baseFlag, os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	baseURL = base
 	policy, err := expectedIngestPolicy(os.Getenv("INGEST_CONTENT_DEDUP"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// A second signal ends the run at once, without waiting for the cleanup.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	runCtx = ctx
+	exitProcess = exitAfterCleanup
+	exitProcess(simulate(policy))
+}
+
+// simulate runs every scenario and returns the exit code of a run that did not
+// stop at a failure.
+func simulate(policy domain.ContentDedup) int {
 	fmt.Println("═══════════════════════════════════════════════")
 	fmt.Println("  Document Service Simulation")
+	fmt.Printf("  Service: %s\n", baseURL)
 	fmt.Println("═══════════════════════════════════════════════")
 
+	markDocuments()
 	// ── SCENARIO 1 ──
 	scenario1()
+	// Record what exists, so that the run deletes only what it creates
+	recordExistingDocuments()
 	// ── SCENARIO 2 ──
 	scenario2()
 	// ── SCENARIO 3 ──
@@ -621,6 +875,53 @@ func main() {
 	scenario14()
 
 	printSummary()
+	return 0
+}
+
+// recordExistingDocuments lists the documents that exist before the run. The
+// run deletes only documents that it creates after this listing, so a document
+// of the service is never mistaken for one of the run. A listing that fails or
+// is too long to read ends the run before it creates anything.
+func recordExistingDocuments() {
+	const name = "Record existing documents"
+	existing := map[string]bool{}
+	after := ""
+	for range maxExistingPages {
+		path := fmt.Sprintf("/documents?limit=%d", documentListLimit)
+		if after != "" {
+			path += "&after=" + after
+		}
+		resp, body, err := doRequest("GET", path, nil)
+		if err != nil {
+			printScenario(0, name, "GET", path, nil, 0, nil, false, fmt.Sprintf("request error: %v", err))
+			return
+		}
+		var page struct {
+			Documents []struct {
+				ID string `json:"document_id"`
+			} `json:"documents"`
+			NextAfter *string `json:"next_after"`
+		}
+		if resp.StatusCode != http.StatusOK {
+			printScenario(0, name, "GET", path, nil, resp.StatusCode, body, false, fmt.Sprintf("status=%d, expected 200", resp.StatusCode))
+			return
+		}
+		if reason := decodeResponse(resp.StatusCode, body, &page); reason != "" {
+			printScenario(0, name, "GET", path, nil, resp.StatusCode, body, false, reason)
+			return
+		}
+		for _, document := range page.Documents {
+			existing[strings.ToLower(document.ID)] = true
+		}
+		if page.NextAfter == nil || *page.NextAfter == "" {
+			ownership.existing, ownership.recorded = existing, true
+			printScenario(0, name, "GET", "/documents", nil, resp.StatusCode, []byte(fmt.Sprintf("%d documents exist", len(existing))), true, "")
+			return
+		}
+		after = *page.NextAfter
+	}
+	printScenario(0, name, "GET", "/documents", nil, 0, nil, false,
+		fmt.Sprintf("more than %d documents exist, so the run cannot tell which ones it creates", documentListLimit*maxExistingPages))
 }
 
 // ── SCENARIO 1: Health check ──
@@ -647,10 +948,10 @@ func scenario1() {
 // ── SCENARIO 2: Ingest reference via JSON with explicit doc_type ──
 func scenario2() {
 	reqBody := map[string]interface{}{
-		"content":  "Reference Guide: Cedar Archive. Covers Python, gRPC, PostgreSQL, Docker, AWS S3, Redis, REST APIs and JWT. Describes four years of archival system operation and document preservation.",
+		"content":  guideContent,
 		"doc_type": "reference",
 	}
-	resp, body, err := doRequest("POST", "/ingest", reqBody)
+	resp, body, err := ingest(reqBody)
 	if err != nil {
 		printScenario(2, "Ingest reference with doc_type=reference", "POST", "/ingest", reqBody, 0, nil, false, fmt.Sprintf("request error: %v", err))
 		return
@@ -666,6 +967,11 @@ func scenario2() {
 	if !ok {
 		reason = fmt.Sprintf("status=%d doc_id=%q valid_uuid=%v", resp.StatusCode, ir.DocumentID, isValidUUID(ir.DocumentID))
 	}
+	claim(resp.StatusCode, ir)
+	if ok && foreign(ir.DocumentID) {
+		ok = false
+		reason = notCreated(resp.StatusCode, ir)
+	}
 	guideID = ir.DocumentID
 	printScenario(2, "Ingest reference with doc_type=reference", "POST", "/ingest", reqBody, resp.StatusCode, body, ok, reason)
 }
@@ -673,10 +979,10 @@ func scenario2() {
 // ── SCENARIO 3: Ingest report via JSON with explicit doc_type ──
 func scenario3() {
 	reqBody := map[string]interface{}{
-		"content":  "Incident Report: Cedar Archive. Describes a three-hour network outage. Systems: Python, gRPC, PostgreSQL, Docker, AWS. Follow-up: Redis caching, REST API health checks and recovery procedures.",
+		"content":  reportContent,
 		"doc_type": "report",
 	}
-	resp, body, err := doRequest("POST", "/ingest", reqBody)
+	resp, body, err := ingest(reqBody)
 	if err != nil {
 		printScenario(3, "Ingest report with doc_type=report", "POST", "/ingest", reqBody, 0, nil, false, fmt.Sprintf("request error: %v", err))
 		return
@@ -692,15 +998,23 @@ func scenario3() {
 	if !ok {
 		reason = fmt.Sprintf("status=%d doc_id=%q valid_uuid=%v", resp.StatusCode, ir.DocumentID, isValidUUID(ir.DocumentID))
 	}
+	claim(resp.StatusCode, ir)
+	if ok && foreign(ir.DocumentID) {
+		ok = false
+		reason = notCreated(resp.StatusCode, ir)
+	}
 	reportID = ir.DocumentID
 	printScenario(3, "Ingest report with doc_type=report", "POST", "/ingest", reqBody, resp.StatusCode, body, ok, reason)
 }
 
 // Verify Postgres after ingest
 func verifyPostgres() {
-	fmt.Println("\n... Waiting 5 seconds for worker to process ...")
-	time.Sleep(5 * time.Second)
-	verifyConfiguredDatabase(context.Background())
+	fmt.Printf("\n... Waiting %v for worker to process ...\n", workerWait)
+	if err := waitFor(runCtx, workerWait); err != nil {
+		printScenario(0, "Postgres verify", "", "", nil, 0, nil, false, fmt.Sprintf("run stopped: %v", err))
+		return
+	}
+	verifyConfiguredDatabase(runCtx)
 }
 
 // verifyConfiguredDatabase reads DATABASE_URL and DATABASE_SCHEMA from .env
@@ -818,15 +1132,15 @@ func verifyDatabase(ctx context.Context, settings databaseSettings) {
 	}
 
 	openCtx, cancel := context.WithTimeout(ctx, databaseOpenTimeout)
-	client, err := pgstore.NewCorpusClient(openCtx, settings.url, settings.schema)
+	corpus, err := pgstore.NewCorpusClient(openCtx, settings.url, settings.schema)
 	cancel()
 	if err != nil {
 		printScenario(0, "Postgres verify", "", "", nil, 0, []byte(err.Error()), false, databaseOpenFailureReason(err))
 		return
 	}
-	defer func() { _ = client.Close(ctx) }()
+	defer func() { _ = corpus.Close(ctx) }()
 	check := documentCheck{
-		db:    client.Pool,
+		db:    corpus.Pool,
 		query: "SELECT status, doc_type FROM " + documentsTable(settings.schema) + " WHERE id = $1",
 		out:   os.Stdout,
 		wait:  func(waitCtx context.Context) error { return waitFor(waitCtx, databaseRetryWait) },
@@ -843,10 +1157,10 @@ func verifyDatabase(ctx context.Context, settings databaseSettings) {
 // ── SCENARIO 4: Repeat upload identity ──
 func scenario4(policy domain.ContentDedup) {
 	reqBody := map[string]interface{}{
-		"content":  "Reference Guide: Cedar Archive. Covers Python, gRPC, PostgreSQL, Docker, AWS S3, Redis, REST APIs and JWT. Describes four years of archival system operation and document preservation.",
+		"content":  guideContent,
 		"doc_type": "reference",
 	}
-	resp, body, err := doRequest("POST", "/ingest", reqBody)
+	resp, body, err := ingest(reqBody)
 	if err != nil {
 		printScenario(4, "Repeat upload identity", "POST", "/ingest", reqBody, 0, nil, false, fmt.Sprintf("request error: %v", err))
 		return
@@ -855,12 +1169,22 @@ func scenario4(policy domain.ContentDedup) {
 	decodeErr := json.Unmarshal(body, &ir)
 	ok := decodeErr == nil && matchesRepeatIngest(policy, resp.StatusCode, ir, guideID)
 	reason := ""
-	if !ok {
+	if decodeErr == nil {
+		claim(resp.StatusCode, ir)
+	}
+	switch {
+	case !ok:
 		reason = fmt.Sprintf("policy=%s status=%d resp_status=%q doc_id=%q guide_id=%q", policy, resp.StatusCode, ir.Status, ir.DocumentID, guideID)
-	} else if policy == domain.ContentDedupOff {
+	case policy != domain.ContentDedupOff:
+	case foreign(ir.DocumentID):
+		ok = false
+		reason = notCreated(resp.StatusCode, ir)
+	default:
 		if err := deleteRepeatDocument(ir.DocumentID); err != nil {
 			ok = false
 			reason = err.Error()
+		} else {
+			release(ir.DocumentID)
 		}
 	}
 	printScenario(4, "Repeat upload identity", "POST", "/ingest", reqBody, resp.StatusCode, body, ok, reason)
@@ -1158,6 +1482,10 @@ func scenario10() {
 // ── SCENARIO 11: Delete document ──
 func scenario11() {
 	path := fmt.Sprintf("/documents/%s", guideID)
+	if foreign(guideID) {
+		printScenario(11, "Delete document", "DELETE", path, nil, 0, nil, false, fmt.Sprintf("the run did not create document %s, so it does not delete it", guideID))
+		return
+	}
 	resp, body, err := doRequest("DELETE", path, nil)
 	if err != nil {
 		printScenario(11, "Delete document", "DELETE", path, nil, 0, nil, false, fmt.Sprintf("request error: %v", err))
@@ -1176,6 +1504,7 @@ func scenario11() {
 		printScenario(11, "Delete document", "DELETE", path, nil, resp.StatusCode, body, false, reason)
 		return
 	}
+	release(guideID)
 
 	// Verify: GET file should return 404
 	filePath := fmt.Sprintf("/documents/%s/file", guideID)
@@ -1205,7 +1534,7 @@ func scenario11() {
 
 // ── SCENARIO 12: Delete non-existent document ──
 func scenario12() {
-	path := "/documents/00000000-0000-0000-0000-000000000000"
+	path := "/documents/" + uuid.NewString()
 	resp, body, err := doRequest("DELETE", path, nil)
 	if err != nil {
 		printScenario(12, "Delete non-existent document", "DELETE", path, nil, 0, nil, false, fmt.Sprintf("request error: %v", err))
@@ -1224,17 +1553,21 @@ func scenario13() {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 	part, _ := writer.CreateFormFile("file", "fake.csv")
-	_, _ = part.Write([]byte("col1,col2\nval1,val2"))
+	_, _ = part.Write([]byte("col1,col2\nval1," + runMark))
 	_ = writer.Close()
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", baseURL+"/ingest", &buf)
+	if err := runCtx.Err(); err != nil {
+		printScenario(13, "Invalid file type rejection", "POST", "/ingest", nil, 0, nil, false, fmt.Sprintf("request error: %v", err))
+		return
+	}
+	req, err := http.NewRequestWithContext(context.WithoutCancel(runCtx), "POST", baseURL+"/ingest", &buf)
 	if err != nil {
 		printScenario(13, "Invalid file type rejection", "POST", "/ingest", nil, 0, nil, false, fmt.Sprintf("request error: %v", err))
 		return
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("X-Service-Token", os.Getenv("SERVICE_TOKEN"))
-	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		printScenario(13, "Invalid file type rejection", "POST", "/ingest", nil, 0, nil, false, fmt.Sprintf("request error: %v", err))
 		return
@@ -1242,6 +1575,11 @@ func scenario13() {
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 
+	// A service that accepts the file by mistake keeps a document of the run.
+	var ir ingestResp
+	if json.Unmarshal(body, &ir) == nil {
+		claim(resp.StatusCode, ir)
+	}
 	ok := resp.StatusCode == 415
 	reason := ""
 	if !ok {

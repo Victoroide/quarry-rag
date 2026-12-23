@@ -365,7 +365,7 @@ Manifest validation runs before any database work:
 
 Creation runs in one transaction and enforces these rules:
 
-- The server assigns an opaque UUID and immutable revision, recording tenant, owning principal, operator login, and expiry (`-ttl` defaults to 1 hour, max 24 hours).
+- The server assigns an opaque UUID and immutable revision, recording tenant, owning principal, operator login, and expiry (`-ttl` defaults to 1 hour and takes whole seconds from 1 second to 24 hours; `0` is refused).
 - Every member must be a completed document the owner can read now; its current incarnation is stored with composite tenant constraints and unique membership. An unknown, foreign, unfinished, or unreadable member fails the whole creation with one message that does not say which member or why, so no partial set is ever published. An owner that is unknown or disabled in the tenant also fails creation.
 - An owner can hold at most 16 unexpired sets; per-owner creations serialize so concurrent calls cannot exceed the cap.
 - `-import-key` names one set per owner: retrying with identical members returns the original reference with `replayed: true` and its original expiry; changed members fail with `import key conflict`; the key is free once expired.
