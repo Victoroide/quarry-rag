@@ -197,6 +197,27 @@ func TestGetDocumentWithOptionsAgainstAServerThatIgnoresTheField(t *testing.T) {
 	assert.Nil(t, got.Metadata)
 }
 
+func TestGetDocumentReadsTheIngestionAttempts(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.URL.RawQuery, "the attempts need no option")
+		writeJSON(t, w, map[string]any{"document_id": id, "status": "processing", "ingestion": map[string]any{
+			"attempt": 2, "max_attempts": 5, "next_attempt_at": "2026-01-02T03:09:05Z",
+		}})
+	})
+	got, err := c.GetDocument(t.Context(), id)
+	require.NoError(t, err)
+	next := time.Date(2026, 1, 2, 3, 9, 5, 0, time.UTC)
+	assert.Equal(t, &client.DocumentIngestion{Attempt: 2, MaxAttempts: 5, NextAttemptAt: &next}, got.Ingestion)
+
+	older := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"document_id": id, "status": "processing"})
+	})
+	got, err = older.GetDocument(t.Context(), id)
+	require.NoError(t, err)
+	assert.Nil(t, got.Ingestion, "an older server omits the object")
+}
+
 func TestListDocumentsWithMetadata(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000001"
 	const secondID = "00000000-0000-4000-8000-000000000002"

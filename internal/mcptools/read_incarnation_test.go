@@ -25,6 +25,8 @@ type readService struct {
 	ignoreIncarnation bool
 	// empty makes the list answer a page without documents.
 	empty bool
+	// ingestion is the attempts of the document, which the service reads only for a status.
+	ingestion *client.DocumentIngestion
 }
 
 func (r *readService) readQueries() []string {
@@ -47,6 +49,7 @@ func (r *readService) document(query string) client.DocumentIncarnationSummary {
 	if strings.Contains(query, "include_incarnation=true") && !r.ignoreIncarnation {
 		document.Incarnation = mcpDeleteIncarnation
 	}
+	document.Ingestion = r.ingestion
 	return document
 }
 

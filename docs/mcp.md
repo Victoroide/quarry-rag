@@ -120,7 +120,7 @@ This was tested with the clients of the Go, Python and TypeScript SDKs and an au
 | Tool | Input | Output |
 |---|---|---|
 | `quarry_delete_document` | Document ID and optional `incarnation` | Deletion result and document ID |
-| `quarry_get_document` | Document ID and optional `include_extraction`, `include_incarnation`, `include_index_visibility`, `include_pdf_coverage` and `include_metadata` | Document summary including collection and ingestion status, with `incarnation` and [metadata](api.md#document-metadata) when requested |
+| `quarry_get_document` | Document ID and optional `include_extraction`, `include_incarnation`, `include_index_visibility`, `include_pdf_coverage` and `include_metadata` | Document summary including collection and ingestion status, with the [attempts](api.md#ingestion-attempts) while it is processed, and `incarnation` and [metadata](api.md#document-metadata) when requested |
 | `quarry_ingest_file` | Local path, optional collection, document type, ID and metadata | Document ID and acceptance status |
 | `quarry_ingest_text` | Content, optional collection, document type, ID and metadata | Document ID and acceptance status |
 | `quarry_list_documents` | Optional collection, page limit, continuation cursor, [`outdated_extraction`](api.md#extraction-version) and the options above without `include_metadata` | Document summaries including collection, `incarnation` when requested, and `next_after` |
