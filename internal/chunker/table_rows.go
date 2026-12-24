@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,6 +15,7 @@ import (
 
 const (
 	tableChunkVersion = "quarry.chunk.table.v1\x00"
+	sheetChunkVersion = "quarry.chunk.sheet.v1\x00"
 	cellSeparator     = " | "
 
 	// maxTableChunks bounds the chunks of a document whose text is a table.
@@ -34,13 +36,22 @@ func (c *Chunker) ChunkTable(ctx context.Context, docID domain.DocumentID, text 
 	if len(rows) < 2 {
 		return nil, nil
 	}
-	for _, row := range rows {
-		for i, cell := range row {
-			row[i] = strings.ReplaceAll(textutil.NormalizeCell(cell), "|", `\|`)
-		}
+	return c.cutTables(ctx, docID, tableChunkVersion, []domain.SheetTable{{Rows: rows}}, profile)
+}
+
+// ChunkSheets cuts the stored text of a workbook. The name of the sheet and the titles are chunks
+// of their own in front of each table, whose rows are cut as by ChunkTable. No chunk has rows of
+// two tables. Rows are counted through all tables.
+func (c *Chunker) ChunkSheets(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
+	tables, err := domain.ParseSheets(text)
+	if err != nil {
+		return nil, domain.Permanent(err)
 	}
-	cut := tableCut{ctx: ctx, chunker: c, profile: profile, names: rows[0], bytes: MaxChunkBytes, columns: make(map[int][]string)}
-	version := tableChunkVersion
+	return c.cutTables(ctx, docID, sheetChunkVersion, tables, profile)
+}
+
+func (c *Chunker) cutTables(ctx context.Context, docID domain.DocumentID, version string, tables []domain.SheetTable, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
+	cut := tableCut{ctx: ctx, chunker: c, profile: profile, bytes: MaxChunkBytes}
 	if profile != nil {
 		var bytes int
 		if bytes, cut.chars = profile.SplitLimits(); bytes > 0 {
@@ -48,23 +59,27 @@ func (c *Chunker) ChunkTable(ctx context.Context, docID domain.DocumentID, text 
 		}
 		version = fmt.Sprintf("%s%s\x00%d\x00", version, profile.Fingerprint(), c.chunkSize)
 	}
-	numbered := make([]numberedRow, len(rows)-1)
-	for i, cells := range rows[1:] {
-		numbered[i] = numberedRow{number: i + 1, cells: cells}
-	}
-	if err := cut.rows(numbered, c.chunkSize); err != nil {
-		return nil, err
+	total := 0
+	for _, table := range tables {
+		if err := cut.table(table, total, c.chunkSize); err != nil {
+			return nil, err
+		}
+		total += max(len(table.Rows)-1, 0)
 	}
 	chunks := make([]domain.Chunk, len(cut.parts))
-	first := 1 // Rows without text in front of the first chunk belong to it.
-	for i, part := range cut.parts {
+	hasRows := func(part tablePart) bool { return part.first > 0 }
+	start, end := slices.IndexFunc(cut.parts, hasRows), total // Rows without text belong to the chunk before them.
+	for i, part := range slices.Backward(cut.parts) {
 		chunks[i] = makeChunk(docID, i, part.text, version)
-		next := len(numbered) + 1
-		if i+1 < len(cut.parts) {
-			next = cut.parts[i+1].first
+		if !hasRows(part) {
+			continue
 		}
-		chunks[i].TableRows = &domain.TableRows{First: first, Last: max(part.first, next-1)}
-		first = next
+		first := part.first
+		if i == start {
+			first = 1
+		}
+		chunks[i].TableRows = &domain.TableRows{First: first, Last: max(part.first, end)}
+		end = part.first - 1
 	}
 	return chunks, nil
 }
@@ -75,13 +90,13 @@ type numberedRow struct {
 	cells  []string
 }
 
-// tablePart is the text of a chunk with the number of its first row.
+// tablePart is the text of a chunk with the number of its first row, or 0 if it has none.
 type tablePart struct {
 	text  string
 	first int
 }
 
-// tableCut collects the chunks of one table.
+// tableCut collects the chunks of all tables of a document.
 type tableCut struct {
 	ctx     context.Context
 	chunker *Chunker
@@ -91,6 +106,62 @@ type tableCut struct {
 	chars   int              // The most characters of a chunk, or 0.
 	columns map[int][]string // The names for chunks of up to so many tokens; see columnsFor.
 	parts   []tablePart
+}
+
+// table cuts one table, whose rows are counted after so many others.
+func (t *tableCut) table(table domain.SheetTable, before, tokens int) error {
+	if title := titleOf(table); title != "" {
+		if err := t.addTitle(title, tokens); err != nil {
+			return err
+		}
+	}
+	if len(table.Rows) < 2 {
+		return nil
+	}
+	for _, row := range table.Rows {
+		for i, cell := range row {
+			row[i] = strings.ReplaceAll(textutil.NormalizeCell(cell), "|", `\|`)
+		}
+	}
+	t.names, t.columns = table.Rows[0], make(map[int][]string)
+	rows := make([]numberedRow, len(table.Rows)-1)
+	for i, cells := range table.Rows[1:] {
+		rows[i] = numberedRow{number: before + i + 1, cells: cells}
+	}
+	return t.rows(rows, tokens)
+}
+
+// titleOf returns the name of the sheet and the lines above a table in one line.
+func titleOf(table domain.SheetTable) string {
+	titles := make([]string, 0, len(table.Titles))
+	for _, title := range table.Titles {
+		if title = textutil.NormalizeCell(title); title != "" {
+			titles = append(titles, title)
+		}
+	}
+	name, text := textutil.NormalizeCell(table.Name), strings.Join(titles, cellSeparator)
+	if name != "" && text != "" {
+		return name + ": " + text
+	}
+	return name + text
+}
+
+// addTitle adds a title as chunks without rows.
+func (t *tableCut) addTitle(title string, tokens int) error {
+	pieces, err := t.pieces(title, tokens, t.bytes, t.chars)
+	if err != nil {
+		return err
+	}
+	for _, piece := range pieces {
+		added, err := t.addChunk(tablePart{text: piece})
+		if err == nil && !added {
+			err = t.addTitle(piece, tokens/2)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // textSize is what counts against the limits of a chunk.
@@ -332,18 +403,27 @@ func (t *tableCut) pieces(text string, tokens, bytes, chars int) ([]string, erro
 // add adds the text of these rows as a chunk. If the embedding model takes less than the
 // estimate says, the rows are cut again for half of the tokens.
 func (t *tableCut) add(text string, rows []numberedRow, tokens int) error {
+	added, err := t.addChunk(tablePart{text, rows[0].number})
+	if err == nil && !added {
+		return t.rows(rows, tokens/2)
+	}
+	return err
+}
+
+// addChunk adds one chunk and reports whether the embedding model takes its text.
+func (t *tableCut) addChunk(chunk tablePart) (bool, error) {
 	if t.profile != nil {
-		err := t.profile.Allows(t.ctx, text)
+		err := t.profile.Allows(t.ctx, chunk.text)
 		if errors.Is(err, embeddinginput.ErrInputLimit) {
-			return t.rows(rows, tokens/2)
+			return false, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	if len(t.parts) == maxTableChunks {
-		return errTableChunkCount
+		return false, errTableChunkCount
 	}
-	t.parts = append(t.parts, tablePart{text, rows[0].number})
-	return nil
+	t.parts = append(t.parts, chunk)
+	return true, nil
 }

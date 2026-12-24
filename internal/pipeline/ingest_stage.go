@@ -59,7 +59,7 @@ func (s *ChunkStage) WithSourceLineBoundaries(enabled bool) *ChunkStage {
 // ID returns the stage identifier.
 func (s *ChunkStage) ID() StageID { return StageChunk }
 
-// Run splits the raw text, the slides, the rows of a table or ordered layout sections into chunks.
+// Run splits the raw text, the slides, the rows of tables or ordered layout sections into chunks.
 func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
 	var err error
@@ -72,9 +72,12 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 		}
 	}
 	table := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypeCSV
+	workbook := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypeXLSX
 	switch {
 	case table: // A row is a line of its own in every chunk, so no separator gets lost.
 		ic.Chunks, err = chunks.ChunkTable(ctx, ic.DocumentID, ic.RawText, s.profile)
+	case workbook:
+		ic.Chunks, err = chunks.ChunkSheets(ctx, ic.DocumentID, ic.RawText, s.profile)
 	case slides && s.preserveSourceLineBoundaries:
 		ic.Chunks, err = chunks.ChunkSlidesWithLineBoundaries(ctx, ic.DocumentID, ic.RawText, s.profile)
 	case slides:
