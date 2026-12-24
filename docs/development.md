@@ -321,7 +321,7 @@ The image tag `latest` and the latest release change only if the version is high
 
 The workflow also publishes neither image nor release if the tag's changelog section is missing or empty. Tags with a hyphen publish a prerelease. Asset names and verification commands are in [Deployment](deployment.md#releases).
 
-Pull request preflight checks packaging fixtures once and verifies real archives in two parallel target groups (archives, checksums, executables, README and target-specific licenses). **Check release archives** verifies that both manifests cover every command and target exactly once, covering additions, renames, deletions and uncertain changes to packaged inputs such as migrations and license notices.
+Pull request preflight checks packaging fixtures once and verifies real archives in two parallel target groups (archives, checksums, executables, README and target-specific licenses). It also starts `quarry-folder` from its archive for Linux on `amd64`. **Check release archives** verifies that both manifests cover every command and target exactly once, covering additions, renames, deletions and uncertain changes to packaged inputs such as migrations and license notices.
 
 Check packaging locally without publishing (append matching `os/arch` arguments to both archive commands for a subset; a version tag uses the full target set):
 
