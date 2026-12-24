@@ -5,17 +5,33 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 )
 
-// extractionVersion returns the number of this process's rules for a stored file type.
-func (c *Client) extractionVersion(fileType *string) int {
+// extractionRules returns the numbers of this process's rules for a stored file type.
+func (c *Client) extractionRules(fileType *string) extractor.Rules {
 	var ft extractor.FileType
 	if fileType != nil {
 		ft = extractor.FileType(*fileType)
 	}
-	if c.rulesVersion != nil {
-		return c.rulesVersion(ft)
+	if c.rules != nil {
+		return c.rules(ft)
 	}
-	return extractor.RulesVersion(ft)
+	return extractor.CurrentRules(ft)
 }
+
+// knownType reports whether this release has rules for a stored file type.
+func knownType(fileType *string) bool {
+	return fileType == nil || extractor.KnownType(extractor.FileType(*fileType))
+}
+
+// hasReplacedLetters reports whether a stored text can hold letters that an earlier release could not read.
+func hasReplacedLetters(fileType *string, text string) bool {
+	return fileType != nil && extractor.HasReplacedLetters(extractor.FileType(*fileType), text)
+}
+
+// extractionVersion returns the current number for a stored file type.
+func (c *Client) extractionVersion(fileType *string) int { return c.extractionRules(fileType).Version }
+
+// belowVersion reports whether a stored number is missing or lower than another one.
+func belowVersion(stored *int, number int) bool { return stored == nil || *stored < number }
 
 // textExtractionVersion returns the number to store with a new document's text,
 // or nil while the text still waits for OCR.

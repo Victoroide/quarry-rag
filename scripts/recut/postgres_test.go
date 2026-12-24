@@ -14,6 +14,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
@@ -185,6 +186,57 @@ func TestCommandGivesTheChunksOfANewUpload(t *testing.T) {
 		}
 		require.Equal(t, total, rep.ChunksAfter)
 	}
+}
+
+// TestCommandBringsOutdatedDocumentsUpToDate stores documents of earlier rules. One that only the splitting made
+// outdated leaves the list, without a request when its chunks stay the same. One with an older text stays in it.
+func TestCommandBringsOutdatedDocumentsUpToDate(t *testing.T) {
+	pg, ctx := openStore(t), t.Context()
+	text, word := extractor.CurrentRules(extractor.FileTypeText), extractor.CurrentRules(extractor.FileTypeDOCX)
+	size, other := serverConfig(40, 0), serverConfig(120, 0)
+	var ids []string
+	store := func(cfg *config.Config, fileType string, textVersion, version *int) {
+		id := fmt.Sprintf("10000000-0000-4000-8000-%012d", len(ids))
+		ids = append(ids, id)
+		ingest(ctx, t, pg, cfg, upload{id: id, fileType: fileType, text: article(id, 20)})
+		_, err := pg.Pool.Exec(ctx, `UPDATE documents SET text_extraction_version=$2,extraction_version=$3 WHERE id=$1`, id, textVersion, version)
+		require.NoError(t, err)
+	}
+	store(size, "text", &text.Text, new(text.Version-1))
+	store(other, "text", &text.Text, new(text.Version-1))
+	store(size, "docx", new(word.Text-1), new(word.Text-1))
+	store(other, "docx", nil, nil)
+	store(size, "text", &text.Version, &text.Version)
+	outdated := func() (listed []string) {
+		require.NoError(t, pg.WithDocumentExtraction().StreamDocuments(ctx, func(doc domain.DocumentSummary) error {
+			if doc.Extraction.Outdated {
+				listed = append(listed, doc.ID)
+			}
+			return nil
+		}))
+		return listed
+	}
+	require.Equal(t, ids[:4], outdated())
+
+	preview, err := runCommand(ctx, t, size, pg, options{MaxDocuments: 10, Outdated: true})
+	require.NoError(t, err)
+	require.Equal(t, []int{4, 2, 2, 1, 2}, []int{preview.Scanned, preview.Equal, preview.Cut, preview.Renumbered, preview.TextOutdated})
+	require.Equal(t, ids[:4], outdated())
+
+	opts := recutOptions(size)
+	opts.Outdated = true
+	rep, err := runCommand(ctx, t, size, pg, opts)
+	require.NoError(t, err)
+	require.Equal(t, []int{4, 2, 2, 1, 2}, []int{rep.Scanned, rep.Equal, rep.Cut, rep.Renumbered, rep.TextOutdated})
+	require.Equal(t, preview.EmbeddingCalls, rep.EmbeddingCalls)
+	require.True(t, rep.Complete)
+	require.Equal(t, ids[2:4], outdated())
+
+	opts.MaxEmbedCalls = 0
+	again, err := runCommand(ctx, t, size, pg, opts)
+	require.NoError(t, err)
+	require.Equal(t, []int{2, 2, 0, 0, 2}, []int{again.Scanned, again.Equal, again.Cut, again.Renumbered, again.TextOutdated})
+	require.True(t, again.Complete)
 }
 
 func TestCommandRefusesAnUnfitStore(t *testing.T) {

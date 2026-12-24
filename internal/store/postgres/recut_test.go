@@ -12,6 +12,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -160,21 +161,31 @@ func TestExchangeGivesTheRowsOfANewUpload(t *testing.T) {
 func TestExchangeRefusesAnotherState(t *testing.T) {
 	c, _, _ := recutDatabase(t)
 	ctx := t.Context()
+	earlier := map[extractor.FileType]int{"": 2}
 	for name, change := range map[string]string{
 		"open deletion": `INSERT INTO document_deletions(document_id,incarnation,kind,vector_mode,step,held,finalized)
 			SELECT id,COALESCE(incarnation,id),'legacy_reservation','local',0,FALSE,FALSE FROM documents WHERE id=$1`,
 		"deletion that has begun": `UPDATE documents SET status='deleting' WHERE id=$1`,
 		"document in work":        `UPDATE documents SET status='processing' WHERE id=$1`,
 		"other collection":        `UPDATE documents SET collection='other' WHERE id=$1`,
+		"text of another upload":  `UPDATE documents SET completed_at=completed_at+interval '1 second' WHERE id=$1`,
 		"other chunk text":        `UPDATE chunks SET text='changed' WHERE document_id=$1 AND chunk_index=0`,
 		"removed document":        `DELETE FROM documents WHERE id=$1`,
 	} {
+		setRules(c, earlier)
 		id := storeCut(ctx, t, c, recutText+name, 40)
+		newCutRules(c)
 		doc := loadStored(ctx, t, c, id)
 		grantExec(t, c, change, string(id))
 		var before, after int
 		count := `SELECT (SELECT count(*) FROM chunks WHERE document_id=$1)+(SELECT count(*) FROM chunk_vectors WHERE document_id=$1)`
 		require.NoError(t, c.Pool.QueryRow(ctx, count, string(id)).Scan(&before))
+		marked, err := c.MarkCurrent(ctx, doc)
+		require.NoError(t, err, name)
+		require.False(t, marked, name)
+		var raised int
+		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE id=$1 AND extraction_version<>2`, string(id)).Scan(&raised))
+		require.Zero(t, raised, name)
 		exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
 		require.NoError(t, err, name)
 		require.False(t, exchanged, name)
@@ -186,6 +197,8 @@ func TestExchangeRefusesAnotherState(t *testing.T) {
 	doc := loadStored(ctx, t, c, id)
 	require.NoError(t, c.FreezeWriters(ctx, LegacyGeneration))
 	_, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, recutText, 12))
+	require.ErrorIs(t, err, domain.ErrWritersFrozen)
+	_, err = c.MarkCurrent(ctx, doc)
 	require.ErrorIs(t, err, domain.ErrWritersFrozen)
 
 	unrouted := jobsDatabase(t)
@@ -356,15 +369,17 @@ func TestExchangeLetsAFreezeGoFirst(t *testing.T) {
 	require.ErrorIs(t, <-later, domain.ErrWritersFrozen)
 }
 
-// TestExchangeRaces lets two exchanges, metadata changes and a deletion start at
-// about the same time, again and again. No order may end in a deadlock, a chunk
-// without its vector or a lost metadata change.
+// TestExchangeRaces lets two exchanges, a new number, metadata changes and a
+// deletion start at about the same time, again and again. No order may end in a
+// deadlock, a chunk without its vector, or a lost number or metadata change.
 func TestExchangeRaces(t *testing.T) {
 	c, _, _ := recutDatabase(t)
 	ctx := t.Context()
 	race := func(rounds int, removals ...func(context.Context, *Client, *StoredDocument) error) {
 		for round := range rounds {
+			setRules(c, map[extractor.FileType]int{"": 2})
 			id := storeCut(ctx, t, c, fmt.Sprintf("%s Round %d of %s.", strings.Repeat(recutText+" ", 4), round, uuid.NewString()), 40)
+			newCutRules(c)
 			doc := loadStored(ctx, t, c, id)
 			var exchanged atomic.Int32
 			exchange := func(size int) func() error {
@@ -382,7 +397,11 @@ func TestExchangeRaces(t *testing.T) {
 					return err
 				}
 			}
-			work := []func() error{exchange(12), exchange(20), patch("x"), patch("y")}
+			mark := func() error {
+				_, err := c.MarkCurrent(ctx, doc)
+				return err
+			}
+			work := []func() error{exchange(12), exchange(20), patch("x"), patch("y"), mark}
 			removed := round%2 == 0
 			if removed {
 				remove := removals[round/2%len(removals)]
@@ -410,10 +429,12 @@ func TestExchangeRaces(t *testing.T) {
 			}
 			require.EqualValues(t, 1, exchanged.Load(), "one of two exchanges finds the chunks that it read")
 			var metadata string
-			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT metadata::text FROM documents WHERE id=$1`, string(id)).Scan(&metadata))
+			var version *int
+			require.NoError(t, c.Pool.QueryRow(ctx, `SELECT metadata::text,extraction_version FROM documents WHERE id=$1`, string(id)).Scan(&metadata, &version))
 			fields := decodedFields(t, metadata)
 			require.Equal(t, json.Number(fmt.Sprint(round)), fields["x"])
 			require.Equal(t, json.Number(fmt.Sprint(round)), fields["y"])
+			require.Equal(t, new(3), version)
 		}
 	}
 	const rounds = 40
@@ -473,7 +494,7 @@ func TestRecutSelection(t *testing.T) {
 		grantExec(t, c, `INSERT INTO documents(id,content,metadata,status,chunk_count,collection) VALUES($1,'text','{}','completed',0,$2)`, ids[i], []string{"", "b"}[i%2])
 	}
 	list := func(collection *string, after string, limit int) []string {
-		found, err := c.RecutDocumentIDs(ctx, collection, after, limit)
+		found, err := c.RecutDocumentIDs(ctx, collection, false, after, limit)
 		require.NoError(t, err)
 		return found
 	}

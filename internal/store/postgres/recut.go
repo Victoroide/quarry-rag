@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -27,7 +28,14 @@ type StoredDocument struct {
 	// Sections holds the units of a layout PDF, which is cut from them instead of Text.
 	Sections []domain.LayoutSection
 	Chunks   []domain.Chunk
-	digest   string
+	// Outdated is set when the extraction version is below the current number, as in the listing.
+	Outdated bool
+	// TextOutdated is set when the text itself is of an older extraction or has no number. A new cut of it stays outdated.
+	TextOutdated bool
+	// UnknownType is set for a file type of a later release, whose rules this one does not have.
+	UnknownType bool
+	completedAt *time.Time
+	digest      string
 }
 
 // chunksDigest identifies the stored chunks of the document $1.
@@ -38,11 +46,22 @@ const chunksDigest = `(SELECT encode(sha256(convert_to(COALESCE(string_agg(id::t
 // recutScope selects the documents of the collection $1, or of all collections when it is NULL.
 const recutScope = `($1::text IS NULL OR d.collection=$1)`
 
+// recutSelection selects completed documents after the ID $2, in ascending order.
+// Evaluation fixtures are left out, because a measurement compares their chunks.
+const recutSelection = ` FROM documents d WHERE ` + eligibleDocument + ` AND ` + recutScope + `
+	AND ($2::text='' OR d.id>NULLIF($2::text,'')::uuid) AND NOT evaluation_fixture_reserved(d.id) ORDER BY d.id LIMIT $3`
+
+// outdatedWindow is how many documents one statement examines for outdated ones, so
+// that it ends within its time limit in a large store without any.
+const outdatedWindow = 10_000
+
 // RecutDocumentIDs lists completed documents after a document ID in ascending
-// order. Evaluation fixtures are left out, because a measurement compares their chunks.
-func (c *Client) RecutDocumentIDs(ctx context.Context, collection *string, after string, limit int) ([]string, error) {
-	rows, err := c.Pool.Query(ctx, `SELECT d.id::text FROM documents d WHERE `+eligibleDocument+` AND `+recutScope+`
-		AND ($2::text='' OR d.id>NULLIF($2::text,'')::uuid) AND NOT evaluation_fixture_reserved(d.id) ORDER BY d.id LIMIT $3`, collection, after, limit)
+// order, on request only those whose extraction version is below the current number.
+func (c *Client) RecutDocumentIDs(ctx context.Context, collection *string, outdated bool, after string, limit int) ([]string, error) {
+	if outdated {
+		return c.outdatedDocumentIDs(ctx, collection, after, limit, outdatedWindow)
+	}
+	rows, err := c.Pool.Query(ctx, `SELECT d.id::text`+recutSelection, collection, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list stored documents: %w", err)
 	}
@@ -51,6 +70,32 @@ func (c *Client) RecutDocumentIDs(ctx context.Context, collection *string, after
 		return nil, fmt.Errorf("postgres: list stored documents: %w", err)
 	}
 	return ids, nil
+}
+
+func (c *Client) outdatedDocumentIDs(ctx context.Context, collection *string, after string, limit, window int) ([]string, error) {
+	var ids []string
+	for {
+		rows, err := c.Pool.Query(ctx, `SELECT d.id::text,d.file_type,d.extraction_version`+recutSelection, collection, after, window)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: list outdated documents: %w", err)
+		}
+		examined := 0
+		var fileType *string
+		var version *int
+		_, err = pgx.ForEachRow(rows, []any{&after, &fileType, &version}, func() error {
+			examined++
+			if len(ids) < limit && belowVersion(version, c.extractionVersion(fileType)) {
+				ids = append(ids, after)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("postgres: list outdated documents: %w", err)
+		}
+		if len(ids) == limit || examined < window {
+			return ids, nil
+		}
+	}
 }
 
 // CountUnfinishedDocuments counts the documents that wait for a worker or failed.
@@ -74,15 +119,21 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	doc := StoredDocument{ID: domain.DocumentID(id)}
 	var profile *string
 	var pageResults []byte
-	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.content,`+chunksDigest+`,p.profile,p.page_results
+	var textVersion, version *int
+	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.content,d.completed_at,
+			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results
 		FROM documents d LEFT JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1::uuid AND `+eligibleDocument, id).
-		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &doc.Text, &doc.digest, &profile, &pageResults)
+		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load document %s: %w", id, err)
 	}
+	rules := c.extractionRules(doc.FileType)
+	doc.Outdated = belowVersion(version, rules.Version)
+	doc.TextOutdated = doc.Outdated && (belowVersion(textVersion, rules.Text) || hasReplacedLetters(doc.FileType, doc.Text))
+	doc.UnknownType = !knownType(doc.FileType)
 	if profile != nil && *profile == domain.LayoutPDFProfile && len(pageResults) > 0 {
 		var pages []domain.PDFPageResult
 		if err = json.Unmarshal(pageResults, &pages); err != nil {
@@ -144,7 +195,8 @@ func (c *Client) StoredVectors(ctx context.Context, id domain.DocumentID, positi
 }
 
 // ExchangeChunks replaces the chunks and vectors of a completed document in one
-// transaction, so that a search finds either the earlier ones or the new ones. It
+// transaction, so that a search finds either the earlier ones or the new ones. The
+// document also gets the current extraction version, unless its text is outdated. It
 // reports false, and changes nothing, when the document or its chunks are no
 // longer those that LoadStoredDocument read.
 //
@@ -156,28 +208,14 @@ func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks
 	if c.vectorDimensions.Load() == 0 {
 		return false, errors.New("postgres: an exchange of chunks needs vectors in this database")
 	}
-	tx, err := beginFencedWriterTx(ctx, c.Pool.BeginTx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, turnErr := tx.Exec(ctx, freezeTurn); turnErr != nil {
-			return turnErr
-		}
-		return c.gateWriter(ctx, tx)
-	})
+	tx, err := c.beginRecut(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 
-	if current, lockErr := lockStoredDocument(ctx, tx, doc, "KEY SHARE"); lockErr != nil || !current {
+	if current, lockErr := holdStoredDocument(ctx, tx, doc, "KEY SHARE"); lockErr != nil || !current {
 		return false, lockErr
-	}
-	// A deletion by ID reserves the document without changing its row, so only a
-	// statement that starts after the lock is sure to see it.
-	var reserved bool
-	if err = tx.QueryRow(ctx, `SELECT document_deletion_reserved($1)`, string(doc.ID)).Scan(&reserved); err != nil {
-		return false, fmt.Errorf("postgres: read document deletion: %w", err)
-	}
-	if reserved {
-		return false, nil
 	}
 	if err = c.replaceVectorRows(ctx, tx, doc.ID, doc.DocType, doc.Collection, chunks); err != nil {
 		return false, fmt.Errorf("postgres: exchange vectors: %w", err)
@@ -185,18 +223,15 @@ func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks
 	if current, lockErr := lockStoredDocument(ctx, tx, doc, "NO KEY UPDATE"); lockErr != nil || !current {
 		return false, lockErr
 	}
-	// Another exchange of this document has committed or waits for the lock.
-	var unchanged bool
-	if err = tx.QueryRow(ctx, `SELECT `+chunksDigest+`=$2`, string(doc.ID), doc.digest).Scan(&unchanged); err != nil {
-		return false, fmt.Errorf("postgres: compare stored chunks: %w", err)
-	}
-	if !unchanged {
-		return false, nil
+	if unchanged, digestErr := sameStoredChunks(ctx, tx, doc); digestErr != nil || !unchanged {
+		return false, digestErr
 	}
 	if err = replaceChunkRows(ctx, tx, doc.ID, chunks); err != nil {
 		return false, fmt.Errorf("postgres: exchange chunks: %w", err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE documents SET chunk_count=$2,updated_at=statement_timestamp() WHERE id=$1`, string(doc.ID), len(chunks)); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE documents SET chunk_count=$2,updated_at=statement_timestamp(),
+			extraction_version=CASE WHEN $3 THEN $4 ELSE extraction_version END WHERE id=$1`,
+		string(doc.ID), len(chunks), !doc.TextOutdated, c.extractionVersion(doc.FileType)); err != nil {
 		return false, fmt.Errorf("postgres: record exchanged chunks: %w", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -205,10 +240,71 @@ func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks
 	return true, nil
 }
 
-// lockStoredDocument locks the row and reports whether it is still the document that was read.
+// MarkCurrent records that the stored chunks are those of the current rules, after a
+// new cut gave the same ones. A text that is outdated itself keeps its number, and so
+// does a document of a newer release. It reports false like ExchangeChunks.
+func (c *Client) MarkCurrent(ctx context.Context, doc *StoredDocument) (bool, error) {
+	tx, err := c.beginRecut(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackFencedWriterTx(ctx, tx)
+
+	if current, lockErr := holdStoredDocument(ctx, tx, doc, "NO KEY UPDATE"); lockErr != nil || !current {
+		return false, lockErr
+	}
+	if unchanged, digestErr := sameStoredChunks(ctx, tx, doc); digestErr != nil || !unchanged {
+		return false, digestErr
+	}
+	// The answers stay the same, so updated_at does too.
+	if _, err = tx.Exec(ctx, `UPDATE documents SET extraction_version=$2
+		WHERE id=$1 AND $3 AND (extraction_version IS NULL OR extraction_version<$2)`, string(doc.ID), c.extractionVersion(doc.FileType), !doc.TextOutdated); err != nil {
+		return false, fmt.Errorf("postgres: record extraction version: %w", err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("postgres: commit extraction version: %w", err)
+	}
+	return true, nil
+}
+
+// beginRecut starts a transaction that writes chunks. It fails while writers are frozen.
+func (c *Client) beginRecut(ctx context.Context) (pgx.Tx, error) {
+	return beginFencedWriterTx(ctx, c.Pool.BeginTx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, freezeTurn); err != nil {
+			return err
+		}
+		return c.gateWriter(ctx, tx)
+	})
+}
+
+// holdStoredDocument takes the first lock on the row, and also reports false when a
+// deletion has begun. A deletion by ID reserves the document without changing its
+// row, so only a statement that starts after the lock is sure to see it.
+func holdStoredDocument(ctx context.Context, tx pgx.Tx, doc *StoredDocument, strength string) (current bool, err error) {
+	if current, err = lockStoredDocument(ctx, tx, doc, strength); err != nil || !current {
+		return false, err
+	}
+	var reserved bool
+	if err = tx.QueryRow(ctx, `SELECT document_deletion_reserved($1)`, string(doc.ID)).Scan(&reserved); err != nil {
+		return false, fmt.Errorf("postgres: read document deletion: %w", err)
+	}
+	return !reserved, nil
+}
+
+// sameStoredChunks compares the chunks after the lock on the document, because
+// another command can have exchanged them since they were read.
+func sameStoredChunks(ctx context.Context, tx pgx.Tx, doc *StoredDocument) (same bool, err error) {
+	if err = tx.QueryRow(ctx, `SELECT `+chunksDigest+`=$2`, string(doc.ID), doc.digest).Scan(&same); err != nil {
+		return false, fmt.Errorf("postgres: compare stored chunks: %w", err)
+	}
+	return same, nil
+}
+
+// lockStoredDocument locks the row and reports whether it is still the document that
+// was read. A later completion can have stored another text for it.
 func lockStoredDocument(ctx context.Context, tx pgx.Tx, doc *StoredDocument, strength string) (current bool, err error) {
-	err = tx.QueryRow(ctx, `SELECT status='completed' AND COALESCE(incarnation,id)=$2::uuid AND doc_type=$3 AND collection=$4
-		FROM documents WHERE id=$1 FOR `+strength, string(doc.ID), doc.Incarnation, doc.DocType, doc.Collection).Scan(&current)
+	err = tx.QueryRow(ctx, `SELECT status='completed' AND COALESCE(incarnation,id)=$2::uuid AND doc_type=$3 AND collection=$4 AND completed_at IS NOT DISTINCT FROM $5
+		FROM documents WHERE id=$1 FOR `+strength, string(doc.ID), doc.Incarnation, doc.DocType, doc.Collection, doc.completedAt).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -223,7 +319,8 @@ func lockStoredDocument(ctx context.Context, tx pgx.Tx, doc *StoredDocument, str
 func (c *Client) CheckExchangeRights(ctx context.Context) error {
 	var missing []string
 	err := c.Pool.QueryRow(ctx, `SELECT array_agg(need) FILTER (WHERE NOT held) FROM (VALUES
-		('UPDATE on documents', has_column_privilege('documents','chunk_count','UPDATE') AND has_column_privilege('documents','updated_at','UPDATE')),
+		('UPDATE on documents', has_column_privilege('documents','chunk_count','UPDATE') AND has_column_privilege('documents','updated_at','UPDATE')
+			AND has_column_privilege('documents','extraction_version','UPDATE')),
 		('INSERT on chunks', has_any_column_privilege('chunks','INSERT')),
 		('DELETE on chunks', has_table_privilege('chunks','DELETE')),
 		('INSERT on the vector table', has_any_column_privilege($1::text,'INSERT')),

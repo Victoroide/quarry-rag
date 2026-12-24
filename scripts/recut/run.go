@@ -25,11 +25,12 @@ const (
 
 // corpus is the part of the PostgreSQL store that the command uses.
 type corpus interface {
-	RecutDocumentIDs(ctx context.Context, collection *string, after string, limit int) ([]string, error)
+	RecutDocumentIDs(ctx context.Context, collection *string, outdated bool, after string, limit int) ([]string, error)
 	CountUnfinishedDocuments(ctx context.Context, collection *string) (int, error)
 	LoadStoredDocument(ctx context.Context, id string) (*pgstore.StoredDocument, error)
 	StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[string][]float32, error)
 	ExchangeChunks(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk) (bool, error)
+	MarkCurrent(ctx context.Context, doc *pgstore.StoredDocument) (bool, error)
 	WritersOpen(ctx context.Context) error
 	VectorRows(ctx context.Context) (live, dead int64, err error)
 }
@@ -109,7 +110,7 @@ func (r *recutter) documents(ctx context.Context) error {
 	for {
 		limit := min(documentPage, r.opts.MaxDocuments-r.report.Scanned)
 		// At the limit, one more document tells whether the run reached the end.
-		ids, err := r.corpus.RecutDocumentIDs(ctx, r.opts.Collection, r.report.NextAfter, max(limit, 1))
+		ids, err := r.corpus.RecutDocumentIDs(ctx, r.opts.Collection, r.opts.Outdated, r.report.NextAfter, max(limit, 1))
 		if err != nil {
 			return err
 		}
@@ -138,6 +139,9 @@ func (r *recutter) document(ctx context.Context, id string) error {
 		r.report.Changed++
 		return nil
 	}
+	if doc.UnknownType {
+		return r.keep(ctx, id, "only a later release knows this file type; cut the document with that release", nil)
+	}
 	ic := pipeline.NewIngestContext(doc.ID, doc.Text, nil)
 	ic.FileType, ic.LayoutSections = doc.FileType, doc.Sections
 	if err = r.cut.Run(ctx, ic); err != nil {
@@ -147,8 +151,7 @@ func (r *recutter) document(ctx context.Context, id string) error {
 		return r.failed(ctx, id, err)
 	}
 	if doc.SameCut(ic.Chunks) {
-		r.report.Equal++
-		return nil
+		return r.equal(ctx, doc)
 	}
 	missing, err := r.reuseVectors(ctx, doc, ic.Chunks)
 	if err != nil {
@@ -168,12 +171,38 @@ func (r *recutter) document(ctx context.Context, id string) error {
 		r.modelFits = r.modelFits || len(missing) > 0
 	}
 	r.report.Cut++
+	if doc.TextOutdated {
+		r.report.TextOutdated++
+	}
 	r.report.ChunksBefore += len(doc.Chunks)
 	r.report.ChunksAfter += len(ic.Chunks)
 	r.report.Reused += len(ic.Chunks) - len(missing)
 	for _, i := range missing {
 		r.report.EstimatedTokens += int64(ic.Chunks[i].TokenCount)
 	}
+	return nil
+}
+
+// equal counts a document that already has the right chunks. One that is listed as
+// outdated only because of the splitting gets the current number.
+func (r *recutter) equal(ctx context.Context, doc *pgstore.StoredDocument) error {
+	switch {
+	case doc.TextOutdated:
+		r.report.TextOutdated++
+	case doc.Outdated:
+		if r.opts.Apply {
+			marked, err := r.corpus.MarkCurrent(ctx, doc)
+			if err != nil {
+				return err
+			}
+			if !marked {
+				r.report.Changed++
+				return nil
+			}
+		}
+		r.report.Renumbered++
+	}
+	r.report.Equal++
 	return nil
 }
 
