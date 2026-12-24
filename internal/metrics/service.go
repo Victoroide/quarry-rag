@@ -18,6 +18,7 @@ type Service struct {
 	HostedVectorCleanups *CounterVec
 	Rerank               *CounterVec
 	PGVectorSearch       *CounterVec
+	WordSearch           *CounterVec
 	CitationSupport      *CounterVec
 	Queries              *CounterVec
 	ModelCalls           *CounterVec
@@ -53,6 +54,7 @@ func newService(pending, running, oldestAge func() float64) *Service {
 		HostedVectorCleanups: r.NewCounterVec("quarry_hosted_vector_cleanups_total", "Hosted vector revision cleanup outcomes.", "result"),
 		Rerank:               r.NewCounterVec("quarry_rerank_total", "Reranking outcomes.", "result", "cause"),
 		PGVectorSearch:       r.NewCounterVec("quarry_pgvector_search_total", "pgvector search outcomes by strategy and status.", "strategy", "status"),
+		WordSearch:           r.NewCounterVec("quarry_word_search_total", "Searches for the words of chunks by status.", "status"),
 		CitationSupport:      r.NewCounterVec("quarry_citation_support_total", "Answers with citations to assess, by outcome.", "result"),
 		Queries:              r.NewCounterVec("quarry_queries_total", "Queries by outcome.", "outcome"),
 		ModelCalls:           r.NewCounterVec("quarry_model_calls_total", "Calls to model providers by purpose, configured model and result.", "purpose", "model", "result"),
