@@ -538,6 +538,44 @@ func vectorCatalog(t *testing.T, c *Client) (catalog string) {
 	return catalog
 }
 
+// TestALoginThatStoresWordsNeedsRights has the rights on the vectors that the guides name.
+func TestALoginThatStoresWordsNeedsRights(t *testing.T) {
+	parallelDatabaseTest(t)
+	dsn := pgtest.StartVector(t)
+	c := migrationTestClient(t, dsn)
+	require.NoError(t, c.RunMigrations(t.Context()))
+	_, err := NewVectorStore(t.Context(), c, 3)
+	require.NoError(t, err)
+	roles := newGrantRoles(t, dsn, "uploads")
+	grantExec(t, c, roles.sql(`CREATE ROLE {uploads}; GRANT USAGE ON SCHEMA public TO {uploads};
+		GRANT SELECT,INSERT,UPDATE,DELETE ON chunk_vectors TO {uploads}; GRANT SELECT,REFERENCES ON documents TO {uploads}`))
+	uploads := grantRoleClient(t, dsn, roles.sql(`SET ROLE {uploads}`))
+	words := chunkWords(uploads, "chunk_vectors")
+	require.ErrorContains(t, words.Create(t.Context()), "make words does it with the login that owns the vector table")
+
+	require.NoError(t, chunkWords(c, "chunk_vectors").Create(t.Context()))
+	require.NoError(t, words.Create(t.Context()), "the table is there, so nothing has to be made")
+	err = words.CheckWriter(t.Context())
+	require.ErrorContains(t, err, `GRANT SELECT, INSERT, UPDATE ON "chunk_words" TO `)
+	_, grant, found := strings.Cut(err.Error(), "allows it with ")
+	require.True(t, found)
+	grantExec(t, c, grant)
+	require.NoError(t, words.CheckWriter(t.Context()))
+
+	store, err := OpenGenerationVectorStore(t.Context(), uploads, 3, LegacyGeneration, WithChunkWords())
+	require.NoError(t, err)
+	document := wordDocument(t, c)
+	for _, text := range []string{"first text", "second text"} {
+		require.NoError(t, store.Upsert(t.Context(), "", []domain.Chunk{wordChunk("a", document, text)}))
+		chunks, missing := requireOwnWords(t, words)
+		require.Equal(t, 1, chunks)
+		require.Zero(t, missing)
+	}
+	require.NoError(t, store.DeleteIDs(t.Context(), []string{"a"}))
+	chunks, _ := requireOwnWords(t, words)
+	require.Zero(t, chunks)
+}
+
 func TestTheTableOfWordsIsMadeOnceAndRemovedWithoutATrace(t *testing.T) {
 	parallelDatabaseTest(t)
 	c, v := vectorDatabase(t)

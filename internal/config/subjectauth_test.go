@@ -69,6 +69,13 @@ func configureValidGrantsEnv(t *testing.T, jwksPath string) {
 	t.Setenv("AUTHZ_JWKS_FILE", jwksPath)
 }
 
+func TestGrantsModeHasNoKeywordSearch(t *testing.T) {
+	configureValidGrantsEnv(t, writeValidJWKSFixture(t, time.Now().UTC().Add(time.Hour)))
+	t.Setenv("KEYWORD_SEARCH", "on")
+	_, err := Load()
+	require.ErrorContains(t, err, "KEYWORD_SEARCH=on cannot be combined with AUTHZ_MODE=grants")
+}
+
 func TestGrantsModeConfigValidation(t *testing.T) {
 	validJWKS := writeValidJWKSFixture(t, time.Now().UTC().Add(time.Hour))
 	configureValidGrantsEnv(t, validJWKS)

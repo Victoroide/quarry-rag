@@ -238,6 +238,9 @@ func (w *ChunkWords) change(ctx context.Context, wait string, apply func(tx pgx.
 		if errors.As(err, &pgErr) && pgErr.Code == sqlStateLockNotAvailable {
 			return fmt.Errorf("postgres: the vector table %q was in use for longer than %s, nothing was changed; try again: %w", w.vectors, wait, err)
 		}
+		if pgErr != nil && pgErr.Code == sqlStateInsufficientPrivilege {
+			return fmt.Errorf("postgres: this login may not change the table of words %q; make words does it with the login that owns the vector table: %w", w.table, err)
+		}
 		return fmt.Errorf("postgres: change the table of words %q: %w", w.table, err)
 	}
 	return tx.Commit(ctx)
@@ -261,6 +264,22 @@ func (w *ChunkWords) Check(ctx context.Context) error {
 	}
 	if err != nil {
 		return fmt.Errorf("postgres: table of words %q: %w", w.table, err)
+	}
+	return nil
+}
+
+// CheckWriter refuses a login that cannot store words beside its vectors.
+func (w *ChunkWords) CheckWriter(ctx context.Context) error {
+	var login string
+	var allowed bool
+	err := w.client.Pool.QueryRow(ctx, `SELECT current_user,has_table_privilege(t,'SELECT') AND has_table_privilege(t,'INSERT') AND has_table_privilege(t,'UPDATE')
+		FROM (SELECT to_regclass(format('%I.%I',current_schema(),$1::text))::oid AS t) words`, w.table).Scan(&login, &allowed)
+	if err != nil {
+		return fmt.Errorf("postgres: rights on the table of words %q: %w", w.table, err)
+	}
+	if !allowed {
+		return fmt.Errorf("postgres: the login may not store words, so each upload would fail; the owner of the vector table allows it with GRANT SELECT, INSERT, UPDATE ON %s TO %s",
+			pgx.Identifier{w.table}.Sanitize(), pgx.Identifier{login}.Sanitize())
 	}
 	return nil
 }
