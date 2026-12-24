@@ -1761,7 +1761,7 @@ func TestPgvectorReportsRankedVectorIdentity(t *testing.T) {
 			require.NoError(t, err)
 			legacyMetadata := map[string]any{"doc_type": "report", "collection": tc.name, "kind": "body", "quality": "good"}
 			input := domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: domain.DocumentID(id), Text: "Ranked record.",
-				TokenCount: 2, Embedding: retrievalQuery, VectorIncarnation: uuid.NewString(), Metadata: legacyMetadata}
+				TokenCount: 2, Embedding: retrievalQuery, VectorIncarnation: incarnation, Metadata: legacyMetadata}
 			input.Metadata[domain.VectorRevisionKey] = uuid.NewString()
 			input.Metadata[domain.VectorAttemptKey] = uuid.NewString()
 			require.NoError(t, vs.Upsert(ctx, "", []domain.Chunk{input}))

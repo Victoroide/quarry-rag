@@ -379,7 +379,7 @@ func (c *Client) ListDocuments(ctx context.Context) ([]domain.DocumentRef, error
 
 // DeleteDocument deletes a document by ID. Chunks and fingerprints cascade via FK.
 func (c *Client) DeleteDocument(ctx context.Context, id domain.DocumentID) error {
-	_, err := c.execRemoval(ctx, `DELETE FROM documents WHERE id = $1`, string(id))
+	_, err := c.removeDocument(ctx, id, `DELETE FROM documents WHERE id = $1`, string(id))
 	if err != nil {
 		return fmt.Errorf("postgres: delete document %s: %w", id, err)
 	}
@@ -419,7 +419,7 @@ func (c *Client) CheckLiveVectorRemoval(ctx context.Context, doc *domain.Documen
 // job intact when an untagged worker owns a pending vector operation, and it
 // never removes a document whose checkpointed deletion has begun.
 func (c *Client) RemoveLiveDocument(ctx context.Context, doc *domain.Document) error {
-	tag, err := c.execRemoval(ctx, `DELETE FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting'
+	tag, err := c.removeDocument(ctx, doc.ID, `DELETE FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting'
 		AND (scoped_vectors OR NOT vector_mutation_pending)`, doc.ID, doc.Incarnation)
 	if err == nil && tag.RowsAffected() != 1 {
 		return domain.ErrLiveVectorMutation

@@ -391,8 +391,16 @@ func (l *legacyDeletion) RetireLegacyDocument(ctx context.Context, id domain.Doc
 	if target.LocalVectors {
 		return l.retireLocalDocument(ctx, id, target)
 	}
+	tx, err := beginSession(ctx, l.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer l.rollbackReservation(ctx, tx)
+	if lockErr := lockDocumentVectors(ctx, tx, id); lockErr != nil {
+		return lockErr
+	}
 	var retired bool
-	err := l.conn.QueryRow(ctx, `WITH removed AS (
+	err = tx.QueryRow(ctx, `WITH removed AS (
 			DELETE FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting'
 			AND (scoped_vectors OR NOT vector_mutation_pending)
 			AND EXISTS (SELECT 1 FROM document_deletions r WHERE r.document_id=$1 AND r.incarnation=$2
@@ -400,23 +408,26 @@ func (l *legacyDeletion) RetireLegacyDocument(ctx context.Context, id domain.Doc
 			RETURNING id
 		) SELECT EXISTS(SELECT 1 FROM removed)`, string(id), target.Incarnation, target.Claim).Scan(&retired)
 	if err != nil {
-		return observeWriterSQL(ctx, err)
+		return err
 	}
 	if !retired {
 		return domain.ErrLiveVectorMutation
 	}
-	return nil
+	return commitWriterSQL(ctx, tx)
 }
 
 // retireLocalDocument removes the row and finishes the reservation in one
 // commit, so a server that stops leaves either both or none. A row that is
 // already gone was removed by a server that does not know the reservation.
 func (l *legacyDeletion) retireLocalDocument(ctx context.Context, id domain.DocumentID, target domain.LegacyDeletionTarget) error {
-	tx, err := beginSession(ctx, l.conn, pgx.TxOptions{})
+	tx, err := beginSession(ctx, l.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer l.rollbackReservation(ctx, tx)
+	if lockErr := lockDocumentVectors(ctx, tx, id); lockErr != nil {
+		return lockErr
+	}
 	if _, err = tx.Exec(ctx, `DELETE FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND status<>'deleting'
 		AND (scoped_vectors OR NOT vector_mutation_pending)`, string(id), target.Incarnation); err != nil {
 		return observeWriterSQL(ctx, err)

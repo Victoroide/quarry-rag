@@ -22,6 +22,14 @@ const DeletionActivationLockID int64 = 0x7175617272790004
 // collision between two documents only delays one of them.
 const documentIntentLockKey = "hashtextextended($1::uuid::text, 487012)"
 
+// documentVectorLockKey is the per-document advisory key that orders the vectors of a document with its removal. Its seed
+// is independent of the two keys above. VectorStore.Upsert takes it shared, and every transaction that removes a document
+// takes it exclusively, both before they touch a row: the key, then the document, then its vectors. The foreign key check
+// alone does not hold the document, because PostgreSQL can lose its lock when the document is updated at the same time.
+// Completions and new cuts write vectors under a lock on the document row, and a metadata change writes none, so they do
+// not take the key.
+const documentVectorLockKey = "hashtextextended($1::uuid::text, 487013)"
+
 // scopedFilePrincipalLockClass separates signing and grant import locks from
 // the bigint document intent key. Both SQL callers use this class in migration 034.
 const scopedFilePrincipalLockClass int32 = 0x71726673
