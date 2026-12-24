@@ -64,7 +64,7 @@ func runCLIAction(t *testing.T, d deps, opts options) (map[string]any, error) {
 	base.Apply, base.Verify, base.Freeze, base.Thaw, base.Activate, base.Attest = opts.Apply, opts.Verify, opts.Freeze, opts.Thaw, opts.Activate, opts.Attest
 	base.MaxEmbedCalls, base.Quiesce = opts.MaxEmbedCalls, opts.Quiesce
 	base.SampleSize, base.TopK, base.ScopeDocuments = opts.SampleSize, opts.TopK, opts.ScopeDocuments
-	base.MinRecall, base.MaxP95 = opts.MinRecall, opts.MaxP95
+	base.MinRecall, base.MaxP95, base.AcceptUnprovenRecall = opts.MinRecall, opts.MaxP95, opts.AcceptUnprovenRecall
 	var out bytes.Buffer
 	err := execute(t.Context(), d, base, &out, 10*time.Millisecond)
 	var report map[string]any
@@ -230,7 +230,7 @@ func TestReindexMaintenanceRoleWithDocumentedGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, true, frozen["frozen"])
 
-	verified, err := runCLIAction(t, d, options{Generation: "g2", Profile: profilePath, Verify: true, Apply: true, SampleSize: 2, TopK: 5, ScopeDocuments: 3, MinRecall: 0.5, MaxP95: time.Minute})
+	verified, err := runCLIAction(t, d, options{Generation: "g2", Profile: profilePath, Verify: true, Apply: true, SampleSize: 2, TopK: 5, ScopeDocuments: 3, AcceptUnprovenRecall: true, MinRecall: 0.5, MaxP95: time.Minute})
 	require.NoError(t, err)
 	require.Equal(t, true, verified["passed"])
 	require.Equal(t, true, verified["recorded"])
@@ -262,7 +262,7 @@ func TestReindexMaintenanceRoleWithDocumentedGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, true, rollback["complete"])
 	require.EqualValues(t, 4, rollback["staged_documents"])
-	verifiedRollback, err := runCLIAction(t, d, options{Generation: domain.LegacyGeneration, Profile: profilePath, Verify: true, Apply: true, SampleSize: 2, TopK: 5, ScopeDocuments: 3, MinRecall: 0.5, MaxP95: time.Minute})
+	verifiedRollback, err := runCLIAction(t, d, options{Generation: domain.LegacyGeneration, Profile: profilePath, Verify: true, Apply: true, SampleSize: 2, TopK: 5, ScopeDocuments: 3, AcceptUnprovenRecall: true, MinRecall: 0.5, MaxP95: time.Minute})
 	require.NoError(t, err)
 	require.Equal(t, true, verifiedRollback["passed"])
 	activatedRollback, err := runCLIAction(t, d, options{Generation: domain.LegacyGeneration, Activate: true, Apply: true, Quiesce: 0})

@@ -712,6 +712,7 @@ func TestCutoverAfterHostedManifestDrain(t *testing.T) {
 	_, err = h.run(freeze)
 	require.NoError(t, err)
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = f.completedChunks()
 	verify.Apply = true
 	require.Positive(t, verify.SampleSize)

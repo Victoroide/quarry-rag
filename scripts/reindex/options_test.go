@@ -266,6 +266,18 @@ func FuzzParseOptions(f *testing.F) {
 	})
 }
 
+func TestAcceptUnprovenRecallIsOnlyForVerification(t *testing.T) {
+	opts, err := parse(t, "-verify", "-generation", "g2", "-sample-size", "6", "-min-recall", "0.5", "-max-p95", "1s", "-accept-unproven-recall")
+	require.NoError(t, err)
+	require.True(t, opts.AcceptUnprovenRecall)
+	for _, mode := range [][]string{{"-activate", "-generation", "g2"}, {"-generation", "g2", "-profile", "p.json"}, {"-generation", "g2", "-profile", "p.json", "-apply"}} {
+		_, err = parse(t, append(mode, "-accept-unproven-recall")...)
+		require.EqualError(t, err, "-accept-unproven-recall applies only to -verify")
+	}
+	_, err = parse(t, "-check-active", "-accept-unproven-recall")
+	require.Error(t, err)
+}
+
 func TestVerificationCallsAndQueryFixtures(t *testing.T) {
 	base := []string{"-verify", "-generation", "g2", "-sample-size", "6", "-min-recall", "0.5", "-max-p95", "1s"}
 	for _, tc := range []struct {

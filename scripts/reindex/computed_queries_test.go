@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,6 +80,13 @@ const (
 // only the new one, as an operator does who follows the reindex procedure.
 func newModelChange(t *testing.T, liveStore string, dims int) *harness {
 	t.Helper()
+	sizes := slices.Repeat([]int{8}, 30)
+	return newModelChangeOf(t, liveStore, dims, sizes...)
+}
+
+// newModelChangeOf does the same for documents with the given numbers of chunks.
+func newModelChangeOf(t *testing.T, liveStore string, dims int, sizes ...int) *harness {
+	t.Helper()
 	pg := vectorDB(t)
 	legacy, err := pgstore.NewVectorStore(t.Context(), pg, liveDims)
 	require.NoError(t, err)
@@ -92,9 +100,9 @@ func newModelChange(t *testing.T, liveStore string, dims int) *harness {
 	require.NoError(t, err)
 	defer closeLive()
 	old := &meaningModel{name: liveModel, dims: liveDims}
-	for i := range 30 {
+	for i, size := range sizes {
 		var texts []string
-		for j := range 8 {
+		for j := range size {
 			texts = append(texts, fmt.Sprintf("topic%d: sentence %d of document %d about archives", j%4, j, i))
 		}
 		doc := newDoc("alpha", "report", texts...)
@@ -332,7 +340,7 @@ func computedVerifier(t *testing.T, embed domain.EmbeddingProvider, calls int) (
 	require.NoError(t, src.Upsert(t.Context(), "", sourceChunks(doc, snap.Chunks, sourceModel)))
 	require.NoError(t, dst.Upsert(t.Context(), "", staged))
 	opts := defaultOptions()
-	opts.SampleSize, opts.TopK, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.MaxEmbedCalls = 2, 2, 1, 1, time.Minute, calls
+	opts.SampleSize, opts.TopK, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.MaxEmbedCalls = 2, 1, 1, 1, time.Minute, calls
 	return &verifier{
 		corpus: snapshotCorpus{snap}, ledger: currentCheckpointLedger{doc: doc.ID, incarnation: doc.ID, revision: snap.Revision},
 		target: dst, source: src, generation: "g2", profile: testProfile("m"), sourceProfile: testProfile(sourceModel), embed: embed, opts: opts, now: time.Now,
@@ -371,6 +379,7 @@ func TestVerifyNamesPartlyForeignVectors(t *testing.T) {
 	embed := embedFunc(func(_ context.Context, text string) ([]float32, error) { return embedWith("m", text), nil })
 	v, staged := computedVerifier(t, embed, 2)
 	staged[1].Embedding = []float32{-1, 1, -1, 1}
+	v.opts.TopK, v.opts.AcceptUnprovenRecall = 2, true
 	require.NoError(t, v.target.(*pcstore.Client).Upsert(t.Context(), "", staged))
 	rep, err := v.run(t.Context())
 	require.NoError(t, err)

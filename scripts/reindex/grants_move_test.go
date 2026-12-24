@@ -48,6 +48,7 @@ func moveToPinecone(t *testing.T, f *grantse2e.Fixture, generation string, chunk
 		require.Equal(t, true, report["complete"], "%v", report)
 		require.EqualValues(t, chunks, report["copied_chunks"])
 		check := verifyOptions(generation)
+		check.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 		check.SampleSize, check.MinRecall = chunks, 1
 		report, err = h.run(check)
 		require.NoError(t, err, "%v", report["failures"])

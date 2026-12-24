@@ -29,6 +29,7 @@ func TestVerificationSendsTheOwnersQuery(t *testing.T) {
 	hosted := pcstore.NewClientForIndex(h.stores.index("quarry-g2"), testConfig(), "")
 	opts := defaultOptions()
 	opts.Verify, opts.Generation, opts.SampleSize, opts.TopK, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95 = true, "g2", 3, 5, 3, 1, time.Minute
+	opts.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	run := func(target vectorReader) verifyReport {
 		t.Helper()
 		v := &verifier{
@@ -83,6 +84,7 @@ func TestVerificationRejectsARecordThatQueriesRefuse(t *testing.T) {
 	hosted := pcstore.NewClientForIndex(h.stores.index("quarry-g2"), testConfig(), "")
 	opts := defaultOptions()
 	opts.Verify, opts.Generation, opts.SampleSize, opts.TopK, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95 = true, "g2", 1, 5, 1, 1, time.Minute
+	opts.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	for _, tag := range []string{"", domain.VectorRevisionKey, domain.VectorAttemptKey} {
 		v := &verifier{
 			corpus: f.pg, ledger: f.pg, source: f.legacy, generation: "g2", taggedTarget: true,

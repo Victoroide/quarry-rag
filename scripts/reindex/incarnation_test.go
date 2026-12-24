@@ -190,6 +190,7 @@ func verifyIncarnation(t *testing.T, snapshot pg.DocumentSnapshot, tagged bool, 
 	require.NoError(t, dst.Upsert(t.Context(), "", chunks))
 	opts := defaultOptions()
 	opts.SampleSize, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.TopK = 1, 1, 1, time.Second, 2
+	opts.AcceptUnprovenRecall = true // the store has a single chunk
 	v := verifier{corpus: snapshotCorpus{snapshot}, ledger: currentCheckpointLedger{doc: snapshot.ID, revision: snapshot.Revision, incarnation: snapshot.Incarnation}, target: dst, source: src,
 		generation: "g2", profile: testProfile(sourceModel), sourceProfile: testProfile(sourceModel), taggedTarget: tagged, sourceTagged: tagged, opts: opts, now: time.Now}
 	rep, err := v.run(t.Context())

@@ -132,7 +132,7 @@ func TestVerifyHostedChunkPositionBeforeCoverage(t *testing.T) {
 
 func hostedPositionVerifier(snap pgstore.DocumentSnapshot, source, target *pcstore.Client) verifier {
 	opts := defaultOptions()
-	opts.SampleSize, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.TopK = 2, 1, 1, time.Second, 2
+	opts.SampleSize, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.TopK = 2, 1, 1, time.Second, 1
 	return verifier{
 		corpus: snapshotCorpus{snap}, ledger: currentCheckpointLedger{doc: snap.ID, revision: snap.Revision, incarnation: snap.Incarnation},
 		target: target, source: source, generation: "g2", taggedTarget: true, sourceTagged: true,
@@ -165,7 +165,7 @@ func TestVerifyTaggedSnapshotUnit(t *testing.T) {
 		Chunks: chunks,
 	}
 	opts := defaultOptions()
-	opts.SampleSize, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.TopK = 2, 1, 1, time.Second, 2
+	opts.SampleSize, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.TopK = 2, 1, 1, time.Second, 1
 	v := verifier{
 		corpus: snapshotCorpus{snapshot}, ledger: currentCheckpointLedger{doc: doc.ID, revision: "tagged-rev-1", incarnation: doc.Incarnation},
 		target: dst, source: src, generation: "g2", sourceTagged: true,
@@ -239,6 +239,7 @@ func TestRepublishedTaggedDocumentIsRestaged(t *testing.T) {
 	_, err := h.run(options{Generation: "g2", Profile: profile, TargetStore: "pinecone", TargetIndex: "quarry-g2", Apply: true})
 	require.NoError(t, err)
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = 1
 	vRep, err := h.run(verify)
 	require.NoError(t, err, "%v", vRep["failures"])
@@ -294,6 +295,7 @@ func TestActivationRejectsRepublishedTaggedDocument(t *testing.T) {
 	_, err = h.run(options{Generation: "g2", Freeze: true, Apply: true, Quiesce: 0})
 	require.NoError(t, err)
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = 1
 	verify.Apply = true
 	vr, err := h.run(verify)
@@ -321,6 +323,7 @@ func TestVerifyChecksTaggedKeysAndTags(t *testing.T) {
 	require.NoError(t, err)
 
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = 1
 	rep, err := h.run(verify)
 	require.NoError(t, err, "%v", rep["failures"])
@@ -374,6 +377,7 @@ func TestVerifySamplesTaggedChunks(t *testing.T) {
 	require.NoError(t, err)
 
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = 3
 	rep, err := h.run(verify)
 	require.NoError(t, err, "%v", rep["failures"])
@@ -396,6 +400,7 @@ func TestTaggedDocumentIsVisibleAfterCutover(t *testing.T) {
 	_, err = h.run(options{Generation: "g2", Freeze: true, Apply: true, Quiesce: 0})
 	require.NoError(t, err)
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = 1
 	verify.Apply = true
 	vr, err := h.run(verify)
@@ -431,6 +436,7 @@ func TestTaggedDocumentDeletionAfterCutover(t *testing.T) {
 	_, err = h.run(options{Generation: "g2", Freeze: true, Apply: true, Quiesce: 0})
 	require.NoError(t, err)
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = 2
 	verify.Apply = true
 	vr, err := h.run(verify)
@@ -638,6 +644,7 @@ func TestMixedKeyFormsSurviveCutover(t *testing.T) {
 	// Verification fails unless every requested sample query runs, so the sample
 	// is as large as the corpus: one query per chunk.
 	verify := verifyOptions("g2")
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize = len(wantKeys)
 	verify.Apply = true
 	vrep, err := h.run(verify)
@@ -787,6 +794,7 @@ func verifyTaggedCutover(t *testing.T, h *harness, generation string, chunks int
 	_, err := h.run(options{Generation: generation, Freeze: true, Apply: true})
 	require.NoError(t, err)
 	verify := verifyOptions(generation)
+	verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	verify.SampleSize, verify.Apply, verify.MinRecall = chunks, true, 1
 	report, err := h.run(verify)
 	require.NoError(t, err, "%v", report["failures"])
@@ -855,6 +863,7 @@ func TestRollbackTaggedDocumentAfterPostgresRepublication(t *testing.T) {
 	_, err = h.run(options{Generation: "legacy", Freeze: true, Apply: true})
 	require.NoError(t, err)
 	old := verifyOptions("legacy")
+	old.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	old.SampleSize, old.Apply = 2, true
 	_, err = h.run(old)
 	require.ErrorIs(t, err, errNotVerified)
@@ -1026,6 +1035,7 @@ func TestPostgresStageRejectsStaleCheckpointAfterTaggedPublication(t *testing.T)
 			_, err = h.run(options{Generation: "g2", Freeze: true, Apply: true})
 			require.NoError(t, err)
 			verify := verifyOptions("g2")
+			verify.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 			verify.SampleSize, verify.Apply = 2, true
 			bad, err := h.run(verify)
 			require.ErrorIs(t, err, errNotVerified)
