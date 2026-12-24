@@ -427,26 +427,27 @@ The optional `chunk_vectors` table is created dynamically after base migrations 
 - Indexes: HNSW on `embedding` (`vector_cosine_ops`), B-tree on `document_id` and `collection`, plus `(collection, doc_type, document_id)` and `(doc_type, document_id)` when preparing or enabling exact search. Nullable layout arrays need no index or backfill; migration 039 extends existing dynamic vector tables (omitted from the static diagram).
 - Ranking joins completed documents and returns similarity as `1 - cosine distance`, reading document incarnation and (for tagged documents with a published attempt and no pending mutation) revision and attempt from the same snapshot for evidence validation. Checkpointed deletion on transactional targets uses local mode, cascading vector rows once source cleanup finishes and the document is deleted. Completion replaces vectors in the same transaction as chunks and document status.
 
-At [`PGVECTOR_EXACT_SCOPE_MAX=0`](configuration.md#environment-variables), search does not count its scope first; it runs the query for larger scopes (below) and applies supplied labels only to `chunk_vectors`. A list of documents without grants and a search with metadata conditions are the exceptions (below). Disabled and unfiltered queries use a read-only transaction inheriting the pool's isolation level.
+At [`PGVECTOR_EXACT_SCOPE_MAX=0`](configuration.md#environment-variables), a search with grants does not count its scope first; it runs the query for larger scopes (below) and applies supplied labels only to `chunk_vectors`. These and unfiltered queries use a read-only transaction inheriting the pool's isolation level.
 
-With a positive setting, a filtered search or routing probe matches supplied type and collection labels against both `chunk_vectors` and `documents` and counts at most `PGVECTOR_EXACT_SCOPE_MAX + 1` completed rows in a read-only repeatable-read transaction:
+With a positive setting, a search or routing probe with grants matches supplied type and collection labels against both `chunk_vectors` and `documents` and counts at most `PGVECTOR_EXACT_SCOPE_MAX + 1` completed rows in a read-only repeatable-read transaction:
 
 - For one principal's readable documents without a document set or document list, the count disables hash joins, merge joins, sequential scans, and JIT compilation and forces a custom plan per call; these settings end with the count and never apply to ranking.
 - Within the limit, search materializes candidates and sorts by cosine distance and public chunk ID before taking top results. When both `LOCAL` searches select exact ranking, routed chunks and top-up hits preserve PostgreSQL order, including its collation for tied chunk IDs.
-- Without grants, a search limited to a list of documents, which includes a routed document, or by [metadata conditions](api.md#metadata-filters) does not follow the setting. The number of its chunks decides how it ranks them ([below](#search-of-listed-documents)). With grants, a list follows the setting.
+- Without grants, a search or routing probe limited by a collection, a type, a list of documents, which includes a routed document, or [metadata conditions](api.md#metadata-filters) does not follow the setting. The number of its chunks decides how it ranks them ([below](#search-with-a-filter)). With grants, all of these follow the setting.
 - With grants, a list restricts the readable documents before their chunks are read, so the time grows with the length of the list. PostgreSQL plans these calls for their own list too.
 - Larger scopes and unfiltered searches run the HNSW-capable query with transaction-local `hnsw.iterative_scan = strict_order`. PostgreSQL selects the scan from statistics and selectivity; under HNSW, `hnsw.max_scan_tuples` is an approximate bound on the tuples visited after the initial scan, strict ordering applies to found rows, and recall can vary.
 - On the reference corpus, PostgreSQL chose an exact plan whenever a search was limited to a document set or to one principal's readable documents, so [latency grows with the number of chunks in scope](grant-catalog.md#tune-pgvector-exact-search).
 
-#### Search of listed documents
+#### Search with a filter
 
-A search limited to a list of documents or by metadata conditions, without grants, ranks its chunks in one of three ways. Only the number of matching chunks decides which:
+Without grants, a search limited by a collection, a type, a list of documents or metadata conditions ranks its chunks in one of four ways. The number of matching chunks decides which, and for a collection or type also the number of chunks outside it:
 
 | Matching chunks | Ranking | Result |
 |---|---|---|
 | Up to 10,000 | The materialized candidates above | Exact |
 | Up to 250,000 | Every matching chunk, by distance alone; the other columns are read for the hits only | Exact |
 | More | The vector index finds 5,000 matching chunks, which are ranked again | Can miss hits |
+| More than 10,000 in a collection or type that holds at least 95 percent of all chunks, with at most 50,000 outside it | The query for larger scopes above, as for a search without a filter | Can miss hits |
 
 - **Time**: An exact search takes longer the more chunks match. One at a time on ten cores, with 1,024 dimensions and all vectors in memory, half of the searches over 150,000 matching chunks took up to 0.41 s and 95 percent up to 0.47 s. Over 250,000 it was 0.63 s and 0.66 s.
 - **Memory**: An exact search reads every matching vector, about 4 KB each with 1,024 dimensions, so 250,000 need about 1 GB. If they do not fit into memory, the disk decides the time. In a container with 1 GB, the first search over 250,000 took 3.3 s on the disk of the test machine, and 23 s on a disk with 3,000 reads per second.
@@ -455,8 +456,10 @@ A search limited to a list of documents or by metadata conditions, without grant
 - **Shared memory**: These searches use no parallel workers. The workers need shared memory, of which a container has 64 MB by default, and many searches at once would fail for lack of it.
 - **Missing hits**: In a store of 1,000,000 generated vectors, the third way found 94 to 98 percent of the ten nearest chunks on average when at least a quarter of the store matched, and only five of ten for single questions. When a small part of a larger store matches, it finds clearly fewer.
 - **Vector index**: The third way always uses it, whatever PostgreSQL estimates, with `hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 1000`. It visits about 100,000 chunks at most, or more with a higher `hnsw.max_scan_tuples` on the server.
-- **Plan**: PostgreSQL plans each call for its own list, so a repeated question keeps its plan while the stored data and its statistics stay the same.
-- **Count**: It stops at 10,001 matching chunks if the whole store is within the exact limit. For a list it does not join `documents`, so it includes chunks of documents that are not completed. With metadata conditions the count, the ranking and the evidence check read them from `documents`, and one more statement looks for a matching document before embedding.
+- **Plan**: PostgreSQL plans each call for its own filter, so a repeated question keeps its plan while the stored data and its statistics stay the same.
+- **Count**: It stops at 10,001 matching chunks if the whole store is within the exact limit. Without metadata conditions it does not join `documents`, so it includes chunks of documents that are not completed. With metadata conditions the count, the ranking and the evidence check read them from `documents`, and one more statement looks for a matching document before embedding.
+- **Nearly the whole store**: The last row takes precedence over the two before it. One or two more counts decide this. In a test, such a label lost at most about 5 of 100 hits more than a search without a filter, and ranking every chunk would take many times longer. It does not count as a broad search for the connections. Lists of documents and metadata conditions never take this way.
+- **Type**: No index covers the type alone, so counting it reads the rows of all chunks, 30 to 90 ms for 260,000 in memory. In a store of 1,000,000, the counts for a type on nearly all of them took about 1 s. A positive [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) adds one.
 
 ### Vector Generations
 
