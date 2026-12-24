@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	pc "github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,40 +22,70 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func TestManifestRevisionCleanupMetadataGuide(t *testing.T) {
+// filterFields adds every metadata field that a filter names, whatever its operator and nesting.
+func filterFields(filter *structpb.Struct, into map[string]struct{}) {
+	for key, value := range filter.GetFields() {
+		switch {
+		case key == "$and" || key == "$or":
+			for _, clause := range value.GetListValue().GetValues() {
+				filterFields(clause.GetStructValue(), into)
+			}
+		case !strings.HasPrefix(key, "$"):
+			into[key] = struct{}{}
+		}
+	}
+}
+
+// TestMetadataGuideNamesEveryFilteredField holds the table of the guide true: the fields that every request
+// path sends to Pinecone as a filter are the rows of the table, no more and no fewer.
+func TestMetadataGuideNamesEveryFilteredField(t *testing.T) {
 	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "deployment.md"))
 	require.NoError(t, err)
 	_, section, found := strings.Cut(string(guide), "#### Metadata Indexing\n")
 	require.True(t, found)
 	section, _, _ = strings.Cut(section, "\n#### ")
-	_, row, found := strings.Cut(section, "| Manifest revision cleanup using metadata |")
-	require.True(t, found, "the guide needs a row for metadata-based manifest revision cleanup")
-	row, _, _ = strings.Cut(row, "\n")
-	assertFilterFields := func(filter *structpb.Struct) {
-		t.Helper()
-		fields := filter.GetFields()
-		require.NotEmpty(t, fields)
-		for field := range fields {
-			require.Contains(t, row, "`"+field+"`")
+	documented := make(map[string]struct{})
+	for line := range strings.Lines(section) {
+		if cell, _, ok := strings.Cut(strings.TrimPrefix(line, "| `"), "` |"); ok && strings.HasPrefix(line, "| `") {
+			documented[cell] = struct{}{}
 		}
 	}
-	queried := false
+	require.NotEmpty(t, documented, "the guide needs a table of fields")
+
+	sent := make(map[string]struct{})
+	record := func(filter *structpb.Struct) {
+		require.NotEmpty(t, filter.GetFields())
+		filterFields(filter, sent)
+	}
 	conn := &fakeIndexConn{
-		filterDelete: func(_ context.Context, filter *structpb.Struct) error {
-			assertFilterFields(filter)
-			return status.Error(codes.Unimplemented, "filter deletion unsupported")
-		},
-		list: func(context.Context, *pc.ListVectorsRequest) (*pc.ListVectorsResponse, error) {
-			return nil, status.Error(codes.Unimplemented, "prefix listing unsupported")
-		},
+		filterDelete: func(_ context.Context, filter *structpb.Struct) error { record(filter); return nil },
 		query: func(_ context.Context, req *pc.QueryByVectorValuesRequest) (*pc.QueryVectorsResponse, error) {
-			queried = true
-			assertFilterFields(req.MetadataFilter)
+			if req.MetadataFilter != nil {
+				record(req.MetadataFilter)
+			}
 			return &pc.QueryVectorsResponse{}, nil
 		},
 	}
-	require.NoError(t, testClient(conn).DeleteByManifestRevision(t.Context(), "doc-1", "rev-1", nil))
-	require.True(t, queried, "metadata query fallback must be exercised")
+	client := testClient(conn)
+	client.ownershipFilters = ownershipFilters{document: true, revision: true, attempt: true}
+	ctx, embedding := t.Context(), make([]float32, 4)
+	scope, ids := memberScope(1)
+
+	// Service searches name a type, a collection and listed documents.
+	_, err = client.QueryFiltered(ctx, embedding, 3, domain.VectorFilter{DocType: "reference", Collection: "manuals", DocumentIDs: ids})
+	require.NoError(t, err)
+	_, err = client.Query(ctx, "", embedding, 3, "reference")
+	require.NoError(t, err)
+	// Grants searches add the tenant and the publication of each listed document.
+	_, err = client.QueryFiltered(ctx, embedding, 3, domain.VectorFilter{DocumentIDs: ids, Authorized: scope})
+	require.NoError(t, err)
+	// Cleanup of a document, of a tagged revision and of one attempt, and of a manifest revision.
+	for _, target := range []vectorTarget{{document: ids[0]}, {document: ids[0], revision: "rev", attempt: "try"}} {
+		require.NoError(t, client.deleteDocumentVectors(ctx, target))
+	}
+	require.NoError(t, client.DeleteByManifestRevision(ctx, ids[0], "rev", nil))
+
+	assert.Equal(t, documented, sent, "the table must name each field that a request filters by, and only those")
 }
 
 func TestSelectiveMetadataStagingConfig(t *testing.T) {
