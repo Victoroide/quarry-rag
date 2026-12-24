@@ -78,4 +78,10 @@ type ScoredChunk struct {
 	Score            float64  `json:"score"`
 	Namespace        string   `json:"namespace,omitempty"`
 	RerankScore      *float64 `json:"rerank_score,omitempty"`
+	// Joined orders hits that a search for vectors and one for words found together, the
+	// highest first. It is 0 if the vectors searched alone; the score orders the hits then.
+	Joined float64 `json:"-"`
+	// MatchedBy names the searches that found the hit. It is empty if the vectors searched
+	// alone.
+	MatchedBy []string `json:"matched_by,omitempty"`
 }

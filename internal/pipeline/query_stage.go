@@ -165,7 +165,7 @@ func (s *RoutingStage) Run(ctx context.Context, qc *QueryContext) error {
 	}
 	searchK := probeK
 	if qc.evidenceAutoRouting() {
-		searchK = max(probeK, s.ret.ChunkLimit(qc.MaxChunks))
+		searchK = max(probeK, s.ret.ForQuestion(qc.OriginalQuery).CandidateLimit(qc.MaxChunks))
 	}
 	if searchK > 0 {
 		if err := qc.observeUntaggedEvidence(ctx, s.ret); err != nil {
@@ -827,7 +827,7 @@ func (s *RetrievalStage) retrieve(ctx context.Context, qc *QueryContext, mode re
 	check := func(ctx context.Context, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
 		return scopedChunks(ctx, qc, chunks, s.visibility)
 	}
-	return s.ret.RetrieveWithVisibility(ctx, qc.QueryEmbedding, mode, qc.LocalDocumentID, qc.MaxChunks, filter, check)
+	return s.ret.ForQuestion(qc.OriginalQuery).RetrieveWithVisibility(ctx, qc.QueryEmbedding, mode, qc.LocalDocumentID, qc.MaxChunks, filter, check)
 }
 
 func (qc *QueryContext) verifyHostedEvidence(ctx context.Context, chunks []domain.ScoredChunk, scope domain.VectorFilter) ([]domain.ScoredChunk, bool, error) {
@@ -863,14 +863,19 @@ func (s *RetrievalStage) retrieveRoutedEvidence(ctx context.Context, qc *QueryCo
 
 	var result *retriever.Result
 	var err error
+	ret, scoped := s.ret.ForQuestion(qc.OriginalQuery), qc.scopedSearch
 	local := mode == retriever.RetrievalModeLocal
 	switch {
 	case local:
-		result, err = s.ret.RetrieveEvidenceLocal(ctx, qc.QueryEmbedding, qc.LocalDocumentID, qc.localDocumentKeys, qc.MaxChunks, filter)
+		result, err = ret.RetrieveEvidenceLocal(ctx, qc.QueryEmbedding, qc.LocalDocumentID, qc.localDocumentKeys, qc.MaxChunks, filter)
+		if err == nil && ret.NeedsFill(len(result.Chunks), qc.MaxChunks) {
+			scoped = ret.JoinWords(ctx, scoped, qc.QueryEmbedding, filter)
+		}
 	case qc.scopedSearchK > 0:
-		result = &retriever.Result{Mode: mode, Chunks: qc.scopedSearch}
+		scoped = ret.JoinWords(ctx, scoped, qc.QueryEmbedding, filter)
+		result = &retriever.Result{Mode: mode, Chunks: scoped}
 	default:
-		result, err = s.ret.RetrieveWithEmbedding(ctx, qc.QueryEmbedding, mode, qc.LocalDocumentID, qc.MaxChunks, filter)
+		result, err = ret.RetrieveWithEmbedding(ctx, qc.QueryEmbedding, mode, qc.LocalDocumentID, qc.MaxChunks, filter)
 	}
 	if err != nil {
 		return nil, err
@@ -880,7 +885,7 @@ func (s *RetrievalStage) retrieveRoutedEvidence(ctx context.Context, qc *QueryCo
 		input = canonicalEvidenceIDs(input)
 	}
 	if local {
-		input = slices.Concat(filterChunksByAllowedDocIDs(input, []string{qc.LocalDocumentID}), qc.scopedSearch)
+		input = slices.Concat(filterChunksByAllowedDocIDs(input, []string{qc.LocalDocumentID}), scoped)
 	}
 	chunks, err := scopedChunks(ctx, qc, input, s.visibility)
 	if err != nil {
@@ -1329,7 +1334,7 @@ var meaningBearingDenseTerms = []string{
 
 func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, lines []string, budget int, top, floor float64, maxExcerpts, maxBytes int) (out []domain.ScoredChunk, truncated []bool, err error) {
 	candidates := make([]diverseCandidate, 0, len(usable))
-	hasRerank := false
+	followsRank := false
 	for rank, sc := range usable {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -1339,8 +1344,8 @@ func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, lines
 		if rank > 0 && (math.IsNaN(sc.Score) || sc.Score < floor) {
 			continue
 		}
-		if sc.RerankScore != nil {
-			hasRerank = true
+		if sc.RerankScore != nil || sc.Joined > 0 {
+			followsRank = true
 		}
 		candidate := diverseCandidate{
 			chunk:  sc,
@@ -1449,7 +1454,7 @@ func selectDiverseChunks(ctx context.Context, usable []domain.ScoredChunk, lines
 				}
 				effTrunc = true
 			}
-			score, skipSameDocDup := scoreDiverseCandidate(c, effBody, effTrunc, shingles, effTokens, remaining, top, hasRerank, coveredAll, coveredByDoc[c.chunk.Chunk.DocumentID], selectedExcerpts)
+			score, skipSameDocDup := scoreDiverseCandidate(c, effBody, effTrunc, shingles, effTokens, remaining, top, followsRank, coveredAll, coveredByDoc[c.chunk.Chunk.DocumentID], selectedExcerpts)
 			if skipSameDocDup {
 				c.unfitting = true
 				continue
@@ -1515,7 +1520,7 @@ func scoreDiverseCandidate(
 	shingles []uint64,
 	effTokens, remaining int,
 	top float64,
-	hasRerank bool,
+	followsRank bool,
 	coveredAll map[uint64]struct{},
 	coveredSameDoc map[uint64]struct{},
 	selected []selectedExcerpt,
@@ -1558,7 +1563,7 @@ func scoreDiverseCandidate(
 	}
 
 	rel := 1.0 / (1.0 + 0.20*float64(c.rank))
-	if !hasRerank && top > 0 && c.chunk.Score > 0 {
+	if !followsRank && top > 0 && c.chunk.Score > 0 {
 		rel = min(1.0, c.chunk.Score/top)
 	}
 
