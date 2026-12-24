@@ -266,11 +266,19 @@ func NewPersistStage(vs domain.VectorStore, opts ...PersistOption) *PersistStage
 // ID returns the stage identifier.
 func (s *PersistStage) ID() StageID { return StagePersist }
 
-// Run writes labeled vectors to the default namespace and waits for search visibility when configured.
-func (s *PersistStage) Run(ctx context.Context, ic *IngestContext) error {
-	ic.IndexObservation = domain.IndexObservation{}
+// LabelVectors gives every chunk the metadata and the identity under which a hosted
+// index stores its vector, for the attempt or the revision that ic names.
+func LabelVectors(ic *IngestContext) error {
+	labelMetadata(ic)
+	if ic.RevisionID == "" {
+		return nil
+	}
+	return labelRevision(ic)
+}
+
+func labelMetadata(ic *IngestContext) (docType string) {
 	// Labels are supplied by callers and never inferred from document content.
-	docType := ic.DocType
+	docType = ic.DocType
 	if docType == "" {
 		docType = domain.DefaultDocType
 	}
@@ -296,19 +304,33 @@ func (s *PersistStage) Run(ctx context.Context, ic *IngestContext) error {
 			ic.Chunks[i].Metadata[domain.VectorTenantKey] = ic.Tenant
 		}
 	}
+	return docType
+}
+
+func labelRevision(ic *IngestContext) error {
+	if !domain.ValidManifestIncarnation(ic.ManifestIncarnation) {
+		return errors.New("invalid manifest incarnation")
+	}
+	for i := range ic.Chunks {
+		ic.Chunks[i].RevisionID = ic.RevisionID
+		ic.Chunks[i].VectorID = domain.FormatRevisionVectorID(ic.DocumentID, ic.RevisionID, ic.Chunks[i].Index)
+		ic.Chunks[i].VectorIncarnation = ic.ManifestIncarnation
+	}
+	return nil
+}
+
+// Run writes labeled vectors to the default namespace and waits for search visibility when configured.
+func (s *PersistStage) Run(ctx context.Context, ic *IngestContext) error {
+	ic.IndexObservation = domain.IndexObservation{}
+	docType := labelMetadata(ic)
 
 	if _, transactional := s.vectorStore.(domain.TransactionalVectorStore); transactional {
 		return ctx.Err()
 	}
 
 	if ic.RevisionID != "" {
-		if !domain.ValidManifestIncarnation(ic.ManifestIncarnation) {
-			return errors.New("persist_stage: invalid manifest incarnation")
-		}
-		for i := range ic.Chunks {
-			ic.Chunks[i].RevisionID = ic.RevisionID
-			ic.Chunks[i].VectorID = domain.FormatRevisionVectorID(ic.DocumentID, ic.RevisionID, ic.Chunks[i].Index)
-			ic.Chunks[i].VectorIncarnation = ic.ManifestIncarnation
+		if err := labelRevision(ic); err != nil {
+			return fmt.Errorf("persist_stage: %w", err)
 		}
 		if ic.PersistManifest != nil {
 			if err := ic.PersistManifest(ctx, ic.Chunks); err != nil {
