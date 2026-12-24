@@ -99,3 +99,65 @@ func TestOCRConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestTikaConfiguration(t *testing.T) {
+	const address = "http://tika:9998"
+	for _, tc := range []struct {
+		name string
+		set  map[string]string
+		want string
+	}{
+		{name: "defaults", set: map[string]string{"OCR_BASE_URL": address}},
+		{name: "needs no bucket", set: map[string]string{"OCR_BASE_URL": address, "S3_BUCKET": ""}},
+		{name: "path", set: map[string]string{"OCR_BASE_URL": "https://scans.internal/tika/"}},
+		{name: "no address", set: map[string]string{}, want: "OCR_PROVIDER=tika requires OCR_BASE_URL"},
+		{name: "credentials", set: map[string]string{"OCR_BASE_URL": "http://user@tika:9998"}, want: "OCR_BASE_URL must be an absolute HTTP address"},
+		{name: "query", set: map[string]string{"OCR_BASE_URL": address + "?a=b"}, want: "OCR_BASE_URL must be an absolute HTTP address"},
+		{name: "scheme", set: map[string]string{"OCR_BASE_URL": "file:///etc"}, want: "OCR_BASE_URL must be an absolute HTTP address"},
+		{name: "address without tika", set: map[string]string{"OCR_BASE_URL": address, "OCR_PROVIDER": "none"}, want: "OCR_BASE_URL requires OCR_PROVIDER=tika"},
+		{name: "mixed", set: map[string]string{"OCR_BASE_URL": address, "OCR_PDF_MODE": "mixed", "GO_RAG_FAKE_MODE": "false"}, want: "OCR_PDF_MODE=mixed requires OCR_PROVIDER=textract"},
+		{name: "layout", set: map[string]string{"OCR_BASE_URL": address, "PDF_LAYOUT_MODE": "textract", "GO_RAG_FAKE_MODE": "false"}, want: "PDF_LAYOUT_MODE=textract requires OCR_PROVIDER=textract"},
+		{name: "timeout of the job", set: map[string]string{"OCR_BASE_URL": address, "OCR_TIMEOUT": "15m"}, want: "OCR_TIMEOUT"},
+		{name: "no pages", set: map[string]string{"OCR_BASE_URL": address, "OCR_MAX_PAGES": "0"}, want: "OCR_MAX_PAGES must be between 1 and 1000"},
+		{name: "most pages", set: map[string]string{"OCR_BASE_URL": address, "OCR_MAX_PAGES": "1000"}},
+		{name: "too many pages", set: map[string]string{"OCR_BASE_URL": address, "OCR_MAX_PAGES": "1001"}, want: "OCR_MAX_PAGES must be between 1 and 1000"},
+		{name: "no place", set: map[string]string{"OCR_BASE_URL": address, "OCR_CONCURRENCY": "0"}, want: "OCR_CONCURRENCY"},
+		{name: "one worker", set: map[string]string{"OCR_BASE_URL": address, "INGEST_WORKERS": "1"}},
+		{name: "every worker", set: map[string]string{"OCR_BASE_URL": address, "INGEST_WORKERS": "3", "OCR_CONCURRENCY": "3"}, want: "OCR_CONCURRENCY must be at least 1 and below INGEST_WORKERS"},
+		{name: "all but one", set: map[string]string{"OCR_BASE_URL": address, "INGEST_WORKERS": "3", "OCR_CONCURRENCY": "2"}},
+		{name: "less than one file", set: map[string]string{"OCR_BASE_URL": address, "OCR_QUEUE_MAX_BYTES": "20971519"}, want: "OCR_QUEUE_MAX_BYTES must be at least MAX_UPLOAD_BYTES"},
+		{name: "one file", set: map[string]string{"OCR_BASE_URL": address, "OCR_QUEUE_MAX_BYTES": "20971520"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GO_RAG_FAKE_MODE", "true")
+			t.Setenv("DATABASE_URL", "host=localhost dbname=rag")
+			t.Setenv("AWS_REGION", "us-east-1")
+			t.Setenv("SERVICE_TOKEN", "synthetic-service-token")
+			t.Setenv("VECTOR_STORE", "postgres")
+			t.Setenv("S3_BUCKET", "synthetic-bucket")
+			t.Setenv("OCR_PROVIDER", "tika")
+			for name, value := range tc.set {
+				t.Setenv(name, value)
+			}
+			cfg, err := Load()
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				require.NotContains(t, err.Error(), "secret")
+				return
+			}
+			require.NoError(t, err)
+			if len(tc.set) == 1 {
+				require.Equal(t, []any{100, 1, int64(1 << 30)}, []any{cfg.OCRMaxPages, cfg.OCRConcurrency, cfg.OCRQueueMaxBytes})
+			}
+		})
+	}
+}
+
+func TestScanQueueOfOneTenantHoldsAFile(t *testing.T) {
+	cfg := &Config{OCRProvider: "tika", OCRBaseURL: "http://tika:9998", OCRMaxPages: 100, OCRConcurrency: 1, IngestWorkers: 2, MaxUploadBytes: 100, OCRQueueMaxBytes: 199}
+	require.NoError(t, cfg.validateTika())
+	cfg.AuthzMode = AuthzModeGrants
+	require.ErrorContains(t, cfg.validateTika(), "OCR_QUEUE_MAX_BYTES must be at least twice MAX_UPLOAD_BYTES with AUTHZ_MODE=grants")
+	cfg.OCRQueueMaxBytes = 200
+	require.NoError(t, cfg.validateTika())
+}

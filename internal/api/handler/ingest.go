@@ -322,7 +322,8 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 	}
 	text, ocrPending, pdfExtraction := upload.text, upload.ocrPending, upload.pdf
 	acceptReq.Document.Content = text
-	acceptReq.RequireSource = s3Client != nil || ocrPending || pdfExtraction != nil
+	keepsScan := ocrPending && opts.scans != nil
+	acceptReq.RequireSource = s3Client != nil || ocrPending && !keepsScan || pdfExtraction != nil
 	if ocrPending {
 		acceptReq.Document.TextSource = "ocr_pending"
 		acceptReq.Fingerprint = acceptReq.LegacyOCRFingerprint
@@ -332,13 +333,27 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 	} else if pdfExtraction == nil {
 		acceptReq.Fingerprint = uploadFingerprint(req.Collection, ft, text)
 	}
-	if pdfExtraction != nil {
+	var accepted domain.AcceptOutcome // What became of the upload, for the file that the store keeps.
+	switch {
+	case pdfExtraction != nil:
 		acceptReq.PDF = pdfExtraction
 		acceptReq.TryLegacyPDFText = !acceptReq.CallerSupplied && opts.contentDedup == domain.ContentDedupCollection && pdfExtraction.Coverage == domain.PDFComplete
 		if acceptMixedPDF(rw, r, wk, cs, opts, fileData, &acceptReq) {
 			return
 		}
-	} else if acceptReq.RequireSource && opts.contentDedup == domain.ContentDedupCollection {
+	case keepsScan:
+		acceptReq.Scan = opts.scans.question(upload.scanPages, fileData)
+		if outcome, _ := acceptIngest(rw, r, wk, cs, acceptReq); outcome != domain.AcceptNeedsSource {
+			return
+		}
+		done, keepErr := opts.scans.keep(r.Context(), &acceptReq, fileData)
+		if keepErr != nil {
+			writeScanNotKept(rw, r, keepErr)
+			return
+		}
+		accepted = domain.AcceptConflict
+		defer func() { done(accepted) }()
+	case acceptReq.RequireSource && opts.contentDedup == domain.ContentDedupCollection:
 		checkIdentity := acceptReq.CallerSupplied
 		if !checkIdentity && s3Client != nil {
 			_, matches, lookupErr := cs.CheckFingerprint(r.Context(), acceptReq.Fingerprint)
@@ -355,7 +370,7 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 			}
 		}
 	}
-	if (ocrPending || pdfExtraction != nil) && s3Client == nil {
+	if (ocrPending && !keepsScan || pdfExtraction != nil) && s3Client == nil {
 		rw.Header().Set("Retry-After", "30")
 		writeJSONError(r.Context(), rw, http.StatusServiceUnavailable, "storage", "source file storage is unavailable")
 		return
@@ -382,6 +397,7 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 	}
 	held := &heldResponse{ResponseWriter: rw}
 	outcome, acceptErr := acceptIngest(held, r, wk, cs, acceptReq)
+	accepted = outcome
 	// Reconciliation owns every unadopted journaled upload. It fences acceptance
 	// and checks the full version history, including writes the SDK retried.
 	unused := s3Key != nil && written.link == nil && outcome != domain.AcceptAccepted

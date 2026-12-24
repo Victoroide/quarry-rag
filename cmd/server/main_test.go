@@ -303,7 +303,7 @@ func TestServerFatalStageCoverage(t *testing.T) {
 		"fatalPostgres", "fatalMigrations", "fatalSubjectVerifier", "fatalSubjectTrust",
 		"fatalPostgresVectors", "fatalVectorGeneration", "fatalVectorGeneration", "fatalPinecone",
 		"fatalEmbedder", "fatalLLMClient", "fatalS3", "fatalQueryComponents", "fatalReranker",
-		"fatalHostname", "fatalOCR", "fatalEmbeddingModel", "fatalAPIListen", "fatalMetricsListen", "fatalMCPListen", "fatalEmbeddingModel", "fatalServe",
+		"fatalHostname", "fatalOCR", "fatalOCR", "fatalEmbeddingModel", "fatalAPIListen", "fatalMetricsListen", "fatalMCPListen", "fatalEmbeddingModel", "fatalServe",
 	}, stages)
 }
 

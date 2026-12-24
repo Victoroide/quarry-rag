@@ -151,6 +151,11 @@ type Config struct {
 	OCRPDFMode    string
 	PDFLayoutMode string
 	OCRTimeout    time.Duration
+	// OCRBaseURL is the address of the Tika server. OCRMaxPages, OCRConcurrency and OCRQueueMaxBytes limit the scans for it.
+	OCRBaseURL       string
+	OCRMaxPages      int
+	OCRConcurrency   int
+	OCRQueueMaxBytes int64
 
 	// SynthesisModel selects primary, fallback or hybrid answer routing.
 	SynthesisModel string
@@ -342,6 +347,7 @@ func Load() (*Config, error) {
 		RerankModelARN:            os.Getenv("RERANK_MODEL_ARN"),
 		OCRProvider:               envOrDefault("OCR_PROVIDER", "none"),
 		OCRPDFMode:                envOrDefault("OCR_PDF_MODE", OCRPDFImageOnly),
+		OCRBaseURL:                os.Getenv("OCR_BASE_URL"),
 		PDFLayoutMode:             envOrDefault("PDF_LAYOUT_MODE", PDFLayoutPlain),
 		IngestContentDedup:        domain.ContentDedup(envOrDefault("INGEST_CONTENT_DEDUP", string(domain.ContentDedupCollection))),
 		IndexVisibilityMode:       envOrDefault("INDEX_VISIBILITY_MODE", "sample"),
@@ -375,7 +381,7 @@ func Load() (*Config, error) {
 		dst      *int
 		fallback int
 	}{
-		{"WORKER_QUEUE_SIZE", &cfg.WorkerQueueSize, 1000}, {"EMBED_CONCURRENCY", &cfg.EmbedConcurrency, 10},
+		{"WORKER_QUEUE_SIZE", &cfg.WorkerQueueSize, 1000}, {"OCR_MAX_PAGES", &cfg.OCRMaxPages, 100}, {"OCR_CONCURRENCY", &cfg.OCRConcurrency, 1}, {"EMBED_CONCURRENCY", &cfg.EmbedConcurrency, 10},
 		{"MAX_CHUNKS_PER_QUERY", &cfg.MaxChunksPerQuery, 10}, {"CHUNK_TOKEN_SIZE", &cfg.ChunkTokenSize, 512},
 		{"CHUNK_OVERLAP", &cfg.ChunkOverlap, 64}, {"EMBEDDING_DIMENSIONS", &cfg.EmbeddingDimensions, 1024},
 		{"PINECONE_UPSERT_BATCH_SIZE", &cfg.PineconeUpsertBatchSize, 100},
@@ -436,6 +442,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.MinRelevanceScore, err = envFloat64OrDefault("MIN_RELEVANCE_SCORE", 0); err != nil {
+		return nil, err
+	}
+	if cfg.OCRQueueMaxBytes, err = envInt64OrDefault("OCR_QUEUE_MAX_BYTES", 1<<30); err != nil {
 		return nil, err
 	}
 	if cfg.MaxUploadBytes, err = envInt64OrDefault("MAX_UPLOAD_BYTES", 20971520); err != nil {
@@ -579,14 +588,17 @@ func (c *Config) validate() error {
 	if c.RerankTimeout < time.Second || c.RerankTimeout > time.Minute {
 		return ruleError("RERANK_TIMEOUT must be between 1s and 60s")
 	}
-	if c.OCRProvider != "none" && c.OCRProvider != "textract" {
-		return ruleError("OCR_PROVIDER must be none or textract")
+	if c.OCRProvider != "none" && c.OCRProvider != "textract" && c.OCRProvider != "tika" {
+		return ruleError("OCR_PROVIDER must be none, textract or tika")
 	}
-	if c.OCRTimeout <= 0 || (c.OCRProvider == "textract" && c.OCRTimeout >= c.IngestJobTimeout) {
+	if c.OCRTimeout <= 0 || (c.OCRProvider != "none" && c.OCRTimeout >= c.IngestJobTimeout) {
 		return ruleError("OCR_TIMEOUT must be positive and below INGEST_JOB_TIMEOUT when OCR is enabled")
 	}
 	if c.OCRProvider == "textract" && strings.TrimSpace(c.S3Bucket) == "" {
 		return ruleError("OCR_PROVIDER=textract requires S3_BUCKET")
+	}
+	if err := c.validateTika(); err != nil {
+		return err
 	}
 	switch c.OCRPDFMode {
 	case "", OCRPDFImageOnly:
@@ -1099,6 +1111,36 @@ func isASCIIAlnum(b byte) bool {
 func validBaseAddress(value string) bool {
 	base, err := url.Parse(value)
 	return err == nil && base.Hostname() != "" && (base.Scheme == "http" || base.Scheme == "https") && base.User == nil && base.RawQuery == "" && !base.ForceQuery && base.Fragment == "" && !strings.ContainsAny(value, "\r\n\t ")
+}
+
+// validateTika checks the address of the text recognition server and the limits for its scans.
+func (c *Config) validateTika() error {
+	if c.OCRProvider != "tika" {
+		if c.OCRBaseURL != "" {
+			return ruleError("OCR_BASE_URL requires OCR_PROVIDER=tika")
+		}
+		return nil
+	}
+	if c.OCRBaseURL == "" {
+		return ruleError("OCR_PROVIDER=tika requires OCR_BASE_URL")
+	}
+	if !validBaseAddress(c.OCRBaseURL) {
+		return ruleError("OCR_BASE_URL must be an absolute HTTP address without credentials, query or fragment")
+	}
+	if c.OCRMaxPages < 1 || c.OCRMaxPages > domain.MaxPDFPages {
+		return ruleError("OCR_MAX_PAGES must be between 1 and %d", domain.MaxPDFPages)
+	}
+	if c.OCRConcurrency < 1 || c.OCRConcurrency > max(1, c.IngestWorkers-1) {
+		return ruleError("OCR_CONCURRENCY must be at least 1 and below INGEST_WORKERS; with one worker it is 1")
+	}
+	// One tenant can use half of the queue, which has room for the largest file then.
+	if c.AuthzMode == AuthzModeGrants && c.OCRQueueMaxBytes/2 < c.MaxUploadBytes {
+		return ruleError("OCR_QUEUE_MAX_BYTES must be at least twice MAX_UPLOAD_BYTES with AUTHZ_MODE=grants")
+	}
+	if c.OCRQueueMaxBytes < c.MaxUploadBytes {
+		return ruleError("OCR_QUEUE_MAX_BYTES must be at least MAX_UPLOAD_BYTES")
+	}
+	return nil
 }
 
 func (c *Config) validateProviders() error {

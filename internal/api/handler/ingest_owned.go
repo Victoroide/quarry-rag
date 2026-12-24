@@ -412,7 +412,8 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	acceptReq.Document.Metadata = fields.metadata
 	acceptReq.Document.FileName, acceptReq.Document.FileType, acceptReq.Document.TextSource = &fileName, &ftStr, "parser"
 	acceptReq.Document.Content = upload.text
-	acceptReq.RequireSource = o.s3 != nil || upload.ocrPending || upload.pdf != nil
+	keepsScan := upload.ocrPending && o.opts.scans != nil
+	acceptReq.RequireSource = o.s3 != nil || upload.ocrPending && !keepsScan || upload.pdf != nil
 	switch {
 	case upload.pdf != nil:
 		setPDFOriginalFingerprints(&acceptReq, fileData, activePDFProfile(o.opts))
@@ -423,11 +424,23 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	default:
 		acceptReq.Fingerprint = uploadFingerprint(fields.collection, ft, upload.text)
 	}
+	if keepsScan {
+		acceptReq.Scan = o.opts.scans.question(upload.scanPages, fileData)
+	}
 	if target.Decision == domain.OwnedExisting {
 		o.acceptExisting(rw, r, fileData, acceptReq)
 		return
 	}
-	if (upload.ocrPending || upload.pdf != nil) && o.s3 == nil {
+	var accepted domain.AcceptOutcome // What became of the upload, for the file that the store keeps.
+	if keepsScan {
+		done, ok := o.askAndKeep(rw, r, &acceptReq, fileData)
+		if !ok {
+			return
+		}
+		accepted = domain.AcceptConflict
+		defer func() { done(accepted) }()
+	}
+	if (upload.ocrPending && !keepsScan || upload.pdf != nil) && o.s3 == nil {
 		recordSecurityAuditBestEffort(r.Context(), o.opts.audit, o.auditSubject(), nil, "ingest", "error", "storage_unavailable", docID, owner.Incarnation)
 		rw.Header().Set("Retry-After", "30")
 		writeJSONError(r.Context(), rw, http.StatusServiceUnavailable, "storage", "source file storage is unavailable")
@@ -459,6 +472,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	outcome, acceptErr := domain.AcceptUnauthorized, error(nil)
 	if o.trusted(held, r, docID) {
 		outcome, acceptErr = acceptIngest(held, r, o.wk, o.cs, acceptReq)
+		accepted = outcome
 		ownedOutcomeUnresolved(held, r, outcome)
 		o.recordAcceptFailure(r.Context(), outcome, acceptErr, docID)
 	}
@@ -474,6 +488,22 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 // and create permission. The second acceptance checks both again. Extraction
 // precedes each acceptance, so the trust check is repeated for each.
 func (o ownedIngest) acceptExisting(rw http.ResponseWriter, r *http.Request, file []byte, req domain.AcceptRequest) {
+	if req.Scan != nil {
+		done, needed := o.askAndKeep(rw, r, &req, file)
+		if !needed {
+			return
+		}
+		outcome := domain.AcceptConflict
+		defer func() { done(outcome) }()
+		if !o.trusted(rw, r, string(req.Document.ID)) {
+			return
+		}
+		var acceptErr error
+		outcome, acceptErr = acceptIngest(rw, r, o.wk, o.cs, req)
+		ownedOutcomeUnresolved(rw, r, outcome)
+		o.recordAcceptFailure(r.Context(), outcome, acceptErr, string(req.Document.ID))
+		return
+	}
 	if !o.trusted(rw, r, string(req.Document.ID)) {
 		return
 	}
@@ -499,6 +529,29 @@ func (o ownedIngest) acceptExisting(rw http.ResponseWriter, r *http.Request, fil
 	}
 	ownedOutcomeUnresolved(rw, r, outcome)
 	o.recordAcceptFailure(r.Context(), outcome, acceptErr, string(req.Document.ID))
+}
+
+// askAndKeep asks the store about a scan and keeps its file when the store needs it. Otherwise it has answered the request
+// and reports false.
+func (o ownedIngest) askAndKeep(rw http.ResponseWriter, r *http.Request, req *domain.AcceptRequest, file []byte) (done func(domain.AcceptOutcome), needed bool) {
+	id := string(req.Document.ID)
+	if !o.trusted(rw, r, id) {
+		return nil, false
+	}
+	outcome, acceptErr := acceptIngest(rw, r, o.wk, o.cs, *req)
+	if outcome != domain.AcceptNeedsSource || acceptErr != nil {
+		o.recordAcceptFailure(r.Context(), outcome, acceptErr, id)
+		return nil, false
+	}
+	done, err := o.opts.scans.keep(r.Context(), req, file)
+	if err != nil {
+		if !o.expired(rw, r, id) {
+			o.recordAcceptFailure(r.Context(), outcome, err, id)
+			writeScanNotKept(rw, r, err)
+		}
+		return nil, false
+	}
+	return done, true
 }
 
 func ownedOutcomeUnresolved(rw http.ResponseWriter, r *http.Request, outcome domain.AcceptOutcome) {

@@ -21,6 +21,7 @@ type ingestOptions struct {
 	owned                 bool
 	audit                 domain.SecurityAuditRecorder
 	scopedVectors         bool
+	scans                 *storedScans
 }
 
 // WithScopedVectors lets the document store qualify the vectors of a new
