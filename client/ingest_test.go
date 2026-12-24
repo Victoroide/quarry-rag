@@ -132,6 +132,25 @@ func TestIngestFileStreamsMultipart(t *testing.T) {
 	assert.Equal(t, "processing", got.Status)
 }
 
+func TestIngestFileSendsAPageUnchanged(t *testing.T) {
+	page := "<html><head><meta charset=\"iso-8859-1\"></head><body><p>f\xfcr Stra\xdfe</p></body></html>"
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		file, header, err := r.FormFile("file")
+		if !assert.NoError(t, err) {
+			return
+		}
+		data, err := io.ReadAll(file)
+		assert.NoError(t, err)
+		assert.NoError(t, file.Close())
+		assert.Equal(t, "export.HTM", header.Filename)
+		assert.Equal(t, page, string(data))
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(t, w, client.IngestResponse{DocumentID: "00000000-0000-4000-8000-000000000001", Status: "processing"})
+	})
+	_, err := c.IngestFile(t.Context(), client.FileUpload{Reader: strings.NewReader(page), Filename: "export.HTM"})
+	require.NoError(t, err)
+}
+
 type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("source unreadable") }

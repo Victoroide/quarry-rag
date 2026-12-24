@@ -25,7 +25,10 @@ type IngestResponse struct {
 }
 
 // FileUpload supplies an original file and its ingestion attributes, including collection.
-// Reader is streamed and remains owned by the caller, who must close it when needed.
+// The service accepts PDF, DOCX and DOC files, text with the extensions txt, md and
+// markdown, and HTML pages with the extensions html and htm. The name decides which
+// extension the service checks, and the bytes are sent unchanged, so a page keeps the
+// encoding that it declares. Reader is streamed and remains owned by the caller, who must close it when needed.
 // IngestFile can return while Reader is still in use, for example after a
 // cancellation: open the source again for a new attempt instead of rewinding it.
 type FileUpload struct {

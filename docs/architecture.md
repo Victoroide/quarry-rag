@@ -18,7 +18,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 - **`internal/api/handler`**: Translates HTTP requests and responses into domain operations.
 - **`internal/api/middleware`**: Provides request logging with latency tracking, panic recovery returning JSON envelopes, and service token enforcement.
 - **`internal/chunker`**: Normalizes text, strips HTML from documents with recognizable markup, splits text into token-bounded chunks at paragraph and sentence boundaries, and generates content fingerprints.
-- **`internal/extractor`**: Extracts plain text from PDF, DOCX, DOC, and plain text uploads with context cancellation and XML safety bounds.
+- **`internal/extractor`**: Extracts plain text from PDF, DOCX, DOC, HTML page and plain text uploads with context cancellation and XML safety bounds.
 - **`internal/embedder`**: Generates embeddings via AWS Bedrock Titan Embed V2 or an [OpenAI-compatible endpoint](deployment.md#openai-compatible-providers), throttled by weighted semaphores, plus a deterministic fake embedder for offline mode.
 - **`internal/llm`**: Routes plain-text synthesis through AWS Bedrock Converse (where the AWS SDK owns transport retries) or an [OpenAI-compatible chat model](deployment.md#openai-compatible-providers), plus a fake converser for offline mode.
 - **`internal/retriever`**: Runs scoped similarity searches in the default vector namespace and scores visible candidates to select `LOCAL` or `GLOBAL` mode.
@@ -111,7 +111,7 @@ sequenceDiagram
 
 #### HTML stripping and text normalization
 
-Before chunking, documents with recognizable HTML markup undergo cleanup. Changes to the cleanup and normalization rules affect only newly ingested chunks; existing chunks and raw-content fingerprints stay unchanged.
+Before chunking, documents with recognizable HTML markup undergo cleanup. This includes uploaded `.html` and `.htm` pages, which have the file type `text`; [HTML pages](api.md#html-pages) says what a page keeps. Changes to the cleanup and normalization rules affect only newly ingested chunks; existing chunks and raw-content fingerprints stay unchanged.
 
 - Comments, `script`, and `style` content are removed; block elements become paragraph breaks, line-break elements become newlines, remaining tags are stripped, and HTML entities are decoded.
 - In a document that starts with an HTML doctype or `html` element, `template` (without `shadowrootmode`) and `noscript` are removed. A `noscript` with a heading stays, because it can hold the whole page.
