@@ -101,7 +101,7 @@ A run without differences sends no upload and no deletion, and two runs may over
 
 ## Which Files Count
 
-PDF, DOCX, DOC, PPTX, TXT and Markdown files count, in all subfolders. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. These are skipped:
+PDF, DOCX, DOC, PPTX, TXT, Markdown (`.md`, `.markdown`) and [HTML pages](api.md#html-pages) (`.html`, `.htm`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. A folder that was synchronized before its pages counted gets them with the next `apply`. Pages that somebody uploaded by hand stay beside them, so delete those. These are skipped:
 
 - Files of other types.
 - Names that start with `.` or `~$`, and everything in such a folder.
@@ -111,7 +111,7 @@ These are errors for one file, and the others are still processed:
 
 - A file above 20 MiB, or above `--max-file-bytes`. Set it to the [`MAX_UPLOAD_BYTES`](configuration.md#environment-variables) of the service if that is different.
 - A file that changes while it is read. The next run sends it.
-- An empty file, and any other file that the service refuses. Each run tries it again.
+- An empty file, and any other file that the service refuses, such as a text or a page in an encoding that it does not read. The output names the file, and each run tries it again.
 - A name that is not valid UTF-8, a path above 4096 bytes, and two names that differ only in their Unicode form.
 - A file that cannot be sent within `QUARRY_TIMEOUT`, five times in a row. Raise it for large files and a slow connection.
 
@@ -122,7 +122,7 @@ Upper and lower case differ: `a.md` and `A.md` are two files.
 1. It uploads new, changed and moved files, one after the other. Each file is one document, also when two files have the same content.
 2. It waits until the service has processed them.
 3. It reads the collection and the folder again and changes the [metadata](#metadata) of stored documents.
-4. It deletes a document only if the present content of its file is `completed`, under the same path or a new one. Until then, the old version answers questions. Directly before each deletion it looks at the file once more.
+4. It deletes a document only if the present content of its file is `completed`, under the same path or a new one. Until then, the old version answers questions. Directly before each deletion it looks at the file once more, and reads it again if its size and time are as before, so a replacement with the same size and time is seen too.
 
 If a new version fails or is refused, the old one stays. A failed document is sent again once in each run. If a deletion fails with [checkpointed deletion](api.md#checkpointed-deletion), the output names the `X-Document-Incarnation` to repeat it with, because the document is no longer listed. After three such deletions in a row the run ends, because a store is probably not available.
 

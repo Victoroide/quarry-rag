@@ -17,11 +17,12 @@ import (
 	"unicode"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/google/uuid"
 )
 
-const usage = `quarry-folder keeps the documents that Quarry stores for a folder in step with its files.
+var usage = `quarry-folder keeps the documents that Quarry stores for a folder in step with its files.
 
   quarry-folder init --collection NAME [--doc-type TYPE] [--folder UUID] DIR
       Prepare a folder: write its settings file, ` + settingsName + `.
@@ -43,6 +44,9 @@ const usage = `quarry-folder keeps the documents that Quarry stores for a folder
 
 The address and the token of the service come from QUARRY_URL and
 QUARRY_SERVICE_TOKEN, the limit for one request from QUARRY_TIMEOUT (90s).
+
+Files with these extensions count, in any case and in all subfolders: ` + domain.UploadExtensionsText() + `.
+Other files are skipped.
 
 Exit status: 0 no difference is left, 1 differences are left, 2 the command could not run.
 `
