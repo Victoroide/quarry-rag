@@ -521,6 +521,7 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 #### Format limits
 
 - **Text limit**: DOCX counts text, separators, list numbers, and story labels against the [decoded-text limit](api.md#post-ingest).
+- **DOCX package**: The list of parts in the package is capped at 1 MiB, enough for about 14,000 images; a file with a longer list returns 415 `unsupported_type`.
 - **DOCX**: Expanded XML is capped at 16 MiB per story, style or numbering part, 1 MiB per relationship part, and 50 MiB across detection and extraction (counted before UTF-16 decoding; a second reading without list numbers, when they make the text too long, counts anew), with physical XML nesting capped at 256 elements; story selection and detection XML work travel in the child request header.
 - **DOC**: Legacy DOC streams must declare a positive size no larger than the source file; reads respect cancellation and stop at the declared size.
 - **PDF stream budgets**: Checks relevant decoded streams against a cumulative 8 MiB budget before text parsing (JPEG images validate without decoding and skip that budget), caps source reads at 64 MiB per document (including JPEG image data cached per stream offset), and bounds page count, font count, Unicode font-map size and declarations, and stream nesting.
