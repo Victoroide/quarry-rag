@@ -985,12 +985,18 @@ func TestPostgresTaggedStageResumesWithoutLosingCheckpoint(t *testing.T) {
 }
 
 func TestPostgresStageRejectsStaleCheckpointAfterTaggedPublication(t *testing.T) {
-	for _, replace := range []bool{false, true} {
-		name := "same incarnation new attempt"
-		if replace {
-			name = "deleted and recreated UUID"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		replace    bool
+		batch      int
+		checkpoint string
+	}{
+		{"same incarnation new attempt", false, 1, "documents_with_stale_checkpoint"},
+		// The second batch is refused, so the document gets no checkpoint.
+		{"deleted and recreated UUID between two batches", true, 1, "documents_without_checkpoint"},
+		{"deleted and recreated UUID after the last batch", true, 2, "documents_with_stale_checkpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			doc := newTaggedDoc("alpha", "report", "Same body and physical key.", "Same second body and key.")
 			f := newTaggedFixture(t, doc)
 			h := newHarness(t, f, "postgres")
@@ -1001,7 +1007,7 @@ func TestPostgresStageRejectsStaleCheckpointAfterTaggedPublication(t *testing.T)
 			require.NoError(t, err)
 			change := func() {
 				writeCtx := t.Context()
-				if replace {
+				if tc.replace {
 					_, deleteErr := f.pg.Pool.Exec(writeCtx, `DELETE FROM documents WHERE id=$1`, doc.ID)
 					require.NoError(t, deleteErr)
 					replacement := doc
@@ -1022,12 +1028,12 @@ func TestPostgresStageRejectsStaleCheckpointAfterTaggedPublication(t *testing.T)
 				require.True(t, done)
 			}
 			s := f.stager(t, "g2", &betweenTaggedBatches{vectorTarget: target, afterFirstWrite: change}, sourceModel, f.legacy, nil)
-			s.opts.Batch = 1
+			s.opts.Batch = tc.batch
 			report, err := s.run(ctx)
 			require.NoError(t, err)
 			// A recreated UUID has a new incarnation, so the checkpoint of the old one is
 			// not current. A new attempt of the same incarnation is found by verification.
-			require.Equal(t, !replace, report.Complete)
+			require.Equal(t, !tc.replace, report.Complete)
 			current, err := f.pg.LoadDocumentSnapshotBounded(ctx, doc.ID, 2, 4096)
 			require.NoError(t, err)
 			require.NotEqual(t, before.Revision, current.Revision)
@@ -1039,7 +1045,7 @@ func TestPostgresStageRejectsStaleCheckpointAfterTaggedPublication(t *testing.T)
 			verify.SampleSize, verify.Apply = 2, true
 			bad, err := h.run(verify)
 			require.ErrorIs(t, err, errNotVerified)
-			require.EqualValues(t, 1, bad["coverage"].(map[string]any)["documents_with_stale_checkpoint"])
+			require.EqualValues(t, 1, bad["coverage"].(map[string]any)[tc.checkpoint])
 			_, err = h.run(options{Generation: "g2", Activate: true, Apply: true})
 			require.Error(t, err)
 			stage := options{Generation: "g2", Profile: h.profileFile("same.json", testProfile(sourceModel)), TargetStore: "postgres", Apply: true}
