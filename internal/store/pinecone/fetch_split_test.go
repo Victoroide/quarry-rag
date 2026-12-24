@@ -305,6 +305,10 @@ func TestFetchVectorsSplitStopsOnVisitError(t *testing.T) {
 
 func TestRetryableRefusesReceiveSizeErrors(t *testing.T) {
 	require.False(t, retryable(fetchSizeError()))
+	require.False(t, Throttled(fetchSizeError()), "the client refused its own request")
+	require.False(t, Throttled(status.Error(codes.Unavailable, "down")))
+	require.False(t, Throttled(nil))
+	require.True(t, Throttled(fmt.Errorf("pinecone: upsert: %w", status.Error(codes.ResourceExhausted, "too many requests"))))
 	require.False(t, retryable(status.Error(codes.ResourceExhausted, "grpc: received message after decompression larger than max 4194304")))
 	for _, err := range []error{
 		status.Error(codes.ResourceExhausted, "read unit quota exhausted"),

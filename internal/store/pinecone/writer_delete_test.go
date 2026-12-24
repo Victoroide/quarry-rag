@@ -490,7 +490,7 @@ func FuzzWriterDeleteLSN(f *testing.F) {
 		if duplicated {
 			header.Add("X-Pinecone-Request-Lsn", raw)
 		}
-		lsn, ok := writerDeleteLSN(header)
+		lsn, ok := writerMutationLSN(header)
 		if !ok {
 			require.Zero(t, lsn)
 		}

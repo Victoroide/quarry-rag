@@ -86,20 +86,23 @@ func (p *Client) upsertForVisibility(ctx context.Context, namespace string, vect
 			var ack struct {
 				Count int `json:"upsertedCount"`
 			}
-			var postErr error
-			header, postErr = plane.post(attemptCtx, "/vectors/upsert", body, &ack)
-			if postErr != nil {
-				if errors.Is(postErr, errDeliveryUncertain) {
-					// The retry's receipt cannot cover this request if the index
-					// applies it later. Keep retrying the write, but not the claim.
-					completeReceipts = false
+			return dispatchWriterAttempt(attemptCtx, namespace, func(attemptCtx context.Context) (uint64, bool, error) {
+				var postErr error
+				header, postErr = plane.post(attemptCtx, "/vectors/upsert", body, &ack)
+				if postErr != nil {
+					if errors.Is(postErr, errDeliveryUncertain) {
+						// The retry's receipt cannot cover this request if the index
+						// applies it later. Keep retrying the write, but not the claim.
+						completeReceipts = false
+					}
+					return 0, false, postErr
 				}
-				return postErr
-			}
-			if ack.Count != len(batch.Vectors) {
-				return errors.New("pinecone: incomplete HTTP upsert acknowledgement")
-			}
-			return nil
+				if ack.Count != len(batch.Vectors) {
+					return 0, false, errors.New("pinecone: incomplete HTTP upsert acknowledgement")
+				}
+				lsn, hasLSN := writerMutationLSN(header)
+				return lsn, hasLSN, nil
+			})
 		}); writeErr != nil {
 			return writeErr
 		}
@@ -322,14 +325,14 @@ func (p *visibilityPlane) deleteForWriter(ctx context.Context, request visibilit
 	if err != nil {
 		return 0, false, err
 	}
-	lsn, hasLSN = writerDeleteLSN(header)
+	lsn, hasLSN = writerMutationLSN(header)
 	return lsn, hasLSN, nil
 }
 
-// writerDeleteLSN reads the request sequence number of a delete reply. Zero
+// writerMutationLSN reads the request sequence number of a write or a delete. Zero
 // cannot be told apart from a reply without an assigned sequence, so it counts
 // as missing.
-func writerDeleteLSN(header http.Header) (uint64, bool) {
+func writerMutationLSN(header http.Header) (uint64, bool) {
 	lsn, ok := parseVisibilityLSN(header, "x-pinecone-request-lsn")
 	if !ok || lsn == 0 {
 		return 0, false
