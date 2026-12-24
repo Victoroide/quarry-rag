@@ -70,6 +70,14 @@ jobs:
           if [[ $GROUP == first ]]; then
             .github/scripts/build-release.sh --list "$RELEASE_CHECK_TAG" | cut -f1 > inventory/expected.txt
           fi
+      - name: Start quarry-folder from its archive
+        if: ${{ matrix.group == 'first' }}
+        shell: bash
+        run: |
+          root="quarry-folder_${RELEASE_CHECK_TAG#v}_linux_amd64"
+          tar -xzf "dist/$root.tar.gz"
+          "$root/quarry-folder" --help > usage.txt
+          grep -F 'quarry-folder apply' usage.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-archive-inventory-${{ matrix.group }}
