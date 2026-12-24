@@ -52,6 +52,8 @@ type applier struct {
 	settings     settings
 	root         *os.Root
 	maxFileBytes int64
+	// deleteUpTo is the permission to delete documents of removed files.
+	deleteUpTo int
 	// pause waits between two requests. It returns early with an error when the context ends.
 	pause  func(context.Context, time.Duration) error
 	notice io.Writer
@@ -68,7 +70,8 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// apply uploads what is new, waits for it and then deletes what was replaced.
+// apply uploads what is new, waits for it and then deletes what was replaced
+// and, as far as it is allowed, the documents of removed files.
 // It reports whether it sent anything, also with an error.
 func (a *applier) apply(ctx context.Context, stored inventory, limit time.Duration) (r report, sent bool, err error) {
 	deadline := time.Now().Add(limit)
@@ -79,7 +82,7 @@ func (a *applier) apply(ctx context.Context, stored inventory, limit time.Durati
 	if err != nil {
 		return report{}, false, err
 	}
-	planned := a.compare(first, stored)
+	planned := a.compare(first, stored, contents{})
 	results, err := a.uploadAll(limited, first, planned)
 	sent = len(results) > 0
 	if err == nil {
@@ -109,7 +112,7 @@ func (a *applier) apply(ctx context.Context, stored inventory, limit time.Durati
 	if err != nil {
 		return early(err)
 	}
-	actions := a.compare(second, after)
+	actions := a.compare(second, after, first)
 	deleted, err := a.deleteAll(finishing, second, actions)
 	r = newReport(a.settings, second, after.foreign, outcome(planned, actions, results))
 	if err != nil {
@@ -125,8 +128,10 @@ func latest(a, b time.Time) time.Time {
 	return b
 }
 
-func (a *applier) compare(folder contents, stored inventory) []action {
-	return comparison{folder: folder, documents: stored.documents, docType: a.settings.DocType}.decide()
+func (a *applier) compare(folder contents, stored inventory, earlier contents) []action {
+	return comparison{
+		folder: folder, documents: stored.documents, docType: a.settings.DocType, deleteUpTo: a.deleteUpTo, earlier: earlier,
+	}.decide()
 }
 
 func sends(kind actionKind) bool {

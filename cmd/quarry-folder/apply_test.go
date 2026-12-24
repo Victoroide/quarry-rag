@@ -415,7 +415,7 @@ func TestApplyLooksAgainBeforeItDeletes(t *testing.T) {
 		},
 		"the moved file is gone": {
 			func(t *testing.T, dir string) { require.NoError(t, os.Remove(filepath.Join(dir, "new.md"))) },
-			"keep     old.md (removed; needs --delete-up-to 2; ",
+			"keep     old.md (removed, but files disappeared during this run; the next run decides; ",
 			[]string{"a.md=new", "new.md=moved", "old.md=moved"},
 		},
 	} {
@@ -434,7 +434,7 @@ func TestApplyLooksAgainBeforeItDeletes(t *testing.T) {
 				}
 				return false
 			}
-			got := s.run(t, "apply", dir)
+			got := s.run(t, "apply", "--delete-up-to", "1000", dir)
 			require.Contains(t, got.stdout, tc.output)
 			require.Equal(t, tc.stored, s.paths())
 		})
@@ -478,6 +478,95 @@ func TestApplyKeepsDocumentsOfRemovedFilesAndOfOthers(t *testing.T) {
 			require.Len(t, s.documents, 4)
 		})
 	}
+}
+
+func TestApplyDeletesDocumentsOfRemovedFiles(t *testing.T) {
+	for name, active := range map[string]bool{"inactive deletion mode": false, "active deletion mode": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := preparedFolder(t)
+			s := service{active: active}
+			for _, name := range []string{"a.md", "b.md", "sub/c.md", "stays.md"} {
+				writeFile(t, dir, name, "text of "+name)
+				s.store(testFolder, name, "text of "+name)
+			}
+			s.store(uuid.New(), "a.md", "another folder")
+			s.add("49485ecf-d9d8-538b-852e-eda5274f7725", "handbook", "document", statusCompleted, nil)
+			require.NoError(t, os.Remove(filepath.Join(dir, "a.md")))
+			require.NoError(t, os.Remove(filepath.Join(dir, "b.md")))
+			require.NoError(t, os.RemoveAll(filepath.Join(dir, "sub")))
+
+			for _, number := range []string{"0", "2"} {
+				got := s.run(t, "apply", "--delete-up-to", number, dir)
+				require.Equal(t, exitDifferent, got.code)
+				require.Contains(t, got.stdout, "keep     sub/c.md (removed; needs --delete-up-to 3; ")
+				require.Empty(t, s.writes())
+			}
+			got := s.run(t, "apply", "--delete-up-to", "3", dir)
+			require.Equal(t, exitInStep, got.code, got.stdout)
+			require.Contains(t, got.stdout, "delete   sub/c.md (removed; ")
+			require.Equal(t, []string{"a.md=another folder", "stays.md=text of stays.md"}, s.paths())
+			require.Len(t, s.documents, 3)
+
+			require.NoError(t, os.Remove(filepath.Join(dir, "stays.md")))
+			require.Equal(t, exitInStep, s.run(t, "apply", "--delete-up-to", "1000000", dir).code)
+			require.Equal(t, []string{"a.md=another folder"}, s.paths())
+			require.Len(t, s.documents, 2, "documents of others are never deleted")
+		})
+	}
+}
+
+func TestApplyKeepsDocumentsWhenTheFolderIsNotMounted(t *testing.T) {
+	var s service
+	s.store(testFolder, "a.md", "text")
+	got := s.run(t, "apply", "--delete-up-to", "1000000", t.TempDir())
+	require.Equal(t, exitFailed, got.code)
+	require.Contains(t, got.stderr, "it is not mounted")
+	require.Empty(t, s.requests)
+}
+
+// A disk can go away while the service processes an upload.
+func TestApplyKeepsDocumentsWhenASubfolderDisappears(t *testing.T) {
+	dir := preparedFolder(t)
+	writeFile(t, dir, "new.md", "new")
+	var s service
+	s.store(testFolder, "gone.md", "gone")
+	for _, name := range []string{"disk/a.md", "disk/b.md"} {
+		writeFile(t, dir, name, name)
+		s.store(testFolder, name, name)
+	}
+	s.before = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost {
+			require.NoError(t, os.RemoveAll(filepath.Join(dir, "disk")))
+		}
+		return false
+	}
+	got := s.run(t, "apply", "--delete-up-to", "1000", dir)
+	require.Equal(t, exitDifferent, got.code)
+	require.Equal(t, []string{"disk/a.md=disk/a.md", "disk/b.md=disk/b.md", "gone.md=gone", "new.md=new"}, s.paths())
+
+	require.Equal(t, exitInStep, s.run(t, "apply", "--delete-up-to", "3", dir).code, "the next run sees a folder that does not change")
+	require.Equal(t, []string{"new.md=new"}, s.paths())
+}
+
+func TestApplyKeepsDocumentsWhenAFolderCannotBeRead(t *testing.T) {
+	dir := preparedFolder(t)
+	writeFile(t, dir, "closed/a.md", "text")
+	closed := filepath.Join(dir, "closed")
+	before, err := os.Stat(closed)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(closed, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(closed, before.Mode())) })
+	if _, err := os.ReadDir(closed); err == nil {
+		t.Skip("the system lets this user read every folder")
+	}
+	var s service
+	s.store(testFolder, "closed/a.md", "text")
+	s.store(testFolder, "gone.md", "gone")
+	got := s.run(t, "apply", "--delete-up-to", "1000", dir)
+	require.Equal(t, exitDifferent, got.code)
+	require.Contains(t, got.stdout, "keep     gone.md (not found, but a part of the folder could not be read; ")
+	require.Contains(t, got.stdout, "keep     closed/a.md (still in the folder: ")
+	require.Len(t, s.documents, 2)
 }
 
 func TestApplyWithDeletionsThatDoNotSucceed(t *testing.T) {
@@ -582,6 +671,7 @@ func TestApplyChangesNothingWhenItCannotRun(t *testing.T) {
 	}{
 		"no settings file": {t.TempDir(), nil, "it is not mounted"},
 		"no time":          {dir, []string{"--time-limit", "0s"}, "must be positive"},
+		"negative number":  {dir, []string{"--delete-up-to", "-1"}, "must not be negative"},
 		"others only":      {dir, nil, "none of this folder"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -855,6 +945,28 @@ func TestErrorsCannotChangeTheTerminal(t *testing.T) {
 	require.Equal(t, exitFailed, got.code)
 	require.NotContains(t, got.stderr, "\x1b")
 	require.Contains(t, got.stderr, `\x1b[2J`)
+}
+
+// The service can be busy for a long time after the last look at the folder.
+func TestApplyKeepsTheDocumentOfAFileThatComesBack(t *testing.T) {
+	dir := preparedFolder(t)
+	var s service
+	s.store(testFolder, "a.md", "one")
+	s.store(testFolder, "b.md", "two")
+	busy := refuse(http.MethodDelete, "/documents/", http.StatusServiceUnavailable, `{"error":"unavailable","message":"no"}`)
+	s.before = func(w http.ResponseWriter, r *http.Request) bool {
+		if !busy(w, r) {
+			return false
+		}
+		s.before = nil
+		writeFile(t, dir, "a.md", "one")
+		return true
+	}
+	got := s.run(t, "apply", "--delete-up-to", "2", dir)
+	require.Equal(t, exitDifferent, got.code)
+	require.Contains(t, got.stdout, "keep     a.md (the file came back before the deletion; the next run decides; ")
+	require.Contains(t, got.stdout, "delete   b.md (removed; ")
+	require.Equal(t, []string{"a.md=one"}, s.paths())
 }
 
 func TestApplyLeavesAFileThatAppearsDuringTheRun(t *testing.T) {

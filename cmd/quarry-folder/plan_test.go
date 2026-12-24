@@ -29,6 +29,7 @@ func TestDecide(t *testing.T) {
 		failures  map[string]failure
 		documents []document
 		limit     int
+		earlier   contents
 		want      []action
 	}{
 		"nothing to do": {
@@ -198,6 +199,40 @@ func TestDecide(t *testing.T) {
 				{Kind: actionError, Path: "other", Error: "permission denied"},
 			},
 		},
+		"the first look could not read a part": {
+			documents: []document{stored("a.md", "one")},
+			limit:     9,
+			earlier:   contents{failures: unread},
+			want:      []action{{Kind: actionKeep, Path: "a.md", DocumentID: "a.md one document 0", Reason: "not found, but a part of the folder could not be read"}},
+		},
+		"one file that disappears during the run keeps all documents": {
+			documents: []document{stored("a.md", "one"), stored("b.md", "two")},
+			limit:     9,
+			earlier:   contents{digests: map[string]string{"b.md": "changed"}},
+			want: []action{
+				{Kind: actionKeep, Path: "a.md", DocumentID: "a.md one document 0", Reason: "removed, but files disappeared during this run; the next run decides"},
+				{Kind: actionKeep, Path: "b.md", DocumentID: "b.md two document 0", Reason: "removed, but files disappeared during this run; the next run decides"},
+			},
+		},
+		"content that disappears under another path": {
+			documents: []document{stored("a.md", "one")},
+			limit:     9,
+			earlier:   contents{digests: map[string]string{"b.md": "one"}},
+			want:      []action{{Kind: actionKeep, Path: "a.md", DocumentID: "a.md one document 0", Reason: "removed, but files disappeared during this run; the next run decides"}},
+		},
+		"a link that disappears during the run": {
+			documents: []document{stored("sub/a.md", "one")},
+			limit:     9,
+			earlier:   contents{skipped: map[string]string{"sub": "a link"}},
+			want:      []action{{Kind: actionKeep, Path: "sub/a.md", DocumentID: "sub/a.md one document 0", Reason: "removed, but files disappeared during this run; the next run decides"}},
+		},
+		"a file that was gone in both looks": {
+			digests:   map[string]string{"b.md": "two"},
+			documents: []document{stored("a.md", "one"), stored("b.md", "two")},
+			limit:     1,
+			earlier:   contents{digests: map[string]string{"b.md": "two", "c.md": "three"}},
+			want:      []action{{Kind: actionDelete, Path: "a.md", DocumentID: "a.md one document 0", Reason: "removed"}},
+		},
 		"a file that is too large does not block the others": {
 			failures:  map[string]failure{"big.md": {message: "too large"}},
 			documents: []document{stored("a.md", "one")},
@@ -234,7 +269,7 @@ func TestDecide(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := comparison{
 				folder:    contents{digests: tc.digests, skipped: tc.skipped, failures: tc.failures},
-				documents: tc.documents, docType: "document", deleteUpTo: tc.limit,
+				documents: tc.documents, docType: "document", deleteUpTo: tc.limit, earlier: tc.earlier,
 			}
 			if tc.want == nil {
 				tc.want = []action{}

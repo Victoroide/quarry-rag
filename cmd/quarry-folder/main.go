@@ -33,10 +33,12 @@ const usage = `quarry-folder keeps the documents that Quarry stores for a folder
       --collection refuses a settings file with another collection. Use it when
       others can write to the folder.
 
-  quarry-folder apply [--collection NAME] [--time-limit DURATION] [--max-file-bytes N] [--json] DIR
+  quarry-folder apply [--collection NAME] [--delete-up-to N] [--time-limit DURATION]
+                      [--max-file-bytes N] [--json] DIR
       Upload new, changed and moved files, wait until the service has processed
-      them, and then delete the documents that they replace. Documents of
-      removed files stay. The time limit is 1h.
+      them, and then delete the documents that they replace. The time limit is 1h.
+      Documents of removed files stay, unless --delete-up-to allows as many
+      deletions as are needed. With a lower number none of them is deleted.
 
 The address and the token of the service come from QUARRY_URL and
 QUARRY_SERVICE_TOKEN, the limit for one request from QUARRY_TIMEOUT (90s).
@@ -252,6 +254,7 @@ func runApply(ctx context.Context, args []string, env environment) (int, error) 
 	flags := flag.NewFlagSet("apply", flag.ContinueOnError)
 	pinned := pinCollection(flags)
 	limit := flags.Duration("time-limit", time.Hour, "")
+	deleteUpTo := flags.Int("delete-up-to", 0, "")
 	maxFileBytes := flags.Int64("max-file-bytes", defaultMaxFileBytes, "")
 	asJSON := flags.Bool("json", false, "")
 	root, err := parseFolder(flags, args)
@@ -259,8 +262,8 @@ func runApply(ctx context.Context, args []string, env environment) (int, error) 
 		return exitFailed, err
 	}
 	defer func() { _ = root.Close() }()
-	if *limit <= 0 || *maxFileBytes < 1 {
-		return exitFailed, errors.New("--time-limit and --max-file-bytes must be positive")
+	if *limit <= 0 || *maxFileBytes < 1 || *deleteUpTo < 0 {
+		return exitFailed, errors.New("--time-limit and --max-file-bytes must be positive, and --delete-up-to must not be negative")
 	}
 	s, err := pinned.readSettings(root)
 	if err != nil {
@@ -270,7 +273,7 @@ func runApply(ctx context.Context, args []string, env environment) (int, error) 
 	if err != nil {
 		return exitFailed, err
 	}
-	a := applier{api: api, settings: s, root: root, maxFileBytes: *maxFileBytes, pause: env.pause, notice: env.stderr}
+	a := applier{api: api, settings: s, root: root, maxFileBytes: *maxFileBytes, deleteUpTo: *deleteUpTo, pause: env.pause, notice: env.stderr}
 	r, sent, err := a.apply(ctx, stored, *limit)
 	if err != nil && !sent {
 		return exitFailed, err
