@@ -718,6 +718,8 @@ ALTER DATABASE rag SET hnsw.ef_search = 100;
 
 Restart the service afterwards. Every value from 1 to 1,000 is used, except 40, the default of pgvector, which counts as not set. A lower number misses more chunks. In a store of 100,000 chunks, 1,000 found 99 percent of the ten nearest, 400 found 94, 100 found 87 and 40 found 80. `ALTER DATABASE rag RESET hnsw.ef_search` goes back to 1,000.
 
+In `AUTHZ_MODE=grants`, leave the number unset. Every search there has grants, and the 1,000 chunks do not apply to it: PostgreSQL chooses the plan, and if it takes the index, the search starts with 40 chunks or with the number set here.
+
 **An index from an earlier version**: New vector tables get an index with `ef_construction = 128`, which links the chunks more carefully than 64, the default of pgvector. An existing index keeps its number. In a generated store with four separate subjects, about one of six indexes with 64 left out a group of 6 to 168 chunks. In 13 indexes over real text from three sources this did not happen.
 
 As the owner of the index you can build it again while searches go on. That needs free disk space of the size of the index. Run each statement separately, outside a transaction block:
