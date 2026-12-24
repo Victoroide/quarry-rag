@@ -50,7 +50,7 @@ func TestVerifierBatchCalibrationAndAbstention(t *testing.T) {
 		}}))
 	}))
 	defer server.Close()
-	v, err := newVerifier(testModel, server.URL, "operator-token", &c, server.Client().Transport)
+	v, err := newVerifier(testModel, server.URL, "operator-token", &c, 1, server.Client().Transport)
 	require.NoError(t, err)
 	statuses, err := v.Verify(t.Context(), batch)
 	require.NoError(t, err)
@@ -106,7 +106,7 @@ func TestVerifierRejectsInvalidTrafficAndDoesNotRedirect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(tc.send))
 			defer server.Close()
-			v, err := newVerifier(testModel, server.URL, "", &c, nil)
+			v, err := newVerifier(testModel, server.URL, "", &c, 1, nil)
 			require.NoError(t, err)
 			_, err = v.Verify(t.Context(), Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})
 			if tc.status == 0 {
@@ -132,7 +132,7 @@ func TestVerifierReportsDeadlineInsideReply(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	v, err := newVerifier(testModel, server.URL, "", &c, nil)
+	v, err := newVerifier(testModel, server.URL, "", &c, 1, nil)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
@@ -144,7 +144,7 @@ func TestVerifierWithoutConnectionKeepsAddressPrivate(t *testing.T) {
 	c := testCalibration()
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
-	v, err := newVerifier(testModel, server.URL, "", &c, nil)
+	v, err := newVerifier(testModel, server.URL, "", &c, 1, nil)
 	require.NoError(t, err)
 	_, err = v.Verify(t.Context(), Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})
 	require.Error(t, err)
@@ -162,7 +162,7 @@ func TestVerifierCancelsRequest(t *testing.T) {
 		close(ended)
 	}))
 	defer server.Close()
-	v, err := newVerifier(testModel, server.URL, "", &c, nil)
+	v, err := newVerifier(testModel, server.URL, "", &c, 1, nil)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -189,7 +189,7 @@ func TestVerifierWithoutCalibrationDoesNotSendData(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer server.Close()
-	v, err := New(testModel, server.URL, "", "")
+	v, err := New(testModel, server.URL, "", "", 1)
 	require.NoError(t, err)
 	statuses, err := v.Verify(t.Context(), Batch{Pairs: []Pair{{Claim: "Statement", Body: "Evidence"}}, Claims: [][]int{{0}}})
 	require.ErrorIs(t, err, ErrNotCalibrated)
@@ -223,7 +223,7 @@ func TestVerifierCountsItsCalls(t *testing.T) {
 			if !tt.calibrated {
 				calibration = nil
 			}
-			v, err := newVerifier(testModel, server.URL, "", calibration, nil)
+			v, err := newVerifier(testModel, server.URL, "", calibration, 1, nil)
 			require.NoError(t, err)
 			service := metrics.NewService(nil)
 			_, err = v.Verify(metrics.WithService(t.Context(), service), Batch{Pairs: []Pair{{Claim: "事実", Body: "Fact"}}, Claims: [][]int{{0}}})

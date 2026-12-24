@@ -353,7 +353,7 @@ func refusingClient(t *testing.T) (*OpenAIHTTPClient, *refusingTransport) {
 	t.Helper()
 	server := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
-	client, err := NewOpenAIHTTPClient(server.URL, "")
+	client, err := NewOpenAIHTTPClient(server.URL, "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +764,7 @@ func TestOpenAIThrottledWait(t *testing.T) {
 					w.WriteHeader(code)
 				}))
 				t.Cleanup(server.Close)
-				transport, err := NewOpenAIHTTPClient(server.URL, "")
+				transport, err := NewOpenAIHTTPClient(server.URL, "", 1)
 				if err != nil {
 					t.Fatal(err)
 				}

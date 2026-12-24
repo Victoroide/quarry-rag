@@ -139,8 +139,10 @@ func ValidateSettings(model, endpoint, token string) error {
 }
 
 // New opens the configured calibration once and initializes a verifier.
-// Without a model it returns a nil verifier.
-func New(model, endpoint, token, calibrationPath string) (*Verifier, error) {
+// Without a model it returns a nil verifier. Queries call the verifier, so
+// concurrency is the number of queries a service instance runs at once, and the
+// verifier keeps that many idle connections for its endpoint.
+func New(model, endpoint, token, calibrationPath string, concurrency int) (*Verifier, error) {
 	if model == "" {
 		return nil, nil
 	}
@@ -152,10 +154,12 @@ func New(model, endpoint, token, calibrationPath string) (*Verifier, error) {
 			return nil, err
 		}
 	}
-	return newVerifier(model, endpoint, token, calibration, nil)
+	return newVerifier(model, endpoint, token, calibration, concurrency, nil)
 }
 
-func newVerifier(model, endpoint, token string, calibration *Calibration, transport http.RoundTripper) (*Verifier, error) {
+// newVerifier sends through transport. When it is nil, the verifier has its own,
+// which connects to the endpoint directly and never through a proxy.
+func newVerifier(model, endpoint, token string, calibration *Calibration, concurrency int, transport http.RoundTripper) (*Verifier, error) {
 	if err := ValidateSettings(model, endpoint, token); err != nil {
 		return nil, err
 	}
@@ -179,7 +183,7 @@ func newVerifier(model, endpoint, token string, calibration *Calibration, transp
 		}
 	}
 	if transport == nil {
-		transport = &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}
+		transport = &http.Transport{MaxIdleConnsPerHost: max(concurrency, 4), IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}
 	}
 	client := &http.Client{
 		Transport: transport,
