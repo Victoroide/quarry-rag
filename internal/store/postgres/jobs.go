@@ -137,9 +137,9 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 		var fingerprint *string
 		var content, collection string
 		var policy domain.ContentDedup
-		lookup, lookupArgs := `SELECT status,fingerprint,content,collection,content_dedup FROM documents WHERE id=$1 FOR UPDATE`, []any{string(req.Document.ID)}
+		lookup, lookupArgs := `SELECT status,fingerprint,content,collection,content_dedup FROM documents WHERE id=$1 FOR NO KEY UPDATE`, []any{string(req.Document.ID)}
 		if owned {
-			lookup = `SELECT status,fingerprint,content,collection,content_dedup FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2::uuid FOR UPDATE`
+			lookup = `SELECT status,fingerprint,content,collection,content_dedup FROM documents WHERE id=$1 AND COALESCE(incarnation,id)=$2::uuid FOR NO KEY UPDATE`
 			lookupArgs = append(lookupArgs, req.Owner.Incarnation)
 		}
 		err = tx.QueryRow(ctx, lookup, lookupArgs...).Scan(&state, &fingerprint, &content, &collection, &policy)
