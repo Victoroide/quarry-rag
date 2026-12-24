@@ -245,7 +245,7 @@ Form fields:
 | `collection` | string | no | Collection label with the same scope, default and validation rules as JSON ingestion |
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
-| `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, PPTX, HTML pages (`.html`, `.htm`), or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
+| `file` | file binary | yes | File to ingest: PDF, DOCX, DOC, PPTX, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -261,6 +261,7 @@ Uploads are identified by content:
 - **Protected files**: A DOCX, XLSX or PPTX file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Decoding then checks the rest of the file.
 - **HTML pages**: A file with the extension `.html` or `.htm` is text, so the checks for plain text apply and `file_type` is `text`. [HTML pages](#html-pages) says how the text of a page is read.
+- **Tables**: A file with the extension `.csv` or `.tsv` is checked like plain text and then read as a [table](#csv-and-tsv-files). Its `file_type` is `csv`.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 
 Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
@@ -310,13 +311,14 @@ Content verification and extraction error codes:
 | Code | Status | Fixed message |
 |---|---|---|
 | `encrypted` | 422 | `encrypted documents are not supported` |
+| `invalid_table` | 422 | Not fixed: why a [table](#csv-and-tsv-files) cannot be read, with the line of the file |
 | `no_text` | 422 | `document contains no readable text` |
 | `timeout` | 422 | `document extraction exceeded the time limit` |
 | `too_large` | 422 | `extracted text exceeds the size limit` |
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 | `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, pptx, txt, md, markdown, html, htm; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
+| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, pptx, txt, md, markdown, html, htm, csv, tsv; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
@@ -404,6 +406,26 @@ A `.pptx` file, transitional or strict, is stored as the text of its slides in t
 - **Symbols**: Private characters that a run shows in the Symbol or Wingdings font become their Unicode character, as in DOCX files.
 - **Left out**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures and embedded files. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read.
 - **Refused**: A presentation without readable text, for example one of pictures, returns 422 (`no_text`), and a protected one `encrypted`. The kinds `.ppt`, `.pptm`, `.ppsx`, `.ppsm`, `.potx` and `.potm` return 415. [Architecture](architecture.md#extraction-boundaries) lists the limits.
+
+#### CSV and TSV files
+
+A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with the name of its column in front of every cell, as in `Article: A17 | Net price: 16.50`. A question about a value in a row, such as "What is the net price of valve A17?", finds both.
+
+**Totals are not reliable.** A search returns some rows of a table, not all. Do not trust an answer that adds up, counts or compares over a whole table; use a spreadsheet or a database for that.
+
+**Turn on the word search** ([`KEYWORD_SEARCH=on`](configuration.md#word-search)) if you store tables. In a test with 330 questions that named a row and a column, the right row was among the first five chunks for 72 to 73 percent instead of 32 to 43 percent. The questions named the key of the row and the column as written in the file.
+
+- **Separator**: A first line such as `sep=;` names it. Otherwise a `.tsv` file has tabs, and in a `.csv` file it is the comma, semicolon, tab or vertical bar that gives the first 50 records the same number of cells, at least two. A file with none of these characters has one column.
+- **Names**: The first record that is not blank holds the names of the columns, also when the file has a title there or no names at all. So remove title and comment lines above the names before the upload; mostly the file is refused because of them. A column without a name is called `column 7`, and a repeated name gets its position, as in `Price (column 5)`.
+- **Rows**: No row is left out, and each has as many cells as there are names. Otherwise the file is refused with the line of the row, because its cells would stand under the names of other columns. Empty lines are no rows.
+- **One table for each file**: A second table below the first is refused too, unless it has as many columns. Then its rows get the names of the first, so give it a file of its own.
+- **Quotes**: A cell with the separator, a quote or a line end stands in quotes, and a quote inside is doubled.
+- **Encoding**: UTF-8, or UTF-16 with a byte order mark, as for plain text. Spreadsheet programs offer this as "CSV UTF-8" when they save a file; their ordinary CSV can have another encoding and then returns 415.
+- **Cost**: With the names in front of the cells, a table makes about twice as many chunks and embedding calls as plain text of the same size, and more with long names.
+- **Chunks**: Rows do not overlap. Only a row that exceeds `CHUNK_TOKEN_SIZE` is divided, between two cells, and each part starts with the first cell of the row. A name that takes more than a quarter of a chunk is shortened there.
+- **Stored text**: The rows with tabs between the cells, whatever the separator of the file was. The same rows in another file therefore count as the same content.
+- **Refused with 422** (`invalid_table`): no separator fits or several do, a row has more or fewer cells than there are names, a quote does not end or stands inside a cell without quotes, no row below the names has text, or the file has a NUL character. The message says which line or what to change, and never repeats text of the file.
+- **Limits**: A table above the text limit is refused as a whole (`too_large`). With a name in front of every cell it may reach eight times that limit; longer names give `invalid_table`.
 
 #### Image-only PDF OCR
 
@@ -966,7 +988,7 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `csv`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. A `.csv` or `.tsv` file that an earlier release stored as `text` is measured against the number of `csv` and is therefore outdated. Settings such as the chunk size do not change the number.
 
 `include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
 

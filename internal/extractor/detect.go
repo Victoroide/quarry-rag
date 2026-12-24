@@ -23,6 +23,7 @@ var (
 var extensionTypes = map[string]FileType{
 	".pdf": FileTypePDF, ".docx": FileTypeDOCX, ".doc": FileTypeDOC, ".pptx": FileTypePPTX,
 	".txt": FileTypeText, ".md": FileTypeText, ".markdown": FileTypeText, ".html": FileTypeText, ".htm": FileTypeText,
+	".csv": FileTypeCSV, ".tsv": FileTypeCSV,
 }
 
 // otherPresentations are presentations of other kinds than .pptx, which the service refuses by name.
@@ -284,10 +285,15 @@ func withDOCXDetectionWork(ctx context.Context, work uint64) context.Context {
 }
 
 // ResolveForExtraction verifies the format and returns an extraction context
-// that carries XML work already performed while identifying a renamed DOCX main part.
+// that carries XML work already performed while identifying a renamed DOCX main part,
+// the encoding that a page declares and the separator that the name of a table tells.
 func ResolveForExtraction(ctx context.Context, filename string, data []byte) (FileType, context.Context, error) {
 	ft, work, enc, err := resolve(ctx, filename, data)
-	return ft, withTextEncoding(withDOCXDetectionWork(ctx, work), enc), err
+	ctx = withTextEncoding(withDOCXDetectionWork(ctx, work), enc)
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		ctx = context.WithValue(ctx, tabSeparatedKey{}, true)
+	}
+	return ft, ctx, err
 }
 
 func resolve(ctx context.Context, filename string, data []byte) (FileType, uint64, textEncoding, error) {
@@ -317,6 +323,9 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 		return "", 0, textEncoding{}, ErrUnsupportedType
 	}
 	extension := extensionTypes[ext]
+	if extension == FileTypeCSV && sniffed == FileTypeText {
+		sniffed = FileTypeCSV // The content of a table is text, so its name decides.
+	}
 	if extension != "" && extension != sniffed {
 		return "", 0, textEncoding{}, fmt.Errorf("%w: %s", ErrTypeMismatch, filename)
 	}

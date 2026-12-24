@@ -415,7 +415,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		acceptReq.Document.TextSource = "ocr_pending"
 		acceptReq.Fingerprint = chunker.ScopedFingerprint(fields.collection, string(fileData))
 	default:
-		acceptReq.Fingerprint = chunker.ScopedFingerprint(fields.collection, upload.text)
+		acceptReq.Fingerprint = uploadFingerprint(fields.collection, ft, upload.text)
 	}
 	if target.Decision == domain.OwnedExisting {
 		o.acceptExisting(rw, r, fileData, acceptReq)

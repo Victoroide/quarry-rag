@@ -62,6 +62,12 @@ func Output(t testing.TB, ft extractor.FileType, text string, sections []domain.
 				t.Fatal(err)
 			}
 		}
+		if ft == extractor.FileTypeCSV {
+			var err error
+			if chunks, err = c.ChunkTable(t.Context(), "document", text, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if len(sections) > 0 {
 			var err error
 			if chunks, err = c.ChunkLayout(t.Context(), "document", sections, nil); err != nil {

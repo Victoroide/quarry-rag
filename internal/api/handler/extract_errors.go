@@ -34,6 +34,7 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	level := slog.LevelInfo
 	status, code, message := http.StatusUnprocessableEntity, "unparseable", "document could not be parsed"
 	var invalidText *extractor.InvalidTextError
+	var table *extractor.TableError
 	switch {
 	case extractionErrorIs(err, extractor.ErrTypeMismatch):
 		status, code, message = http.StatusUnsupportedMediaType, "type_mismatch", "file extension does not match its content"
@@ -45,6 +46,8 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 		if invalidText.Declared != "" {
 			message = fmt.Sprintf("the page declares the encoding %s, and its byte at offset %d, counted from 0, cannot be read; pages are read as UTF-8, windows-1252 or ISO 8859-1; convert the page to UTF-8", invalidText.Declared, invalidText.Offset)
 		}
+	case errors.As(err, &table):
+		code, message = "invalid_table", table.Error()
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):
 		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: "+strings.Join(domain.UploadFormatNames(), ", ")+"; text must be UTF-8 or BOM-marked UTF-16"
 	case extractionErrorIs(err, extractor.ErrContentTooLarge):

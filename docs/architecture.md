@@ -18,7 +18,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 - **`internal/api/handler`**: Translates HTTP requests and responses into domain operations.
 - **`internal/api/middleware`**: Provides request logging with latency tracking, panic recovery returning JSON envelopes, and service token enforcement.
 - **`internal/chunker`**: Normalizes text, strips HTML from documents with recognizable markup, splits text into token-bounded chunks at paragraph and sentence boundaries, and generates content fingerprints.
-- **`internal/extractor`**: Extracts plain text from PDF, DOCX, DOC, PPTX, HTML page and plain text uploads with context cancellation and XML safety bounds.
+- **`internal/extractor`**: Extracts text from PDF, DOCX, DOC, PPTX, HTML page, CSV and plain text uploads with context cancellation and XML safety bounds.
 - **`internal/embedder`**: Generates embeddings via AWS Bedrock Titan Embed V2 or an [OpenAI-compatible endpoint](deployment.md#openai-compatible-providers), throttled by weighted semaphores, plus a deterministic fake embedder for offline mode.
 - **`internal/llm`**: Routes plain-text synthesis through AWS Bedrock Converse (where the AWS SDK owns transport retries) or an [OpenAI-compatible chat model](deployment.md#openai-compatible-providers), plus a fake converser for offline mode.
 - **`internal/retriever`**: Runs scoped similarity searches in the default vector namespace, joins them with a search for words when [`KEYWORD_SEARCH`](configuration.md#word-search) is on, and scores visible candidates to select `LOCAL` or `GLOBAL` mode.
@@ -96,6 +96,7 @@ sequenceDiagram
 #### Pipeline stages
 
 1. **ChunkStage**: Splits document text into sliding-window chunks bounded by [`CHUNK_TOKEN_SIZE`](configuration.md#environment-variables) and 30,000 bytes, preferring the [ends of sentences](#ends-of-sentences). Oversized sentences split by words and oversized words split at rune boundaries, or at grapheme boundaries under [embedding input profiles](configuration.md#embedding-input-profiles) with model limits. Each window includes new text, retains up to `CHUNK_OVERLAP` estimated tokens from the previous window when both limits permit (never more than half of that window), and gets a deterministic chunk ID.
+   - [Tables](api.md#csv-and-tsv-files) are cut between their rows and [presentations](api.md#powerpoint-files) between their slides, without this window.
 2. **EmbedStage**: Embeds chunks concurrently up to [`EMBED_CONCURRENCY`](configuration.md#environment-variables); the provider also enforces its shared limit [per replica](deployment.md#concurrency-limits).
 3. **PersistStage**:
    - Transactional stores defer vector writes to completion and skip visibility polling; the remaining steps apply to hosted storage.
@@ -570,6 +571,7 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 - **DOCX**: Expanded XML is capped at 16 MiB per story, style or numbering part, 1 MiB per relationship part, and 50 MiB across detection and extraction (counted before UTF-16 decoding; a second reading without list numbers, when they make the text too long, counts anew), with physical XML nesting capped at 256 elements; story selection and detection XML work travel in the child request header.
 - **PPTX**: The XML limits of DOCX hold for the presentation, each slide, notes page, chart and diagram, with one nesting level less. A presentation has at most 1,000 slides. A slide that is listed twice is refused, and notes, charts and diagrams that several slides share are read once.
 - **Slide borders**: In the stored text of a presentation, a blank line and a form feed separate two slides, so the number of form feeds before a text gives its slide. XML 1.0 does not allow that character, so a slide cannot contain it.
+- **CSV**: Tables are read in process, like plain text. The stored text has a tab between two cells and a line feed between two rows, with quotes where a cell needs them. The names of the columns come first, so a new cut needs nothing else.
 - **DOC**: Legacy DOC streams must declare a positive size no larger than the source file; reads respect cancellation and stop at the declared size.
 - **PDF stream budgets**: Checks relevant decoded streams against a cumulative 8 MiB budget before text parsing (JPEG images validate without decoding and skip that budget), caps source reads at 64 MiB per document (including JPEG image data cached per stream offset), and bounds page count, font count, Unicode font-map size and declarations, and stream nesting.
 - **PDF map and filter limits**: Unicode maps allow at most 8 bytes of UTF-16 per character code (hexadecimal or literal) and at most 16 resources; content streams and Unicode maps allow at most 8 filters. Exceeding these or the stream budgets fails with HTTP 422 `unparseable`.

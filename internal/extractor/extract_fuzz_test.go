@@ -26,7 +26,7 @@ func FuzzExtractors(f *testing.F) {
 		if len(data) > 1<<20 {
 			t.Skip()
 		}
-		for _, ft := range []FileType{FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX} {
+		for _, ft := range []FileType{FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeCSV} {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			type result struct {
 				text string

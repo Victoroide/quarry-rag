@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
@@ -15,6 +16,15 @@ type uploadText struct {
 	text       string
 	pdf        *domain.PDFExtraction
 	ocrPending bool
+}
+
+// uploadFingerprint identifies the text of an uploaded file. The stored text of a table can be
+// that of a plain text file, which is cut in another way, so the two never count as equal.
+func uploadFingerprint(collection string, ft extractor.FileType, text string) string {
+	if ft == extractor.FileTypeCSV {
+		text = "quarry.table.v1\x00" + text
+	}
+	return chunker.ScopedFingerprint(collection, text)
 }
 
 // extractUploadText parses one upload. A returned extraction error is not final
@@ -28,7 +38,7 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 		extractErr = extractor.ErrExtractionUnavailable
 	case ft == extractor.FileTypePDF && opts.extractPages != nil:
 		out.pdf, text, extractErr = inspectPDFUpload(ctx, opts.extractPages, data, opts.pdfLayout)
-	case ft == extractor.FileTypeText:
+	case ft == extractor.FileTypeText, ft == extractor.FileTypeCSV:
 		extract := tracing.WrapExtract(func(ctx context.Context, ft extractor.FileType, data []byte) (string, error) {
 			return extractor.New(ft).Extract(ctx, bytes.NewReader(data))
 		})

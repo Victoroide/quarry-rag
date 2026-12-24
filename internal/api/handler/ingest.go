@@ -325,7 +325,7 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 			acceptReq.Fingerprint = chunker.ScopedFingerprint(req.Collection, string(fileData))
 		}
 	} else if pdfExtraction == nil {
-		acceptReq.Fingerprint = chunker.ScopedFingerprint(req.Collection, text)
+		acceptReq.Fingerprint = uploadFingerprint(req.Collection, ft, text)
 	}
 	if pdfExtraction != nil {
 		acceptReq.PDF = pdfExtraction
