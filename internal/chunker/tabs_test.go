@@ -49,7 +49,7 @@ func TestExtractedTextLosesOnlyItsTags(t *testing.T) {
 	const table = "a\tb\tc\nd\t\te"
 	c := NewChunker(1<<20, 0)
 	assert.Equal(t, "<!DOCTYPE html>\n\nkept\n\none\n\n12", c.ForExtractedText().Chunk("document", text)[0].Text)
-	assert.Equal(t, "<!DOCTYPE html>\n\n1. one\n\n1/2", c.Chunk("document", text)[0].Text)
+	assert.Equal(t, "1. one\n\n1/2", c.Chunk("document", text)[0].Text)
 	assert.Equal(t, "a b c d e", c.ForExtractedText().Chunk("document", table)[0].Text)
 	assert.Equal(t, "a b c d | e", c.Chunk("document", table)[0].Text)
 }

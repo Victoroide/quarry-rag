@@ -16,7 +16,14 @@ var (
 	htmlStyleRe   = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
 
 	htmlDeclarationRe = regexp.MustCompile(`(?i)^<(?:!doctype\s+html|html)[\s>]`)
-	xmlDeclarationRe  = regexp.MustCompile(`(?i)^<\?xml\s[^>]*\?>`)
+	xmlDeclarationRe  = regexp.MustCompile(`(?i)^(?:<\?xml[\s-][^>]*\?>\s*)+`)
+
+	// htmlConditionRe matches the marks around text that Word writes for some browsers.
+	// All others show the text and skip the marks, as they skip a comment.
+	htmlConditionRe = regexp.MustCompile(`(?i)<!\[(?:if\s[^>]*|endif\s*)\]>`)
+	// htmlPrologRe matches a doctype, with the entities that an XHTML page can declare in
+	// it, and the XML declarations and namespaces, up to the ">" at which a browser ends them.
+	htmlPrologRe = regexp.MustCompile(`(?i)<!doctype\s[^<>\[]*\[(?:\s|<![^<>]*>)*\]\s*>|<!doctype\s[^>]*>|<\?xml[\s:-][^>]*>`)
 )
 
 // htmlElementNames are the 115 elements and the 29 obsolete elements of the HTML
@@ -89,11 +96,11 @@ func stripMarkup(s string, extracted bool) string {
 		return s
 	}
 	if page {
-		text := removeHidden(s)
+		text := removeHidden(s, page, extracted)
 		return html.UnescapeString(replaceElements(text, readContents(text, true, extracted), nil))
 	}
 	masked := maskCode(s)
-	text := removeHidden(masked)
+	text := removeHidden(masked, page, extracted)
 	contents := readContents(text, false, extracted)
 	if masked == s {
 		return html.UnescapeString(replaceElements(text, contents, func(tag string) bool { return isMarkup(tag, contents.closing) }))
@@ -139,10 +146,20 @@ func declaresHTML(s string) bool {
 	return htmlDeclarationRe.MatchString(s)
 }
 
-func removeHidden(s string) string {
+// removeHidden removes what is markup but no tag, and the elements that hold code. A
+// doctype outside a page can be what the text is about, so it stays there.
+func removeHidden(s string, page, extracted bool) string {
 	s = htmlCommentRe.ReplaceAllString(s, "")
 	s = htmlScriptRe.ReplaceAllString(s, "")
-	return htmlStyleRe.ReplaceAllString(s, "")
+	s = htmlStyleRe.ReplaceAllString(s, "")
+	if extracted {
+		return s
+	}
+	s = htmlConditionRe.ReplaceAllString(s, "")
+	if page {
+		s = htmlPrologRe.ReplaceAllString(s, "")
+	}
+	return s
 }
 
 // cellContent is what a table cell or a table holds, from least to most.
@@ -268,7 +285,7 @@ func replaceTags(s string, closed map[string]bool, markup func(tag string) bool,
 	var b strings.Builder
 	last := 0
 	script := byte(0) // '^' or '_' where a script starts, ' ' where one ends
-	control := false  // a button or label starts or ends
+	control := false  // a button, label or field of a form starts or ends
 	section := false  // a section started or ended since the last word
 	words := false    // b holds a word
 	breaks := 0       // line breaks in the white space at the end of b
@@ -327,7 +344,7 @@ func replaceTags(s string, closed map[string]bool, markup func(tag string) bool,
 			write(" ")
 		case "hr":
 			section = true
-		case "button", "label":
+		case "button", "label", "select", "textarea":
 			control = control || closed[name]
 		case "sup", "sub":
 			switch {

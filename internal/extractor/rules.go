@@ -23,7 +23,7 @@ type Rules struct {
 // the stored text at each cut: a change of it raises Version only. HTML and
 // Markdown are FileTypeText.
 var currentRules = map[FileType]Rules{
-	FileTypeText: {Version: 2, Text: 1},
+	FileTypeText: {Version: 3, Text: 1},
 	FileTypePDF:  {Version: 1, Text: 1},
 	FileTypeDOCX: {Version: 3, Text: 3},
 	FileTypeDOC:  {Version: 2, Text: 2},

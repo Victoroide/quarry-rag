@@ -382,7 +382,7 @@ func TestStripHTMLReadsTagsAtQuoteSignsAfterEmptyCells(t *testing.T) {
 		{"after two cells", "> <td>\n<TH\n> 5 <td>\n<TH\n> 6", "> | 5 | 6"},
 		{"list after the cell", "> <td>\n<TH\n> <ol><li>x</li><li>y</li></ol> <td>6", "> |\n\n1. x\n\n2. y\n\n6"},
 		{"table in Markdown", "# Prices\n\n> <table><tr><td>\n<TH\n> 5</th></tr></table>", "# Prices\n\n>\n\n| 5"},
-		{"declared document", "<!DOCTYPE html>\n<p>> <td>\n<TH\n> 5 <td>6", "<!DOCTYPE html>\n\n> | 5 6"},
+		{"declared document", "<!DOCTYPE html>\n<p>> <td>\n<TH\n> 5 <td>6", "> | 5 6"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := stripHTML(tt.input)
@@ -442,8 +442,7 @@ func TestStripHTMLRemovesAnyTagOfAPage(t *testing.T) {
 		"<title of the page>", "<b and c >", "<p x=\"two words>", "<img alt='a > b' src=x>", "<option value>", "<b {x>", "<p a, b>",
 	} {
 		for _, start := range []string{"<!doctype html>", "\n<!-- c --><html lang=en>", "<html @x=y>"} {
-			got := strings.TrimPrefix(stripHTML(start+"<p>x "+tag+" y"), "<!doctype html>")
-			assert.Equal(t, "x y", strings.Join(strings.Fields(got), " "), start+tag)
+			assert.Equal(t, "x y", strings.Join(strings.Fields(stripHTML(start+"<p>x "+tag+" y")), " "), start+tag)
 		}
 	}
 }

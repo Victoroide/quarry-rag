@@ -298,7 +298,7 @@ func testShown(t *testing.T, before string, cases []shownCase) {
 	t.Helper()
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, strings.TrimPrefix(chunkText(t, before+tt.input), "<!DOCTYPE html>\n\n"))
+			assert.Equal(t, tt.want, chunkText(t, before+tt.input))
 		})
 	}
 }

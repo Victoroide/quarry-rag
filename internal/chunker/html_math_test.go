@@ -70,7 +70,7 @@ func TestEquationsReadAsInWordFiles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			equation := "<math>" + tt.input + "</math>"
 			assert.Equal(t, "The value "+tt.want+" is known.", chunkText(t, "<p>The value "+equation+" is known.</p>"))
-			assert.Equal(t, "The value "+tt.want+" is known.", chunkText(t, "<!DOCTYPE html><p>The value "+equation+" is known.</p>")[len("<!DOCTYPE html>\n\n"):])
+			assert.Equal(t, "The value "+tt.want+" is known.", chunkText(t, "<!DOCTYPE html><p>The value "+equation+" is known.</p>"))
 		})
 	}
 	testShown(t, "<!DOCTYPE html><p>", []shownCase{

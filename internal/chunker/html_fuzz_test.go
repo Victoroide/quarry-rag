@@ -72,7 +72,7 @@ func stripHTMLPasses(s string) string {
 			return "\n\n"
 		case !slices.Contains(closed, "/"+name):
 			return ""
-		case name == "button" || name == "label":
+		case slices.Contains([]string{"button", "label", "select", "textarea"}, name):
 			return string(passWord)
 		case slices.Contains(passSections, name):
 			return string(passBreak)
@@ -91,13 +91,11 @@ func stripTagsOnly(s string) string {
 }
 
 // stripPasses calls element with each tag that the text holds without its comments,
-// scripts and styles, and with the names of the closing tags. mark returns the ends of
+// scripts, styles and declarations, and with the names of the closing tags. mark returns the ends of
 // the tags behind which a "|" replaces the white space. All tags are found in the text
 // as it was, because a mark could change whether a "<" stands in a Markdown quote.
 func stripPasses(s string, page bool, mark func(s string, tags [][]int) []int, element func(tag string, closed []string) string) string {
-	s = htmlCommentRe.ReplaceAllString(s, "")
-	s = htmlScriptRe.ReplaceAllString(s, "")
-	s = htmlStyleRe.ReplaceAllString(s, "")
+	s = removeHidden(s, page, false)
 	tags := passTags(s, page)
 	marks := mark(s, tags)
 	var closed []string
@@ -513,6 +511,7 @@ func FuzzStripHTMLMatchesPlainHTML(f *testing.F) {
 		"<b ", "<table>", "</table>", "</tr>", "<td/>", "<img>", "<b></b>", "<dt>", "<tbody>",
 		"<pre>", "</pre>", "<summary a>", "</Summary >", "<hr>", "<button>", "</button>", "<label>", "$", ".",
 		" and", " id=\"x\"", " title='1 > 0'", " x=5", " data-x", " half-life", "- ", "<input ", " checked", "<time ",
+		"<![if x]>", "<![endif]>", "<![if ", "]>", "<?xml ", "<select>", "</select>", "<textarea>", "</textarea>", "<option>",
 	}
 	f.Add([]byte{4, 46, 8})                                  // a closing tag inside an unfinished tag
 	f.Add([]byte{52, 36, 35, 48, 8})                         // a comparison in each of two cells
