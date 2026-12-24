@@ -19,7 +19,7 @@ func TestIngestIdentityReference(t *testing.T) {
 	require.NoError(t, err)
 	limitation := ingestDocSection(t, string(readme), "- **Content deduplication", "\n")
 	require.Contains(t, limitation, "(docs/api.md#document-identity)")
-	require.Contains(t, limitation, "registered for shared matching")
+	require.Contains(t, limitation, "unless the document was accepted with `INGEST_CONTENT_DEDUP=off`")
 }
 
 func TestIngestSourceStorageReference(t *testing.T) {

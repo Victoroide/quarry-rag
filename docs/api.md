@@ -130,7 +130,17 @@ An upload that resolves to an existing document, whether completed, in flight or
 
 When a release or a setting such as `DOCX_STORIES`, `DOC_STORIES` or `PDF_LAYOUT_MODE` changes how a file format is extracted, existing documents keep their stored text, chunks and vectors and are not extracted or embedded again. Uploading an affected file again under its existing `document_id` returns 409, also when retrying a failed document, and an upload without an ID is stored as a new document. Upload it with a new ID and delete the old document once the replacement has completed. Deleting first and reusing the ID can return 409, because a deletion can keep the ID [reserved](#id-only-deletion-across-activation).
 
-When `document_id` is empty or omitted, a deployment using the default `collection` policy may return the ID of a document registered for shared matching with the same content and collection. With `off`, each accepted upload without an explicit ID receives a new UUID. Documents accepted with `off` remain excluded from content matching when the policy changes. Document lookup or acceptance failures return 503 `unavailable`.
+When `document_id` is empty or omitted, a deployment using the default `collection` policy returns the ID of a stored document with the same content and collection, if there is one. Files are compared by their extracted text. A PDF that OCR reads is compared by its bytes, and so is every PDF with [mixed OCR](#mixed-pdf-ocr) or [layout analysis](#pdf-layout-analysis). With `off`, each accepted upload without an explicit ID receives a new UUID. Documents accepted with `off` remain excluded from content matching when the policy changes. Document lookup or acceptance failures return 503 `unavailable`.
+
+With `collection`, every new document can be matched, also one that was uploaded with a chosen ID. An upload that receives an existing ID shares that document: nothing is stored for the second caller, and a deletion by one caller removes the document for all of them. To keep a document to yourself, use one of these:
+
+- Use a collection of your own.
+- Send a `document_id` with every upload. This avoids sharing only if all callers of the collection do it.
+- Set `INGEST_CONTENT_DEDUP=off` for the deployment.
+
+An upload with a new `document_id` is always stored, also when the same content exists. If several documents have the same content, an upload without an ID returns one of them. After its deletion, the next upload returns another one that is completed or still processing, and is stored as a new document if there is none. A document can therefore be replaced by uploading it with a new ID and deleting the old one once the replacement has completed.
+
+While a document is being deleted, an upload can still receive its ID, unless the vectors are in PostgreSQL or [checkpointed deletion](#checkpointed-deletion) is active.
 
 #### Queue admission and retries
 
