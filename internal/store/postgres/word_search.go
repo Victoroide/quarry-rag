@@ -286,6 +286,11 @@ func (s wordScope) rank(ctx context.Context, tx pgx.Tx, deadline time.Time, embe
 	if !ok {
 		return nil, nil
 	}
+	// A login may have rights on the columns of a search for vectors only.
+	columns := `d.id,d.status,d.doc_type,d.collection,d.incarnation,d.scoped_vectors,d.vector_attempt,d.vector_mutation_pending,d.vector_incarnation_required`
+	if len(s.query.Filter.Metadata) != 0 {
+		columns += `,d.metadata`
+	}
 	left, err := remaining(deadline)
 	if err != nil {
 		return nil, err
@@ -295,9 +300,9 @@ func (s wordScope) rank(ctx context.Context, tx pgx.Tx, deadline time.Time, embe
 	}
 	return scanScoredChunks(ctx, tx, s.words.statement(`WITH ranked AS MATERIALIZED (`+scored+` ORDER BY distance,w.chunk_id LIMIT $3)
 SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-(v.embedding <=> $1::text::vector),
-       `+rankedIdentitySQL+`
+       `+rankedIdentitySQL+`,`+searchSnapshotSQL+`
 FROM ranked r CROSS JOIN LATERAL (SELECT * FROM {vectors} v WHERE v.chunk_id=r.chunk_id OFFSET 0) v
- CROSS JOIN LATERAL (SELECT * FROM documents d WHERE d.id=v.document_id OFFSET 0) d
+ CROSS JOIN LATERAL (SELECT `+columns+` FROM documents d WHERE d.id=v.document_id OFFSET 0) d
 WHERE r.distance<0 AND d.status='completed'`+visible+` ORDER BY r.distance,v.chunk_id`), withUUIDs(args)...)
 }
 

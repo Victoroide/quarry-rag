@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"sync"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -98,6 +102,7 @@ var (
 	_ domain.EvidenceSnapshotObserver     = Visibility{}
 	_ domain.SourceLineBoundaryVisibility = Visibility{}
 	_ domain.FileNameVisibility           = Visibility{}
+	_ domain.DocumentChangeReader         = Visibility{}
 )
 
 // VisibleEvidence checks that vector hits match current completed chunks and
@@ -344,6 +349,63 @@ func (v Visibility) VisibleDocumentIDs(ctx context.Context, ids []string) (map[s
 		return nil, fmt.Errorf("postgres: visible documents: %w", err)
 	}
 	return visible, nil
+}
+
+// DocumentsChanged reports whether one of the documents got other chunks after the
+// search that lost its hits, and is completed and within the scope now. A document
+// that is gone, no longer matches or is not readable does not count, because the
+// current answer is one without it. Without a snapshot nothing tells what the
+// search saw, so such a document does not count either.
+func (v Visibility) DocumentsChanged(ctx context.Context, lost []domain.LostDocument) (bool, error) {
+	ids, snapshots := make([]string, 0, len(lost)), make([]string, 0, len(lost))
+	for _, document := range lost {
+		id, err := uuid.Parse(string(document.ID))
+		if err != nil || document.Snapshot == "" {
+			continue
+		}
+		ids, snapshots = append(ids, id.String()), append(snapshots, document.Snapshot)
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
+	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{ids, v.Collection, v.DocType, snapshots}, 1)
+	conditions, args, err := appendMetadataPredicates(args, v.Metadata)
+	if err != nil {
+		return false, err
+	}
+	var changed bool
+	// Every writer of chunks also writes the row of their document, which excludes
+	// most documents at once. A change of the metadata writes only that row, and the
+	// search did not come too early for it.
+	err = v.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1
+FROM unnest($1::uuid[],$4::text[]) AS hit(doc_id,snapshot)
+CROSS JOIN (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS next) n
+JOIN documents d ON d.id=hit.doc_id AND d.status='completed'`+join+`
+WHERE ($2='' OR d.collection=$2) AND ($3='' OR d.doc_type=$3)
+  AND `+writtenAfter("d")+` AND EXISTS(SELECT 1 FROM chunks c WHERE c.document_id=d.id AND `+writtenAfter("c")+`)`+conditions+`)`,
+		args...).Scan(&changed)
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == sqlStateInsufficientPrivilege {
+		// The check of the hits read the same rows a moment ago, so only xmin can be missing.
+		warnUnreadableVersions.Do(func() {
+			slog.WarnContext(ctx, "queries cannot notice documents that change while they run, because the login lacks SELECT (xmin) on documents and chunks")
+		})
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("postgres: read changed documents: %w", err)
+	}
+	return changed, nil
+}
+
+// warnUnreadableVersions names a missing right once, not in every query.
+var warnUnreadableVersions sync.Once
+
+// writtenAfter is the condition that hit.snapshot does not see the row of the given
+// relation. A snapshot holds full transaction numbers, but xmin only the lower half
+// of one. The upper half follows from n.next, which is later than every row.
+func writtenAfter(relation string) string {
+	return `NOT pg_visible_in_snapshot((n.next-((n.next-` + relation + `.xmin::text::bigint)&4294967295))::text::xid8,hit.snapshot::pg_snapshot)`
 }
 
 // VisibleRevisionChunks filters vector hits to completed documents whose active

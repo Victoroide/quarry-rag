@@ -93,7 +93,7 @@ func exhaustiveQuerySnapshot(t *testing.T, tx pgx.Tx, embedding []float32, dims,
 		limitClause = fmt.Sprintf(" LIMIT $%d", len(args))
 	}
 	sql := fmt.Sprintf(`SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-(v.embedding <=> $1::text::vector) AS score,
- `+rankedIdentitySQL+`
+ `+rankedIdentitySQL+`,`+searchSnapshotSQL+`
  FROM chunk_vectors v JOIN documents d ON d.id=v.document_id
  WHERE %s
  ORDER BY (v.embedding <=> $1::text::vector) ASC, v.chunk_id ASC%s`, where.String(), limitClause)
@@ -2767,7 +2767,7 @@ func TestLabelThatCoversTheStoreUsesTheIndex(t *testing.T) {
 			got, report, err := vectors.QueryFilteredDetailed(t.Context(), question, 10, filter)
 			require.NoError(t, err)
 			require.Equal(t, SearchStrategyHNSW, report.Strategy)
-			require.Equal(t, want, got)
+			requireExactScoredParity(t, want, got)
 		})
 	}
 	t.Run("a list or metadata stays exact", func(t *testing.T) {
