@@ -4,6 +4,20 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-24
+
+### Added
+
+- `KEYWORD_SEARCH=on` lets a query also search for the words of the question, so that codes, names and numbers are found that a vector does not tell apart. Both lists of hits are joined, and `matched_by` in each chunk names the searches that found it. It is `off` by default, needs PostgreSQL vectors and does not work in grants mode. After turning it on, run `make words ARGS="-apply"` once for the stored chunks; until then the vectors answer alone.
+- `make words` stores the words of all chunks with their weights in a table next to the vectors, checks that none is missing, and removes the table again. It works while the service runs. With `KEYWORD_SEARCH=on`, new documents and `make reindex` store their words themselves.
+- `quarry_word_search_total{status}` counts searches for the words of chunks by their outcome.
+- `GET /documents/{doc_id}/text` returns the whole stored text of a completed document, and the Go client reads it with `DocumentText`. The route is off unless `DOCUMENT_TEXT_DOWNLOAD=true` is set, because with it a service token can read all text, also where no original files are kept. Grants mode always refuses it, and no MCP tool uses it.
+- `quarry-folder export` copies a collection into a folder: the original files, or the stored text of documents without one, and a list with their IDs, true names, types, metadata and digests. `quarry-folder import` stores such a folder in another installation under the same IDs. Both continue after a stop and send nothing twice. Documents without an original file need `DOCUMENT_TEXT_DOWNLOAD=true` at the source. The target embeds the documents again. Vectors, grants and grants mode are not covered.
+
+### Fixed
+
+- The Go client keeps a line break in the name of an uploaded file, which arrived as `%0A` before, and can send names with other control characters.
+
 ## [0.11.1] - 2026-12-24
 
 ### Documentation
