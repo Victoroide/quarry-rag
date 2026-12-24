@@ -27,7 +27,7 @@ func replaceChunkRows(ctx context.Context, tx pgx.Tx, id domain.DocumentID, chun
 }
 
 // replaceVectorRows writes the vectors of a document in place of its earlier ones
-// in the active vector table.
+// in the active vector table, and their words if this process stores them.
 func (c *Client) replaceVectorRows(ctx context.Context, tx pgx.Tx, id domain.DocumentID, docType, collection string, chunks []domain.Chunk) error {
 	table := c.vectorTargetTable()
 	if _, err := tx.Exec(ctx, `DELETE FROM `+pgx.Identifier{table}.Sanitize()+` WHERE document_id=$1`, string(id)); err != nil {
@@ -44,5 +44,11 @@ func (c *Client) replaceVectorRows(ctx context.Context, tx pgx.Tx, id domain.Doc
 		ch.Metadata["collection"] = collection
 		vectors[i] = ch
 	}
-	return insertVectors(ctx, tx, table, vectors, int(c.vectorDimensions.Load()))
+	if err := insertVectors(ctx, tx, table, vectors, int(c.vectorDimensions.Load())); err != nil {
+		return err
+	}
+	if words := c.chunkWords.Load(); words != nil {
+		return words.insert(ctx, tx, vectors)
+	}
+	return nil
 }

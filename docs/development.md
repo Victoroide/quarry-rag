@@ -245,7 +245,7 @@ Failing inputs save under the package's `testdata/fuzz/<Target>/` directory. `ma
 
 In `CI`, the lint job also tests the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit. The image job builds the service and the `runtime` image for both published platforms and checks them, as described under [Runtime Image Job](#runtime-image-job), and the `Test Windows fixture ledger` job tests the fixture ledger on Windows and fails if one of its two tests did not run.
 
-The `Test the vector store on pgvector 0.8` job runs the tests of the vector searches and layout, without race detection, against 0.8.7, the last release of the oldest supported series. It reads the names of the tests from the files that the workflow lists, so only a new file of vector search tests has to be added there. It runs next to the race jobs and is not part of the required race check.
+The `Test the vector store on pgvector 0.8` job runs the tests of the vector searches, the layout and the words of chunks, without race detection, against 0.8.7, the last release of the oldest supported series. It reads the names of the tests from the files that the workflow lists, so only a new file of vector search tests has to be added there. It runs next to the race jobs and is not part of the required race check.
 
 The `Test programs` jobs run the tests of the Go client, `quarry-folder` and `quarry-mcp` on macOS and Windows. In `Fuzz`, longer campaigns group targets by package and split jobs at the runner time limit.
 
