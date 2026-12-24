@@ -4,6 +4,27 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-23
+
+### Added
+
+- `EMBEDDING_MODEL_CHECK` (default `true`) compares the embedding model with the stored vectors when the server starts. It embeds up to five stored chunks again, so their text goes to your embedding provider at each start. An empty store and offline mode need no request. `false` turns the check off.
+- The server warns at the start when the store holds vectors of two embedding models, when another version of the model wrote them, or when the check has no result within ten seconds. In the last case it starts and tries again every 30 seconds.
+- **Change metadata of stored documents**: `PATCH /documents/{doc_id}` sets and removes metadata fields without a new upload. Other fields, the text and the vectors stay as they are, and filtered queries use the new values at once. Changes to different fields at the same time do not lose each other. `doc_type` and `source_file` cannot be changed, and `AUTHZ_MODE=grants` refuses the request.
+- `make reindex ARGS="-verify"` can check a new embedding model without a file of prepared vectors. Pass `-max-embed-calls` with at least the value of `-sample-size`. The text of the sampled chunks then goes to your embedding provider, and one configuration is enough for the whole change of the model.
+- The reindex inventory shows the declared chunk size, the largest stored chunk and how many chunks are larger than declared (`chunk_sizes`). A line on stderr reminds you that a reindex does not cut documents again.
+- The Go client has `UpdateDocument`, which changes the metadata of a stored document: fields to set, names to remove and an optional incarnation. It returns the stored metadata and never repeats a request. A `json.Number` keeps every digit, and `WithExactMetadataNumbers` does the same for the answer. A service from before the route answers `405`.
+- The MCP server has a `quarry_update_document` tool with the same inputs, over standard input and over HTTP. Read-only mode leaves it out. Its description tells a model to use it only when the user asks for the change, that it overwrites the fields it names without keeping old values, and that `doc_type` and `source_file` cannot be changed.
+
+### Changed
+
+- The server no longer starts when another embedding model wrote the stored vectors, even with the same vector length. If the start is refused after the upgrade, searches were already unreliable. Configure the model that wrote the vectors, or reindex. `EMBEDDING_MODEL_CHECK=false` starts the server anyway, but new documents then get vectors of the configured model next to the old ones. Remove the setting after the reindex.
+- When the settings differ from a recorded embedding profile, the refusal now lists the settings that the profile covers instead of two hashes. The text is the same in grants mode.
+- With `-max-embed-calls`, `-verify` fails if a sampled chunk was staged with another embedding model than the configured one, even if `-min-recall` is low.
+- `-verify -apply` for another or an unknown embedding model needs `-max-embed-calls` or `-query-fixtures`. Without both, it now stops before it withdraws an earlier approval.
+- `-verify` no longer ignores `-max-embed-calls`. It refuses a value above 0 and below `-sample-size`, and a value together with `-query-fixtures`.
+- Reading a document stays quick on a busy service. A replica now divides its pooled PostgreSQL connections between long searches and filters, metadata changes and the acceptance of documents, and work beyond its part waits without a connection. With the default pool of 16, these are 8, 4 and 2 connections.
+
 ## [0.8.0] - 2026-12-23
 
 ### Documentation
