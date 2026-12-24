@@ -754,6 +754,7 @@ The report is one JSON object:
 - **Other releases**: Each command records the number of its own release. An older server shows a document with a higher number as current, also after a way back. An upload that an older replica completes keeps the lower number, and the next run finds it.
 - **Earlier vector index**: A retired index no longer fits the documents that were cut again. Before you go back to it, its catch-up has to stage them. A new embedding model and a new chunk size together cost two passes, one of `make reindex` and one of this command.
 - **Database login**: Use the owner of the metadata schema, or the serving login with [one more grant](grant-catalog.md#pgvector-and-generation-privileges).
+- **Connections**: The command uses up to two at the same time. With `-apply` it refuses a `DATABASE_URL` with `pool_max_conns=1`.
 
 Replaced rows stay in the vector table and in its HNSW index until a vacuum. A new chunk size replaces every row, so have room for the table and the index once more before the run. Measured with 60,000 chunks that fit in memory:
 
