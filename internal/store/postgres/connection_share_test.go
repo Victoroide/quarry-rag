@@ -141,6 +141,22 @@ func TestBroadSearchWaitsWithoutAConnection(t *testing.T) {
 		c.broadSearches.giveBack()
 		require.Empty(t, c.broadSearches)
 	})
+	t.Run("a label that covers the store", func(t *testing.T) {
+		filter := domain.VectorFilter{DocType: "report"}
+		for range cap(c.broadSearches) {
+			require.True(t, c.broadSearches.tryTake())
+		}
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		require.ErrorIs(t, search(short, filter).err, context.DeadlineExceeded)
+		require.Zero(t, c.Pool.Stat().AcquiredConns())
+		c.broadSearches.giveBack()
+		found := search(t.Context(), filter)
+		require.NoError(t, found.err)
+		require.Equal(t, SearchStrategyHNSW, found.report.Strategy)
+		c.broadSearches.giveBack()
+		require.Empty(t, c.broadSearches)
+	})
 	t.Run("a failed search gives its place back", func(t *testing.T) {
 		_, err := c.Pool.Exec(t.Context(), `ALTER TABLE chunk_vectors RENAME COLUMN kind TO renamed`)
 		require.NoError(t, err)
