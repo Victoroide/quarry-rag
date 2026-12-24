@@ -2990,7 +2990,7 @@ func TestListedDocumentSearchAboveEveryExactLimitUsesTheIndex(t *testing.T) {
 	var index string
 	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT indexdef FROM pg_indexes WHERE tablename='chunk_vectors' AND indexdef LIKE '%USING hnsw%'`).Scan(&index))
 	index, _, _ = strings.Cut(index, " WITH ")
-	for _, statement := range []string{
+	statements := []string{
 		`DROP INDEX idx_chunk_vectors_embedding`,
 		fmt.Sprintf(`INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
  SELECT 'chunk-'||i, (CASE WHEN i>%[1]d THEN '%[3]s' ELSE '%[2]s' END)::uuid, i, 'report', 'team', 'text', 1,
@@ -3006,10 +3006,8 @@ func TestListedDocumentSearchAboveEveryExactLimitUsesTheIndex(t *testing.T) {
 		`UPDATE documents SET metadata=jsonb_build_object('listed', id IN ('` + listed + `','` + deleting + `'))`,
 		`UPDATE documents SET status='deleting' WHERE id='` + deleting + `'`,
 		`ANALYZE chunk_vectors`, `ANALYZE documents`,
-	} {
-		_, err := c.Pool.Exec(t.Context(), statement)
-		require.NoError(t, err)
 	}
+	prepare(t, c, statements...)
 	rows, err := c.Pool.Query(t.Context(), `SELECT chunk_id FROM (SELECT chunk_id, (embedding <=> '[1,0,0]')+0 AS distance FROM chunk_vectors WHERE document_id=$1) s ORDER BY distance, chunk_id LIMIT 10`, listed)
 	require.NoError(t, err)
 	want, err := pgx.CollectRows(rows, pgx.RowTo[string])
