@@ -596,6 +596,7 @@ func TestGrantsModeEndToEndIsolationCutoverAuditAndRedaction(t *testing.T) {
 		MaxChunksPerQuery:    10,
 		QueryConcurrency:     4,
 		QueryTimeout:         15 * time.Second,
+		DocumentTextDownload: true,
 		HealthCacheTTL:       time.Millisecond,
 		VectorStore:          "postgres",
 		Tracing:              config.TracingConfig{CaptureContent: false},
@@ -761,6 +762,14 @@ func TestGrantsModeEndToEndIsolationCutoverAuditAndRedaction(t *testing.T) {
 	searched := store.auditEvents[len(store.auditEvents)-1]
 	store.mu.Unlock()
 	require.Equal(t, [4]string{grantsOtherA, "document_list", "deny", "metadata_unsupported"}, [4]string{searched.PrincipalID, searched.Action, searched.Outcome, searched.Reason})
+
+	// Stored text is refused and recorded for the owner too, although the setting is on.
+	_, err = ownerAClient.DocumentText(t.Context(), ingA.DocumentID)
+	require.ErrorContains(t, err, "stored text is unavailable with AUTHZ_MODE=grants")
+	store.mu.Lock()
+	refused := store.auditEvents[len(store.auditEvents)-1]
+	store.mu.Unlock()
+	require.Equal(t, [3]string{"file_sign", "deny", "text_unsupported"}, [3]string{refused.Action, refused.Outcome, refused.Reason})
 
 	// Disabled/missing principal receives 403 and fails.
 	store.mu.Lock()
