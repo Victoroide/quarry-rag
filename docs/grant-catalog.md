@@ -124,6 +124,7 @@ GRANT USAGE ON SCHEMA public TO quarry_service, quarry_operator, quarry_auditor;
 GRANT SELECT ON public.schema_migrations TO quarry_service;
 GRANT EXECUTE ON FUNCTION public.vector_bind_legacy(text, text, text),
   public.vector_writer_state() TO quarry_service;
+GRANT SELECT (name, profile) ON public.vector_generations TO quarry_service, quarry_operator;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.documents, public.chunks,
   public.ingest_jobs, public.document_fingerprints TO quarry_service;
 GRANT SELECT, INSERT, UPDATE ON public.document_pdf_extractions TO quarry_service;
@@ -204,7 +205,8 @@ GRANT SELECT (chunk_id, document_id, chunk_index, doc_type, collection, text, ki
 ```
 
 - Apply vector function grants as metadata owner after migrating a new or existing corpus. First startup binds the configured target via the owner-installed initialization function, and subsequent startups validate it. `vector_writer_state()` lets serving transactions participate in freezes.
-- Restrict direct generation table access, freezes, verification approval, and activation to the maintenance login. A non-owner maintenance login running `make reindex` also needs `EXECUTE` on `grant_catalog_document_tenant(uuid, uuid)` plus [vector reindex database privileges](deployment.md#vector-reindex-database-privileges).
+- Restrict freezes, verification approval, activation and all other access to the generation tables to the maintenance login. The serving and operator logins read only `name` and `profile` of `vector_generations`, with a grant [above](#apply-the-schema-and-check-it). A corpus from before 0.10.0 needs it before a server or an operator command can run with [other text settings](deployment.md#documents-stored-before) than the recorded ones.
+- A non-owner maintenance login running `make reindex` also needs `EXECUTE` on `grant_catalog_document_tenant(uuid, uuid)` plus [vector reindex database privileges](deployment.md#vector-reindex-database-privileges).
 - Before starting serving replicas on a promoted pgvector generation, grant the same table privileges on `chunk_vectors_<generation>` as table owner and prepare exact-scope indexes if enabled. Serving validates dimensions and indexes without ownership or schema creation privileges.
 - After renaming a corpus schema, follow the [metadata schema rule](deployment.md#postgresql-metadata-schema); catalog entry points and document cleanup stay with the renamed corpus.
 

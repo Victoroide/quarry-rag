@@ -186,6 +186,9 @@ func (g Generation) validate() error {
 type vectorPin struct {
 	generation  string
 	profileHash string
+	// recordedText is set when the replica runs with other text settings than the
+	// recorded profile names.
+	recordedText string
 }
 
 // SetVectorGeneration names the generation for clients without a serving
@@ -200,6 +203,10 @@ func (c *Client) servingPin() vectorPin {
 	}
 	return vectorPin{generation: LegacyGeneration}
 }
+
+// RecordedTextVersion returns the text settings of the recorded profile if the
+// pinned replica runs with others, and otherwise "".
+func (c *Client) RecordedTextVersion() string { return c.servingPin().recordedText }
 
 type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -518,7 +525,8 @@ const (
 )
 
 // PinVectorGeneration fails closed unless the replica's configured generation
-// is the active one and its target and embedding settings match the record.
+// is the active one and its target and embedding settings match the record. The
+// text settings may differ, because they do not change what a vector means.
 func (c *Client) PinVectorGeneration(ctx context.Context, generation, store, target, host string, configured domain.EmbeddingProfile) error {
 	return c.pinVectorGeneration(ctx, generation, store, target, host, configured, legacyBindAlways)
 }
@@ -559,21 +567,23 @@ WHERE a.attrelid = to_regclass(format('%I.chunk_vectors', current_schema()))
 		}
 	case legacyBindExisting:
 	}
-	profileHash := configured.Hash()
-	if err := checkActiveVectorBinding(ctx, tx, c.prefix, generation, store, target, host, profileHash); err != nil {
+	pin, err := matchActiveVectorBinding(ctx, tx, c.prefix, generation, store, target, host, configured)
+	if err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	c.vectorPin.Store(&vectorPin{generation: generation, profileHash: profileHash})
+	c.vectorPin.Store(&pin)
 	return nil
 }
 
 // GenerationProfileError is an ErrGenerationDrift between the profile recorded for
-// a generation and the configured settings. Both are known only by their hashes.
+// a generation and the configured settings, which are given by their hashes.
 type GenerationProfileError struct {
 	Generation, Recorded, Configured string
+	// Profile is the recorded profile, or nil when the login may not read it.
+	Profile *domain.EmbeddingProfile
 }
 
 func (e *GenerationProfileError) Error() string {
@@ -581,6 +591,55 @@ func (e *GenerationProfileError) Error() string {
 }
 
 func (e *GenerationProfileError) Unwrap() error { return ErrGenerationDrift }
+
+// acceptTextSettings returns the recorded text settings when the active profile
+// differs from configured in nothing else. The caller's transaction holds the lock
+// on the vector state. A login without the right to read the profile gets differs
+// back, because a hash does not tell what is different.
+func acceptTextSettings(ctx context.Context, q queryRower, prefix string, differs *GenerationProfileError, configured domain.EmbeddingProfile) (string, error) {
+	registry := prefix + "vector_generations"
+	// A refused SELECT would end the transaction, so the right is checked first.
+	var readable bool
+	if err := q.QueryRow(ctx, `SELECT has_column_privilege($1::text, 'name', 'SELECT') AND has_column_privilege($1::text, 'profile', 'SELECT')`,
+		registry).Scan(&readable); err != nil {
+		return "", fmt.Errorf("postgres: check the right to read the recorded profile: %w", err)
+	}
+	if !readable {
+		return "", differs
+	}
+	var encoded []byte
+	if err := q.QueryRow(ctx, `SELECT profile FROM `+registry+` WHERE name=$1`, differs.Generation).Scan(&encoded); err != nil {
+		return "", fmt.Errorf("postgres: read the profile of generation %q: %w", differs.Generation, err)
+	}
+	var recorded domain.EmbeddingProfile
+	if err := json.Unmarshal(encoded, &recorded); err != nil {
+		return "", fmt.Errorf("postgres: decode generation %q profile: %w", differs.Generation, err)
+	}
+	if recorded.Hash() != differs.Recorded {
+		return "", fmt.Errorf("%w: the profile of generation %q does not match its recorded hash", ErrGenerationDrift, differs.Generation)
+	}
+	if !recorded.SameEmbeddingSpace(configured) {
+		differs.Profile = &recorded
+		return "", differs
+	}
+	return recorded.ExtractionChunkVersion, nil
+}
+
+// matchActiveVectorBinding returns the pin of a process with the configured
+// settings, or an error unless they match the active binding. Text settings may
+// differ from the recorded ones.
+func matchActiveVectorBinding(ctx context.Context, q queryRower, prefix, generation, store, target, host string, configured domain.EmbeddingProfile) (vectorPin, error) {
+	pin := vectorPin{generation: generation, profileHash: configured.Hash()}
+	err := checkActiveVectorBinding(ctx, q, prefix, generation, store, target, host, pin.profileHash)
+	var differs *GenerationProfileError
+	if errors.As(err, &differs) {
+		// The writer gate compares the pin with the recorded hash in every
+		// transaction. With its own hash the replica could start, but never write.
+		pin.profileHash = differs.Recorded
+		pin.recordedText, err = acceptTextSettings(ctx, q, prefix, differs, configured)
+	}
+	return pin, err
+}
 
 func checkActiveVectorBinding(ctx context.Context, q queryRower, prefix, generation, store, target, host, profileHash string) error {
 	var active, activeHash, recordedStore, recordedTarget, recordedHost string

@@ -168,6 +168,49 @@ func TestSupersededRecoveryRequiresStoppedSender(t *testing.T) {
 	require.NoError(t, pg.WritersOpen(ctx))
 }
 
+// The reservation of a batch follows the same rule as the pin before it.
+func TestSupersededCleanupWithOtherTextSettings(t *testing.T) {
+	_, pg, cfg, host := supersededTestDatabase(t)
+	ctx := t.Context()
+	_, err := pg.RegisterGeneration(ctx, pgstore.Generation{Name: pgstore.LegacyGeneration, Store: "pinecone", Target: "bound",
+		Host: host, Profile: cfg.EmbeddingSettings(), Origin: pgstore.OriginAttested})
+	require.NoError(t, err)
+	doc, revision := uuid.New(), uuid.New()
+	_, err = pg.Pool.Exec(ctx, `INSERT INTO documents(id,content,status) VALUES($1,'published','completed')`, doc)
+	require.NoError(t, err)
+	_, err = pg.Pool.Exec(ctx, `WITH manifest AS (
+		INSERT INTO hosted_vector_manifests(revision_id,document_id,incarnation,attempt,id_prefix,vector_ids,chunk_ids,state)
+		SELECT $2::uuid,id,COALESCE(incarnation,id),1,$2::uuid::text,ARRAY[$2::uuid::text],ARRAY[$2::uuid],'active' FROM documents WHERE id=$1
+		RETURNING revision_id, document_id, incarnation
+	) INSERT INTO hosted_vector_revisions(document_id,incarnation,active_revision_id)
+		SELECT document_id,incarnation,revision_id FROM manifest`, doc, revision)
+	require.NoError(t, err)
+	require.NoError(t, pg.FreezeWriters(ctx, pgstore.LegacyGeneration))
+	_, err = pg.Pool.Exec(ctx, `UPDATE vector_state SET frozen_at=now()-interval '2 minutes'`)
+	require.NoError(t, err)
+	index := &supersededTestIndex{vectors: map[string]*pinecone.Vector{
+		bareTestID: supersededTestVector(t, bareTestID, map[string]any{"doc_id": doc.String()}),
+	}}
+	index.deleteHook = index.deleteVectors
+	index.list = func(context.Context, *pinecone.ListVectorsRequest) (*pinecone.ListVectorsResponse, error) {
+		return supersededTestList("", bareTestID), nil
+	}
+	opts := options{SupersededUnrevisioned: true, Apply: true, Page: 1, Limit: 1, ScanLimit: 1}
+
+	otherModel := *cfg
+	otherModel.OpenAIEmbeddingModel = "text-embedding-3-large"
+	_, err = runSuperseded(ctx, &otherModel, index, pg, host, opts, io.Discard)
+	require.ErrorIs(t, err, pgstore.ErrGenerationDrift)
+	require.Empty(t, index.deleted)
+
+	otherText := *cfg
+	otherText.ChunkTokenSize = 256
+	report, err := runSuperseded(ctx, &otherText, index, pg, host, opts, io.Discard)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Deleted)
+	require.Equal(t, [][]string{{bareTestID}}, index.deleted)
+}
+
 func terminateCleanupFence(t *testing.T, pg *pgstore.Client) {
 	t.Helper()
 	var terminated bool

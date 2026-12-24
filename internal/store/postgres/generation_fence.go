@@ -151,7 +151,7 @@ func (f *GenerationFence) ReserveActiveCleanup(ctx context.Context, epoch time.T
 		return uuid.Nil, fmt.Errorf("postgres: reserve active cleanup: %w", err)
 	}
 	// The UPDATE holds the singleton lock before this binding check.
-	if err := checkActiveVectorBinding(ctx, tx, f.prefix, f.name, "pinecone", target, host, profile.Hash()); err != nil {
+	if _, err := matchActiveVectorBinding(ctx, tx, f.prefix, f.name, "pinecone", target, host, profile); err != nil {
 		return uuid.Nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
