@@ -18,9 +18,9 @@ func openUpload(path string, roots []string) (*os.File, error) {
 		return nil, mcptools.InputError("file path is invalid")
 	}
 	switch strings.ToLower(filepath.Ext(resolved)) {
-	case ".pdf", ".docx", ".doc", ".txt", ".md", ".markdown", ".html", ".htm":
+	case ".pdf", ".docx", ".doc", ".pptx", ".txt", ".md", ".markdown", ".html", ".htm":
 	default:
-		return nil, mcptools.InputError("file extension must be pdf, docx, doc, txt, md, markdown, html or htm")
+		return nil, mcptools.InputError("file extension must be pdf, docx, doc, pptx, txt, md, markdown, html or htm")
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() {

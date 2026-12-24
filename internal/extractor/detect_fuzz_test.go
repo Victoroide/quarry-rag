@@ -34,7 +34,7 @@ func FuzzResolveContext(f *testing.F) {
 		got, err := resolve()
 		if err == nil {
 			switch got {
-			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC:
+			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX:
 			default:
 				t.Fatalf("unsupported successful type %q", got)
 			}

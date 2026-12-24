@@ -50,7 +50,7 @@ func TestConfiguredChunkStageFollowsEachSetting(t *testing.T) {
 func TestChunkStageReadsTablesAndPagesOnlyInText(t *testing.T) {
 	const text = "Article\tAmount\tPrice\nScrew\t\t15\nNut\t1\t2\n\n<ol>\n<li>Step</li>\n</ol>"
 	const shown, extracted = "Article Amount Price Screw | 15 Nut 1 2\n\n1. Step", "Article Amount Price Screw 15 Nut 1 2\n\nStep"
-	for fileType, want := range map[string]string{"": shown, "text": shown, "pdf": extracted, "docx": extracted, "doc": extracted} {
+	for fileType, want := range map[string]string{"": shown, "text": shown, "pdf": extracted, "docx": extracted, "doc": extracted, "pptx": extracted} {
 		for _, boundaries := range []bool{false, true} {
 			ic := NewIngestContext("doc", text, nil)
 			if fileType != "" {

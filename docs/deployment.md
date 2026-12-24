@@ -360,6 +360,7 @@ Old and new replicas can share the database and the job queue while you replace 
 
 - **OCR**: first replace replicas up to 0.5.0 that run without OCR. While PDFs wait for OCR, they can stop ingesting and can fail scans ([Optional PDF OCR](#optional-pdf-ocr)).
 - **New request options**: upgrade the servers before the clients that use them. An older server answers `400` to a JSON field it does not know, such as `include_file_name` (0.5.0). It ignores an unknown query parameter, such as `include_metadata` (0.5.0). With `outdated_extraction` (0.6.0) it therefore lists every document.
+- **PowerPoint files**: upload them after the last old replica has stopped. An old replica answers 422 to a `.pptx` file. If it takes the job of one that a new replica accepted, it cuts the text by the rules of plain text, and the document is [listed as outdated](api.md#extraction-version).
 - **Switch of the index**: finish the upgrade first. With `HOSTED_VECTOR_MANIFEST=true`, a replica up to 0.5.1 that still runs on the old index can drop cleanup records of the new one, and the replaced vectors stay there.
 
 ### What stays the same
