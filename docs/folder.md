@@ -2,7 +2,9 @@
 
 `quarry-folder` keeps the documents that Quarry stores for a folder in step with its files: it uploads new files, replaces changed and moved ones, and deletes the documents of removed files if you allow it. It uses the HTTP API and needs no access to the database.
 
-The program works with one folder and one collection. It does not support `AUTHZ_MODE=grants`, because it needs document IDs of its own choice and document metadata.
+It can also [copy a collection](#copy-a-collection) into a folder and from there into another installation.
+
+`init`, `plan` and `apply` work with one folder and one collection. The program does not support `AUTHZ_MODE=grants`, because it needs document IDs of its own choice and document metadata.
 
 ## Install
 
@@ -166,3 +168,48 @@ Each line names one action, the path and the details. The last line has the coun
 | 0 | No difference is left |
 | 1 | `plan` found differences, or `apply` left errors or documents without a file |
 | 2 | The command could not run, and nothing was changed |
+
+## Copy a Collection
+
+`export` writes every document of a collection into a folder, and `import` stores that folder in another installation under the same IDs:
+
+```sh
+quarry-folder export --collection handbook ./copy
+export QUARRY_URL=quarry.example.internal:8081 QUARRY_SERVICE_TOKEN=other-token
+quarry-folder import ./copy
+```
+
+Use a new folder, not a synchronized one. `--collection ""` stands for the documents without a collection. For a whole installation with its vectors and grants, use a [backup](backup-restore.md).
+
+| Part of the folder | Content |
+|---|---|
+| `files/<document_id>-<name>` | The original file. The name is only a label: characters that a file system may refuse become `_`, and a long name is cut |
+| `files/<document_id>.txt` | The stored text of a document without an original file |
+| `quarry-export.jsonl` | The version, the collection and whether the copy is complete, then a line for each document with its ID, true name, type, metadata, digest and state |
+
+The folder holds everything that the documents say, so protect it like the service. A new folder and its files can be read only by the user who runs the program.
+
+### Export
+
+- **Text needs a setting.** Text that was sent as JSON has no original file, and without `S3_BUCKET` no upload has one. The service returns such text only with [`DOCUMENT_TEXT_DOWNLOAD=true`](configuration.md#authorization-and-tokens). Without it, each of these documents is an error. Turn it off again after the export, because until then every service token can read all text.
+- **Original files come from the bucket.** The program must reach its address. It never sends the service token there and follows no redirect. [`QUARRY_TIMEOUT`](configuration.md#mcp-server-environment) limits each download too.
+- **Run it again** with the address of the source to copy what is new, but not twice at the same time. A file that is there with the right digest is not downloaded again, and metadata is always current. After a stop, the next run continues. A run that finds no document ends with an error and leaves an earlier copy as it is.
+- **No file is deleted.** A deletion in Quarry does not reach the copies. The output names each file whose document is gone as `left`, and you delete it by hand. The new list has no line for it, so its true name, type and metadata are gone, and `import` ignores it. To keep a copy as it is, use another folder for the next one.
+- **Documents that are still being processed** or that failed have a line without a file. The next run copies them once they are completed.
+
+While the service is busy, the program waits and says so.
+
+### Import
+
+- **Only what is missing is sent.** A second import stores nothing twice. A document that is already there keeps its name, type and metadata, and is an error if they differ. Its content is not compared: if a document was stored again under its ID with other content, delete it in the target before the import.
+- **The service reads the files again.** It cuts and embeds them, which costs model calls, and text detection for scanned pages. Its settings and limits apply, such as [`MAX_UPLOAD_BYTES`](configuration.md#environment-variables), and without `S3_BUCKET` it keeps no original files.
+- **Digests are checked.** A file that does not match its line is refused, and so is a link.
+- **An ID in use** by another collection is an error. The import changes no document that it finds.
+- **The time limit** is one hour for sending and processing, or `--time-limit`. Documents left over are errors, and the next import continues.
+- **A synchronized folder** recognizes its documents at the new installation, because `folder_sync` is part of the metadata.
+
+Whoever can write to the folder decides what the import stores and in which collection. Import only a copy that you trust, and name the collection with `--collection` when others can write to the folder. The import then stops at a copy of another collection.
+
+These are not kept: times, incarnations, grants, chunks and vectors. A file that was exported as text is imported as text. It loses its file name and its page and slide numbers, and only the metadata field `source_file` still has the name.
+
+For both commands, exit status 0 means that every document is there, 1 that some are missing or the run ended early, and 2 that the command could not run.

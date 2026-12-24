@@ -1,6 +1,6 @@
 # Backup and Restore
 
-PostgreSQL and the stored original files are the record. Back up both, together with the settings of the deployment. Vectors are computed from the text in PostgreSQL. In an outage, go to [Restore](#restore).
+PostgreSQL and the stored original files are the record. Back up both, together with the settings of the deployment. Vectors are computed from the text in PostgreSQL. In an outage, go to [Restore](#restore). To take a single collection to another installation, [export and import it](folder.md#copy-a-collection), which needs neither the database nor the bucket.
 
 ## What to Back Up
 
