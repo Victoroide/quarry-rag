@@ -34,6 +34,15 @@ type LayoutSection struct {
 	Text    string `json:"text"`
 }
 
+// LayoutSections returns the sections of all pages in reading order.
+func LayoutSections(pages []PDFPageResult) []LayoutSection {
+	var sections []LayoutSection
+	for _, page := range pages {
+		sections = append(sections, page.Sections...)
+	}
+	return sections
+}
+
 // PDFExtraction is the accepted page manifest and versioned selection policy.
 type PDFExtraction struct {
 	Profile     string

@@ -833,7 +833,7 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 	case job.PDF != nil && job.PDF.Coverage == domain.PDFPartial && len(ic.RawText) < domain.MinPDFTextBytes:
 		return domain.Permanent(ocr.ErrNoText)
 	case job.PDF != nil && job.PDF.Profile == domain.LayoutPDFProfile && len(job.PDF.PageResults) > 0:
-		ic.LayoutSections = layoutSectionsFromResults(job.PDF.PageResults)
+		ic.LayoutSections = domain.LayoutSections(job.PDF.PageResults)
 	case job.Document.TextSource == "ocr_pending":
 		if extractErr := w.extractText(ctx, held, job, ic); extractErr != nil {
 			return extractErr

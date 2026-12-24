@@ -87,14 +87,6 @@ func (w *Worker) extractPDFText(ctx context.Context, job domain.Job, ic *pipelin
 	return nil
 }
 
-func layoutSectionsFromResults(pages []domain.PDFPageResult) []domain.LayoutSection {
-	var sections []domain.LayoutSection
-	for _, page := range pages {
-		sections = append(sections, page.Sections...)
-	}
-	return sections
-}
-
 func mergeLayoutPages(pages domain.PDFPages, analyzed ocr.LayoutResults) (domain.PDFResult, []domain.LayoutSection, error) {
 	result := domain.PDFResult{Coverage: domain.PDFComplete, Pages: make([]domain.PDFPageResult, 0, len(pages))}
 	if analyzed.Partial {
