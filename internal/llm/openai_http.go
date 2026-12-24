@@ -19,6 +19,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 	"github.com/Victoroide/quarry-rag/internal/httppool"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/outage"
 )
 
 const maxOpenAIResponseBytes = 4 << 20
@@ -96,11 +97,11 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, openAIFailureKind(ErrConnectionFailed, transportFailureText(err))
+		return nil, outage.Keep(openAIFailureKind(ErrConnectionFailed, transportFailureText(err)), err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer func() { _ = response.Body.Close() }()
-		err := openAIStatusError(ctx, response, embeddingErrors)
+		err := outage.KeepStatus(openAIStatusError(ctx, response, embeddingErrors), response.StatusCode)
 		if domain.StatusRejected(response.StatusCode) {
 			switch path {
 			case "/chat/completions", RerankPath:
@@ -245,7 +246,7 @@ func (c *OpenAIHTTPClient) decode(ctx context.Context, path string, payload, res
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return openAIFailureKind(ErrConnectionFailed, "openai: response read failed")
+		return outage.Keep(openAIFailureKind(ErrConnectionFailed, "openai: response read failed"), err)
 	}
 	if len(body) > maxOpenAIResponseBytes {
 		return openAIFailureKind(ErrDamagedResponse, "openai: response exceeds size limit")

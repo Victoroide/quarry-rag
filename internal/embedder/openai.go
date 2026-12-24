@@ -13,6 +13,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/outage"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -47,6 +48,7 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) (_ []float32, c
 		return nil, err
 	}
 	defer e.sem.Release(1)
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 	if _, err := e.profile.Check(ctx, text); err != nil {
@@ -67,7 +69,7 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) (_ []float32, c
 		Usage llm.InputUsage `json:"usage"`
 	}
 	if err := e.http.DecodeEmbedding(ctx, request, &response, e.profile != nil); err != nil {
-		return nil, err
+		return nil, outage.Unanswered(caller, err)
 	}
 	call.Tokens(response.Usage.Tokens(), 0)
 	if len(response.Data) != 1 || response.Data[0].Index != 0 {
