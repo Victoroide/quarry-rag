@@ -6,7 +6,8 @@ import (
 )
 
 const (
-	// LayoutPagesKey is the chunk metadata key recording one-based PDF page numbers.
+	// LayoutPagesKey is the chunk metadata key recording one-based numbers of PDF pages or
+	// slides.
 	LayoutPagesKey = "pages"
 	// LayoutTableIDsKey is the chunk metadata key recording document-scoped table IDs.
 	LayoutTableIDsKey = "table_ids"

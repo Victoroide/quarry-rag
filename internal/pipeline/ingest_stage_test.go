@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,21 @@ func TestPersistLabelsOwnedChunksWithTheirTenant(t *testing.T) {
 		if labeled {
 			require.Equal(t, tenant, label)
 		}
+	}
+}
+
+// The second slide is hidden, so its place in the text is empty.
+func TestChunkStageNamesTheSlides(t *testing.T) {
+	kind, text := "pptx", strings.Join([]string{"First slide", "", "Third\nslide", strings.Repeat("Fourth slide. ", 120)}, domain.SlideBreak)
+	for _, boundaries := range []bool{false, true} {
+		ic := NewIngestContext("deck", text, nil)
+		ic.FileType = &kind
+		require.NoError(t, NewChunkStage(chunker.NewChunker(512, 64)).WithSourceLineBoundaries(boundaries).Run(t.Context(), ic))
+		require.Len(t, ic.Chunks, 2)
+		require.Equal(t, "First slide\n\nThird slide", ic.Chunks[0].Text)
+		require.Equal(t, []int{1, 3}, ic.Chunks[0].Metadata["pages"])
+		require.Equal(t, []int{4}, ic.Chunks[1].Metadata["pages"])
+		require.Equal(t, boundaries, ic.Chunks[0].SourceLineBoundaries != nil)
 	}
 }
 

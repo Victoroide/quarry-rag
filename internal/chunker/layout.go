@@ -60,15 +60,15 @@ func buildLayoutSectionSpans(ctx context.Context, sections []domain.LayoutSectio
 // ChunkLayout splits ordered layout sections into chunks and records the
 // document-scoped page, table, and logical row provenance covered by each chunk.
 func (c *Chunker) ChunkLayout(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
-	return c.chunkLayout(ctx, docID, sections, profile, false)
+	return c.chunkSections(ctx, docID, sections, profile, layoutChunkVersion, false)
 }
 
 // ChunkLayoutWithLineBoundaries also records retained source separators.
 func (c *Chunker) ChunkLayoutWithLineBoundaries(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
-	return c.chunkLayout(ctx, docID, sections, profile, true)
+	return c.chunkSections(ctx, docID, sections, profile, layoutChunkVersion, true)
 }
 
-func (c *Chunker) chunkLayout(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile, capture bool) ([]domain.Chunk, error) {
+func (c *Chunker) chunkSections(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile, version string, capture bool) ([]domain.Chunk, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func (c *Chunker) chunkLayout(ctx context.Context, docID domain.DocumentID, sect
 	if joined == "" {
 		return nil, nil
 	}
-	chunks, spans, err := c.chunkNormalized(ctx, docID, joined, profile, layoutChunkVersion, marks)
+	chunks, spans, err := c.chunkNormalized(ctx, docID, joined, profile, version, marks)
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package extractor_test
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -51,7 +52,7 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 					`<m:den><m:r><m:t>2a</m:t></m:r></m:den></m:f><m:r><m:t>y</m:t></m:r><m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>27</m:t></m:r></m:e></m:rad></m:oMath></w:p>`), " ", ` xmlns:m="`+wordprocessingml.Math+`" `, 1),
 		})},
 		extractor.FileTypeDOC:  {},
-		extractor.FileTypePPTX: {"deck": rulesDeck(t)},
+		extractor.FileTypePPTX: {"deck": rulesDeck(t), "slides": rulesSlides(t)},
 	}
 	testdata := os.DirFS("testdata")
 	for ft, pattern := range map[extractor.FileType][]string{
@@ -123,6 +124,16 @@ func rulesDeck(t *testing.T) []byte {
 	testutil.HidePPTXSlide(parts, 1)
 	testutil.AddPPTXNotes(parts, 2, "Say that the gates open earlier in summer.")
 	return docxtest.Package(t, parts)
+}
+
+// rulesSlides has more text than fits into the chunk of a group of slides.
+func rulesSlides(t *testing.T) []byte {
+	trees := make([]string, 0, 12)
+	for number := range 12 {
+		trees = append(trees, testutil.PPTXTitle(fmt.Sprintf("Gate %d", number+1))+
+			testutil.PPTXBox(strings.Repeat(fmt.Sprintf("The gate %d opens at six and closes at nine. ", number+1), 1+number%4)))
+	}
+	return testutil.PPTXPackage(t, trees...)
 }
 
 func TestRulesVersionOfOtherTypesIsThatOfText(t *testing.T) {

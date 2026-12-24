@@ -11,6 +11,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -172,6 +173,16 @@ func (c *Client) LoadDocumentSnapshotBounded(ctx context.Context, id string, max
 		if err = chunker.AttachLayoutProvenanceToChunks(ctx, snapshot.Chunks, domain.LayoutSections(pages)); err != nil {
 			return nil, fmt.Errorf("postgres: attach layout provenance of document %s: %w", id, err)
 		}
+	}
+	var slides string
+	switch err = tx.QueryRow(ctx, `SELECT content FROM documents WHERE id = $1::uuid AND file_type = $2`, id, string(extractor.FileTypePPTX)).Scan(&slides); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return &snapshot, nil
+	case err != nil:
+		return nil, fmt.Errorf("postgres: load the slides of document %s: %w", id, err)
+	}
+	if err = chunker.AttachSlidePages(ctx, snapshot.Chunks, slides); err != nil {
+		return nil, fmt.Errorf("postgres: attach the slides of document %s: %w", id, err)
 	}
 	return &snapshot, nil
 }
