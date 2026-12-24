@@ -4,6 +4,29 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
+### Added
+
+- The local Compose stack can start its own model server on Linux: `--profile models` adds Ollama 0.40.25, which downloads the two models of the guide once into a volume and publishes no port. `QUARRY_IMAGE` runs a published image without compiling. The deployment guide describes the path from the checkout to a cited answer, and Ollama on the same Linux host listening only on the Docker bridge address. Without the new settings the stack is unchanged.
+- `.csv` and `.tsv` files are read as [tables](docs/api.md#csv-and-tsv-files), also by the MCP tool and `quarry-folder`. Every chunk holds whole rows with the name of its column in front of every cell, so a question about a value in a row finds both. A table needs about twice as many chunks and embedding calls as before. Until now the lines were joined into one text and cut between words, and only the first chunk had the names.
+- A table that cannot be read without a guess is refused with the new code `invalid_table`, also one with a row of another length than the names, because its cells would stand under wrong names. The message names the line or says what to change. A first line such as `sep=;` names the separator.
+- `quarry-folder export` copies a table without its original file as a file, and `import` stores it as a table again.
+- Text files in Windows-1252 can be uploaded without a conversion: `encoding=windows-1252` [names their encoding](docs/api.md#text-encoding) for plain text, Markdown, CSV and TSV files. The Go client has it as `FileUpload.Encoding` and the tool `quarry_ingest_file` as `encoding`. The service never guesses an encoding, and without the name nothing changes.
+- `text_encoding` in the settings file of `quarry-folder` names the encoding of all text files that are not valid UTF-8. `plan` and `apply` count these files. Update the program on every machine before you add the setting, because an older one refuses the file.
+- `quarry-folder export` records the encoding of original files in Windows-1252, and `import` names it to the other service.
+
+### Changed
+
+- The next `quarry-folder apply` also uploads the `.csv` and `.tsv` files of a folder. The program skipped them before. Update the service first: an older one stores them as plain text until the first `apply` after its update. A file that the service refuses is an error of every run, which then ends with 1.
+- Stored files of these types stay as they are and are [listed as outdated](docs/api.md#extraction-version). A new cut does not help them: upload them again under a new ID and delete the old document. `file_type` is then `csv`.
+- Some `.csv` files that were accepted as plain text are now refused, for example one with an open quote, a row of another length, or names and no row.
+- A query parameter named `encoding` on an upload returns 400, like those of the other form fields.
+
+### Fixed
+
+- A deleted document no longer leaves text in a PostgreSQL table that `make reindex` is filling. This could happen when the document was changed or its ID used again at the same time. No search found the text, but a dump that contains it does not restore. When all servers are upgraded and no `make reindex` runs, count and delete such rows with the statements in the backup guide.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added
