@@ -103,6 +103,16 @@ func TestOwnedAcceptanceNeedsOnlyTheDocumentedFunctionPrivileges(t *testing.T) {
 	var status string
 	require.NoError(t, admin.Pool.QueryRow(t.Context(), `SELECT status FROM documents WHERE id=$1`, string(exhausted.Document.ID)).Scan(&status))
 	require.Equal(t, "failed", status)
+
+	// Without that privilege, an assigned document must not keep the documents behind it waiting.
+	require.Equal(t, domain.AcceptAccepted, f.accept(t, ownedRequest(f.owner, "", "refused tenant")).Outcome)
+	behind := jobsAccept(t, admin, "behind the refused document")
+	_, err = service.ClaimJob(t.Context(), "worker", time.Minute, 5)
+	requireSQLState(t, err, "42501")
+	job, err = service.ClaimJob(t.Context(), "worker", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, behind, job.Document.ID)
 }
 
 func TestHostedBackfillOperatorRolesAndUpgrade(t *testing.T) {

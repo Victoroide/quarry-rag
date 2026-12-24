@@ -114,7 +114,7 @@ func (c *Client) LoadHostedDocument(ctx context.Context, id string) (*HostedDocu
 	}
 	if assigned {
 		// Only an assigned document needs the catalog, so other logins need no right on it.
-		if doc.Tenant, err = c.documentTenant(ctx, id, stored.Incarnation); err != nil || doc.Tenant == "" {
+		if doc.Tenant, err = documentTenant(ctx, c.Pool, id, stored.Incarnation); err != nil || doc.Tenant == "" {
 			return nil, err
 		}
 	}

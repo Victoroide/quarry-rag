@@ -731,9 +731,27 @@ func (c *Client) claimJobRow(ctx context.Context, owner string, maxAttempts int,
 		var fingerprint, profile *string
 		var coverage *domain.PDFCoverage
 		var assigned bool
-		err := c.claimJobLease(ctx, statement, args, func(row pgx.Row) error {
-			return row.Scan(append([]any{&id, &j.Attempts, &j.Document.Content, &metadata, &j.Document.FileName, &j.Document.FileType,
+		var refused error
+		err := c.claimJobLease(ctx, statement, args, func(tx pgx.Tx, row pgx.Row) error {
+			scanErr := row.Scan(append([]any{&id, &j.Attempts, &j.Document.Content, &metadata, &j.Document.FileName, &j.Document.FileType,
 				&j.Document.S3Key, &j.DocType, &fingerprint, &j.Collection, &j.Document.TextSource, &j.Incarnation, &j.LeaseToken, &j.ScopedVectors, &profile, &coverage, &manifest, &pageResults, &assigned}, extra...)...)
+			if scanErr != nil || !assigned || j.Attempts > maxAttempts {
+				return scanErr
+			}
+			// Only an assigned document needs the catalog, so service-mode logins need no catalog privilege. A claim that
+			// is cut here leaves no lease.
+			tenantErr := inCatalogSavepoint(ctx, tx, func() (err error) {
+				j.Tenant, err = documentTenant(ctx, tx, id, j.Incarnation)
+				return err
+			})
+			var pgErr *pgconn.PgError
+			if errors.As(tenantErr, &pgErr) {
+				// PostgreSQL can refuse this each time, for example without the privilege. The claim then counts as an
+				// attempt, because the same document would otherwise come first in every claim.
+				refused = tenantErr
+				return nil
+			}
+			return tenantErr
 		})
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, domain.ErrWritersFrozen) {
 			return nil, nil
@@ -752,17 +770,12 @@ func (c *Client) claimJobRow(ctx context.Context, owner string, maxAttempts int,
 			}
 			continue
 		}
-		if assigned {
-			// Only an assigned document needs the catalog, so service-mode logins need no catalog privilege.
-			tenant, tenantErr := c.documentTenant(ctx, id, j.Incarnation)
-			if tenantErr != nil {
-				return nil, tenantErr
-			}
-			if tenant == "" {
-				// Deletion removed the ownership with the document, and the job went with it.
-				continue
-			}
-			j.Tenant = tenant
+		if refused != nil {
+			return nil, refused
+		}
+		if assigned && j.Tenant == "" {
+			// No owner is recorded for this incarnation, so no tenant can limit its vectors.
+			continue
 		}
 		if fingerprint != nil {
 			j.Document.Fingerprint = *fingerprint
@@ -808,7 +821,7 @@ func lockClaimedJob(ctx context.Context, tx pgx.Tx, j domain.Job) (bool, error) 
 
 // claimJobLease runs the claim statement in a transaction that holds the
 // writer gate until the lease commits.
-func (c *Client) claimJobLease(ctx context.Context, statement string, args []any, scan func(pgx.Row) error) error {
+func (c *Client) claimJobLease(ctx context.Context, statement string, args []any, scan func(pgx.Tx, pgx.Row) error) error {
 	tx, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -817,7 +830,7 @@ func (c *Client) claimJobLease(ctx context.Context, statement string, args []any
 	if gateErr := c.gateWriter(ctx, tx); gateErr != nil {
 		return gateErr
 	}
-	if scanErr := scan(tx.QueryRow(ctx, statement, args...)); scanErr != nil {
+	if scanErr := scan(tx, tx.QueryRow(ctx, statement, args...)); scanErr != nil {
 		return scanErr
 	}
 	return tx.Commit(ctx)
