@@ -1,0 +1,33 @@
+# Mean seconds of the slow packages in hosted runs, for test-shard.sh: with race
+# detection and the databases, and in the test stage of the image. "-" leaves a
+# package out: the store tests have race jobs of their own.
+# package race image
+.github/scripts/testreport 28 39
+cmd/quarry-folder 14 7
+cmd/quarry-mcp 15 8
+cmd/server 46 28
+internal/api 92 11
+internal/api/handler 122 136
+internal/api/middleware 20 22
+internal/chunker 138 172
+internal/cleanup 14 1
+internal/config 9 11
+internal/embedder 40 46
+internal/extractor 235 280
+internal/llm 38 45
+internal/mcphttp 15 18
+internal/mcptools 8 11
+internal/ocr 19 19
+internal/pipeline 118 134
+internal/store/pinecone 56 42
+internal/store/postgres - 32
+internal/textutil 8 10
+internal/worker 35 40
+scripts/fuzz 16 13
+scripts/postgres-durability 32 13
+scripts/reconcile 54 9
+scripts/recut 75 6
+scripts/reindex 249 43
+scripts/simulate 15 8
+test/integration 153 2
+test/unit 114 81

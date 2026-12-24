@@ -362,8 +362,8 @@ func runTestBinary(ctx context.Context, executable, shard string, args []string)
 
 // TestWorkflowShardsTheStoreTests keeps the CI race jobs a complete partition
 // of this package's tests: every job that sets the shard variable names one
-// shard of one count, each shard is run once, the module job holds one of them,
-// and the required race check waits for all of them.
+// shard of one count, each shard is run once, and the required race check waits
+// for all of them. The module shards leave this package out.
 func TestWorkflowShardsTheStoreTests(t *testing.T) {
 	type step struct {
 		Env map[string]string `yaml:"env"`
@@ -396,7 +396,6 @@ func TestWorkflowShardsTheStoreTests(t *testing.T) {
 		}
 	}
 	slices.Sort(sharded)
-	require.Contains(t, sharded, "test", "the module race job must set the shard variable or it would run the whole package again")
 
 	var count uint32
 	var indices []uint32
@@ -436,11 +435,7 @@ func TestWorkflowShardsTheStoreTests(t *testing.T) {
 				packages = append(packages, field)
 			}
 		}
-		if id == "test" {
-			require.Contains(t, packages, "./...", "the module job must keep running every package")
-		} else {
-			require.Equal(t, []string{"./internal/store/postgres"}, packages, "job %s must run only the store package", id)
-		}
+		require.Equal(t, []string{"./internal/store/postgres"}, packages, "job %s must run only the store package", id)
 	}
 
 	var required []string

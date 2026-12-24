@@ -122,10 +122,10 @@ Locally, pick an explicit `-parallel` that fits the smaller server's capacity af
 QUARRY_TEST_SHARED_DB_PARALLEL=1 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
 ```
 
-`QUARRY_TEST_POSTGRES_STORE_SHARD=<index>/<count>` runs one of `count` disjoint shards chosen by hashing top-level test names, matching CI race jobs. Runs specifying `-run`, `-skip`, `-list`, `-bench` or `-fuzz` keep their own selection so subprocess `-run` invocations reach their target. Values outside `1/1` to `999/999` or with `<index>` above `<count>` exit with status `2` before any test runs. To reproduce the second CI shard:
+`QUARRY_TEST_POSTGRES_STORE_SHARD=<index>/<count>` runs one of `count` disjoint shards chosen by hashing top-level test names, matching CI race jobs. Runs specifying `-run`, `-skip`, `-list`, `-bench` or `-fuzz` keep their own selection so subprocess `-run` invocations reach their target. Values outside `1/1` to `999/999` or with `<index>` above `<count>` exit with status `2` before any test runs. To reproduce the second CI shard of the store tests:
 
 ```sh
-QUARRY_TEST_SHARED_DB_PARALLEL=1 QUARRY_TEST_POSTGRES_STORE_SHARD=2/3 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
+QUARRY_TEST_SHARED_DB_PARALLEL=1 QUARRY_TEST_POSTGRES_STORE_SHARD=2/4 go test -race -count=1 -parallel=2 ./internal/store/postgres/...
 ```
 
 #### Grants-mode router and MCP integration
@@ -234,7 +234,7 @@ Failing inputs save under the package's `testdata/fuzz/<Target>/` directory. `ma
 
 | Workflow | Trigger | Checks |
 |---|---|---|
-| [CI](../.github/workflows/ci.yml) | Pushes to `main` and `release/*`, and pull requests | Lint and extraction sandbox; race jobs (module and two store shards); service and runtime image; Docker stages; reachable vulnerabilities; vector diagrams. |
+| [CI](../.github/workflows/ci.yml) | Pushes to `main` and `release/*`, and pull requests | Lint and extraction sandbox; race jobs (module and store shards); service and runtime image; Docker stages; reachable vulnerabilities; vector diagrams. |
 | [CodeQL](../.github/workflows/codeql.yml) | Pushes to `main` and `release/*`, pull requests targeting them, daily at 04:31 UTC | Analyze Go in root and nested modules (for example `tools/diagrams`); a unit test fails if a nested module lacks a build step. |
 | [Database fixtures](../.github/workflows/fixtures.yml) | Weekly and manual dispatch | Run representative PostgreSQL and pgvector tests with disposable containers, shuffled, in separate invocations. |
 | [Dependency review](../.github/workflows/dependency-review.yml) | Pull requests | Review dependency changes; reject vulnerabilities of high severity or above. |
@@ -254,17 +254,18 @@ The `Test programs` jobs run the tests of the Go client, `quarry-folder` and `qu
 
 ### Race Jobs
 
-Three race jobs share one service definition and setup steps: the module job runs `go test -race -count=1 -parallel=4 -timeout=10m -json ./...`, and two shard jobs run `./internal/store/postgres` with the same flags. Each of the three jobs sets `QUARRY_TEST_POSTGRES_STORE_SHARD` to `1/3` (module job), `2/3` or `3/3`, so every other package runs once in the module job and the PostgreSQL store tests run once across the three.
+The race jobs share one service definition and setup steps, and run `go test -race -count=1 -parallel=4 -timeout=10m -json` on one shard each. The module shards set `MODULE_SHARD` and run every package but `./internal/store/postgres`, whose tests the store shards divide by `QUARRY_TEST_POSTGRES_STORE_SHARD`.
 
-- **Required gate**: `Test with race detection` waits for all three jobs and runs even if one fails or is canceled. It passes only when all three succeed.
+- **Packages of a shard**: `.github/scripts/test-shard.sh` gives each package to the shard with the least work, by the seconds in `.github/scripts/test-seconds.txt`. A package without a row counts as short, so a new one has a shard without any change. A unit test runs the script for every shard and fails if a package is in none or in two. When one shard takes much longer than the others, update the seconds from the job logs.
+- **Required gate**: `Test with race detection` waits for all race jobs and runs even if one fails or is canceled. It passes only when all succeed.
 - **Database services**: Each job enables shared-service parallelism against its own PostgreSQL and pgvector services pinned to `pgtest`'s images. Because databases are discarded, servers run with `fsync`, `synchronous_commit` and `full_page_writes` off (verified before tests run). `pgtest` default containers already disable `fsync`; crash-durability tests start explicit servers via `pgtest.StartReplication` or `pgtest.StartIsolated`.
 - **Time limits and CPU**: The `-timeout` above limits each test binary, including each store shard; the workflow limits each race job to 20 minutes including setup, compilation, tests and reporting. Measure headroom against the per-binary limit from the `internal/store/postgres` elapsed time in each job's race summary. Each job's first step, `Name the runner CPU`, prints a `cpu:` line (`cpu: unknown` if unnamed) to match timings to runner class.
-- **Adding a shard**: Add a job reusing the shard services and steps, update the total in every job's `QUARRY_TEST_POSTGRES_STORE_SHARD`, and add it to the required check's `needs` and result checks. Workflow tests fail until all agree.
-- **Caches**: Module cache and race build objects restore under separate keys; only pushes to `main` save them, so pull requests build cold on a miss.
+- **Adding a shard**: Add a job reusing the services and steps of the module or store shards, update the total in the variable of each of them, and add it to the required check's `needs` and result checks. Workflow tests fail until all agree.
+- **Caches**: Module cache and race build objects restore under separate keys; only pushes to `main` save them, so pull requests build cold on a miss. All race jobs restore the same two entries. The first module shard saves them after it has compiled the dependencies of every package.
 
 ### Test Reporter
 
-A separate step tests `.github/scripts/testreport` with race detection before the module job builds it, and runs `BenchmarkDiagnosticSpillPeakRSS` once:
+A separate step tests `.github/scripts/testreport` with race detection before the first module shard builds it, and runs `BenchmarkDiagnosticSpillPeakRSS` once:
 
 - **Memory benchmark**: Fails if peak RSS (`KiB_RSS_*`, read from the reporter's `/proc/self/status` `VmHWM` excluding the benchmark parent) for a 128 MiB stream exceeds a 16 MiB stream by more than 32 MiB. Also reports GC-off allocations taken in a separate reporter process (`KiB_alloc_16MiB`, `KiB_alloc_128MiB`, `KiB_alloc_delta`), which vary by tens of kilobytes and serve as the comparison metric for memory changes.
 - **Job failures and cache detection**: Fails when any package does not build, fails, has no result or reuses a cached result. Cached results are detected only when a passing package's immediately preceding untyped output ends with a complete Go cache summary line naming that package (which may span output events).

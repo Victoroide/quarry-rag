@@ -38,12 +38,12 @@ jobs:
           args: --timeout=5m --config=.golangci.yml ./... ./.github/scripts/testreport
 
   test:
-    name: Test the module with race detection
+    name: Test the module shard 1 with race detection
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CGO_ENABLED: "1"
-      QUARRY_TEST_POSTGRES_STORE_SHARD: 1/3
+      MODULE_SHARD: 1/3
     # The services hold only databases created and dropped by each race job, so they run without crash durability.
     services: &race-services
       postgres:
@@ -149,7 +149,8 @@ jobs:
       - &race-build-report
         name: Build the report tool
         run: go build -o "$RUNNER_TEMP/testreport" ./.github/scripts/testreport
-      - name: Run unit and integration tests
+      - &race-module-suite
+        name: Run unit and integration tests
         shell: bash
         env: &race-suite-env
           QUARRY_TEST_POSTGRES_ADMIN_DSN: postgres://rag:rag@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
@@ -158,8 +159,9 @@ jobs:
           MODULE_CACHE: ${{ steps.modules.outputs.cache-hit == 'true' && 'exact hit' || steps.modules.outputs.cache-matched-key != '' && 'restored from an earlier key' || 'miss' }}
           BUILD_CACHE: ${{ steps.build.outputs.cache-hit == 'true' && 'exact hit' || steps.build.outputs.cache-matched-key != '' && 'restored from an earlier key' || 'miss' }}
         run: |
-          mapfile -t packages < <(go list ./...)
-          go test -race -count=1 -parallel=4 -timeout=10m -json ./... |
+          sh .github/scripts/test-shard.sh race "$MODULE_SHARD" ./... > "$RUNNER_TEMP/packages"
+          mapfile -t packages < "$RUNNER_TEMP/packages"
+          go test -race -count=1 -parallel=4 -timeout=10m -json "${packages[@]}" |
             "$RUNNER_TEMP/testreport" -diagnostic-spill -module-cache "$MODULE_CACHE" -build-cache "$BUILD_CACHE" "${packages[@]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Save Go modules
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.modules.outputs.cache-hit != 'true'
@@ -167,6 +169,11 @@ jobs:
         with:
           path: ${{ steps.go.outputs.modules }}
           key: ${{ steps.modules.outputs.cache-primary-key }}
+      # This shard compiles only its own packages. The saved objects serve every
+      # race job, so they hold the dependencies of all packages.
+      - name: Compile the dependencies of every package
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build.outputs.cache-hit != 'true'
+        run: go vet -race ./... ./.github/scripts/testreport
       - name: Save race build objects
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -174,13 +181,42 @@ jobs:
           path: ${{ env.GOCACHE }}
           key: ${{ steps.build.outputs.cache-primary-key }}
 
-  store-shard-2:
-    name: Test the PostgreSQL store shard 2 with race detection
+  module-shard-2:
+    name: Test the module shard 2 with race detection
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CGO_ENABLED: "1"
-      QUARRY_TEST_POSTGRES_STORE_SHARD: 2/3
+      MODULE_SHARD: 2/3
+    services: *race-services
+    steps: &module-shard-steps
+      - *race-runner-cpu
+      - *race-checkout
+      - *race-setup-go
+      - *race-go-caches
+      - *race-restore-modules
+      - *race-restore-build
+      - *race-check-services
+      - *race-build-report
+      - *race-module-suite
+
+  module-shard-3:
+    name: Test the module shard 3 with race detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      MODULE_SHARD: 3/3
+    services: *race-services
+    steps: *module-shard-steps
+
+  store-shard-1:
+    name: Test the PostgreSQL store shard 1 with race detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      QUARRY_TEST_POSTGRES_STORE_SHARD: 1/4
     services: *race-services
     steps: &store-shard-steps
       - *race-runner-cpu
@@ -199,20 +235,40 @@ jobs:
           go test -race -count=1 -parallel=4 -timeout=10m -json ./internal/store/postgres |
             "$RUNNER_TEMP/testreport" -diagnostic-spill -module-cache "$MODULE_CACHE" -build-cache "$BUILD_CACHE" "${packages[@]}" >> "$GITHUB_STEP_SUMMARY"
 
+  store-shard-2:
+    name: Test the PostgreSQL store shard 2 with race detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      QUARRY_TEST_POSTGRES_STORE_SHARD: 2/4
+    services: *race-services
+    steps: *store-shard-steps
+
   store-shard-3:
     name: Test the PostgreSQL store shard 3 with race detection
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CGO_ENABLED: "1"
-      QUARRY_TEST_POSTGRES_STORE_SHARD: 3/3
+      QUARRY_TEST_POSTGRES_STORE_SHARD: 3/4
+    services: *race-services
+    steps: *store-shard-steps
+
+  store-shard-4:
+    name: Test the PostgreSQL store shard 4 with race detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      QUARRY_TEST_POSTGRES_STORE_SHARD: 4/4
     services: *race-services
     steps: *store-shard-steps
 
   race:
     name: Test with race detection
     if: ${{ always() }}
-    needs: [test, store-shard-2, store-shard-3]
+    needs: [test, module-shard-2, module-shard-3, store-shard-1, store-shard-2, store-shard-3, store-shard-4]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -220,15 +276,27 @@ jobs:
         shell: bash
         env:
           TEST_RESULT: ${{ needs.test.result }}
+          MODULE_SHARD_2_RESULT: ${{ needs.module-shard-2.result }}
+          MODULE_SHARD_3_RESULT: ${{ needs.module-shard-3.result }}
+          STORE_SHARD_1_RESULT: ${{ needs.store-shard-1.result }}
           STORE_SHARD_2_RESULT: ${{ needs.store-shard-2.result }}
           STORE_SHARD_3_RESULT: ${{ needs.store-shard-3.result }}
+          STORE_SHARD_4_RESULT: ${{ needs.store-shard-4.result }}
         run: |
           echo "test: $TEST_RESULT"
+          echo "module-shard-2: $MODULE_SHARD_2_RESULT"
+          echo "module-shard-3: $MODULE_SHARD_3_RESULT"
+          echo "store-shard-1: $STORE_SHARD_1_RESULT"
           echo "store-shard-2: $STORE_SHARD_2_RESULT"
           echo "store-shard-3: $STORE_SHARD_3_RESULT"
+          echo "store-shard-4: $STORE_SHARD_4_RESULT"
           test "$TEST_RESULT" = success
+          test "$MODULE_SHARD_2_RESULT" = success
+          test "$MODULE_SHARD_3_RESULT" = success
+          test "$STORE_SHARD_1_RESULT" = success
           test "$STORE_SHARD_2_RESULT" = success
           test "$STORE_SHARD_3_RESULT" = success
+          test "$STORE_SHARD_4_RESULT" = success
 
   pgvector-oldest:
     name: Test the vector store on pgvector 0.8
