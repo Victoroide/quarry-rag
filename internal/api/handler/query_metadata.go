@@ -25,6 +25,8 @@ type metadataFilter []domain.MetadataCondition
 // metadataFilterDigits refuses a number whose digits were not all kept.
 var metadataFilterDigits = fmt.Sprintf("filter_metadata has a number with more than %d digits in a row", maxConditionDigits)
 
+const filterGrantsMessage = "filter_metadata is unavailable with AUTHZ_MODE=grants"
+
 // tooManyConditions stands for a list with more conditions than a query can have.
 var tooManyConditions = []byte("[" + strings.Repeat("0,", domain.MaxMetadataConditions) + "0]")
 
@@ -153,7 +155,7 @@ func refuseMetadataFilter(ctx context.Context, w http.ResponseWriter, grants boo
 	switch {
 	case grants:
 		recordSecurityAuditBestEffort(ctx, audit, subject, nil, "query", "deny", "metadata_unsupported", "", "")
-		writeJSONError(ctx, w, http.StatusBadRequest, "validation", "filter_metadata is unavailable with AUTHZ_MODE=grants")
+		writeJSONError(ctx, w, http.StatusBadRequest, "validation", filterGrantsMessage)
 	case pool == nil || !ret.SupportsDocumentFilter():
 		writeJSONError(ctx, w, http.StatusServiceUnavailable, "unavailable", "metadata filters are unavailable")
 	default:

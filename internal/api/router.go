@@ -153,13 +153,16 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	statusOpts := []handler.DocumentStatusOption{handler.WithStatusMaxAttempts(deps.Config.IngestMaxAttempts)}
 	var fileOpts []handler.FileOption
 	var changeOpts []handler.DocumentChangeOption
+	var searchOpts []handler.DocumentSearchOption
 	if grantsMode {
 		listOpts = append(listOpts, handler.WithScopedListing(), handler.WithListingAudit(deps.AuditRecorder))
 		statusOpts = append(statusOpts, handler.WithScopedStatus(), handler.WithStatusAudit(deps.AuditRecorder))
 		fileOpts = append(fileOpts, handler.WithScopedFile(), handler.WithFileAudit(deps.AuditRecorder))
 		changeOpts = append(changeOpts, handler.WithoutMetadataChanges(deps.AuditRecorder))
+		searchOpts = append(searchOpts, handler.WithoutDocumentSearch(deps.AuditRecorder))
 	}
 	mux.HandleFunc("GET /documents", protectData(handler.ListDocumentsHandler(deps.ChunkStore, listOpts...)))
+	mux.HandleFunc("POST /documents/search", protectData(handler.FindDocumentsHandler(deps.ChunkStore, deps.Config.QueryTimeout, searchOpts...)))
 	mux.HandleFunc("GET /documents/{doc_id}", protectData(handler.DocumentStatusHandler(deps.ChunkStore, statusOpts...)))
 	mux.HandleFunc("PATCH /documents/{doc_id}", protectData(handler.ChangeDocumentHandler(deps.ChunkStore, changeOpts...)))
 	var signer handler.FileSigner

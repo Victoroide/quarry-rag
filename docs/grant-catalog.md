@@ -4,7 +4,7 @@ The grant catalog stages tenant-bound access in the metadata database. Ownership
 
 ## Subject identity
 
-In `AUTHZ_MODE=grants`, all seven data routes (`POST /ingest`, `POST /query`, `GET /documents`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/file`, `PATCH /documents/{doc_id}`, and `DELETE /documents/{doc_id}`) enforce the subject verifier. Each request must send one valid `X-Service-Token` and one `Authorization` bearer header, each carrying a single credential. See [Authentication](api.md#authentication) for route and `AUTHZ_MODE=service` behavior.
+In `AUTHZ_MODE=grants`, all eight data routes (`POST /ingest`, `POST /query`, `GET /documents`, `POST /documents/search`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/file`, `PATCH /documents/{doc_id}`, and `DELETE /documents/{doc_id}`) enforce the subject verifier. Each request must send one valid `X-Service-Token` and one `Authorization` bearer header, each carrying a single credential. See [Authentication](api.md#authentication) for route and `AUTHZ_MODE=service` behavior.
 
 ### Access token
 

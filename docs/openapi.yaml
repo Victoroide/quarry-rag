@@ -294,6 +294,55 @@ paths:
         '503':
           $ref: '#/components/responses/RetryableError'
           description: Inventory unavailable, including four consecutive caller policy mismatches before the response starts.
+  /documents/search:
+    parameters:
+      - $ref: '#/components/parameters/RequestID'
+    post:
+      operationId: findDocuments
+      summary: Find and count documents by their metadata
+      description: 'See [POST /documents/search](api.md#post-documentssearch). It changes nothing. Unavailable in grants mode.'
+      security:
+        - ServiceToken: []
+        - ServiceToken: []
+          SubjectToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentSearchRequest'
+      responses:
+        '200':
+          description: One page of the matching documents, and the numbers of the whole search
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FoundDocuments'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: Invalid condition, label, limit or cursor, or grants mode.
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: Access denied, including an inactive principal in grants mode.
+        '408':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/RetryableError'
+          description: The document store is unavailable, or cannot search metadata.
+        '504':
+          $ref: '#/components/responses/Error'
+          description: The search did not end within `QUERY_TIMEOUT` or the `statement_timeout` of the database.
   /documents/{doc_id}:
     parameters:
       - $ref: '#/components/parameters/RequestID'
@@ -1263,6 +1312,79 @@ components:
           type: [string, 'null']
           format: uuid
           description: 'Present when the request sets `limit`. Cursor for the next page, or null after the last one. With `include_metadata` or `outdated_extraction`, a page can hold fewer documents than `limit`, even none, and still have a cursor.'
+    DocumentSearchRequest:
+      type: object
+      description: 'See [POST /documents/search](api.md#post-documentssearch) and the [JSON body rules](api.md#json-body-rules).'
+      additionalProperties: false
+      required: [filter_metadata]
+      properties:
+        filter_metadata:
+          type: array
+          description: >-
+            Selects the completed documents whose stored metadata satisfies every condition. It is not access control.
+            See [metadata filters](api.md#metadata-filters).
+          minItems: 1
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+        collection:
+          type: string
+          description: 'Searches only this collection. Left out or empty, the search covers every collection.'
+        filter_doc_type:
+          type: string
+          description: 'Searches only documents of this type. Left out or empty, the search covers every type.'
+        limit:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 100
+          description: 'Page size. With 0, the answer has only the numbers.'
+        after:
+          type: string
+          format: uuid
+          description: 'Exclusive cursor: `next_after` of the page before.'
+        include_metadata:
+          type: boolean
+          description: 'Adds the stored metadata to each summary. A page then also ends once its metadata text reaches 8 MiB.'
+    FoundDocuments:
+      type: object
+      description: 'One state of the store. See [POST /documents/search](api.md#post-documentssearch).'
+      additionalProperties: false
+      required: [documents, count, total, not_completed, missing, next_after]
+      properties:
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentSummary'
+        count:
+          type: integer
+          description: Number of documents on this page.
+        total:
+          type: integer
+          description: Number of all matching completed documents, on every page.
+        not_completed:
+          type: integer
+          description: 'Number of documents that match but are `processing` or `failed`. They are neither listed nor part of `total`.'
+        missing:
+          type: array
+          description: One entry for each key of the conditions, in their order.
+          items:
+            $ref: '#/components/schemas/MissingMetadata'
+        next_after:
+          type: [string, 'null']
+          format: uuid
+          description: 'Cursor for the next page, or null after the last one and with `limit` 0.'
+    MissingMetadata:
+      type: object
+      description: 'Documents that a condition on the key can never select. See [POST /documents/search](api.md#post-documentssearch).'
+      additionalProperties: false
+      required: [key, documents]
+      properties:
+        key:
+          type: string
+        documents:
+          type: integer
+          description: Number of completed documents of the same collection and type without the field, or with a value of another type only.
     DocumentChangeRequest:
       type: object
       description: 'At least one field to set or one name to remove. See [PATCH /documents/{doc_id}](api.md#patch-documentsdoc_id).'

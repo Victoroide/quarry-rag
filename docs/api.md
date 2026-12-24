@@ -17,7 +17,7 @@ An unknown route returns `404` and an unsupported method on a known route return
 
 JSON request bodies must be objects. Unknown request fields and duplicate top-level keys return 400 with `unknown field "<name>"` or `duplicate field "<name>"`. A field name longer than 512 bytes as sent, including its quotes, is cut in the message. Trailing data after the object also returns 400. A value of the wrong type returns 400 with the field and what it accepts, such as `max_chunks must be an integer`, and an `answer_mode` that is not listed returns `answer_mode must be generated or evidence`. Neither message repeats the value.
 
-A body of `POST /ingest`, `POST /query` or `PATCH /documents/{doc_id}` that is not complete within [`HTTP_READ_TIMEOUT`](configuration.md#environment-variables) returns 408 `timeout` with `request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT`. Nothing is stored, so the caller can send the body again. The time that an upload waits for a slot counts too. A body that is broken or ends early returns 400.
+A body of `POST /ingest`, `POST /query`, `POST /documents/search` or `PATCH /documents/{doc_id}` that is not complete within [`HTTP_READ_TIMEOUT`](configuration.md#environment-variables) returns 408 `timeout` with `request body not received within HTTP_READ_TIMEOUT; send it faster or ask the operator to raise HTTP_READ_TIMEOUT`. Nothing is stored, so the caller can send the body again. The time that an upload waits for a slot counts too. A body that is broken or ends early returns 400.
 
 Document labels (`doc_type`, `filter_doc_type` and `collection`) must be valid UTF-8, are trimmed and normalized to Unicode NFC, limited to 128 UTF-8 bytes, and must contain no control or Unicode format characters, including NUL. An empty `doc_type` uses the default `document`; an empty query filter imposes no document type restriction. On ingestion, an omitted or empty `collection` selects the default collection (`""`); on queries and listings it imposes no collection restriction.
 
@@ -42,6 +42,7 @@ When `SERVICE_TOKEN` or `SERVICE_TOKENS` is configured, all mutating and sensiti
 - `POST /ingest`
 - `POST /query`
 - `GET /documents`
+- `POST /documents/search`
 - `GET /documents/{doc_id}`
 - `GET /documents/{doc_id}/file`
 - `PATCH /documents/{doc_id}`
@@ -215,7 +216,7 @@ curl -X POST localhost:8081/ingest \
 
 #### JSON body rules
 
-`POST /ingest`, `POST /query`, `PATCH /documents/{doc_id}` and `POST /evaluation/fixtures` read a JSON body by the same rules:
+`POST /ingest`, `POST /query`, `POST /documents/search`, `PATCH /documents/{doc_id}` and `POST /evaluation/fixtures` read a JSON body by the same rules:
 
 - **Text**: JSON is UTF-8. A string or field name with other bytes returns 400 with `<field> must be valid UTF-8`. For text inside `metadata`, the field is `metadata`. An escaped surrogate without its pair, such as `\ud83d` from a text cut inside an emoji, is read as `U+FFFD`.
 - **Content-Type**: Parameters such as `charset` have no effect. Text in another encoding is refused by its bytes.
@@ -941,6 +942,91 @@ done
 A pass with `limit=1000` over 100,000 documents took 0.4 seconds, and over 1,000,000 documents 60 to 70 seconds. PostgreSQL ran in a container with 2 GB of memory, and no document was outdated.
 
 In the Go client, `OutdatedDocuments` follows the pages to the end. `ListOptions.IncludeExtraction` and `DocumentOptions.IncludeExtraction` request the field. The MCP tool `quarry_list_documents` reads on with `outdated_extraction` until it has found `limit` documents or reached the end.
+
+---
+
+### POST /documents/search
+
+Finds and counts the completed documents whose [stored metadata](#document-metadata) satisfies every condition, without a model. The list is complete and the numbers are exact. The request changes nothing.
+
+- **Auth**: Required (`X-Service-Token`, plus a delegated bearer token in grants mode)
+- **Content-Type**: `application/json`, following the [JSON body rules](#json-body-rules)
+- **Body Limit**: 1,048,576 bytes
+
+```sh
+curl -X POST localhost:8081/documents/search \
+  -H "X-Service-Token: dev-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "collection": "contracts",
+    "filter_metadata": [
+      {"key": "end_date", "op": "gte", "value": "2027-01-01"},
+      {"key": "end_date", "op": "lte", "value": "2027-12-31"}
+    ],
+    "limit": 0
+  }'
+```
+
+```json
+{
+  "documents": [],
+  "count": 0,
+  "total": 41,
+  "not_completed": 1,
+  "missing": [{"key": "end_date", "documents": 12}],
+  "next_after": null
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `filter_metadata` | array of objects | yes | 1 to 8 [conditions](#metadata-filters), with the operators, limits and errors of `POST /query` |
+| `after` | string | no | UUID cursor, exclusive: `next_after` of the page before |
+| `collection` | string | no | Exact collection label; omitted or empty searches all collections |
+| `filter_doc_type` | string | no | Exact document type; omitted or empty searches all types |
+| `include_metadata` | bool | no | Adds the stored [metadata](#document-metadata) to each summary |
+| `limit` | int | no | Page size from 0 to 100, 100 if omitted. With 0 the answer has only the numbers |
+
+| Response field | Type | Description |
+|---|---|---|
+| `count` | int | Number of documents on this page |
+| `documents` | array | [Document summaries](#get-documents) in ascending UUID order |
+| `missing` | array | For each key of the conditions, the number of completed documents that a condition on it can never select |
+| `next_after` | string or null | Cursor for the next page; null after the last one, and with `limit` 0 |
+| `not_completed` | int | Matching documents that are still `processing` or have `failed`; neither listed nor part of `total` |
+| `total` | int | Number of all matching completed documents, the same on every page unless documents change |
+
+- **Documents without the field**: They never match, and `missing` counts them, so the answer shows what it cannot know. The count covers the same collection and type. It includes `null`, an object, an empty list, and a value of another type: a number stored as text counts as missing for a condition with a number.
+- **One state**: The page and the numbers of an answer describe the same moment. The next page reads the store again, so its numbers can differ.
+- **Pages**: Repeat the request with `after` until `next_after` is null. A document that matches during the whole time is returned exactly once, whatever happens to others. One that is stored or changed in between can be missing.
+- **Size**: With `include_metadata`, a page also ends once its metadata text reaches 8 MiB.
+- **Access**: Like `filter_metadata`, the search is not access control. Like `GET /documents`, it is not limited by `REQUIRE_DOCUMENT_ALLOWLIST`, which applies to queries only. Grants mode refuses it.
+
+No index covers the metadata, so each page reads the metadata of every document of the collection and type. These searches share the [connections for broad searches](architecture.md#search-with-a-filter) with filtered queries, and wait for their turn within `QUERY_TIMEOUT`.
+
+One page took this long on a busy test machine, with about 1.7 KB of metadata for each document and PostgreSQL in a container with 2 GB of memory:
+
+| Search | Half of the calls | 95 percent |
+|---|---|---|
+| 100,000 documents, one or two conditions on one field | 222 ms | 287 to 399 ms |
+| 100,000 documents, 8 conditions | 397 ms | 879 ms |
+
+With 1,000,000 documents, which did not fit into that memory, a page took 4 to 22 seconds. Select a collection or a type there, use the largest `limit`, and ask for the numbers alone when you need no list.
+
+| Status | Error Category | Condition |
+|---|---|---|
+| `400 Bad Request` | `validation` | Invalid condition, label, `limit` or `after`; no `filter_metadata`; body field in the address |
+| `400 Bad Request` | `validation` | Grants mode: `filter_metadata is unavailable with AUTHZ_MODE=grants` |
+| `401 Unauthorized` | `unauthorized` | Missing or invalid credentials |
+| `403 Forbidden` | `forbidden` | The verified principal is inactive in grants mode (`access denied`) |
+| `408 Request Timeout` | `timeout` | The body is not complete within `HTTP_READ_TIMEOUT` |
+| `413 Payload Too Large` | `validation` | The body exceeds its limit |
+| `415 Unsupported Media Type` | `validation` | Content-Type is not `application/json` |
+| `500 Internal Server Error` | `internal` | Database query failure |
+| `503 Service Unavailable` | `unavailable` | The document store cannot be read, or cannot search metadata |
+| `504 Gateway Timeout` | `timeout` | The search did not end within `QUERY_TIMEOUT` or the `statement_timeout` of the database; add a collection or a type |
+
+The Go client has `FindDocuments`, and the MCP tool `quarry_list_documents` takes the same [conditions](mcp.md#tools). A service from before this endpoint answers `405`.
 
 ---
 
