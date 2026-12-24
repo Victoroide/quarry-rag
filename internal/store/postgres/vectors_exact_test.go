@@ -2957,24 +2957,32 @@ func TestIndexSearchSettings(t *testing.T) {
 		require.Equal(t, backend, after, "the searches must share the connection")
 	}
 
-	t.Run("a number set in the database counts before the extension is loaded", func(t *testing.T) {
-		client, err := NewClient(t.Context(), c.Pool.Config().ConnString(), func(cfg *pgxpool.Config) {
-			cfg.MaxConns = 1
-			cfg.ConnConfig.RuntimeParams["hnsw.ef_search"] = "150"
+	for name, search := range map[string]struct{ settings, set, want string }{
+		"without a filter":            {wideIndexSQL, "150", "150"},
+		"with grants":                 {indexOrderSQL, "150", "150"},
+		"with grants, nothing is set": {indexOrderSQL, "", "40"},
+	} {
+		t.Run("a number set in the database counts before the extension is loaded, "+name, func(t *testing.T) {
+			client, err := NewClient(t.Context(), c.Pool.Config().ConnString(), func(cfg *pgxpool.Config) {
+				cfg.MaxConns = 1
+				if search.set != "" {
+					cfg.ConnConfig.RuntimeParams["hnsw.ef_search"] = search.set
+				}
+			})
+			require.NoError(t, err)
+			t.Cleanup(client.Pool.Close)
+			tx, err := client.Pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			_, err = tx.Exec(t.Context(), search.settings)
+			require.NoError(t, err)
+			_, err = tx.Exec(t.Context(), loaded)
+			require.NoError(t, err)
+			var candidates string
+			require.NoError(t, tx.QueryRow(t.Context(), `SHOW hnsw.ef_search`).Scan(&candidates))
+			require.Equal(t, search.want, candidates)
 		})
-		require.NoError(t, err)
-		t.Cleanup(client.Pool.Close)
-		tx, err := client.Pool.Begin(t.Context())
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		_, err = tx.Exec(t.Context(), wideIndexSQL)
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), loaded)
-		require.NoError(t, err)
-		var candidates string
-		require.NoError(t, tx.QueryRow(t.Context(), `SHOW hnsw.ef_search`).Scan(&candidates))
-		require.Equal(t, "150", candidates)
-	})
+	}
 }
 
 // With more matching chunks than every exact limit the vector index is used on
