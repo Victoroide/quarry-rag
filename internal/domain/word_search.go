@@ -1,5 +1,7 @@
 package domain
 
+import "context"
+
 // WordSearchStatus tells how a search for words ended. Only WordSearchOK gives hits.
 type WordSearchStatus string
 
@@ -26,3 +28,15 @@ type WordQuery struct {
 	// the filter instead.
 	Document string
 }
+
+// WordSearcher finds chunks by their words. Without WordSearchOK it gives no hits, and the
+// vectors answer alone.
+type WordSearcher interface {
+	QueryWords(ctx context.Context, query WordQuery) ([]ScoredChunk, WordSearchStatus, error)
+}
+
+// Values of ScoredChunk.MatchedBy.
+const (
+	MatchedByVector = "vector"
+	MatchedByWords  = "words"
+)

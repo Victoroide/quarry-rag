@@ -119,6 +119,8 @@ type Retriever struct {
 	threshold   float64
 	topK        int
 	profile     *embeddinginput.Profile
+	words       domain.WordSearcher
+	question    string // Its words are searched too. Empty in the retriever that NewRetriever returns.
 }
 
 // Option configures a Retriever.
@@ -300,7 +302,11 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 		return &Result{Mode: mode}, nil
 	}
 	mode, queryFilter := retrievalScopeWithKeys(mode, localDocID, localKeys, filter)
-	chunks, exact, err := r.queryFiltered(ctx, embedding, topK, queryFilter, visible != nil)
+	routed := ""
+	if mode == RetrievalModeLocal {
+		routed = localDocID
+	}
+	chunks, exact, err := r.search(ctx, embedding, topK, queryFilter, filter, routed, visible != nil)
 	if err != nil {
 		return nil, fmt.Errorf("retriever: query: %w", err)
 	}
@@ -322,7 +328,7 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 	}
 	if toppedUp {
 		if limit := r.topUpLimit(topK, removed); !repeatsSearch(queryFilter, filter, topK, limit) {
-			extra, scopeExact, topUpErr := r.queryFiltered(ctx, embedding, limit, filter, visible != nil)
+			extra, scopeExact, topUpErr := r.search(ctx, embedding, limit, filter, filter, "", visible != nil)
 			if topUpErr != nil {
 				return nil, fmt.Errorf("retriever: top up: %w", topUpErr)
 			}
@@ -345,7 +351,7 @@ func (r *Retriever) retrieveWithEmbedding(ctx context.Context, embedding []float
 			// so the same scope always yields the same ranking.
 			sortVisibilityHits(chunks)
 		} else {
-			sort.Slice(chunks, func(i, j int) bool { return chunks[i].Score > chunks[j].Score })
+			sort.Slice(chunks, func(i, j int) bool { return compareHits(chunks[i], chunks[j]) < 0 })
 		}
 	}
 	if toppedUp {
