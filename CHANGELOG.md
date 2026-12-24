@@ -4,6 +4,38 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
+### Documentation
+
+- The deployment guide now says which searches use a number set with `ALTER DATABASE <name> SET hnsw.ef_search`. In `AUTHZ_MODE=grants`, leave it unset: the default of 1,000 chunks does not apply there. If PostgreSQL takes the vector index for such a search, it starts with 40 chunks or with the number set in the database. Searches with metadata conditions never use that number.
+
+### Added
+
+- `make recut` cuts stored documents again with the current chunk settings, from the text in PostgreSQL. No original file, new upload or OCR is needed. Documents stay in the answers and keep their IDs and metadata. Without `-apply` it reports the documents and embedding calls that a run would need.
+- The command needs PostgreSQL vectors and refuses Pinecone. A restricted database login needs one more grant for it: `SELECT` on the column `state` of `vector_generations`. The grants guide contains it.
+- `make recut` takes a document off the `outdated_extraction` list when only the splitting of its type has changed since its text was read. If its chunks stay the same, this needs no embedding call. Text files stored since 0.6.0 no longer need a new upload for this, unless their text has damaged letters (`�`). The report counts documents that still have to be uploaded again as `text_outdated`.
+- `make recut ARGS="-outdated"` cuts only the documents that `outdated_extraction=true` lists. The deployment guide says when to cut a document again and when to upload it again.
+- PowerPoint files (`.pptx`) can be uploaded over HTTP, with the Go client, through MCP and with `quarry-folder`. Quarry reads titles, text, tables, list numbers, equations and **speaker notes, which become searchable**. Hidden slides, footers, comments and pictures are left out. The new file type `pptx` has its own extraction version. Upload presentations only after the last old replica has stopped.
+- Hits in PowerPoint files name their slides in `pages`, also after the vectors are rebuilt. A hidden slide keeps its number. Whole slides share a chunk up to about 200 tokens, without overlap, and only a slide above the chunk size is cut. In 37 published presentations this gave 2.3 times as many vectors as the usual cutting.
+- Charts in PowerPoint files are read as titles, series and one row for each category, and SmartArt as the text of its shapes. The chart types of Office 2016 are not read.
+
+### Changed
+
+- `updated_at` of a document also changes when it is cut again. `chunk_index` in a saved answer can then name another passage.
+- Text files that a release up to 0.9.2 stored with damaged letters (`�`) are now in the list of outdated documents, also those of 0.7.0 to 0.9.2, which were not. Cutting them again does not help: convert the file to UTF-8, upload it as a new document and delete the damaged one.
+- The rules of all file types have a new number: `text` (with HTML, Markdown and text sent as JSON), `pdf`, `docx` and `doc`. After the update `outdated_extraction=true` therefore lists every completed document. Only the splitting changed, and answers go on as before. A document without the marks and the markup named under "Fixed" gains nothing from a new cut, except that it leaves the list.
+- With PostgreSQL vectors, `make recut ARGS="-outdated"` reports what a new cut needs, and makes it with `-apply` and the options that this requires. A document whose chunks stay the same needs no embedding call. An HTML page usually needs one, and text with the marks below needs most of its chunks embedded again. With Pinecone, a document needs a new upload. The deployment guide says which documents need one with PostgreSQL too.
+- An Office file that is neither Word nor PowerPoint, such as an `.xlsx` workbook, now returns 415 `unsupported_type` instead of 422 `unparseable`.
+
+### Fixed
+
+- The doctype line and the XML declaration of an HTML page are no longer part of the text of its first chunk, and neither are the marks `<![if ...]>` and `<![endif]>` of pages saved by Word.
+- The last option of a list and the text field behind it no longer become one word in the text of an HTML page.
+- Chunks end with a sentence also in text whose sentences end with `।`, `؟`, `۔`, `።`, `။`, `។` and the other marks that Unicode counts as sentence ends, and with `？` and `！` between Chinese or Japanese characters. Numbers of lists and verses and Urdu initials stay with their text. Text without these marks keeps its chunks.
+- A chunk of Chinese or Japanese text no longer starts with the bracket or quotation mark that closes the sentence before it, and no longer ends between such a mark and the particle behind it.
+- An excerpt that has to be cut without a sentence or space no longer ends inside a Thai, Tibetan or Hindi syllable.
+
 ## [0.10.1] - 2026-12-24
 
 ### Documentation
