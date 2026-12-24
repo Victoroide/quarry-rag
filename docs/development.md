@@ -747,7 +747,7 @@ The report is one JSON object:
 - **One document with an error**: The error names the document. If it comes again, continue with `-after` and the ID of this document, which then keeps its chunks.
 - **Outdated texts**: A text is recent enough for a new cut to count as current when no later release changed how files of its type are read, for a PDF with OCR and layout. A text sent as JSON always is. A document without an extraction version never is, nor a text file with [damaged letters](api.md#variant-b-multipart-form-upload) (`�`). Documents in `text_outdated` stay listed. The run still counts as `complete`, because no new cut helps them.
 - **Two commands at once**: They leave each document whole, but both pay for the same documents. Run one at a time, or give each its own collection.
-- **Queries**: A query that used a document at the moment of its exchange can end with [`evidence_changed`](api.md#query-status-codes), in grants mode with [`forbidden`](grant-catalog.md#disclosure-checks), and can be sent again.
+- **Queries**: A query that found or used a document at the moment of its exchange can end with [`evidence_changed`](api.md#query-status-codes), in grants mode also with [`forbidden`](grant-catalog.md#disclosure-checks), and can be sent again.
 - **Other changes**: A `PATCH` and an upload do not wait for the vectors of an exchange. A deletion and a freeze wait for the document in work, which takes seconds with some thousand chunks.
 - **Line boundaries**: Without `PRESERVE_SOURCE_LINE_BOUNDARIES`, a document that is `equal` keeps the line boundaries it has, and one that is cut loses them.
 - **Way back**: Nothing keeps the earlier chunks. A run with the earlier settings makes them again and costs their requests again.
