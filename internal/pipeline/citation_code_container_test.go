@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/testutil"
@@ -591,18 +590,6 @@ func TestCitationCodeRangesLoneCarriageReturnLinearCost(t *testing.T) {
 		runs = 5
 	)
 	repeat := func(unit string) string { return strings.Repeat(unit, size/len(unit)+1)[:size] }
-	minDuration := func(fn func()) time.Duration {
-		fn()
-		var best time.Duration
-		for i := range runs {
-			start := time.Now()
-			fn()
-			if d := time.Since(start); i == 0 || d < best {
-				best = d
-			}
-		}
-		return best
-	}
 	shapes := []struct {
 		name string
 		lf   string
@@ -625,8 +612,8 @@ func TestCitationCodeRangesLoneCarriageReturnLinearCost(t *testing.T) {
 				{"citationCodeRanges", func(s string) { _ = citationCodeRanges(s) }},
 			} {
 				t.Run(target.name, func(t *testing.T) {
-					lf := minDuration(func() { target.run(shape.lf) })
-					cr := minDuration(func() { target.run(shape.cr) })
+					lf := testutil.CPUTime(runs, func() { target.run(shape.lf) })
+					cr := testutil.CPUTime(runs, func() { target.run(shape.cr) })
 					require.LessOrEqual(t, cr, 4*lf, "lone CR (%v) exceeded 4x LF (%v)", cr, lf)
 				})
 			}

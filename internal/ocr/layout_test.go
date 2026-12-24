@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/textract"
 	"github.com/aws/aws-sdk-go-v2/service/textract/types"
@@ -1205,22 +1206,18 @@ func TestLayoutDecodeAndIngestionLinearScaling(t *testing.T) {
 				})
 				require.LessOrEqual(t, allocsBig, max(10, 4*allocsSmall))
 				require.LessOrEqual(t, bytesBig, 32*max(bytesSmall, 1024))
-				// 16 times the entries take about 16 times as long; a scan of the
-				// entries before each one would take about 256 times as long.
-				best := func(b *types.Block) time.Duration {
-					fastest := time.Duration(1<<63 - 1)
-					for range 10 {
-						start := time.Now()
-						for range 20 {
-							_ = indexFollowedRels(b)
-						}
-						fastest = min(fastest, time.Since(start))
-					}
-					return fastest
+				// Four times the entries take about four times as long, and sixteen times as many
+				// about sixteen times as long; a scan of the entries before each one would take
+				// sixteen times as long for each step of four.
+				blocksOf := map[int][]types.Block{
+					smallN: smallBlocks, 4 * smallN: build(4*smallN, tc.bt, tc.rt), bigN: bigBlocks,
 				}
-				small, big := best(&smallBlocks[0]), best(&bigBlocks[0])
-				t.Logf("ratio %.1f", float64(big)/float64(small))
-				require.Less(t, big, 80*small)
+				linear, short, long := testutil.GrowsLinearlyInCPUTime(smallN, func(entries int) {
+					for range 20 {
+						_ = indexFollowedRels(&blocksOf[entries][0])
+					}
+				})
+				require.True(t, linear, "%v, and %v for four times the entries", short, long)
 			})
 		}
 	})
