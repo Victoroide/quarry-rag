@@ -8,8 +8,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// cpuTimeLimit is lower than clockTimeLimit, because processor time varies less.
-const cpuTimeLimit = 10
+// The limits of the two steps are lower than clockTimeLimit, because processor time varies
+// less. The second is halfway, as a ratio, between four and sixteen times. Processor time
+// needs fewer rounds than clock time.
+const (
+	firstCPUTimeLimit  = 6
+	secondCPUTimeLimit = 8
+	cpuRounds          = 4
+)
 
 // cpuStopwatch starts a stopwatch of the processor time that the calling thread uses.
 func cpuStopwatch() func() time.Duration {

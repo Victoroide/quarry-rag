@@ -4,7 +4,11 @@ package testutil
 
 import "time"
 
-const cpuTimeLimit = clockTimeLimit
+const (
+	firstCPUTimeLimit  = clockTimeLimit
+	secondCPUTimeLimit = clockTimeLimit
+	cpuRounds          = clockRounds
+)
 
 // cpuStopwatch measures the clock time where the system does not tell the processor
 // time of a thread.

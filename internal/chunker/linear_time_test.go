@@ -12,17 +12,14 @@ import (
 // text.
 func TestShownTextTakesLinearTime(t *testing.T) {
 	const size = 30_000
-	short, long := shownTexts(size), shownTexts(4*size)
-	for name := range short {
+	texts := map[int]map[string]string{size: shownTexts(size), 4 * size: shownTexts(4 * size), 16 * size: shownTexts(16 * size)}
+	for name := range texts[size] {
 		for _, page := range []string{"<!DOCTYPE html>", "<br>"} {
-			linear, once, four := testutil.GrowsLinearlyInCPUTime(size, func(n int) {
-				text := short[name]
-				if n > size {
-					text = long[name]
-				}
+			linear, short, long := testutil.GrowsLinearlyInCPUTime(size, func(n int) {
+				text := texts[n][name]
 				require.NotPanics(t, func() { stripHTML(page + text); markEmptyColumns(text) })
 			})
-			require.True(t, linear, "%s in %s: %v, and %v for four times the text", name, page, once, four)
+			require.True(t, linear, "%s in %s: %v, and %v for four times the text", name, page, short, long)
 		}
 	}
 }
