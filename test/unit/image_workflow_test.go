@@ -137,8 +137,8 @@ func TestImageJobChecksBothPublishedPlatforms(t *testing.T) {
 	require.Equal(t, "linux/amd64,linux/arm64", inputs["platforms"])
 	require.NotContains(t, inputs, "push", "pull request images are never published")
 	require.Equal(t, "type=oci,dest=${{ runner.temp }}/runtime-image/runtime-image.tar", inputs["outputs"])
-	require.Equal(t, "type=gha,scope=ci-runtime", inputs["cache-from"])
-	require.Equal(t, "${{ github.event_name == 'push' && 'type=gha,mode=max,scope=ci-runtime' || '' }}", inputs["cache-to"])
+	require.NotContains(t, inputs, "cache-from")
+	require.NotContains(t, inputs, "cache-to", "stored layers would push the Go build objects out of the hosted cache")
 
 	emulation := stepInputs(t, stepUsing(t, steps, "docker/setup-qemu-action"))
 	require.Equal(t, "arm64", emulation["platforms"])
@@ -155,8 +155,7 @@ func TestImageJobChecksBothPublishedPlatforms(t *testing.T) {
 
 func TestReleaseImageKeepsTrustedBuildChain(t *testing.T) {
 	release := workflowText(t, "release.yml")
-	require.NotContains(t, release, "ci-runtime", "release builds never read the pull request layer cache")
-	require.NotContains(t, release, "cache-from")
+	require.NotContains(t, release, "cache-from", "release builds never read a layer cache")
 	require.NotContains(t, release, "cache-to")
 
 	workflow := readWorkflowFile(t, "release.yml")

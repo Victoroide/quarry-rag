@@ -422,8 +422,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           outputs: type=oci,dest=${{ runner.temp }}/runtime-image/runtime-image.tar
           provenance: false
-          cache-from: type=gha,scope=ci-runtime
-          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=ci-runtime' || '' }}
       - name: Check runtime image
         env:
           BUILDER: ${{ steps.buildx.outputs.name }}
