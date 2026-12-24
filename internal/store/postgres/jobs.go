@@ -300,7 +300,13 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 	if countErr := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM ingest_jobs LIMIT $1) q`, req.MaxPending).Scan(&count); countErr != nil {
 		return result, countErr
 	}
-	if count >= req.MaxPending {
+	full := count >= req.MaxPending
+	if free := req.MaxPending - count; owned && !full && count >= free {
+		if full, err = tenantHoldsJobs(ctx, tx, req.Owner.Principal.TenantID, free); err != nil {
+			return result, err
+		}
+	}
+	if full {
 		result.Outcome = domain.AcceptQueueFull
 		return result, nil
 	}
@@ -444,6 +450,14 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 		}
 	}
 	return result, tx.Commit(ctx)
+}
+
+// tenantHoldsJobs reports whether the queue has at least limit jobs of the tenant.
+func tenantHoldsJobs(ctx context.Context, tx pgx.Tx, tenant string, limit int) (bool, error) {
+	var count int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM ingest_jobs j JOIN documents d ON d.id=j.document_id
+		WHERE d.grant_catalog_assigned AND `+documentTenantSQL+`=$1::uuid::text LIMIT $2) q`, tenant, limit).Scan(&count)
+	return count >= limit, err
 }
 
 func recordOwnedIngestAudit(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest, outcome domain.AcceptOutcome) error {

@@ -59,6 +59,7 @@ type DocumentSnapshot struct {
 const eligibleDocument = `d.status = 'completed'
  AND NOT EXISTS (SELECT 1 FROM document_deletions x WHERE x.document_id = d.id AND (x.held OR NOT x.finalized))`
 
+// documentTenantSQL is the tenant of the document d, empty for a document without one.
 const documentTenantSQL = `CASE WHEN d.grant_catalog_assigned THEN COALESCE(grant_catalog_document_tenant(d.id, COALESCE(d.incarnation, d.id))::text, '') ELSE '' END`
 
 const revisionSQL = `SELECT d.id::text, COALESCE(d.incarnation, d.id)::text, d.doc_type, d.collection, ` + documentTenantSQL + `, d.chunk_count, c.n, c.bytes,
