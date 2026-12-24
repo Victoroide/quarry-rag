@@ -202,6 +202,11 @@ func (c documentLister) ListDocumentsPageInCollection(ctx context.Context, after
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list documents page: %w", err)
 	}
+	return c.readPage(rows)
+}
+
+// readPage reads the rows of columns() until the metadata text reaches metadataPageBytes, and closes them.
+func (c documentLister) readPage(rows pgx.Rows) ([]domain.DocumentSummary, error) {
 	defer rows.Close()
 	docs := make([]domain.DocumentSummary, 0)
 	size := 0

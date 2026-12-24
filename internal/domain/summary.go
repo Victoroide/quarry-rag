@@ -184,6 +184,44 @@ type DocumentMetadataChanger interface {
 	ChangeDocumentMetadata(ctx context.Context, id DocumentID, change DocumentMetadataChange) (ChangedDocumentMetadata, error)
 }
 
+// DocumentSearch selects completed documents by their stored metadata. Empty labels select every collection or type.
+type DocumentSearch struct {
+	Collection string
+	DocType    string
+	Conditions []MetadataCondition
+	// After is the document ID that the page follows. Empty starts with the first document.
+	After string
+	// Limit is the largest number of documents of the page. Zero only counts.
+	Limit           int
+	IncludeMetadata bool
+}
+
+// FoundDocuments is one page of a document search, in ascending ID order, with the numbers of the whole search. All of
+// it describes one state of the store.
+type FoundDocuments struct {
+	Documents []DocumentSummary
+	// More reports whether matching documents follow the page. It is false for a search that only counts.
+	More bool
+	// Total counts the completed documents that satisfy every condition, on every page.
+	Total int
+	// NotCompleted counts the documents that satisfy every condition while they are processed, or after they failed.
+	NotCompleted int
+	// Missing has one entry for each key of the conditions, in their order.
+	Missing []MissingMetadata
+}
+
+// MissingMetadata counts the completed documents of the collection and type of a search that a condition on Key can
+// never select, whatever its value is: they have no such field, or no value of a type that the condition compares.
+type MissingMetadata struct {
+	Key       string `json:"key"`
+	Documents int    `json:"documents"`
+}
+
+// DocumentFinder finds and counts documents by their stored metadata.
+type DocumentFinder interface {
+	FindDocuments(ctx context.Context, search DocumentSearch) (FoundDocuments, error)
+}
+
 // DocumentExtractionLister provides a summary projection that reads the version of
 // the extraction rules. It keeps the projections that are already selected.
 type DocumentExtractionLister interface {
