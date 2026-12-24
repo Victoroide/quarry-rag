@@ -19,7 +19,7 @@ import (
 )
 
 // TestChangedTextNeedsANewRulesVersion fails when a fixture's stored text or
-// chunks differ from those recorded for the current number of its type.
+// chunks differ from those recorded for the current numbers of its type.
 func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 	docStories, err := extractor.ParseDOCStories("body,footnotes,endnotes,headers,footers,comments")
 	require.NoError(t, err)
@@ -68,7 +68,7 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 	}
 	for ft, named := range files {
 		t.Run(string(ft), func(t *testing.T) {
-			outputs := make(map[string]string)
+			outputs := make(map[string]rulestest.Result)
 			for name, data := range named {
 				text, extractErr := extractor.New(ft).Extract(t.Context(), bytes.NewReader(data))
 				require.NoError(t, extractErr, name)
@@ -85,7 +85,7 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 					for _, page := range pages {
 						texts = append(texts, string(page.Evidence)+"\x00"+page.Text)
 					}
-					outputs[name+"/by-page"] = strings.Join(texts, "\x00")
+					outputs[name+"/by-page"] = rulestest.Result{Text: strings.Join(texts, "\x00")}
 				}
 			}
 			rulestest.Check(t, ft, outputs)
@@ -96,8 +96,15 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 func TestRulesVersionOfOtherTypesIsThatOfText(t *testing.T) {
 	require.Equal(t, extractor.RulesVersion(extractor.FileTypeText), extractor.RulesVersion(""))
 	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC} {
-		require.Positive(t, extractor.RulesVersion(ft), ft)
+		rules := extractor.CurrentRules(ft)
+		require.Equal(t, rules.Version, extractor.RulesVersion(ft), ft)
+		require.Positive(t, rules.Text, ft)
+		require.LessOrEqual(t, rules.Text, rules.Version, "%s: a new text is also a new version", ft)
 	}
+}
+
+func TestSentTextNeverNeedsANewUpload(t *testing.T) {
+	require.Equal(t, 1, extractor.CurrentRules("").Text, "no rule reads a text that is sent without a file")
 }
 
 func utf16File(text string) []byte {

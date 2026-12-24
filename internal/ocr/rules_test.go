@@ -20,7 +20,7 @@ import (
 // TestChangedDetectedTextNeedsANewRulesVersion covers the part of the PDF rules that
 // turns detection and analysis responses into text and sections.
 func TestChangedDetectedTextNeedsANewRulesVersion(t *testing.T) {
-	outputs := make(map[string]string)
+	outputs := make(map[string]rulestest.Result)
 	for _, fixture := range append(goldenLayoutFixtures(), heldoutLayoutFixtures()...) {
 		results, err := decodeBlocks(t, int(fixture.pages), fixture.blocks)
 		require.NoError(t, err, fixture.name)
@@ -43,7 +43,7 @@ func TestChangedDetectedTextNeedsANewRulesVersion(t *testing.T) {
 		outputs["detected-lines"] = rulestest.Output(t, extractor.FileTypePDF, text, nil)
 		detected, err := c.ExtractPages(t.Context(), "synthetic-object", domain.MixedPDFProfile, "synthetic-window", 2, func(context.Context) error { return nil })
 		require.NoError(t, err)
-		outputs["detected-lines/by-page"] = detected.Pages[1].Text + "\x00" + detected.Pages[2].Text
+		outputs["detected-lines/by-page"] = rulestest.Result{Text: detected.Pages[1].Text + "\x00" + detected.Pages[2].Text}
 	})
 	rulestest.Check(t, extractor.FileTypePDF, outputs)
 }

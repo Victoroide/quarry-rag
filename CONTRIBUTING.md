@@ -65,7 +65,9 @@ Add a new numbered SQL file under `internal/store/postgres/migrations` using the
 
 ## Extracted text
 
-When a change alters the text or the chunks of a file type, raise the number of that type in `internal/extractor/rules.go` and name the type in the changelog. The cleaning in `internal/chunker` and `internal/textutil` applies to every type. Tests compare fixtures with the digests in `testdata/rules.sha256` and print the lines to add. Keep the lines of earlier numbers. Add a fixture when none shows the change.
+When a change alters the text or the chunks of a file type, raise its `Version` in `internal/extractor/rules.go` and name the type in the changelog. If the extracted text itself changes, even if only for some files, set `Text` to the same number, so that stored documents ask for a new upload and not only for a new cut. The cleaning in `internal/chunker` and `internal/textutil` applies to every type.
+
+Tests compare fixtures with the digests in `testdata/rules.sha256` (text and chunks) and `testdata/text.sha256` (text alone), print the lines to add for the new `Version`, and refuse a `Text` that does not fit them. Keep the lines of earlier numbers. Add a fixture when none shows the change.
 
 ## Documentation
 

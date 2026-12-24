@@ -34,7 +34,7 @@ func TestChangedPageMergeNeedsANewRulesVersion(t *testing.T) {
 		4: section(4, "Analyzed text of the last page."),
 	}})
 	require.NoError(t, err)
-	rulestest.Check(t, extractor.FileTypePDF, map[string]string{
+	rulestest.Check(t, extractor.FileTypePDF, map[string]rulestest.Result{
 		"merged-detection": rulestest.Output(t, extractor.FileTypePDF, detected.Text, nil),
 		"merged-layout":    rulestest.Output(t, extractor.FileTypePDF, analyzed.Text, sections),
 	})

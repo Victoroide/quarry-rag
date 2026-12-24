@@ -1,21 +1,61 @@
 package extractor
 
-// rulesVersions numbers the rules that turn a file of each type into the text of
-// its chunks: the parser, the reading of OCR results, and the cleaning and
-// splitting in the chunker. Raise the number of every type whose text a change
-// alters, and name the type in the changelog. HTML and Markdown are FileTypeText.
-var rulesVersions = map[FileType]int{
-	FileTypeText: 2,
-	FileTypePDF:  1,
-	FileTypeDOCX: 3,
-	FileTypeDOC:  2,
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+// Rules holds the two numbers of the rules that turn a file of one type into the
+// text of its chunks. A document keeps the number under which its text was read.
+type Rules struct {
+	// Version is the current number. Raise it with every change of the chunks'
+	// text, and name the type in the changelog.
+	Version int
+	// Text is the lowest number whose extracted text is still the same today. A
+	// stored text with this number or a higher one only needs a new cut. An older
+	// one needs its file again.
+	Text int
 }
 
-// RulesVersion returns the number of the current rules for a file type. As in
-// New, any other type, such as that of a text sent without a file, counts as text.
-func RulesVersion(ft FileType) int {
-	if version, ok := rulesVersions[ft]; ok {
-		return version
-	}
-	return rulesVersions[FileTypeText]
+// currentRules is the only place for these numbers. The parsers, the reading of
+// OCR results and the joining of pages make the extracted text: a change of them
+// raises Version and sets Text to the same number. The chunker cleans and splits
+// the stored text at each cut: a change of it raises Version only. HTML and
+// Markdown are FileTypeText.
+var currentRules = map[FileType]Rules{
+	FileTypeText: {Version: 2, Text: 1},
+	FileTypePDF:  {Version: 1, Text: 1},
+	FileTypeDOCX: {Version: 3, Text: 3},
+	FileTypeDOC:  {Version: 2, Text: 2},
 }
+
+// CurrentRules returns the numbers for a file type. As in New, any other type
+// counts as text. The empty type is that of a text sent without a file: nothing
+// extracts it, so it stays the same under every number.
+func CurrentRules(ft FileType) Rules {
+	rules, ok := currentRules[ft]
+	if !ok {
+		rules = currentRules[FileTypeText]
+	}
+	if ft == "" {
+		rules.Text = 1
+	}
+	return rules
+}
+
+// KnownType reports whether this release has rules for a stored file type. A later
+// release can have stored another one. The empty type is that of a text sent without a file.
+func KnownType(ft FileType) bool {
+	_, ok := currentRules[ft]
+	return ok || ft == ""
+}
+
+// HasReplacedLetters reports whether a stored text can come from a file with bytes
+// that are not UTF-8. Up to 0.9.2 they became U+FFFD. Now such a file is refused or
+// read as windows-1252, and the number of the type did not rise with this change.
+func HasReplacedLetters(ft FileType, text string) bool {
+	return ft == FileTypeText && strings.ContainsRune(text, utf8.RuneError)
+}
+
+// RulesVersion returns the current number for a file type.
+func RulesVersion(ft FileType) int { return CurrentRules(ft).Version }
