@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/aws/smithy-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -51,9 +53,47 @@ func ErrorForTelemetry(ctx context.Context, err error) error {
 	}
 }
 
+// spanError returns the error that a span may record. The message of a provider
+// can quote the request, so without content capture only its code stays.
+func spanError(ctx context.Context, err error) error {
+	safe := ErrorForTelemetry(ctx, err)
+	if safe == nil || ContentCapture(ctx) {
+		return safe
+	}
+	original := safe.Error()
+	text := original
+	for _, message := range providerMessages(safe) {
+		text = strings.ReplaceAll(text, message, "message omitted")
+	}
+	if text == original {
+		return safe
+	}
+	return errors.New(text)
+}
+
+// providerMessages returns the messages of all AWS API errors that err wraps.
+// A message can appear more than once.
+func providerMessages(err error) []string {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return nil
+	}
+	var messages []string
+	if message := apiErr.ErrorMessage(); message != "" {
+		messages = append(messages, message)
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, inner := range multi.Unwrap() {
+			messages = append(messages, providerMessages(inner)...)
+		}
+		return messages
+	}
+	return append(messages, providerMessages(errors.Unwrap(err))...)
+}
+
 // RecordError records an operation failure without changing its returned error.
 func RecordError(ctx context.Context, span trace.Span, err error) {
-	if safe := ErrorForTelemetry(ctx, err); safe != nil {
+	if safe := spanError(ctx, err); safe != nil {
 		span.RecordError(safe)
 		span.SetStatus(codes.Error, safe.Error())
 	}
