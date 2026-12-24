@@ -67,10 +67,7 @@ func TestSavedPagesKeepTheirContentAndDropTheRest(t *testing.T) {
 			for _, dropped := range tt.dropped {
 				assert.NotContains(t, text, dropped)
 			}
-			// The doctype declaration is the one piece of markup that stays, as the first line.
-			rest, found := strings.CutPrefix(text, "<!DOCTYPE html>\n\n")
-			assert.True(t, found)
-			assert.NotContains(t, rest, "<")
+			assert.NotContains(t, text, "<")
 		})
 	}
 }

@@ -16,12 +16,12 @@ func TestPageLeavesOutHiddenControls(t *testing.T) {
 	} {
 		name := strings.FieldsFunc(opening, func(r rune) bool { return strings.ContainsRune("< >", r) })[0]
 		text := chunkText(t, "<!DOCTYPE html><p>Hours</p>"+opening+"secret</"+name+"><p>end</p>")
-		assert.Equal(t, "<!DOCTYPE html>\n\nHours\n\nend", text, opening)
+		assert.Equal(t, "Hours\n\nend", text, opening)
 	}
 	for _, opening := range []string{"<nav>", "<dialog open>", "<div role=menu>", "<button>", "<div role=alert>"} {
 		name := strings.FieldsFunc(opening, func(r rune) bool { return strings.ContainsRune("< >", r) })[0]
 		text := chunkText(t, "<!DOCTYPE html><p>Hours</p>"+opening+"<b>seen <i hidden>secret</i></b></"+name+">")
-		assert.Equal(t, "<!DOCTYPE html>\n\nHours\n\nseen", text, opening)
+		assert.Equal(t, "Hours\n\nseen", text, opening)
 	}
 }
 
