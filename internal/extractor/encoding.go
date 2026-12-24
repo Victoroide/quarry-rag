@@ -3,6 +3,8 @@ package extractor
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,6 +18,16 @@ const pageHeadBytes = 1024
 type textEncoding struct {
 	legacy   bool   // the bytes are read as windows-1252 instead of UTF-8
 	declared string // what the page declares instead of UTF-8, to name it if a byte cannot be read
+	named    string // what the caller named instead of UTF-8
+}
+
+// explain adds to the error of a byte that cannot be read which encoding was asked for.
+func (enc textEncoding) explain(err error) error {
+	var invalid *InvalidTextError
+	if errors.As(err, &invalid) && (enc.declared != "" || enc.named != "") {
+		return &InvalidTextError{Offset: invalid.Offset, Declared: enc.declared, Named: enc.named}
+	}
+	return err
 }
 
 type textEncodingKey struct{}
@@ -51,6 +63,61 @@ var legacyLabels = map[string]bool{
 }
 
 var utf8Labels = map[string]bool{"utf-8": true, "utf8": true, "unicode-1-1-utf-8": true}
+
+// The encodings that a caller can name for a text file.
+const (
+	EncodingUTF8        = "utf-8"
+	EncodingWindows1252 = "windows-1252"
+)
+
+// Errors about the encoding that a caller names.
+var (
+	ErrUnknownEncoding      = errors.New("extractor: unknown encoding")
+	ErrEncodingNotRead      = errors.New("extractor: a file of this type is not read in a named encoding")
+	ErrEncodingContradicted = errors.New("extractor: the byte order mark contradicts the named encoding")
+)
+
+// KnownEncoding reports whether a caller can name this encoding, in any case of its letters.
+func KnownEncoding(name string) bool {
+	name = strings.ToLower(name)
+	return name == EncodingUTF8 || name == EncodingWindows1252
+}
+
+// ResolveEncoded is ResolveForExtraction for a file whose encoding the caller names, or leaves
+// empty. A name holds for plain text, Markdown and tables. HTML pages declare their encoding.
+func ResolveEncoded(ctx context.Context, filename string, data []byte, encoding string) (FileType, context.Context, error) {
+	encoding = strings.ToLower(encoding)
+	switch {
+	case encoding == "":
+		return ResolveForExtraction(ctx, filename, data)
+	case !KnownEncoding(encoding):
+		return "", ctx, ErrUnknownEncoding
+	case isPage(filename):
+		return "", ctx, ErrEncodingNotRead
+	}
+	ft, ctx, err := ResolveForExtraction(ctx, filename, data)
+	if errors.As(err, new(*InvalidTextError)) && encoding == EncodingWindows1252 {
+		// These bytes are text in another encoding than UTF-8, so the name of the file decides.
+		ft, err = FileTypeText, nil
+		if named := extensionTypes[strings.ToLower(filepath.Ext(filename))]; named != "" {
+			ft = named
+		}
+		if ft != FileTypeText && ft != FileTypeCSV {
+			err = fmt.Errorf("%w: %s", ErrTypeMismatch, filename)
+		}
+	}
+	switch {
+	case err != nil:
+		return "", ctx, err
+	case ft != FileTypeText && ft != FileTypeCSV:
+		return "", ctx, ErrEncodingNotRead
+	case encoding == EncodingUTF8:
+		return ft, ctx, nil
+	case hasByteOrderMark(data):
+		return "", ctx, ErrEncodingContradicted
+	}
+	return ft, withTextEncoding(ctx, textEncoding{legacy: true, named: encoding}), nil
+}
 
 // isPage reports whether a file name says that the file is an HTML page.
 func isPage(filename string) bool {

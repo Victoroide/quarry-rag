@@ -3,7 +3,6 @@ package extractor
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"unicode"
@@ -22,15 +21,11 @@ type textExtractor struct{}
 func (e *textExtractor) Type() FileType { return FileTypeText }
 
 // Extract reads UTF-8, or UTF-16 with a byte order mark. A page that declares
-// windows-1252 or ISO 8859-1, which ResolveForExtraction found, is read as windows-1252.
+// windows-1252 or ISO 8859-1, which ResolveForExtraction found, is read as windows-1252, and
+// so is a text for which the caller named it.
 func (e *textExtractor) Extract(ctx context.Context, r io.Reader) (string, error) {
-	enc := textEncodingOf(ctx)
 	text, err := decodeText(ctx, r, domain.MaxContentBytes, maxSourceBytes)
-	var invalid *InvalidTextError
-	if errors.As(err, &invalid) && enc.declared != "" {
-		err = &InvalidTextError{Offset: invalid.Offset, Declared: enc.declared}
-	}
-	return text, err
+	return text, textEncodingOf(ctx).explain(err)
 }
 
 // decodeText decodes UTF-8, or UTF-16 with a byte order mark, in one pass that
