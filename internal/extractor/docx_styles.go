@@ -236,7 +236,7 @@ func (p *docxPackage) readStyles(ctx context.Context, main string, relationships
 		return ctx.Err()
 	}
 	parser := docxStyleParser{styles: docxStyles{byKey: make(map[docxStyleKey]docxStyle)}}
-	markup := docxMarkup{visit: parser.visit}
+	markup := docxMarkup{visit: parser.visit, understands: understandsDOCXMarkup}
 	err = readDOCXPart(part, &p.work, maxDocumentXMLBytes, func(r io.Reader) error {
 		return readDOCXXML(ctx, r, "styles", isDOCXWordNamespace, markup.token)
 	})
