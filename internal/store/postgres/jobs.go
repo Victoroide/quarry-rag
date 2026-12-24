@@ -502,8 +502,16 @@ const claimCandidates = `ingest_jobs ready
 
 const claimReadyPrefix = `
 	FROM documents d WHERE j.document_id=d.id AND d.status='processing'
-	AND j.document_id=(SELECT ready.document_id FROM ` + claimCandidates + `
-		WHERE `
+	AND j.document_id=(SELECT ready.document_id FROM ` + claimCandidates
+
+// claimTenants adds the tenant of each candidate and the number of its documents that workers run.
+const claimTenants = `
+		CROSS JOIN LATERAL (SELECT ` + documentTenantSQL + ` AS id FROM (SELECT candidate.id,candidate.incarnation,candidate.grant_catalog_assigned) d OFFSET 0) tenant
+		LEFT JOIN (SELECT ` + documentTenantSQL + ` AS id,count(*) AS jobs FROM ingest_jobs r JOIN documents d ON d.id=r.document_id
+			WHERE r.state='running' AND r.lease_until>clock_timestamp() GROUP BY 1) running ON running.id=tenant.id`
+
+// claimTenantOrder puts the tenants with the fewest running documents first, in a random order for each claim.
+const claimTenantOrder = `COALESCE(running.jobs,0),md5(tenant.id||(SELECT random())::text),`
 
 // claimProfileRule selects the jobs that a worker can run. The arguments are SQL conditions that
 // tell whether it detects text in whole documents, detects text on the pages of mixed PDFs, and
@@ -539,8 +547,7 @@ var claimAfterHeadStart = fmt.Sprintf(`(candidate.scoped_vectors
 // prior is the job as it was before the claim, because the statement does not see its own update. A
 // job that was running then had a lease that ended without a result. A waiting one still has the times of
 // its last change, and their difference is the wait that was chosen then.
-const claimJobSuffix = `
-		ORDER BY ready.next_attempt_at,ready.created_at FOR UPDATE OF ready SKIP LOCKED LIMIT 1)
+const claimJobSuffix = `ready.next_attempt_at,ready.created_at FOR UPDATE OF ready SKIP LOCKED LIMIT 1)
 	RETURNING j.document_id,j.attempts,j.lease_token)
 	SELECT d.id::text,j.attempts,d.content,d.metadata,d.file_name,d.file_type,d.s3_key,d.doc_type,d.fingerprint,d.collection,
 		d.text_source,COALESCE(d.incarnation,d.id)::text,j.lease_token::text,d.scoped_vectors,p.profile,p.coverage,p.manifest,p.page_results,
@@ -577,7 +584,7 @@ func claimScopeGuard(scope domain.ClaimScope) string {
 		AND `
 }
 
-func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool, scope string) string {
+func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart, byTenant bool, scope string) string {
 	// Before migration 040 no worker may claim a layout job. The condition still names $4,
 	// because every variant of the statement gets the same arguments.
 	layoutSet := ""
@@ -593,7 +600,13 @@ func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool, scope str
 	if headStart {
 		guard = claimAfterHeadStart + guard
 	}
-	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + profileRule + claimReadySchedule + scope + guard + claimJobSuffix
+	tenants, order := "", ""
+	if byTenant {
+		tenants, order = claimTenants, claimTenantOrder
+	}
+	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + tenants + `
+		WHERE ` + profileRule + claimReadySchedule + scope + guard + `
+		ORDER BY ` + order + claimJobSuffix
 }
 
 // ClaimJob leases ordinary work on both current and pre-fixture schemas.
@@ -655,7 +668,8 @@ func (c *Client) isLayoutClaimColumnMissing(ctx context.Context) (bool, error) {
 func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity, scope string) (*domain.Job, error) {
 	// Vectors in PostgreSQL have no manifests, so no other worker could publish the document.
 	headStart := !c.hostedManifests.Load() && c.vectorDimensions.Load() == 0
-	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+	byTenant := c.configuredAuthzMode() == "grants"
+	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 	if err == nil {
 		return job, nil
 	}
@@ -670,14 +684,14 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			return nil, err
 		}
 		hasLayoutCol = false
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 		if err == nil {
 			return job, nil
 		}
 	}
 	if errors.As(err, &pgErr) && pgErr.Code == "42883" {
 		// Before the fixture migration, only claim while the reservation table is absent.
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart, scope), owner, lease.Seconds(), mixed, layout, text)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text)
 		if err != nil && hasLayoutCol && errors.As(err, &pgErr) && pgErr.Code == "42703" {
 			missing, checkErr := c.isLayoutClaimColumnMissing(ctx)
 			if checkErr != nil {
@@ -686,7 +700,7 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			if !missing {
 				return nil, err
 			}
-			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart, scope), owner, lease.Seconds(), mixed, layout, text)
+			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text)
 		}
 	}
 	return job, err

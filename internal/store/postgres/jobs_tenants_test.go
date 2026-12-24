@@ -3,12 +3,25 @@ package postgres
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
+
+// grantsFixture is an owned fixture on a database in grants mode.
+func grantsFixture(t *testing.T) *ownedFixture {
+	t.Helper()
+	f := newOwnedFixture(t)
+	_, err := f.c.ActivateDeletion(t.Context())
+	require.NoError(t, err)
+	_, err = f.c.ActivateGrants(t.Context(), false)
+	require.NoError(t, err)
+	f.c.SetAuthzMode("grants")
+	return f
+}
 
 // queue accepts count documents of p and returns their IDs, the oldest first.
 func (f *ownedFixture) queue(t *testing.T, p domain.Principal, count int) []domain.DocumentID {
@@ -96,4 +109,48 @@ func TestAcceptCountsHistoricalDocumentsForTheirTenant(t *testing.T) {
 	require.Equal(t, domain.AcceptQueueFull, accept(f.owner), "3 jobs, 3 free places")
 	require.Equal(t, domain.AcceptAccepted, accept(f.outsider), "no job, 3 free places")
 	require.Equal(t, f.tenant, f.claim(t).Tenant)
+}
+
+func TestClaimPrefersTheTenantWithFewerRunningJobs(t *testing.T) {
+	f := grantsFixture(t)
+	first := f.queue(t, f.owner, 5)
+	second := f.queue(t, f.outsider, 2)
+
+	claimed := map[string][]domain.DocumentID{}
+	for range 4 {
+		job := f.claim(t)
+		claimed[job.Tenant] = append(claimed[job.Tenant], job.Document.ID)
+	}
+	require.Equal(t, first[:2], claimed[f.tenant], "the oldest documents of a tenant come first")
+	require.Equal(t, second, claimed[f.otherTenant])
+	for _, id := range first[2:] {
+		require.Equal(t, id, f.claim(t).Document.ID)
+	}
+	job, err := f.c.ClaimJob(t.Context(), "worker", time.Minute, 5)
+	require.NoError(t, err)
+	require.Nil(t, job)
+}
+
+func TestClaimTakesTurnsBetweenTenantsWithoutRunningJobs(t *testing.T) {
+	f := grantsFixture(t)
+	f.queue(t, f.owner, 40)
+	last := f.queue(t, f.outsider, 1)[0]
+	claims := 0
+	for {
+		job := f.claim(t)
+		claims++
+		if job.Document.ID == last {
+			break
+		}
+		require.NoError(t, f.c.FailJob(t.Context(), *job, "done"))
+	}
+	require.LessOrEqual(t, claims, 40, "both tenants get their turn")
+}
+
+func TestClaimIgnoresTenantsOutsideGrantsMode(t *testing.T) {
+	f := newOwnedFixture(t)
+	want := append(f.queue(t, f.owner, 3), f.queue(t, f.outsider, 1)...)
+	for _, id := range want {
+		require.Equal(t, id, f.claim(t).Document.ID, "the oldest document comes first")
+	}
 }
