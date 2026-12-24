@@ -557,6 +557,8 @@ make reindex ARGS="-generation g2 -verify -sample-size 50 -max-embed-calls 100 -
 
 A PostgreSQL target uses `chunk_vectors_<generation>`. Pinecone needs `-target-store pinecone` and `-target-index`. The command protects the live target recorded in PostgreSQL (even when the legacy profile is unknown) and requires the configured source to match it. Each generation keeps the store, target and profile of its registration.
 
+With `KEYWORD_SEARCH=on`, a new PostgreSQL index also gets its table of [words](#words-of-stored-chunks-scriptswords), and staging fills it. Documents that were staged without that setting have no words, and staging does not add them. `-verify` then ends with an error: run `make words ARGS="-generation g2 -apply"` and verify again. The same holds for an earlier index to which you go back.
+
 #### Profile
 
 `-profile` names a JSON object; unknown, duplicate and missing fields are rejected.
@@ -799,11 +801,11 @@ The report is one JSON object:
 | `exists`, `table` | Whether the table exists, and its name. |
 
 - **What counts as a word**: A run of letters and digits, in lower case and with its accents. A number such as `1,234.5` is one word, and `KX-200` is two. No word is shortened or left out. Text in a script without spaces between words, such as Chinese, Japanese or Thai, has no words here.
-- **Changes**: The words of a deleted chunk go with it, and a changed text removes its words at once. New uploads, a new cut and a reindex leave chunks without words until the next run.
+- **Changes**: The words of a deleted chunk go with it, and a changed text removes its words at once. With `KEYWORD_SEARCH=on`, uploads, a new cut and a reindex store the words themselves. Without it they leave chunks without words until the next run.
 - **Time and room**: 34,664 chunks of about 300 words took 34 seconds beside uploads and other work, on a computer with ten cores. The table needs about 2.3 KB for each such chunk.
 - **Interruption**: Run the command again. It goes on with the chunks that have no words. The time limit ends it with status `0`, an error or a signal with `1`.
 - **Locks**: Making the table waits up to 15 seconds for the uploads in progress, and other uploads wait with it. Removing it also needs a moment without searches. New searches wait with it, and it gives up after 3 seconds for each of the two tables.
-- **Database login**: Use the owner of the vector table. A login that is not the owner cannot make the table of words. With `KEYWORD_SEARCH=on`, such logins of the servers and of `make recut` need `SELECT`, `INSERT` and `UPDATE` on it, for each vector index that they serve. Without the setting they need no new rights.
+- **Database login**: Use the owner of the vector table. A login that is not the owner cannot make the table of words. With `KEYWORD_SEARCH=on`, such logins of the servers, of `make recut` and of `make reindex` need `SELECT`, `INSERT` and `UPDATE` on it, for each vector index that they serve or write. Without the setting they need no new rights.
 - **Backup**: A dump of the database holds the table.
 - **Dropping a vector table**: PostgreSQL refuses to drop a vector table that has words. Remove them first, with `-generation` for the table of a retired index.
 
