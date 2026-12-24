@@ -418,7 +418,9 @@ func runGuardedReleaseDuringFreeze(t *testing.T, poolSize int, route heldRelease
 	}
 	var admissions chan admission
 	if poolSize > 1 {
-		// Admissions queued behind the freeze fill every pooled connection.
+		// Admissions queued behind the freeze fill every pooled connection. With
+		// their limit it takes other work to do that.
+		c.admissions = nil
 		admissions = make(chan admission, poolSize-1)
 		for i := range poolSize - 1 {
 			req := jobsRequest(fmt.Sprintf("admission queued behind the freeze %d", i))
