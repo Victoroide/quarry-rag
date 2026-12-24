@@ -301,7 +301,7 @@ The image job builds the `runtime` target for both published platforms (`linux/a
 
 It compiles all root-module packages, including those `./...` skips, except on pushes to `main` and pull requests targeting `main`, where the CodeQL build compiles the same packages.
 
-Layers restore from the `ci-runtime` GitHub Actions cache scope on every event and export to it only on pushes to `main`; release builds neither read nor write it.
+The job stores no layers in the hosted cache. The compiled layers follow `COPY . .`, so no later commit could reuse them, and storing them took longer than the module download that a cache saves. The space is left to the Go build objects.
 
 Run locally with a builder supporting multi-platform OCI exports:
 
