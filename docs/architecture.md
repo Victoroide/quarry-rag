@@ -548,7 +548,7 @@ An untagged document in Pinecone can still fail for good when a request was sent
 1. Capture `SIGINT` or `SIGTERM` and report readiness as draining while every listener keeps serving for [`SHUTDOWN_DRAIN_DELAY`](configuration.md#environment-variables) (a second signal skips the remaining delay).
 2. Stop new connections on all listeners and wait up to 15 seconds for active requests.
 3. Stop the hosted vector sweeper, if it runs, and wait up to 15 seconds for its pass; at the deadline, cancel it and release its lease under a detached 5-second context.
-4. Stop new worker claims, end visibility waits so documents complete, and wait up to 15 seconds for current jobs; at the deadline, cancel processing and release each lease under a detached 5-second context without consuming an attempt, leaving pending jobs in PostgreSQL.
+4. Stop new worker claims, end visibility waits so documents complete, and wait up to 15 seconds for current jobs; at the deadline, cancel processing and release each lease under a detached 5-second context without consuming an attempt, leaving pending jobs in PostgreSQL. A claim that is running at the deadline is not cut: it has the same 5 seconds, and a document that it returns is given back.
 5. Close vector connections after workers stop.
 6. Finish the audit records of refused requests that are still being stored, then close the PostgreSQL pool; another replica resumes pending work and expired leases recover work after abrupt process loss.
 7. Flush pending trace spans last with a 5-second deadline.
