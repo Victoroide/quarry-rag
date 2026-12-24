@@ -580,7 +580,9 @@ How the filter is applied depends on the vector store:
 - **PostgreSQL vectors**: The conditions are part of each search, and any number of documents can match.
 - **Pinecone and offline mode**: The service finds the matching documents in PostgreSQL and then searches only those, as for `allowed_document_ids`. At most [`MAX_ALLOWED_DOCUMENT_IDS`](configuration.md#environment-variables) documents can match. With more, the query returns 422 `scope_too_large` before anything is embedded; add a condition or a collection.
 
-**Missing hits with PostgreSQL vectors**: Up to 250,000 matching chunks, the [search](architecture.md#search-of-listed-documents) compares the question with every one of them and misses none. Above that it uses the vector index. Some of the nearest chunks can then be missing, above all when the filter chooses documents about other subjects than the question, and the answer does not show it.
+**Missing hits with PostgreSQL vectors**: Up to 250,000 matching chunks, the [search](architecture.md#search-with-a-filter) compares the question with every one of them and misses none. Without grants, the same holds for `collection`, `filter_doc_type` and `allowed_document_ids`. Above that it uses the vector index. Some of the nearest chunks can then be missing, above all when the filter chooses documents about other subjects than the question, and the answer does not show it.
+
+One exception is a collection or type of more than 10,000 chunks that holds at least 95 percent of all chunks, with at most 50,000 outside it. It is searched through the vector index, like a query without a filter, and can miss hits too.
 
 No index covers the metadata, so a filter with few matches reads the metadata of every document.
 
