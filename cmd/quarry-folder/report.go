@@ -19,12 +19,16 @@ type report struct {
 	Counts           map[string]int `json:"counts"`
 	ForeignDocuments int            `json:"foreign_documents"`
 	Actions          []action       `json:"actions"`
+	// NotUTF8 is the number of text files that are not valid UTF-8, and TextEncoding the
+	// encoding in which the settings file has them read.
+	NotUTF8      int    `json:"not_utf8"`
+	TextEncoding string `json:"text_encoding,omitempty"`
 	// Error is the reason why the run ended early.
 	Error string `json:"error,omitempty"`
 }
 
 func newReport(s settings, folder contents, foreign int, actions []action) report {
-	r := report{Folder: s.Folder, Collection: s.Collection, Counts: map[string]int{}, ForeignDocuments: foreign, Actions: actions}
+	r := report{Folder: s.Folder, Collection: s.Collection, Counts: map[string]int{}, ForeignDocuments: foreign, Actions: actions, NotUTF8: len(folder.encoded), TextEncoding: s.TextEncoding}
 	for _, kind := range actionKinds {
 		r.Counts[string(kind)] = 0
 	}
@@ -83,6 +87,12 @@ func (r report) writeText(w io.Writer) error {
 		}
 	}
 	fmt.Fprintf(&text, "%s, %d skipped. Collection %s: %d documents of others.\n", strings.Join(counts, ", "), r.Counts["skipped"], printable(r.Collection), r.ForeignDocuments)
+	switch {
+	case r.NotUTF8 > 0 && r.TextEncoding != "":
+		fmt.Fprintf(&text, "Text files that are not UTF-8 and are read as %s: %d.\n", r.TextEncoding, r.NotUTF8)
+	case r.NotUTF8 > 0:
+		fmt.Fprintf(&text, "Text files that are not UTF-8: %d. The service refuses them unless text_encoding in %s names their encoding.\n", r.NotUTF8, settingsName)
+	}
 	_, err := io.WriteString(w, text.String())
 	return err
 }

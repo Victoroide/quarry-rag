@@ -178,6 +178,7 @@ func TestImportFromAHostileFolder(t *testing.T) {
 		"file of another one":   {[]string{line("00000002-0000-4000-8000-000000000000", own, digest)}, "", "line 2: path is not the one", exitFailed},
 		"no UUID":               {[]string{line("../secret", "files/../secret", digest)}, "", "line 2: document_id is not a UUID", exitFailed},
 		"no digest":             {[]string{line(hostileID, own, "")}, "", "line 2: sha256 is not a digest", exitFailed},
+		"another encoding":      {[]string{strings.Replace(line(hostileID, own, digest), `{`, `{"encoding":"latin1",`, 1)}, "", "line 2: encoding must be windows-1252", exitFailed},
 		"twice":                 {[]string{line(hostileID, own, digest), line(hostileID, own, digest)}, "", "line 3: the document is listed twice", exitFailed},
 		"no JSON":               {[]string{"{"}, "", "line 2: unexpected EOF", exitFailed},
 		"link to the file":      {[]string{line(hostileID, own, digest)}, own, "the file is a link or a special file", exitDifferent},

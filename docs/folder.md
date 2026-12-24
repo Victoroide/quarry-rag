@@ -58,6 +58,9 @@ Documents that do not come from the folder are counted in the output and never c
 | `collection` | Collection of the documents. After a change, the documents in the old collection stay and have to be deleted by hand |
 | `doc_type` | Document type of every file. After a change, every file is uploaded again |
 | `metadata` | [Metadata](#metadata) of every file. It cannot have the names `doc_type`, `source_file` and `folder_sync` |
+| `text_encoding` | Optional. `windows-1252` is the encoding of all `.txt`, `.md`, `.markdown`, `.csv` and `.tsv` files that are not valid UTF-8 |
+
+**Files that are not UTF-8** are refused by the service unless `text_encoding` names their encoding. A file that is valid UTF-8 is always read as UTF-8. The program cannot see whether the name is right, so look at one of the documents. `plan` and `apply` count the files that are not UTF-8. The setting acts on uploads: a stored document stays as it is when you change it, until its file changes. A program from before this setting refuses a settings file that has it.
 
 The file holds no secret and can be committed with the folder. It also shows that the folder is there: without it, for example because a disk is not mounted, `plan` and `apply` stop before they change anything.
 
@@ -165,7 +168,7 @@ Each line names one action, the path and the details. The last line has the coun
 | `keep` | A document without a file that counts. It stays |
 | `error` | What went wrong with this file |
 
-`plan` lists what is to be done, and `apply` what was done and what is left. With `--json`, both print one object with `folder`, `collection`, `counts`, `foreign_documents` and `actions`. `error` is there too when `apply` ended early, with the reason. With exit status 2 there is no object. Messages about waiting go to the error output.
+`plan` lists what is to be done, and `apply` what was done and what is left. With `--json`, both print one object with `folder`, `collection`, `counts`, `foreign_documents`, `not_utf8`, `text_encoding` and `actions`. `error` is there too when `apply` ended early, with the reason. With exit status 2 there is no object. Messages about waiting go to the error output.
 
 | Exit status | Meaning |
 |---|---|
@@ -190,7 +193,7 @@ Use a new folder, not a synchronized one. `--collection ""` stands for the docum
 | `files/<document_id>-<name>` | The original file. The name is only a label: characters that a file system may refuse become `_`, and a long name is cut |
 | `files/<document_id>-<name>` of a table without its original file | The stored rows, with a first line that names the tab as separator |
 | `files/<document_id>.txt` | The stored text of any other document without an original file |
-| `quarry-export.jsonl` | The version, the collection and whether the copy is complete, then a line for each document with its ID, true name, type, metadata, digest and state |
+| `quarry-export.jsonl` | The version, the collection and whether the copy is complete, then a line for each document with its ID, true name, labels, encoding, digest and state |
 
 The folder holds everything that the documents say, so protect it like the service. A new folder and its files can be read only by the user who runs the program.
 
@@ -208,6 +211,7 @@ While the service is busy, the program waits and says so.
 
 - **Only what is missing is sent.** A second import stores nothing twice. A document that is already there keeps its name, type and metadata, and is an error if they differ. Its content is not compared: if a document was stored again under its ID with other content, delete it in the target before the import.
 - **The service reads the files again.** It cuts and embeds them, which costs model calls, and text detection for scanned pages. Its settings and limits apply, such as [`MAX_UPLOAD_BYTES`](configuration.md#environment-variables), and without `S3_BUCKET` it keeps no original files.
+- **Original files in Windows-1252**: The list has their [encoding](api.md#text-encoding), and the import names it. So update the service and the program at the new installation first; an older one refuses these files with 415.
 - **Digests are checked.** A file that does not match its line is refused, and so is a link.
 - **An ID in use** by another collection is an error. The import changes no document that it finds.
 - **The time limit** is one hour for sending and processing, or `--time-limit`. Documents left over are errors, and the next import continues.

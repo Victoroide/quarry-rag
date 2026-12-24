@@ -37,7 +37,7 @@ var (
 // eachDocument lists a collection with metadata, 100 documents at a time and in
 // the order of their IDs. An empty name stands for the documents without a collection.
 func (c *caller) eachDocument(ctx context.Context, collection string, visit func(*client.DocumentIncarnationSummary) error) error {
-	opts := client.ListOptions{Limit: 100, Collection: collection, IncludeMetadata: true}
+	opts := client.ListOptions{Limit: 100, Collection: collection, IncludeMetadata: true, IncludeExtraction: true}
 	last := ""
 	for {
 		var page *client.DocumentIncarnationPage
@@ -303,7 +303,7 @@ func (e *exporter) copyDocument(ctx context.Context, d *client.DocumentIncarnati
 		writeOutcome(e.out, "waiting", entry.name(), d.ID, "the service is processing the document; the next run copies it")
 	case e.has(d):
 		known := e.known[d.ID]
-		entry.Kind, entry.Path, entry.SHA256 = known.Kind, known.Path, known.SHA256
+		entry.Kind, entry.Path, entry.SHA256, entry.Encoding = known.Kind, known.Path, known.SHA256, known.Encoding
 		e.unchanged++
 	default:
 		data, kind, err := e.fetch(ctx, d)
@@ -317,6 +317,7 @@ func (e *exporter) copyDocument(ctx context.Context, d *client.DocumentIncarnati
 			entry.Error = err.Error()
 		default:
 			entry.Kind, entry.Path, entry.SHA256 = kind, pathOf(d.ID, kind, d.FileName), digestOf(data)
+			entry.Encoding = encodingOf(d, kind, data)
 			err = saveFile(e.root, entry.Path, filesName+"/"+d.ID+".part", data)
 			if err == nil {
 				err = writeLine(e.journal, entry)
@@ -369,6 +370,23 @@ func (e *exporter) fetch(ctx context.Context, d *client.DocumentIncarnationSumma
 		return nil, "", stateErr
 	}
 	return data, kindFile, err
+}
+
+// encodingOf returns the encoding that the upload of a file named, or nothing for UTF-8. The
+// service took a text file that is not UTF-8 only with the name of the one encoding that it knows.
+func encodingOf(d *client.DocumentIncarnationSummary, kind string, data []byte) string {
+	if kind != kindFile || d.Extraction == nil || d.Extraction.Version == nil || *d.Extraction.Version < checkedVersion {
+		return ""
+	}
+	if d.FileType != nil && *d.FileType != typeOfText && *d.FileType != typeOfTables || !canNameEncoding(*d.FileName) {
+		return ""
+	}
+	var check utf8Check
+	_, _ = check.Write(data)
+	if !check.foreign() {
+		return ""
+	}
+	return windows1252
 }
 
 // stillThere returns nil while the listed document is stored.
