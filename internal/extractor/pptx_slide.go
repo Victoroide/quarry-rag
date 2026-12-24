@@ -17,12 +17,30 @@ type slideShape struct {
 	text              bool // Its text has begun.
 }
 
-// slideVisitor hands the text of a slide or of its notes to the reader of Word stories,
+type slideStoryKind uint8
+
+const (
+	slideStory   slideStoryKind = iota
+	notesStory                  // Only the body of the notes is read.
+	diagramStory                // The shapes of a diagram are its points.
+)
+
+const (
+	chartRelationship   = "chart"
+	diagramRelationship = "diagramData"
+)
+
+// slideGraphic refers to the part of a chart or diagram by its relationship.
+type slideGraphic struct{ kind, id string }
+
+// slideVisitor hands the text of a slide, its notes or a diagram to the reader of Word stories,
 // which writes tables, scripts and equations. It gives the text elements of DrawingML
 // their Word names and leaves out what the slide does not show as its own content.
 type slideVisitor struct {
-	notes  bool // Only the body of the notes is read.
-	hidden bool // The whole slide.
+	kind     slideStoryKind
+	hidden   bool           // The whole slide.
+	graphics []slideGraphic // Each once, in the order of the slide.
+	named    map[slideGraphic]bool
 
 	story    docxStoryParser
 	refs     docxStoryReferences
@@ -36,8 +54,8 @@ type slideVisitor struct {
 	skipOpen  bool // The story reader has seen the start of that element.
 }
 
-func newSlideVisitor(notes bool, textBytes int) *slideVisitor {
-	v := &slideVisitor{notes: notes, refs: docxStoryReferences{stories: docxBody}, text: docxText{textBytes: textBytes}}
+func newSlideVisitor(kind slideStoryKind, textBytes int) *slideVisitor {
+	v := &slideVisitor{kind: kind, refs: docxStoryReferences{stories: docxBody}, text: docxText{textBytes: textBytes}}
 	v.story = docxStoryParser{
 		root: "document", refs: &v.refs, text: &v.text, capture: true,
 		styles: &docxStyles{}, numbering: &docxNumbering{}, counts: []*docxNumberCounts{{}},
@@ -54,11 +72,11 @@ func wordNameOf(name xml.Name, depth int) xml.Name {
 	switch {
 	case depth == 1:
 		return wordName("document")
-	case depth == 2 && name.Local == "cSld":
+	case depth == 2 && (name.Local == "cSld" || name.Local == "ptLst"):
 		return wordName("body")
 	case isDOCXWordNamespace(name.Space):
 		return xml.Name{Local: name.Local} // Word elements have no meaning in a slide.
-	case isPresentationNamespace(name.Space) && name.Local == "txBody":
+	case isPresentationNamespace(name.Space) && name.Local == "txBody", isDiagramNamespace(name.Space) && name.Local == "t":
 		return wordName("txbxContent")
 	case isDrawingNamespace(name.Space):
 		switch name.Local {
@@ -110,6 +128,10 @@ func (v *slideVisitor) start(element xml.StartElement, depth int) error {
 		skip, err = v.startShape(element, depth)
 	case isDrawingNamespace(name.Space):
 		skip, child = v.startText(element, depth)
+	case isDiagramNamespace(name.Space):
+		skip, err = v.startDiagram(element, depth)
+	case isChartNamespace(name.Space) && name.Local == "chart":
+		v.addGraphic(chartRelationship, docxAttr(element, "id", isDOCXOfficeNamespace))
 	}
 	if err != nil {
 		return err
@@ -159,9 +181,51 @@ func (v *slideVisitor) startShape(element xml.StartElement, depth int) (int, err
 			shape.body = true
 		}
 	case "txBody":
-		if v.notes && (len(v.shapes) == 0 || !v.shapes[len(v.shapes)-1].body) {
+		if v.kind == notesStory && (len(v.shapes) == 0 || !v.shapes[len(v.shapes)-1].body) {
 			return depth, nil
 		}
+		v.beginText()
+		v.numbers = slideNumbers{}
+	}
+	return 0, nil
+}
+
+// addGraphic keeps each reference once. Every one is looked up among all relationships
+// with its ID, so repeated references and repeated IDs would multiply.
+func (v *slideVisitor) addGraphic(kind, id string) {
+	graphic := slideGraphic{kind, id}
+	if v.named[graphic] {
+		return
+	}
+	if v.named == nil {
+		v.named = make(map[slideGraphic]bool)
+	}
+	v.named[graphic] = true
+	v.graphics = append(v.graphics, graphic)
+}
+
+// startDiagram reads the reference to a diagram in a slide, and its points in its own
+// part. It returns the depth of what is not the text of a person, or zero.
+func (v *slideVisitor) startDiagram(element xml.StartElement, depth int) (int, error) {
+	switch element.Name.Local {
+	case "relIds":
+		if v.kind == slideStory {
+			v.addGraphic(diagramRelationship, docxAttr(element, "dm", isDOCXOfficeNamespace))
+		}
+	case "pt":
+		switch plainAttr(element, "type") {
+		case "", "node", "asst":
+			v.shapes = append(v.shapes, slideShape{depth: depth, start: len(v.text.paragraphs)})
+		default:
+			return depth, nil // The document, its transitions and what the layout adds.
+		}
+	case "prSet":
+		shape, err := v.untouchedShape(depth)
+		if err != nil || !isXMLTrue(plainAttr(element, "phldr")) {
+			return 0, err
+		}
+		return shape.depth, nil // The program shows a sample text here.
+	case "t":
 		v.beginText()
 		v.numbers = slideNumbers{}
 	}

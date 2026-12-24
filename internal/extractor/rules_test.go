@@ -110,7 +110,16 @@ func rulesDeck(t *testing.T) []byte {
 		"",
 		testutil.PPTXShape("", `<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>up to 10</a:t></a:r><a:r><a:rPr baseline="30000"/><a:t>6</a:t></a:r><a:br/><a:r><a:t>cells</a:t></a:r></a:p>`+
 			`<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>the mean </a:t></a:r><a14:m><m:oMath><m:f><m:num><m:r><m:t>a+1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></a14:m></a:p>`),
+		`<p:graphicFrame><a:graphic><a:graphicData><c:chart xmlns:c="`+wordprocessingml.Chart+`" r:id="c1"/></a:graphicData></a:graphic></p:graphicFrame>`+
+			`<p:graphicFrame><a:graphic><a:graphicData><dgm:relIds xmlns:dgm="`+wordprocessingml.Diagram+`" r:dm="d1"/></a:graphicData></a:graphic></p:graphicFrame>`+testutil.PPTXTitle("Sales"),
 	)
+	office := wordprocessingml.OfficeRelationships
+	parts[testutil.PPTXSlideRelationshipsName(5)] = docxtest.Relationships(
+		docxtest.Relationship(office, "chart", "c1", "../charts/chart1.xml"), docxtest.Relationship(office, "diagramData", "d1", "../diagrams/data1.xml"))
+	parts["ppt/charts/chart1.xml"] = `<c:chartSpace xmlns:c="` + wordprocessingml.Chart + `"><c:ser><c:tx><c:v>Share</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>` +
+		`<c:val><c:numRef><c:numCache><c:formatCode>0%</c:formatCode><c:pt idx="0"><c:v>0.28999999999999998</c:v></c:pt><c:pt idx="1"><c:v>0.71</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:chartSpace>`
+	parts["ppt/diagrams/data1.xml"] = `<dgm:dataModel xmlns:dgm="` + wordprocessingml.Diagram + `" xmlns:a="` + wordprocessingml.Drawing + `"><dgm:ptLst><dgm:pt><dgm:t>` +
+		testutil.PPTXParagraph("Plan") + `</dgm:t></dgm:pt><dgm:pt><dgm:t>` + testutil.PPTXParagraph("Build") + `</dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>`
 	testutil.HidePPTXSlide(parts, 1)
 	testutil.AddPPTXNotes(parts, 2, "Say that the gates open earlier in summer.")
 	return docxtest.Package(t, parts)

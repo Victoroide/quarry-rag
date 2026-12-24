@@ -71,7 +71,7 @@ func (r *pptxReader) slides(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var ids []string
-	err = r.readPart(ctx, main, "presentation", func(token xml.Token, depth int) error {
+	err = r.readPart(ctx, main, "presentation", isPresentationNamespace, func(token xml.Token, depth int) error {
 		element, ok := token.(xml.StartElement)
 		if !ok || depth != 3 || element.Name.Local != "sldId" || !isPresentationNamespace(element.Name.Space) {
 			return nil
@@ -101,10 +101,11 @@ func (r *pptxReader) slides(ctx context.Context) ([]string, error) {
 	return slides, nil
 }
 
-// slide returns the title, the other text and the notes of one slide, or nothing for a
-// hidden slide.
+// slide returns the title, the other text, the charts and diagrams, and the notes of one
+// slide, or nothing for a hidden slide.
 func (r *pptxReader) slide(ctx context.Context, name string) (string, error) {
-	view, err := r.visitSlide(ctx, name, "sld")
+	view := newSlideVisitor(slideStory, r.bytes)
+	err := r.visitStory(ctx, name, "sld", isPresentationNamespace, view)
 	if err != nil || view.hidden {
 		return "", err
 	}
@@ -114,14 +115,21 @@ func (r *pptxReader) slide(ctx context.Context, name string) (string, error) {
 	}
 	title, body := view.split()
 	parts := []string{title, body}
+	for _, graphic := range view.graphics {
+		text, graphicErr := r.graphic(ctx, rels, name, graphic)
+		if graphicErr != nil {
+			return "", graphicErr
+		}
+		parts = append(parts, text)
+	}
 	target, err := rels.implicit(name, "notesSlide")
 	if err != nil {
 		return "", err
 	}
 	// Notes that another slide has already shown are not repeated.
 	if target != "" && !r.read[target] {
-		notes, err := r.visitSlide(ctx, target, "notes")
-		if err != nil {
+		notes := newSlideVisitor(notesStory, r.bytes)
+		if err := r.visitStory(ctx, target, "notes", isPresentationNamespace, notes); err != nil {
 			return "", err
 		}
 		if _, text := notes.split(); text != "" {
@@ -132,17 +140,33 @@ func (r *pptxReader) slide(ctx context.Context, name string) (string, error) {
 	return strings.Join(parts, docxParagraphBreak), nil
 }
 
-func (r *pptxReader) visitSlide(ctx context.Context, name, root string) (*slideVisitor, error) {
-	visitor := newSlideVisitor(root == "notes", r.bytes)
-	if err := r.readPart(ctx, name, root, visitor.visit); err != nil {
-		return nil, err
+// graphic returns the text of a chart or diagram, which has a part of its own.
+func (r *pptxReader) graphic(ctx context.Context, rels docxRelationships, slide string, graphic slideGraphic) (string, error) {
+	target, err := rels.explicit(slide, graphic.kind, graphic.id)
+	if err != nil || r.read[target] {
+		return "", err
 	}
-	r.bytes = visitor.text.textBytes
-	r.readable += visitor.text.readableBytes
-	return visitor, nil
+	if graphic.kind == chartRelationship {
+		chart := slideChart{textBytes: r.bytes}
+		err = r.readPart(ctx, target, "chartSpace", isChartNamespace, chart.visit)
+		r.bytes = chart.textBytes
+		r.readable += chart.written
+		return chart.text(), err
+	}
+	diagram := newSlideVisitor(diagramStory, r.bytes)
+	err = r.visitStory(ctx, target, "dataModel", isDiagramNamespace, diagram)
+	_, text := diagram.split()
+	return text, err
 }
 
-func (r *pptxReader) readPart(ctx context.Context, name, root string, visit func(xml.Token, int) error) error {
+func (r *pptxReader) visitStory(ctx context.Context, name, root string, namespaceOK func(string) bool, visitor *slideVisitor) error {
+	err := r.readPart(ctx, name, root, namespaceOK, visitor.visit)
+	r.bytes = visitor.text.textBytes
+	r.readable += visitor.text.readableBytes
+	return err
+}
+
+func (r *pptxReader) readPart(ctx context.Context, name, root string, namespaceOK func(string) bool, visit func(xml.Token, int) error) error {
 	part, err := r.pkg.part(name)
 	if part == nil {
 		return cmp.Or(err, fmt.Errorf("missing part %q", name))
@@ -150,7 +174,7 @@ func (r *pptxReader) readPart(ctx context.Context, name, root string, visit func
 	r.read[name] = true
 	markup := docxMarkup{visit: visit, understands: understandsPPTXMarkup}
 	return readDOCXPart(part, &r.pkg.work, maxDocumentXMLBytes, func(in io.Reader) error {
-		return readDOCXXML(ctx, in, root, isPresentationNamespace, markup.token)
+		return readDOCXXML(ctx, in, root, namespaceOK, markup.token)
 	})
 }
 
@@ -162,10 +186,19 @@ func isDrawingNamespace(namespace string) bool {
 	return namespace == wordprocessingml.Drawing || namespace == wordprocessingml.StrictDrawing
 }
 
+func isDiagramNamespace(namespace string) bool {
+	return namespace == wordprocessingml.Diagram || namespace == wordprocessingml.StrictDiagram
+}
+
+func isChartNamespace(namespace string) bool {
+	return namespace == wordprocessingml.Chart || namespace == wordprocessingml.StrictChart
+}
+
 // understandsPPTXMarkup includes the namespace of equations. Without it, a shape with an
 // equation would be replaced by its picture.
 func understandsPPTXMarkup(namespace string) bool {
-	return isPresentationNamespace(namespace) || isDrawingNamespace(namespace) || isDOCXMathNamespace(namespace) ||
+	return isPresentationNamespace(namespace) || isDrawingNamespace(namespace) || isDiagramNamespace(namespace) ||
+		isChartNamespace(namespace) || isDOCXMathNamespace(namespace) ||
 		isDOCXOfficeNamespace(namespace) || namespace == wordprocessingml.Drawing2010
 }
 
