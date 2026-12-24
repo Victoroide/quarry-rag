@@ -55,11 +55,24 @@ Documents that do not come from the folder are counted in the output and never c
 | `folder` | Identity of the folder. It stays the same when the folder is renamed or moved |
 | `collection` | Collection of the documents. After a change, the documents in the old collection stay and have to be deleted by hand |
 | `doc_type` | Document type of every file. After a change, every file is uploaded again |
-| `metadata` | Metadata of every file, sent with its upload. A change does not reach stored documents. It cannot have the names `doc_type`, `source_file` and `folder_sync` |
+| `metadata` | [Metadata](#metadata) of every file. It cannot have the names `doc_type`, `source_file` and `folder_sync` |
 
 The file holds no secret and can be committed with the folder. It also shows that the folder is there: without it, for example because a disk is not mounted, `plan` and `apply` stop before they change anything.
 
-If the file is lost, `init` refuses the collection and prints the values to repeat it with `--folder` and `--doc-type`. Then add the metadata again. A new identity in another collection would store every file a second time.
+If the file is lost, `init` refuses the collection and prints the values to repeat it with `--folder` and `--doc-type`. Add the metadata again before the next `apply`, which otherwise removes it from the documents. A new identity in another collection would store every file a second time.
+
+## Metadata
+
+A query can [filter by metadata](api.md#metadata-filters). `apply` sends the metadata of the settings file with every upload. When you change it there, `apply` changes the stored documents too, without uploading or embedding the files again:
+
+- A new or changed field is written to the document of every file. A document that stays without its file, or an old version whose replacement failed, keeps its metadata.
+- A field that you remove from the settings file is removed from the documents, if the program wrote it. Its names are in the field `folder_sync`.
+- Fields that somebody else added to a document stay. If the settings file has a field with the same name, its value wins.
+- A changed or renamed file is a new document with the metadata of the settings file only. Fields that somebody added to the old document go with it.
+
+`plan` lists each document that needs a change, with the names of the fields. This needs version 0.9.0 of the service or later. With an older one, uploads still work, and each change is an error.
+
+If somebody removes or changes the field `folder_sync` of a document, the program does not recognize the document. While its file exists, the next `apply` sends the file, receives the same document and writes the field again. If the file is gone or has other content by then, the old document stays in the answers, and you have to delete it by hand.
 
 ## Who May Write to the Folder
 
@@ -108,11 +121,12 @@ Upper and lower case differ: `a.md` and `A.md` are two files.
 
 1. It uploads new, changed and moved files, one after the other. Each file is one document, also when two files have the same content.
 2. It waits until the service has processed them.
-3. It reads the collection and the folder again, and deletes a document only if the present content of its file is `completed`, under the same path or a new one. Until then, the old version answers questions. Directly before each deletion it looks at the file once more.
+3. It reads the collection and the folder again and changes the [metadata](#metadata) of stored documents.
+4. It deletes a document only if the present content of its file is `completed`, under the same path or a new one. Until then, the old version answers questions. Directly before each deletion it looks at the file once more.
 
 If a new version fails or is refused, the old one stays. A failed document is sent again once in each run. If a deletion fails with [checkpointed deletion](api.md#checkpointed-deletion), the output names the `X-Document-Incarnation` to repeat it with, because the document is no longer listed. After three such deletions in a row the run ends, because a store is probably not available.
 
-The same file always gets the same document ID. A run that was stopped can be repeated, and two runs at the same time store no file twice. After 503, the program tries again until `--time-limit`, one hour by default; it can then need up to two more minutes to finish. A later run continues.
+The same file always gets the same document ID. A run that was stopped can be repeated, and two runs at the same time store no file twice. After 503, the program tries again until `--time-limit`, one hour by default; it can then need up to two more minutes to finish. Only a deletion that the service refuses because a store is not configured is an error at once. A later run continues.
 
 ## Removed Files
 
@@ -140,6 +154,7 @@ Each line names one action, the path and the details. The last line has the coun
 | `upload`, `replace`, `move` | A new file, new content under a known path, or known content under a new path |
 | `retry` | The service could not process the document before |
 | `wait` | The service is processing the document |
+| `metadata` | The settings file has other metadata than the document |
 | `delete` | An old version, the earlier path of a moved file, or a removed file |
 | `keep` | A document without a file that counts. It stays |
 | `error` | What went wrong with this file |
