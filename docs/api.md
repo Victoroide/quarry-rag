@@ -946,18 +946,18 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 #### Extraction version
 
-With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [replace](deployment.md#documents-stored-before).
+With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`) has a number for the rules that extract, clean and split its text. A release that changes the text of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
 
 `include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
 
 | Field | Type | Description |
 |---|---|---|
 | `outdated` | bool | `true` for a completed document whose `version` is null or below the current number of its type |
-| `version` | int or null | Number of the rules that made the text and the chunks; when two releases took part, the lower one |
+| `version` | int or null | Number of the rules behind the text and the chunks; when two releases took part, the lower one |
 
-`version` is null until the document completes. It stays null for documents from before 0.6.0, and for documents that an older replica accepted or processed during an upgrade.
+`version` is null until the document completes. It stays null for documents from before 0.6.0, and for documents that a replica from before 0.6.0 accepted or processed during an upgrade. A [new cut](development.md#new-cut-of-stored-documents-scriptsrecut) sets the current number if only the splitting has changed since the text was read.
 
 This loop prints the ID, type and name of every outdated document:
 
