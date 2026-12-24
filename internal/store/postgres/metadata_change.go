@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,13 @@ const sqlStateQueryCanceled = "57014"
 // change waits for that lock too, so the freeze goes first. It gives the lock back at once and holds up no upload.
 var metadataChangeSetup = fmt.Sprintf(`SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5500ms';
 	SAVEPOINT turn; SELECT pg_advisory_xact_lock_shared(%d); ROLLBACK TO SAVEPOINT turn; RELEASE SAVEPOINT turn`, ingestAdmissionLock)
+
+// metadataChangePart gives metadata changes one of four pooled connections. A
+// change that finds none free waits up to metadataChangeWait for its turn.
+const (
+	metadataChangePart = 4
+	metadataChangeWait = 5 * time.Second
+)
 
 // changedMetadata is the metadata after a change. PostgreSQL merges the fields, so a number that the change does
 // not name keeps every digit.
@@ -42,6 +50,15 @@ func (c *Client) ChangeDocumentMetadata(ctx context.Context, id domain.DocumentI
 			return none, fmt.Errorf("encode metadata change: %w", err)
 		}
 	}
+	waiting, cancel := context.WithTimeout(ctx, metadataChangeWait)
+	defer cancel()
+	if err := c.metadataChanges.take(waiting); err != nil {
+		if ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", domain.ErrDocumentBusy, err)
+		}
+		return none, err
+	}
+	defer c.metadataChanges.giveBack()
 	tx, err := beginFencedWriterTx(ctx, c.Pool.BeginTx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, setupErr := tx.Exec(ctx, metadataChangeSetup); setupErr != nil {
 			return setupErr
