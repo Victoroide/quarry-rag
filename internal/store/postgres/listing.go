@@ -130,7 +130,7 @@ func (c documentLister) scanDocumentSummary(row pgx.Row, withIngestion bool) (*d
 func documentExtraction(doc *domain.DocumentSummary, version *int, current func(*string) int) *domain.DocumentExtraction {
 	return &domain.DocumentExtraction{
 		Version:  version,
-		Outdated: doc.Status == "completed" && (version == nil || *version < current(doc.FileType)),
+		Outdated: doc.Status == "completed" && belowVersion(version, current(doc.FileType)),
 	}
 }
 

@@ -15,7 +15,9 @@ type options struct {
 	Apply       bool
 	AllowStaged bool
 	// Collection limits the run to one collection; nil selects all of them, and the empty name is the default one.
-	Collection    *string
+	Collection *string
+	// Outdated limits the run to documents whose extraction version is below the current number.
+	Outdated      bool
 	After         string
 	Size, Overlap int
 	MaxDocuments  int
@@ -30,6 +32,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.BoolVar(&opts.Apply, "apply", false, "exchange the chunks; without it the command only reads and reports")
 	flags.BoolVar(&opts.AllowStaged, "allow-staged", false, "with -apply, go on although a new vector index is staged, which then needs the changed documents again")
 	collection := flags.String("collection", "", "cut only the documents of this collection; an empty value names the default collection")
+	flags.BoolVar(&opts.Outdated, "outdated", false, "cut only the documents that outdated_extraction=true lists")
 	flags.StringVar(&opts.After, "after", "", "continue after this document UUID")
 	flags.IntVar(&opts.Size, "size", 0, "with -apply, the expected CHUNK_TOKEN_SIZE")
 	flags.IntVar(&opts.Overlap, "overlap", 0, "with -apply, the expected CHUNK_OVERLAP")

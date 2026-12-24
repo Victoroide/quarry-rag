@@ -27,6 +27,10 @@ type report struct {
 	// Cut counts the exchanged documents, or without -apply those that a run would exchange.
 	Cut     int `json:"cut"`
 	Changed int `json:"changed_meanwhile"`
+	// Renumbered counts the equal documents that got the current extraction version, or without -apply would get it.
+	Renumbered int `json:"renumbered"`
+	// TextOutdated counts the equal and cut documents that stay outdated, because an older release extracted their text.
+	TextOutdated int `json:"text_outdated"`
 
 	ChunksBefore int `json:"chunks_before"`
 	ChunksAfter  int `json:"chunks_after"`
@@ -43,7 +47,8 @@ type report struct {
 
 	Stopped   string `json:"stopped,omitempty"`
 	NextAfter string `json:"next_after,omitempty"`
-	// Complete is set when a run over the whole selection found nothing left to do.
+	// Complete is set when a run over the whole selection found nothing left to do. Outdated texts do not count,
+	// because no run can change them.
 	Complete bool   `json:"complete"`
 	NextStep string `json:"next_step,omitempty"`
 }
@@ -63,18 +68,23 @@ const replacedShare = 0.1
 
 // finish sets the fields that follow from the others.
 func (r *report) finish(opts options) {
-	r.Complete = r.Stopped == "" && opts.After == "" && r.Changed == 0 && len(r.Failed) == 0 && (r.Applied || r.Cut == 0)
+	r.Complete = r.Stopped == "" && opts.After == "" && r.Changed == 0 && len(r.Failed) == 0 && (r.Applied || r.Cut+r.Renumbered == 0)
 	switch {
 	case r.Stopped == stoppedFrozen:
 		r.NextStep = "finish the change of the vector index or thaw the writers, then " + r.again()
 	case r.Stopped != "":
 		r.NextStep = r.again()
-	case !r.Applied && r.Cut > 0:
-		r.NextStep = fmt.Sprintf("add -apply -size %d -overlap %d -max-embed-calls with at least %d", r.Settings.Size, r.Settings.Overlap, r.EmbeddingCalls)
+	case !r.Applied && r.Cut+r.Renumbered > 0:
+		r.NextStep = fmt.Sprintf("add -apply -size %d -overlap %d", r.Settings.Size, r.Settings.Overlap)
+		if r.EmbeddingCalls > 0 {
+			r.NextStep += fmt.Sprintf(" -max-embed-calls with at least %d", r.EmbeddingCalls)
+		}
 	case len(r.Failed) > 0:
 		r.NextStep = "the listed documents keep their earlier chunks; upload them again if they need the new ones"
 	case !r.Complete && r.Applied:
 		r.NextStep = "run the command without -apply and -after to see whether a document is left"
+	case r.TextOutdated > 0:
+		r.NextStep = fmt.Sprintf("upload the %d documents in text_outdated again; GET /documents?outdated_extraction=true lists them", r.TextOutdated)
 	}
 }
 

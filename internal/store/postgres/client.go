@@ -35,7 +35,7 @@ type Client struct {
 	metadataChanges  connectionShare
 	hostedManifests  atomic.Bool
 	now              func() time.Time
-	rulesVersion     func(extractor.FileType) int
+	rules            func(extractor.FileType) extractor.Rules
 	scopedHooks      *scopedDeletionHooks
 	// metadataSchema is the bound metadata schema, or empty when metadata
 	// objects resolve through the search path.

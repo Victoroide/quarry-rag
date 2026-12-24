@@ -12,7 +12,9 @@ import (
 
 // setRules makes the client act as a release whose rules have one number for each type.
 func setRules(c *Client, versions map[extractor.FileType]int) {
-	c.rulesVersion = func(ft extractor.FileType) int { return versions[ft] }
+	c.rules = func(ft extractor.FileType) extractor.Rules {
+		return extractor.Rules{Version: versions[ft], Text: versions[ft]}
+	}
 }
 
 func extractionVersions(t *testing.T, c *Client, id domain.DocumentID) (text, document *int) {

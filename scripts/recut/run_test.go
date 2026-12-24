@@ -25,6 +25,7 @@ type fakeCorpus struct {
 	ids       []string
 	docs      map[string]*pgstore.StoredDocument
 	exchanged []string
+	marked    []string
 	refuse    map[string]bool
 	// lost is a chunk text without a vector.
 	lost string
@@ -33,10 +34,10 @@ type fakeCorpus struct {
 	dead int64
 }
 
-func (c *fakeCorpus) RecutDocumentIDs(_ context.Context, collection *string, after string, limit int) ([]string, error) {
+func (c *fakeCorpus) RecutDocumentIDs(_ context.Context, collection *string, outdated bool, after string, limit int) ([]string, error) {
 	var ids []string
 	for _, id := range c.ids {
-		if id > after && len(ids) < limit && (collection == nil || c.docs[id].Collection == *collection) {
+		if (!outdated || c.docs[id].Outdated) && id > after && len(ids) < limit && (collection == nil || c.docs[id].Collection == *collection) {
 			ids = append(ids, id)
 		}
 	}
@@ -72,6 +73,21 @@ func (c *fakeCorpus) ExchangeChunks(_ context.Context, doc *pgstore.StoredDocume
 	}
 	c.exchanged = append(c.exchanged, string(doc.ID))
 	doc.Chunks = chunks
+	doc.Outdated = doc.TextOutdated
+	return true, nil
+}
+
+func (c *fakeCorpus) MarkCurrent(_ context.Context, doc *pgstore.StoredDocument) (bool, error) {
+	if c.open != nil {
+		if err := c.open(); err != nil {
+			return false, err
+		}
+	}
+	if c.refuse[string(doc.ID)] {
+		return false, nil
+	}
+	c.marked = append(c.marked, string(doc.ID))
+	doc.Outdated = false
 	return true, nil
 }
 
@@ -478,4 +494,112 @@ func TestSettingsThatDifferFromTheServersAreRefused(t *testing.T) {
 		change(&opts, &changed)
 		require.ErrorContains(t, validateSettings(opts, &changed), want)
 	}
+}
+
+// outdatedCorpus holds two documents that stay equal at size 80 and two that do not. The text of one of each is outdated.
+func outdatedCorpus() *fakeCorpus {
+	c := newCorpus("One sentence.", "Another sentence.", article("c", 20), article("d", 20), "A current sentence.")
+	for i, id := range c.ids[:4] {
+		c.docs[id].Outdated, c.docs[id].TextOutdated = true, i%2 == 1
+	}
+	return c
+}
+
+func TestOutdatedDocumentsGetTheCurrentNumber(t *testing.T) {
+	c := outdatedCorpus()
+	opts := applied(1000)
+	preview := newRecutter(c, 80, options{MaxDocuments: 1000}, nil)
+	require.NoError(t, preview.run(t.Context()))
+	require.Empty(t, c.marked)
+	require.Equal(t, []int{3, 2, 1, 2}, []int{preview.report.Equal, preview.report.Cut, preview.report.Renumbered, preview.report.TextOutdated})
+	require.False(t, preview.report.Complete)
+
+	r := newRecutter(c, 80, opts, nil)
+	require.NoError(t, r.run(t.Context()))
+	require.Equal(t, []int{3, 2, 1, 2}, []int{r.report.Equal, r.report.Cut, r.report.Renumbered, r.report.TextOutdated})
+	require.Equal(t, []string{documentID(1)}, c.marked, "a current document and one with an outdated text get no number")
+	require.Equal(t, []string{documentID(3), documentID(4)}, c.exchanged)
+	require.True(t, r.report.Complete, "a new cut can do nothing more for an outdated text")
+	require.Contains(t, r.report.NextStep, "upload the 2 documents in text_outdated again")
+
+	opts, err := parseOptions(strings.Fields("-outdated -apply -size 80 -overlap 0"), io.Discard)
+	require.NoError(t, err)
+	again := newRecutter(c, 80, opts, nil)
+	require.NoError(t, again.run(t.Context()))
+	require.Equal(t, []int{2, 2, 0, 2}, []int{again.report.Scanned, again.report.Equal, again.report.Renumbered, again.report.TextOutdated})
+	require.True(t, again.report.Complete)
+	require.Zero(t, again.report.EmbeddingCalls)
+	require.Len(t, c.marked, 1)
+	require.Len(t, c.exchanged, 2)
+}
+
+// TestTypeOfALaterReleaseKeepsItsChunks runs after a way back to a release that does not know the type of a document.
+func TestTypeOfALaterReleaseKeepsItsChunks(t *testing.T) {
+	c := newCorpus("One sentence.", article("b", 20), "Another sentence.")
+	for _, id := range c.ids {
+		c.docs[id].Outdated, c.docs[id].UnknownType = true, id != documentID(3)
+	}
+	r := newRecutter(c, 80, applied(1000), nil)
+	require.NoError(t, r.run(t.Context()))
+	require.Len(t, r.report.Failed, 2)
+	require.Empty(t, c.exchanged)
+	require.Equal(t, []string{documentID(3)}, c.marked)
+	require.False(t, r.report.Complete)
+}
+
+func TestNewNumberNeedsNoEmbeddingCall(t *testing.T) {
+	c := newCorpus("One sentence.", "Another sentence.")
+	c.docs[documentID(1)].Outdated, c.docs[documentID(2)].Outdated = true, true
+	preview := newRecutter(c, 80, options{MaxDocuments: 1000, Outdated: true}, nil)
+	preview.compareModel = true
+	require.NoError(t, preview.run(t.Context()))
+	require.Zero(t, preview.report.EmbeddingCalls)
+	require.False(t, preview.report.Complete, "a run would change the numbers")
+	require.Equal(t, "add -apply -size 80 -overlap 0", preview.report.NextStep)
+
+	opts := applied(0)
+	opts.Outdated = true
+	r := newRecutter(c, 80, opts, nil)
+	r.compareModel = true
+	require.NoError(t, r.run(t.Context()))
+	require.Equal(t, c.ids, c.marked)
+	require.Equal(t, 2, r.report.Renumbered)
+	require.True(t, r.report.Complete)
+	require.Empty(t, r.report.NextStep)
+}
+
+// TestOutdatedRunsReachTheEnd continues with -after while each run takes documents out of the selection.
+func TestOutdatedRunsReachTheEnd(t *testing.T) {
+	c := outdatedCorpus()
+	after, scanned := "", 0
+	for runs := 1; ; runs++ {
+		opts := applied(1000)
+		opts.Outdated, opts.After, opts.MaxDocuments = true, after, 1
+		r := newRecutter(c, 80, opts, nil)
+		require.NoError(t, r.run(t.Context()))
+		scanned += r.report.Scanned
+		if after = r.report.NextAfter; after == "" {
+			require.Equal(t, 4, runs)
+			break
+		}
+		require.Equal(t, stoppedDocuments, r.report.Stopped)
+	}
+	require.Equal(t, 4, scanned)
+	require.Equal(t, []string{documentID(1)}, c.marked)
+	require.Equal(t, []string{documentID(3), documentID(4)}, c.exchanged)
+}
+
+func TestNumberOfAChangedOrFrozenDocument(t *testing.T) {
+	c := newCorpus("One sentence.")
+	c.docs[documentID(1)].Outdated, c.refuse[documentID(1)] = true, true
+	r := newRecutter(c, 80, applied(0), nil)
+	require.NoError(t, r.run(t.Context()))
+	require.Equal(t, []int{0, 0, 1}, []int{r.report.Equal, r.report.Renumbered, r.report.Changed})
+	require.False(t, r.report.Complete)
+
+	c.open = func() error { return domain.ErrWritersFrozen }
+	r = newRecutter(c, 80, applied(0), nil)
+	require.NoError(t, r.run(t.Context()))
+	require.Equal(t, stoppedFrozen, r.report.Stopped)
+	require.Zero(t, r.report.Scanned)
 }
