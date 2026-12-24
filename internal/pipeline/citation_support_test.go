@@ -434,7 +434,7 @@ func calibratedVerifier(t *testing.T, endpoint string) *citationsupport.Verifier
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "calibration.json")
 	require.NoError(t, os.WriteFile(path, data, 0o600))
-	verifier, err := citationsupport.New(model, endpoint, "private-token", path)
+	verifier, err := citationsupport.New(model, endpoint, "private-token", path, 1)
 	require.NoError(t, err)
 	return verifier
 }
@@ -619,7 +619,7 @@ func TestCitationSupportWithoutCalibrationIsSkipped(t *testing.T) {
 		t.Error("a verifier without calibration must not be asked")
 	}))
 	defer server.Close()
-	verifier, err := citationsupport.New("verifier@sha256:"+strings.Repeat("0", 64), server.URL, "", "")
+	verifier, err := citationsupport.New("verifier@sha256:"+strings.Repeat("0", 64), server.URL, "", "", 1)
 	require.NoError(t, err)
 	qc := &QueryContext{Excerpts: citationEvidence("Archive"), FinalAnswer: "Archive [1].", IncludeCitations: true}
 	require.NoError(t, NewSynthesisStage(nil, &config.Config{}).WithCitationSupport(verifier).finalizeCitations(metrics.WithService(t.Context(), m), qc))

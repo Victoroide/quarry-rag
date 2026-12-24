@@ -286,7 +286,7 @@ func TestOpenAIEmbeddingRejections(t *testing.T) {
 					_, _ = fmt.Fprint(w, tc.body)
 				}))
 				t.Cleanup(server.Close)
-				client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key")
+				client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key", 1)
 				require.NoError(t, err)
 				var result struct{}
 				err = client.DecodeEmbedding(t.Context(), map[string]string{"input": "text"}, &result, embeddingErrors)
@@ -309,7 +309,7 @@ func TestOpenAIChatRejectionIsNotARefusedEmbeddingInput(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	t.Cleanup(server.Close)
-	client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key")
+	client, err := NewOpenAIHTTPClient(server.URL+"/v1", "synthetic-key", 1)
 	require.NoError(t, err)
 	var result struct{}
 	err = client.Decode(t.Context(), "/chat/completions", map[string]string{"model": "chat"}, &result)

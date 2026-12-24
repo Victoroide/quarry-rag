@@ -32,7 +32,7 @@ type httpRerankResponse struct {
 
 // NewHTTPReranker uses the reranking address and key, and sends no request.
 func NewHTTPReranker(cfg *config.Config) (*HTTPReranker, error) {
-	client, err := llm.NewOpenAIHTTPClient(cfg.RerankBaseURL, cfg.RerankAPIKey)
+	client, err := llm.NewOpenAIHTTPClient(cfg.RerankBaseURL, cfg.RerankAPIKey, cfg.QueryConcurrency)
 	if err != nil {
 		return nil, fmt.Errorf("rerank: %w", err)
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
+	"github.com/Victoroide/quarry-rag/internal/httppool"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 )
 
@@ -48,7 +49,12 @@ type OpenAIHTTPClient struct {
 }
 
 // NewOpenAIHTTPClient creates a transport without implicit endpoints or redirects.
-func NewOpenAIHTTPClient(base, key string) (*OpenAIHTTPClient, error) {
+// The calls of one client run at most concurrency at once, as the setting that
+// bounds them allows, and the client keeps that many idle connections for its
+// host so that each of them serves the next call. Without that, Go's default of
+// two idle connections closes every other connection after its request, which
+// costs a round trip, and more with TLS, for each call of a provider on HTTP/1.1.
+func NewOpenAIHTTPClient(base, key string, concurrency int) (*OpenAIHTTPClient, error) {
 	address, err := url.Parse(base)
 	if err != nil || address.Hostname() == "" || (address.Scheme != "http" && address.Scheme != "https") || address.User != nil || address.RawQuery != "" || address.ForceQuery || address.Fragment != "" || strings.ContainsAny(base, "\r\n\t ") {
 		return nil, errors.New("openai: invalid base address")
@@ -56,7 +62,7 @@ func NewOpenAIHTTPClient(base, key string) (*OpenAIHTTPClient, error) {
 	if strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return nil, errors.New("openai: invalid API key")
 	}
-	return &OpenAIHTTPClient{base: normalizeOpenAIBase(base), key: key, client: &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &OpenAIHTTPClient{base: normalizeOpenAIBase(base), key: key, client: &http.Client{Transport: httppool.Transport(concurrency), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // Post sends a JSON request; the caller must close the successful response body.

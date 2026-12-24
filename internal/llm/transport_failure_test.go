@@ -69,7 +69,7 @@ func TestRequestFailureNamesItsCause(t *testing.T) {
 		{name: "connection closed", base: dropping.URL, cause: "connection closed by the server"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, err := NewOpenAIHTTPClient(tc.base, "")
+			client, err := NewOpenAIHTTPClient(tc.base, "", 1)
 			if err != nil {
 				t.Fatal(err)
 			}

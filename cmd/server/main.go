@@ -94,7 +94,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	}
 	var citationVerifier *citationsupport.Verifier
 	if !cfg.FakeMode {
-		citationVerifier, err = citationsupport.New(cfg.CitationSupportModel, cfg.CitationSupportEndpoint, cfg.CitationSupportToken, cfg.CitationSupportCalibrationFile)
+		citationVerifier, err = citationsupport.New(cfg.CitationSupportModel, cfg.CitationSupportEndpoint, cfg.CitationSupportToken, cfg.CitationSupportCalibrationFile, cfg.QueryConcurrency)
 		if err != nil {
 			return fatalCitationVerifier, fmt.Errorf("startup: configure citation verifier: CITATION_SUPPORT_CALIBRATION_FILE: %w", err)
 		}

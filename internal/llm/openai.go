@@ -24,7 +24,7 @@ type OpenAIClient struct {
 
 // NewOpenAIClient creates a chat client from explicit provider configuration.
 func NewOpenAIClient(cfg *config.Config) (*OpenAIClient, error) {
-	transport, err := NewOpenAIHTTPClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+	transport, err := NewOpenAIHTTPClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.QueryConcurrency)
 	if err != nil {
 		return nil, err
 	}
