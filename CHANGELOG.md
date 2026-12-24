@@ -4,6 +4,20 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-24
+
+### Added
+
+- Traces can be sent to Langfuse with the existing OTLP settings, and the deployment guide describes the setup, what appears in Langfuse and what the service sends. Model spans also carry the current OpenTelemetry names: `gen_ai.request.stream`, and with content capture on `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions`, next to the older names. With capture off, no text of a question, excerpt or answer is sent.
+
+### Fixed
+
+- With `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` off, the error text of a failed span no longer contains the message of an AWS service, which can quote the request, or text of a document that could not be read. Only installations that export traces were affected.
+- A deletion during `make recut` can no longer end in a deadlock. With PostgreSQL vectors, a change of the document at the moment when its new cut began could cost the command its lock. PostgreSQL then ended the command with an error, or the deletion answered `500` and the document stayed. The command now needs two connections, and with `-apply` it refuses `pool_max_conns=1`.
+- A query no longer answers as if a document did not exist when `make recut` exchanged its chunks, or a new upload replaced it, between a search and the check of its hits. It ends with `503` `evidence_changed` and can be sent again, also in grants mode and with `KEYWORD_SEARCH=on`. Until now the query noticed the change only if it had already used the document.
+- With `KEYWORD_SEARCH=on`, a database login with rights on single columns of `documents` got no hits from the search for words, because the search asked for every column. It now asks only for those that it needs.
+- With `KEYWORD_SEARCH=on` and `ROUTING_POLICY=evidence`, a query in automatic mode listed a passage twice when both its vector and its words matched. The passage took two of the `max_chunks` places and did not get the better rank that both matches earn. It is now listed once, with `"matched_by": ["vector", "words"]`.
+
 ## [0.12.0] - 2026-12-24
 
 ### Added
