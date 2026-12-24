@@ -29,6 +29,9 @@ const (
 	filesName    = "files"
 	kindFile     = "file"
 	kindText     = "text"
+	// These are file types that the service reports.
+	typeOfTables = "csv"
+	typeOfText   = "text"
 	// maxListLine has room for the largest metadata with every character escaped.
 	maxListLine = 4 << 20
 	// maxLabelBytes limits the part of a name on disk that comes from the document.
@@ -49,7 +52,8 @@ type listHeader struct {
 type listEntry struct {
 	DocumentID  string `json:"document_id"`
 	Incarnation string `json:"incarnation,omitempty"`
-	// Kind tells an original file from the stored text of a document without one.
+	// Kind tells a file from the stored text of a document without one. A table without its
+	// original file is a file that has the stored rows.
 	Kind string `json:"kind,omitempty"`
 	Path string `json:"path,omitempty"`
 	// FileName is the true name. The one in Path is only a label.

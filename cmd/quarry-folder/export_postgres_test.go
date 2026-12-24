@@ -91,6 +91,9 @@ func uploads(t *testing.T) map[string]string {
 		"notes.md":     "# Notes\r\n\r\nWith line ends of Windows.",
 		"Notes.md":     "# Notes\n\nThe name differs only in case.",
 		"b.markdown":   "# More",
+		"prices.csv":   "Article;Net price;Article\r\nA17;16,50;\"two\r\nlines, \"\"quoted\"\"\"\r\n;;\r\nA18;1;\r\n",
+		"names.tsv":    "\tName, first\nx\tEva\n",
+		"one.CSV":      "Name\nEva\n",
 		"Caf\u00e9.md": "composed", "Cafe\u0301.md": "decomposed",
 		`..\..\up.txt`: "backslashes", "...txt": "dots", "CON.txt": "a reserved name", "a:b*?.txt": "characters", "two\nlines.txt": "a line break",
 		strings.Repeat("x", 1020) + ".txt": "the longest name",
@@ -112,7 +115,7 @@ func kept(t *testing.T, service *client.Client, withFile bool) map[string]string
 		require.Equal(t, statusCompleted, d.Status)
 		text, err := service.DocumentText(t.Context(), d.ID)
 		require.NoError(t, err)
-		if !withFile {
+		if !withFile && (d.FileType == nil || *d.FileType != typeOfTables) {
 			d.FileName, d.FileType = nil, nil
 		}
 		line, err := json.Marshal([]any{d.FileName, d.FileType, d.DocType, d.Metadata, text.SHA256})

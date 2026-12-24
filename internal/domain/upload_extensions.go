@@ -17,6 +17,11 @@ func IsUploadExtension(extension string) bool {
 	return slices.Contains(UploadExtensions, strings.ToLower(extension))
 }
 
+// IsTableExtension reports whether an extension, with its dot and in any case, is one of a table.
+func IsTableExtension(extension string) bool {
+	return strings.EqualFold(extension, ".csv") || strings.EqualFold(extension, ".tsv")
+}
+
 // UploadFormatNames returns UploadExtensions without their dots, as in "pdf", "docx".
 func UploadFormatNames() []string {
 	names := make([]string, len(UploadExtensions))

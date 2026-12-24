@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/google/uuid"
 )
 
@@ -26,6 +28,8 @@ type document struct {
 	DocType     string
 	Status      string
 	LastError   string
+	// asText marks a table that a service stored as plain text before it could read tables.
+	asText bool
 	// change is what the metadata needs to follow the settings file, or nil.
 	change *metadataChange
 }
@@ -50,7 +54,7 @@ var errGrants = errors.New("the service requires a delegated credential (AUTHZ_M
 
 func listDocuments(ctx context.Context, api *client.Client, s settings) (inventory, error) {
 	found := inventory{others: map[origin]int{}}
-	opts := client.ListOptions{Limit: 100, Collection: s.Collection, IncludeMetadata: true}
+	opts := client.ListOptions{Limit: 100, Collection: s.Collection, IncludeMetadata: true, IncludeExtraction: true}
 	for {
 		page, err := api.ListDocumentsWithIncarnation(ctx, opts)
 		if err != nil {
@@ -80,6 +84,8 @@ func (i *inventory) add(d *client.DocumentIncarnationSummary, s settings) {
 	}
 	doc := document{mark: m, ID: d.ID, Incarnation: d.Incarnation, DocType: d.DocType, Status: d.Status}
 	doc.change = changeOf(s.Metadata, m, d.Metadata)
+	// An older service would store the file as text again, and does not call that outdated.
+	doc.asText = domain.IsTableExtension(path.Ext(m.Path)) && d.FileType != nil && *d.FileType == typeOfText && d.Extraction != nil && d.Extraction.Outdated
 	if d.LastError != nil {
 		doc.LastError = *d.LastError
 	}

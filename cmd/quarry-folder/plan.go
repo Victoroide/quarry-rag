@@ -126,12 +126,13 @@ func deletion(d document, reason string) action {
 }
 
 // newest returns the document with the present content and type of a file. There
-// can be several copies, and everybody who may upload can add one.
+// can be several copies, and everybody who may upload can add one. A table that is
+// stored as plain text does not count, so its file is sent again as another copy.
 func (c comparison) newest(documents []document, digest string) *document {
 	var found *document
 	for i := range documents {
 		d := &documents[i]
-		if d.SHA256 == digest && d.DocType == c.docType && (found == nil || d.countsBefore(found)) {
+		if d.SHA256 == digest && d.DocType == c.docType && !d.asText && (found == nil || d.countsBefore(found)) {
 			found = d
 		}
 	}
