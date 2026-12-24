@@ -41,8 +41,11 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &invalidText):
 		status, code = http.StatusUnsupportedMediaType, "unsupported_type"
 		message = fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark", invalidText.Offset)
+		if invalidText.Declared != "" {
+			message = fmt.Sprintf("the page declares the encoding %s, and its byte at offset %d, counted from 0, cannot be read; pages are read as UTF-8, windows-1252 or ISO 8859-1; convert the page to UTF-8", invalidText.Declared, invalidText.Offset)
+		}
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):
-		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16"
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown, html, htm; text must be UTF-8 or BOM-marked UTF-16"
 	case extractionErrorIs(err, extractor.ErrContentTooLarge):
 		code, message = "too_large", "extracted text exceeds the size limit"
 	case extractionErrorIs(err, extractor.ErrExtractionTimeout), extractionErrorIs(err, context.DeadlineExceeded):

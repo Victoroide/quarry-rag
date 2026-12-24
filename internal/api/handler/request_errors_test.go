@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	unsupportedTypeMessage = "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16"
+	unsupportedTypeMessage = "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown, html, htm; text must be UTF-8 or BOM-marked UTF-16"
 	notUTF8Text            = "caf\xe9 au lait, a text in Windows-1252"
 )
 
@@ -136,6 +136,38 @@ func TestUploadOfTextThatIsNotUTF8NamesTheFirstWrongByte(t *testing.T) {
 				require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, rec.Body.String())
 				require.JSONEq(t, `{"error":"extraction","message":"`+notUTF8Message(tc.offset)+`","code":"unsupported_type"}`, rec.Body.String())
 				require.NotContains(t, rec.Body.String(), "Strasse")
+				require.Empty(t, accepted)
+			})
+		})
+	}
+}
+
+func TestUploadOfAPageReadsItsDeclaredEncoding(t *testing.T) {
+	older := "<html><head><meta charset=\"ISO-8859-1\"></head><body><p>" + strings.Repeat("Strasse ", 2000) + "f\xfcr Stra\xdfe, caf\xe9</p></body></html>"
+	for _, name := range []string{"page.html", "page.HTM"} {
+		t.Run("accepted "+name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request {
+				return ownedUploadFile(t, true, name, []byte(older))
+			}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+				require.Len(t, accepted, 1)
+				require.True(t, strings.HasSuffix(accepted[0].Document.Content, "f\u00fcr Stra\u00dfe, caf\u00e9</p></body></html>"))
+				require.NotContains(t, accepted[0].Document.Content, "\uFFFD")
+				require.Equal(t, "text", *accepted[0].Document.FileType)
+			})
+		})
+	}
+	other := "<meta charset=\"Shift_JIS\"><p>" + strings.Repeat("x", 9000) + "\x93\xfa\x96\x7b</p>"
+	for name, want := range map[string]string{
+		"page.html": "the page declares the encoding shift_jis, and its byte at offset 9029, counted from 0, cannot be read; pages are read as UTF-8, windows-1252 or ISO 8859-1; convert the page to UTF-8",
+		"page.md":   notUTF8Message(9029),
+	} {
+		t.Run("refused "+name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request {
+				return ownedUploadFile(t, true, name, []byte(other))
+			}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, rec.Body.String())
+				require.JSONEq(t, `{"error":"extraction","message":"`+want+`","code":"unsupported_type"}`, rec.Body.String())
 				require.Empty(t, accepted)
 			})
 		})
