@@ -981,9 +981,32 @@ func storedDimensions(err error) (int, bool) {
 	return 0, false
 }
 
+// requireWords refuses a PostgreSQL target without the words that a server with the setting
+// searches. It would answer by vectors alone after the switch.
+func (d deps) requireWords(ctx context.Context, row *pgstore.Generation) error {
+	if !d.cfg.KeywordSearch || row.Store != "postgres" {
+		return nil
+	}
+	words, err := d.pg.ChunkWords(row.Name)
+	if err != nil {
+		return err
+	}
+	state, err := words.State(ctx)
+	if err != nil {
+		return err
+	}
+	if state.Missing != 0 {
+		return fmt.Errorf("KEYWORD_SEARCH is on, but %d of %d chunks in the target have no words; run make words with -generation %s -apply, then verify again", state.Missing, state.Chunks, row.Name)
+	}
+	return words.Check(ctx)
+}
+
 // openVerifyStores opens the target and the current target the scan reads. The returned function closes both.
 func (d deps) openVerifyStores(ctx context.Context, p targetPlan, in verifyInputs) (target, source vectorReader, closeStores func(), err error) {
 	row := in.row
+	if wordsErr := d.requireWords(ctx, row); wordsErr != nil {
+		return nil, nil, nil, wordsErr
+	}
 	target, closeTarget, _, err := d.openBound(ctx, targetSpec{Store: row.Store, Target: row.Target, Generation: row.Name, Dimensions: row.Profile.Dimensions}, row.Host)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open the target: %w", err)

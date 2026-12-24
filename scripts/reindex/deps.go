@@ -95,14 +95,23 @@ func newDeps(cfg *config.Config, pg *pgstore.Client) deps {
 			case "postgres":
 				var store *pgstore.VectorStore
 				var err error
-				exactScope := pgstore.WithExactScopeMax(cfg.PGVectorExactScopeMax)
+				options := []pgstore.VectorOption{pgstore.WithExactScopeMax(cfg.PGVectorExactScopeMax)}
 				if spec.Create {
-					store, err = pgstore.CreateGenerationVectorStore(ctx, pg, spec.Dimensions, spec.Generation, exactScope)
+					// Only a target that is written needs words. The live index is read for
+					// its vectors, which can be copied without them.
+					if cfg.KeywordSearch {
+						options = append(options, pgstore.WithChunkWords())
+					}
+					store, err = pgstore.CreateGenerationVectorStore(ctx, pg, spec.Dimensions, spec.Generation, options...)
+					if err == nil && cfg.KeywordSearch {
+						// Otherwise the first document is embedded before its write is refused.
+						err = store.Words().CheckWriter(ctx)
+					}
 					if err == nil {
 						err = store.EnsureExactScopeIndexes(ctx)
 					}
 				} else {
-					store, err = pgstore.OpenGenerationVectorStore(ctx, pg, spec.Dimensions, spec.Generation, exactScope)
+					store, err = pgstore.OpenGenerationVectorStore(ctx, pg, spec.Dimensions, spec.Generation, options...)
 				}
 				return store, func() {}, "", err
 			case "pinecone":
