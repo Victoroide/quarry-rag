@@ -142,6 +142,7 @@ Settings come from `.env.local`, passed with `--env-file`. The stack passes ever
 
 - `QUARRY_POSTGRES_PASSWORD` and `QUARRY_SERVICE_TOKEN` are required. The stack refuses to start when either is missing or empty.
 - `QUARRY_FAKE_MODE` defaults to `true`, which is offline mode.
+- `QUARRY_IMAGE` is empty by default, which builds the checkout. [Set it to a published image](#run-a-published-image) to compile nothing.
 - `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither. `QUARRY_LLM_PROVIDER` and `QUARRY_EMBEDDING_PROVIDER` name another provider.
 - `QUARRY_OPENAI_BASE_URL` defaults to port 11434 on the host, and `QUARRY_OPENAI_API_KEY` is empty by default.
 - `QUARRY_RERANK_BASE_URL`, `QUARRY_RERANK_MODEL` and `QUARRY_RERANK_API_KEY` are empty by default, which leaves [HTTP reranking](configuration.md#http-reranking) off. Set the address and the model together; the key is optional.
@@ -156,6 +157,12 @@ When the service does not become healthy, `up --wait` prints only that the conta
 - `SQLSTATE 28P01` means the password differs from the one in the database. The database keeps the password that was set last, at first the one the volume was created with. Restore the old value, [change the password in the database](#change-the-database-password), or run `down -v` to delete the volume and every document.
 - `invalid connection URI` or `host name lookup failed` means the password has characters that a connection address does not allow. Use a hexadecimal password.
 - `RERANK_MODEL requires RERANK_BASE_URL`, `RERANK_API_KEY requires RERANK_BASE_URL` or `RERANK_MODEL must name a model` means the rerank settings are incomplete. Set the address and the model together; the key needs both.
+
+#### Run a published image
+
+Set `QUARRY_IMAGE` in `.env.local` to a release image, for example `ghcr.io/victoroide/quarry-rag:0.12.1`, and leave `--build` out of the commands. Compose pulls an image that is not on the machine, so the first start downloads 36 MB and compiles nothing. Check the tag: in a checkout, Compose builds the source under that name when the pull fails.
+
+The image runs as user `10001:10001` and mounts nothing from the checkout. The stack needs two files: `docker-compose.local.yml` and `.env.local`. To upgrade, name the new tag and run the same command again.
 
 #### Change the database password
 
@@ -185,7 +192,7 @@ Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `d
    docker compose -f docker-compose.local.yml --env-file .env.local stop app
    ```
 
-4. Build and start the release. The command exits with `0` when the app is healthy, which includes its migrations:
+4. Build and start the release. With the [models in the stack](#models-in-the-stack-linux), add `--profile models`, or the old model server keeps running. The command exits with `0` when the app is healthy, which includes its migrations:
 
    ```sh
    docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
@@ -207,7 +214,43 @@ This example runs chat and embeddings on your own machine with Ollama, so docume
 
 Use the `0.6b` tag for embeddings: it returns 1024 values, while the `latest` tag is a larger model. With an 8,192-token context window, the chat model takes about 4 GB of memory and the embedding model about 2 GB.
 
+Choose where the models run:
+
+- On Linux, the stack starts Ollama in a container: see [Models in the stack](#models-in-the-stack-linux).
+- On Linux with Ollama already running on the machine: see [Ollama on the Linux host](#ollama-on-the-linux-host).
+- On macOS, run Ollama on the host, because a container there cannot use the graphics processor: continue with [Before you start](#before-you-start).
+
+#### Models in the stack (Linux)
+
+Docker Engine with the Compose plugin is enough: `docker compose version` must print a version, and your user must be allowed to run `docker`. The machine needs no Docker Desktop, Go or Ollama. It needs 6 GB of free memory, 15 GB of disk, and port 8081 free. The commands use `curl` and `openssl`.
+
+The model server in the stack does not use a graphics processor. To use one, run [Ollama on the host](#ollama-on-the-linux-host). These steps were tried on an x86 machine with Docker running as root. The images exist for ARM too, but ARM, rootless Docker and a network with a proxy were not tried.
+
+**Warning:** The next command replaces `.env.local` and the database password in it. If you have started the stack before, first run the `down -v` command of [Start the stack](#start-the-stack), which deletes the database and every document in it.
+
+Create `.env.local` with the two secrets and the model settings. The name `ollama` is the model server of the stack:
+
+```sh
+(umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\nQUARRY_FAKE_MODE=false\nQUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
+```
+
+Start the stack with `--profile models`, which adds the model server. The first start builds the service, downloads the Ollama image and the two models, and takes about 3 minutes on a fast network: the images took 34 to 46 seconds, the models 14 to 36, the build 70 to 77 and the start about 10. To follow the models, run the command in a second terminal with `logs -f ollama-pull` in place of `up --build -d --wait`:
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local --profile models up --build -d --wait
+```
+
+If a download fails, run the command again; it keeps a model that is complete. For a later start leave out `--build`: it takes about 10 seconds and downloads nothing.
+
+Then [ask a question](#ask-a-question). On a runner with 4 CPUs, the first answer came 22 seconds after the start returned, and a second one, with the models loaded, after 6 to 11.
+
+`--profile models` adds two services. `ollama-pull` downloads the two models into the volume `ollama` and ends; it skips a model that is already there. `ollama` starts after it. Without the option the stack is as before. The model server publishes no port. The service reaches it as `ollama`, and programs on the machine itself can reach the address of its container. Give `--profile models` to every later command that should include it, such as `logs ollama` and `down`. With it, `down -v` deletes the models too.
+
+The stack sets a window of 8,192 tokens, because the default of Ollama is too small; see [Context length](#context-length). With both models loaded, the model server used 5.4 GB at its peak and the whole machine 7.0 GB. The Ollama image takes 8.6 GB of disk and the models 3.0 GB.
+
 #### Before you start
+
+These steps run Ollama on the host.
 
 - Install Ollama 0.40.25 or later. `ollama --version` must print a version.
 - Docker must be running, and ports 8081 and 11434 must be free.
@@ -255,16 +298,45 @@ printf 'QUARRY_FAKE_MODE=false\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUAR
 docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
 ```
 
+Then [ask a question](#ask-a-question).
+
+#### Ask a question
+
 Ingest a document, wait until it is `completed`, and ask a question. The first command reads the token from `.env.local`; repeat the list command until `status` is no longer `processing`:
 
 ```sh
 TOKEN=$(grep '^QUARRY_SERVICE_TOKEN=' .env.local | cut -d= -f2)
 curl -X POST localhost:8081/ingest -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"content": "The storage engine distributes records across replicated partitions for fault tolerance.", "doc_type": "technical_spec"}'
 curl -s localhost:8081/documents -H "X-Service-Token: $TOKEN"
-curl -X POST localhost:8081/query -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"query": "How does the storage engine achieve fault tolerance?", "mode": "auto"}'
+curl -X POST localhost:8081/query -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"query": "How does the storage engine achieve fault tolerance?", "mode": "auto", "include_citations": true}'
 ```
 
-A working setup returns an answer and the ingested chunk in `scored_chunks`. Changing the embedding model, or only its output size, needs new vectors; see [Changing Models or Vector Stores](#changing-models-or-vector-stores). If a step fails, see [Troubleshooting](#troubleshooting). When you are done, see [Stop and clean up](#stop-and-clean-up).
+A working setup returns an answer with a marker such as `[1]`, the ingested chunk in `scored_chunks`, and an entry in `citations` for that chunk. Changing the embedding model, or only its output size, needs new vectors; see [Changing Models or Vector Stores](#changing-models-or-vector-stores). If a step fails, see [Troubleshooting](#troubleshooting). When you are done, see [Stop and clean up](#stop-and-clean-up).
+
+#### Ollama on the Linux host
+
+Docker maps `host.docker.internal` to the bridge address of Docker, so Ollama has to listen there and nowhere else. Read the address, then start Ollama on it. With an empty address Ollama would listen everywhere; `:?` stops the command instead:
+
+```sh
+BRIDGE=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+OLLAMA_HOST=${BRIDGE:?is empty}:11434 OLLAMA_CONTEXT_LENGTH=8192 ollama serve
+```
+
+Start Docker first, because the address exists only while it runs. If Ollama runs as a systemd service, change that service instead of starting a second server: put both variables, with the address as a number, in an override file (`sudo systemctl edit ollama`) and order the service after `docker.service`.
+
+Every other `ollama` command needs the address too, or it asks a server on `127.0.0.1`. Run `export OLLAMA_HOST=172.17.0.1:11434` with your address in the second terminal, and use the address in the `curl` commands. The stack needs no other change: `QUARRY_OPENAI_BASE_URL` already points to `host.docker.internal`. Pull the models and add the model settings as in [Start the model server](#start-the-model-server) and [Start the stack](#start-the-stack), then [ask a question](#ask-a-question).
+
+Check what listens on the port:
+
+```sh
+ss -H -ltn 'sport = :11434'
+```
+
+One line must show the bridge address, as `172.17.0.1:11434`. A line with `0.0.0.0`, `*` or `[::]` means every address, the network outside included.
+
+On a Linux runner, Ollama on the bridge address answered the container and refused a connection at the address of the machine. On `127.0.0.1` it refused the container, and on every address it answered at the machine's address too.
+
+The bridge address is not a lock. Every container and every program on the machine can use Ollama there. A computer in the same network that sets a route to the address can reach it too, unless a firewall closes port 11434. A firewall that drops incoming connections also stops the calls of the service: allow port 11434 on the bridge address, only from the networks of Docker.
 
 #### Context length
 
@@ -279,7 +351,7 @@ The stack uses the defaults of `SYNTHESIS_CONTEXT_TOKENS` and `SYNTHESIS_MAX_OUT
 **Warning:** The Ollama documentation states that its local API needs no authentication, and the API includes routes that pull, copy and delete models. Setting `OLLAMA_HOST` to an address beyond loopback, such as `0.0.0.0`, lets anyone who can reach the port run your models and change the model store; `SERVICE_TOKEN` protects only the service routes. Bind to the one address you need and keep the port off shared networks.
 
 - Ollama listens on `127.0.0.1:11434` unless `OLLAMA_HOST` says otherwise. The Compose stack reaches it through `host.docker.internal`, which the Compose file maps to the host; on Docker Desktop for macOS the stack also reaches a server that is bound to loopback only.
-- On Docker Engine for Linux, the Docker documentation says `host-gateway` resolves by default to the IPv4 address of the default bridge. A server bound to loopback only does not listen there, so the stack cannot reach it until Ollama listens on an address the container can reach. This guide does not cover that setup.
+- On Docker Engine for Linux, the Docker documentation says `host-gateway` resolves by default to the IPv4 address of the default bridge. A server bound to loopback only does not listen there, so the stack cannot reach it until Ollama listens on an address the container can reach. [Ollama on the Linux host](#ollama-on-the-linux-host) shows how.
 - A service started from source listens on every network interface of the machine on `SERVER_PORT` unless [`SERVER_HOST`](configuration.md#environment-variables) names one address. Set `SERVER_HOST=127.0.0.1` for local connections only; in a container leave it empty.
 
 The stack always requires `QUARRY_SERVICE_TOKEN`. In a service started from source, an empty token list leaves the routes open in offline mode; see [Authorization and Tokens](configuration.md#authorization-and-tokens).
@@ -324,6 +396,7 @@ After a restart with the correct address, the documents continue without a new u
 |---|---|---|
 | A document ends `failed` with `got 3 dimensions, want 1024` (the sizes differ); queries return HTTP 500; or the service restarts with `embedding dimension mismatch` | `QUARRY_EMBEDDING_DIMENSIONS` differs from the size the model returns, and the database keeps the size of its first start | Append `QUARRY_EMBEDDING_DIMENSIONS=1024` to `.env.local`, run `down -v`, then `up -d --wait`, and ingest again |
 | Chunks in `scored_chunks` have no `rerank_score` | The rerank server is stopped or unreachable, or `-c` is below the token count of the longest question and chunk pair | Run `logs app` and find `reranking failed; retaining vector order`; `http_status` is the server's refusal, none means no connection. Start the server or raise `-c` |
+| On Linux, a document stays `processing`, the log repeats `openai: HTTP request failed: connection refused`, and Ollama runs on the host | Ollama listens on `127.0.0.1`, which a container cannot reach on Linux | Use the [models in the stack](#models-in-the-stack-linux), or listen on [the bridge address](#ollama-on-the-linux-host), never `0.0.0.0` |
 | Query returns `model_failed` (HTTP 502); a document stays `processing`, and the log repeats `openai: HTTP request failed: connection refused` | The model server, or the proxy in front of it, is stopped, or the address or port of a model setting is wrong | Start Ollama as in [Start the model server](#start-the-model-server), then run `curl -s 127.0.0.1:11434/api/version` on the host |
 | The same text ends with `host name lookup failed` | The host name in the base address does not resolve for the service | Correct the host name in `.env.local`, use `host.docker.internal` for Ollama on the host, then run `up -d --wait` |
 | The same text ends with `TLS failure` | The certificate is not trusted, has expired or is for another name; the server refused the handshake; or it speaks `http` and the address says `https` | Use a certificate that a known authority issued for the name in the address, or an `http` address on a private network |
@@ -338,15 +411,21 @@ After a restart with the correct address, the documents continue without a new u
 
 #### Stop and clean up
 
-**Warning:** The first command deletes the database volume, every document in it and the image the stack built. The PostgreSQL image stays, because the tests of this repository use it.
+**Warning:** The first command deletes the database volume, every document in it, the downloaded models and the image the stack built. The PostgreSQL image stays, because the tests of this repository use it. Docker keeps the Ollama image too, so the second command removes it and frees 8.6 GB. Skip that command if you did not use the models in the stack, or if you use this Ollama image for something else. It removes only the version that the Compose file names; `docker image ls ollama/ollama` shows older ones.
 
 ```sh
-docker compose -f docker-compose.local.yml --env-file .env.local down -v --rmi local
+docker compose -f docker-compose.local.yml --env-file .env.local --profile models down -v --rmi local
+docker image rm "$(docker compose -f docker-compose.local.yml --env-file .env.local --profile models config --images | grep '^ollama/' | sort -u)"
+```
+
+For Ollama on the host, remove its models next, while Ollama still runs; on Linux set `OLLAMA_HOST` as before. Then delete the settings file:
+
+```sh
 ollama rm qwen3-embedding:0.6b qwen3:4b-instruct
 rm .env.local
 ```
 
-Run `ollama rm` while Ollama still runs. Then press Ctrl-C in the terminals of the rerank server and of Ollama, and quit the Ollama app if you use it. Delete the directory with the rerank model file by hand. This frees about 3 GB for the Ollama models and 639 MB for the rerank file.
+Press Ctrl-C in the terminals of the rerank server and of Ollama, and quit the Ollama app if you use it. Delete the directory with the rerank model file by hand. This frees about 3 GB for the Ollama models and 639 MB for the rerank file.
 ---
 
 ## Releases
