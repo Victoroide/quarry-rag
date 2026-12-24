@@ -732,7 +732,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `chunk_index` | int | Position of the chunk in its document. A [new cut](development.md#new-cut-of-stored-documents-scriptsrecut) can give it to another passage |
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
-| `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the `SYNTHESIS_CONTEXT_TOKENS` context budget |
+| `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `pages` | []int | One-based numbers of the pages that the chunk covers, for [PDF layout analysis](#pdf-layout-analysis), or of the slides, for [PowerPoint files](#powerpoint-files) (optional) |
