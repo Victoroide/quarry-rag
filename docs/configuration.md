@@ -133,7 +133,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `SHUTDOWN_DRAIN_DELAY` | `5s` | Duration, 0s to 60s. Delay after readiness starts returning draining, before HTTP shutdown; a second termination signal skips the rest. |
 | `SOURCE_UPLOAD_JOURNAL` | `false` | Boolean; `true` requires `S3_BUCKET`. Records original-file ownership in PostgreSQL before S3 write. See [Storage](#storage-vectors-and-visibility). |
 | `SYNTHESIS_CONTEXT_POLICY` | `"ranked"` | `"ranked"` or `"diverse"`. Controls how retrieved candidates fill `SYNTHESIS_CONTEXT_TOKENS`. See [Providers](#providers-embeddings-and-synthesis). |
-| `SYNTHESIS_CONTEXT_TOKENS` | `2400` | Integer, 256 to 100000. Max sum of estimated tokens in sanitized excerpt bodies; answers also include prompt instructions, question and markers. |
+| `SYNTHESIS_CONTEXT_TOKENS` | `2400` | Integer, 256 to 100000. Estimated tokens of all excerpts in a prompt, without instructions, question and markers. See [Excerpt Tokens](#excerpt-tokens). |
 | `SYNTHESIS_INPUT_PROFILE` | `""` | `""` or `"strict"`. Enables [strict synthesis budgets](#strict-synthesis-budgets); incompatible with `GO_RAG_FAKE_MODE=true`. |
 | `SYNTHESIS_MAX_OUTPUT_TOKENS` | `1024` | Integer, 1024 to 128000. Output token limit per answer, including reasoning tokens; see [synthesis output limit](deployment.md#synthesis-output-limit). |
 | `SYNTHESIS_MODEL` | `"fallback"` | `"primary"`, `"fallback"` or `"hybrid"`. Bedrock synthesis routing policy; not used with `LLM_PROVIDER=openai` outside offline mode. See [Providers](#providers-embeddings-and-synthesis). |
@@ -203,6 +203,26 @@ Every other setting is checked whether or not its feature is on.
 - Changing `OPENAI_EMBEDDING_BASE_URL` does not change the [embedding profile](development.md#vector-reindex-scriptsreindex) of an existing index, so serve the same model and revision at the new address or reindex. With an [exact input profile](#embedding-input-profiles), startup fails at any address except the public OpenAI one, and changing that profile changes the embedding profile. [Calibrated routing](routing-calibration.md) uses `GLOBAL` until its calibration matches the new address.
 - `SYNTHESIS_CONTEXT_POLICY`: `ranked` keeps candidate order; `diverse` retains complementary passages using vector relevance (or rank weight after reranking or non-positive scores), bounded Unicode shingles, meaning-bearing difference checks and remaining budget. See [SynthesisStage](architecture.md#query-stages).
 - `SYNTHESIS_MODEL`: `"fallback"` uses Llama 4 Maverick, `"primary"` uses Nova Micro, and `"hybrid"` dynamically selects between models based on query complexity.
+
+### Excerpt Tokens
+
+`SYNTHESIS_CONTEXT_TOKENS` limits how much of the found passages the model reads. Try 4,000 when answers miss facts that stand in a returned chunk without an `excerpt`: that chunk was found, but did not fit.
+
+| Measured | 2,400 (default) | 4,000 |
+|---|---:|---:|
+| Right answers, needed passage only in the larger prompt (11% of the questions) | 15 of 120 | 94 of 120 |
+| Right answers, needed passage in both prompts (54%) | 174 of 200 | 167 of 200 |
+| Right answers, needed passage in neither prompt (34%) | 5 of 80 | 5 of 80 |
+| Right answers about encyclopedia articles | 139 of 200 | 138 of 200 |
+| Input tokens, median and highest | 3,100 and 4,400 | 5,000 and 6,650 |
+| Seconds for an answer, median and 95th percentile | 5.9 and 9.0 | 8.8 and 12.8 |
+| Context window that the model needs | 4,096, with little to spare | 8,192 |
+
+The first three rows are questions about annual reports. Weighted by their shares, right answers rose from 51 to 56 percent and wrong ones from 14 to 16; the others said that the information is missing. All values come from one small local model, `qwen3:4b-instruct` with Ollama on one computer, so other models and documents can give other results. Whether 4,000 is the better default is not decided: the program that graded the answers was wrong too often, in about 13 percent.
+
+- **Window:** With 4,000, 94 percent of the longer prompts did not fit in 4,096 tokens, the window that Ollama takes on many computers. Such a query fails with `model_rejected`, so [raise the window](deployment.md#context-length) first. [Strict budgets](#strict-synthesis-budgets) shorten the prompt instead, but support only the models listed there.
+- **Cost:** An answer reads about 1,900 more input tokens. [Evidence-only queries](api.md#evidence-only-queries) return the larger excerpts too, so the model that receives them also reads more.
+- **Slow servers:** A server needs about 150 input tokens per second to read the longest of these prompts within `SYNTHESIS_TIMEOUT` (45 seconds).
 
 ### Storage, Vectors and Visibility
 
