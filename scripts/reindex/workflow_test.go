@@ -357,14 +357,15 @@ func TestInventoryReportsBlockers(t *testing.T) {
 	require.Contains(t, fmt.Sprint(report["blockers"]), "protected")
 	require.Contains(t, fmt.Sprint(report["blockers"]), "attested")
 
-	// A different chunk version is a re-extraction, never a reindex.
+	// The profile of a new generation names the configured text settings.
 	newText := testProfile("model-b")
 	newText.ExtractionChunkVersion = "chunk-2"
 	_, err = h.run(options{Attest: true, Profile: h.profileFile("attest.json", testProfile(sourceModel)), Apply: true})
 	require.NoError(t, err)
 	report, err = h.run(options{Generation: "g2", Profile: h.profileFile("text.json", newText)})
 	require.NoError(t, err)
-	require.Contains(t, fmt.Sprint(report["blockers"]), "re-extraction")
+	require.Contains(t, fmt.Sprint(report["blockers"]), "must match the configured text identity")
+	require.NotContains(t, fmt.Sprint(report["blockers"]), "re-extraction")
 
 	// A Pinecone target needs an index name, and the live index may not be reused.
 	report, err = h.run(options{Generation: "g3", Profile: h.profileFile("g3.json", testProfile("model-b")), TargetStore: "pinecone", TargetIndex: "quarry"})
@@ -400,6 +401,10 @@ func TestAttestationUnlocksCopyingAndMustMatchTheConfiguration(t *testing.T) {
 	// An attestation that contradicts the running configuration is refused.
 	_, err = h.run(options{Attest: true, Apply: true, Profile: h.profileFile("wrong.json", testProfile("other-model"))})
 	require.ErrorContains(t, err, "contradict")
+	otherText := testProfile(sourceModel)
+	otherText.ExtractionChunkVersion = "chunk-2"
+	_, err = h.run(options{Attest: true, Apply: true, Profile: h.profileFile("text.json", otherText)})
+	require.ErrorContains(t, err, "contradict", "an attestation records the settings of the command itself")
 
 	_, err = h.run(options{Attest: true, Apply: true, Profile: attested})
 	require.NoError(t, err)

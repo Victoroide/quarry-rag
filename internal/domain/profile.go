@@ -58,8 +58,8 @@ type EmbeddingProfile struct {
 	ModelRevision string `json:"model_revision"`
 	Dimensions    int    `json:"dimensions"`
 	Metric        string `json:"metric"`
-	// ExtractionChunkVersion names the text extraction and chunking that
-	// produced the stored chunks. Changing it requires re-extraction.
+	// ExtractionChunkVersion names the settings for extraction and chunking when
+	// the profile was recorded. Stored chunks can come from other settings.
 	ExtractionChunkVersion string `json:"extraction_chunk_version"`
 }
 
@@ -108,11 +108,6 @@ func (p EmbeddingProfile) Hash() string {
 func (p EmbeddingProfile) SameEmbeddingSpace(o EmbeddingProfile) bool {
 	return p.Provider == o.Provider && p.Model == o.Model && p.ModelRevision == o.ModelRevision &&
 		p.Dimensions == o.Dimensions && p.Metric == o.Metric
-}
-
-// SameTextVersion reports whether both profiles describe the same stored chunks.
-func (p EmbeddingProfile) SameTextVersion(o EmbeddingProfile) bool {
-	return p.ExtractionChunkVersion == o.ExtractionChunkVersion
 }
 
 // ParseEmbeddingProfile decodes one strictly typed profile object.

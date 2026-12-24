@@ -126,6 +126,8 @@ func newDeps(cfg *config.Config, pg *pgstore.Client) deps {
 		},
 		newEmbedder: func(ctx context.Context, profile domain.EmbeddingProfile) (domain.EmbeddingProvider, error) {
 			configured := cfg.EmbeddingSettings()
+			// The model gets the stored text, whatever settings cut it.
+			configured.ExtractionChunkVersion = profile.ExtractionChunkVersion
 			if err := configured.Validate(); err != nil {
 				return nil, fmt.Errorf("configured embedding identity: %w", err)
 			}

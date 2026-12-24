@@ -63,10 +63,8 @@ func TestEmbeddingProfileIdentity(t *testing.T) {
 func TestEmbeddingProfileComparison(t *testing.T) {
 	a, b := validProfile(), validProfile()
 	require.True(t, a.SameEmbeddingSpace(b))
-	require.True(t, a.SameTextVersion(b))
 	b.ExtractionChunkVersion = "chunk-2"
 	require.True(t, a.SameEmbeddingSpace(b), "a text version change keeps the vector space")
-	require.False(t, a.SameTextVersion(b))
 	for name, mutate := range map[string]func(*EmbeddingProfile){
 		"model":      func(p *EmbeddingProfile) { p.Model = "other" },
 		"revision":   func(p *EmbeddingProfile) { p.ModelRevision = "2025-01" },

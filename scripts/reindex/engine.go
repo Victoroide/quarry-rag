@@ -58,19 +58,17 @@ type recordChecker interface {
 var errOversized = errors.New("the target cannot store a record of the document")
 
 // decideCopy reports whether stored vectors may be reused. Reuse needs a proven
-// source profile in the same embedding space; equal dimensions never suffice. A
-// different extraction or chunk version cannot be bridged here, because the
-// stored chunks would not match the target's text.
-func decideCopy(source *domain.EmbeddingProfile, target domain.EmbeddingProfile) (reuse bool, reason string, err error) {
+// source profile in the same embedding space; equal dimensions never suffice. The
+// text settings do not matter, because a vector is copied only for the same
+// document, position and text.
+func decideCopy(source *domain.EmbeddingProfile, target domain.EmbeddingProfile) (reuse bool, reason string) {
 	switch {
 	case source == nil:
-		return false, "the source profile is unknown; attest it or re-embed", nil
-	case !source.SameTextVersion(target):
-		return false, "", fmt.Errorf("the target extraction_chunk_version %q differs from the stored chunks' %q; re-extraction needs the original files and is a separate operation", target.ExtractionChunkVersion, source.ExtractionChunkVersion)
+		return false, "the source profile is unknown; attest it or re-embed"
 	case !source.SameEmbeddingSpace(target):
-		return false, "the embedding profiles differ; vectors are recomputed from the stored chunks", nil
+		return false, "the embedding profiles differ; vectors are recomputed from the stored chunks"
 	}
-	return true, "", nil
+	return true, ""
 }
 
 // targetVectorsReusable reports whether the vectors in the target itself are

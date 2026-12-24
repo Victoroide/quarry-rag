@@ -110,6 +110,16 @@ func (d deps) loadTargetProfile(opts options) (domain.EmbeddingProfile, error) {
 	return profile, profile.Validate()
 }
 
+// targetProfile returns the profile that the target of an invocation has. A
+// registered generation keeps the text settings of its registration, so a given
+// profile that differs only there means the recorded one.
+func targetProfile(row *pgstore.Generation, given domain.EmbeddingProfile) domain.EmbeddingProfile {
+	if row != nil && row.Profile.SameEmbeddingSpace(given) {
+		return row.Profile
+	}
+	return given
+}
+
 // sourceProfile returns the recorded or attested profile of the live generation, or nil.
 func (d deps) sourceProfile(ctx context.Context, live liveTarget) (profile *domain.EmbeddingProfile, origin, resolvedHost string, err error) {
 	state, err := d.pg.VectorState(ctx)
@@ -142,16 +152,18 @@ func (d deps) sourceProfile(ctx context.Context, live liveTarget) (profile *doma
 }
 
 // blockers lists reasons the target cannot be staged, before anything is written.
-func (d deps) blockers(ctx context.Context, p targetPlan, profile domain.EmbeddingProfile) ([]string, error) {
+func (d deps) blockers(ctx context.Context, p targetPlan, row *pgstore.Generation, profile domain.EmbeddingProfile) ([]string, error) {
 	var out []string
 	if err := config.ValidateEmbeddingDimensions(profile.Provider, profile.Dimensions); err != nil {
 		out = append(out, err.Error())
 	}
-	configuredText := d.cfg.TextProfile()
-	if configuredText == "" {
-		out = append(out, "EXTRACTION_CHUNK_VERSION is required to identify the configured text settings")
-	} else if configuredText != profile.ExtractionChunkVersion {
-		out = append(out, fmt.Sprintf("the profile's extraction_chunk_version must match the configured text identity %q", configuredText))
+	if row == nil {
+		configuredText := d.cfg.TextProfile()
+		if configuredText == "" {
+			out = append(out, "EXTRACTION_CHUNK_VERSION is required to identify the configured text settings")
+		} else if configuredText != profile.ExtractionChunkVersion {
+			out = append(out, fmt.Sprintf("the profile's extraction_chunk_version must match the configured text identity %q", configuredText))
+		}
 	}
 	if p.store == "postgres" && profile.Dimensions > 2000 {
 		out = append(out, fmt.Sprintf("pgvector indexes support at most 2000 dimensions; the profile declares %d", profile.Dimensions))
@@ -180,22 +192,11 @@ func (d deps) blockers(ctx context.Context, p targetPlan, profile domain.Embeddi
 			out = append(out, fmt.Sprintf("%d completed documents own hosted vector revisions, which a PostgreSQL target does not store", manifested))
 		}
 	}
-	row, err := d.pg.Generation(ctx, p.generation)
-	if err != nil {
-		return nil, err
-	}
 	if row != nil && (row.Store != p.store || row.Target != p.target || row.Profile.Hash() != profile.Hash()) {
 		out = append(out, fmt.Sprintf("generation %q is already registered with a different store, target or profile", p.generation))
 	}
 	if p.generation == domain.LegacyGeneration && row == nil {
 		out = append(out, "the legacy generation can be a target only after its profile is attested")
-	}
-	source, _, _, err := d.sourceProfile(ctx, p.live)
-	if err != nil {
-		return nil, err
-	}
-	if _, _, decideErr := decideCopy(source, profile); decideErr != nil {
-		out = append(out, decideErr.Error())
 	}
 	return out, nil
 }
@@ -203,7 +204,7 @@ func (d deps) blockers(ctx context.Context, p targetPlan, profile domain.Embeddi
 // inventory reads PostgreSQL and the generation records and writes nothing. It
 // never constructs an embedding provider or opens a vector store.
 func (d deps) inventory(ctx context.Context, opts options, p targetPlan, profile domain.EmbeddingProfile) (inventoryReport, error) {
-	rep := inventoryReport{Action: string(actionInventory), Generation: p.generation, Profile: profile, ProfileHash: profile.Hash(), Blockers: []string{}}
+	rep := inventoryReport{Action: string(actionInventory), Generation: p.generation, Blockers: []string{}}
 	rep.Target = targetReport{Store: p.store, Target: p.target, State: "unregistered"}
 	if p.store == "postgres" {
 		counts, err := d.pg.HostedManifestCutoverCounts(ctx)
@@ -216,6 +217,8 @@ func (d deps) inventory(ctx context.Context, opts options, p targetPlan, profile
 	if err != nil {
 		return rep, err
 	}
+	profile = targetProfile(row, profile)
+	rep.Profile, rep.ProfileHash = profile, profile.Hash()
 	if row != nil {
 		rep.Target.State = row.State
 		rep.Target.Host = row.Host
@@ -225,9 +228,8 @@ func (d deps) inventory(ctx context.Context, opts options, p targetPlan, profile
 		return rep, err
 	}
 	rep.Source = sourceReport{Store: p.live.store, Target: p.live.target, Host: host, Generation: p.live.generation, ProfileKnown: source != nil, ProfileOrigin: origin}
-	reuse, reason, decideErr := decideCopy(source, profile)
-	rep.Copy = copyReport{Eligible: reuse && decideErr == nil, Reason: reason}
-	if rep.Blockers, err = d.blockers(ctx, p, profile); err != nil {
+	rep.Copy.Eligible, rep.Copy.Reason = decideCopy(source, profile)
+	if rep.Blockers, err = d.blockers(ctx, p, row, profile); err != nil {
 		return rep, err
 	}
 	if countErr := d.countDocuments(ctx, &rep); countErr != nil {

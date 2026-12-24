@@ -68,7 +68,17 @@ func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile dom
 		return err
 	}
 	defer fence.Close(ctx)
-	blockers, err := d.blockers(ctx, p, profile)
+	registered, err := d.pg.Generation(ctx, p.generation)
+	if err != nil {
+		return err
+	}
+	profile = targetProfile(registered, profile)
+	// A wrong source is reported before the blockers that it can cause.
+	source, _, sourceHost, err := d.sourceProfile(ctx, p.live)
+	if err != nil {
+		return err
+	}
+	blockers, err := d.blockers(ctx, p, registered, profile)
 	if err != nil {
 		return err
 	}
@@ -78,16 +88,8 @@ func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile dom
 	if pendingErr := fence.RequireAcknowledged(ctx, opts.ConfirmTargetDrained); pendingErr != nil {
 		return pendingErr
 	}
-	source, _, sourceHost, err := d.sourceProfile(ctx, p.live)
-	if err != nil {
-		return err
-	}
-	reuse, _, err := decideCopy(source, profile)
-	if err != nil {
-		return err
-	}
 	s := &stager{corpus: d.pg, ledger: fence.Ledger(), generation: p.generation, taggedTarget: p.store == "pinecone", copyFromTagged: p.live.store == "pinecone", profile: profile, opts: opts, fence: fence}
-	if reuse {
+	if reuse, _ := decideCopy(source, profile); reuse {
 		live, closeLive, _, openErr := d.openBound(ctx, targetSpec{Store: p.live.store, Target: p.live.target, Generation: p.live.generation, Dimensions: source.Dimensions}, sourceHost)
 		if hardSourceError(ctx, openErr) {
 			return fmt.Errorf("the source profile is proven, but its vectors cannot be read: %w", openErr)
@@ -105,12 +107,8 @@ func (d deps) stage(ctx context.Context, opts options, p targetPlan, profile dom
 	spec := targetSpec{Store: p.store, Target: p.target, Generation: p.generation, Dimensions: profile.Dimensions, Create: true}
 	var host string
 	if p.store == "pinecone" {
-		row, readErr := d.pg.Generation(ctx, p.generation)
-		if readErr != nil {
-			return readErr
-		}
-		if row != nil {
-			host = row.Host
+		if registered != nil {
+			host = registered.Host
 		}
 		target, closeTarget, resolvedHost, openErr := d.openBound(ctx, spec, host)
 		if openErr != nil {

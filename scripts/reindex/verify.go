@@ -881,7 +881,7 @@ func (d deps) verifyPreconditions(ctx context.Context, opts options, p targetPla
 		if readErr != nil {
 			return verifyInputs{}, readErr
 		}
-		if given.Hash() != row.Profile.Hash() {
+		if !given.SameEmbeddingSpace(row.Profile) {
 			return verifyInputs{}, fmt.Errorf("%w: the profile file differs from the recorded profile", pgstore.ErrGenerationDrift)
 		}
 	}
