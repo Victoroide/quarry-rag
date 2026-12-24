@@ -391,7 +391,14 @@ Stop clients from sending options that the older release does not know. Then fol
 
 ### Documents stored before
 
-An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)). The new upload brings its own metadata, so first read the [stored metadata](api.md#document-metadata) if it was [changed](api.md#patch-documentsdoc_id) after the upload.
+An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. Two ways bring a listed document up to date:
+
+- **Cut it again**, if only the splitting has changed since its text was read. [`make recut ARGS="-outdated"`](development.md#new-cut-of-stored-documents-scriptsrecut) does this from the stored text. It needs PostgreSQL vectors and no file, and the document keeps its ID and metadata.
+- **Upload it again**, if a later release reads files of its type differently, if it is a text file with [damaged letters](api.md#variant-b-multipart-form-upload), if it has no extraction version, or with Pinecone.
+
+With PostgreSQL vectors, cut first. After a complete run, the list holds only the documents to upload again.
+
+To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)). The new upload brings its own metadata, so first read the [stored metadata](api.md#document-metadata) if it was [changed](api.md#patch-documentsdoc_id) after the upload.
 
 A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. With PostgreSQL vectors, [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) gives them the new size without a new upload. With Pinecone, replace them:
 

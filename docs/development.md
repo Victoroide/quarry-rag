@@ -700,6 +700,7 @@ Cuts completed documents again from the text in PostgreSQL, with the chunk setti
 
 ```sh
 make recut ARGS="-collection manuals"
+make recut ARGS="-outdated"
 make recut ARGS="-collection manuals -apply -size 256 -overlap 32 -max-embed-calls 20000"
 ```
 
@@ -707,9 +708,9 @@ First give every replica the new settings or release, because an older one still
 
 The command takes one document after the other:
 
-1. It cuts the stored text, or the stored sections of a layout PDF. If this gives the stored chunks, it goes on to the next document.
+1. It cuts the stored text, or the stored sections of a layout PDF. If this gives the stored chunks, it goes on to the next document. One that is [outdated](api.md#extraction-version) only because of the splitting gets the current extraction version first, without a request.
 2. It keeps the vectors of the chunk texts that the document already has, and embeds the others. Before the first request of a run it embeds one stored chunk again. If the result does not fit the stored vector, another model wrote the store, and the run ends without a change. `EMBEDDING_MODEL_CHECK=false` turns this off.
-3. It exchanges the chunks and vectors in one transaction. The document stays completed and in the answers. Only `chunk_count` and `updated_at` of the document change.
+3. It exchanges the chunks and vectors in one transaction. The document stays completed and in the answers. Only `chunk_count`, `updated_at` and the extraction version of the document change.
 
 | Option | Effect |
 |---|---|
@@ -719,6 +720,7 @@ The command takes one document after the other:
 | `-collection` | Cut only this collection. An empty value names the default collection. |
 | `-max-documents` | Documents read in one run, `1000` by default. |
 | `-max-embed-calls` | Requests to the embedding provider. The default `0` forbids them. |
+| `-outdated` | Cut only the documents that `outdated_extraction=true` lists. |
 | `-size`, `-overlap` | Required with `-apply`. They must equal `CHUNK_TOKEN_SIZE` and `CHUNK_OVERLAP`, so that a shell without these variables cuts nothing. |
 | `-timeout` | Duration of the run, `30m` by default. |
 
@@ -730,20 +732,24 @@ The report is one JSON object:
 | `complete` | The run saw all selected documents, and nothing is left. A run with `-after` never sets it: check with a run without `-after` and `-apply`. |
 | `cut`, `equal` | Exchanged documents and those that already had the right chunks. Without `-apply`, `cut` counts what a run would exchange. |
 | `embedding_calls`, `estimated_tokens` | Requests sent and the text in them. Without `-apply`, the least that a run needs, with the one that compares the model. |
-| `failed` | Documents that keep their chunks, because the provider refuses a text or the text gives no chunk. |
+| `failed` | Documents that keep their chunks, because the provider refuses a text, the text gives no chunk, or only a later release knows the file type. |
 | `next_after`, `next_step`, `stopped` | The limit that ended the run, and how to go on. |
 | `not_completed` | Selected documents that are in work or failed. They are not cut here. |
+| `renumbered` | Documents in `equal` that got the current extraction version. Without `-apply`, those that would get it. |
 | `replaced_vectors`, `live_vectors` | Replaced rows that still take room in the vector table and its index, and current ones, as PostgreSQL estimates them. |
 | `retired_generations`, `staged_generations` | Other vector indexes. |
 | `settings` | All settings that decide the chunks. `-size` and `-overlap` guard only two of them, so compare the others with those of the servers. |
+| `text_outdated` | Documents in `cut` and `equal` that stay outdated, because the text itself is old. They have to be [uploaded again](deployment.md#documents-stored-before). |
 
 - **Interruption**: A limit, a freeze, a signal or a crash leaves each document whole, with its earlier or its new chunks. At most the requests for one document are lost. A limit ends the command with status `0`, an error or a signal with `1`.
 - **One document with an error**: The error names the document. If it comes again, continue with `-after` and the ID of this document, which then keeps its chunks.
+- **Outdated texts**: A text is recent enough for a new cut to count as current when no later release changed how files of its type are read, for a PDF with OCR and layout. A text sent as JSON always is. A document without an extraction version never is, nor a text file with [damaged letters](api.md#variant-b-multipart-form-upload) (`�`). Documents in `text_outdated` stay listed. The run still counts as `complete`, because no new cut helps them.
 - **Two commands at once**: They leave each document whole, but both pay for the same documents. Run one at a time, or give each its own collection.
 - **Queries**: A query that used a document at the moment of its exchange can end with [`evidence_changed`](api.md#query-status-codes), in grants mode with [`forbidden`](grant-catalog.md#disclosure-checks), and can be sent again.
 - **Other changes**: A `PATCH` and an upload do not wait for the vectors of an exchange. A deletion and a freeze wait for the document in work, which takes seconds with some thousand chunks.
 - **Line boundaries**: Without `PRESERVE_SOURCE_LINE_BOUNDARIES`, a document that is `equal` keeps the line boundaries it has, and one that is cut loses them.
 - **Way back**: Nothing keeps the earlier chunks. A run with the earlier settings makes them again and costs their requests again.
+- **Other releases**: Each command records the number of its own release. An older server shows a document with a higher number as current, also after a way back. An upload that an older replica completes keeps the lower number, and the next run finds it.
 - **Earlier vector index**: A retired index no longer fits the documents that were cut again. Before you go back to it, its catch-up has to stage them. A new embedding model and a new chunk size together cost two passes, one of `make reindex` and one of this command.
 - **Database login**: Use the owner of the metadata schema, or the serving login with [one more grant](grant-catalog.md#pgvector-and-generation-privileges).
 
