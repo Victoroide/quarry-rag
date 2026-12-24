@@ -98,21 +98,18 @@ func TestCopyDecision(t *testing.T) {
 	newText := testProfile(sourceModel)
 	newText.ExtractionChunkVersion = "chunk-2"
 
-	reuse, _, err := decideCopy(&attested, testProfile(sourceModel))
-	require.NoError(t, err)
+	reuse, _ := decideCopy(&attested, testProfile(sourceModel))
 	require.True(t, reuse)
 	for name, target := range map[string]domain.EmbeddingProfile{"model": other, "revision": revised, "dimensions": wider} {
-		recompute, reason, decideErr := decideCopy(&attested, target)
-		require.NoError(t, decideErr, name)
+		recompute, reason := decideCopy(&attested, target)
 		require.False(t, recompute, name)
 		require.Contains(t, reason, "recomputed", name)
 	}
-	reuse, reason, err := decideCopy(nil, testProfile(sourceModel))
-	require.NoError(t, err)
+	reuse, reason := decideCopy(nil, testProfile(sourceModel))
 	require.False(t, reuse)
 	require.Contains(t, reason, "unknown")
-	_, _, err = decideCopy(&attested, newText)
-	require.ErrorContains(t, err, "re-extraction")
+	reuse, _ = decideCopy(&attested, newText)
+	require.True(t, reuse, "a vector does not depend on the settings that cut the text")
 }
 
 func TestMigratePostgresToPineconeCopiesVectorsAndKeepsIdentity(t *testing.T) {
