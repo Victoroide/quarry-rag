@@ -110,8 +110,8 @@ const defaultNamespace = "__default__"
 
 // DispatchWriterMutation tracks one SDK mutation attempt in a namespace. The
 // SDK exposes no request sequence number, so an accepted mutation is
-// acknowledged without one and stays unsettled for the sender. Guarded deletes
-// over the HTTP data plane record theirs through dispatchWriterAttempt.
+// acknowledged without one and stays unsettled for the sender. Guarded writes and
+// deletes over the HTTP data plane record theirs through dispatchWriterAttempt.
 func DispatchWriterMutation(ctx context.Context, namespace string, op func(context.Context) error) error {
 	return dispatchWriterAttempt(ctx, namespace, func(ctx context.Context) (uint64, bool, error) {
 		return 0, false, op(ctx)
@@ -250,6 +250,15 @@ func (p *Client) do(ctx context.Context, attempts int, op func(context.Context) 
 	}
 	return nil
 }
+
+// Throttled reports whether the index refused a request for its rate.
+func Throttled(err error) bool {
+	return status.Code(err) == codes.ResourceExhausted && !isFetchReceiveSizeError(err)
+}
+
+// Retryable reports whether the same request can succeed later. A caller that sets the attempts of the client to
+// one repeats its requests itself.
+func Retryable(err error) bool { return retryable(err) }
 
 func retryable(err error) bool {
 	// The same IDs produce the same reply, so a refused size never fits on retry.

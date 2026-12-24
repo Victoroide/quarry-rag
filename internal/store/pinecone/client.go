@@ -327,14 +327,16 @@ func (p *Client) upsertGRPC(ctx context.Context, namespace string, vectors []*pi
 			end++
 		}
 		if err := p.mutate(ctx, false, func(attemptCtx context.Context) error {
-			count, upsertErr := conn.UpsertVectors(attemptCtx, vectors[start:end])
-			if upsertErr != nil {
-				return upsertErr
-			}
-			if int64(count) != int64(end-start) {
-				return fmt.Errorf("pinecone: acknowledged %d of %d upserted vectors", count, end-start)
-			}
-			return nil
+			return DispatchWriterMutation(attemptCtx, namespace, func(attemptCtx context.Context) error {
+				count, upsertErr := conn.UpsertVectors(attemptCtx, vectors[start:end])
+				if upsertErr != nil {
+					return upsertErr
+				}
+				if int64(count) != int64(end-start) {
+					return fmt.Errorf("pinecone: acknowledged %d of %d upserted vectors", count, end-start)
+				}
+				return nil
+			})
 		}); err != nil {
 			return fmt.Errorf("pinecone: upsert %d vectors to namespace %q: %w", end-start, namespace, err)
 		}
@@ -506,11 +508,25 @@ func (p *Client) DeleteEarlierAttempts(ctx context.Context, docID, revision stri
 	if !validVectorIDPart(docID) || !validVectorIDPart(revision) {
 		return errors.New("pinecone: invalid document revision target")
 	}
-	target := vectorTarget{document: docID, revision: revision}
+	return p.deleteAttempts(ctx, vectorTarget{document: docID, revision: revision}, "")
+}
+
+// DeleteOtherAttempts removes the stored vectors of one incarnation except those of the attempt keep. The
+// caller owns the claim of the document, and no request deletes by a filter, as in DeleteEarlierAttempts.
+func (p *Client) DeleteOtherAttempts(ctx context.Context, docID, revision, keep string) error {
+	if !validVectorIDPart(docID) || !validVectorIDPart(revision) || !validVectorIDPart(keep) {
+		return errors.New("pinecone: invalid vector attempt target")
+	}
+	return p.deleteAttempts(ctx, vectorTarget{document: docID, revision: revision}, vectorTarget{document: docID, revision: revision, attempt: keep}.prefix())
+}
+
+// deleteAttempts deletes by ID what a listing or a query finds for target, without the IDs that start with
+// keep. An empty keep spares nothing.
+func (p *Client) deleteAttempts(ctx context.Context, target vectorTarget, keep string) error {
 	if lister, ok := p.defaultConn.(vectorIDLister); ok {
 		ids, err := p.listRevision(ctx, lister, target)
 		if err == nil {
-			return p.Delete(ctx, "", ids)
+			return p.Delete(ctx, "", withoutPrefix(ids, keep))
 		}
 		if !errors.Is(err, errVectorListingUnsupported) {
 			return err
@@ -527,13 +543,20 @@ func (p *Client) DeleteEarlierAttempts(ctx context.Context, docID, revision stri
 	if filter == nil {
 		return errors.New("pinecone: cannot find vectors of earlier attempts without an indexed doc_id or prefix listing")
 	}
-	return p.deleteQueriedIDs(ctx, filter, target)
+	return p.deleteQueriedIDs(ctx, filter, target, keep)
+}
+
+func withoutPrefix(ids []string, prefix string) []string {
+	if prefix == "" {
+		return ids
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return strings.HasPrefix(id, prefix) })
 }
 
 // deleteQueriedIDs replaces the listing on an index that has none. The filter only selects what a query
 // returns. A query without metadata can return the maximum of maxQueryIDs results, so a second page is
 // rare. Vectors that the index still returns after it acknowledged their deletion are skipped.
-func (p *Client) deleteQueriedIDs(ctx context.Context, filter *structpb.Struct, target vectorTarget) error {
+func (p *Client) deleteQueriedIDs(ctx context.Context, filter *structpb.Struct, target vectorTarget, keep string) error {
 	vector := make([]float32, p.dims)
 	vector[0] = 1
 	req := &pinecone.QueryByVectorValuesRequest{Vector: vector, TopK: maxQueryIDs, MetadataFilter: filter}
@@ -556,7 +579,7 @@ func (p *Client) deleteQueriedIDs(ctx context.Context, filter *structpb.Struct, 
 			deleted[id] = struct{}{}
 			ids = append(ids, id)
 		}
-		if err := p.Delete(ctx, "", ids); err != nil {
+		if err := p.Delete(ctx, "", withoutPrefix(slices.Clone(ids), keep)); err != nil {
 			return err
 		}
 		if len(matches) < maxQueryIDs {
@@ -566,6 +589,97 @@ func (p *Client) deleteQueriedIDs(ctx context.Context, filter *structpb.Struct, 
 			return errors.New("pinecone: a full page of other results obscures vectors of earlier attempts")
 		}
 	}
+}
+
+// MaxVisibleVectors is the largest number of vectors that FindableVectors can count.
+const MaxVisibleVectors = maxQueryIDs
+
+// ErrTooManyVectors reports records that one query cannot show completely.
+var ErrTooManyVectors = fmt.Errorf("pinecone: one query shows at most %d vectors", MaxVisibleVectors)
+
+// CanShowAll reports whether one query can show all new vectors of a document while its earlier ones are in the index
+// too. Without a filter for the attempt, both take places in the answer.
+func (p *Client) CanShowAll(ctx context.Context, chunks []domain.Chunk, earlier int) (bool, error) {
+	if len(chunks) > MaxVisibleVectors {
+		return false, nil
+	}
+	if len(chunks)+earlier <= MaxVisibleVectors || chunks[0].RevisionID != "" {
+		return true, nil
+	}
+	ownership, err := p.cleanupOwnership(ctx)
+	return ownership.attempt, err
+}
+
+// FindableVectors asks the index once how many of the chunks a search can find now. All of them belong to one
+// document and one attempt or revision. The query selects the vectors by their metadata, like a search, and gets
+// their IDs only. It returns ErrTooManyVectors rather than a count of a part.
+func (p *Client) FindableVectors(ctx context.Context, chunks []domain.Chunk) (int, error) {
+	if len(chunks) == 0 {
+		return 0, nil
+	}
+	if len(chunks) > MaxVisibleVectors {
+		return 0, ErrTooManyVectors
+	}
+	ownership, err := p.cleanupOwnership(ctx)
+	if err != nil {
+		return 0, err
+	}
+	want := make(map[string]struct{}, len(chunks))
+	for _, chunk := range chunks {
+		id := chunk.VectorID
+		if id == "" {
+			if id, err = physicalVectorID(chunk); err != nil {
+				return 0, err
+			}
+		}
+		want[id] = struct{}{}
+	}
+	first := chunks[0]
+	fields := make(map[string]any, 2)
+	exact := false
+	switch revision, _ := first.Metadata[domain.VectorRevisionKey].(string); {
+	case first.RevisionID != "":
+		// Every upsert of a revision writes this field, and its cleanup filters by it.
+		fields["revision_id"], exact = map[string]any{"$eq": first.RevisionID}, true
+	case ownership.attempt:
+		fields[domain.VectorAttemptKey], exact = map[string]any{"$eq": first.Metadata[domain.VectorAttemptKey]}, true
+	case ownership.revision:
+		fields[domain.VectorRevisionKey] = map[string]any{"$eq": revision}
+	}
+	if ownership.document {
+		fields["doc_id"] = map[string]any{"$eq": string(first.DocumentID)}
+	}
+	if len(fields) == 0 {
+		return 0, errors.New("pinecone: cannot select the vectors of a document without an indexed doc_id")
+	}
+	filter, err := structpb.NewStruct(fields)
+	if err != nil {
+		return 0, fmt.Errorf("pinecone: build visibility filter: %w", err)
+	}
+	limit := MaxVisibleVectors
+	if exact {
+		limit = len(chunks)
+	}
+	matches, err := p.queryMatches(ctx, p.defaultConn, &pinecone.QueryByVectorValuesRequest{
+		Vector: first.Embedding, TopK: uint32(limit), MetadataFilter: filter, // #nosec G115 -- limit is at most MaxVisibleVectors.
+	}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("pinecone: look for written vectors: %w", err)
+	}
+	found := 0
+	for _, match := range matches {
+		if match == nil || match.Vector == nil {
+			return 0, errors.New("pinecone: a query returned a match without a vector")
+		}
+		if _, ok := want[match.Vector.Id]; ok {
+			found++
+			delete(want, match.Vector.Id)
+		}
+	}
+	if !exact && len(matches) == limit && len(want) > 0 {
+		return 0, ErrTooManyVectors
+	}
+	return found, nil
 }
 
 type vectorTarget struct {

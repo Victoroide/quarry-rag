@@ -200,3 +200,69 @@ func TestStagingManifestIncarnationFilter(t *testing.T) {
 	require.Len(t, hits, 1)
 	require.Equal(t, active.ID, hits[0].Chunk.ID)
 }
+
+// TestStagingReplacesTheVectorsOfADocument checks what an index in memory cannot show: how long an index needs until
+// one query returns all new vectors, whether later queries return them too, and whether a fetch gives back the values.
+func TestStagingReplacesTheVectorsOfADocument(t *testing.T) {
+	indexName, apiKey := os.Getenv("QUARRY_PINECONE_STAGING_INDEX"), os.Getenv("PINECONE_API_KEY")
+	if indexName == "" || apiKey == "" {
+		t.Skip("requires a disposable QUARRY_PINECONE_STAGING_INDEX and PINECONE_API_KEY")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	sdk, err := pc.NewClient(pc.NewClientParams{ApiKey: apiKey})
+	require.NoError(t, err)
+	idx, err := sdk.DescribeIndex(ctx, indexName)
+	require.NoError(t, err)
+	require.NotNil(t, idx.Dimension)
+	conn, err := sdk.Index(pc.NewIndexConnParams{Host: idx.Host, Namespace: "quarry-exchange-" + uuid.NewString()})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
+		defer cleanupCancel()
+		assert.NoError(t, conn.DeleteAllVectorsInNamespace(cleanupCtx))
+		require.NoError(t, conn.Close())
+	})
+	client := &Client{
+		defaultConn: sdkIndexConn{conn}, ownershipFilters: ownershipFilters{document: true, revision: true, attempt: true},
+		batchSize: 100, timeout: 10 * time.Second, maxAttempts: 5, dims: int(*idx.Dimension),
+	}
+	doc, incarnation := domain.DocumentID(uuid.NewString()), uuid.NewString()
+	write := func(count int) (attempt string, chunks []domain.Chunk) {
+		attempt = uuid.NewString()
+		chunks = attemptChunks(doc, incarnation, attempt, count)
+		for i := range chunks {
+			chunks[i].Embedding = make([]float32, *idx.Dimension)
+			for k := range chunks[i].Embedding {
+				chunks[i].Embedding[k] = float32((i*31+k*17)%101) / 101
+			}
+		}
+		require.NoError(t, client.Upsert(ctx, "", chunks))
+		return attempt, chunks
+	}
+	_, earlier := write(1500)
+	attempt, chunks := write(2500)
+	start := time.Now()
+	require.Eventually(t, func() bool {
+		found, lookErr := client.FindableVectors(ctx, chunks)
+		require.NoError(t, lookErr)
+		t.Logf("after %s a query returns %d of %d vectors", time.Since(start).Round(time.Millisecond), found, len(chunks))
+		return found == len(chunks)
+	}, 2*time.Minute, 500*time.Millisecond)
+	for range 20 {
+		found, lookErr := client.FindableVectors(ctx, chunks)
+		require.NoError(t, lookErr)
+		assert.Equal(t, len(chunks), found, "a later query")
+	}
+	key, err := physicalVectorID(chunks[7])
+	require.NoError(t, err)
+	fetched, err := client.Fetch(ctx, []string{key})
+	require.NoError(t, err)
+	assert.Equal(t, chunks[7].Embedding, fetched[key].Embedding)
+	require.NoError(t, client.DeleteOtherAttempts(ctx, string(doc), incarnation, attempt))
+	require.Eventually(t, func() bool {
+		left, lookErr := client.FindableVectors(ctx, earlier)
+		require.NoError(t, lookErr)
+		return left == 0
+	}, time.Minute, 500*time.Millisecond)
+}
