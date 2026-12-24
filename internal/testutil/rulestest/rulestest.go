@@ -56,6 +56,12 @@ func Output(t testing.TB, ft extractor.FileType, text string, sections []domain.
 			c = c.ForExtractedText()
 		}
 		chunks := c.Chunk("document", text)
+		if ft == extractor.FileTypePPTX {
+			var err error
+			if chunks, err = c.ChunkSlides(t.Context(), "document", text, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if len(sections) > 0 {
 			var err error
 			if chunks, err = c.ChunkLayout(t.Context(), "document", sections, nil); err != nil {

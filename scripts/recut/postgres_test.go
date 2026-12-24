@@ -154,6 +154,7 @@ func TestCommandGivesTheChunksOfANewUpload(t *testing.T) {
 		{fileType: "docx", text: "Article\tAmount\tPrice\nScrew\t\t15\nNut\t1\t2\n\n" + article("a Word file", 40)},
 		{fileType: "pdf", text: "de-\ntected text\n" + article("a scan", 40)},
 		{fileType: "pdf", text: article("a layout PDF", 10), pages: layoutPages()},
+		{fileType: "pptx", text: strings.Join([]string{"", "Opening hours", "", article("a slide", 40), "Next\nsteps", "Thanks"}, domain.SlideBreak)},
 	}
 	before := serverConfig(120, 10)
 	for i := range uploads {

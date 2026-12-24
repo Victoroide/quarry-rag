@@ -58,11 +58,12 @@ func (s *ChunkStage) WithSourceLineBoundaries(enabled bool) *ChunkStage {
 // ID returns the stage identifier.
 func (s *ChunkStage) ID() StageID { return StageChunk }
 
-// Run splits the raw text or ordered layout sections into chunks.
+// Run splits the raw text, the slides or ordered layout sections into chunks.
 func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
 	var err error
 	chunks := s.chunker
+	slides := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypePPTX
 	if ic.FileType != nil {
 		switch extractor.FileType(*ic.FileType) {
 		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX:
@@ -70,6 +71,10 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 		}
 	}
 	switch {
+	case slides && s.preserveSourceLineBoundaries:
+		ic.Chunks, err = chunks.ChunkSlidesWithLineBoundaries(ctx, ic.DocumentID, ic.RawText, s.profile)
+	case slides:
+		ic.Chunks, err = chunks.ChunkSlides(ctx, ic.DocumentID, ic.RawText, s.profile)
 	case len(ic.LayoutSections) > 0 && s.preserveSourceLineBoundaries:
 		ic.Chunks, err = chunks.ChunkLayoutWithLineBoundaries(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
 	case len(ic.LayoutSections) > 0:

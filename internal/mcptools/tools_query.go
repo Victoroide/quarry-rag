@@ -53,7 +53,7 @@ type queryChunk struct {
 	ChunkIndex int      `json:"chunk_index"`
 	Score      float64  `json:"score"`
 	Text       string   `json:"text"`
-	Pages      []int    `json:"pages,omitzero"`
+	Pages      []int    `json:"pages,omitzero" jsonschema:"One-based numbers of the pages of a PDF file, or of the slides of a PowerPoint file, that the chunk covers."`
 	TableIDs   []string `json:"table_ids,omitzero"`
 	RowIDs     []string `json:"row_ids,omitzero"`
 	Excerpt    int      `json:"excerpt,omitempty"`

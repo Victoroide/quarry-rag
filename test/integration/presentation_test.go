@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/api"
@@ -30,7 +29,7 @@ func presentationUpload(t *testing.T, name string, data []byte) *http.Request {
 }
 
 // The place of each slide survives the upload, the database, the queue and the worker,
-// also behind a hidden first slide.
+// also behind hidden slides.
 func TestPresentationKeepsThePlaceOfEachSlide(t *testing.T) {
 	store := durableDatabase(t)
 	t.Setenv("GO_RAG_FAKE_MODE", "true")
@@ -40,11 +39,12 @@ func TestPresentationKeepsThePlaceOfEachSlide(t *testing.T) {
 	require.NoError(t, err)
 	router := api.NewRouter(&api.RouterDeps{Config: cfg, ChunkStore: store})
 
-	parts := testutil.PPTXDeck(testutil.PPTXBox("Hidden cover"), testutil.PPTXTitle("Opening hours of the archive"), "", testutil.PPTXBox("Next steps of the archive"))
+	parts := testutil.PPTXDeck(testutil.PPTXBox("Hidden cover"), testutil.PPTXBox("Hidden plan"), testutil.PPTXTitle("Opening hours of the archive"), "", testutil.PPTXBox("Next steps are a new reading room and longer hours on Sundays"))
 	testutil.HidePPTXSlide(parts, 1)
-	testutil.AddPPTXNotes(parts, 2, "Say that the gates open earlier in summer.")
+	testutil.HidePPTXSlide(parts, 2)
+	testutil.AddPPTXNotes(parts, 3, "Say that the gates open earlier in summer.")
 	deck := docxtest.Package(t, parts)
-	const want = "\n\n\fOpening hours of the archive\n\n[Notes]\nSay that the gates open earlier in summer.\n\n\f\n\n\fNext steps of the archive"
+	const want = "\n\n\f\n\n\fOpening hours of the archive\n\n[Notes]\nSay that the gates open earlier in summer.\n\n\f\n\n\fNext steps are a new reading room and longer hours on Sundays"
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, presentationUpload(t, "deck.docx", deck))
@@ -58,18 +58,34 @@ func TestPresentationKeepsThePlaceOfEachSlide(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, doc.Content)
 
-	w := durableWorker(store, memory.NewFakeVectorStore(), embedder.NewFakeEmbedder(256))
+	vectors := memory.NewFakeVectorStore()
+	w := durableWorker(store, vectors, embedder.NewFakeEmbedder(256))
 	w.Start(t.Context())
 	defer w.Shutdown()
 	durableStatus(t, store, accepted.DocumentID, "completed")
 	doc, err = store.GetDocument(t.Context(), domain.DocumentID(accepted.DocumentID))
 	require.NoError(t, err)
 	require.Equal(t, want, doc.Content)
+
+	// The slides that a hit names, and those that a rebuild of the vectors starts from.
+	slides := map[string][]int{}
+	query, err := embedder.NewFakeEmbedder(256).Embed(t.Context(), "opening hours")
+	require.NoError(t, err)
+	hits, err := vectors.QueryAllNamespaces(t.Context(), query, 10, "")
+	require.NoError(t, err)
+	for _, hit := range hits {
+		slides[hit.Chunk.Text], err = domain.ExtractLayoutPages(hit.Chunk.Metadata)
+		require.NoError(t, err)
+	}
+	require.Equal(t, map[string][]int{
+		"Opening hours of the archive\n\n[Notes] Say that the gates open earlier in summer.": {3},
+		"Next steps are a new reading room and longer hours on Sundays":                      {5},
+	}, slides)
 	snapshot, err := store.LoadDocumentSnapshot(t.Context(), accepted.DocumentID)
 	require.NoError(t, err)
-	require.NotEmpty(t, snapshot.Chunks)
+	require.Len(t, snapshot.Chunks, len(slides))
 	for _, chunk := range snapshot.Chunks {
-		require.False(t, strings.ContainsRune(chunk.Text, '\f'), "%q", chunk.Text)
+		require.Equal(t, slides[chunk.Text], chunk.Metadata[domain.LayoutPagesKey])
 	}
 
 	rec = httptest.NewRecorder()
