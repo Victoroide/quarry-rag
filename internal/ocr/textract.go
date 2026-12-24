@@ -1,4 +1,4 @@
-// Package ocr detects text in documents stored in S3.
+// Package ocr detects text in scanned documents, with Amazon Textract from S3 or with an Apache Tika server.
 package ocr
 
 import (
@@ -52,8 +52,11 @@ func New(ctx context.Context, cfg *config.Config) (*Client, error) {
 }
 
 // Extract returns detected lines from the stored original document.
-func (c *Client) Extract(parent context.Context, key string) (string, error) {
-	result, err := c.extract(parent, key, "", "", 0, nil)
+func (c *Client) Extract(parent context.Context, job domain.Job) (string, error) {
+	if job.Document.S3Key == nil || *job.Document.S3Key == "" {
+		return "", domain.Permanent(errors.New("ocr: original document is missing"))
+	}
+	result, err := c.extract(parent, *job.Document.S3Key, "", "", 0, nil)
 	if err != nil {
 		return "", err
 	}

@@ -74,6 +74,9 @@ func (s *queueStore) ClaimJobInScope(_ context.Context, owner string, lease time
 		if j.scan() {
 			allowed = scope.Detection
 		}
+		if scope.Kind == domain.ClaimScans && !j.scan() || scope.Kind == domain.ClaimTexts && j.scan() {
+			continue
+		}
 		if j.state == "processing" && due && (text || !j.scan()) && (allowed || now.Sub(j.created) >= scope.MinAge) &&
 			(ready == nil || cmp.Or(j.next.Compare(ready.next), j.created.Compare(ready.created)) < 0) {
 			ready = j
@@ -479,7 +482,7 @@ type detector struct {
 	calls   atomic.Int64
 }
 
-func (d *detector) Extract(context.Context, string) (string, error) {
+func (d *detector) Extract(context.Context, domain.Job) (string, error) {
 	d.calls.Add(1)
 	time.Sleep(2 * time.Second)
 	if d.answers.Load() {

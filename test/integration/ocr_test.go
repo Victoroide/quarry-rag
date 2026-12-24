@@ -574,7 +574,9 @@ func assertScannedPagePlacement(t *testing.T, original string) {
 	}
 }
 
-func (d storedTextDetector) Extract(context.Context, string) (string, error) { return d.text, d.err }
+func (d storedTextDetector) Extract(context.Context, domain.Job) (string, error) {
+	return d.text, d.err
+}
 
 func TestOCRDurableProcessingAndFailure(t *testing.T) {
 	for _, tc := range []struct {

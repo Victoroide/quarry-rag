@@ -123,7 +123,7 @@ type analyzerOnlyOCR struct {
 	fn func(context.Context, string, string, string, int, func(context.Context) error) (ocr.LayoutResults, error)
 }
 
-func (analyzerOnlyOCR) Extract(context.Context, string) (string, error) {
+func (analyzerOnlyOCR) Extract(context.Context, domain.Job) (string, error) {
 	return "", errors.New("legacy detection called")
 }
 

@@ -45,16 +45,18 @@ func TestStopDuringClaims(t *testing.T) {
 		takes, want time.Duration
 		released    int
 		scoped      int32
+		ocr         TextExtractor // With one, a single place for scans.
 	}{
 		"the documents are given back":          {takes: time.Second, want: time.Second, released: 3},
 		"all claims share one time limit":       {takes: time.Hour, want: stateTimeout},
 		"the claims while a server is away too": {takes: time.Second, want: time.Second, released: 3, scoped: 3},
+		"the claims with a place for scans too": {takes: time.Second, want: time.Second, released: 3, scoped: 3, ocr: &reader{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				store := &stoppedClaimStore{leaseTestStore: leaseStore(3), given: make(chan struct{}, 3), takes: tc.takes}
-				w := New(store, nil, nil, Options{Workers: 3, MaxAttempts: 5, Lease: time.Minute, JobTimeout: time.Minute, PollInterval: time.Minute, Owner: "test"})
-				if tc.scoped > 0 {
+				w := New(store, nil, nil, Options{Workers: 3, MaxAttempts: 5, Lease: time.Minute, JobTimeout: time.Minute, PollInterval: time.Minute, Owner: "test", OCR: tc.ocr, OCRConcurrency: 1})
+				if tc.scoped > 0 && tc.ocr == nil {
 					w.embedding.paused, w.embedding.next = true, time.Now().Add(time.Hour)
 				}
 				w.Start(t.Context())

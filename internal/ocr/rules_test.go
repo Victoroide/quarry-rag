@@ -38,7 +38,7 @@ func TestChangedDetectedTextNeedsANewRulesVersion(t *testing.T) {
 				line(2, .1, 0, "Second page of the scan"), line(1, .8, 0, "Last line"), line(1, .1, .5, "right"), line(1, .1, 0, "First line"),
 			}}, nil
 		}}}
-		text, err := c.Extract(t.Context(), "synthetic-object")
+		text, err := c.Extract(t.Context(), bucketScan())
 		require.NoError(t, err)
 		outputs["detected-lines"] = rulestest.Output(t, extractor.FileTypePDF, text, nil)
 		detected, err := c.ExtractPages(t.Context(), "synthetic-object", domain.MixedPDFProfile, "synthetic-window", 2, func(context.Context) error { return nil })

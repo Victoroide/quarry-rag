@@ -49,7 +49,7 @@ type scanReader struct{ err error }
 
 const detectedText = "Text that detection read from the scan"
 
-func (r scanReader) Extract(context.Context, string) (string, error) { return detectedText, r.err }
+func (r scanReader) Extract(context.Context, domain.Job) (string, error) { return detectedText, r.err }
 
 func (r scanReader) ExtractPages(ctx context.Context, _, _, _ string, pages int, accepted func(context.Context) error) (ocr.PageResults, error) {
 	if err := accepted(ctx); err != nil {

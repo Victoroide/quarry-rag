@@ -39,7 +39,9 @@ func (s *ocrLeaseStore) HeartbeatJob(ctx context.Context, j domain.Job, d time.D
 
 type ocrFunc func(context.Context, string) (string, error)
 
-func (f ocrFunc) Extract(ctx context.Context, key string) (string, error) { return f(ctx, key) }
+func (f ocrFunc) Extract(ctx context.Context, job domain.Job) (string, error) {
+	return f(ctx, *job.Document.S3Key)
+}
 
 type ocrStage struct {
 	run func(*pipeline.IngestContext) error
