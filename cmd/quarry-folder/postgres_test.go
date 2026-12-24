@@ -129,6 +129,10 @@ func TestFolderThroughPostgres(t *testing.T) {
 			require.Equal(t, exitDifferent, got.code)
 			require.Contains(t, got.stdout, "keep     c.md (removed; needs --delete-up-to 1; ")
 			require.Contains(t, list(), "c.md")
+			got = command("apply", "--delete-up-to", "1", dir)
+			require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+			require.NotContains(t, list(), "c.md")
+			require.Contains(t, list(), "by hand")
 		})
 	}
 }

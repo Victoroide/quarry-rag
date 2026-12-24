@@ -1,6 +1,6 @@
 # Folder Synchronization
 
-`quarry-folder` keeps the documents that Quarry stores for a folder in step with its files: it uploads new files, replaces changed and moved ones, and names the documents of removed files. It uses the HTTP API and needs no access to the database.
+`quarry-folder` keeps the documents that Quarry stores for a folder in step with its files: it uploads new files, replaces changed and moved ones, and deletes the documents of removed files if you allow it. It uses the HTTP API and needs no access to the database.
 
 The program works with one folder and one collection. It does not support `AUTHZ_MODE=grants`, because it needs document IDs of its own choice and document metadata.
 
@@ -114,7 +114,22 @@ If a new version fails or is refused, the old one stays. A failed document is se
 
 The same file always gets the same document ID. A run that was stopped can be repeated, and two runs at the same time store no file twice. After 503, the program tries again until `--time-limit`, one hour by default; it can then need up to two more minutes to finish. A later run continues.
 
-Documents of files that were removed from the folder stay. They are listed, and the exit status is 1.
+## Removed Files
+
+A missing file has two meanings: somebody removed it, or it cannot be seen, for example because a disk is not mounted. The program cannot know which. So `apply` keeps the documents of removed files, lists them, and ends with 1. To delete them, give the number that the output names:
+
+```sh
+quarry-folder apply --delete-up-to 3 ./handbook
+```
+
+- **More than N**: If more than N documents would be deleted, none is. A scheduled run with a small number then reports a missing disk each time and does not delete N more documents in every run.
+- **Read errors**: If any part of the folder cannot be read, or a name is not valid UTF-8 or too long, none is deleted.
+- **Changes during the run**: If a file disappears while the program runs, none is deleted. If one comes back before its document is deleted, the document stays. The next run decides.
+- **Files that are still there** keep their documents, also when they do not count any more, for example after a folder was replaced by a link.
+
+Old versions and moved files need no permission and do not count, because their present content is in the collection. This is also true for one of two files with the same content: when it is removed, the content stays in the collection under the path of the other. `plan --delete-up-to N` shows what `apply` with the same number would delete.
+
+A small number in a scheduled run allows small mistakes: with `--delete-up-to 5`, a missing subfolder with five files loses its documents, and a later run uploads them again when the subfolder is back.
 
 ## Output
 
@@ -125,7 +140,7 @@ Each line names one action, the path and the details. The last line has the coun
 | `upload`, `replace`, `move` | A new file, new content under a known path, or known content under a new path |
 | `retry` | The service could not process the document before |
 | `wait` | The service is processing the document |
-| `delete` | An old version, or the earlier path of a moved file |
+| `delete` | An old version, the earlier path of a moved file, or a removed file |
 | `keep` | A document without a file that counts. It stays |
 | `error` | What went wrong with this file |
 
