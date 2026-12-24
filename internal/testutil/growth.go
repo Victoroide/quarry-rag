@@ -71,6 +71,22 @@ func GrowsLinearlyInCPUTime(size int, run func(size int)) (linear bool, short, l
 	return false, four, sixteen
 }
 
+// CPUTime returns the shortest of rounds runs of run, in the processor time of the thread
+// that runs it, which other processes change much less than the clock time. Work that run
+// hands to other goroutines or processes does not count. Systems other than Linux and
+// macOS measure clock time. The first run is slower and does not count.
+func CPUTime(rounds int, run func()) time.Duration {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	once := stopwatchOf(func(int) { run() }, cpuStopwatch)
+	once(0, math.MaxInt64)
+	shortest := time.Duration(math.MaxInt64)
+	for range rounds {
+		shortest = once(0, shortest)
+	}
+	return shortest
+}
+
 // stopwatchOf returns a function that measures run once with a stopwatch that clock
 // starts, and returns the shorter of that time and best.
 func stopwatchOf(run func(size int), clock func() func() time.Duration) func(size int, best time.Duration) time.Duration {
