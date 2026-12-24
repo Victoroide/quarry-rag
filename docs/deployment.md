@@ -601,22 +601,25 @@ In staging, rehearse provider-free mixed-version rollout and primary loss before
 - **Startup requirements**: Startup fails unless the index is ready, uses metric `cosine` and matches [`EMBEDDING_DIMENSIONS`](configuration.md#environment-variables).
 - **Request limits**: Upserts send at most [`PINECONE_UPSERT_BATCH_SIZE`](configuration.md#environment-variables) records per batch and 1.5 MiB (estimated for SDK, serialized size for HTTP). [`PINECONE_TIMEOUT`](configuration.md#environment-variables) bounds each attempt; each tracked worker mutation shares one RPC deadline for its durable claim and transport attempt. Explicit auth/permission rejections are definite outcomes.
 - **Retries**: Untracked writes and deletes try up to [`PINECONE_MAX_ATTEMPTS`](configuration.md#environment-variables) times, and queries up to three, with full-jitter exponential backoff from 200 ms to 5 seconds, stopping on parent cancellation.
-- **Deletion**: Cleanup first discovers the indexed ownership fields in `__default__`; if discovery fails, the next cleanup retries it within `PINECONE_TIMEOUT`. On a selective index it queries indexed `doc_id` and usable ownership predicates in bounded metadata pages, then deletes verified physical IDs; tagged cleanup can verify exact prefixes via listing. An unverified document predicate without prefix listing, remaining matches or an obscured full page leaves cleanup pending for retry.
+- **Deletion**: Cleanup first discovers the indexed ownership fields in `__default__` (see [Metadata Indexing](#metadata-indexing)); if discovery fails, the next cleanup retries it within `PINECONE_TIMEOUT`. On a selective index it queries indexed `doc_id` and usable ownership predicates in bounded metadata pages, then deletes verified physical IDs; tagged cleanup can verify exact prefixes via listing. An unverified document predicate without prefix listing, remaining matches or an obscured full page leaves cleanup pending for retry.
 - **Deletion before an ingestion attempt**: Cleanup of tagged vectors lists the document's ID prefix and deletes by ID. An index without prefix listing is queried by `doc_id` instead. Vectors that stay visible after their deletion do not end the attempt.
 
 #### Metadata Indexing
 
-Keep Pinecone's all-metadata indexing default for new deployments. With selective indexing, make the union below filterable in `__default__` for every mode you use:
+Keep Pinecone's all-metadata indexing default for new deployments. With selective indexing, make every field below filterable in `__default__` for each mode you use. Pinecone cannot change this after the index or namespace exists. Quarry checks only `doc_id`, `document_revision` and `vector_attempt`, and only when it cleans up.
 
-| Use | Filterable metadata |
-| --- | --- |
-| Document allowlist and document-set searches, canonical ID and collection backfills, and document cleanup | `doc_id` |
-| Exact tagged revision and attempt cleanup | `doc_id`, `document_revision`, `vector_attempt` |
-| Grants searches by tenant and vector publication, and `-verify` of assigned documents in either mode | `tenant_id`, `document_revision`, `revision_id`, `document_incarnation` |
-| Manifest revision cleanup using metadata | `doc_id`, `revision_id` |
-| Service searches by document type or collection | `doc_type`, `collection` |
+Pinecone documents the effect of an unindexed field only for pod-based indexes, where a filter on it behaves as though the field did not exist. For serverless it documents none, so the last column says what Quarry does with the answer. Quarry drops hits that contradict the scope, so a missing field loses results and never widens access.
 
-Keep `document_incarnation` filterable whenever grants readers can encounter hosted manifests or records moved from PostgreSQL vectors, including after disabling new manifest writes, because the filter checks both the allowed stamp and its absence on historical records. Manifest revision cleanup needs `doc_id` and `revision_id` for delete-by-filter and its query fallback across historical and current manifested writes (even with grants retrieval or new manifest writes off), though it can also delete verified physical IDs or list and delete exact revision prefixes where supported. Pinecone can return stored metadata for evidence checks regardless of filterability.
+| Field | Needed by | Without it |
+| --- | --- | --- |
+| `doc_id` | Searches within listed documents, document sets or metadata conditions; document cleanup; ID and collection backfills; `-verify` | Cleanup without prefix listing stays pending and is retried. Searches and backfills get the provider's answer for an unindexed field |
+| `doc_type` | Searches that name a document type | Quarry drops hits of another type after the search, so results can be fewer |
+| `collection` | Searches that name a collection; `-verify` | Quarry drops hits of another collection after the search, so results can be fewer |
+| `tenant_id` | Grants searches; the grants check of `-verify` | Quarry drops hits of another tenant after the search, so results can be fewer |
+| `document_revision` | Grants searches; cleanup of tagged revisions and of earlier attempts | Grants searches can miss tagged records. Cleanup skips the filter delete and deletes IDs that it verified, by listing or by query |
+| `vector_attempt` | Cleanup of one attempt of a revision | Cleanup skips the filter delete and deletes IDs that it verified, by listing or by query |
+| `revision_id` | Grants searches; manifest revision cleanup by metadata, also with new manifest writes off | Grants searches can miss manifest records. Cleanup can match nothing, and listing is tried only if the provider rejects the filter |
+| `document_incarnation` | Grants searches, also with new manifest writes off: the filter checks the stamp and its absence on older records | Grants searches can miss stamped or older records. PostgreSQL still decides which are current |
 
 On compatible serverless indexes, a namespace schema overrides the index schema and inherits it when omitted; explicitly indexed fields have `filterable: true`. Inspect serverless targets via the `2026-07` provisioning API (retrieval queries remain on SDK `2025-10`, and LSN uses its `2026-07` data plane). With `PINECONE_INDEX_NAME` and `PINECONE_API_KEY` set for the target, run:
 
