@@ -17,6 +17,8 @@ services:
     restart: unless-stopped
 
   app:
+    # A published image replaces the build. Empty means building the checkout.
+    image: ${QUARRY_IMAGE:-}
     build:
       context: .
       target: runtime
@@ -202,5 +204,49 @@ services:
     restart: unless-stopped
     stop_grace_period: 75s
 
+  # The group "models" adds a model server of its own; start it with
+  # --profile models. The models are downloaded once into the volume. The server
+  # starts only after both are there, and no port is published: the service
+  # reaches it as ollama on the network of the stack.
+  ollama-pull:
+    profiles: [models]
+    image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+    volumes:
+      - ollama:/root/.ollama
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        ollama serve >/tmp/serve.log 2>&1 &
+        server=$$!
+        until ollama list >/dev/null 2>&1; do
+          sleep 1
+          kill -0 "$$server" 2>/dev/null || { cat /tmp/serve.log; exit 1; }
+        done
+        for model in qwen3-embedding:0.6b qwen3:4b-instruct; do
+          ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model"
+        done
+        kill "$$server"
+        wait "$$server" || true
+
+  ollama:
+    profiles: [models]
+    image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+    volumes:
+      - ollama:/root/.ollama
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+    environment:
+      # The default window is 4,096 tokens when no graphics processor is present.
+      OLLAMA_CONTEXT_LENGTH: "8192"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  ollama:
