@@ -771,7 +771,7 @@ VACUUM chunk_vectors;
 
 ### Words of Stored Chunks (`scripts/words`)
 
-Stores the words of every chunk in a table next to the vectors, `chunk_words`, or `chunk_words_<generation>` for a named vector index. It prepares a search for words. **No search of this release reads the table, and the servers do not write to it**, so there is no need to run the command before a release announces that search. It needs `VECTOR_STORE=postgres`.
+Stores the words of every chunk in a table next to the vectors, `chunk_words`, or `chunk_words_<generation>` for a named vector index. The [word search](configuration.md#word-search) reads it. Run the command after turning that search on, for the chunks that were stored before. It needs `VECTOR_STORE=postgres`.
 
 ```sh
 make words
@@ -803,7 +803,7 @@ The report is one JSON object:
 - **Time and room**: 34,664 chunks of about 300 words took 34 seconds beside uploads and other work, on a computer with ten cores. The table needs about 2.3 KB for each such chunk.
 - **Interruption**: Run the command again. It goes on with the chunks that have no words. The time limit ends it with status `0`, an error or a signal with `1`.
 - **Locks**: Making the table waits up to 15 seconds for the uploads in progress, and other uploads wait with it. Removing it also needs a moment without searches. New searches wait with it, and it gives up after 3 seconds for each of the two tables.
-- **Database login**: Use the owner of the vector table. The logins of the servers need no new rights.
+- **Database login**: Use the owner of the vector table. A login that is not the owner cannot make the table of words. With `KEYWORD_SEARCH=on`, such logins of the servers and of `make recut` need `SELECT`, `INSERT` and `UPDATE` on it, for each vector index that they serve. Without the setting they need no new rights.
 - **Backup**: A dump of the database holds the table.
 - **Dropping a vector table**: PostgreSQL refuses to drop a vector table that has words. Remove them first, with `-generation` for the table of a retired index.
 

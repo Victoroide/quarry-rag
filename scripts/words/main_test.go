@@ -32,9 +32,13 @@ func TestParseOptions(t *testing.T) {
 }
 
 func TestValidateSettings(t *testing.T) {
-	require.NoError(t, validateSettings(&config.Config{VectorStore: "postgres"}))
-	require.ErrorContains(t, validateSettings(&config.Config{VectorStore: "pinecone"}), "VECTOR_STORE=postgres")
-	require.ErrorContains(t, validateSettings(&config.Config{VectorStore: "postgres", FakeMode: true}), "fake mode")
+	require.NoError(t, validateSettings(&config.Config{VectorStore: "postgres"}, options{}))
+	require.ErrorContains(t, validateSettings(&config.Config{VectorStore: "pinecone"}, options{}), "VECTOR_STORE=postgres")
+	require.ErrorContains(t, validateSettings(&config.Config{VectorStore: "postgres", FakeMode: true}, options{}), "fake mode")
+	on := &config.Config{VectorStore: "postgres", KeywordSearch: true}
+	require.ErrorContains(t, validateSettings(on, options{Drop: true, Apply: true}), "KEYWORD_SEARCH is on")
+	require.NoError(t, validateSettings(on, options{Drop: true}))
+	require.NoError(t, validateSettings(on, options{Apply: true}))
 }
 
 func runWords(ctx context.Context, t *testing.T, pg *pgstore.Client, opts options) (report, error) {

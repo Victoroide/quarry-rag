@@ -68,9 +68,18 @@ func execute(ctx context.Context, cfg *config.Config, pg *pgstore.Client, opts o
 	if err := pg.PinExistingVectorGeneration(ctx, generation, store, target, "", cfg.EmbeddingSettings()); err != nil {
 		return fmt.Errorf("pin the active vector index: %w", err)
 	}
-	vectors, err := pgstore.OpenGenerationVectorStore(ctx, pg, cfg.EmbeddingDimensions, generation)
+	var storeOptions []pgstore.VectorOption
+	if cfg.KeywordSearch {
+		storeOptions = append(storeOptions, pgstore.WithChunkWords())
+	}
+	vectors, err := pgstore.OpenGenerationVectorStore(ctx, pg, cfg.EmbeddingDimensions, generation, storeOptions...)
 	if err != nil {
 		return fmt.Errorf("open the active vector index: %w", err)
+	}
+	if words := vectors.Words(); words != nil && opts.Apply {
+		if writerErr := words.CheckWriter(ctx); writerErr != nil {
+			return writerErr
+		}
 	}
 	vectors.RouteCompletion()
 	staged, retired, err := pg.InactiveGenerations(ctx)

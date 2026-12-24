@@ -125,6 +125,9 @@ type Config struct {
 
 	VectorStore           string
 	PGVectorExactScopeMax int
+	// KeywordSearch joins a search for the words of the question with the one for
+	// vectors, and stores the words of every new chunk.
+	KeywordSearch bool
 	// VectorGeneration (VECTOR_GENERATION) selects the vector target recorded by
 	// a reindex. Empty selects the legacy target.
 	VectorGeneration string
@@ -466,6 +469,9 @@ func Load() (*Config, error) {
 	if cfg.RequireDocumentAllowlist, err = envBoolOrDefault("REQUIRE_DOCUMENT_ALLOWLIST", false); err != nil {
 		return nil, err
 	}
+	if cfg.KeywordSearch, err = envBoolOrDefault("KEYWORD_SEARCH", false); err != nil {
+		return nil, err
+	}
 	if cfg.DocumentSetsEnabled, err = envBoolOrDefault("DOCUMENT_SETS_ENABLED", false); err != nil {
 		return nil, err
 	}
@@ -604,6 +610,16 @@ func (c *Config) validate() error {
 	}
 	if c.PGVectorExactScopeMax < 0 || c.PGVectorExactScopeMax > 100000 {
 		return ruleError("PGVECTOR_EXACT_SCOPE_MAX must be between 0 and 100000")
+	}
+	if c.KeywordSearch {
+		switch {
+		case c.FakeMode:
+			return ruleError("KEYWORD_SEARCH=on does not work in offline fake mode, which keeps its vectors in memory")
+		case c.VectorStore != "postgres":
+			return ruleError("KEYWORD_SEARCH=on requires VECTOR_STORE=postgres, because the words stand next to the vectors in PostgreSQL")
+		case c.AuthzMode == AuthzModeGrants:
+			return ruleError("KEYWORD_SEARCH=on cannot be combined with AUTHZ_MODE=%s", AuthzModeGrants)
+		}
 	}
 	if c.VectorGeneration != "" && (!domain.ValidGenerationName(c.VectorGeneration) || c.FakeMode) {
 		return ruleError("VECTOR_GENERATION must be 1 to 24 lowercase letters, digits or underscores starting with a letter, and is unavailable in offline fake mode")

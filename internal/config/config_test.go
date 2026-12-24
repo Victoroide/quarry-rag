@@ -489,6 +489,32 @@ func TestLoadVectorStoreSelection(t *testing.T) {
 	}
 }
 
+func TestLoadKeywordSearch(t *testing.T) {
+	awsConfigEnvironment(t)
+	t.Setenv("KEYWORD_SEARCH", "")
+	cfg, err := Load()
+	if err != nil || cfg.KeywordSearch {
+		t.Fatalf("it is off by default: %v, %v", cfg, err)
+	}
+	t.Setenv("KEYWORD_SEARCH", "on")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "KEYWORD_SEARCH=on requires VECTOR_STORE=postgres") {
+		t.Fatalf("Pinecone holds no words: %v", err)
+	}
+	t.Setenv("VECTOR_STORE", "postgres")
+	if cfg, err = Load(); err != nil || !cfg.KeywordSearch {
+		t.Fatalf("it is on: %v, %v", cfg, err)
+	}
+	t.Setenv("GO_RAG_FAKE_MODE", "true")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "offline fake mode") {
+		t.Fatalf("offline mode keeps no words: %v", err)
+	}
+	t.Setenv("GO_RAG_FAKE_MODE", "false")
+	t.Setenv("KEYWORD_SEARCH", "sometimes")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "KEYWORD_SEARCH") {
+		t.Fatalf("a wrong value: %v", err)
+	}
+}
+
 func TestLoadPGVectorExactScopeMax(t *testing.T) {
 	awsConfigEnvironment(t)
 	t.Setenv("PGVECTOR_EXACT_SCOPE_MAX", "")

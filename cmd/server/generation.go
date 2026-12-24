@@ -96,14 +96,33 @@ func openPineconeVectors(ctx context.Context, cfg *config.Config, pg servingVect
 // newPostgresVectors opens the vector table of the configured generation.
 func newPostgresVectors(ctx context.Context, cfg *config.Config, pg *pgstore.Client) (*pgstore.VectorStore, error) {
 	generation := cfg.ActiveVectorGeneration()
-	exactScope := pgstore.WithExactScopeMax(cfg.PGVectorExactScopeMax)
-	if generation == domain.LegacyGeneration {
-		store, err := pgstore.NewVectorStore(ctx, pg, cfg.EmbeddingDimensions, exactScope)
-		return store, nameDimensionSetting(err)
+	options := []pgstore.VectorOption{pgstore.WithExactScopeMax(cfg.PGVectorExactScopeMax)}
+	if cfg.KeywordSearch {
+		options = append(options, pgstore.WithChunkWords())
 	}
-	store, err := pgstore.OpenGenerationVectorStore(ctx, pg, cfg.EmbeddingDimensions, generation, exactScope)
+	if generation == domain.LegacyGeneration {
+		store, err := pgstore.NewVectorStore(ctx, pg, cfg.EmbeddingDimensions, options...)
+		if err != nil {
+			return nil, nameDimensionSetting(err)
+		}
+		return store, checkWordWriter(ctx, store)
+	}
+	if cfg.KeywordSearch {
+		// Opening an index makes nothing, and one from before the setting has no words.
+		words, wordsErr := pg.ChunkWords(generation)
+		if wordsErr != nil {
+			return nil, wordsErr
+		}
+		if createErr := words.Create(ctx); createErr != nil {
+			return nil, createErr
+		}
+	}
+	store, err := pgstore.OpenGenerationVectorStore(ctx, pg, cfg.EmbeddingDimensions, generation, options...)
 	if err != nil {
 		return nil, nameDimensionSetting(err)
+	}
+	if writerErr := checkWordWriter(ctx, store); writerErr != nil {
+		return nil, writerErr
 	}
 	if indexErr := store.EnsureExactScopeIndexes(ctx); indexErr != nil {
 		return nil, indexErr

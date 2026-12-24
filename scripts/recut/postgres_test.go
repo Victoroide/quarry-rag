@@ -189,6 +189,33 @@ func TestCommandGivesTheChunksOfANewUpload(t *testing.T) {
 	}
 }
 
+// TestCommandStoresTheWordsWithTheKeywordSearch cuts a document that has no words yet.
+func TestCommandStoresTheWordsWithTheKeywordSearch(t *testing.T) {
+	pg, ctx := openStore(t), t.Context()
+	words, err := pg.ChunkWords(domain.LegacyGeneration)
+	require.NoError(t, err)
+	require.NoError(t, words.Create(ctx))
+	ingest(ctx, t, pg, serverConfig(120, 0), upload{id: uuid.NewString(), text: article("valves", 40)})
+	for _, on := range []bool{false, true} {
+		cfg := serverConfig(60, 0)
+		if on {
+			cfg = serverConfig(40, 0)
+		}
+		cfg.KeywordSearch = on
+		rep, runErr := runCommand(ctx, t, cfg, pg, recutOptions(cfg))
+		require.NoError(t, runErr)
+		require.Equal(t, 1, rep.Cut)
+		state, stateErr := words.State(ctx)
+		require.NoError(t, stateErr)
+		require.Positive(t, state.Chunks)
+		if on {
+			require.Zero(t, state.Missing)
+		} else {
+			require.Equal(t, state.Chunks, state.Missing)
+		}
+	}
+}
+
 // TestCommandBringsOutdatedDocumentsUpToDate stores documents of earlier rules. One that only the splitting made
 // outdated leaves the list, without a request when its chunks stay the same. One with an older text stays in it.
 func TestCommandBringsOutdatedDocumentsUpToDate(t *testing.T) {

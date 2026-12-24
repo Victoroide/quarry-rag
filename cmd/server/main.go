@@ -173,6 +173,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	var (
 		emb                   domain.EmbeddingProvider
 		vectorStore           domain.VectorStore
+		retrieval             []retriever.Option
 		amb                   *llm.Ambassador
 		s3Client              *s3store.Client
 		stored                storedVectors
@@ -197,6 +198,10 @@ func runServer(ctx context.Context) (fatalStage, error) {
 				return fatalVectorGeneration, fmt.Errorf("startup: %w", pinErr)
 			}
 			vectorStore, stored = pgVectors, pgVectors
+			if words := pgVectors.Words(); words != nil {
+				retrieval = append(retrieval, retriever.WithWordSearch(pgVectors))
+				defer maintainWords(ctx, words)()
+			}
 			fixtureVectorIdentity = domain.FixtureVectorIdentity("postgres", "", "")
 		} else {
 			pcClient, pcErr := openPineconeVectors(startupCtx, cfg, pgClient, pcstore.NewPineconeClient)
@@ -234,7 +239,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		s3Client = openedS3
 	}
 
-	queryDeps, err := assembleQueryComponents(cfg, vectorStore, emb)
+	queryDeps, err := assembleQueryComponents(cfg, vectorStore, emb, retrieval...)
 	if err != nil {
 		return fatalQueryComponents, err
 	}
@@ -520,7 +525,7 @@ type queryComponents struct {
 
 // assembleQueryComponents wraps the configured embedder and vector store with
 // tracing and builds the retriever used by HTTP handlers and ingestion.
-func assembleQueryComponents(cfg *config.Config, vectorStore domain.VectorStore, emb domain.EmbeddingProvider) (queryComponents, error) {
+func assembleQueryComponents(cfg *config.Config, vectorStore domain.VectorStore, emb domain.EmbeddingProvider, retrieval ...retriever.Option) (queryComponents, error) {
 	provider, vectorSystem := "aws.bedrock", "pinecone"
 	embeddingModel := cfg.BedrockEmbedModel
 	if cfg.EmbeddingProvider == "openai" {
@@ -538,7 +543,8 @@ func assembleQueryComponents(cfg *config.Config, vectorStore domain.VectorStore,
 	if !ok {
 		return queryComponents{}, errors.New("startup: vector store does not support deletion")
 	}
-	ret := retriever.NewRetriever(vectorStore, emb, cfg.LocalRetrievalThreshold, cfg.MaxChunksPerQuery, retriever.WithEmbeddingInputProfile(cfg.EmbeddingInputProfile))
+	retrieval = append(retrieval, retriever.WithEmbeddingInputProfile(cfg.EmbeddingInputProfile))
+	ret := retriever.NewRetriever(vectorStore, emb, cfg.LocalRetrievalThreshold, cfg.MaxChunksPerQuery, retrieval...)
 	return queryComponents{
 		vectorStore: vectorStore,
 		vecDeleter:  vecDeleter,

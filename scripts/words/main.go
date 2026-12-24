@@ -36,7 +36,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if settingsErr := validateSettings(cfg); settingsErr != nil {
+	if settingsErr := validateSettings(cfg, opts); settingsErr != nil {
 		return settingsErr
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -101,12 +101,14 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	return opts, nil
 }
 
-func validateSettings(cfg *config.Config) error {
+func validateSettings(cfg *config.Config, opts options) error {
 	switch {
 	case cfg.FakeMode:
 		return errors.New("words needs a stored corpus; offline fake mode keeps none")
 	case cfg.VectorStore != "postgres":
 		return errors.New("words needs VECTOR_STORE=postgres, because the words stand next to the vectors in PostgreSQL")
+	case opts.Drop && opts.Apply && cfg.KeywordSearch:
+		return errors.New("KEYWORD_SEARCH is on, and uploads of a server with it would fail without the table; turn it off and restart the servers first")
 	}
 	return nil
 }
