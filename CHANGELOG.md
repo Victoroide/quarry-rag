@@ -4,6 +4,12 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-24
+
+### Fixed
+
+- Over HTTP/1.1, clients keep one idle connection for each call that runs at once, where most kept two. This covers the Go client (up to 32), the OpenAI-compatible providers, the citation verifier and the Pinecone HTTP data plane. The Go client with 32 callers opens 32 to 52 connections for 1,000 requests, where it opened about 450. It closes idle connections after 50 seconds, and its new method `CloseIdleConnections` closes them at once.
+
 ## [0.9.1] - 2026-12-23
 
 ### Changed
