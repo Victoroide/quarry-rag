@@ -244,7 +244,7 @@ Form fields:
 | `collection` | string | no | Collection label with the same scope, default and validation rules as JSON ingestion |
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
-| `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, HTML pages (`.html`, `.htm`), or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
+| `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, PPTX, HTML pages (`.html`, `.htm`), or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -256,7 +256,7 @@ A repeated `file` returns `file field must be supplied exactly once`, and a miss
 Uploads are identified by content:
 
 - **PDF**: A file starting with a PDF header is a PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the file is not plain text or ends with the PDF end-of-file marker, so text can quote one; a PDF whose header is not at the first byte is identified but cannot be read and returns 422.
-- **DOCX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. DOC files must contain a WordDocument entry.
+- **DOCX, PPTX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. In a PPTX package, that relationship must lead to a presentation. DOC files must contain a WordDocument entry.
 - **Protected files**: A DOCX, XLSX or PPTX file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Decoding then checks the rest of the file.
 - **HTML pages**: A file with the extension `.html` or `.htm` is text, so the checks for plain text apply and `file_type` is `text`. [HTML pages](#html-pages) says how the text of a page is read.
@@ -315,7 +315,7 @@ Content verification and extraction error codes:
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 | `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown, html, htm; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
+| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, pptx, txt, md, markdown, html, htm; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
@@ -387,6 +387,18 @@ Extraction rules for `.doc` uploads:
 - **Scripts and character properties**: Character superscript and subscript formatting uses the marks of [DOCX extraction](#docx-story-selection) (`10^2`), and symbols and hidden text follow its rules. Text in a symbol font stays as stored where a fast save stored formatting with it. Alignment from a character style, formatting, hidden text and deletions stored by fast saves, and raised or lowered text are not read. When character properties cannot be read, the text is extracted as written, including deleted and hidden text.
 
 Changes to `DOC_STORIES` apply to new uploads, and an upload whose text is unchanged follows the ordinary identity rules. To reprocess an existing document, follow the [re-upload rule](#document-identity). For uploads that omit `document_id`, see [document identity](#document-identity).
+
+#### PowerPoint files
+
+A `.pptx` file, transitional or strict, is stored as the text of its slides in the order of the presentation.
+
+- **Order in a slide**: The title comes first, then every other shape in the order of the file, with the shapes of a group in their place. This is the navigation order of the file. It can differ from the order that the slide shows, and Quarry does not sort shapes by position.
+- **Speaker notes are read and become searchable.** They follow the text of their slide under the label `[Notes]`. Remove them before the upload if readers of the collection must not see them.
+- **Tables, equations and scripts** follow the rules of [DOCX extraction](#docx-story-selection). The text of merged cells is written once.
+- **List numbers** are written when they are set on the paragraph itself, in Arabic or Roman numbers or letters, as in `2.` or `b)`. Numbers that come from a layout, circled numbers and bullets are not written.
+- **Symbols**: Private characters that a run shows in the Symbol or Wingdings font become their Unicode character, as in DOCX files.
+- **Left out**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures, embedded files, charts and SmartArt. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read.
+- **Refused**: A presentation without readable text, for example one of pictures, returns 422 (`no_text`), and a protected one `encrypted`. The kinds `.ppt`, `.pptm`, `.ppsx`, `.ppsm`, `.potx` and `.potm` return 415. [Architecture](architecture.md#extraction-boundaries) lists the limits.
 
 #### Image-only PDF OCR
 
@@ -948,7 +960,7 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
 
 `include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
 

@@ -101,7 +101,7 @@ A run without differences sends no upload and no deletion, and two runs may over
 
 ## Which Files Count
 
-PDF, DOCX, DOC, TXT and Markdown files count, in all subfolders. These are skipped:
+PDF, DOCX, DOC, PPTX, TXT and Markdown files count, in all subfolders. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. These are skipped:
 
 - Files of other types.
 - Names that start with `.` or `~$`, and everything in such a folder.

@@ -48,7 +48,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `EMBEDDING_PROVIDER` | `bedrock` | Embedding backend: `bedrock` or `openai`; selected independently of the synthesis provider. |
 | `EVALUATION_COLLECTION_PREFIX` | `""` | 1–40 lowercase ASCII letters, digits or hyphens starting with letter or digit; enables [staging fixture routes and query diagnostic](development.md#evidence-evaluation) for that prefix. |
 | `EXTRACT_CONCURRENCY` | `2` | Integer, 1 to 64. Upload slots of one replica. See [Concurrency Limits](deployment.md#concurrency-limits). |
-| `EXTRACT_ISOLATION` | `true` | Boolean. Extract PDF, DOCX and DOC text in a separate process. See [Extraction](#extraction-ocr-and-chunking). |
+| `EXTRACT_ISOLATION` | `true` | Boolean. Extract PDF, DOCX, DOC and PPTX text in a separate process. See [Extraction](#extraction-ocr-and-chunking). |
 | `EXTRACT_MEMORY_LIMIT_MB` | `512` | Integer, 64 to 8192. Go memory limit per extraction child in MiB. See [Extraction](#extraction-ocr-and-chunking). |
 | `EXTRACT_QUEUE_TIMEOUT` | `5s` | Duration, 0s to 60s. Maximum wait for an upload slot; zero rejects immediately when full. |
 | `EXTRACT_TIMEOUT` | `30s` | Duration, 1s to 10m. Maximum wall-clock time for each isolated extraction. |
@@ -394,7 +394,7 @@ The local stdio command reads these variables separately from the HTTP service. 
 
 Keep `QUARRY_TIMEOUT` above `QUERY_QUEUE_TIMEOUT + QUERY_TIMEOUT` of the service. Otherwise a slow question always ends with `request timed out`, and each new try starts the same work at the model provider again. `QUARRY_TIMEOUT` cannot exceed 10 minutes, so the sum must stay below that for MCP clients.
 
-`QUARRY_MCP_FILE_ROOTS` resolves both roots and file paths through symlinks. Only regular files with `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.markdown`, `.html` or `.htm` extensions are accepted, case-insensitively.
+`QUARRY_MCP_FILE_ROOTS` resolves both roots and file paths through symlinks. Only regular files with `.pdf`, `.docx`, `.doc`, `.pptx`, `.txt`, `.md`, `.markdown`, `.html` or `.htm` extensions are accepted, case-insensitively.
 
 `QUARRY_MCP_READ_ONLY` is parsed with Go's `strconv.ParseBool` and accepts only `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false` and `False`.
 
