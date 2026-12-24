@@ -429,12 +429,13 @@ A `charset` in the `Content-Type` of the file part has no effect.
 
 A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with the name of its column in front of every cell, as in `Article: A17 | Net price: 16.50`. A question about a value in a row, such as "What is the net price of valve A17?", finds both.
 
-**Totals are not reliable.** A search returns some rows of a table, not all. Do not trust an answer that adds up, counts or compares over a whole table; use a spreadsheet or a database for that.
+**Totals are not reliable.** A search returns some rows of a table, not all. Do not trust an answer that adds up, counts or compares over a whole table; use a spreadsheet or a database for that. Each chunk names its rows in `table_rows`, for example `{"first": 41, "last": 80, "total": 300}`, so a program can tell that rows are missing. It cannot tell that all are there: the numbers describe the stored chunk, and the `text` of an answer is [often shorter](#scored-chunks).
 
 **Turn on the word search** ([`KEYWORD_SEARCH=on`](configuration.md#word-search)) if you store tables. In a test with 330 questions that named a row and a column, the right row was among the first five chunks for 72 to 73 percent instead of 32 to 43 percent. The questions named the key of the row and the column as written in the file.
 
 - **Separator**: A first line such as `sep=;` names it. Otherwise a `.tsv` file has tabs, and in a `.csv` file it is the comma, semicolon, tab or vertical bar that gives the first 50 records the same number of cells, at least two. A file with none of these characters has one column.
 - **Names**: The first record that is not blank holds the names of the columns, also when the file has a title there or no names at all. So remove title and comment lines above the names before the upload; mostly the file is refused because of them. A column without a name is called `column 7`, and a repeated name gets its position, as in `Price (column 5)`.
+- **Row numbers** count from 1, without the names. A row that is divided between chunks counts in each of them, and a row without text belongs to the chunk before it. The [document](#get-documents) has their total, to compare it with the file. A table that was stored before the service kept these numbers has none until a [new cut](development.md#new-cut-of-stored-documents-scriptsrecut).
 - **Rows**: No row is left out, and each has as many cells as there are names. Otherwise the file is refused with the line of the row, because its cells would stand under the names of other columns. Empty lines are no rows.
 - **One table for each file**: A second table below the first is refused too, unless it has as many columns. Then its rows get the names of the first, so give it a file of its own.
 - **Quotes**: A cell with the separator, a quote or a line end stands in quotes, and a quote inside is doubled.
@@ -774,6 +775,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
 | `matched_by` | []string | The searches that found the chunk: `vector`, `words` or both. Only if a [word search](configuration.md#word-search) took part; the chunks then follow both searches, not `score` (optional) |
+| `table_rows` | object | For [CSV and TSV files](#csv-and-tsv-files): `first` and `last` row of the stored chunk, of which `text` can show fewer, and the `total` of the table (optional) |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
@@ -956,6 +958,7 @@ Document summary fields:
 | `last_error` | string | Last ingestion error, included only for failed documents when recorded |
 | `metadata` | object | Opt-in [stored metadata](#document-metadata) |
 | `pdf_coverage` | string | Opt-in coverage (`pending`, `complete`, `partial`, or `failed`) from [mixed PDF OCR](#mixed-pdf-ocr) or [PDF layout analysis](#pdf-layout-analysis) |
+| `table_rows` | int | Number of rows of a completed [CSV or TSV file](#csv-and-tsv-files), without the names of its columns (optional) |
 | `s3_key` | string | S3 object key for the original upload, omitted when no original was stored |
 | `status` | string | Ingestion state: `processing`, `completed` or `failed` |
 | `updated_at` | string | Time of the latest ingestion transition or new cut, in RFC 3339 format |

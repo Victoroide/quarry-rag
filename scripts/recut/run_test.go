@@ -547,6 +547,31 @@ func TestTypeOfALaterReleaseKeepsItsChunks(t *testing.T) {
 	require.False(t, r.report.Complete)
 }
 
+// TestTableWithoutTheRightsOnItsRowNumbersKeepsItsChunks has a table between two documents that are cut.
+func TestTableWithoutTheRightsOnItsRowNumbersKeepsItsChunks(t *testing.T) {
+	c := newCorpus(article("a", 20), "Article\tPrice\nA17\t16,50", article("b", 20))
+	fileType := "csv"
+	c.docs[documentID(2)].FileType = &fileType
+	for _, id := range c.ids {
+		c.docs[id].RowNumbersDenied = true
+	}
+	embedded := 0
+	r := newRecutter(c, 80, applied(1000), func(_ context.Context, text string) ([]float32, error) {
+		if strings.Contains(text, "A17") {
+			embedded++
+		}
+		return []float32{1}, nil
+	})
+	require.NoError(t, r.run(t.Context()))
+	require.Equal(t, []string{documentID(1), documentID(3)}, c.exchanged)
+	require.Equal(t, []failedDocument{{ID: documentID(2), Reason: rowNumbersDenied}}, r.report.Failed)
+	require.Zero(t, embedded)
+
+	c.docs[documentID(2)].RowNumbersDenied = false
+	require.NoError(t, newRecutter(c, 80, applied(1000), func(context.Context, string) ([]float32, error) { return []float32{1}, nil }).run(t.Context()))
+	require.Contains(t, c.exchanged, documentID(2))
+}
+
 func TestNewNumberNeedsNoEmbeddingCall(t *testing.T) {
 	c := newCorpus("One sentence.", "Another sentence.")
 	c.docs[documentID(1)].Outdated, c.docs[documentID(2)].Outdated = true, true

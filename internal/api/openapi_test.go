@@ -187,6 +187,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"MetadataCondition":      reflect.TypeFor[domain.MetadataCondition](),
 		"QueryResponse":          reflect.TypeFor[handler.QueryResponse](),
 		"ScoredChunkResponse":    reflect.TypeFor[handler.ScoredChunkResponse](),
+		"TableRows":              reflect.TypeFor[domain.TableRows](),
 		"QueryStreamContext":     reflect.TypeFor[handler.QueryStreamContext](),
 		"QueryStreamDelta":       reflect.TypeFor[handler.QueryStreamDelta](),
 		"QueryStreamDone":        reflect.TypeFor[handler.QueryStreamDone](),
@@ -643,7 +644,7 @@ func TestOpenAPIDocumentSummaryReadsEveryProjection(t *testing.T) {
 	text, now := "text", time.Now()
 	full := domain.DocumentSummary{
 		S3Key: &text, FileName: &text, FileType: &text, CompletedAt: &now, LastError: &text, Status: "failed",
-		Incarnation: text, IndexVisibility: "unknown", IndexVisibilityObservedAt: &now, PDFCoverage: "complete",
+		Incarnation: text, IndexVisibility: "unknown", IndexVisibilityObservedAt: &now, PDFCoverage: "complete", TableRows: new(3),
 	}
 	for name, body := range map[string]any{
 		"default":                  domain.DocumentSummary{},

@@ -61,6 +61,7 @@ type listDocumentSummary struct {
 	IndexVisibilityObservedAt *time.Time `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               string     `json:"pdf_coverage,omitempty"`
 	Incarnation               string     `json:"incarnation,omitempty"`
+	TableRows                 *int       `json:"table_rows,omitempty"`
 
 	Extraction *client.DocumentExtraction `json:"extraction,omitempty"`
 }
@@ -83,6 +84,7 @@ func toListDocumentSummary(doc client.DocumentSummary, incarnation string) listD
 		IndexVisibilityObservedAt: doc.IndexVisibilityObservedAt,
 		PDFCoverage:               doc.PDFCoverage,
 		Incarnation:               incarnation,
+		TableRows:                 doc.TableRows,
 		Extraction:                doc.Extraction,
 	}
 }
