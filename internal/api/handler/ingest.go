@@ -90,6 +90,8 @@ type IngestRequest struct {
 type IngestResponse struct {
 	DocumentID string `json:"document_id"`
 	Status     string `json:"status"`
+	// Hidden is set for a workbook.
+	Hidden *domain.HiddenParts `json:"hidden,omitempty"`
 }
 
 func validateIngestRequest(req *IngestRequest) *APIError {
@@ -129,7 +131,9 @@ func validateIngestFields(req *IngestRequest) *APIError {
 func IngestHandler(wk *worker.Worker, cs domain.ChunkStore, s3Client ObjectStore, maxUploadBytes int64, opts ...IngestOption) http.HandlerFunc {
 	options := ingestOptions{maxPending: 1000, contentDedup: domain.ContentDedupCollection, extract: tracing.WrapExtract(func(ctx context.Context, ft extractor.FileType, data []byte) (string, error) {
 		return extractor.New(ft).Extract(ctx, bytes.NewReader(data))
-	})}
+	}), extractWorkbook: func(ctx context.Context, data []byte) (string, domain.HiddenParts, error) {
+		return extractor.ExtractWorkbook(ctx, bytes.NewReader(data))
+	}}
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -321,7 +325,7 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 	text, ocrPending, pdfExtraction := upload.text, upload.ocrPending, upload.pdf
-	acceptReq.Document.Content = text
+	acceptReq.Document.Content, acceptReq.Hidden = text, upload.hidden
 	keepsScan := ocrPending && opts.scans != nil
 	acceptReq.RequireSource = s3Client != nil || ocrPending && !keepsScan || pdfExtraction != nil
 	if ocrPending {

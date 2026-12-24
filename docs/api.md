@@ -246,7 +246,7 @@ Form fields:
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
 | `encoding` | string | no | `utf-8` or `windows-1252`, in any case of the letters. See [text encoding](#text-encoding) |
-| `file` | file binary | yes | File to ingest: PDF, DOCX, DOC, PPTX, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
+| `file` | file binary | yes | File to ingest: PDF, DOCX, DOC, PPTX, XLSX, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -263,9 +263,10 @@ Uploads are identified by content:
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Decoding then checks the rest of the file.
 - **HTML pages**: A file with the extension `.html` or `.htm` is text, so the checks for plain text apply and `file_type` is `text`. [HTML pages](#html-pages) says how the text of a page is read.
 - **Tables**: A file with the extension `.csv` or `.tsv` is checked like plain text and then read as a [table](#csv-and-tsv-files). Its `file_type` is `csv`.
+- **Workbooks**: The tables of an `.xlsx` file are [read from its sheets](#excel-workbooks). Its `file_type` is `xlsx`, and the answer has `hidden` next to `document_id` and `status`.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 
-Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
+Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX, DOC, PPTX and XLSX extraction uses an isolated process.
 
 A text file with a byte that is not valid UTF-8, at any position and also when the file ends inside a letter, returns 415 `unsupported_type` before anything is stored. The message gives the offset of the first such byte, counted from 0 at the start of the file with a byte order mark included, and never repeats text of the file.
 
@@ -312,7 +313,7 @@ Content verification and extraction error codes:
 | Code | Status | Fixed message |
 |---|---|---|
 | `encrypted` | 422 | `encrypted documents are not supported` |
-| `invalid_table` | 422 | Not fixed: why a [table](#csv-and-tsv-files) cannot be read, with the line of the file |
+| `invalid_table` | 422 | Not fixed: why a [table](#csv-and-tsv-files) or [workbook](#excel-workbooks) cannot be read, with the line of the file or the sheet and row |
 | `no_text` | 422 | `document contains no readable text` |
 | `ocr_page_limit` | 422 | `scanned document has too many pages, or its number of pages cannot be read` |
 | `timeout` | 422 | `document extraction exceeded the time limit` |
@@ -320,7 +321,7 @@ Content verification and extraction error codes:
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 | `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, pptx, txt, md, markdown, html, htm, csv, tsv; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
+| `unsupported_type` | 415 | `unsupported file type; accepted formats: …; text must be UTF-8 or BOM-marked UTF-16`, with the extensions of all accepted files in their place, or `file is empty` |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
@@ -446,6 +447,34 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 - **Stored text**: The rows with tabs between the cells, whatever the separator of the file was. The same rows in another file therefore count as the same content.
 - **Refused with 422** (`invalid_table`): no separator fits or several do, a row has more or fewer cells than there are names, a quote does not end or stands inside a cell without quotes, no row below the names has text, or the file has a NUL character. The message says which line or what to change, and never repeats text of the file.
 - **Limits**: A table above the text limit is refused as a whole (`too_large`). The ingestion of one that becomes more than 25,000 chunks fails, so divide the file or raise `CHUNK_TOKEN_SIZE`. With a name in front of every cell it may reach eight times that limit; longer names give `invalid_table`.
+
+#### Excel workbooks
+
+An `.xlsx` file is one document. Every visible sheet is read as tables, whose rows are cut like those of [CSV files](#csv-and-tsv-files). What is said there about totals and the word search holds here too. The name of the sheet and the lines above a table are a chunk of their own in front of its rows, as in `Prices: Spring 2024`.
+
+The chunks with rows do not name their sheet. If the same key stands in several tables, a question that names one of them often finds the row of another: in a test with 90 such questions and without the word search, the right row was among the first five chunks for 37 percent.
+
+- **Values**: A formula counts with the result that is stored in the file. A formula without one refuses the file; open and save it in a spreadsheet program once. Dates become `2024-03-01`, durations `36:00:00`, and percentages keep their sign. Other numbers stand as stored, with at most 15 digits, so currency signs, units and rounding of the display are missing.
+- **Stale results**: Some programs store 0 for each formula and mark the file to be calculated when it is opened. A file with this mark and a formula is refused too, even if its results are right. Opening and saving it once helps here as well.
+- **Names**: The first row that fills at least half of the columns holds the names. Names in several rows are joined, as in `Schools / Pupils`.
+- **Merged cells**: Each row of the area gets its value.
+- **Several tables on a sheet**: An empty row ends a table only if a row of names and a row with a number follow. The next one is called `Prices (2)`. Two tables next to each other become one.
+- **Hidden parts**: Hidden sheets are left out of the text. Hidden rows and columns are read, so delete those that nobody may find before the upload. An original file that the service keeps still has all hidden sheets. The answer to the upload counts all three, for example `"hidden": {"sheets": 1, "rows": 0, "columns": 2}`.
+- **What counts as hidden**: rows and columns that the file marks as hidden, or whose height or width is 0. A value that cannot be seen for another reason, such as its color, is read and not counted.
+- **Values under a wrong name**: No value gets lost, but some layouts are not recognized. Look at the stored text if a sheet has one of them:
+  - A list without names gets its first row as names.
+  - A later table on a sheet stays part of the one above it if its names are numbers other than years, or if a line of two cells or a row of units stands directly around them.
+  - A line of two texts or of sums directly above the names, such as `Author: | Anna`, becomes part of them.
+  - Directly below merged names, marks such as `x` or `n/a`, numbers stored as text, and a first row of values that are all between 1900 and 2100 become part of the names.
+  - A single name above the second column becomes a title. So can the names of a table with many columns without a name.
+- **Zeros**: Leading zeros of a format are kept only if it consists of zeros, as `00000`. `000-00-0000` loses them.
+- **Row numbers** count through all tables of the workbook, in their order, so they are not those of a sheet. A hit has them and its document, but not the name of the sheet. If each hit has to show its table, give each table a file of its own.
+- **The sheet of a hit** can be found in the [stored text](#get-documentsdoc_idtext), if the operator allows its download. Read it as CSV with tabs. A record whose first cell starts with a form feed has the name of the sheet and the titles, or `Prices (2)` for a second table. The next record has the names of the columns, and each one after it counts as a row, up to the next form feed.
+- **Not read**: charts, pictures, comments and links. Macro workbooks (`.xlsm`), `.xls`, `.xlsb` and `.ods` files return 415, so save them as `.xlsx`.
+
+A file is refused if it has more than 1,000,000 bytes of text, 1,000 sheets or 5,000 tables, two sheets with the same name, no value on a visible sheet, or a password. Unpacked, a sheet can have 16 MiB and the workbook 50 MiB. Formats of empty cells count there, so clear them if a sheet with little text is too large. The ingestion of a file that becomes more than 25,000 chunks fails, as for CSV files.
+
+A refusal because of one sheet names it, counted among the visible ones, and mostly the row. It never repeats a value.
 
 #### Image-only PDF OCR
 
@@ -791,7 +820,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
 | `matched_by` | []string | The searches that found the chunk: `vector`, `words` or both. Only if a [word search](configuration.md#word-search) took part; the chunks then follow both searches, not `score` (optional) |
-| `table_rows` | object | For [CSV and TSV files](#csv-and-tsv-files): `first` and `last` row of the stored chunk, of which `text` can show fewer, and the `total` of the table (optional) |
+| `table_rows` | object | For [CSV and TSV files](#csv-and-tsv-files) and [Excel workbooks](#excel-workbooks): `first` and `last` row of the stored chunk, of which `text` can show fewer, and the `total` of the table (optional) |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
@@ -974,7 +1003,7 @@ Document summary fields:
 | `last_error` | string | Last ingestion error, included only for failed documents when recorded |
 | `metadata` | object | Opt-in [stored metadata](#document-metadata) |
 | `pdf_coverage` | string | Opt-in coverage (`pending`, `complete`, `partial`, or `failed`) from [mixed PDF OCR](#mixed-pdf-ocr) or [PDF layout analysis](#pdf-layout-analysis) |
-| `table_rows` | int | Number of rows of a completed [CSV or TSV file](#csv-and-tsv-files), without the names of its columns (optional) |
+| `table_rows` | int | Number of rows of a completed [CSV or TSV file](#csv-and-tsv-files) or [Excel workbook](#excel-workbooks), without the names of its columns (optional) |
 | `s3_key` | string | S3 object key for the original upload, omitted when no original was stored |
 | `status` | string | Ingestion state: `processing`, `completed` or `failed` |
 | `updated_at` | string | Time of the latest ingestion transition or new cut, in RFC 3339 format |
@@ -1025,7 +1054,7 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `csv`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. A `.csv` or `.tsv` file that an earlier release stored as `text` is measured against the number of `csv` and is therefore outdated. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. A `.csv` or `.tsv` file that an earlier release stored as `text` is measured against the number of `csv` and is therefore outdated. Settings such as the chunk size do not change the number.
 
 `include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
 

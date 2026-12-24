@@ -60,7 +60,7 @@ type queryChunk struct {
 	Truncated  bool     `json:"truncated,omitempty"`
 	MatchedBy  []string `json:"matched_by,omitempty"`
 
-	TableRows *client.TableRows `json:"table_rows,omitempty" jsonschema:"For a CSV or TSV file: the first and last row of the stored chunk, and how many rows the table has. The text here can show fewer: it ends after 600 characters unless answer_mode is evidence, and truncated marks a shortened excerpt. Unless the text itself shows every row of the table, do not add up, count or compare over it."`
+	TableRows *client.TableRows `json:"table_rows,omitempty" jsonschema:"For a CSV or TSV file or an Excel workbook: the first and last row of the stored chunk, and how many rows the table has. In a workbook they count through all its tables, and nothing here names the sheet. The text here can show fewer: it ends after 600 characters unless answer_mode is evidence, and truncated marks a shortened excerpt. Unless the text itself shows every row of the table, do not add up, count or compare over it."`
 }
 
 var querySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
