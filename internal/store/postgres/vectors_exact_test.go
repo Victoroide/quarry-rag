@@ -1317,6 +1317,9 @@ func TestExactScope(t *testing.T) {
 		}
 		require.NoError(t, baseSetup.Upsert(t.Context(), "", chunks))
 
+		// An empty wantScan stands for the default of the server, which pgvector 1.0
+		// changed to the value that a search sets. Only the source of the setting
+		// then tells whether a search left it behind.
 		checkPoolDefaults := func(t *testing.T, poolClient *Client, wantTimeout, wantScan, wantScanTuples, wantLocale string) {
 			t.Helper()
 			conn, acquireErr := poolClient.Pool.Acquire(t.Context())
@@ -1325,13 +1328,18 @@ func TestExactScope(t *testing.T) {
 			// An unused or replaced connection may not have loaded pgvector yet.
 			_, loadErr := conn.Exec(t.Context(), `LOAD 'vector'`)
 			require.NoError(t, loadErr)
-			var st, hnswScan, hnswScanTuples, lc string
+			var st, hnswScan, scanSource, hnswScanTuples, lc string
 			require.NoError(t, conn.QueryRow(t.Context(), `SHOW statement_timeout`).Scan(&st))
-			require.NoError(t, conn.QueryRow(t.Context(), `SHOW hnsw.iterative_scan`).Scan(&hnswScan))
+			require.NoError(t, conn.QueryRow(t.Context(),
+				`SELECT setting, source FROM pg_settings WHERE name='hnsw.iterative_scan'`).Scan(&hnswScan, &scanSource))
 			require.NoError(t, conn.QueryRow(t.Context(), `SHOW hnsw.max_scan_tuples`).Scan(&hnswScanTuples))
 			require.NoError(t, conn.QueryRow(t.Context(), `SHOW lc_messages`).Scan(&lc))
 			require.Equal(t, wantTimeout, st)
-			require.Equal(t, wantScan, hnswScan)
+			if wantScan == "" {
+				require.Equal(t, "default", scanSource, "hnsw.iterative_scan is %s", hnswScan)
+			} else {
+				require.Equal(t, wantScan, hnswScan)
+			}
 			require.Equal(t, wantScanTuples, hnswScanTuples)
 			if wantLocale != "" {
 				require.Equal(t, wantLocale, lc)
@@ -1348,7 +1356,7 @@ func TestExactScope(t *testing.T) {
 			require.ErrorIs(t, qErr, context.Canceled)
 			require.NotErrorIs(t, qErr, context.DeadlineExceeded)
 			require.Equal(t, SearchStatusCanceled, rpt.Status)
-			checkPoolDefaults(t, setupClient, "30s", "off", "20000", "")
+			checkPoolDefaults(t, setupClient, "30s", "", "20000", "")
 		})
 
 		t.Run("expired deadline", func(t *testing.T) {
@@ -1360,7 +1368,7 @@ func TestExactScope(t *testing.T) {
 			_, rpt, qErr := vs.QueryFilteredDetailed(ctx, []float32{1, 0, 0}, 5, domain.VectorFilter{Collection: "timeout-scope"})
 			require.ErrorIs(t, qErr, context.DeadlineExceeded)
 			require.Equal(t, SearchStatusTimeout, rpt.Status)
-			checkPoolDefaults(t, setupClient, "30s", "off", "20000", "")
+			checkPoolDefaults(t, setupClient, "30s", "", "20000", "")
 		})
 
 		t.Run("in-flight caller cancel under conflicting lock", func(t *testing.T) {
@@ -1404,7 +1412,7 @@ func TestExactScope(t *testing.T) {
 			require.True(t, out.rpt.ProbeAttempted)
 			require.False(t, out.rpt.Probed)
 			require.NoError(t, lockerTx.Rollback(t.Context()))
-			checkPoolDefaults(t, waitClient, "5s", "off", "20000", "")
+			checkPoolDefaults(t, waitClient, "5s", "", "20000", "")
 		})
 
 		t.Run("deterministic lock timeout across locales and modes", func(t *testing.T) {

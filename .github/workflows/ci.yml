@@ -61,7 +61,7 @@ jobs:
           --health-timeout 5s
           --health-retries 30
       pgvector:
-        image: pgvector/pgvector:0.8.7-pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
+        image: pgvector/pgvector:1.0.0-pg16-bookworm@sha256:074426f828739ebf16d1f67451d784117337662be1b699f255346cfbfbb7f281
         command: postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         env:
           POSTGRES_DB: postgres
@@ -135,7 +135,7 @@ jobs:
           PGVECTOR_CONTAINER: ${{ job.services.pgvector.id }}
         run: |
           docker exec "$POSTGRES_CONTAINER" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc 'SELECT version()'
-          docker exec "$PGVECTOR_CONTAINER" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT name || ' ' || default_version FROM pg_available_extensions WHERE name = 'vector'" | grep -Fx 'vector 0.8.7'
+          docker exec "$PGVECTOR_CONTAINER" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT name || ' ' || default_version FROM pg_available_extensions WHERE name = 'vector'" | grep -Fx 'vector 1.0.0'
           docker exec --user root "$PGVECTOR_CONTAINER" localedef --no-archive -i es_ES -f UTF-8 es_ES.utf8
           for container in "$POSTGRES_CONTAINER" "$PGVECTOR_CONTAINER"; do
             docker exec "$container" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc \
