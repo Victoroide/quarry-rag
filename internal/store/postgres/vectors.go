@@ -664,6 +664,12 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 		return nil, report, err
 	}
 	if report.Candidates > listedExactScopeMax {
+		if !hasPlace {
+			if ownPlace = s.client.broadSearches.tryTake(); !ownPlace {
+				return nil, report, errBroadSearchWaits
+			}
+		}
+		// These counts can read every chunk too.
 		covers, coverErr := s.labelCoversStore(ctx, tx, filter, report.Candidates)
 		if coverErr != nil {
 			return nil, report, coverErr
@@ -672,11 +678,6 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 			report.Probed = true
 			query, args, _ := searchSQL(s.table, literal, topK, filter, false)
 			return rankByIndex(ctx, tx, topK, report, query, args)
-		}
-		if !hasPlace {
-			if ownPlace = s.client.broadSearches.tryTake(); !ownPlace {
-				return nil, report, errBroadSearchWaits
-			}
 		}
 		// Counting on can take as long as the search, because it reads the metadata
 		// of every document. A store within the exact limit does not need it.

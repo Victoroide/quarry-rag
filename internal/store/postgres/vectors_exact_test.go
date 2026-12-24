@@ -2561,18 +2561,8 @@ func TestLabelThatCoversTheStoreUsesTheIndex(t *testing.T) {
 		t.Run("nothing outside, "+name, func(t *testing.T) {
 			want, _, err := vectors.QueryFilteredDetailed(t.Context(), question, 10, domain.VectorFilter{})
 			require.NoError(t, err)
-			for range cap(client.broadSearches) {
-				require.True(t, client.broadSearches.tryTake())
-			}
-			defer func() {
-				for range cap(client.broadSearches) {
-					client.broadSearches.giveBack()
-				}
-			}()
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			got, report, err := vectors.QueryFilteredDetailed(ctx, question, 10, filter)
-			require.NoError(t, err, "a search through the index needs no place among the broad searches")
+			got, report, err := vectors.QueryFilteredDetailed(t.Context(), question, 10, filter)
+			require.NoError(t, err)
 			require.Equal(t, SearchStrategyHNSW, report.Strategy)
 			require.Equal(t, want, got)
 		})
