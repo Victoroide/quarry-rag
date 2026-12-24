@@ -287,6 +287,17 @@ func (c *Client) TaggedVectorDocuments(ctx context.Context) (total, unresolved i
 	return total, unresolved, nil
 }
 
+// OpenVectorChanges counts the completed documents whose vectors are being exchanged,
+// and those whose exchange was interrupted. Neither has a determinable attempt.
+func (c *Client) OpenVectorChanges(ctx context.Context) (running, interrupted int, err error) {
+	err = c.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE d.vector_mutation_until>clock_timestamp())::int,count(*) FILTER (WHERE `+unfinishedClaim+`)::int
+ FROM documents d WHERE `+eligibleDocument+` AND d.scoped_vectors AND d.vector_mutation_pending`).Scan(&running, &interrupted)
+	if err != nil {
+		return 0, 0, fmt.Errorf("postgres: count open vector changes: %w", err)
+	}
+	return running, interrupted, nil
+}
+
 // TaggedVectorKey identifies one physical tagged vector key and its parsed parts.
 type TaggedVectorKey struct {
 	Key        string

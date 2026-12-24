@@ -504,7 +504,15 @@ func TestTaggedDocumentWithPendingMutationIsRefused(t *testing.T) {
 
 	inv, err := h.run(options{Generation: "g2", Profile: profile, TargetStore: "pinecone", TargetIndex: "quarry-g2"})
 	require.NoError(t, err)
-	require.Contains(t, fmt.Sprint(inv["blockers"]), "no determinable published vector attempt")
+	require.Contains(t, fmt.Sprint(inv["blockers"]), "1 tagged documents have no determinable published vector attempt")
+	require.NotContains(t, fmt.Sprint(inv["blockers"]), "a new cut")
+	for left, advice := range map[string]string{"1 minute": "a new cut of 1 of them is in work", "-1 second": "make recut with -apply finishes it"} {
+		_, err = f.pg.Pool.Exec(t.Context(), `UPDATE documents SET vector_mutation_until=clock_timestamp()+$2::interval WHERE id=$1`, doc.ID, left)
+		require.NoError(t, err)
+		inv, err = h.run(options{Generation: "g2", Profile: profile, TargetStore: "pinecone", TargetIndex: "quarry-g2"})
+		require.NoError(t, err)
+		require.Contains(t, fmt.Sprint(inv["blockers"]), advice)
+	}
 	require.EqualValues(t, 1, inv["documents"].(map[string]any)["tagged_vectors"])
 
 	_, err = h.run(options{Generation: "g2", Profile: profile, TargetStore: "pinecone", TargetIndex: "quarry-g2", Apply: true})

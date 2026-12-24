@@ -151,6 +151,18 @@ func (d deps) sourceProfile(ctx context.Context, live liveTarget) (profile *doma
 	return &row.Profile, row.Origin, host, nil
 }
 
+// openChangeAdvice names what ends the open vector changes of a new cut.
+func openChangeAdvice(running, interrupted int) string {
+	advice := ""
+	if running > 0 {
+		advice += fmt.Sprintf("; a new cut of %d of them is in work, or was killed less than PINECONE_TIMEOUT and 30 seconds ago, so wait for it", running)
+	}
+	if interrupted > 0 {
+		advice += fmt.Sprintf("; a new cut of %d of them was interrupted, and make recut with -apply finishes it", interrupted)
+	}
+	return advice
+}
+
 // blockers lists reasons the target cannot be staged, before anything is written.
 func (d deps) blockers(ctx context.Context, p targetPlan, row *pgstore.Generation, profile domain.EmbeddingProfile) ([]string, error) {
 	var out []string
@@ -181,7 +193,11 @@ func (d deps) blockers(ctx context.Context, p targetPlan, row *pgstore.Generatio
 		return nil, err
 	}
 	if unresolvedTagged > 0 {
-		out = append(out, fmt.Sprintf("%d tagged documents have no determinable published vector attempt", unresolvedTagged))
+		running, interrupted, openErr := d.pg.OpenVectorChanges(ctx)
+		if openErr != nil {
+			return nil, openErr
+		}
+		out = append(out, fmt.Sprintf("%d tagged documents have no determinable published vector attempt", unresolvedTagged)+openChangeAdvice(running, interrupted))
 	}
 	if p.store != "pinecone" {
 		var manifested int
