@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
@@ -20,10 +22,7 @@ import (
 // defaultMaxFileBytes is the default upload limit of the service.
 const defaultMaxFileBytes = 20 << 20
 
-var (
-	errChanged  = errors.New("changed while it was read")
-	errTooLarge = errors.New("larger")
-)
+var errChanged = errors.New("changed while it was read")
 
 // failure is a problem with one path. Unread means that the content behind the
 // path is unknown, so other files may be missing from the comparison too.
@@ -39,6 +38,7 @@ type contents struct {
 	names map[string]string
 	// digests holds the SHA-256 digests of the files that could be read.
 	digests map[string]string
+	infos   map[string]fs.FileInfo
 	// skipped holds the reason for everything that does not count. A folder in it was not entered.
 	skipped  map[string]string
 	failures map[string]failure
@@ -46,7 +46,7 @@ type contents struct {
 
 // scan sorts the names below a folder into files that count, skipped entries and failures.
 func scan(fsys fs.FS) contents {
-	c := contents{names: map[string]string{}, digests: map[string]string{}, skipped: map[string]string{}, failures: map[string]failure{}}
+	c := contents{names: map[string]string{}, digests: map[string]string{}, infos: map[string]fs.FileInfo{}, skipped: map[string]string{}, failures: map[string]failure{}}
 	// The function returns only SkipDir, so the walk visits everything it can reach.
 	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if !utf8.ValidString(name) {
@@ -118,60 +118,106 @@ func skipReason(name string, entry fs.DirEntry) string {
 	return ""
 }
 
-// readFolder looks at the folder once and computes the digest of every file that counts.
-func readFolder(ctx context.Context, root *os.Root, maxFileBytes int64) (contents, error) {
+// readFolder looks at the folder once and computes the digest of every file that
+// counts. A file that did not change since an earlier look keeps its digest.
+func readFolder(ctx context.Context, root *os.Root, maxFileBytes int64, earlier contents) (contents, error) {
 	c := scan(root.FS())
-	return c, c.readFiles(ctx, root, maxFileBytes)
+	return c, c.readFiles(ctx, root, maxFileBytes, earlier)
 }
 
-func (c contents) readFiles(ctx context.Context, root *os.Root, maxFileBytes int64) error {
+func (c contents) readFiles(ctx context.Context, root *os.Root, maxFileBytes int64, earlier contents) error {
 	for key, name := range c.names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		digest, err := readFile(root, name, maxFileBytes)
-		if err != nil {
-			c.fail(key, failure{message: err.Error(), unread: !errors.Is(err, errTooLarge)})
+		// This information, unlike that of the directory entry, identifies the file on every system.
+		info, err := root.Lstat(name)
+		if err == nil && info.Size() > maxFileBytes {
+			c.fail(key, failure{message: fmt.Sprintf("larger than %d bytes", maxFileBytes)})
 			continue
 		}
-		c.digests[key] = digest
+		digest, known := earlier.digests[key]
+		if err == nil && (!known || !unchanged(earlier.infos[key], info)) {
+			digest, err = digestFile(root, name, info)
+		}
+		if err != nil {
+			c.fail(key, failure{message: err.Error(), unread: true})
+			continue
+		}
+		c.digests[key], c.infos[key] = digest, info
 	}
 	return nil
 }
 
-func readFile(root *os.Root, name string, maxFileBytes int64) (string, error) {
-	// This information, unlike that of the directory entry, identifies the file on every system.
-	info, err := root.Lstat(name)
-	if err != nil {
+func digestFile(root *os.Root, name string, info fs.FileInfo) (string, error) {
+	hash := sha256.New()
+	if err := copyFile(hash, root, name, info); err != nil {
 		return "", err
 	}
-	if info.Size() > maxFileBytes {
-		return "", fmt.Errorf("%w than %d bytes", errTooLarge, maxFileBytes)
-	}
-	return digestFile(root, name, info)
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// digestFile reads a file that must stay the one that info describes.
-func digestFile(root *os.Root, name string, info fs.FileInfo) (string, error) {
+// copyFile writes the content of a file that must stay the one that info describes.
+func copyFile(w io.Writer, root *os.Root, name string, info fs.FileInfo) error {
 	file, err := root.Open(name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer func() { _ = file.Close() }()
-	hash := sha256.New()
 	// One byte more than expected is enough to see that the file grew.
-	size, err := io.Copy(hash, io.LimitReader(file, info.Size()+1))
+	size, err := io.Copy(w, io.LimitReader(file, info.Size()+1))
 	if err != nil {
-		return "", err
+		return err
 	}
 	after, err := file.Stat()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if size != info.Size() || !unchanged(info, after) {
-		return "", errChanged
+		return errChanged
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return nil
+}
+
+// bytesOf returns the content of a file, which must still have the digest of this look.
+func (c contents) bytesOf(root *os.Root, key string) ([]byte, error) {
+	var data bytes.Buffer
+	if err := copyFile(&data, root, c.names[key], c.infos[key]); err != nil {
+		return nil, err
+	}
+	// The ID is computed from the digest, so other bytes must never be sent with it.
+	if sum := sha256.Sum256(data.Bytes()); hex.EncodeToString(sum[:]) != c.digests[key] {
+		return nil, errChanged
+	}
+	return data.Bytes(), nil
+}
+
+// changedSince returns how the file at a path differs from this look, or nothing.
+func (c contents) changedSince(root *os.Root, key string) string {
+	if before, there := c.infos[key]; there {
+		if info, err := root.Lstat(c.names[key]); err != nil || !unchanged(before, info) {
+			return "the file changed before the deletion"
+		}
+		return ""
+	}
+	info, err := root.Lstat(key)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ENAMETOOLONG):
+		// A folder without its settings file is itself gone, for example with its disk.
+		if _, settingsErr := root.Lstat(settingsName); settingsErr != nil {
+			return "the folder could not be read before the deletion"
+		}
+		return ""
+	case err != nil:
+		return "the path could not be read before the deletion"
+	}
+	// A system that ignores case finds a.md also when the folder has A.md.
+	for _, other := range c.infos {
+		if os.SameFile(other, info) {
+			return ""
+		}
+	}
+	return "the file came back before the deletion"
 }
 
 // unchanged reports whether two looks saw the same file with the same size and time.

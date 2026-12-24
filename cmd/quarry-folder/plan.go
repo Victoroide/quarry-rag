@@ -33,6 +33,11 @@ type action struct {
 	DocumentID string `json:"document_id,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	Error      string `json:"error,omitempty"`
+
+	// incarnation is the lifetime of the document that a deletion may remove.
+	incarnation string
+	// copy is the copy number of the document that a retry sends again.
+	copy int
 }
 
 // comparison holds everything that the decision depends on.
@@ -100,14 +105,18 @@ func (c comparison) decide() []action {
 	}
 	actions = append(actions, c.forRemoved(removed)...)
 
-	slices.SortFunc(actions, func(a, b action) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.DocumentID, b.DocumentID))
-	})
+	sortActions(actions)
 	return actions
 }
 
+func sortActions(actions []action) {
+	slices.SortFunc(actions, func(a, b action) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.DocumentID, b.DocumentID))
+	})
+}
+
 func deletion(d document, reason string) action {
-	return action{Kind: actionDelete, Path: d.Path, DocumentID: d.ID, Reason: reason}
+	return action{Kind: actionDelete, Path: d.Path, DocumentID: d.ID, Reason: reason, incarnation: d.Incarnation}
 }
 
 // newest returns the document with the present content and type of a file. There
@@ -155,7 +164,7 @@ func forFile(name string, now *document, known bool, from string) (action, bool)
 	case now != nil && now.Status == statusCompleted:
 		return action{}, false
 	case now != nil && now.Status == statusFailed:
-		return action{Kind: actionRetry, Path: name, DocumentID: now.ID, Error: now.LastError}, true
+		return action{Kind: actionRetry, Path: name, DocumentID: now.ID, Error: now.LastError, copy: now.Copy}, true
 	case now != nil:
 		return action{Kind: actionWait, Path: name, DocumentID: now.ID}, true
 	case known:

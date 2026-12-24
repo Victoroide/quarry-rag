@@ -115,7 +115,7 @@ func TestDecide(t *testing.T) {
 		"highest copy is sent again when none is completed": {
 			digests:   map[string]string{"a.md": "one"},
 			documents: []document{stored("a.md", "one", withCopy(1), withStatus(statusFailed)), stored("a.md", "one", withStatus(statusFailed))},
-			want:      []action{{Kind: actionRetry, Path: "a.md", DocumentID: "a.md one document 1"}},
+			want:      []action{{Kind: actionRetry, Path: "a.md", DocumentID: "a.md one document 1", copy: 1}},
 		},
 		"higher copy goes also while it is in processing": {
 			digests:   map[string]string{"a.md": "one"},
