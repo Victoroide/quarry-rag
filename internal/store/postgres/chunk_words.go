@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
@@ -81,6 +82,7 @@ type ChunkWords struct {
 	client  *Client
 	vectors string
 	table   string
+	known   atomic.Pointer[wordKnowledge]
 }
 
 // WordState tells how many chunks have their words.
