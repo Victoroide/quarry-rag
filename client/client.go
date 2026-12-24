@@ -69,7 +69,7 @@ func WithTimeout(timeout time.Duration) Option {
 // as a json.Number that holds the digits as stored, where it would otherwise be
 // a float64 that rounds an integer beyond 2^53 and a decimal with more than 15
 // digits. It applies to DocumentSummary.Metadata, whether it comes from a
-// document read, a list or a page, and to DocumentChangeResponse.Metadata, and
+// document read, a list, a search or a page, and to DocumentChangeResponse.Metadata, and
 // to nothing else. The type of the field stays map[string]any, so a program that
 // converts a metadata number with .(float64) needs to change before it enables
 // the option.

@@ -69,6 +69,17 @@ var readsOfMetadata = map[string]func(context.Context, *client.Client) ([]map[st
 		got, err := c.GetEvaluationFixture(ctx, numberDocumentID)
 		return metadataOf(&got.DocumentSummary, err)
 	},
+	"FindDocuments": func(ctx context.Context, c *client.Client) ([]map[string]any, error) {
+		found, err := c.FindDocuments(ctx, client.DocumentSearch{Conditions: []client.MetadataCondition{{Key: "id", Op: "gte", Value: 1}}, IncludeMetadata: true})
+		if err != nil {
+			return nil, err
+		}
+		var all []map[string]any
+		for i := range found.Documents {
+			all = append(all, found.Documents[i].Metadata)
+		}
+		return all, nil
+	},
 	"ListDocuments": func(ctx context.Context, c *client.Client) ([]map[string]any, error) {
 		page, err := c.ListDocuments(ctx, client.ListOptions{IncludeMetadata: true})
 		if err != nil {
@@ -106,7 +117,7 @@ func metadataServer(t *testing.T, metadata string, opts ...client.Option) *clien
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		body := document
-		if r.URL.Path == "/documents" {
+		if r.URL.Path == "/documents" || r.URL.Path == "/documents/search" {
 			body = `{"documents":[` + document + `,` + document + `],"count":2,"next_after":null}`
 		}
 		_, err := w.Write([]byte(body))
