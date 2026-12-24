@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -190,6 +191,41 @@ func replaceDocument(t *testing.T, pg *pgstore.Client, d docSpec, texts ...strin
 	require.NoError(t, err)
 	d.Texts = texts
 	insertDoc(t, pg, d)
+}
+
+// TestIDUsedAgainDuringStagingKeepsNoEarlierText deletes a document while its vectors are computed, and stores another
+// one under its ID.
+func TestIDUsedAgainDuringStagingKeepsNoEarlierText(t *testing.T) {
+	f := newFixture(t)
+	h := newHarness(t, f, "postgres")
+	replaced := f.docs[0]
+	replace := sync.OnceFunc(func() { replaceDocument(t, f.pg, replaced, "a text of another document") })
+	h.deps.newEmbedder = func(context.Context, domain.EmbeddingProfile) (domain.EmbeddingProvider, error) {
+		return embedFunc(func(_ context.Context, text string) ([]float32, error) {
+			if text == replaced.Texts[0] {
+				replace()
+			}
+			return embedWith(newModel, text), nil
+		}), nil
+	}
+	stage := options{Generation: "g2", TargetStore: "postgres", Apply: true, MaxEmbedCalls: 100, Profile: h.profileFile("g2.json", testProfile(newModel))}
+	report, err := h.run(stage)
+	require.NoError(t, err)
+	requireNoPendingWrite(t, f, "g2")
+	var earlier int
+	require.NoError(t, f.pg.Pool.QueryRow(t.Context(), `SELECT count(*) FROM chunk_vectors_g2 WHERE text=ANY($1)`, replaced.Texts).Scan(&earlier))
+	require.Zero(t, earlier, "no text of a deleted document stays")
+	require.EqualValues(t, 1, report["vanished_documents"])
+	require.EqualValues(t, 1, report["missing_documents"], "the next run stages the document that has the ID now")
+	require.Equal(t, false, report["complete"])
+
+	report, err = h.run(stage)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, report["staged_documents"])
+	require.Equal(t, true, report["complete"])
+	target, err := pgstore.OpenGenerationVectorStore(t.Context(), f.pg, testDims, "g2")
+	require.NoError(t, err)
+	requireTargetMatches(t, f.pg, target, newModel)
 }
 
 func TestOldKeysCountInTheLimitBeforeAnythingIsEmbedded(t *testing.T) {

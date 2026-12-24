@@ -374,9 +374,12 @@ func staleKeys(recorded, current []string) []string {
 }
 
 // goneAfterRefusal reports whether the target refused a write because its
-// document is no longer an eligible source. A write with an unknown result never
-// counts as refused.
+// document is no longer an eligible source, or because another document has its
+// ID now. A write with an unknown result never counts as refused.
 func (s *stager) goneAfterRefusal(ctx context.Context, documentID string, writeErr error) (bool, error) {
+	if errors.Is(writeErr, pgstore.ErrVectorDocumentGone) {
+		return true, nil
+	}
 	if !errors.Is(writeErr, pgstore.ErrTargetWriteRefused) {
 		return false, nil
 	}
