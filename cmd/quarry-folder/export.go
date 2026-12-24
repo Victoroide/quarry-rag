@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/google/uuid"
 )
@@ -349,10 +350,14 @@ func digestOf(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// fetch returns the original file of a document, or its text if it has none.
+// fetch returns the original file of a document, or its text if it has none. The text of a table
+// becomes a file again, because an import could not tell it from plain text.
 func (e *exporter) fetch(ctx context.Context, d *client.DocumentIncarnationSummary) (data []byte, kind string, err error) {
 	if d.S3Key == nil || d.FileName == nil || *d.FileName == "" {
 		data, err = e.text(ctx, d)
+		if err == nil && d.FileType != nil && *d.FileType == typeOfTables && d.FileName != nil && *d.FileName != "" {
+			return domain.TableFile(string(data)), kindFile, nil
+		}
 		return data, kindText, err
 	}
 	data, err = e.original(ctx, d.ID)

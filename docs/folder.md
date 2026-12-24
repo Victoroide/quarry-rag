@@ -103,7 +103,11 @@ A run without differences sends no upload and no deletion, and two runs may over
 
 ## Which Files Count
 
-PDF, DOCX, DOC, PPTX, TXT, Markdown (`.md`, `.markdown`) and [HTML pages](api.md#html-pages) (`.html`, `.htm`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. A folder that was synchronized before its pages counted gets them with the next `apply`. Pages that somebody uploaded by hand stay beside them, so delete those. These are skipped:
+PDF, DOCX, DOC, PPTX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`) and [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. A folder that was synchronized before its pages or tables counted gets them with the next `apply`. Those that somebody uploaded by hand stay beside them, so delete them.
+
+**Update the service before the program.** A service that does not read tables yet stores them as plain text. The first `apply` after its update sends these files again and then deletes the old documents.
+
+These are skipped:
 
 - Files of other types.
 - Names that start with `.` or `~$`, and everything in such a folder.
@@ -184,7 +188,8 @@ Use a new folder, not a synchronized one. `--collection ""` stands for the docum
 | Part of the folder | Content |
 |---|---|
 | `files/<document_id>-<name>` | The original file. The name is only a label: characters that a file system may refuse become `_`, and a long name is cut |
-| `files/<document_id>.txt` | The stored text of a document without an original file |
+| `files/<document_id>-<name>` of a table without its original file | The stored rows, with a first line that names the tab as separator |
+| `files/<document_id>.txt` | The stored text of any other document without an original file |
 | `quarry-export.jsonl` | The version, the collection and whether the copy is complete, then a line for each document with its ID, true name, type, metadata, digest and state |
 
 The folder holds everything that the documents say, so protect it like the service. A new folder and its files can be read only by the user who runs the program.

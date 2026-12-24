@@ -476,3 +476,22 @@ func TestExportRefusals(t *testing.T) {
 		require.Contains(t, got.stderr, "AUTHZ_MODE=grants")
 	}
 }
+
+// A table without its original file is copied as a file that names its separator, under its
+// true name, so that the import stores a table again.
+func TestExportOfATableWithoutItsFile(t *testing.T) {
+	from := newArchive(t)
+	id := from.put(1, "", "a,b\tc\n1,5;2\t3", nil)
+	d := from.documents[from.find(id)]
+	d["file_name"], d["file_type"] = "prices.csv", typeOfTables
+	dir := filepath.Join(t.TempDir(), "copy")
+	got := from.run(t, "export", "--collection", "handbook", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	require.Equal(t, "sep=\t\na,b\tc\n1,5;2\t3", snapshot(t, dir)[filesName+"/"+id+"-prices.csv"])
+
+	var to service
+	got = to.run(t, "import", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	require.Equal(t, "prices.csv", to.documents[0]["file_name"])
+	require.Equal(t, "sep=\t\na,b\tc\n1,5;2\t3", to.documents[0]["text"])
+}

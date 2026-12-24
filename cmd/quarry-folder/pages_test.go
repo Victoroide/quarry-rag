@@ -84,6 +84,34 @@ func TestPageThatIsNotUTF8DoesNotStopTheRun(t *testing.T) {
 	require.Equal(t, []string{"good.html=<p>good</p>", "z.htm=<p>after</p>"}, s.paths())
 }
 
+// A service that did not read tables stored them as plain text. After its update, the next apply
+// sends the files again, and an older service does not get them with every run.
+func TestTablesThatWereStoredAsTextAreSentAgain(t *testing.T) {
+	dir := preparedFolder(t)
+	var s service
+	for _, name := range []string{"notes.txt", "prices.csv", "UNITS.TSV"} {
+		writeFile(t, dir, name, "a;b\n1;2\n")
+		id := s.store(testFolder, name, "a;b\n1;2\n")
+		d := s.documents[s.find(id)]
+		d["file_type"], d["extraction"] = "text", map[string]any{"version": 2, "outdated": false}
+	}
+	require.Equal(t, exitInStep, s.run(t, "plan", dir).code)
+
+	s.reserved = map[string]bool{} // The service refuses other text under an ID that it knows.
+	for _, d := range s.documents {
+		d["extraction"] = map[string]any{"version": 2, "outdated": true}
+		s.reserved[d["document_id"].(string)] = true
+	}
+	require.Contains(t, s.run(t, "plan", dir).stdout, "replace  UNITS.TSV\nreplace  prices.csv\n1 unchanged, 2 replace, ")
+	got := s.run(t, "apply", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	require.Contains(t, got.stdout, "2 replace, 2 delete")
+	require.Len(t, s.documents, 3)
+	s.requests = nil
+	require.Equal(t, exitInStep, s.run(t, "apply", dir).code)
+	require.Empty(t, s.writes())
+}
+
 func TestHelpNamesEveryExtensionOfTheService(t *testing.T) {
 	var s service
 	got := s.run(t, "help")

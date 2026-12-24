@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,4 +164,45 @@ func TestFolderThroughPostgres(t *testing.T) {
 			require.Contains(t, list(), "by hand")
 		})
 	}
+}
+
+// A table that an older service stored as plain text becomes a table with the next apply.
+func TestTableStoredAsTextIsReplacedThroughPostgres(t *testing.T) {
+	var deps *api.RouterDeps
+	env := map[string]string{"QUARRY_URL": startService(t, true, func(d *api.RouterDeps) { deps = d }), "QUARRY_SERVICE_TOKEN": testToken}
+	command := func(args ...string) result {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), args, environment{
+			getenv: func(name string) string { return env[name] }, stdout: &stdout, stderr: &stderr,
+			pause: func(ctx context.Context, _ time.Duration) error { return pause(ctx, 10*time.Millisecond) },
+		})
+		return result{code, stdout.String(), stderr.String()}
+	}
+	const table = "Article;Price\nA17;16,50\n"
+	dir := preparedFolder(t)
+	writeFile(t, dir, "prices.csv", table)
+	m := mark{Folder: testFolder, Path: "prices.csv", SHA256: digestOf([]byte(table))}
+	service, err := client.New(env["QUARRY_URL"], client.WithServiceToken(testToken))
+	require.NoError(t, err)
+	old := m.documentID("handbook", "document").String()
+	_, err = service.IngestFile(t.Context(), client.FileUpload{
+		Reader: strings.NewReader(table), Filename: "prices.txt", Collection: "handbook", DocumentID: old, Metadata: map[string]any{markField: m},
+	})
+	require.NoError(t, err)
+	_, err = deps.PGPool.Exec(t.Context(), `UPDATE documents SET file_name='prices.csv' WHERE id=$1`, old)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		d, getErr := service.GetDocument(t.Context(), old)
+		return getErr == nil && d.Status == statusCompleted
+	}, 10*time.Second, 20*time.Millisecond)
+
+	got := command("apply", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	require.Contains(t, got.stdout, "1 replace, 1 delete")
+	page, err := service.ListDocuments(t.Context(), client.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, page.Documents, 1)
+	require.Equal(t, new(typeOfTables), page.Documents[0].FileType)
+	require.Contains(t, command("apply", dir).stdout, "1 unchanged, ")
 }
