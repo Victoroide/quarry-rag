@@ -1,7 +1,6 @@
 package extractor
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -53,7 +52,7 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 		return FileTypePDF, nil
 	}
 	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		zr, err := openDOCXPackage(data)
 		if err == nil {
 			if docxPart(zr, docxDefaultMainPart) != nil {
 				return FileTypeDOCX, nil
