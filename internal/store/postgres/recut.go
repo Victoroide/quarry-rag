@@ -201,22 +201,22 @@ func (c *Client) StoredVectors(ctx context.Context, id domain.DocumentID, positi
 // longer those that LoadStoredDocument read.
 //
 // It takes its locks in the order of a deletion and of a completion: writer gate,
-// document row, vector rows, chunk rows. The first lock on the row is a key share
-// lock. It keeps a deletion out while the vectors are written, which takes the
-// longest, and lets a metadata change through.
+// document row, vector rows, chunk rows. The first lock on the row is the key share
+// lock of beginExchange. It keeps a deletion out while the vectors are written, which
+// takes the longest, and lets a metadata change through.
+//
+// It uses two connections of the pool for a moment. As many calls at once as the pool
+// has connections would wait for one another.
 func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks []domain.Chunk) (bool, error) {
 	if c.vectorDimensions.Load() == 0 {
 		return false, errors.New("postgres: an exchange of chunks needs vectors in this database")
 	}
-	tx, err := c.beginRecut(ctx)
-	if err != nil {
+	tx, err := c.beginExchange(ctx, doc)
+	if err != nil || tx == nil {
 		return false, err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 
-	if current, lockErr := holdStoredDocument(ctx, tx, doc, "KEY SHARE"); lockErr != nil || !current {
-		return false, lockErr
-	}
 	if err = c.replaceVectorRows(ctx, tx, doc.ID, doc.DocType, doc.Collection, chunks); err != nil {
 		return false, fmt.Errorf("postgres: exchange vectors: %w", err)
 	}
@@ -236,6 +236,55 @@ func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("postgres: commit exchanged chunks: %w", err)
+	}
+	return true, nil
+}
+
+// beginExchange starts a transaction that holds the document with a key share lock.
+// It returns nil when the document is no longer the one that was read.
+func (c *Client) beginExchange(ctx context.Context, doc *StoredDocument) (pgx.Tx, error) {
+	tx, err := c.beginRecut(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current, holdErr := c.holdForExchange(ctx, tx, doc); holdErr != nil || !current {
+		rollbackFencedWriterTx(ctx, tx)
+		return nil, holdErr
+	}
+	return tx, nil
+}
+
+// holdForExchange takes the key share lock for tx while a second transaction holds the
+// row like an update.
+//
+// PostgreSQL 14 to 18 can lose a key share lock. An update that moves the row to another
+// page, or whose row has a large value such as a long text, lets go of the page in the
+// middle. A key share lock does not conflict with it and is granted in this moment, and
+// the end of the update overwrites it. A deletion then gets the document and waits for
+// the vectors, while the exchange waits for the document. While the second transaction
+// has its lock, no update is in the middle, and each later one takes the key share lock
+// over to the new version of the row.
+//
+// The second transaction waits in line with the updates, so the exchange gets its turn
+// however many there are. tx has no lock on the row meanwhile. Otherwise a deletion that is
+// next in line would wait for tx, and the second transaction for the deletion.
+func (c *Client) holdForExchange(ctx context.Context, tx pgx.Tx, doc *StoredDocument) (current bool, err error) {
+	second, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, fmt.Errorf("postgres: begin the lock on the document: %w", err)
+	}
+	defer rollbackFencedWriterTx(ctx, second)
+	if current, err = lockStoredDocument(ctx, second, doc, "NO KEY UPDATE"); err != nil || !current {
+		return false, err
+	}
+	if current, err = holdStoredDocument(ctx, tx, doc, "KEY SHARE"); err != nil || !current {
+		return false, err
+	}
+	// If the session ended too early, an update can have been in the middle again, so this error counts.
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err = second.Rollback(rollbackCtx); err != nil {
+		return false, fmt.Errorf("postgres: end the lock on the document: %w", err)
 	}
 	return true, nil
 }
