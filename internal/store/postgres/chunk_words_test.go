@@ -297,6 +297,7 @@ type wordStatements struct {
 	mu    sync.Mutex
 	seen  int
 	named []string
+	args  []any
 }
 
 func (r *wordStatements) add(sql string, args []any) {
@@ -304,14 +305,21 @@ func (r *wordStatements) add(sql string, args []any) {
 	defer r.mu.Unlock()
 	r.seen++
 	if strings.Contains(fmt.Sprint(sql, args), "chunk_words") {
-		r.named = append(r.named, sql)
+		r.named, r.args = append(r.named, sql), args
 	}
+}
+
+// last returns the last statement that names the table, with its arguments.
+func (r *wordStatements) last() (sql string, args []any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.named[len(r.named)-1], r.args
 }
 
 func (r *wordStatements) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.named = nil
+	r.named, r.args = nil, nil
 }
 
 func (r *wordStatements) found() []string {
@@ -420,6 +428,12 @@ func TestABatchReadsNoWordsOfOtherChunks(t *testing.T) {
 // reads the table of words, and how many of its rows it reads.
 func wordRowsRead(t *testing.T, c *Client, begin, sql string, args []any) (indexes []string, rows float64) {
 	t.Helper()
+	return tableRowsRead(t, c, "chunk_words", begin, sql, args)
+}
+
+// tableRowsRead is wordRowsRead for any table.
+func tableRowsRead(t *testing.T, c *Client, table, begin, sql string, args []any) (indexes []string, rows float64) {
+	t.Helper()
 	tx, err := c.Pool.BeginTx(t.Context(), pgx.TxOptions{BeginQuery: begin})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
@@ -428,10 +442,10 @@ func wordRowsRead(t *testing.T, c *Client, begin, sql string, args []any) (index
 	number := func(node map[string]any, key string) float64 { value, _ := node[key].(float64); return value }
 	var walk func(node map[string]any)
 	walk = func(node map[string]any) {
-		if name, _ := node["Index Name"].(string); strings.Contains(name, "chunk_words") {
+		if name, _ := node["Index Name"].(string); strings.Contains(name, table) {
 			indexes = append(indexes, name)
 		}
-		if node["Relation Name"] == "chunk_words" {
+		if node["Relation Name"] == table {
 			rows += number(node, "Actual Loops") * (number(node, "Actual Rows") + number(node, "Rows Removed by Filter") + number(node, "Rows Removed by Index Recheck"))
 		}
 		children, _ := node["Plans"].([]any)

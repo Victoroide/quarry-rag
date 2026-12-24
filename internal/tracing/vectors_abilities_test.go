@@ -17,7 +17,7 @@ import (
 // leaves out is lost without an error. A new method of a store is passed on by the
 // wrapper, or listed here because only code that holds the store itself calls it.
 func TestWrappedStoresKeepEveryAbility(t *testing.T) {
-	unwrapped := []string{"DeleteIDs", "EnsureExactScopeIndexes", "Fetch", "ListIDs", "QueryFilteredDetailed", "RouteCompletion"}
+	unwrapped := []string{"DeleteIDs", "EnsureExactScopeIndexes", "Fetch", "ListIDs", "QueryFilteredDetailed", "QueryWords", "RouteCompletion", "Words"}
 	for name, store := range map[string]domain.VectorStore{
 		"postgresql": &pgstore.VectorStore{},
 		"pinecone":   pinecone.NewDriver(&pinecone.Client{}),
