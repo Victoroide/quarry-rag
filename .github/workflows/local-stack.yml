@@ -4,7 +4,10 @@ on:
   pull_request:
     paths:
       - docker-compose.local.yml
+      - docker-compose.tika.json
+      - docker-compose.tika.yml
       - .github/scripts/local-stack-check.sh
+      - .github/scripts/tika-stack-check.sh
       - .github/workflows/local-stack.yml
       - docs/deployment.md
   workflow_dispatch:
@@ -45,3 +48,30 @@ jobs:
       - name: Run the commands of the guide
         if: steps.commands.outputs.run == 'true'
         run: .github/scripts/local-stack-check.sh
+
+  tika:
+    name: Check the local stack with its Tika server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its first parent, the base branch.
+          fetch-depth: 2
+      - name: Compare the commands of the guide
+        id: commands
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git show HEAD^1:docs/deployment.md > "$RUNNER_TEMP/base-guide.md"
+            if git diff --quiet HEAD^1 HEAD -- docker-compose.local.yml docker-compose.tika.json docker-compose.tika.yml .github/scripts/tika-stack-check.sh .github/workflows/local-stack.yml &&
+              [ "$(.github/scripts/tika-stack-check.sh --commands "$RUNNER_TEMP/base-guide.md")" = "$(.github/scripts/tika-stack-check.sh --commands)" ]; then
+              run=false
+              echo 'No command of the check changed, nothing to run.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Run the commands of the guide
+        if: steps.commands.outputs.run == 'true'
+        run: .github/scripts/tika-stack-check.sh

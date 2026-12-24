@@ -1,0 +1,36 @@
+# Adds an Apache Tika server that reads scanned PDFs to the local stack. Name this
+# file after docker-compose.local.yml in every command. The server is reached only
+# by the service, on a network without a way to the internet, and publishes no port.
+services:
+  app:
+    environment:
+      OCR_PROVIDER: tika
+      OCR_BASE_URL: http://tika:9998
+    networks: [default, tika]
+
+  tika:
+    image: apache/tika:4.3.0-1-full@sha256:e1355a6497d8250d76e62ec7e71eb9e48f3c6a713b2130a5ca1dd85c61a30aff
+    command: ["-c", "/tika-config.json"]
+    volumes:
+      # Its limits belong to MAX_UPLOAD_BYTES, OCR_MAX_PAGES and OCR_TIMEOUT.
+      - ./docker-compose.tika.json:/tika-config.json:ro
+    networks: [tika]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    pids_limit: 300
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+networks:
+  tika:
+    internal: true
