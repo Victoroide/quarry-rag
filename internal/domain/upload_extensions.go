@@ -11,6 +11,15 @@ import (
 // tool names each one in its description; their tests fail without that.
 var UploadExtensions = []string{".pdf", ".docx", ".doc", ".pptx", ".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv"}
 
+// encodedExtensions are those of the files for which a caller can name an encoding.
+var encodedExtensions = []string{".txt", ".md", ".markdown", ".csv", ".tsv"}
+
+// IsEncodedExtension reports whether a caller can name the encoding of a file with an
+// extension, which has its dot and any case.
+func IsEncodedExtension(extension string) bool {
+	return slices.Contains(encodedExtensions, strings.ToLower(extension))
+}
+
 // IsUploadExtension reports whether an extension, with its dot and in any case,
 // is one of UploadExtensions.
 func IsUploadExtension(extension string) bool {

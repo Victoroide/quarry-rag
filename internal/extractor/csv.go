@@ -49,9 +49,10 @@ func (e *csvExtractor) Type() FileType { return FileTypeCSV }
 // columns, and every later record is kept, also one without any text. A table that can be
 // read in two ways, or that has a row with more or fewer cells than names, is refused.
 func (e *csvExtractor) Extract(ctx context.Context, r io.Reader) (string, error) {
-	text, err := textDecoder{limit: tableSourceBytes, spaces: true}.read(ctx, r, maxSourceBytes)
+	enc := textEncodingOf(ctx)
+	text, err := textDecoder{limit: tableSourceBytes, spaces: true, legacy: enc.legacy}.read(ctx, r, maxSourceBytes)
 	if err != nil {
-		return "", err
+		return "", enc.explain(err)
 	}
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 	if at := strings.IndexByte(text, 0); at >= 0 {

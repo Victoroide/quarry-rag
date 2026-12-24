@@ -38,11 +38,16 @@ type InvalidTextError struct {
 	Offset int64
 	// Declared names the encoding that a page declares instead of UTF-8, or is empty.
 	Declared string
+	// Named is the encoding that the caller named instead of UTF-8, or is empty.
+	Named string
 }
 
 func (e *InvalidTextError) Error() string {
 	if e.Declared != "" {
 		return fmt.Sprintf("extractor: page that declares %s has a byte that cannot be read at %d", e.Declared, e.Offset)
+	}
+	if e.Named != "" {
+		return fmt.Sprintf("extractor: text named as %s has a byte that cannot be read at %d", e.Named, e.Offset)
 	}
 	return fmt.Sprintf("extractor: text is not valid UTF-8 at byte %d", e.Offset)
 }
