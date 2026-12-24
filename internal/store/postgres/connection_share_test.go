@@ -146,3 +146,38 @@ func TestBroadSearchWaitsWithoutAConnection(t *testing.T) {
 		require.Empty(t, c.broadSearches)
 	})
 }
+
+func TestAdmissionWaitsWithoutAConnection(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 8 })
+	require.Equal(t, 1, cap(c.admissions))
+	stored := jobsAccept(t, c, "stored text")
+	require.Empty(t, c.admissions)
+	holder, err := otherConnection(t, c).Pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = holder.Exec(t.Context(), `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, string(stored))
+	require.NoError(t, err)
+
+	const callers = 12
+	outcomes := make(chan domain.AcceptOutcome, callers)
+	for range callers {
+		go func() {
+			accepted, acceptErr := c.AcceptDocument(t.Context(), jobsRequest("stored text"))
+			if acceptErr != nil {
+				t.Error(acceptErr)
+			}
+			outcomes <- accepted.Outcome
+		}()
+	}
+	require.Eventually(t, func() bool { return len(c.admissions) == 1 && c.Pool.Stat().AcquiredConns() == 1 }, 10*time.Second, 5*time.Millisecond)
+	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err = c.AcceptDocument(short, jobsRequest("another text"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 1, c.Pool.Stat().AcquiredConns(), "documents that wait hold no connection")
+	require.NoError(t, holder.Rollback(t.Context()))
+	for range callers {
+		require.Equal(t, domain.AcceptInProgress, <-outcomes)
+	}
+	require.Eventually(t, func() bool { return len(c.admissions) == 0 }, 10*time.Second, 5*time.Millisecond)
+}

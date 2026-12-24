@@ -62,11 +62,20 @@ func identityFingerprint(policy domain.ContentDedup, id domain.DocumentID, finge
 	return fingerprint
 }
 
+// admissionPart gives the admission of documents one of eight pooled connections.
+// ingestAdmissionLock admits one document at a time in the whole database, so more
+// connections would only wait for it.
+const admissionPart = 8
+
 func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, existingPDFOnly, includeLegacy bool) (domain.AcceptResult, error) {
 	result := domain.AcceptResult{DocumentID: req.Document.ID}
 	if req.SourceUpload != nil && req.Document.S3Key == nil {
 		return result, errors.New("source upload link requires an object key")
 	}
+	if err := c.admissions.take(ctx); err != nil {
+		return result, err
+	}
+	defer c.admissions.giveBack()
 	// Reads after the advisory lock wait must see the previous holder's commit.
 	tx, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
