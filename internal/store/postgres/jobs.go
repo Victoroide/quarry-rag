@@ -894,11 +894,12 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 		}
 	}
 	vectorIncarnationRequired := slices.ContainsFunc(chunks, func(ch domain.Chunk) bool { return ch.VectorIncarnation != "" })
-	if _, err = tx.Exec(ctx, `UPDATE documents SET status='completed',chunk_count=$2,completed_at=statement_timestamp(),updated_at=statement_timestamp(),last_error=NULL,
+	tableRows, args := setTableRows(chunks, j.Document.ID, len(chunks), observation.Visibility, observation.ObservedAt, j.LeaseToken, vectorIncarnationRequired, c.extractionVersion(j.Document.FileType))
+	if _, err = tx.Exec(ctx, `UPDATE documents SET status='completed',chunk_count=$2`+tableRows+`,completed_at=statement_timestamp(),updated_at=statement_timestamp(),last_error=NULL,
         index_visibility=NULLIF($3,''),index_visibility_observed_at=CASE WHEN $3='transactional' THEN statement_timestamp() ELSE $4 END,
         vector_attempt=CASE WHEN scoped_vectors THEN $5::uuid ELSE NULL END,vector_incarnation_required=$6,
         extraction_version=CASE WHEN text_extraction_version IS NOT NULL THEN LEAST(text_extraction_version,$7) END
-        WHERE id=$1`, j.Document.ID, len(chunks), observation.Visibility, observation.ObservedAt, j.LeaseToken, vectorIncarnationRequired, c.extractionVersion(j.Document.FileType)); err != nil {
+        WHERE id=$1`, args...); err != nil {
 		return false, err
 	}
 	if j.RevisionID != "" {

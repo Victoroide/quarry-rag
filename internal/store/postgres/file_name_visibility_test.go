@@ -68,6 +68,8 @@ func TestFileNamesCoverOnlyVerifiedDocuments(t *testing.T) {
 	hits := f.candidates(t)
 	client, tracer, _ := singleConnection(t, f.c)
 	reader := GrantReader{Pool: client.Pool}
+	// A running server knows the rights of its login from an earlier query.
+	verifiedNames(t, Visibility{Pool: client.Pool}, hits)
 	for _, tc := range []struct {
 		name   string
 		checks domain.EvidenceVisibility

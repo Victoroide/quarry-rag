@@ -12,6 +12,15 @@ import (
 // programs write and read it.
 const TableSeparatorLine = "sep="
 
+// TableRows tells which rows of a table a chunk holds, counted from 1 without the names of the
+// columns. A row that is divided between chunks counts in each of them, and a row without any
+// text belongs to the chunk before it.
+type TableRows struct {
+	First int `json:"first"`
+	Last  int `json:"last"`
+	Total int `json:"total"`
+}
+
 // FormatTable writes the rows of a table as its stored text: a tab between two cells, a
 // line feed between two rows, and quotes around a cell only where ParseTable needs them.
 // The first row holds the names of the columns. A cell must not contain a carriage return.

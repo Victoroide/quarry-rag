@@ -482,6 +482,7 @@ With only one replica, stop it before you start the new version. Requests fail i
 Old and new replicas can share the database and the job queue while you replace them, with these limits:
 
 - **OCR**: first replace replicas up to 0.5.0 that run without OCR. While PDFs wait for OCR, they can stop ingesting and can fail scans ([Optional PDF OCR](#optional-pdf-ocr)).
+- **From a release before 0.6.0 to 0.15.0 or later**: first upgrade to 0.14.0, or stop the old replicas. Otherwise migrations 055 and 057 run in one transaction, and searches of the old replicas hold what 057 needs. They wait or end with `deadlock detected`, and the new server can stop after 15 seconds with `apply migration 057`. Nothing is changed then, and the next start tries again.
 - **New request options**: upgrade the servers before the clients that use them. An older server answers `400` to a JSON field it does not know, such as `include_file_name` (0.5.0). It ignores an unknown query parameter, such as `include_metadata` (0.5.0). With `outdated_extraction` (0.6.0) it therefore lists every document.
 - **CSV and TSV files**: upload them after the last old replica has stopped. An old replica stores them as plain text, and cuts a table that a new replica accepted as such. Both are [listed as outdated](api.md#extraction-version).
 - **PowerPoint files**: upload them after the last old replica has stopped. An old replica answers 422 to a `.pptx` file. If it takes the job of one that a new replica accepted, it cuts the text by the rules of plain text, and the document is [listed as outdated](api.md#extraction-version).
@@ -490,7 +491,7 @@ Old and new replicas can share the database and the job queue while you replace 
 
 ### What stays the same
 
-- **Migrations**: releases from 0.3.0 up to 0.5 have the same ones, 001 to 054. An upgrade between them applies nothing, and there is nothing to undo. Release 0.6.0 adds 055, and 0.10.0 adds 056 ([Migration Notes](configuration.md#migration-notes)).
+- **Migrations**: releases from 0.3.0 up to 0.5 have the same ones, 001 to 054. An upgrade between them applies nothing, and there is nothing to undo. Release 0.6.0 adds 055, 0.10.0 adds 056, and 0.15.0 adds 057 ([Migration Notes](configuration.md#migration-notes)).
 - **Older release, newer schema**: it starts, because it applies and checks only the migrations it knows, and each start writes one `WARN` line `database schema is newer than this server` with `newest_applied_migration` and `newest_known_migration`. Only a backup restores an older schema. When a release adds a migration, its changelog entry says what an older release cannot do after it.
 - **Settings**: since 0.3.0 none was renamed or removed, no default changed, and the same ones are required. An older release ignores a setting it does not know, without a message. 0.5.0 added `SERVER_HOST`, `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_API_KEY`, `RERANK_BASE_URL`, `RERANK_MODEL` and `RERANK_API_KEY`.
 - **Port**: the server listens on 8081 unless `SERVER_PORT` is set.

@@ -133,7 +133,7 @@ func schemaColumnBaseline(index int) float64 {
 }
 
 func dataModel() diagram {
-	d := diagram{Name: "database-schema", Title: "PostgreSQL document lifecycle", MaxW: 840, MaxH: 1150,
+	d := diagram{Name: "database-schema", Title: "PostgreSQL document lifecycle", MaxW: 840, MaxH: 1170,
 		Description: "PostgreSQL document lifecycle data model. The documents table holds an incarnation UUID. The chunks, document_fingerprints, ingest_jobs and document_pdf_extractions tables reference documents.id with cascading deletion. The source_uploads table journals original-file uploads and references documents.id with cascading deletion once acceptance links an upload. The evaluation_fixtures table keeps receipt-qualified UUID reservations, and its active_document_id reference to documents.id restricts deletion until cleanup completes. PK denotes primary key and FK denotes foreign key. SQL types appear beside every column."}
 	d.Nodes = []node{
 		{ID: "documents", Title: "documents", Columns: []column{
@@ -145,8 +145,9 @@ func dataModel() diagram {
 			{"vector_mutation_pending", "BOOLEAN", "", ""}, {"vector_mutation_uncertain", "BOOLEAN", "", ""},
 			{"vector_mutation_claim", "UUID", "", ""}, {"vector_mutation_until", "TIMESTAMPTZ", "", ""},
 			{"untagged_since", "XID8", "", ""},
-			{"text_extraction_version", "INTEGER", "", ""}, {"extraction_version", "INTEGER", "", ""}}},
-		{ID: "chunks", Title: "chunks", Columns: []column{{"id", "UUID", "PK", ""}, {"document_id", "UUID", "FK", "documents.id"}, {"chunk_index", "INTEGER", "", ""}, {"text", "TEXT", "", ""}, {"token_count", "INTEGER", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"source_line_boundaries", "INTEGER[]", "", ""}}},
+			{"text_extraction_version", "INTEGER", "", ""}, {"extraction_version", "INTEGER", "", ""},
+			{"table_rows", "INTEGER", "", ""}}},
+		{ID: "chunks", Title: "chunks", Columns: []column{{"id", "UUID", "PK", ""}, {"document_id", "UUID", "FK", "documents.id"}, {"chunk_index", "INTEGER", "", ""}, {"text", "TEXT", "", ""}, {"token_count", "INTEGER", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"source_line_boundaries", "INTEGER[]", "", ""}, {"table_row_first", "INTEGER", "", ""}, {"table_row_last", "INTEGER", "", ""}}},
 		{ID: "document_fingerprints", Title: "document_fingerprints", Columns: []column{{"fingerprint", "TEXT", "PK", ""}, {"document_id", "UUID", "FK", "documents.id"}, {"created_at", "TIMESTAMPTZ", "", ""}}},
 		{ID: "ingest_jobs", Title: "ingest_jobs", Columns: []column{{"document_id", "UUID", "PK/FK", "documents.id"}, {"state", "TEXT", "", ""}, {"attempts", "INTEGER", "", ""}, {"lease_owner", "TEXT", "", ""}, {"lease_until", "TIMESTAMPTZ", "", ""}, {"next_attempt_at", "TIMESTAMPTZ", "", ""}, {"last_error", "TEXT", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"updated_at", "TIMESTAMPTZ", "", ""}, {"pdf_required", "BOOLEAN", "", ""}, {"pdf_claim_attempt", "INTEGER", "", ""}, {"lease_token", "UUID", "", ""}, {"layout_claim_attempt", "INTEGER", "", ""}}},
 		{ID: "document_pdf_extractions", Title: "document_pdf_extractions", Columns: []column{{"document_id", "UUID", "PK/FK", "documents.id"}, {"profile", "TEXT", "", ""}, {"manifest", "JSONB", "", ""}, {"coverage", "TEXT", "", ""}, {"page_results", "JSONB", "", ""}, {"window_id", "UUID", "", ""}, {"started_at", "TIMESTAMPTZ", "", ""}, {"start_bound_at", "TIMESTAMPTZ", "", ""}, {"accepted_at", "TIMESTAMPTZ", "", ""}, {"manifest_extraction_version", "INTEGER", "", ""}}},
@@ -160,9 +161,9 @@ func dataModel() diagram {
 		x, sourceY, y float64
 	}{
 		{"documents-chunks", "chunks", "0..n", 462, 126, 138},
-		{"documents-fingerprints", "document_fingerprints", "0..n", 450, 138, 314},
-		{"documents-jobs", "ingest_jobs", "0..1", 438, 150, 400},
-		{"documents-uploads", "source_uploads", "0..1", 426, 162, 882},
+		{"documents-fingerprints", "document_fingerprints", "0..n", 450, 138, 350},
+		{"documents-jobs", "ingest_jobs", "0..1", 438, 150, 436},
+		{"documents-uploads", "source_uploads", "0..1", 426, 162, 918},
 	} {
 		l := &label{Text: v.card, X: 489, Y: v.y - 14, Size: edgeLabelSize, Kind: "muted", Owner: v.id}
 		d.Edges = append(d.Edges, edge{ID: v.id, From: "documents", To: v.to, Label: l, Points: []point{{356, v.sourceY}, {v.x, v.sourceY}, {v.x, v.y}, {494, v.y}}})
@@ -172,14 +173,14 @@ func dataModel() diagram {
 		id, to        string
 		x, sourceY, y float64
 	}{
-		{"documents-evaluation", "evaluation_fixtures", 382, 174, 1048},
-		{"documents-pdf-extractions", "document_pdf_extractions", 370, 186, 764},
+		{"documents-evaluation", "evaluation_fixtures", 382, 174, 1066},
+		{"documents-pdf-extractions", "document_pdf_extractions", 370, 186, 782},
 	} {
 		l := &label{Text: "0..1", X: 415, Y: v.y - 14, Size: edgeLabelSize, Kind: "muted", Owner: v.id}
 		d.Edges = append(d.Edges, edge{ID: v.id, From: "documents", To: v.to, Label: l, Points: []point{{356, v.sourceY}, {v.x, v.sourceY}, {v.x, v.y}, {356, v.y}}})
 	}
 	schedule(&d, []string{"documents-chunks", "documents-fingerprints", "documents-jobs", "documents-pdf-extractions", "documents-evaluation", "documents-uploads"})
-	d.Labels = []label{{Text: "PK: primary key · FK: foreign key · 0..n: zero or more · 0..1: zero or one.", X: 16, Y: 1124, Size: sublabelSize, Kind: "muted"}}
+	d.Labels = []label{{Text: "PK: primary key · FK: foreign key · 0..n: zero or more · 0..1: zero or one.", X: 16, Y: 1142, Size: sublabelSize, Kind: "muted"}}
 	return d
 }
 

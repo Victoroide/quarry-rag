@@ -34,8 +34,11 @@ type StoredDocument struct {
 	TextOutdated bool
 	// UnknownType is set for a file type of a later release, whose rules this one does not have.
 	UnknownType bool
-	completedAt *time.Time
-	digest      string
+	// RowNumbersDenied is set when the login may not both read and write the row numbers of tables. A new cut of a
+	// table would fail after its embeddings are paid, or look like a change in every run.
+	RowNumbersDenied bool
+	completedAt      *time.Time
+	digest           string
 }
 
 // chunksDigest identifies the stored chunks of the document $1.
@@ -143,7 +146,16 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 		}
 		doc.Sections = domain.LayoutSections(pages)
 	}
-	rows, err := tx.Query(ctx, `SELECT replace(id::text,'-',''),chunk_index,text,token_count,source_line_boundaries FROM chunks WHERE document_id=$1::uuid ORDER BY chunk_index,id`, id)
+	rights, err := c.Pool.tableRowRights(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	doc.RowNumbersDenied = !rights.hits || !rights.writes
+	rowColumns := `NULL::integer,NULL::integer`
+	if rights.hits {
+		rowColumns = `table_row_first,table_row_last`
+	}
+	rows, err := tx.Query(ctx, `SELECT replace(id::text,'-',''),chunk_index,text,token_count,source_line_boundaries,`+rowColumns+` FROM chunks WHERE document_id=$1::uuid ORDER BY chunk_index,id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load chunks of document %s: %w", id, err)
 	}
@@ -152,11 +164,15 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 		chunk := domain.Chunk{DocumentID: doc.ID}
 		var key string
 		var boundaries pgtype.Array[pgtype.Int4]
-		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &boundaries); err != nil {
+		var first, last *int
+		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &boundaries, &first, &last); err != nil {
 			return nil, fmt.Errorf("postgres: read chunk of document %s: %w", id, err)
 		}
 		chunk.ID = domain.ChunkID(key)
 		chunk.SourceLineBoundaries = decodeSourceLineBoundaries(chunk.Text, boundaries)
+		if first != nil && last != nil {
+			chunk.TableRows = &domain.TableRows{First: *first, Last: *last}
+		}
 		doc.Chunks = append(doc.Chunks, chunk)
 	}
 	return &doc, rows.Err()
@@ -165,11 +181,12 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 // SameCut reports whether a new cut gives the chunks that are stored. Chunk IDs do
 // not count, because an embedding input profile changes them without the text. A
 // cut that records no line boundaries does not count as a change either, so that
-// stored boundaries are not lost.
+// stored boundaries are not lost. Row numbers that are missing in the store are one.
 func (d *StoredDocument) SameCut(chunks []domain.Chunk) bool {
 	return slices.EqualFunc(d.Chunks, chunks, func(stored, cut domain.Chunk) bool {
 		marks := encodeSourceLineBoundaries(cut.Text, cut.SourceLineBoundaries)
 		return stored.Index == cut.Index && stored.Text == cut.Text && stored.TokenCount == cut.TokenCount &&
+			(cut.TableRows == nil || stored.TableRows != nil && *stored.TableRows == *cut.TableRows) &&
 			(marks == nil || stored.SourceLineBoundaries != nil && slices.Equal(marks, encodeSourceLineBoundaries(stored.Text, stored.SourceLineBoundaries)))
 	})
 }
@@ -231,9 +248,9 @@ func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks
 	if err = replaceChunkRows(ctx, tx, doc.ID, chunks); err != nil {
 		return false, fmt.Errorf("postgres: exchange chunks: %w", err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE documents SET chunk_count=$2,updated_at=statement_timestamp(),
-			extraction_version=CASE WHEN $3 THEN $4 ELSE extraction_version END WHERE id=$1`,
-		string(doc.ID), len(chunks), !doc.TextOutdated, c.extractionVersion(doc.FileType)); err != nil {
+	tableRows, args := setTableRows(chunks, string(doc.ID), len(chunks), !doc.TextOutdated, c.extractionVersion(doc.FileType))
+	if _, err = tx.Exec(ctx, `UPDATE documents SET chunk_count=$2`+tableRows+`,updated_at=statement_timestamp(),
+			extraction_version=CASE WHEN $3 THEN $4 ELSE extraction_version END WHERE id=$1`, args...); err != nil {
 		return false, fmt.Errorf("postgres: record exchanged chunks: %w", err)
 	}
 	if err = tx.Commit(ctx); err != nil {

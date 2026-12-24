@@ -214,9 +214,16 @@ func (v Visibility) visibleEvidenceProjection(ctx context.Context, source eviden
 	}
 
 	join, args := readableJoin(v.Subject, v.DocumentSetID, []any{chunkIDs, docIDs, indices, digests, revisions, observed, attempts, vectorIncarnations, v.Collection, v.DocType, previewIDs, revIDs, snapshots}, 2)
-	var projection string
+	rights, err := v.Pool.tableRowRights(ctx, source)
+	if err != nil {
+		return nil, nil, err
+	}
+	projection := ""
+	if rights.hits {
+		projection = ", c.table_row_first, c.table_row_last, d.table_rows"
+	}
 	if withBoundaries {
-		projection = ", c.source_line_boundaries"
+		projection += ", c.source_line_boundaries"
 	}
 	if v.fileNames {
 		projection += fmt.Sprintf(", CASE WHEN octet_length(d.file_name)<=%d THEN d.file_name END", maxQueryFileNameBytes)
@@ -261,7 +268,11 @@ ORDER BY hit.ord`, args...)
 		var docType, incarnation string
 		var preview, fileName *string
 		var boundaries pgtype.Array[pgtype.Int4]
+		var first, last, total *int
 		dest := []any{&ord, &docType, &incarnation, &preview}
+		if rights.hits {
+			dest = append(dest, &first, &last, &total)
+		}
 		if withBoundaries {
 			dest = append(dest, &boundaries)
 		}
@@ -276,6 +287,10 @@ ORDER BY hit.ord`, args...)
 		}
 		candidate := input[ord-1]
 		candidate.ObservedIncarnation = incarnation
+		candidate.Chunk.TableRows = nil
+		if first != nil && last != nil && total != nil {
+			candidate.Chunk.TableRows = &domain.TableRows{First: *first, Last: *last, Total: *total}
+		}
 		candidate.FileName = ""
 		if fileName != nil {
 			candidate.FileName = *fileName

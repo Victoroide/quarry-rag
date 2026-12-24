@@ -82,8 +82,12 @@ func (c documentLister) WithDocumentExtraction() domain.DocumentLister {
 	return c
 }
 
-func (c documentLister) columns() string {
-	columns := summaryColumns
+func (c documentLister) columns(ctx context.Context, source evidenceQueryer) (string, error) {
+	rights, err := c.pool.tableRowRights(ctx, source)
+	if err != nil {
+		return "", err
+	}
+	columns := summaryColumns + `, ` + rights.documentRowsColumn(`table_rows`)
 	if c.includeIncarnation {
 		columns += `, COALESCE(incarnation,id)::text`
 	}
@@ -93,13 +97,13 @@ func (c documentLister) columns() string {
 	if c.includeExtraction {
 		columns += `, extraction_version`
 	}
-	return columns
+	return columns, nil
 }
 
 // scanDocumentSummary reads a row of columns(), followed by the attempts of the job when the query joined them.
 func (c documentLister) scanDocumentSummary(row pgx.Row, withIngestion bool) (*domain.DocumentSummary, error) {
 	var doc domain.DocumentSummary
-	dest := []any{&doc.ID, &doc.DocType, &doc.Collection, &doc.S3Key, &doc.Status, &doc.ChunkCount, &doc.FileName, &doc.FileType, &doc.CreatedAt, &doc.UpdatedAt, &doc.CompletedAt, &doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage}
+	dest := []any{&doc.ID, &doc.DocType, &doc.Collection, &doc.S3Key, &doc.Status, &doc.ChunkCount, &doc.FileName, &doc.FileType, &doc.CreatedAt, &doc.UpdatedAt, &doc.CompletedAt, &doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage, &doc.TableRows}
 	if c.includeIncarnation {
 		dest = append(dest, &doc.Incarnation)
 	}
@@ -149,7 +153,11 @@ func (c documentLister) StreamDocuments(ctx context.Context, visit func(domain.D
 }
 
 func (c documentLister) StreamDocumentsInCollection(ctx context.Context, collection string, visit func(domain.DocumentSummary) error) error {
-	query := `SELECT ` + c.columns() + ` FROM documents WHERE status <> 'deleting'`
+	columns, err := c.columns(ctx, c.pool)
+	if err != nil {
+		return err
+	}
+	query := `SELECT ` + columns + ` FROM documents WHERE status <> 'deleting'`
 	args := []any{}
 	if collection != "" {
 		query += ` AND collection = $1`
@@ -192,7 +200,11 @@ func (c documentLister) ListDocumentsPage(ctx context.Context, after string, lim
 // ListDocumentsPageInCollection ends a metadata page early once its metadata
 // text reaches metadataPageBytes.
 func (c documentLister) ListDocumentsPageInCollection(ctx context.Context, after string, limit int, collection string) ([]domain.DocumentSummary, error) {
-	query := `SELECT ` + c.columns() + ` FROM documents WHERE status <> 'deleting' AND ($1::text = '' OR id > NULLIF($1::text, '')::uuid)`
+	columns, err := c.columns(ctx, c.pool)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT ` + columns + ` FROM documents WHERE status <> 'deleting' AND ($1::text = '' OR id > NULLIF($1::text, '')::uuid)`
 	args := []any{after, limit}
 	if collection != "" {
 		query += ` AND collection = $3`
@@ -234,7 +246,11 @@ func (c *Client) GetDocumentSummary(ctx context.Context, id domain.DocumentID) (
 }
 
 func (c documentLister) GetDocumentSummary(ctx context.Context, id domain.DocumentID) (*domain.DocumentSummary, error) {
-	doc, err := c.scanDocumentSummary(c.pool.QueryRow(ctx, `SELECT `+c.columns()+ingestionColumns+` FROM documents`+ingestionJoin+` WHERE id = $1 AND status <> 'deleting'`, string(id)), true)
+	columns, err := c.columns(ctx, c.pool)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := c.scanDocumentSummary(c.pool.QueryRow(ctx, `SELECT `+columns+ingestionColumns+` FROM documents`+ingestionJoin+` WHERE id = $1 AND status <> 'deleting'`, string(id)), true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -289,7 +305,11 @@ func (c *Client) listScopedDocumentsPage(ctx context.Context, principal domain.P
 	if after != "" {
 		cursor = after
 	}
-	rows, err := tx.Query(ctx, `SELECT `+scopedSummaryColumns(includeExtraction)+`
+	rights, err := c.Pool.tableRowRights(ctx, tx)
+	if err != nil {
+		return domain.ScopedDocumentPage{}, err
+	}
+	rows, err := tx.Query(ctx, `SELECT `+scopedSummaryColumns(rights, includeExtraction)+`
 		FROM grant_catalog_list_documents($1::uuid,$2::uuid,$3::uuid,$4,$5,$6) listed`,
 		principal.TenantID, principal.ID, cursor, limit, collection, includeIncarnation)
 	if err != nil {
@@ -330,7 +350,11 @@ func (c *Client) getScopedDocumentSummary(ctx context.Context, principal domain.
 	if !state.Active {
 		return domain.ScopedDocumentSummary{Active: false, Revision: state.Revision, CatalogRevision: state.CatalogRevision}, nil
 	}
-	row := tx.QueryRow(ctx, `SELECT `+scopedSummaryColumns(includeExtraction)+`
+	rights, err := c.Pool.tableRowRights(ctx, tx)
+	if err != nil {
+		return domain.ScopedDocumentSummary{}, err
+	}
+	row := tx.QueryRow(ctx, `SELECT `+scopedSummaryColumns(rights, includeExtraction)+`
 		FROM grant_catalog_get_document($1::uuid,$2::uuid,$3::uuid,$4) listed`,
 		principal.TenantID, principal.ID, string(id), includeIncarnation)
 	doc, err := c.scanScopedDocumentSummary(row, includeIncarnation, includeExtraction)
@@ -377,9 +401,10 @@ func readScopedPolicyState(ctx context.Context, db interface {
 
 // scopedSummaryColumns selects the columns of the owner-defined inventory
 // functions, and the extraction version of the documents they return.
-func scopedSummaryColumns(includeExtraction bool) string {
+func scopedSummaryColumns(rights rowRights, includeExtraction bool) string {
 	columns := `id, doc_type, collection, status, chunk_count, file_name, file_type,
-		created_at, updated_at, completed_at, last_error, index_visibility, index_visibility_observed_at, pdf_coverage, incarnation`
+		created_at, updated_at, completed_at, last_error, index_visibility, index_visibility_observed_at, pdf_coverage, incarnation, ` +
+		rights.documentRowsColumn(`(SELECT d.table_rows FROM documents d WHERE d.id=listed.id::uuid)`)
 	if includeExtraction {
 		columns += `, (SELECT d.extraction_version FROM documents d WHERE d.id=listed.id::uuid)`
 	}
@@ -392,7 +417,7 @@ func (c *Client) scanScopedDocumentSummary(row pgx.Row, includeIncarnation, incl
 	dest := []any{
 		&doc.ID, &doc.DocType, &doc.Collection, &doc.Status, &doc.ChunkCount,
 		&doc.FileName, &doc.FileType, &doc.CreatedAt, &doc.UpdatedAt, &doc.CompletedAt,
-		&doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage, &incarnation,
+		&doc.LastError, &doc.IndexVisibility, &doc.IndexVisibilityObservedAt, &doc.PDFCoverage, &incarnation, &doc.TableRows,
 	}
 	var version *int
 	if includeExtraction {

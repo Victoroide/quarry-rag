@@ -265,14 +265,14 @@ func (c *Client) PublishHostedExchange(ctx context.Context, e *HostedExchange, c
 	}
 	stamped := slices.ContainsFunc(chunks, func(chunk domain.Chunk) bool { return chunk.VectorIncarnation != "" })
 	// The claim is tested last, because the chunks can take a while.
-	tag, err := tx.Exec(ctx, `UPDATE documents SET chunk_count=$2,updated_at=statement_timestamp(),
+	tableRows, args := setTableRows(chunks, string(doc.ID), len(chunks), !doc.TextOutdated, c.extractionVersion(doc.FileType), string(observation.Visibility), observation.ObservedAt,
+		stamped, e.Version, doc.Form == TaggedVectors, e.hold.Seconds())
+	tag, err := tx.Exec(ctx, `UPDATE documents SET chunk_count=$2`+tableRows+`,updated_at=statement_timestamp(),
 			extraction_version=CASE WHEN $3 THEN $4 ELSE extraction_version END,
 			index_visibility=NULLIF($5,''),index_visibility_observed_at=$6,vector_incarnation_required=$7,
 			vector_attempt=CASE WHEN scoped_vectors THEN $8::uuid END,
 			vector_mutation_deletes=$9,vector_mutation_until=CASE WHEN $9 THEN clock_timestamp()+make_interval(secs=>$10) ELSE vector_mutation_until END
-		WHERE id=$1 AND (NOT $9 OR vector_mutation_claim=$8::uuid AND vector_mutation_until>clock_timestamp())`,
-		string(doc.ID), len(chunks), !doc.TextOutdated, c.extractionVersion(doc.FileType), string(observation.Visibility), observation.ObservedAt,
-		stamped, e.Version, doc.Form == TaggedVectors, e.hold.Seconds())
+		WHERE id=$1 AND (NOT $9 OR vector_mutation_claim=$8::uuid AND vector_mutation_until>clock_timestamp())`, args...)
 	if err != nil {
 		return false, fmt.Errorf("postgres: record exchanged chunks: %w", err)
 	}
