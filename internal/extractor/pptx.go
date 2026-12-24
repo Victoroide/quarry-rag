@@ -201,7 +201,7 @@ func understandsPPTXMarkup(namespace string) bool {
 		isDOCXOfficeNamespace(namespace) || namespace == wordprocessingml.Drawing2010
 }
 
-// officeFileType tells a presentation from a Word document by the root of the main part.
+// officeFileType tells presentations and workbooks from a Word document by the root of the main part.
 // A main part whose root cannot be read counts as Word, whose reader reports the error.
 func officeFileType(ctx context.Context, part *zip.File) FileType {
 	root, err := officeRoot(ctx, part)
@@ -210,6 +210,8 @@ func officeFileType(ctx context.Context, part *zip.File) FileType {
 		return FileTypeDOCX
 	case root.Local == "presentation" && isPresentationNamespace(root.Space):
 		return FileTypePPTX
+	case root.Local == "workbook" && isSpreadsheetNamespace(root.Space):
+		return FileTypeXLSX
 	}
 	return ""
 }

@@ -112,3 +112,12 @@ func ParseSheets(text string) ([]SheetTable, error) {
 	}
 	return tables, nil
 }
+
+// HiddenParts counts what a spreadsheet program does not show of a workbook at first. Hidden
+// sheets are left out. Hidden rows and columns are read, because a filter hides rows that
+// still count.
+type HiddenParts struct {
+	Sheets  int `json:"sheets"`
+	Rows    int `json:"rows"`    // Of the visible sheets, those with a value.
+	Columns int `json:"columns"` // Of the visible sheets, those with a value.
+}

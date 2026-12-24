@@ -60,6 +60,7 @@ type AcceptRequest struct {
 	EvaluationVectorIdentity string
 	PDFProfile               string
 	PDF                      *PDFExtraction
+	Hidden                   *HiddenParts // Of a workbook, for the answer to the upload. It is not stored.
 	LegacyParserFingerprint  string
 	LegacyOCRFingerprint     string
 	TryLegacyPDFText         bool

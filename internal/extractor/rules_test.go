@@ -53,6 +53,7 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 		})},
 		extractor.FileTypeDOC:  {},
 		extractor.FileTypePPTX: {"deck": rulesDeck(t), "slides": rulesSlides(t)},
+		extractor.FileTypeXLSX: {"book": rulesBook(t)},
 		extractor.FileTypeCSV: {
 			"semicolons": []byte("Article;;Net price;Net price;\r\nA17;\"brass | \"\"DN 50\"\"\r\nlong\";16,50;19,64;\r\n;;;;\r\nA18;---;;;\r\n"),
 			"wide":       []byte("sep=|\n" + strings.Repeat("Name of a column|", 80) + "last\n" + strings.Repeat("value|", 80) + strings.Repeat("a long cell ", 90)),
@@ -100,6 +101,20 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 			rulestest.Check(t, ft, outputs)
 		})
 	}
+}
+
+// rulesBook has titles, names in two rows, merged cells, several tables and a long row.
+func rulesBook(t *testing.T) []byte {
+	return testutil.XLSXBook{
+		Names: []string{"Info", "Schools"}, States: []string{"visible", "visible", "hidden"},
+		Sheets: []string{
+			testutil.XLSXRows([]string{"About this file"}, []string{"", "Open data"}),
+			testutil.XLSXRows([]string{"Schools by district"}, nil, []string{"District", "Schools", "", "Note"}, []string{"", "Classes", "Pupils", ""},
+				[]string{"North", "#12", "#271", strings.Repeat("a long note on this district ", 30)}, []string{"", "#16.499999999999996", "#8", "a | b"}, nil,
+				[]string{"Table 2"}, []string{"Day", "Share"}, []string{"#45352", "#0.125"}) + testutil.XLSXMerged("A3:A4", "B3:C3", "D3:D4", "A5:A6"),
+			testutil.XLSXRows([]string{"Old"}),
+		},
+	}.Data(t)
 }
 
 // rulesDeck has every kind of content that the reader of presentations writes.

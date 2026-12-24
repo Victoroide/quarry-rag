@@ -21,13 +21,17 @@ var (
 // extensionTypes holds the type that each extension of domain.UploadExtensions
 // stands for. A file with another extension is judged by its content alone.
 var extensionTypes = map[string]FileType{
-	".pdf": FileTypePDF, ".docx": FileTypeDOCX, ".doc": FileTypeDOC, ".pptx": FileTypePPTX,
+	".pdf": FileTypePDF, ".docx": FileTypeDOCX, ".doc": FileTypeDOC, ".pptx": FileTypePPTX, ".xlsx": FileTypeXLSX,
 	".txt": FileTypeText, ".md": FileTypeText, ".markdown": FileTypeText, ".html": FileTypeText, ".htm": FileTypeText,
 	".csv": FileTypeCSV, ".tsv": FileTypeCSV,
 }
 
-// otherPresentations are presentations of other kinds than .pptx, which the service refuses by name.
-var otherPresentations = map[string]struct{}{".pptm": {}, ".ppsx": {}, ".ppsm": {}, ".potx": {}, ".potm": {}}
+// otherOfficeFiles are presentations and workbooks of other kinds than .pptx and .xlsx, which
+// the service refuses by name.
+var otherOfficeFiles = map[string]struct{}{
+	".pptm": {}, ".ppsx": {}, ".ppsm": {}, ".potx": {}, ".potm": {},
+	".xlsm": {}, ".xlsb": {}, ".xltx": {}, ".xltm": {}, ".xlam": {},
+}
 
 // InvalidTextError reports a text file that has a byte which is not UTF-8, or not of
 // the encoding in which a page is read. It names
@@ -337,7 +341,7 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 	if sniffErr != nil {
 		return "", 0, textEncoding{}, sniffErr
 	}
-	if _, other := otherPresentations[ext]; other {
+	if _, other := otherOfficeFiles[ext]; other {
 		return "", 0, textEncoding{}, ErrUnsupportedType
 	}
 	extension := extensionTypes[ext]

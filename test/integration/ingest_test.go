@@ -386,7 +386,7 @@ func TestDetectFileTypeIntegration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, extractor.FileTypePDF, ft)
 
-	_, err = extractor.DetectFileType("data.xlsx")
+	_, err = extractor.DetectFileType("data.xls")
 	assert.Error(t, err)
 }
 

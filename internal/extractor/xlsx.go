@@ -1,8 +1,6 @@
 package extractor
 
 import (
-	"archive/zip"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/xml"
@@ -23,6 +21,8 @@ const (
 	maxSheetColumns = 1 << 14
 	// maxWorkbookSheets bounds the parts that one workbook opens.
 	maxWorkbookSheets = 1000
+	// maxWorkbookTables bounds the tables of all sheets. Each of them becomes at least one chunk.
+	maxWorkbookTables = 5000
 	// maxSheetNameBytes leaves room above the 31 characters that Excel allows.
 	maxSheetNameBytes = 255
 )
@@ -30,14 +30,7 @@ const (
 // workbook holds the cells of the visible sheets of a file.
 type workbook struct {
 	sheets []sheet
-	hidden hiddenParts
-}
-
-// hiddenParts counts what a program does not show at first. Hidden sheets are left out.
-// Hidden rows and columns are read, because a filter hides rows that still count.
-type hiddenParts struct {
-	sheets        int
-	rows, columns int // Those of the visible sheets that have a value.
+	hidden domain.HiddenParts
 }
 
 type sheet struct {
@@ -67,15 +60,21 @@ func (e *xlsxExtractor) Type() FileType { return FileTypeXLSX }
 
 // Extract returns the tables of all visible sheets as the text of domain.FormatSheets.
 func (e *xlsxExtractor) Extract(ctx context.Context, r io.Reader) (string, error) {
+	text, _, err := ExtractWorkbook(ctx, r)
+	return text, err
+}
+
+// ExtractWorkbook is Extract with the count of what the workbook hides.
+func ExtractWorkbook(ctx context.Context, r io.Reader) (string, domain.HiddenParts, error) {
 	data, err := readSource(ctx, r)
 	if err != nil {
-		return "", fmt.Errorf("extractor: xlsx: read: %w", err)
+		return "", domain.HiddenParts{}, fmt.Errorf("extractor: xlsx: read: %w", err)
 	}
-	text, _, err := workbookText(ctx, data, domain.MaxContentBytes)
+	text, book, err := workbookText(ctx, data, domain.MaxContentBytes)
 	if err != nil {
-		return "", fmt.Errorf("extractor: xlsx: %w", err)
+		return "", domain.HiddenParts{}, fmt.Errorf("extractor: xlsx: %w", err)
 	}
-	return text, nil
+	return text, book.hidden, nil
 }
 
 func workbookText(ctx context.Context, data []byte, limit int) (string, *workbook, error) {
@@ -83,7 +82,7 @@ func workbookText(ctx context.Context, data []byte, limit int) (string, *workboo
 	if err != nil {
 		return "", nil, err
 	}
-	tables, err := book.tables(limit)
+	tables, err := book.tables(limit, maxWorkbookTables)
 	if err != nil {
 		return "", nil, err
 	}
@@ -118,7 +117,7 @@ type sheetEntry struct {
 // readWorkbook reads the stored values of a workbook. Formulas are not calculated: a cell
 // has the result that the program stored with it.
 func readWorkbook(ctx context.Context, data []byte, limit int) (*workbook, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	zr, err := openDOCXPackage(data)
 	if err != nil {
 		return nil, fmt.Errorf("open zip: %w", err)
 	}
@@ -146,7 +145,7 @@ func (r *workbookReader) read(ctx context.Context) error {
 	if err := r.styles(ctx, main, rels); err != nil {
 		return err
 	}
-	read := make(map[string]bool, len(entries))
+	read, named := make(map[string]bool, len(entries)), make(map[string]bool, len(entries))
 	tab := 0 // The position among the sheets that a program shows.
 	for _, entry := range entries {
 		if !entry.hidden {
@@ -156,9 +155,13 @@ func (r *workbookReader) read(ctx context.Context) error {
 			continue // It has no cells.
 		}
 		if entry.hidden {
-			r.book.hidden.sheets++
+			r.book.hidden.Sheets++
 			continue
 		}
+		if named[entry.name] {
+			return &TableError{fmt.Sprintf("sheet %d has the name of another sheet; rename it", tab)}
+		}
+		named[entry.name] = true
 		name, err := rels.explicit(main, "worksheet", entry.id)
 		if err != nil {
 			return err
@@ -180,7 +183,7 @@ func (r *workbookReader) read(ctx context.Context) error {
 // entries returns the list of sheets in the order of their tabs.
 func (r *workbookReader) entries(ctx context.Context, main string) ([]sheetEntry, error) {
 	var entries []sheetEntry
-	err := r.readPart(ctx, main, "workbook", func(token xml.Token, depth int) error {
+	err := r.readPart(ctx, main, theWorkbook, "workbook", func(token xml.Token, depth int) error {
 		element, ok := token.(xml.StartElement)
 		if !ok || !isSpreadsheetNamespace(element.Name.Space) {
 			return nil
@@ -192,7 +195,7 @@ func (r *workbookReader) entries(ctx context.Context, main string) ([]sheetEntry
 			r.stale = xmlTrue(sheetAttr(element, "fullCalcOnLoad"))
 		case depth == 3 && element.Name.Local == "sheet":
 			if len(entries) == maxWorkbookSheets {
-				return &TableError{fmt.Sprintf("the workbook has more than %d sheets", maxWorkbookSheets)}
+				return &TableError{fmt.Sprintf("the workbook has more than %d sheets; divide it", maxWorkbookSheets)}
 			}
 			name, state := strings.Map(noControl, sheetAttr(element, "name")), sheetAttr(element, "state")
 			if len(name) > maxSheetNameBytes {
@@ -217,7 +220,7 @@ func (r *workbookReader) styles(ctx context.Context, main string, rels docxRelat
 	}
 	custom := make(map[string]numberFormat)
 	parent := ""
-	return r.readPart(ctx, name, "styleSheet", func(token xml.Token, depth int) error {
+	return r.readPart(ctx, name, theWorkbook, "styleSheet", func(token xml.Token, depth int) error {
 		element, ok := token.(xml.StartElement)
 		if !ok || !isSpreadsheetNamespace(element.Name.Space) {
 			return nil
@@ -250,7 +253,7 @@ func (r *workbookReader) sharedStrings(ctx context.Context, main string, rels do
 		return err
 	}
 	var item richText
-	return r.readPart(ctx, name, "sst", func(token xml.Token, depth int) error {
+	return r.readPart(ctx, name, theWorkbook, "sst", func(token xml.Token, depth int) error {
 		if element, ok := token.(xml.StartElement); ok && depth == 2 {
 			item = richText{depth: depth, skip: element.Name.Local != "si"}
 			return nil
@@ -269,22 +272,31 @@ func (r *workbookReader) sharedStrings(ctx context.Context, main string, rels do
 
 func (r *workbookReader) sheet(ctx context.Context, part, name string, position int) error {
 	visitor := sheetVisitor{reader: r, position: position, sheet: sheet{name: name}}
-	if err := r.readPart(ctx, part, "worksheet", visitor.visit); err != nil {
+	if err := r.readPart(ctx, part, fmt.Sprintf("sheet %d", position), "worksheet", visitor.visit); err != nil {
 		return err
 	}
 	r.book.sheets = append(r.book.sheets, visitor.sheet)
 	for _, column := range usedColumns(visitor.sheet.rows) {
 		if column < len(visitor.hidden) && visitor.hidden[column] {
-			r.book.hidden.columns++
+			r.book.hidden.Columns++
 		}
 	}
 	return nil
 }
 
-func (r *workbookReader) readPart(ctx context.Context, name, root string, visit func(xml.Token, int) error) error {
+// theWorkbook names in a refusal what is no sheet.
+const theWorkbook = "the workbook"
+
+// readPart reads one part of the file. A part that is too large is refused under the name that
+// a person knows, because many values or formats of empty cells are no damage.
+func (r *workbookReader) readPart(ctx context.Context, name, known, root string, visit func(xml.Token, int) error) error {
 	part, err := r.pkg.part(name)
 	if part == nil {
 		return cmp.Or(err, fmt.Errorf("missing part %q", name))
+	}
+	if part.UncompressedSize64 > min(maxDocumentXMLBytes, maxDOCXXMLWorkBytes-r.pkg.work) {
+		return &TableError{fmt.Sprintf("%s is too large: unpacked, a sheet or the list of texts can have %d MiB and the workbook %d MiB; divide it, or clear the formats of empty cells",
+			known, maxDocumentXMLBytes>>20, maxDOCXXMLWorkBytes>>20)}
 	}
 	markup := docxMarkup{visit: visit, understands: understandsXLSXMarkup}
 	return readDOCXPart(part, &r.pkg.work, maxDocumentXMLBytes, func(in io.Reader) error {
@@ -313,6 +325,12 @@ func noControl(r rune) rune {
 }
 
 func xmlTrue(value string) bool { return value == "1" || value == "true" }
+
+// isHidden reports whether a row or a column is marked as hidden, or has a height or width of 0.
+func isHidden(element xml.StartElement, sizeAttr string) bool {
+	size, err := strconv.ParseFloat(sheetAttr(element, sizeAttr), 64)
+	return xmlTrue(sheetAttr(element, "hidden")) || err == nil && size == 0
+}
 
 // richText joins the runs of a text and leaves out its phonetic reading.
 type richText struct {
@@ -411,7 +429,7 @@ func (v *sheetVisitor) start(element xml.StartElement, depth int) error {
 		if number > maxSheetRows {
 			return v.refuse(fmt.Sprintf("more than %d rows", maxSheetRows))
 		}
-		v.row, v.column, v.rowHides = sheetRow{number: number}, 0, xmlTrue(sheetAttr(element, "hidden"))
+		v.row, v.column, v.rowHides = sheetRow{number: number}, 0, isHidden(element, "ht")
 	case depth == 4 && name == "c":
 		return v.openCell(element)
 	case depth == 5 && (name == "v" || name == "is"):
@@ -438,7 +456,7 @@ func (v *sheetVisitor) addColumns(element xml.StartElement) {
 	if err != nil || errLast != nil || first < 1 {
 		return
 	}
-	hides := xmlTrue(sheetAttr(element, "hidden"))
+	hides := isHidden(element, "width")
 	for column := len(v.hidden); column <= min(last, maxSheetColumns); column++ {
 		v.hidden = append(v.hidden, hides && column >= first)
 	}
@@ -477,7 +495,7 @@ func (v *sheetVisitor) end(element xml.EndElement, depth int) error {
 		if len(v.row.cells) > 0 {
 			v.sheet.rows = append(v.sheet.rows, v.row)
 			if v.rowHides {
-				v.reader.book.hidden.rows++
+				v.reader.book.hidden.Rows++
 			}
 			v.row.cells = nil
 		}
