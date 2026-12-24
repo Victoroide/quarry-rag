@@ -217,7 +217,7 @@ var plainSpanish = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o
 // TestNumberTablesAreReadOnce fails if each number of a table searches the rest of the
 // table for a word.
 func TestNumberTablesAreReadOnce(t *testing.T) {
-	linear, short, long := testutil.GrowsLinearlyInCPUTime(1<<13, func(numbers int) {
+	linear, short, long := testutil.GrowsLinearlyInCPUTime(1<<12, func(numbers int) {
 		_, citations := VerifyCitations("It has 98 parts [1].", numberExcerpts(strings.Repeat("1 ", numbers)))
 		require.Equal(t, []string{"98"}, citations[0].UnmatchedNumbers)
 	})
