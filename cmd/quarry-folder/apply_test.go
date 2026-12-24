@@ -793,7 +793,11 @@ func TestApplyLooksAtTheFileBeforeEachDeletion(t *testing.T) {
 			return false
 		}
 		s.before = nil
-		writeFile(t, dir, "a.md", "old")
+		// The same size and the same time: only the content tells the files apart.
+		info, err := os.Stat(filepath.Join(dir, "a.md"))
+		require.NoError(t, err)
+		path := writeFile(t, dir, "a.md", "old")
+		require.NoError(t, os.Chtimes(path, time.Time{}, info.ModTime()))
 		s.lock.Unlock()
 		second = s.run(t, "apply", dir)
 		s.lock.Lock()
@@ -823,6 +827,15 @@ func TestChangedSince(t *testing.T) {
 	for _, key := range keys {
 		require.Empty(t, c.changedSince(root, key), key)
 	}
+	// The same size and the same time are not enough to call a file unchanged.
+	info, err := os.Stat(filepath.Join(dir, "folder.md", "b.md"))
+	require.NoError(t, err)
+	same := writeFile(t, dir, "folder.md/b.md", "TWO")
+	require.NoError(t, os.Chtimes(same, time.Time{}, info.ModTime()))
+	require.Equal(t, "the file changed before the deletion", c.changedSince(root, "folder.md/b.md"))
+	require.NoError(t, os.WriteFile(same, []byte("two"), 0o600))
+	require.NoError(t, os.Chtimes(same, time.Time{}, info.ModTime()))
+	require.Empty(t, c.changedSince(root, "folder.md/b.md"))
 	writeFile(t, dir, "a.md", "other")
 	writeFile(t, dir, "gone.md", "back")
 	require.NoError(t, os.RemoveAll(filepath.Join(dir, "folder.md")))
@@ -831,6 +844,22 @@ func TestChangedSince(t *testing.T) {
 	require.Equal(t, "the file came back before the deletion", c.changedSince(root, "gone.md"))
 	require.NoError(t, os.Remove(filepath.Join(dir, settingsName)))
 	require.Equal(t, "the folder could not be read before the deletion", c.changedSince(root, "away.md"))
+}
+
+// A file that cannot be read keeps its document, and the reason does not say
+// that the file changed.
+func TestChangedSinceNamesAFileThatCannotBeRead(t *testing.T) {
+	dir := preparedFolder(t)
+	path := writeFile(t, dir, "a.md", "one")
+	root := openFolder(t, dir)
+	c, err := readFolder(t.Context(), root, defaultMaxFileBytes, contents{})
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(path, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o600)) })
+	if _, err := root.ReadFile("a.md"); err == nil {
+		t.Skip("the system lets this user read every file")
+	}
+	require.Equal(t, "the file could not be read before the deletion", c.changedSince(root, "a.md"))
 }
 
 // The service leaves a document out of the listing as soon as its deletion has
