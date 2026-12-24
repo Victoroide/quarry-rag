@@ -382,12 +382,23 @@ Stop clients from sending options that the older release does not know. Then fol
 - **PDFs that wait for OCR**: complete or delete them before you start a release up to 0.5.0 without OCR.
 - **Activated checkpointed deletion**: it stays active. Every release since 0.3.0 respects it and answers a bare `DELETE` of a live document with `428`; see [Rollback after activation](#rollback-after-activation). Going back was not tested on an activated database.
 - **Switched index**: the older release starts only with the `VECTOR_GENERATION`, embedding settings and, with Pinecone, `PINECONE_INDEX_NAME` of the index in use. The old index lacks everything written since the switch; to use it again, [reindex back](#changing-models-or-vector-stores).
+- **Changed chunk, OCR or Word settings**: with a recorded vector profile, releases before 0.10.0 start only with the values that it names, also for `EMBEDDING_INPUT_PROFILE`. This query prints them in the [profile format](development.md#profile). Documents that were cut with other values stay usable.
+
+  ```sql
+  SELECT g.profile->>'extraction_chunk_version'
+  FROM vector_generations g JOIN vector_state s ON s.active_generation = g.name;
+  ```
 
 ### Documents stored before
 
 An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)). The new upload brings its own metadata, so first read the [stored metadata](api.md#document-metadata) if it was [changed](api.md#patch-documentsdoc_id) after the upload.
 
-A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. If you want the new size for them too, replace the documents whose [`created_at`](api.md#get-documents) is before the change. Once a [vector profile](development.md#vector-reindex-scriptsreindex) is recorded, by a reindex or an attestation, these settings are fixed: a server with other values does not start.
+A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. If you want the new size for them too, replace them:
+
+- **Which ones**: those whose [`completed_at`](api.md#get-documents) is before the time when the last server with the old size stopped. Until then an old server can still cut a new upload.
+- **How**: always send a new `document_id`. Without one, an upload of the same text returns the stored document and cuts nothing.
+
+The settings can also change after a [vector profile](development.md#vector-reindex-scriptsreindex) was recorded, by a reindex or an attestation. The same holds for `OCR_PROVIDER`, `DOC_STORIES`, `DOCX_STORIES`, `EXTRACTION_CHUNK_VERSION` and `EMBEDDING_INPUT_PROFILE`. The server logs the recorded and its own values at the start. A database login with restricted rights needs the [grant for the profile](grant-catalog.md#pgvector-and-generation-privileges).
 
 ## Document Extraction Processes
 
@@ -748,7 +759,7 @@ Vectors of two embedding models cannot be compared, even if they have the same l
 
 1. **Write the profile and run inventory.** Declare provider, model, exact revision, dimensions, `cosine` and the extraction and chunk version/settings that produced the stored chunks, then resolve every blocker. Advisory `documents.deleting_or_held` counts each existing document once if `deleting` or backed by a held/unfinalized receipt (and can overlap status totals); `open_deletions` counts all unfinalized receipts including absent documents, and the `open_deletion_ids` cap limits only the list. Document and receipt counts run in separate read-committed queries, so concurrent cleanup can commit between them.
 2. **Attest the source or prepare re-embedding.** The choice depends on whether you know what produced the legacy vectors:
-   - **Known profile**: Configure every legacy replica with it and run `-attest-source -apply`. Attestation waits for admitted transactions and rejects while running job attempts exist. Afterwards only replicas pinned to that profile can admit or claim work.
+   - **Known profile**: Configure every legacy replica with it and run `-attest-source -apply`. Attestation waits for admitted transactions and rejects while running job attempts exist. Afterwards a running replica with other settings can no longer admit or claim work. If only its text settings differ, a restart is enough.
    - **Unknown profile**: Skip attestation. Staging embeds every stored chunk again, so pass `-max-embed-calls`.
    - **Another embedding model**: Configure the new model for the commands from here on and leave the live servers and the names of the live index as they are ([settings per command](development.md#settings-per-command)). Pass `-max-embed-calls` whenever staging needs to compute vectors.
 3. **Stage vectors.** Run staging with `-apply` while serving continues, resuming bounded runs with the reported cursor until a run reports no `stopped`. Documents that arrive during a run are counted in `missing_documents`; the catch-up in step 5 stages them.
@@ -760,7 +771,7 @@ Vectors of two embedding models cannot be compared, even if they have the same l
    2. **Verify**: Verify with declared thresholds and `-apply` to record the result. For another embedding model or an unknown profile, add `-max-embed-calls`, at least as high as `-sample-size` ([why](development.md#verification)). If records are missing, invalid or different, `-apply` opens their documents for staging again (`reopened_documents`): stage from the beginning without `-after`, then verify again. Vectors that cannot be reused are embedded again. New Pinecone records become visible late, so verify without `-apply` first, which changes nothing.
    3. **Preview**: Run `make reindex ARGS="-activate -generation <name>"`. `ready: true` with `applied: false` means the advisory checks passed. Preview and apply report readiness blockers before scanning the corpus. Activation then proves the full corpus digest within `-max-documents` and confirms that the freeze and active generation still match.
    4. **Switch**: Rerun with `-apply`; the database checks again under lock. A confirmed switch reports `ready: true` and `applied: true` and leaves the freeze in force. Otherwise see [Activation blockers and lost responses](#activation-blockers-and-lost-responses).
-6. **Deploy replicas on the new generation.** Apply [serving grants](grant-catalog.md#database-roles) for the promoted table, then deploy every queue-sharing replica with `VECTOR_GENERATION` set to the new generation, matching embedding and extraction settings, and `PINECONE_INDEX_NAME` for Pinecone. Replicas on another generation or mismatched settings cannot start or write.
+6. **Deploy replicas on the new generation.** Apply [serving grants](grant-catalog.md#database-roles) for the promoted table, then deploy every queue-sharing replica with `VECTOR_GENERATION` set to the new generation, the embedding model, revision and dimensions of its profile, and `PINECONE_INDEX_NAME` for Pinecone. Replicas on another generation or with another model cannot start or write.
 7. **Thaw writers.** Resume writes with `-thaw -apply`.
 
 **Corpora already moved from PostgreSQL to Pinecone in grants mode**: Earlier releases answered queries over the moved documents without evidence, although verification had passed. Do not move them again. Deploy the current release on every replica and repeat a query as an owner: it finds the documents at once, with the same index and generation and without a command to run. A replica on the earlier release still finds nothing, so answers can differ until the rollout ends.

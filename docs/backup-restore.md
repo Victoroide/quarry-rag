@@ -11,7 +11,7 @@ PostgreSQL and the stored original files are the record. Back up both, together 
 | PostgreSQL database | Documents, chunk text, jobs, deletion receipts, grants, audit records, and the vectors with `VECTOR_STORE=postgres` | Everything; files alone carry no collection, metadata or grants |
 | PostgreSQL roles | Logins of the service and its operators | The restore stops at the first grant to a missing role |
 | Release | Version of the image and of the checkout | The database can be opened by a release that does not match it |
-| Settings and secrets | Environment variables, service tokens, embedding model, revision and chunk settings | The restored database refuses replicas with another vector store, index or recorded profile |
+| Settings and secrets | Environment variables, service tokens, embedding model, revision and chunk settings | The restored database refuses replicas with another vector store, index or embedding model |
 | Files that settings name | Listed below the table | A replica stops at its start, after the step from which the old database cannot be used |
 
 The files that settings name are `AUTHZ_JWKS_FILE`, `ROUTING_PROFILE_FILE`, `EMBEDDING_INPUT_PROFILE` with the tokenizer artifact that its profile names, `CITATION_SUPPORT_CALIBRATION_FILE` and `NO_EVIDENCE_CATALOG_FILE`, and the files that `DATABASE_URL` names with `sslrootcert`, `sslcert`, `sslkey` and `passfile`. Neither the database nor the bucket holds them. The drill under [Practise the Restore](#practise-the-restore) reads the `EMBEDDING_INPUT_PROFILE` file as `profile.json`. [Files that Settings Name](deployment.md#files-that-settings-name) shows how a container gets them.
