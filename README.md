@@ -193,7 +193,7 @@ The service reads configuration only from environment variables. [Configuration]
 | [API Reference](docs/api.md) | Route definitions, authentication headers, request and response structures, and HTTP status codes |
 | [OpenAPI Description](docs/openapi.yaml) | Machine-readable HTTP API contract |
 | [MCP Server](docs/mcp.md) | Local stdio command, HTTP endpoint, client setup, tools and Go client package |
-| [Folder Synchronization](docs/folder.md) | Local command that keeps the documents of a folder in step with its files |
+| [Folder Synchronization](docs/folder.md) | Local command that keeps the documents of a folder in step with its files, and copies a collection into another installation |
 | [Configuration](docs/configuration.md) | Environment variables, validation constraints, default parameters, and database schema migrations |
 | [Deployment](docs/deployment.md) | Container image build, non-root user execution, external service requirements, and token rotation |
 | [Backup and Restore](docs/backup-restore.md) | What to save, how to restore it, what is lost, and how to practise the restore safely |
