@@ -463,7 +463,7 @@ Database errors exit nonzero; S3 errors leave the upload pending. Rerun inventor
 
 ### Collection Metadata Backfill
 
-For documents ingested with a collection before collection filtering was available, label existing default-namespace vectors once after upgrading. Until then, collection-filtered queries omit them without error, while collection-filtered listings (which read PostgreSQL) include them. Pause ingestion and other index writers, then inspect the selected documents with a dry run before applying:
+For documents ingested with a collection before collection filtering was available, label existing default-namespace vectors once after upgrading. Until then, collection-filtered queries omit them without error, while collection-filtered listings (which read PostgreSQL) include them. The backfill needs `doc_id` filterable on an index with selective metadata indexing ([Metadata Indexing](deployment.md#metadata-indexing)). Pause ingestion and other index writers, then inspect the selected documents with a dry run before applying:
 
 ```sh
 make reconcile ARGS="-backfill-collections"
@@ -476,7 +476,7 @@ This mode skips orphan cleanup and walks documents with non-empty collections in
 
 ### Document Key Canonicalization
 
-External tools can write hosted vectors with non-canonical `doc_id` UUID spellings. Until rewritten, allowlisted queries, `DeleteByDocID`, `-backfill-collections` and `-backfill-scoped` miss them while collection-only queries still see them. Run this mode before `-backfill-collections` and `-backfill-scoped`:
+External tools can write hosted vectors with non-canonical `doc_id` UUID spellings. Until rewritten, allowlisted queries, `DeleteByDocID`, `-backfill-collections` and `-backfill-scoped` miss them while collection-only queries still see them. Run this mode before `-backfill-collections` and `-backfill-scoped`. It needs `doc_id` filterable on an index with selective metadata indexing ([Metadata Indexing](deployment.md#metadata-indexing)):
 
 ```sh
 make reconcile ARGS="-canonical-document-ids"
