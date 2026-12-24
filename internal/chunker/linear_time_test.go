@@ -15,7 +15,7 @@ func TestShownTextTakesLinearTime(t *testing.T) {
 	short, long := shownTexts(size), shownTexts(4*size)
 	for name := range short {
 		for _, page := range []string{"<!DOCTYPE html>", "<br>"} {
-			linear, once, four := testutil.GrowsLinearly(size, func(n int) {
+			linear, once, four := testutil.GrowsLinearlyInCPUTime(size, func(n int) {
 				text := short[name]
 				if n > size {
 					text = long[name]
