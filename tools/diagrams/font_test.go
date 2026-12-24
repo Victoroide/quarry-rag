@@ -4,7 +4,13 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
+	"strconv"
 	"testing"
+
+	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
 )
 
 func TestBundledFontIntegrity(t *testing.T) {
@@ -112,6 +118,62 @@ func TestHighlightContrast(t *testing.T) {
 		// The light highlight measures 1.175:1 against the node surface.
 		if (a+.05)/(b+.05) < 1.15 {
 			t.Errorf("%s highlight contrast %.3f", name, (a+.05)/(b+.05))
+		}
+	}
+}
+
+func TestGlyphShapesMatchTheFont(t *testing.T) {
+	f, err := loadFonts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := regexp.MustCompile(`[a-zA-Z]|-?\d+`)
+	pointsOf := map[string]int{"m": 1, "l": 1, "q": 2, "c": 3}
+	for _, bold := range []bool{false, true} {
+		for r := '!'; r <= '~'; r++ {
+			outline, _, err := f.glyph(bold, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf sfnt.Buffer
+			index, err := f.face(bold).GlyphIndex(&buf, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			segments, err := f.face(bold).LoadGlyph(&buf, index, fixed.I(1000), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []int
+			for _, s := range segments {
+				used := map[sfnt.SegmentOp]int{sfnt.SegmentOpMoveTo: 1, sfnt.SegmentOpLineTo: 1, sfnt.SegmentOpQuadTo: 2, sfnt.SegmentOpCubeTo: 3}[s.Op]
+				for _, a := range s.Args[:used] {
+					want = append(want, int(math.Round(float64(a.X)/64)), int(math.Round(float64(a.Y)/64)))
+				}
+			}
+			var got []int
+			x, y, command := 0, 0, ""
+			parts := tokens.FindAllString(outline, -1)
+			for len(parts) > 0 {
+				if n := parts[0][0]; n >= 'a' && n <= 'z' {
+					command, parts = parts[0], parts[1:]
+				}
+				count := pointsOf[command]
+				if count == 0 || len(parts) < 2*count {
+					t.Fatalf("shape of %q has an unknown command: %s", r, outline)
+				}
+				startX, startY := x, y
+				for range count {
+					dx, _ := strconv.Atoi(parts[0])
+					dy, _ := strconv.Atoi(parts[1])
+					parts = parts[2:]
+					x, y = startX+dx, startY+dy
+					got = append(got, x, y)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("shape of %q (bold %t) differs from the font:\n%v\n%v", r, bold, got, want)
+			}
 		}
 	}
 }

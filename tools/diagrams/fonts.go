@@ -4,6 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"golang.org/x/image/font"
@@ -90,20 +91,33 @@ func (f *fontSet) glyph(bold bool, r rune) (outline string, advanceWidth float64
 	if err != nil {
 		return "", 0, err
 	}
+	// Points relative to the last one draw the same shape as absolute points in fewer bytes.
 	var d strings.Builder
-	p := func(v fixed.Point26_6) string {
-		return number(math.Round(float64(v.X)/64)) + " " + number(math.Round(float64(v.Y)/64))
+	var lastX, lastY int
+	write := func(command string, points ...fixed.Point26_6) {
+		d.WriteString(command)
+		var x, y int
+		for i, v := range points {
+			x, y = int(math.Round(float64(v.X)/64)), int(math.Round(float64(v.Y)/64))
+			for j, n := range []int{x - lastX, y - lastY} {
+				if n >= 0 && i+j > 0 {
+					d.WriteByte(' ')
+				}
+				d.WriteString(strconv.Itoa(n))
+			}
+		}
+		lastX, lastY = x, y
 	}
 	for _, s := range segments {
 		switch s.Op {
 		case sfnt.SegmentOpMoveTo:
-			d.WriteString("M" + p(s.Args[0]))
+			write("m", s.Args[0])
 		case sfnt.SegmentOpLineTo:
-			d.WriteString("L" + p(s.Args[0]))
+			write("l", s.Args[0])
 		case sfnt.SegmentOpQuadTo:
-			d.WriteString("Q" + p(s.Args[0]) + " " + p(s.Args[1]))
+			write("q", s.Args[0], s.Args[1])
 		case sfnt.SegmentOpCubeTo:
-			d.WriteString("C" + p(s.Args[0]) + " " + p(s.Args[1]) + " " + p(s.Args[2]))
+			write("c", s.Args[0], s.Args[1], s.Args[2])
 		}
 	}
 	advance, err := face.GlyphAdvance(&buf, g, fixed.I(1000), font.HintingNone)
