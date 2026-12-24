@@ -6,8 +6,12 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,7 +56,7 @@ func addEveryKind(idx *recheckIndex) {
 func TestReconcileSelectsVectorsOfAReplacedDocument(t *testing.T) {
 	pg := completedAttempt(t, currentIncarnation, publishedAttempt)
 	lookup := func(ctx context.Context, ids []string) (map[string]documentState, error) {
-		return lookupDocuments(ctx, pg, ids)
+		return lookupDocuments(ctx, pg, ids, true)
 	}
 	every := &recheckIndex{}
 	addEveryKind(every)
@@ -66,7 +70,11 @@ func TestReconcileSelectsVectorsOfAReplacedDocument(t *testing.T) {
 		{"completed without tagged vectors", `UPDATE documents SET scoped_vectors = FALSE, vector_attempt = NULL`, replaced},
 		{"completed with an unknown attempt", `UPDATE documents SET vector_attempt = NULL`, replaced},
 		{"pending vector change", `UPDATE documents SET vector_mutation_pending = TRUE`, nil},
+		{"running vector change", `UPDATE documents SET vector_mutation_pending = TRUE, vector_mutation_until = clock_timestamp() + interval '1 minute'`, nil},
+		{"interrupted vector change", `UPDATE documents SET vector_mutation_pending = TRUE, vector_mutation_until = clock_timestamp()`,
+			append([]string{"earlier attempt"}, replaced...)},
 		{"processing", `UPDATE documents SET status = 'processing'`, nil},
+		{"processing after an interrupted request", `UPDATE documents SET status = 'processing', vector_mutation_pending = TRUE, vector_mutation_until = clock_timestamp()`, nil},
 		{"deleting", `UPDATE documents SET status = 'deleting'`, nil},
 		{"failed", `UPDATE documents SET status = 'failed'`, vectorIDs(every.refs)},
 		{"completed with a job", `INSERT INTO ingest_jobs(document_id) SELECT id FROM documents`, nil},
@@ -95,6 +103,115 @@ func TestReconcileSelectsVectorsOfAReplacedDocument(t *testing.T) {
 			require.Equal(t, tc.want, idx.deleted)
 		})
 	}
+}
+
+// TestReconcileWaitsForAPublication holds back the commit of a vector change until its claim has ended. The vectors of
+// the change look abandoned until then, and they are the published ones afterwards.
+func TestReconcileWaitsForAPublication(t *testing.T) {
+	pg := completedAttempt(t, currentIncarnation, publishedAttempt)
+	ctx := t.Context()
+	const next = "00000000-0000-4000-8000-0000000000e1"
+	_, err := pg.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_pending = TRUE, vector_mutation_claim = '`+next+`', vector_mutation_until = clock_timestamp()`)
+	require.NoError(t, err)
+	change, err := pg.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = change.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = change.Exec(ctx, `UPDATE documents SET vector_attempt = '`+next+`', vector_mutation_until = clock_timestamp() + interval '1 minute'`)
+	require.NoError(t, err)
+
+	idx := &recheckIndex{}
+	idx.add("new", map[string]string{"doc_id": storedID, domain.VectorRevisionKey: currentIncarnation, domain.VectorAttemptKey: next})
+	opts := options{Apply: true, Limit: 100, Page: 10}
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := reconcile(ctx, idx, nil, idx.deleteNamespace, lookupFor(pg, opts), withoutPause, opts, &bytes.Buffer{})
+		done <- runErr
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		queryErr := pg.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting)
+		return waiting || queryErr != nil || len(done) > 0
+	}, 4*time.Second, 5*time.Millisecond)
+	require.NoError(t, change.Commit(ctx))
+	require.NoError(t, <-done)
+	require.Empty(t, idx.deleted, "the vectors are the published ones")
+}
+
+// TestLookupNeedsOneConnection reads with the smallest pool, in which a read inside of another one waits for itself.
+func TestLookupNeedsOneConnection(t *testing.T) {
+	pg := completedAttempt(t, currentIncarnation, publishedAttempt)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	lookup := func(settle bool) map[string]documentState {
+		one, err := pgstore.NewClient(ctx, pg.Pool.Config().ConnString(), func(cfg *pgxpool.Config) { cfg.MaxConns = 1 })
+		require.NoError(t, err)
+		defer func() { require.NoError(t, one.Close(context.WithoutCancel(ctx))) }()
+		states, err := lookupDocuments(ctx, one, []string{storedID}, settle)
+		require.NoError(t, err)
+		return states
+	}
+	_, err := pg.Pool.Exec(ctx, `UPDATE documents SET vector_mutation_pending = TRUE, vector_mutation_until = clock_timestamp()`)
+	require.NoError(t, err)
+	want := documentState{Status: "completed", PublishedIncarnation: currentIncarnation, PublishedAttempt: publishedAttempt}
+	require.Equal(t, want, lookup(false)[storedID])
+	require.Equal(t, want, lookup(true)[storedID])
+
+	_, err = pg.Pool.Exec(ctx, `ALTER TABLE hosted_vector_revisions RENAME TO moved_revisions`)
+	require.NoError(t, err)
+	require.Equal(t, documentState{Status: "completed"}, lookup(true)[storedID], "a database that predates the table")
+}
+
+// publishBetween publishes a revision after the documents are read and before the revisions in work are.
+type publishBetween struct{ publish func() }
+
+func (p *publishBetween) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if p.publish != nil && strings.Contains(data.SQL, "FROM hosted_vector_manifests") {
+		publish := p.publish
+		p.publish = nil
+		publish()
+	}
+	return ctx
+}
+
+func (*publishBetween) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestReconcileKeepsARevisionThatIsPublishedMeanwhile(t *testing.T) {
+	pg := completedAttempt(t, currentIncarnation, publishedAttempt)
+	ctx := t.Context()
+	run := func(statement string) {
+		t.Helper()
+		_, err := pg.Pool.Exec(ctx, statement)
+		require.NoError(t, err)
+	}
+	run(`UPDATE documents SET scoped_vectors = FALSE, vector_attempt = NULL`)
+	run(`INSERT INTO hosted_vector_manifests(revision_id, document_id, incarnation, attempt, id_prefix, vector_ids, chunk_ids, state)
+		SELECT revision::uuid, id, incarnation, 1, 'prefix', ARRAY[]::text[], ARRAY[]::uuid[], state
+		FROM documents, (VALUES ('` + activeManifest + `', 'active'), ('` + otherManifest + `', 'writing')) m(revision, state)`)
+	run(`INSERT INTO hosted_vector_revisions(document_id, incarnation, active_revision_id) SELECT id, incarnation, '` + activeManifest + `' FROM documents`)
+	between := &publishBetween{publish: func() {
+		run(`UPDATE hosted_vector_manifests SET state = 'retired', retired_at = now() WHERE state = 'active';
+			INSERT INTO hosted_vector_cleanups(revision_id, document_id, incarnation, id_prefix, vector_ids)
+				SELECT revision_id, document_id, incarnation, id_prefix, vector_ids FROM hosted_vector_manifests WHERE state = 'retired';
+			UPDATE hosted_vector_manifests SET state = 'active' WHERE state = 'writing';
+			UPDATE hosted_vector_revisions SET active_revision_id = '` + otherManifest + `'`)
+	}}
+	reader, err := pgstore.NewClient(ctx, pg.Pool.Config().ConnString(), pgstore.WithQueryTracer(between))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close(context.WithoutCancel(ctx))) })
+
+	idx := &recheckIndex{}
+	idx.add("new", map[string]string{"doc_id": storedID, "revision_id": otherManifest})
+	lookup := func(ctx context.Context, ids []string) (map[string]documentState, error) {
+		return lookupDocuments(ctx, reader, ids, true)
+	}
+	refs := []vectorRef{{ID: "new", DocID: storedID, RevisionID: otherManifest}}
+	orphans, err := currentOrphans(ctx, lookup, refs, 10)
+	require.NoError(t, err)
+	require.Nil(t, between.publish, "the revision was published between the reads")
+	require.Empty(t, orphans)
+	orphans, err = currentOrphans(ctx, lookup, refs, 10)
+	require.NoError(t, err)
+	require.Empty(t, orphans)
 }
 
 // A replaced vector gets the same check directly before its deletion as every other one.

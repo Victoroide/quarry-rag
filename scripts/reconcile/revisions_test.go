@@ -15,10 +15,12 @@ import (
 
 // retiredStore holds one tombstone and applies the transitions a sweep makes.
 type retiredStore struct {
-	task      domain.VectorCleanupTask
-	claimErr  error
-	claimed   bool
-	drainSeen time.Duration
+	task          domain.VectorCleanupTask
+	claimErr      error
+	claimed       bool
+	drainSeen     time.Duration
+	abandonedAges []time.Duration
+	abandonedErr  error
 }
 
 func (*retiredStore) PersistVectorManifest(context.Context, domain.Job, domain.VectorManifest) error {
@@ -59,6 +61,13 @@ func (*retiredStore) CompleteVectorCleanup(context.Context, domain.VectorCleanup
 func (*retiredStore) ReleaseVectorCleanup(context.Context, domain.VectorCleanupTask) error {
 	return nil
 }
+func (s *retiredStore) RetireAbandonedManifests(_ context.Context, age time.Duration) (int64, error) {
+	s.abandonedAges = append(s.abandonedAges, age)
+	if s.claimed {
+		return 0, errors.New("the sweep began before the abandoned revisions were retired")
+	}
+	return 1, s.abandonedErr
+}
 func (s *retiredStore) ListPendingVectorCleanups(context.Context, int) ([]domain.VectorCleanupTask, error) {
 	return []domain.VectorCleanupTask{s.task}, nil
 }
@@ -91,6 +100,24 @@ func TestApplyReportsResidueAndStillScansLegacyOrphans(t *testing.T) {
 	require.Contains(t, result.Sample, "vector:legacy-orphan")
 	require.Contains(t, result.Sample, "retired:revision")
 	require.Equal(t, 45*time.Second, store.drainSeen, "the configured drain window reaches the claim")
+	require.Equal(t, []time.Duration{time.Hour}, store.abandonedAges)
+}
+
+func TestApplyRetiresAbandonedRevisionsFirst(t *testing.T) {
+	store := &retiredStore{abandonedErr: errors.New("retire unavailable")}
+	_, err := revisionRun(t.Context(), store, true)
+	require.ErrorContains(t, err, "retire unavailable")
+	require.False(t, store.claimed)
+
+	store = &retiredStore{abandonedErr: &pgconn.PgError{Code: "42P01"}, claimErr: &pgconn.PgError{Code: "42P01"}}
+	result, err := revisionRun(t.Context(), store, true)
+	require.NoError(t, err, "a database that predates the tables has nothing to retire")
+	require.Equal(t, 1, result.OrphanVectors)
+
+	store = &retiredStore{}
+	_, err = revisionRun(t.Context(), store, false)
+	require.NoError(t, err)
+	require.Empty(t, store.abandonedAges, "a dry run changes nothing")
 }
 
 func TestApplyStopsOnlyOnAFailureThatAbortsTheSweep(t *testing.T) {

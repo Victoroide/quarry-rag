@@ -50,7 +50,7 @@ func TestDocumentLookupPreservesRetryJobs(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pg.Pool.Exec(t.Context(), `INSERT INTO ingest_jobs(document_id) VALUES ($1)`, storedID)
 	require.NoError(t, err)
-	states, err := lookupDocuments(t.Context(), pg, []string{storedID, missingID, "invalid", "00000000-0000-4000-8000-000000000099"})
+	states, err := lookupDocuments(t.Context(), pg, []string{storedID, missingID, "invalid", "00000000-0000-4000-8000-000000000099"}, false)
 	require.NoError(t, err)
 	require.Equal(t, map[string]documentState{storedID: {Status: "failed", HasJob: true}, missingID: {Status: "failed"}}, states)
 	require.Equal(t, []string{"terminal"}, selectOrphanVectors([]vectorRef{{ID: "retry", DocID: storedID}, {ID: "terminal", DocID: missingID}}, states, 100))
@@ -254,7 +254,7 @@ func TestLookupDocumentsIncludesManifestedRevisions(t *testing.T) {
 		trackedRev, storedID, domain.RevisionVectorPrefix(domain.DocumentID(storedID), trackedRev), domain.FormatRevisionVectorID(domain.DocumentID(storedID), trackedRev, 0))
 	require.NoError(t, err)
 
-	states, err := lookupDocuments(ctx, pg, []string{storedID})
+	states, err := lookupDocuments(ctx, pg, []string{storedID}, false)
 	require.NoError(t, err)
 	refs := []vectorRef{
 		{ID: storedID + "#" + activeRev + "#0", DocID: storedID, RevisionID: activeRev},

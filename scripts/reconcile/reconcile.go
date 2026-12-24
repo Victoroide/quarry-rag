@@ -39,7 +39,8 @@ type documentState struct {
 	PendingRevisions map[string]bool
 	TrackedRevisions map[string]bool
 	// PublishedIncarnation is the only one whose tagged vectors queries can use. It is
-	// empty unless the document is completed and has no pending vector change.
+	// empty unless the document is completed and no vector change is running. A change
+	// whose claim has ended was interrupted, and its vectors were never published.
 	PublishedIncarnation string
 	// PublishedAttempt names the attempt of that incarnation whose vectors queries use.
 	// It is empty when the attempt is not known.
@@ -402,7 +403,12 @@ func listUnsupported(err error) bool { return pcstore.ListingUnsupported(err) }
 type retiredRevisionStore interface {
 	domain.VectorManifestStore
 	ListPendingVectorCleanups(ctx context.Context, limit int) ([]domain.VectorCleanupTask, error)
+	RetireAbandonedManifests(ctx context.Context, age time.Duration) (int64, error)
 }
+
+// abandonedAge is far above the time that the vectors of one document need between
+// the record of their revision and its activation.
+const abandonedAge = time.Hour
 
 // sweepSettings carries the deployment values that shape a retired-revision sweep.
 type sweepSettings struct {
@@ -419,6 +425,9 @@ func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker
 	writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, opts options, settings sweepSettings, warnings io.Writer) (report, error) {
 	var swept worker.SweepReport
 	if opts.Apply {
+		if _, err := store.RetireAbandonedManifests(ctx, abandonedAge); err != nil && !isUndefinedTable(err) {
+			return report{Sample: []string{}}, err
+		}
 		sweeper := worker.NewSweeper(store, checker, worker.SweepOptions{
 			Owner:            "reconcile-cli",
 			Lease:            2 * time.Minute,
