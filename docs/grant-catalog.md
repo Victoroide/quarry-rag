@@ -176,6 +176,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.hosted_vector_manifests,
   public.hosted_vector_revisions, public.hosted_vector_cleanups TO quarry_service;
 ```
 
+Apply the next block only for replicas with `OCR_PROVIDER=tika`, which keep the files of waiting scans in PostgreSQL. A replica without these rights does not start with that setting.
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.waiting_scans TO quarry_service;
+GRANT SELECT, DELETE ON public.removed_scans TO quarry_service;
+```
+
 ### Pgvector and generation privileges
 
 Preinstall `pgvector` as a database administrator or run as an owner with extension privileges, and make the extension schema visible to the owner and serving logins. Pass the vector size when preparing the table and indexes. It must be the `EMBEDDING_DIMENSIONS` of the server, which defaults to `1024`; a server with another value does not start and names both sizes.

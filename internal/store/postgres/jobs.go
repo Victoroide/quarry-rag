@@ -310,6 +310,11 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 		result.Outcome = domain.AcceptQueueFull
 		return result, nil
 	}
+	outcome, takesScan, err := admitScan(ctx, tx, req, id)
+	if err != nil || outcome != domain.AcceptAccepted {
+		result.Outcome = outcome
+		return result, err
+	}
 	if id != "" {
 		if reopenPDF {
 			if requeueErr := requeuePDF(ctx, tx, id, pdfProfile, rotateWindow); requeueErr != nil {
@@ -329,6 +334,12 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO ingest_jobs(document_id,pdf_required) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, pdfProfile == domain.LayoutPDFProfile); err != nil {
 				return result, err
+			}
+		}
+		if takesScan {
+			if linked, linkErr := linkScan(ctx, tx, *req.Scan, id); linkErr != nil || !linked {
+				result.Outcome = domain.AcceptUploadExpired
+				return result, linkErr
 			}
 		}
 		result.Outcome = domain.AcceptRequeued
@@ -418,6 +429,12 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 	}
 	if err != nil {
 		return result, err
+	}
+	if takesScan {
+		if linked, linkErr := linkScan(ctx, tx, *req.Scan, string(req.Document.ID)); linkErr != nil || !linked {
+			result.Outcome = domain.AcceptUploadExpired
+			return result, linkErr
+		}
 	}
 	if owned {
 		bound, bindErr := bindAcceptedDocument(ctx, tx, req, req.CallerSupplied)
@@ -511,7 +528,9 @@ const claimTenants = `
 			WHERE r.state='running' AND r.lease_until>clock_timestamp() GROUP BY 1) running ON running.id=tenant.id`
 
 // claimTenantOrder puts the tenants with the fewest running documents first, in a random order for each claim.
-const claimTenantOrder = `COALESCE(running.jobs,0),md5(tenant.id||(SELECT random())::text),`
+const claimTenantOrder = `COALESCE(running.jobs,0),md5(tenant.id||(SELECT random())::text),` + claimAgeOrder
+
+const claimAgeOrder = `ready.next_attempt_at,ready.created_at`
 
 // claimProfileRule selects the jobs that a worker can run. The arguments are SQL conditions that
 // tell whether it detects text in whole documents, detects text on the pages of mixed PDFs, and
@@ -547,7 +566,7 @@ var claimAfterHeadStart = fmt.Sprintf(`(candidate.scoped_vectors
 // prior is the job as it was before the claim, because the statement does not see its own update. A
 // job that was running then had a lease that ended without a result. A waiting one still has the times of
 // its last change, and their difference is the wait that was chosen then.
-const claimJobSuffix = `ready.next_attempt_at,ready.created_at FOR UPDATE OF ready SKIP LOCKED LIMIT 1)
+const claimJobSuffix = ` FOR UPDATE OF ready SKIP LOCKED LIMIT 1)
 	RETURNING j.document_id,j.attempts,j.lease_token)
 	SELECT d.id::text,j.attempts,d.content,d.metadata,d.file_name,d.file_type,d.s3_key,d.doc_type,d.fingerprint,d.collection,
 		d.text_source,COALESCE(d.incarnation,d.id)::text,j.lease_token::text,d.scoped_vectors,p.profile,p.coverage,p.manifest,p.page_results,
@@ -574,24 +593,48 @@ func claimScopeGuard(scope domain.ClaimScope) string {
 	allowed := fmt.Sprintf(`ready.created_at<=clock_timestamp()-make_interval(secs=>%f)`, scope.MinAge.Seconds())
 	switch {
 	case scope.Text && scope.Detection:
-		return ""
+		allowed = "TRUE"
 	case scope.Text:
 		allowed += ` OR NOT ` + needsDetection
 	case scope.Detection:
 		allowed += ` OR ` + needsDetection
 	}
-	return "(" + allowed + `)
+	kind := ""
+	switch scope.Kind {
+	case domain.ClaimScans:
+		kind = needsDetection + " AND "
+	case domain.ClaimTexts:
+		kind = "NOT " + needsDetection + " AND "
+	}
+	return kind + "(" + allowed + `)
 		AND `
 }
 
-func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart, byTenant bool, scope string) string {
+// claimRules are the parts of a claim that depend on its scope and on the settings of the client.
+type claimRules struct {
+	scope, readableScan, joins, order string
+}
+
+func (c *Client) claimRules(scope domain.ClaimScope) claimRules {
+	rules := claimRules{scope: claimScopeGuard(scope), readableScan: c.readableScan(), order: claimAgeOrder}
+	switch {
+	case scope.Kind == domain.ClaimScans && c.storedScans.Load():
+		rules.order = scanOrder
+	case c.configuredAuthzMode() == "grants":
+		rules.joins, rules.order = claimTenants, claimTenantOrder
+	}
+	return rules
+}
+
+func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool, rules claimRules) string {
 	// Before migration 040 no worker may claim a layout job. The condition still names $4,
 	// because every variant of the statement gets the same arguments.
 	layoutSet := ""
-	profileRule := claimProfileRule("$5", "$3", "$4 AND FALSE")
+	text := "($5 AND " + rules.readableScan + ")"
+	profileRule := claimProfileRule(text, "$3", "$4 AND FALSE")
 	if hasLayoutColumn {
 		layoutSet = claimJobSetLayout
-		profileRule = claimProfileRule("$5", "$3", "$4")
+		profileRule = claimProfileRule(text, "$3", "$4")
 	}
 	guard := claimBeforeFixturePredicate
 	if hasFixtureGuards {
@@ -600,13 +643,9 @@ func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart, byTenant bool,
 	if headStart {
 		guard = claimAfterHeadStart + guard
 	}
-	tenants, order := "", ""
-	if byTenant {
-		tenants, order = claimTenants, claimTenantOrder
-	}
-	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + tenants + `
-		WHERE ` + profileRule + claimReadySchedule + scope + guard + `
-		ORDER BY ` + order + claimJobSuffix
+	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + rules.joins + `
+		WHERE ` + profileRule + claimReadySchedule + rules.scope + guard + `
+		ORDER BY ` + rules.order + claimJobSuffix
 }
 
 // ClaimJob leases ordinary work on both current and pre-fixture schemas.
@@ -631,12 +670,12 @@ func (c *Client) ClaimPDFJobForFixtureStore(ctx context.Context, owner string, l
 
 // ClaimPDFProfilesForFixtureStore leases jobs matching the worker's OCR capabilities and fixture store binding.
 func (c *Client) ClaimPDFProfilesForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool) (*domain.Job, error) {
-	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity, "")
+	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity, domain.ClaimScope{Text: true, Detection: true})
 }
 
 // ClaimJobInScope is ClaimPDFProfilesForFixtureStore for the documents of scope.
 func (c *Client) ClaimJobInScope(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool, scope domain.ClaimScope) (*domain.Job, error) {
-	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity, claimScopeGuard(scope))
+	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity, scope)
 }
 
 // CountJobsWaitingForOCR counts the queued jobs that no worker runs at the moment and that a worker
@@ -646,7 +685,7 @@ func (c *Client) CountJobsWaitingForOCR(ctx context.Context, text, mixed, layout
 	var count int64
 	err := c.Pool.QueryRow(ctx, `SELECT count(*) FROM `+claimCandidates+`
 		WHERE (ready.state='pending' OR ready.lease_until<=clock_timestamp())
-		AND `+claimProfileRule("$1", "$2", "$3")+` IS NOT TRUE`, text, mixed, layout).Scan(&count)
+		AND `+claimProfileRule("($1 AND "+c.readableScan()+")", "$2", "$3")+` IS NOT TRUE`, text, mixed, layout).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("postgres: count jobs waiting for OCR: %w", err)
 	}
@@ -665,11 +704,10 @@ func (c *Client) isLayoutClaimColumnMissing(ctx context.Context) (bool, error) {
 	return false, fmt.Errorf("postgres: check layout claim column: %w", err)
 }
 
-func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity, scope string) (*domain.Job, error) {
+func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity string, scope domain.ClaimScope) (*domain.Job, error) {
 	// Vectors in PostgreSQL have no manifests, so no other worker could publish the document.
-	headStart := !c.hostedManifests.Load() && c.vectorDimensions.Load() == 0
-	byTenant := c.configuredAuthzMode() == "grants"
-	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+	headStart, rules := !c.hostedManifests.Load() && c.vectorDimensions.Load() == 0, c.claimRules(scope)
+	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart, rules), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 	if err == nil {
 		return job, nil
 	}
@@ -684,14 +722,14 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			return nil, err
 		}
 		hasLayoutCol = false
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart, rules), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 		if err == nil {
 			return job, nil
 		}
 	}
 	if errors.As(err, &pgErr) && pgErr.Code == "42883" {
 		// Before the fixture migration, only claim while the reservation table is absent.
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart, rules), owner, lease.Seconds(), mixed, layout, text)
 		if err != nil && hasLayoutCol && errors.As(err, &pgErr) && pgErr.Code == "42703" {
 			missing, checkErr := c.isLayoutClaimColumnMissing(ctx)
 			if checkErr != nil {
@@ -700,7 +738,7 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			if !missing {
 				return nil, err
 			}
-			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart, byTenant, scope), owner, lease.Seconds(), mixed, layout, text)
+			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart, rules), owner, lease.Seconds(), mixed, layout, text)
 		}
 	}
 	return job, err

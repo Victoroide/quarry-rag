@@ -35,7 +35,7 @@ func TestMigrationOfTableRowsLetsOthersFinish(t *testing.T) {
 			require.NoError(t, tx.Commit(ctx))
 			require.NoError(t, <-migrated)
 			require.Nil(t, scanOne[*int](ctx, t, c, `SELECT max(table_rows) FROM documents`))
-			require.Equal(t, 57, scanOne[int](ctx, t, c, `SELECT max(version) FROM schema_migrations`))
+			require.Equal(t, 1, scanOne[int](ctx, t, c, `SELECT count(*) FROM schema_migrations WHERE version=57`))
 		})
 	}
 }

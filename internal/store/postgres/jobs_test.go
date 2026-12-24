@@ -292,6 +292,29 @@ func TestClaimSkipsLockedJobs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, second, job.Document.ID)
 }
+
+// A claim that a stop cuts is rolled back by PostgreSQL a moment later. Until then its job is locked.
+func TestJobOfACutClaimIsFreeAfterItsRollback(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t)
+	id := jobsAccept(t, c, "cut")
+	cut, err := c.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer rollbackIngestTx(t.Context(), cut)
+	_, err = cut.Exec(t.Context(), `UPDATE ingest_jobs SET state='running',lease_owner='cut',lease_token=gen_random_uuid(),
+		lease_until=clock_timestamp()+interval '1 minute',attempts=attempts+1 WHERE document_id=$1`, string(id))
+	require.NoError(t, err)
+	job, err := c.ClaimJob(t.Context(), "replacement", time.Minute, 5)
+	require.NoError(t, err)
+	require.Nil(t, job)
+
+	require.NoError(t, cut.Rollback(t.Context()))
+	job, err = c.ClaimJob(t.Context(), "replacement", time.Minute, 5)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, id, job.Document.ID)
+	require.Equal(t, 1, job.Attempts)
+}
 func TestExpiredLeaseIsReclaimed(t *testing.T) {
 	parallelDatabaseTest(t)
 	c := jobsDatabase(t)

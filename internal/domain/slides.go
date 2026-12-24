@@ -13,3 +13,12 @@ func SlideSections(text string) []LayoutSection {
 	}
 	return sections
 }
+
+// ScanSections returns the pages in the stored text of a scan, with their numbers. A text without page borders, such as
+// that of a single page or one from Amazon Textract, has none.
+func ScanSections(text string) []LayoutSection {
+	if !strings.Contains(text, SlideBreak) {
+		return nil
+	}
+	return SlideSections(text)
+}
