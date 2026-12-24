@@ -18,6 +18,7 @@ const (
 	FileTypePDF  FileType = "pdf"
 	FileTypeDOCX FileType = "docx"
 	FileTypeDOC  FileType = "doc"
+	FileTypePPTX FileType = "pptx"
 )
 
 // Extractor reads a file and returns its text content.
@@ -37,6 +38,8 @@ func DetectFileType(filename string) (FileType, error) {
 		return FileTypeDOCX, nil
 	case ".doc":
 		return FileTypeDOC, nil
+	case ".pptx":
+		return FileTypePPTX, nil
 	default:
 		return "", fmt.Errorf("extractor: unsupported file extension %q", ext)
 	}
@@ -62,6 +65,8 @@ func NewWithStories(ft FileType, doc DOCStories, docx DOCXStories) Extractor {
 		return NewDOCX(docx)
 	case FileTypeDOC:
 		return &docExtractor{stories: doc}
+	case FileTypePPTX:
+		return &pptxExtractor{}
 	case FileTypeText:
 		return &textExtractor{}
 	default:
@@ -80,6 +85,8 @@ func ContentTypeFromFileType(ft FileType) string {
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	case FileTypeDOC:
 		return "application/msword"
+	case FileTypePPTX:
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 	default:
 		return "application/octet-stream"
 	}

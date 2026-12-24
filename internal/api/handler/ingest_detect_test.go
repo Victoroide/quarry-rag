@@ -49,7 +49,7 @@ func detectionError(t *testing.T, rec *httptest.ResponseRecorder, status int, co
 }
 
 func TestExtensionContentMismatchIs415(t *testing.T) {
-	for _, filename := range []string{"report.docx", "report.doc", "report.txt"} {
+	for _, filename := range []string{"report.docx", "report.doc", "report.pptx", "report.txt"} {
 		t.Run(filename, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			IngestHandler(nil, nil, nil, 20<<20, WithExtractor(func(context.Context, extractor.FileType, []byte) (string, error) {

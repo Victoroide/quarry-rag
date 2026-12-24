@@ -164,6 +164,8 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 	case FileTypeDOCX:
 		request.DOCXStories = s.docxStories
 		request.DOCXDetectionWork = docxDetectionWork(ctx)
+	case FileTypePPTX:
+		request.DOCXDetectionWork = docxDetectionWork(ctx)
 	}
 	header, err := json.Marshal(request)
 	if err != nil {
@@ -262,7 +264,8 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		return writeChildResponse(stdout, "", errors.New("extractor: invalid DOC stories"))
 	}
 	if header.DOCXStories&^allDOCXStories != 0 || header.DOCXDetectionWork > maxDOCXRelationshipsBytes ||
-		(header.Type != FileTypeDOCX && (header.DOCXStories != 0 || header.DOCXDetectionWork != 0)) {
+		(header.Type != FileTypeDOCX && header.DOCXStories != 0) ||
+		(header.Type != FileTypeDOCX && header.Type != FileTypePPTX && header.DOCXDetectionWork != 0) {
 		return writeChildResponse(stdout, "", errors.New("extractor: invalid extraction header"))
 	}
 	debug.SetMaxStack(header.MaxStack)
@@ -274,7 +277,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	// Prefer terminating the parser if the kernel must reclaim memory.
 	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0o600)
 	hook := childHooks[header.Type]
-	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC {
+	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC && header.Type != FileTypePPTX {
 		return writeChildResponse(stdout, "", errors.New("extractor: unsupported file type"))
 	}
 	if header.PageAware && header.Type != FileTypePDF {
@@ -298,7 +301,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		text, undecodable, err = extractPDFText(ctx, bytes.NewReader(data))
 	default:
 		extractCtx := ctx
-		if header.Type == FileTypeDOCX {
+		if header.Type == FileTypeDOCX || header.Type == FileTypePPTX {
 			extractCtx = withDOCXDetectionWork(ctx, header.DOCXDetectionWork)
 		}
 		text, err = NewWithStories(header.Type, header.DOCStories, header.DOCXStories).Extract(extractCtx, bytes.NewReader(data))

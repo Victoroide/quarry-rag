@@ -59,7 +59,9 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 			}
 			main, err := docxRelatedMainPart(ctx, docxPart(zr, docxPackageRelationships), docxWork)
 			if err == nil && main != "" {
-				return FileTypeDOCX, nil
+				if ft := officeFileType(ctx, docxPart(zr, main)); ft != "" {
+					return ft, nil
+				}
 			}
 		}
 		return "", ErrUnsupportedType
@@ -308,6 +310,10 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 		extension = FileTypeDOCX
 	case ".doc":
 		extension = FileTypeDOC
+	case ".pptx":
+		extension = FileTypePPTX
+	case ".pptm", ".ppsx", ".ppsm", ".potx", ".potm":
+		return "", 0, textEncoding{}, ErrUnsupportedType // Presentations of other kinds.
 	case ".txt", ".md", ".markdown", ".html", ".htm":
 		extension = FileTypeText
 	}

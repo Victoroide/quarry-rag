@@ -25,6 +25,12 @@ var (
 	Compatibility = schemaURI(openXMLHost, "/markup-compatibility/2006")
 	WordShape     = schemaURI(microsoftHost, "/office/word/2010/wordprocessingShape")
 
+	Presentation       = schemaURI(openXMLHost, "/presentationml/2006/main")
+	StrictPresentation = schemaURI(strictHost, "/ooxml/presentationml/main")
+	Drawing            = schemaURI(openXMLHost, "/drawingml/2006/main")
+	StrictDrawing      = schemaURI(strictHost, "/ooxml/drawingml/main")
+	Drawing2010        = schemaURI(microsoftHost, "/office/drawing/2010/main")
+
 	XML   = schemaURI(xmlHost, "/XML/1998/namespace")
 	XMLNS = schemaURI(xmlHost, "/2000/xmlns/")
 )

@@ -112,7 +112,7 @@ func skipReason(name string, entry fs.DirEntry) string {
 		// A link can lead out of the folder or back into it.
 		return "a link or a special file"
 	}
-	if !slices.Contains([]string{".pdf", ".docx", ".doc", ".txt", ".md", ".markdown"}, strings.ToLower(path.Ext(base))) {
+	if !slices.Contains([]string{".pdf", ".docx", ".doc", ".pptx", ".txt", ".md", ".markdown"}, strings.ToLower(path.Ext(base))) {
 		return "not a supported type"
 	}
 	return ""

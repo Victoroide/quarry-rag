@@ -22,6 +22,7 @@ func TestDetectFileType(t *testing.T) {
 		{"pdf", "document.pdf", extractor.FileTypePDF, false},
 		{"docx", "guide.docx", extractor.FileTypeDOCX, false},
 		{"doc", "old.doc", extractor.FileTypeDOC, false},
+		{"pptx", "deck.pptx", extractor.FileTypePPTX, false},
 		{"txt unsupported", "data.txt", "", true},
 		{"no extension", "noext", "", true},
 		{"csv unsupported", "data.csv", "", true},

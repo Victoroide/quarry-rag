@@ -50,7 +50,8 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 					`<w:p><m:oMath><m:rad><m:deg/><m:e><m:r><m:t>x+1</m:t></m:r></m:e></m:rad><m:r><m:t>=</m:t></m:r><m:f><m:num><m:func><m:fName><m:r><m:t>sin</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func></m:num>`+
 					`<m:den><m:r><m:t>2a</m:t></m:r></m:den></m:f><m:r><m:t>y</m:t></m:r><m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>27</m:t></m:r></m:e></m:rad></m:oMath></w:p>`), " ", ` xmlns:m="`+wordprocessingml.Math+`" `, 1),
 		})},
-		extractor.FileTypeDOC: {},
+		extractor.FileTypeDOC:  {},
+		extractor.FileTypePPTX: {"deck": rulesDeck(t)},
 	}
 	testdata := os.DirFS("testdata")
 	for ft, pattern := range map[extractor.FileType][]string{
@@ -96,9 +97,28 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 	}
 }
 
+// rulesDeck has every kind of content that the reader of presentations writes.
+func rulesDeck(t *testing.T) []byte {
+	cell := func(text string) string {
+		return `<a:tc><a:txBody>` + testutil.PPTXParagraph(text) + `</a:txBody></a:tc>`
+	}
+	parts := testutil.PPTXDeck(
+		testutil.PPTXBox("Hidden cover"),
+		testutil.PPTXBox("Before the title")+testutil.PPTXTitle("Opening hours")+
+			`<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>`+cell("North")+cell("06:00")+`</a:tr><a:tr>`+cell("South")+cell("07:30")+`</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`+
+			testutil.PPTXShape(`type="ftr"`, testutil.PPTXParagraph("Footer")),
+		"",
+		testutil.PPTXShape("", `<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>up to 10</a:t></a:r><a:r><a:rPr baseline="30000"/><a:t>6</a:t></a:r><a:br/><a:r><a:t>cells</a:t></a:r></a:p>`+
+			`<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>the mean </a:t></a:r><a14:m><m:oMath><m:f><m:num><m:r><m:t>a+1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></a14:m></a:p>`),
+	)
+	testutil.HidePPTXSlide(parts, 1)
+	testutil.AddPPTXNotes(parts, 2, "Say that the gates open earlier in summer.")
+	return docxtest.Package(t, parts)
+}
+
 func TestRulesVersionOfOtherTypesIsThatOfText(t *testing.T) {
 	require.Equal(t, extractor.RulesVersion(extractor.FileTypeText), extractor.RulesVersion(""))
-	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC} {
+	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX} {
 		rules := extractor.CurrentRules(ft)
 		require.Equal(t, rules.Version, extractor.RulesVersion(ft), ft)
 		require.Positive(t, rules.Text, ft)

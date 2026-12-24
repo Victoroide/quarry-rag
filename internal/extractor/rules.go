@@ -27,6 +27,10 @@ var currentRules = map[FileType]Rules{
 	FileTypePDF:  {Version: 2, Text: 1},
 	FileTypeDOCX: {Version: 4, Text: 3},
 	FileTypeDOC:  {Version: 3, Text: 2},
+	// Presentations start above the number of text in the releases before them. Such a
+	// release counts one that it cuts as text and stores that number, so the document
+	// then counts as outdated.
+	FileTypePPTX: {Version: 3, Text: 3},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type

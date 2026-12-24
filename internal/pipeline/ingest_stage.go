@@ -65,7 +65,7 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	chunks := s.chunker
 	if ic.FileType != nil {
 		switch extractor.FileType(*ic.FileType) {
-		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC:
+		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX:
 			chunks = chunks.ForExtractedText()
 		}
 	}

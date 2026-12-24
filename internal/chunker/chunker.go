@@ -37,7 +37,7 @@ func NewChunker(chunkSize, overlap int) *Chunker {
 	}
 }
 
-// ForExtractedText returns a Chunker for text that was read from a Word or PDF file. The
+// ForExtractedText returns a Chunker for text that was read from a Word, PowerPoint or PDF file. The
 // extractor has numbered its lists and marked its tables. Tabs and tags in it are words
 // and layout of the document, so they tell of no table, list, equation or hidden element.
 func (c *Chunker) ForExtractedText() *Chunker {
