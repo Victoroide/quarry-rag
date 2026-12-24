@@ -66,7 +66,8 @@ type wordDoc struct {
 	texts                                 []string
 }
 
-// add stores a document with a chunk for each text and returns its ID.
+// add stores a document with a chunk for each text and returns its ID. The chunks have IDs of
+// 32 digits, as stored ones do. The last six count them, and find and query return these.
 func (w *wordCorpus) add(doc wordDoc) string {
 	w.t.Helper()
 	id := uuid.NewString()
@@ -76,7 +77,7 @@ func (w *wordCorpus) add(doc wordDoc) string {
 	chunks := make([]domain.Chunk, len(doc.texts))
 	for i, text := range doc.texts {
 		w.n++
-		chunks[i] = wordChunk(fmt.Sprintf("%06d", w.n), id, text)
+		chunks[i] = wordChunk(fmt.Sprintf("%032d", w.n), id, text)
 		chunks[i].Embedding = []float32{1, float32(w.n % 7), 0}
 		chunks[i].Metadata = map[string]any{"collection": doc.collection, "doc_type": doc.docType}
 	}
@@ -105,7 +106,7 @@ func (w *wordCorpus) query(q domain.WordQuery) (ids []string) {
 	}
 	require.Equal(w.t, want, status)
 	for _, hit := range hits {
-		ids = append(ids, string(hit.Chunk.ID))
+		ids = append(ids, string(hit.Chunk.ID)[26:])
 	}
 	return ids
 }
@@ -237,7 +238,7 @@ func TestWordsObeyTheConditionsOfASearch(t *testing.T) {
 			require.NoError(t, err)
 			var ids []string
 			for _, hit := range near {
-				ids = append(ids, string(hit.Chunk.ID))
+				ids = append(ids, string(hit.Chunk.ID)[26:])
 			}
 			slices.Sort(ids)
 			assert.Equal(t, test.want, ids, "%s: every chunk holds the words, so both searches find the same", name)
