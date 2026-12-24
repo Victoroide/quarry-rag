@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -67,4 +68,47 @@ func ParseTable(text string) ([][]string, error) {
 		return nil, fmt.Errorf("domain: read stored table: %w", err)
 	}
 	return rows, nil
+}
+
+// SheetMark starts the first cell of the line in front of each table of a stored workbook.
+// XML has no such character, so a reader of workbooks can keep it out of all other cells.
+const SheetMark = "\f"
+
+// SheetTable is one table of a workbook.
+type SheetTable struct {
+	Name   string     // Of its sheet, with a number if the sheet has more tables.
+	Titles []string   // The lines above the table.
+	Rows   [][]string // The names of the columns and the rows, or nothing for a sheet with lines alone.
+}
+
+// FormatSheets writes the tables of a workbook as its stored text: for each table a line with
+// the mark, the name and the titles, and below it the table in the form of FormatTable.
+func FormatSheets(tables []SheetTable) string {
+	var records [][]string
+	for _, table := range tables {
+		records = append(records, append([]string{SheetMark + table.Name}, table.Titles...))
+		records = append(records, table.Rows...)
+	}
+	return FormatTable(records)
+}
+
+// ParseSheets reads the text that FormatSheets wrote.
+func ParseSheets(text string) ([]SheetTable, error) {
+	records, err := ParseTable(text)
+	if err != nil {
+		return nil, err
+	}
+	var tables []SheetTable
+	for _, record := range records {
+		if name, ok := strings.CutPrefix(record[0], SheetMark); ok {
+			tables = append(tables, SheetTable{Name: name, Titles: record[1:]})
+			continue
+		}
+		if len(tables) == 0 {
+			return nil, errors.New("domain: stored workbook does not start with a sheet")
+		}
+		table := &tables[len(tables)-1]
+		table.Rows = append(table.Rows, record)
+	}
+	return tables, nil
 }
