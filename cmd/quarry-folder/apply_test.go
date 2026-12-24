@@ -215,7 +215,7 @@ func (s *service) applier(t *testing.T, dir string) (*applier, contents) {
 	t.Helper()
 	address, unmount := mount(s)
 	t.Cleanup(unmount)
-	api, err := connect(func(name string) string {
+	api, _, err := connect(func(name string) string {
 		return map[string]string{"QUARRY_URL": address, "QUARRY_SERVICE_TOKEN": testToken}[name]
 	})
 	require.NoError(t, err)
@@ -224,7 +224,7 @@ func (s *service) applier(t *testing.T, dir string) (*applier, contents) {
 	t.Cleanup(func() { _ = root.Close() })
 	folder, err := readFolder(t.Context(), root, defaultMaxFileBytes, contents{})
 	require.NoError(t, err)
-	return &applier{api: api, settings: settings{Folder: testFolder, Collection: "handbook"}, root: root, pause: pause, notice: io.Discard}, folder
+	return &applier{caller: caller{api: api, pause: pause, notice: io.Discard}, settings: settings{Folder: testFolder, Collection: "handbook"}, root: root}, folder
 }
 
 // ending is a context that ends after a number of looks at it, so that no test depends on the clock.
@@ -1015,7 +1015,7 @@ func TestApplyLeavesAFileThatAppearsDuringTheRun(t *testing.T) {
 
 func TestRepeatWaitsAsLongAsTheServiceAsks(t *testing.T) {
 	var waits []time.Duration
-	a := applier{notice: io.Discard, pause: func(_ context.Context, d time.Duration) error {
+	a := caller{notice: io.Discard, pause: func(_ context.Context, d time.Duration) error {
 		waits = append(waits, d)
 		return nil
 	}}

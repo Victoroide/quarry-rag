@@ -27,7 +27,7 @@ import (
 )
 
 // startService runs the real router and worker with a database of its own.
-func startService(t *testing.T, activeDeletion bool) string {
+func startService(t *testing.T, activeDeletion bool, change ...func(*api.RouterDeps)) string {
 	t.Helper()
 	db, err := pgstore.NewClient(t.Context(), pgtest.Start(t))
 	require.NoError(t, err)
@@ -47,10 +47,14 @@ func startService(t *testing.T, activeDeletion bool) string {
 		ServiceTokens: []string{testToken}, IngestContentDedup: domain.ContentDedupCollection, FakeMode: true,
 		MaxUploadBytes: 1 << 20, MaxChunksPerQuery: 10, WorkerQueueSize: 100, ExtractConcurrency: 1, ExtractQueueTimeout: 5 * time.Second,
 	}
-	server := httptest.NewServer(api.NewRouter(&api.RouterDeps{
+	deps := &api.RouterDeps{
 		Config: cfg, VectorStore: vectors, ChunkStore: db, PineconeDriver: vectors, PGPool: db.Pool, Worker: w,
 		Retriever: retriever.NewRetriever(vectors, emb, 0, 10), Ambassador: llm.NewAmbassador(cfg),
-	}))
+	}
+	for _, apply := range change {
+		apply(deps)
+	}
+	server := httptest.NewServer(api.NewRouter(deps))
 	t.Cleanup(server.Close)
 	return server.URL
 }

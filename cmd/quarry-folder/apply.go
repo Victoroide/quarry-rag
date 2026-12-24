@@ -57,17 +57,22 @@ type sending struct {
 	err  error
 }
 
+// caller sends requests again while the service is busy.
+type caller struct {
+	api *client.Client
+	// pause waits between two requests. It returns early with an error when the context ends.
+	pause  func(context.Context, time.Duration) error
+	notice io.Writer
+}
+
 // applier carries out what a comparison decided.
 type applier struct {
-	api          *client.Client
+	caller
 	settings     settings
 	root         *os.Root
 	maxFileBytes int64
 	// deleteUpTo is the permission to delete documents of removed files.
 	deleteUpTo int
-	// pause waits between two requests. It returns early with an error when the context ends.
-	pause  func(context.Context, time.Duration) error
-	notice io.Writer
 }
 
 func pause(ctx context.Context, d time.Duration) error {
@@ -384,10 +389,10 @@ func (a *applier) waitForAll(ctx context.Context, planned []action, results map[
 
 // waitFor returns an error only when the run has to end. What became of the
 // document, also when it is gone, is decided by the last comparison.
-func (a *applier) waitFor(ctx context.Context, id string) error {
+func (c *caller) waitFor(ctx context.Context, id string) error {
 	for processing := true; processing && ctx.Err() == nil; {
-		err := a.repeat(ctx, func() error {
-			d, err := a.api.GetDocument(ctx, id)
+		err := c.repeat(ctx, func() error {
+			d, err := c.api.GetDocument(ctx, id)
 			processing = err == nil && d.Status == statusProcessing
 			return err
 		})
@@ -396,7 +401,7 @@ func (a *applier) waitFor(ctx context.Context, id string) error {
 		}
 		if processing {
 			// The loop ends too when the context does.
-			_ = a.pause(ctx, time.Second)
+			_ = c.pause(ctx, time.Second)
 		}
 	}
 	return nil
@@ -593,7 +598,7 @@ func outcome(planned, actions []action, results map[string]sending) []action {
 // repeat calls again while the service is busy, until the context ends. Without
 // any answer it gives up earlier. The error ends the run if the service does not
 // answer another request either. After the end of the context it calls nothing.
-func (a *applier) repeat(ctx context.Context, call func() error) error {
+func (c *caller) repeat(ctx context.Context, call func() error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %w", errNotSent, ctx.Err())
 	}
@@ -621,7 +626,7 @@ func (a *applier) repeat(ctx context.Context, call func() error) error {
 			silences++
 			if silences == maxSilences {
 				// A file can take longer than one request may last. The others can still be sent.
-				if _, probeErr := a.api.GetDeletionMode(ctx); probeErr == nil {
+				if _, probeErr := c.api.GetDeletionMode(ctx); probeErr == nil {
 					return err
 				}
 				return fmt.Errorf("%w: %w", errEndsRun, err)
@@ -629,9 +634,9 @@ func (a *applier) repeat(ctx context.Context, call func() error) error {
 		}
 		if text := err.Error(); text != said {
 			said = text
-			a.say("trying again: %s", text)
+			c.say("trying again: %s", text)
 		}
-		if a.pause(ctx, wait) != nil {
+		if c.pause(ctx, wait) != nil {
 			return fmt.Errorf("no answer before the end of the run: %w", err)
 		}
 	}
@@ -659,6 +664,6 @@ func statusOf(err error) int {
 	return 0
 }
 
-func (a *applier) say(format string, args ...any) {
-	_, _ = fmt.Fprintf(a.notice, "quarry-folder: %s\n", printable(fmt.Sprintf(format, args...)))
+func (c *caller) say(format string, args ...any) {
+	_, _ = fmt.Fprintf(c.notice, "quarry-folder: %s\n", printable(fmt.Sprintf(format, args...)))
 }

@@ -1,4 +1,5 @@
-// Package main keeps the documents of a folder in step with its files.
+// Package main keeps the documents of a folder in step with its files, and copies
+// a collection into a folder and from there into another installation.
 package main
 
 import (
@@ -42,13 +43,23 @@ var usage = `quarry-folder keeps the documents that Quarry stores for a folder i
       Documents of removed files stay, unless --delete-up-to allows as many
       deletions as are needed. With a lower number none of them is deleted.
 
+  quarry-folder export --collection NAME DIR
+      Copy every document of a collection into a folder of its own, with its
+      name, metadata and ID. The next run copies only what is new.
+      An empty NAME stands for the documents without a collection.
+
+  quarry-folder import [--collection NAME] [--time-limit DURATION] DIR
+      Store the documents of such a copy under the same IDs in the service that
+      QUARRY_URL names, and wait until it has processed them, 1h at most.
+      --collection refuses a copy of another collection.
+
 The address and the token of the service come from QUARRY_URL and
 QUARRY_SERVICE_TOKEN, the limit for one request from QUARRY_TIMEOUT (90s).
 
 Files with these extensions count, in any case and in all subfolders: ` + domain.UploadExtensionsText() + `.
 Other files are skipped.
 
-Exit status: 0 no difference is left, 1 differences are left, 2 the command could not run.
+Exit status: 0 no difference is left, 1 differences or errors are left, 2 the command could not run.
 `
 
 const (
@@ -75,7 +86,7 @@ func main() {
 // exit status too; otherwise it is that of a command that could not run.
 func run(ctx context.Context, args []string, env environment) int {
 	commands := map[string]func(context.Context, []string, environment) (int, error){
-		"init": runInit, "plan": runPlan, "apply": runApply,
+		"init": runInit, "plan": runPlan, "apply": runApply, "export": runExport, "import": runImport,
 	}
 	name := ""
 	if len(args) > 0 {
@@ -106,44 +117,52 @@ func run(ctx context.Context, args []string, env environment) int {
 
 // parseFolder reads the options of a command and opens the folder that follows them.
 func parseFolder(flags *flag.FlagSet, args []string) (*os.Root, error) {
-	flags.SetOutput(io.Discard)
-	if err := flags.Parse(args); err != nil {
+	name, err := parseArguments(flags, args)
+	if err != nil {
 		return nil, err
 	}
-	if flags.NArg() != 1 {
-		return nil, errors.New("name one folder, after the options")
-	}
-	return os.OpenRoot(flags.Arg(0))
+	return os.OpenRoot(name)
 }
 
-func connect(getenv func(string) string) (*client.Client, error) {
+func parseArguments(flags *flag.FlagSet, args []string) (folder string, err error) {
+	flags.SetOutput(io.Discard)
+	if err := flags.Parse(args); err != nil {
+		return "", err
+	}
+	if flags.NArg() != 1 {
+		return "", errors.New("name one folder, after the options")
+	}
+	return flags.Arg(0), nil
+}
+
+// connect returns a client for the service and the time limit for one request.
+func connect(getenv func(string) string) (api *client.Client, timeout time.Duration, err error) {
 	address := getenv("QUARRY_URL")
 	if address == "" {
-		return nil, errors.New("QUARRY_URL is required")
+		return nil, 0, errors.New("QUARRY_URL is required")
 	}
 	// The forms of the address and the token are those of quarry-mcp.
 	if !strings.Contains(address, "://") {
-		if host, port, err := net.SplitHostPort(address); err != nil || host == "" || port == "" {
-			return nil, errors.New("QUARRY_URL must be an HTTP address or host:port")
+		if host, port, splitErr := net.SplitHostPort(address); splitErr != nil || host == "" || port == "" {
+			return nil, 0, errors.New("QUARRY_URL must be an HTTP address or host:port")
 		}
 		address = (&url.URL{Scheme: "http", Host: address}).String()
 	}
 	token := strings.TrimSpace(getenv("QUARRY_SERVICE_TOKEN"))
 	if strings.ContainsFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return nil, errors.New("QUARRY_SERVICE_TOKEN must not contain whitespace or control characters")
+		return nil, 0, errors.New("QUARRY_SERVICE_TOKEN must not contain whitespace or control characters")
 	}
-	timeout := 90 * time.Second
+	timeout = 90 * time.Second
 	if value := getenv("QUARRY_TIMEOUT"); value != "" {
-		var err error
 		if timeout, err = time.ParseDuration(value); err != nil || timeout < time.Second || timeout > 10*time.Minute {
-			return nil, errors.New("QUARRY_TIMEOUT must be between 1s and 10m")
+			return nil, 0, errors.New("QUARRY_TIMEOUT must be between 1s and 10m")
 		}
 	}
-	api, err := client.New(address, client.WithServiceToken(token), client.WithTimeout(timeout), client.WithExactMetadataNumbers())
+	api, err = client.New(address, client.WithServiceToken(token), client.WithTimeout(timeout), client.WithExactMetadataNumbers())
 	if err != nil {
-		return nil, fmt.Errorf("QUARRY_URL: %w", err)
+		return nil, 0, fmt.Errorf("QUARRY_URL: %w", err)
 	}
-	return api, nil
+	return api, timeout, nil
 }
 
 // pin is the collection that the caller expects, or nil without the option.
@@ -164,22 +183,30 @@ func pinCollection(flags *flag.FlagSet) *pin {
 
 func (p *pin) readSettings(root *os.Root) (settings, error) {
 	s, err := readSettings(root)
-	if err != nil || p.collection == nil {
+	if err != nil {
 		return s, err
+	}
+	return s, p.check(settingsName, s.Collection)
+}
+
+// check refuses a file that names another collection than the option.
+func (p *pin) check(file, collection string) error {
+	if p.collection == nil {
+		return nil
 	}
 	expected, err := textutil.NormalizeLabel(*p.collection)
 	if err != nil {
-		return settings{}, fmt.Errorf("--collection %w", err)
+		return fmt.Errorf("--collection %w", err)
 	}
-	if expected != s.Collection {
-		return settings{}, fmt.Errorf("%s names the collection %q, and --collection %q", settingsName, s.Collection, expected)
+	if expected != collection {
+		return fmt.Errorf("%s names the collection %q, and --collection %q", file, collection, expected)
 	}
-	return s, nil
+	return nil
 }
 
 // openCollection lists the collection of a folder and refuses one of others.
 func openCollection(ctx context.Context, env environment, s settings) (*client.Client, inventory, error) {
-	api, err := connect(env.getenv)
+	api, _, err := connect(env.getenv)
 	if err != nil {
 		return nil, inventory{}, err
 	}
@@ -278,7 +305,7 @@ func runApply(ctx context.Context, args []string, env environment) (int, error) 
 	if err != nil {
 		return exitFailed, err
 	}
-	a := applier{api: api, settings: s, root: root, maxFileBytes: *maxFileBytes, deleteUpTo: *deleteUpTo, pause: env.pause, notice: env.stderr}
+	a := applier{caller: caller{api: api, pause: env.pause, notice: env.stderr}, settings: s, root: root, maxFileBytes: *maxFileBytes, deleteUpTo: *deleteUpTo}
 	r, sent, err := a.apply(ctx, stored, *limit)
 	if err != nil && !sent {
 		return exitFailed, err
