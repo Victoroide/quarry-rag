@@ -185,8 +185,10 @@ func TestSameSpaceVerificationSkipsMismatchedHostedSeeds(t *testing.T) {
 			require.Zero(t, rep.Coverage.Mismatched)
 			require.Zero(t, rep.Coverage.BadVectors)
 			filter := domain.VectorFilter{DocumentIDs: []string{snap.ID}, Collection: snap.Collection}
+			require.Len(t, source.fetches, 1)
+			require.Len(t, target.fetches, 2)
+			require.Equal(t, []string{goodKey}, target.fetches[1], "only a chunk with a live vector is compared")
 			for _, reader := range []*seedQueryReader{source, target} {
-				require.Len(t, reader.fetches, 1)
 				require.ElementsMatch(t, []string{key, goodKey}, reader.fetches[0])
 				require.Equal(t, []domain.VectorFilter{filter}, reader.filters)
 				require.Equal(t, [][]float32{rows[1].Embedding}, reader.embeddings)
@@ -323,7 +325,8 @@ func TestSameSpaceSeedFetchErrorsAndCancellation(t *testing.T) {
 			if tc.cause == nil {
 				require.NoError(t, err)
 				require.Len(t, queries, len(sample))
-				require.Equal(t, target.fetches, source.fetches)
+				require.Equal(t, target.fetches[:2], source.fetches)
+				require.Equal(t, target.fetches[2:], source.fetches, "the staged vectors are read in the same batches")
 				require.Contains(t, queries, sample[0].id)
 				return
 			}

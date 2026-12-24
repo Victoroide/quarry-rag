@@ -83,7 +83,7 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 		if rep.Sample.QueryVectors == queriesComputed {
 			return queries, v.computeTargetQueries(ctx, queries, computed, inputs, rep)
 		}
-		return queries, nil
+		return queries, v.compareWithLive(ctx, queries, computed, inputs, rep)
 	}
 
 	rep.Sample.SourceProfile = v.sourceProfile.Hash()
@@ -116,26 +116,59 @@ func (v *verifier) computeTargetQueries(ctx context.Context, queries map[string]
 	if err != nil {
 		return err
 	}
-	staged, err := fetchAll(ctx, v.target, ids)
+	foreign, err := v.foreignVectors(ctx, ids, inputs, vectors)
 	if err != nil {
 		return err
 	}
-	foreign := 0
 	for i, id := range ids {
 		q := queries[id]
 		q.Target = vectors[i]
 		queries[id] = q
-		// A missing record is counted by the coverage.
-		if record, ok := staged[id]; ok {
-			if similarity, valid := domain.CosineSimilarity(record.Embedding, vectors[i]); !valid || similarity < domain.SameModelSimilarity {
-				foreign++
-			}
-		}
 	}
 	if foreign > 0 {
 		v.fail(rep, "%d of %d sampled chunks were staged with another model", foreign, len(ids))
 	}
 	return nil
+}
+
+// compareWithLive fails the verification when the target and the current target
+// record one model but hold vectors of two for the same text. Staging computes a
+// vector only where it found none to copy, so this shows a provider that serves
+// another model under the same name.
+func (v *verifier) compareWithLive(ctx context.Context, queries map[string]queryVectors, ids []string, inputs []embedInput, rep *verifyReport) error {
+	live := make([][]float32, len(ids))
+	for i, id := range ids {
+		live[i] = queries[id].Source
+	}
+	foreign, err := v.foreignVectors(ctx, ids, inputs, live)
+	if err != nil {
+		return err
+	}
+	if foreign > 0 {
+		v.fail(rep, "%d of %d sampled chunks have a staged vector of another model than their live vector, although both indexes record the same model: if the provider changed the model under its name, stage a new generation whose profile has another model_revision", foreign, len(ids))
+	}
+	return nil
+}
+
+// foreignVectors counts the staged vectors that another model must have written
+// than the given vectors of the same texts. A missing, invalid or different record
+// is counted by the coverage, and an invalid given vector leaves its chunk unmeasured.
+func (v *verifier) foreignVectors(ctx context.Context, ids []string, inputs []embedInput, vectors [][]float32) (int, error) {
+	staged, err := fetchAll(ctx, v.target, ids)
+	if err != nil {
+		return 0, err
+	}
+	foreign := 0
+	for i, id := range ids {
+		record, ok := staged[id]
+		if !ok || record.Text != inputs[i].text || validVector(record.Embedding, v.profile.Dimensions) != nil {
+			continue
+		}
+		if similarity, valid := domain.CosineSimilarity(record.Embedding, vectors[i]); valid && similarity < domain.SameModelSimilarity {
+			foreign++
+		}
+	}
+	return foreign, nil
 }
 
 func readQueryFixtures(path string, maxBytes int64) (queryFixtures, error) {
