@@ -699,7 +699,7 @@ It then runs matched queries for a deterministic sample of `-sample-size` stored
 
 ### New Cut of Stored Documents (`scripts/recut`)
 
-Cuts completed documents again from the text in PostgreSQL, with the chunk settings and rules of this release. It reads no original file and repeats no OCR. It needs `VECTOR_STORE=postgres`: Pinecone cannot change vectors in one transaction with the chunks, so the command refuses it.
+Cuts completed documents again from the text in PostgreSQL, with the chunk settings and rules of this release. It reads no original file and repeats no OCR. The vectors can be in PostgreSQL or in [Pinecone](#new-cut-with-pinecone).
 
 ```sh
 make recut ARGS="-collection manuals"
@@ -713,7 +713,7 @@ The command takes one document after the other:
 
 1. It cuts the stored text, or the stored sections of a layout PDF. If this gives the stored chunks, it goes on to the next document. One that is [outdated](api.md#extraction-version) only because of the splitting gets the current extraction version first, without a request.
 2. It keeps the vectors of the chunk texts that the document already has, and embeds the others. Before the first request of a run it embeds one stored chunk again. If the result does not fit the stored vector, another model wrote the store, and the run ends without a change. `EMBEDDING_MODEL_CHECK=false` turns this off.
-3. It exchanges the chunks and vectors in one transaction. The document stays completed and in the answers. Only `chunk_count`, `updated_at` and the extraction version of the document change.
+3. It exchanges the chunks and vectors. With PostgreSQL vectors this is one transaction. The document stays completed and in the answers. Only `chunk_count`, `updated_at`, the extraction version and the state of its vectors change.
 
 | Option | Effect |
 |---|---|
@@ -731,11 +731,13 @@ The report is one JSON object:
 
 | Field | Meaning |
 |---|---|
+| `busy` | With Pinecone: documents that another command exchanges, or one that was killed less than `PINECONE_TIMEOUT` and 30 seconds ago. They cost nothing. |
 | `changed_meanwhile` | Documents that were deleted or cut by another command during the run. |
 | `complete` | The run saw all selected documents, and nothing is left. A run with `-after` never sets it: check with a run without `-after` and `-apply`. |
 | `cut`, `equal` | Exchanged documents and those that already had the right chunks. Without `-apply`, `cut` counts what a run would exchange. |
 | `embedding_calls`, `estimated_tokens` | Requests sent and the text in them. Without `-apply`, the least that a run needs, with the one that compares the model. |
-| `failed` | Documents that keep their chunks, because the provider refuses a text, the text gives no chunk, or only a later release knows the file type. |
+| `failed` | Documents that keep their chunks, each with the reason: the provider refuses a text, the text gives no chunk, or only a later release knows the file type. |
+| `finished`, `unfinished` | With Pinecone: documents of a killed run whose unused vectors were removed, and documents of this run that still have some. The next run removes them. |
 | `next_after`, `next_step`, `stopped` | The limit that ended the run, and how to go on. |
 | `not_completed` | Selected documents that are in work or failed. They are not cut here. |
 | `renumbered` | Documents in `equal` that got the current extraction version. Without `-apply`, those that would get it. |
@@ -743,8 +745,9 @@ The report is one JSON object:
 | `retired_generations`, `staged_generations` | Other vector indexes. |
 | `settings` | All settings that decide the chunks. `-size` and `-overlap` guard only two of them, so compare the others with those of the servers. |
 | `text_outdated` | Documents in `cut` and `equal` that stay outdated, because the text itself is old. They have to be [uploaded again](deployment.md#documents-stored-before). |
+| `untagged`, `untagged_documents` | With Pinecone: documents that need a new cut and cannot get one, so the run is not `complete`. See [below](#new-cut-with-pinecone). |
 
-- **Interruption**: A limit, a freeze, a signal or a crash leaves each document whole, with its earlier or its new chunks. At most the requests for one document are lost. A limit ends the command with status `0`, an error or a signal with `1`.
+- **Interruption**: A limit, a freeze, a signal or a crash leaves each document whole, with its earlier or its new chunks. With PostgreSQL vectors, at most the requests for one document are lost. A limit ends the command with status `0`, an error or a signal with `1`.
 - **One document with an error**: The error names the document. If it comes again, continue with `-after` and the ID of this document, which then keeps its chunks.
 - **Outdated texts**: A text is recent enough for a new cut to count as current when no later release changed how files of its type are read, for a PDF with OCR and layout. A text sent as JSON always is. A document without an extraction version never is, nor a text file with [damaged letters](api.md#variant-b-multipart-form-upload) (`�`). Documents in `text_outdated` stay listed. The run still counts as `complete`, because no new cut helps them.
 - **Two commands at once**: They leave each document whole, but both pay for the same documents. Run one at a time, or give each its own collection.
@@ -757,7 +760,7 @@ The report is one JSON object:
 - **Database login**: Use the owner of the metadata schema, or the serving login with [one more grant](grant-catalog.md#pgvector-and-generation-privileges).
 - **Connections**: The command uses up to two at the same time. With `-apply` it refuses a `DATABASE_URL` with `pool_max_conns=1`.
 
-Replaced rows stay in the vector table and in its HNSW index until a vacuum. A new chunk size replaces every row, so have room for the table and the index once more before the run. Measured with 60,000 chunks that fit in memory:
+In PostgreSQL, replaced rows stay in the vector table and in its HNSW index until a vacuum. A new chunk size replaces every row, so have room for the table and the index once more before the run. Measured with 60,000 chunks that fit in memory:
 
 | Replaced chunks | Growth of table and index | Pages read by a search | Recall at 10 |
 |---|---|---|---|
@@ -772,6 +775,43 @@ The median time of a search stayed at about 1 ms. A store that does not fit in m
 REINDEX INDEX CONCURRENTLY idx_chunk_vectors_embedding;
 VACUUM chunk_vectors;
 ```
+
+#### New Cut with Pinecone
+
+Pinecone cannot change vectors in one transaction with the chunks. So the command takes up to 8 documents that have their embeddings, or fewer when they have 4,000 new chunks together, and does this for each of them at the same time:
+
+1. It records the change in PostgreSQL and writes the new vectors next to the current ones.
+2. It waits until the index shows all of them, up to `INDEX_VISIBILITY_TIMEOUT`. Otherwise it removes them again, and the document keeps its chunks and is listed in `failed`.
+3. It exchanges the chunks in one PostgreSQL transaction, which also makes the new vectors the current ones. A search uses only current vectors, so it finds the earlier cut or the new one, never both.
+4. It deletes the earlier vectors by their IDs.
+
+The [vector settings](configuration.md#storage-vectors-and-visibility) have to be those of the servers, also `INDEX_VISIBILITY_MODE` and `HOSTED_VECTOR_MANIFEST`. With `-apply`, `INDEX_VISIBILITY_TIMEOUT` must not be `0`.
+
+| Requests to the index | Number for one document |
+|---|---|
+| Fetches | One for 100 chunks whose text stays the same, and one for each run that compares the model |
+| Upserts | At least one for `PINECONE_UPSERT_BATCH_SIZE` new chunks, `100` by default |
+| Queries | At least one |
+| Deletes | One for 1,000 earlier chunks |
+
+For a short time the index has both cuts of the documents in work, so at most 8 documents twice. With `HOSTED_VECTOR_MANIFEST=true`, the sweeper of the servers later deletes the earlier IDs once more and checks them, with one delete and at least one fetch for 100 of them by default.
+
+With Pinecone, these points add to those above or replace them:
+
+- **Cost of the wait**: In `sample` mode, one query returns the IDs of all new vectors. Pinecone bills a query by the size of the namespace, not by the number of IDs. For a document of 10,000 chunks each answer has about 1.5 MB. The command asks again after 0.2 to 2 seconds until all are there, at most 18 times with the default timeout. In `lsn` mode an answer is small.
+- **Large documents**: One query shows at most 10,000 vectors. In `sample` mode the command refuses a document with more chunks and lists it in `failed`, because it cannot see whether all are there.
+- **Fewer passages**: Until the exchange, new vectors take places among the hits of a search and are dropped after it. So an answer can have fewer passages for some seconds.
+- **Throttling**: After the first answer that the rate is too high, the command sends 4 requests at once instead of 8 for the rest of the run. It repeats a request up to `PINECONE_MAX_ATTEMPTS` times.
+- **Interrupt**: After Ctrl-C, `SIGTERM` or `-timeout`, the command stops the embedding, so that it loses the requests for one document, and finishes those that have their embeddings, for 5 minutes at most. A second signal ends it at once.
+- **Connections**: While it exchanges vectors, the command holds one connection to PostgreSQL beside those of its pool. A pool with one connection is enough.
+- **Kill**: A killed run loses the embeddings of 8 documents at most. No search uses the vectors that it leaves. The next run finds these documents, also with `-outdated`, and removes the vectors. With tagged vectors it can do so after `PINECONE_TIMEOUT` and 30 seconds, and counts them as `busy` before. [`make reconcile`](#orphan-reconciliation-scriptsreconcile) removes the vectors too, but only this command closes the record, and `make reindex` refuses to start before that.
+- **Deletion**: A deletion takes a document out of the answers at once, and the command stops its work on it. With tagged vectors, the request can end with `503` `busy` while the command still waits for the index, so send it again. After a kill this lasts for `PINECONE_TIMEOUT` and 30 seconds at most.
+- **Freeze**: A freeze waits for the exchange in work, and the run then stops. One that comes between two exchanges costs the embeddings of 8 documents at most.
+- **Durable writer barrier**: Each exchange leaves a row in the [journal](deployment.md#attempt-evidence), which refuses a freeze also after the run. In `lsn` mode, [`make reindex ARGS="-settle-writers -apply"`](deployment.md#settle-released-operations) removes the rows. In `sample` mode every row needs the [manual procedure](deployment.md#resolve-an-abandoned-operation), one for up to 8 documents, so use `lsn` mode with this barrier.
+- **Documents without tags**: A document stored before the activation of checkpointed deletion has vectors without the ID of an attempt. After an exchange, a deletion could miss a part of them, so the command only counts it in `untagged` and lists it. First [activate checkpointed deletion](deployment.md#activating-checkpointed-deletion), then [replace](deployment.md#documents-stored-before) these documents with new uploads.
+- **Held IDs**: Without `lsn` mode, an answer that the rate is too high does not prove that nothing was written. A later deletion then removes the document and [keeps its ID reserved](api.md#checkpointed-deletion).
+
+The tests of this command use an index in memory. They do not show how long a real index needs, what it bills, at which rate it refuses requests, whether it shows all vectors to every later search once it has shown them to one, or whether a fetch returns exactly the written values. So cut one small collection first, and compare some answers. With a disposable staging index, `QUARRY_PINECONE_STAGING_INDEX=<index> PINECONE_API_KEY=<key> go test -v -run TestStagingReplacesTheVectorsOfADocument ./internal/store/pinecone` measures the time and checks the last two points.
 
 ### Words of Stored Chunks (`scripts/words`)
 

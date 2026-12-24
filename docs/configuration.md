@@ -318,9 +318,9 @@ Ingestion applies the profile before embedding or persisting chunks. It splits n
 
 Profiled chunk IDs incorporate the chunking algorithm version, profile fingerprint and chunk settings. Activate one profile across all replicas that share an ingestion queue. Drain pending and in-flight work before changing profile or rolling back so attempts use consistent settings. Existing completed documents retain their stored chunks and IDs.
 
-With PostgreSQL vectors, [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) cuts existing completed documents again under the new profile.
+[`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) cuts existing completed documents again under the new profile.
 
-To rebuild them with Pinecone, replay stored document text into an isolated Quarry deployment with a fresh metadata database and vector target. Supply each original document UUID, collection, document type and caller metadata. The [document identity rules](api.md#document-identity) explain when a submission resolves to an existing document instead of queuing new work. Before cutover, check that replacement chunk IDs and vectors are present and that queries with citations resolve to the rebuilt chunk indices. Copying stored chunks to another vector backend preserves their geometry.
+To rebuild documents whose vectors in Pinecone have [no tags](development.md#new-cut-with-pinecone), replay stored document text into an isolated Quarry deployment with a fresh metadata database and vector target. Supply each original document UUID, collection, document type and caller metadata. The [document identity rules](api.md#document-identity) explain when a submission resolves to an existing document instead of queuing new work. Before cutover, check that replacement chunk IDs and vectors are present and that queries with citations resolve to the rebuilt chunk indices. Copying stored chunks to another vector backend preserves their geometry.
 
 ## Strict synthesis budgets
 
