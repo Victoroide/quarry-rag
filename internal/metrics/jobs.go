@@ -32,7 +32,7 @@ func NewServiceForJobs(read func() JobQueue) *Service {
 		gauge(func(q JobQueue) float64 { return q.OldestAge.Seconds() }),
 	)
 	service.IngestLeasesExpired.WithLabelValues()
-	for _, result := range []string{"completed", "retried", "failed", "released"} {
+	for _, result := range []string{"completed", "retried", "postponed", "failed", "released"} {
 		service.IngestJobs.WithLabelValues(result)
 	}
 	return service

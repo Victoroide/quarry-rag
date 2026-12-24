@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -31,10 +30,13 @@ type Options struct {
 	HostedVectorManifest            bool
 	Workers, MaxAttempts            int
 	Lease, JobTimeout, PollInterval time.Duration
-	Owner                           string
-	Metrics                         *metrics.Service
-	OCR                             TextExtractor
-	RedactTelemetry                 bool
+	// OutageLimit is how long after its acceptance the attempts of a document do not count when they end
+	// because a server is away. With zero every attempt counts.
+	OutageLimit     time.Duration
+	Owner           string
+	Metrics         *metrics.Service
+	OCR             TextExtractor
+	RedactTelemetry bool
 }
 
 // TextExtractor detects text in an original object stored in S3.
@@ -248,6 +250,10 @@ type Worker struct {
 	cancel           context.CancelCauseFunc
 	started, stopped bool
 	claims           claimLog
+	outages          outageLog
+	// Text detection is the next step of a scan. Embedding and then storage, which is the vector store with
+	// PostgreSQL, are those of every other document.
+	detection, embedding, storage service
 }
 
 // New constructs a durable ingestion processor.
@@ -273,7 +279,14 @@ func New(store domain.JobStore, stages []pipeline.Stage, vectors domain.VectorDe
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = time.Second
 	}
-	return &Worker{store: store, stages: stages, vectors: vectors, opts: opts, wake: make(chan struct{}, 1), stop: make(chan struct{})}
+	w := &Worker{store: store, stages: stages, vectors: vectors, opts: opts, wake: make(chan struct{}, 1), stop: make(chan struct{})}
+	w.detection.name, w.embedding.name, w.storage.name = "text_detection", "embedding", "storage"
+	for _, stage := range stages {
+		if embedding, ok := stage.(embeddingCheck); ok {
+			w.embedding.check, w.embedding.checking = embedding.Check, make(chan struct{}, 1)
+		}
+	}
+	return w
 }
 
 // Notify wakes a claim loop; polling also discovers work accepted by other replicas.
@@ -355,8 +368,7 @@ func (w *Worker) loop(ctx context.Context) {
 				return
 			default:
 			}
-			claimed := time.Now()
-			job, err := w.claim(ctx)
+			job, claimed, err := w.claimAdmitted(ctx)
 			if err != nil {
 				w.claims.failed(ctx, err)
 				break
@@ -540,8 +552,22 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 			}
 		}
 	}
-	err := w.run(ctx, held, job, ic)
+	needed, err := w.run(ctx, held, job, ic)
 	tracing.RecordError(ctx, span, err)
+	if err == nil {
+		w.resume(parent, &w.storage)
+	}
+	// What follows can outlast the time of the job, so the cause is taken before it.
+	away, cause := w.serverAway(ctx, err), error(nil)
+	if err != nil {
+		cause = w.attemptCause(ctx, err)
+	}
+	var found verdict
+	if away {
+		found = w.missed(parent, needed, job, claimed, err)
+		away = !found.there
+	}
+	waits := away && job.Age+time.Since(claimed) < w.opts.OutageLimit
 	if held.over() {
 		// Without an error the attempt was completed before its lease ended.
 		if err != nil {
@@ -559,8 +585,6 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	if err == nil || errors.Is(err, domain.ErrJobNotOwned) {
 		return
 	}
-	// The compensation can outlast the deadline of the job, so the cause is taken before it.
-	cause := w.attemptCause(ctx, err)
 	if w.hostedManifestEnabled() {
 		w.compensateDeleted(parent, job, ic.Chunks)
 	}
@@ -573,7 +597,8 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 		w.release(parent, held, job, nil)
 		return
 	}
-	if permanent(err) || job.Attempts >= w.opts.MaxAttempts {
+	postpone := waits && !found.blamed
+	if !postpone && (permanent(err) || job.Attempts >= w.opts.MaxAttempts) {
 		if confirmErr := w.confirmOwnership(leaseCtx, held, job); confirmErr != nil {
 			switch {
 			case errors.Is(confirmErr, domain.ErrJobNotOwned):
@@ -623,22 +648,38 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	}
 	stateCtx, stateCancel := held.stateContext(parent)
 	defer stateCancel()
-	delay := 5 * time.Second
-	for i := 1; i < job.Attempts && delay < 5*time.Minute; i++ {
-		delay *= 2
+	delay := firstRetryDelay
+	for i := 1; i < job.Attempts && delay < maxRetryDelay; i++ {
+		delay = nextRetryDelay(delay)
+	}
+	outcome, message, save := "retried", "ingestion attempt failed, retry scheduled", w.store.RetryJob
+	jitter := randomUpTo(time.Second)
+	if waits {
+		// The number of attempts does not tell how often a server was away, so the wait follows from the last one.
+		delay, jitter = awayDelay(job.LastWait), 0
+	}
+	if postpone {
+		outcome, message, save = "postponed", "ingestion attempt postponed, a server is away", w.store.PostponeJob
 	}
 	// The jitter comes last, so the next attempt never starts before the wait ends.
 	wait := domain.ThrottledWait(err)
-	delay = max(min(delay, 5*time.Minute), min(wait, maxThrottledDelay))
-	delay += time.Duration(rand.Int64N(int64(time.Second) + 1)) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
-	retryErr := w.store.RetryJob(stateCtx, job, delay, cause.Error())
-	w.recordOutcome(stateCtx, job, "retried", retryErr, cause)
-	if retryErr == nil {
+	if asked := askedWait(err); asked > delay {
+		delay, jitter = asked, randomUpTo(time.Second)
+	}
+	delay += jitter
+	saveErr := save(stateCtx, job, delay, cause.Error())
+	w.recordOutcome(stateCtx, job, outcome, saveErr, cause)
+	if saveErr == nil {
 		attrs := []any{"delay_ms", delay.Milliseconds()}
 		if wait > 0 {
 			attrs = append(attrs, "provider_wait_ms", wait.Milliseconds())
 		}
-		w.logAttemptEnd(stateCtx, job, slog.LevelWarn, "ingestion attempt failed, retry scheduled", cause, attrs...)
+		level := slog.LevelWarn
+		if found.paused && !found.blamed {
+			// One line for the whole queue reports the outage.
+			level = slog.LevelDebug
+		}
+		w.logAttemptEnd(stateCtx, job, level, message, cause, attrs...)
 	}
 }
 
@@ -813,7 +854,9 @@ func (w *Worker) reasonAfterCleanup(ctx context.Context, job domain.Job, cause e
 	return cause
 }
 
-func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) (err error) {
+// run makes one attempt. After an error, needed is the service that the failed step needs.
+func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) (needed *service, err error) {
+	needed = &w.storage
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("ingestion panic: %v", recovered)
@@ -822,25 +865,34 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 	// Extraction and embedding can cost money, so a document that cannot be published ends here.
 	if store, ok := w.store.(publicationChecker); ok {
 		if checkErr := store.CheckPublication(ctx, job); checkErr != nil {
-			return checkErr
+			return needed, checkErr
+		}
+	}
+	detects := needsDetection(job)
+	if !detects {
+		if checkErr := w.askBefore(ctx, job); checkErr != nil {
+			return &w.embedding, fmt.Errorf("embedding: %w", checkErr)
 		}
 	}
 	switch {
-	case job.PDF != nil && job.PDF.Coverage == domain.PDFPending:
+	case job.PDF != nil && detects:
 		if extractErr := w.extractPDFText(ctx, job, ic); extractErr != nil {
-			return extractErr
+			return w.detectionOr(needed, extractErr), extractErr
 		}
 	case job.PDF != nil && job.PDF.Coverage == domain.PDFPartial && len(ic.RawText) < domain.MinPDFTextBytes:
-		return domain.Permanent(ocr.ErrNoText)
+		return needed, domain.Permanent(ocr.ErrNoText)
 	case job.PDF != nil && job.PDF.Profile == domain.LayoutPDFProfile && len(job.PDF.PageResults) > 0:
 		ic.LayoutSections = domain.LayoutSections(job.PDF.PageResults)
 	case job.Document.TextSource == "ocr_pending":
 		if extractErr := w.extractText(ctx, held, job, ic); extractErr != nil {
-			return extractErr
+			return w.detectionOr(needed, extractErr), extractErr
 		}
 	}
 	if contextErr := ctx.Err(); contextErr != nil {
-		return contextErr
+		return needed, contextErr
+	}
+	if detects {
+		w.resume(ctx, &w.detection)
 	}
 	if w.vectors != nil {
 		var delErr error
@@ -850,15 +902,19 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 			delErr = w.removeEarlierVectors(ctx, job)
 		}
 		if delErr != nil {
-			return fmt.Errorf("remove previous vectors: %w", delErr)
+			return needed, fmt.Errorf("remove previous vectors: %w", delErr)
 		}
 	}
-	if _, err = pipeline.RunIngestionPipeline(ctx, ic, w.stages); err != nil {
-		return err
+	results, err := pipeline.RunIngestionPipeline(ctx, ic, w.stages)
+	if err != nil {
+		if last := len(results) - 1; last >= 0 && results[last].StageID == pipeline.StageEmbed && w.embedding.check != nil {
+			needed = &w.embedding
+		}
+		return needed, err
 	}
 	ok, err := w.store.CompleteJob(ctx, job, ic.Chunks, ic.IndexObservation)
 	if err != nil {
-		return err
+		return needed, err
 	}
 	if !ok {
 		if w.hostedManifestEnabled() {
@@ -868,7 +924,16 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		w.opts.Metrics.IngestJobs.WithLabelValues("completed").Inc()
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("quarry.job.result", "completed"))
 	}
-	return nil
+	return needed, nil
+}
+
+// detectionOr returns the service that a failed text detection needs. It also reads and writes PostgreSQL, which is
+// other.
+func (w *Worker) detectionOr(other *service, err error) *service {
+	if errors.Is(err, domain.ErrStoreUnreachable) {
+		return other
+	}
+	return &w.detection
 }
 
 func (w *Worker) extractText(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) error {

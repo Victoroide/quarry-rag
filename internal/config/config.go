@@ -223,6 +223,9 @@ type Config struct {
 	IngestLease        time.Duration
 	IngestJobTimeout   time.Duration
 	IngestPollInterval time.Duration
+	// IngestOutageLimit is how long after its acceptance a document waits for a server that is away without using up
+	// its attempts.
+	IngestOutageLimit  time.Duration
 	IngestContentDedup domain.ContentDedup
 
 	IndexVisibilityTimeout time.Duration
@@ -491,6 +494,7 @@ func Load() (*Config, error) {
 		{"INGEST_LEASE", &cfg.IngestLease, 2 * time.Minute},
 		{"INGEST_JOB_TIMEOUT", &cfg.IngestJobTimeout, 15 * time.Minute},
 		{"INGEST_POLL_INTERVAL", &cfg.IngestPollInterval, time.Second},
+		{"INGEST_OUTAGE_LIMIT", &cfg.IngestOutageLimit, 24 * time.Hour},
 		{"EMBED_TIMEOUT", &cfg.EmbedTimeout, 15 * time.Second},
 		{"SHUTDOWN_DRAIN_DELAY", &cfg.ShutdownDrainDelay, 5 * time.Second},
 		{"HEALTH_CACHE_TTL", &cfg.HealthCacheTTL, 10 * time.Second},
@@ -787,6 +791,9 @@ func (c *Config) validate() error {
 	}
 	if c.IngestPollInterval < 100*time.Millisecond || c.IngestPollInterval > time.Minute {
 		return ruleError("INGEST_POLL_INTERVAL must be between 100ms and 1m")
+	}
+	if c.IngestOutageLimit < 0 || c.IngestOutageLimit > 7*24*time.Hour {
+		return ruleError("INGEST_OUTAGE_LIMIT must be between 0s and 168h")
 	}
 	if c.IngestContentDedup != "" && c.IngestContentDedup != domain.ContentDedupCollection && c.IngestContentDedup != domain.ContentDedupOff {
 		return ruleError("INGEST_CONTENT_DEDUP must be collection or off")

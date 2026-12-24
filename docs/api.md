@@ -1108,12 +1108,14 @@ The Go client returns the object in `DocumentSummary.Ingestion`, and `quarry_get
 | An attempt runs, also while it waits for a rate limit or for text detection | Its number | Absent |
 | An attempt failed and the document waits for a retry | The failed attempt | The time of the retry, in the future |
 | Accepted or due, and no worker has taken it: see the reasons below | The last attempt, 0 before the first | The time it became due, in the past |
+| An attempt found a server away and [does not count](architecture.md#documents-that-wait-for-a-server) | The attempt before it | The time from which the document can be tried again, in the future |
 | A stopping server gave the document back and used no attempt | The attempt before it | The time of the release, in the past |
 | A server stopped in the middle and its lease ended | The attempt that stopped | The end of the lease, in the past |
 
 A time in the past means that the document is due and waits for a free worker. The caller has nothing to do, and sending the document again does not help. The more documents are in the queue, the longer the wait. If the same time stays for much longer than usual, the operator can look for one of these reasons:
 
 - All workers are busy with other documents, or no server with a worker runs.
+- The model server, the vector store or text detection is away, and the document [waits for it](architecture.md#documents-that-wait-for-a-server). It continues by itself when the server is back. The log names the server and the error.
 - No running server can read the document, such as a scan when none has text detection.
 - An earlier write of vectors ended without a known result. The document can then wait up to five minutes more.
 

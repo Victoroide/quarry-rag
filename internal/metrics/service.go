@@ -1,6 +1,9 @@
 package metrics
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
 
 var durationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
 
@@ -24,6 +27,8 @@ type Service struct {
 	ModelCalls           *CounterVec
 	ModelTokens          *CounterVec
 	IngestLeasesExpired  *CounterVec
+	// IngestPaused is the number of servers for which ingestion waits in this process.
+	IngestPaused atomic.Int64
 }
 
 // NewService creates the fixed metric families. The queue shows the pending jobs
@@ -41,7 +46,7 @@ func newService(pending, running, oldestAge func() float64) *Service {
 	r.NewGaugeFunc("quarry_ingest_jobs_pending", "Pending ingestion jobs in the shared database.", pending)
 	r.NewGaugeFunc("quarry_ingest_jobs_running", "Running ingestion jobs in the shared database.", running)
 	r.NewGaugeFunc("quarry_ingest_oldest_job_age_seconds", "Seconds since the oldest unfinished ingestion job was accepted.", oldestAge)
-	return &Service{
+	service := &Service{
 		Registry:             r,
 		HTTPRequests:         r.NewCounterVec("quarry_http_requests_total", "HTTP requests.", "route", "code"),
 		HTTPDuration:         r.NewHistogramVec("quarry_http_request_duration_seconds", "HTTP request duration in seconds.", durationBuckets, "route"),
@@ -61,6 +66,8 @@ func newService(pending, running, oldestAge func() float64) *Service {
 		ModelTokens:          r.NewCounterVec("quarry_model_tokens_total", "Tokens reported by model providers.", "purpose", "model", "direction"),
 		IngestLeasesExpired:  r.NewCounterVec("quarry_ingest_leases_expired_total", "Ingestion jobs taken up again after their lease ended without a result."),
 	}
+	r.NewGaugeFunc("quarry_ingest_paused_servers", "Servers that are away and that documents wait for in this process.", func() float64 { return float64(service.IngestPaused.Load()) })
+	return service
 }
 
 // Default collects metrics when no service is supplied in the context.
