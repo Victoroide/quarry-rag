@@ -117,15 +117,12 @@ func TestTextWithoutOtherMarksSplitsAsBefore(t *testing.T) {
 func TestSentencesTakeLinearTime(t *testing.T) {
 	const size = 30_000
 	for _, unit := range []string{"।", "१। ", "॥ 1", "॥ 1 ", "॥1.", "।1", "。)は", "पी۔ ", "a۔b", "۔ ا", "。」", "。)", "。!)", "!中", "word. ", "क ", "؟)", ". ।"} {
-		short, long := strings.Repeat(unit, size/len(unit))+"、", strings.Repeat(unit, 4*size/len(unit))+"、"
-		linear, once, four := testutil.GrowsLinearly(size, func(n int) {
-			if n > size {
-				SplitSentences(long)
-			} else {
-				SplitSentences(short)
-			}
-		})
-		assert.True(t, linear, "%q: %v, and %v for four times the text", unit, once, four)
+		texts := map[int]string{}
+		for _, n := range []int{size, 4 * size, 16 * size} {
+			texts[n] = strings.Repeat(unit, n/len(unit)) + "、"
+		}
+		linear, short, long := testutil.GrowsLinearlyInCPUTime(size, func(n int) { SplitSentences(texts[n]) })
+		assert.True(t, linear, "%q: %v, and %v for four times the text", unit, short, long)
 	}
 }
 
