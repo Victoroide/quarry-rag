@@ -32,11 +32,15 @@ func resolveUploadType(ctx context.Context, name string, data []byte) (extractor
 func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	level := slog.LevelInfo
 	status, code, message := http.StatusUnprocessableEntity, "unparseable", "document could not be parsed"
+	var invalidText *extractor.InvalidTextError
 	switch {
 	case extractionErrorIs(err, extractor.ErrTypeMismatch):
 		status, code, message = http.StatusUnsupportedMediaType, "type_mismatch", "file extension does not match its content"
 	case errors.Is(err, errEmptyUpload):
 		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "file is empty"
+	case errors.As(err, &invalidText):
+		status, code = http.StatusUnsupportedMediaType, "unsupported_type"
+		message = fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark", invalidText.Offset)
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):
 		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16"
 	case extractionErrorIs(err, extractor.ErrContentTooLarge):

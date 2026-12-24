@@ -19,6 +19,21 @@ var (
 	ErrNoText          = errors.New("extractor: no readable text found")
 )
 
+// InvalidTextError reports a text file that has a byte which is not UTF-8. It names
+// the position of that byte and never repeats any content of the file.
+type InvalidTextError struct {
+	// Offset is the zero-based position of the first byte that is not valid, counted
+	// from the start of the file, including a byte order mark.
+	Offset int64
+}
+
+func (e *InvalidTextError) Error() string {
+	return fmt.Sprintf("extractor: text is not valid UTF-8 at byte %d", e.Offset)
+}
+
+// Is makes a text that is not UTF-8 an unsupported type, as it was before it named a position.
+func (e *InvalidTextError) Is(target error) bool { return target == ErrUnsupportedType }
+
 // Sniff identifies a supported format from its content, or returns an empty type.
 func Sniff(data []byte) FileType {
 	var work uint64
@@ -47,7 +62,7 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 	if bytes.HasPrefix(data, []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}) {
 		return sniffCompoundFile(data)
 	}
-	isText := sampleIsText(data)
+	isText, invalidAt := checkSample(data)
 	// Text can quote a PDF header, so a later one counts only in a file that is
 	// not text or that also ends as a PDF does.
 	if bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) && (!isText || endsAsPDF(data)) {
@@ -59,24 +74,54 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 	if isText {
 		return FileTypeText, nil
 	}
+	if invalidAt >= 0 {
+		return "", &InvalidTextError{Offset: int64(invalidAt)}
+	}
 	return "", ErrUnsupportedType
 }
 
-// sampleIsText reports whether the first 8 KiB are valid UTF-8 without NUL.
-func sampleIsText(data []byte) bool {
+// checkSample reports whether the first 8 KiB are valid UTF-8 without NUL. If the
+// sample has no NUL and is not valid UTF-8, it also returns the position of the first
+// byte that is not.
+// A letter that the sample ends in counts as whole when the file holds all of it.
+// The rest of a text file is read by the decoder of the text extractor.
+func checkSample(data []byte) (ok bool, invalidAt int) {
 	sample := data[:min(len(data), 8<<10)]
-	if len(data) > len(sample) {
-		end := len(sample)
+	cut := len(data) > len(sample)
+	if cut {
 		for len(sample) > 0 && !utf8.RuneStart(data[len(sample)]) {
 			sample = sample[:len(sample)-1]
 		}
-		if len(sample) < end {
-			if _, size := utf8.DecodeRune(data[len(sample):]); size == 1 {
-				return false
-			}
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return false, -1
+	}
+	if at := firstInvalidUTF8(sample); at >= 0 {
+		return false, at
+	}
+	if cut && len(sample) < 8<<10 {
+		if _, size := utf8.DecodeRune(data[len(sample):]); size == 1 {
+			return false, len(sample)
 		}
 	}
-	return len(sample) > 0 && !bytes.ContainsRune(sample, 0) && utf8.Valid(sample)
+	return len(sample) > 0, -1
+}
+
+// firstInvalidUTF8 returns the position of the first byte of p that is not valid
+// UTF-8, or -1.
+func firstInvalidUTF8(p []byte) int {
+	for i := 0; i < len(p); {
+		if p[i] < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(p[i:])
+		if r == utf8.RuneError && size == 1 {
+			return i
+		}
+		i += size
+	}
+	return -1
 }
 
 // endsAsPDF reports whether the last 1,024 bytes end with the PDF end-of-file

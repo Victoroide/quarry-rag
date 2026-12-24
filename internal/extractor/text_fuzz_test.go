@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
@@ -18,7 +19,9 @@ import (
 // legacyDecodeText is the decoder that decodeText replaced, with both limits as
 // parameters and without its minimum of ten bytes. It exists only as the test
 // oracle: extracted text identifies a document, so decodeText must return the same
-// text and errors for every input.
+// text and errors for every input. It keeps the old replacement of unpaired
+// UTF-16 surrogates and refuses a byte that is not UTF-8, as the file has no letter
+// to give instead: the text before that byte decides whether the text is too large first.
 func legacyDecodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(contextReader{ctx: ctx, reader: r}, int64(sourceLimit)+1))
 	if err != nil {
@@ -43,9 +46,25 @@ func legacyDecodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimi
 			text += "\uFFFD"
 		}
 	} else {
-		text = string(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))
+		body := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+		at := -1
+		for i := 0; i < len(body) && at < 0; {
+			r, size := utf8.DecodeRune(body[i:])
+			if r == utf8.RuneError && size == 1 {
+				at = i
+			}
+			i += size
+		}
+		if at >= 0 {
+			before := strings.TrimSpace(strings.ReplaceAll(string(body[:at]), "\x00", ""))
+			if len(before) > contentLimit {
+				return "", ErrContentTooLarge
+			}
+			return "", &InvalidTextError{Offset: int64(len(data) - len(body) + at)}
+		}
+		text = string(body)
 	}
-	text = strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(text, "\uFFFD"), "\x00", ""))
+	text = strings.TrimSpace(strings.ReplaceAll(text, "\x00", ""))
 	if len(text) > contentLimit {
 		return "", ErrContentTooLarge
 	}

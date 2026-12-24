@@ -200,7 +200,8 @@ func TestTextExtractorNormalizesEncoding(t *testing.T) {
 		want string
 	}{
 		{"utf8 bom", []byte("\xef\xbb\xbf  Readable plain text  "), "Readable plain text"},
-		{"invalid utf8 and nul", []byte("Readable\x00 text \xff"), "Readable text �"},
+		{"nul", []byte("Readable\x00 text \x00"), "Readable text"},
+		{"unpaired surrogate in utf16", []byte{0xff, 0xfe, 'a', 0, 0x3c, 0xd8, 'b', 0}, "a\uFFFDb"},
 		{"utf16le", []byte{0xff, 0xfe, 'H', 0, 'e', 0, 'l', 0, 'l', 0, 'o', 0, ' ', 0, 'w', 0, 'o', 0, 'r', 0, 'l', 0, 'd', 0}, "Hello world"},
 		{"utf16be", []byte{0xfe, 0xff, 0, 'H', 0, 'e', 0, 'l', 0, 'l', 0, 'o', 0, ' ', 0, 'w', 0, 'o', 0, 'r', 0, 'l', 0, 'd'}, "Hello world"},
 	} {
@@ -304,5 +305,38 @@ func TestResolveNamesProtectedPackages(t *testing.T) {
 	binary.LittleEndian.PutUint32(broken[48:], 0xfffffffe)
 	if _, err := Resolve("report.docx", broken); !errors.Is(err, ErrUnsupportedType) {
 		t.Errorf("broken directory: %v", err)
+	}
+}
+
+func TestResolveNamesTheFirstInvalidByteInTheSample(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		data []byte
+		at   int64
+	}{
+		{"first byte", []byte{0xff, 0x80}, 0},
+		{"Latin-1 letter", []byte("caf\xe9 au lait"), 3},
+		{"after a byte order mark", []byte("\xef\xbb\xbfcaf\xe9"), 6},
+		{"letter cut by the end of the sample", append(bytes.Repeat([]byte{'a'}, 8191), 0xff, 0x80), 8191},
+		{"continuation byte behind the sample", append(bytes.Repeat([]byte{'a'}, 8192), 0x80, 'a'), 8192},
+		{"continuation bytes across its end", append(bytes.Repeat([]byte{'a'}, 8190), 0x80, 0x80, 0x80), 8190},
+		{"continuation byte after a whole letter", append(bytes.Repeat([]byte{'a'}, 8190), 0xc3, 0xa9, 0x80), 8192},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Resolve("notes.txt", tt.data)
+			var invalid *InvalidTextError
+			if !errors.As(err, &invalid) || invalid.Offset != tt.at {
+				t.Fatalf("err=%v; want an invalid byte at %d", err, tt.at)
+			}
+			if !errors.Is(err, ErrUnsupportedType) {
+				t.Fatalf("err=%v does not keep the identity of an unsupported type", err)
+			}
+		})
+	}
+	// A NUL byte marks a binary file, whatever follows it.
+	_, err := Resolve("notes.txt", []byte("a\x00\xff"))
+	var invalid *InvalidTextError
+	if !errors.Is(err, ErrUnsupportedType) || errors.As(err, &invalid) {
+		t.Fatalf("binary file: %v", err)
 	}
 }

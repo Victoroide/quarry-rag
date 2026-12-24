@@ -225,6 +225,7 @@ func BenchmarkTextDecode(b *testing.B) {
 		{"utf8", strings.Repeat("a", size)},
 		{"utf16", "\xff\xfe" + strings.Repeat("a\x00", size/2)},
 		{"utf8 white space", strings.Repeat(" ", size)},
+		{"utf8 wide white space", strings.Repeat("\u3000", size/3)},
 		{"utf16 white space", "\xff\xfe" + strings.Repeat(" \x00", size/2)},
 		{"accepted inside white space", space + strings.Repeat("a", 950_000) + space},
 	} {
@@ -240,5 +241,121 @@ func BenchmarkTextDecode(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// invalidTextCase is a text with a byte that is not UTF-8 and the position of that byte.
+type invalidTextCase struct {
+	name string
+	data string
+	at   int64
+}
+
+func invalidTextCases() []invalidTextCase {
+	cases := []invalidTextCase{
+		{"first byte", "\xe9 at the start", 0},
+		{"after a byte order mark", "\xef\xbb\xbfcaf\xe9", 6},
+		{"lone continuation byte", "ab\x80cd", 2},
+		{"byte that no sequence starts with", "ab\xffcd", 2},
+		{"overlong letter", "ab\xc0\x80cd", 2},
+		{"surrogate", "ab\xed\xa0\x80cd", 2},
+		{"above the last code point", "ab\xf4\x90\x80\x80cd", 2},
+		{"sequence cut by the next letter", "ab\xe4\xb8cd", 2},
+		{"letter cut at the end of the file", "abc\xe4\xb8", 3},
+		{"first byte of a letter at the end of the file", "ab\xc3", 2},
+		{"cut after a good letter", "世界\xf0\x9f\x8c", 6},
+	}
+	for _, at := range []int{1, 8191, 8192, 8193, textBufferBytes - 1, textBufferBytes, textBufferBytes + 1, 3*textBufferBytes + 7, 900_000} {
+		filler := strings.Repeat("x", at)
+		cases = append(cases,
+			invalidTextCase{fmt.Sprintf("Latin-1 letter at byte %d", at), filler + "caf\xe9 au lait", int64(at + 3)},
+			invalidTextCase{fmt.Sprintf("letter cut at the end after %d bytes", at), filler + "\xf0\x9f\x8c", int64(at)},
+		)
+	}
+	return cases
+}
+
+func TestTextDecodeRefusesInvalidUTF8AtItsPosition(t *testing.T) {
+	readers := map[string]func(string) io.Reader{
+		"whole":       func(s string) io.Reader { return strings.NewReader(s) },
+		"single byte": func(s string) io.Reader { return iotest.OneByteReader(strings.NewReader(s)) },
+		"with the end": func(s string) io.Reader {
+			return iotest.DataErrReader(strings.NewReader(s))
+		},
+		"three bytes": func(s string) io.Reader { return chunkReader{strings.NewReader(s), 3} },
+		"half buffer": func(s string) io.Reader { return chunkReader{strings.NewReader(s), textBufferBytes / 2} },
+	}
+	for _, tt := range invalidTextCases() {
+		for name, reader := range readers {
+			if name == "single byte" && len(tt.data) > 1<<16 {
+				continue
+			}
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				got, err := decodeText(t.Context(), reader(tt.data), domain.MaxContentBytes, maxSourceBytes)
+				var invalid *InvalidTextError
+				if !errors.As(err, &invalid) || invalid.Offset != tt.at || got != "" {
+					t.Fatalf("text of %d bytes, err=%v; want an invalid byte at %d", len(got), err, tt.at)
+				}
+				if strings.Contains(err.Error(), "caf") || strings.Contains(err.Error(), "lait") {
+					t.Fatalf("the error repeats text of the file: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestTextDecodeKeepsLettersThatCrossAReadBorder(t *testing.T) {
+	for _, letter := range []string{"é", "世", "🌍", "\uFFFD"} {
+		for before := textBufferBytes - 4; before <= textBufferBytes+1; before++ {
+			data := strings.Repeat("x", before) + letter + " end"
+			for name, r := range map[string]io.Reader{
+				"whole":       strings.NewReader(data),
+				"single byte": iotest.OneByteReader(strings.NewReader(data)),
+				"with the end": iotest.DataErrReader(
+					strings.NewReader(data)),
+			} {
+				got, err := decodeText(t.Context(), r, domain.MaxContentBytes, maxSourceBytes)
+				if err != nil || got != data {
+					t.Fatalf("%q after %d bytes, %s: %d bytes, err=%v", letter, before, name, len(got), err)
+				}
+			}
+		}
+	}
+}
+
+func TestTextDecodeReportsTheFirstOfTwoFaults(t *testing.T) {
+	const limit = 100
+	full := strings.Repeat("x", limit)
+	for _, tt := range []struct {
+		name string
+		data string
+		want error
+	}{
+		{"wrong byte before the text overflows", full[:50] + "\xe9" + full, &InvalidTextError{Offset: 50}},
+		{"text overflows before the wrong byte", full + "xx\xe9", ErrContentTooLarge},
+		{"wrong byte after white space at the limit", full + "  \xe9", &InvalidTextError{Offset: limit + 2}},
+		{"wrong byte after the source limit", strings.Repeat("x", 4*textBufferBytes) + "\xe9", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sourceLimit := maxSourceBytes
+			if tt.want == nil {
+				sourceLimit = 2 * textBufferBytes
+			}
+			_, err := decodeText(t.Context(), strings.NewReader(tt.data), limit, sourceLimit)
+			var wantInvalid *InvalidTextError
+			switch {
+			case tt.want == nil:
+				if err == nil || !strings.Contains(err.Error(), "source exceeds maximum size") {
+					t.Fatalf("err=%v; want the source limit", err)
+				}
+			case errors.As(tt.want, &wantInvalid):
+				var invalid *InvalidTextError
+				if !errors.As(err, &invalid) || invalid.Offset != wantInvalid.Offset {
+					t.Fatalf("err=%v; want %v", err, tt.want)
+				}
+			case !errors.Is(err, tt.want):
+				t.Fatalf("err=%v; want %v", err, tt.want)
+			}
+		})
 	}
 }
