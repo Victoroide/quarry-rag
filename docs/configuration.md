@@ -93,9 +93,13 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `METRICS_ADDR` | `""` (disabled) | Optional listen address `host:port` or `:port` for the separate metrics listener; not the host and port of the API. See [Metrics](deployment.md#metrics). |
 | `MIN_RELEVANCE_SCORE` | `0` | Float64, 0 to 1, finite. Absolute relevance floor before adaptive context selection; zero disables this floor. |
 | `NO_EVIDENCE_CATALOG_FILE` | `""` | Empty or readable local file path for the optional [no-evidence translation catalog](#no-evidence-translation-catalog). |
+| `OCR_BASE_URL` | `""` | Absolute HTTP/HTTPS address of an Apache Tika 4 server; only with `OCR_PROVIDER=tika`, which requires it. See [Extraction](#extraction-ocr-and-chunking). |
+| `OCR_CONCURRENCY` | `1` | Integer, at least 1 and below `INGEST_WORKERS`; 1 with one worker. Scans that a replica reads with Tika at the same time. |
+| `OCR_MAX_PAGES` | `100` | Integer, 1 to 1000. Most pages of a scan for Tika; one with more pages returns 422 `ocr_page_limit`. |
 | `OCR_PDF_MODE` | `image_only` | `image_only` or `mixed`; selects whole-document or page-aware PDF detection. See [Extraction](#extraction-ocr-and-chunking). |
-| `OCR_PROVIDER` | `none` | `none` or `textract` (`textract` requires `S3_BUCKET`). Enables PDF OCR; offline fake mode keeps parser-only ingestion. |
-| `OCR_TIMEOUT` | `10m` | Duration, positive; below `INGEST_JOB_TIMEOUT` with OCR enabled. Total Textract start, polling and paging time per attempt; earlier job cancellation wins. |
+| `OCR_PROVIDER` | `none` | `none`, `textract` (requires `S3_BUCKET`) or `tika` (requires `OCR_BASE_URL`). Enables PDF OCR; offline fake mode keeps parser-only ingestion. |
+| `OCR_QUEUE_MAX_BYTES` | `1073741824` | Integer, at least `MAX_UPLOAD_BYTES`, in grants mode twice that. Limits the [files of scans for Tika](#extraction-ocr-and-chunking). |
+| `OCR_TIMEOUT` | `10m` | Duration, positive; below `INGEST_JOB_TIMEOUT` with OCR enabled. Time per attempt for Tika, or Textract start, polling and paging; earlier job cancellation wins. |
 | `OPENAI_API_KEY` | `""` | Optional secret bearer credential; no whitespace or control characters. See [Providers](#providers-embeddings-and-synthesis). |
 | `OPENAI_BASE_URL` | `""` | Absolute HTTP/HTTPS API base address; required when `openai` serves chat, or embeddings without their own address. See [Providers](#providers-embeddings-and-synthesis). |
 | `OPENAI_CHAT_MODEL` | `""` | Chat completion model name without control characters; required when `LLM_PROVIDER=openai`. Replaces Bedrock synthesis routing for this provider. |
@@ -189,6 +193,8 @@ Every other setting is checked whether or not its feature is on.
 - `DOCX_STORIES` accepts any nonempty subset of `body`, `footnotes`, `endnotes`, `headers`, `footers` and `comments`. Names are case-sensitive, surrounding whitespace is trimmed, duplicate or empty entries are invalid, and unset or empty uses the default (`body,footnotes,endnotes`). Keep the same set on all replicas that accept uploads.
 - `EXTRACT_ISOLATION=false` runs extraction in the server process without crash isolation, without a forced end at `EXTRACT_TIMEOUT` and without a memory limit; use it only for trusted documents.
 - `EXTRACT_MEMORY_LIMIT_MB`: on Linux the child also has a hard limit. [Document Extraction Processes](deployment.md#document-extraction-processes) gives the container memory it needs. Keep the setting at least three times `MAX_UPLOAD_BYTES` in MiB; below that, large uploads can return 422 `unparseable` and the server logs a warning at startup.
+- `OCR_BASE_URL` must have no credentials, query or fragment. Use HTTPS when the server runs on another machine. Endpoint paths are appended to this address, and redirects are not followed. See [scans with Tika](api.md#scans-with-tika).
+- `OCR_QUEUE_MAX_BYTES` counts the files in PostgreSQL and those removed in the last hour. The scans also take at most a quarter of `WORKER_QUEUE_SIZE`, and at least one place. With `AUTHZ_MODE=grants`, one tenant can use half of each limit. Beyond a limit, an upload returns [503 `queue`](api.md#queue-admission-and-retries).
 - `OCR_PDF_MODE=mixed` selects [page-aware detection](api.md#mixed-pdf-ocr) instead of [whole-document detection](api.md#image-only-pdf-ocr) and requires `OCR_PROVIDER=textract`, `S3_BUCKET`, `EXTRACT_ISOLATION=true` and `GO_RAG_FAKE_MODE=false`. Follow the [rollout procedure](deployment.md#mixed-pdf-ocr-rollout) before enabling `mixed`.
 - `PDF_LAYOUT_MODE=textract` requires `OCR_PROVIDER=textract`, `S3_BUCKET`, `EXTRACT_ISOLATION=true` and `GO_RAG_FAKE_MODE=false`. It controls only new PDF upload admissions for [PDF layout analysis](api.md#pdf-layout-analysis) (reading order and tables, overriding `OCR_PDF_MODE=mixed` for new uploads). Worker processing of already-queued layout jobs is governed by the worker's OCR capability (`OCR_PROVIDER=textract`, `GO_RAG_FAKE_MODE=false`), not this flag; see the [rollout procedure](deployment.md#pdf-layout-analysis-rollout).
 - `PRESERVE_SOURCE_LINE_BOUNDARIES`: under `SYNTHESIS_CONTEXT_POLICY=diverse`, selection also reads the separators to recognize page and copyright reference lines; see [SynthesisStage](architecture.md#query-stages).
@@ -579,6 +585,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 | `055_document_extraction_version.sql` | Adds the extraction version of each document and of the embedded text of a mixed PDF, and a trigger that clears the version when the text is replaced. |
 | `056_document_fingerprint_index.sql` | Adds an index on `documents.fingerprint` for the `collection` policy, so that an upload without an ID finds another copy of its content. |
 | `057_table_rows.sql` | Adds the row numbers of [tables](api.md#csv-and-tsv-files) to `chunks` and `documents`. Locks both tables for a moment; see [migration notes](#migration-notes). |
+| `058_waiting_scans.sql` | Adds `waiting_scans` for the files of [scans with Tika](api.md#scans-with-tika), `removed_scans` for the sizes of removed files, and their triggers. |
 
 ### Migration Notes
 
@@ -595,7 +602,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 - **033:** Triggers refuse changes to the active generation and its registered binding while a batch is pending.
 - **034:** Makes grant imports take the same lock. The serving login needs execution of the two new functions; see the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role).
 
-#### Migrations 039 to 057
+#### Migrations 039 to 058
 
 For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deployment.md#drain-hosted-manifests-before-postgresql).
 
@@ -613,6 +620,7 @@ For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deploy
 - **055:** Adds two nullable columns to `documents` and one to `document_pdf_extractions` without reading or rewriting their rows. It needs an exclusive lock for a moment: it waits up to 15 seconds for running transactions, and requests for documents wait with it. If it cannot get the lock, the server stops and applies the migration at its next start. Existing documents have no version. The published roles need no new privilege.
 - **056:** Uploads, completions and deletions wait while the index is built. A metadata change waits at most 5 seconds and then returns 503. Reads do not wait. With 300,000 documents it took 4 seconds, the table had 586 MB and the index 27 MB. First it waits for running writes, with the limit and outcome of 055. A release before 0.10.0 can run beside this one, but its uploads find no other copies. The published roles need no new privilege.
 - **057:** Adds one nullable column to `documents` and two to `chunks` without rewriting their rows: 26 milliseconds with 2,000,000 chunks (884 MB). It locks both tables for that moment. It tries for up to 15 seconds and gives way after each 0.2 seconds, so requests wait only as long. A longer transaction has the outcome of 055. An older release can run beside this one, without row numbers for its tables. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant.
+- **058:** Creates two empty tables and a trigger on `documents`. Writes to `documents` wait for a moment, reads do not. First it waits for running writes, with the limit and outcome of 055. Only a login that serves with `OCR_PROVIDER=tika` needs [new privileges](grant-catalog.md#database-roles).
 
 A start has 30 seconds for all its migrations. If the index of 056 needs longer, the server stops, nothing of the index is kept, and the next start begins again. A table with 3,000,000 documents and 2.6 GB took 4 seconds, and 24 seconds with 0.4 processors. For a large table or a slow database, build the index before the upgrade, while the older release runs. Writes do not wait for this build, and the migration keeps the index:
 
@@ -693,7 +701,7 @@ groups:
         for: 5m
 ```
 
-`QuarryIngestionPaused` reports that documents [wait for a server](architecture.md#documents-that-wait-for-a-server) for more than 5 minutes. It also covers the vector store, Textract and a model server that answers 503, which the next rule does not count.
+`QuarryIngestionPaused` reports that documents [wait for a server](architecture.md#documents-that-wait-for-a-server) for more than 5 minutes. It also covers the vector store, the text detection and a model server that answers 503, which the next rule does not count.
 
 `QuarryModelServerAway` reports a model server that is away: for one `purpose`, calls failed or timed out for more than 5 minutes and none completed. Throttled and rejected calls are counted apart, so they give no alert. Only calls count: a server that is called less often than every 5 minutes gives none either, so with little traffic raise `[5m]` in both lines. While documents wait for the embedding server, ingestion calls it about every minute.
 

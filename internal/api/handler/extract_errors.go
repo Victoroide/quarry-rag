@@ -74,6 +74,8 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	case extractionErrorIs(err, extractor.ErrExtractionTimeout), extractionErrorIs(err, context.DeadlineExceeded):
 		level = slog.LevelError
 		code, message = "timeout", "document extraction exceeded the time limit"
+	case errors.Is(err, errScanPages):
+		code, message = "ocr_page_limit", "scanned document has too many pages, or its number of pages cannot be read"
 	case extractionErrorIs(err, extractor.ErrNoText):
 		code, message = "no_text", "document contains no readable text"
 	case extractionErrorIs(err, extractor.ErrEncryptedDocument):

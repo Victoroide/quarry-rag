@@ -8,7 +8,7 @@ PostgreSQL and the stored original files are the record. Back up both, together 
 |---|---|---|
 | Original files in `S3_BUCKET` | The files of multipart uploads | Downloads, and extracting a document again; search and answers still work |
 | Pinecone index | Vectors | Embedding calls and time; see [Lost index](#lost-index) |
-| PostgreSQL database | Documents, chunk text, jobs, deletion receipts, grants, audit records, and the vectors with `VECTOR_STORE=postgres` | Everything; files alone carry no collection, metadata or grants |
+| PostgreSQL database | Documents, chunk text, jobs, deletion receipts, grants, audit records, [scans that wait for Tika](#scans-that-wait-for-tika), and the vectors with `VECTOR_STORE=postgres` | Everything; files alone carry no collection, metadata or grants |
 | PostgreSQL roles | Logins of the service and its operators | The restore stops at the first grant to a missing role |
 | Release | Version of the image and of the checkout | The database can be opened by a release that does not match it |
 | Settings and secrets | Environment variables, service tokens, embedding model, revision and chunk settings | The restored database refuses replicas with another vector store, index or embedding model |
@@ -485,6 +485,16 @@ The service can keep running. The dump is one consistent moment of the database 
 - Jobs that were running. After the restore, a replica takes them over when their lease has ended ([`INGEST_LEASE`](configuration.md#environment-variables)) and works on them again.
 - The freeze of the writers, if one was active, and the markers for checkpointed deletion and grants mode.
 - The recorded vector store, index, host and active generation.
+
+### Scans that wait for Tika
+
+With [`OCR_PROVIDER=tika`](api.md#scans-with-tika), PostgreSQL holds the files of the scans whose text is not stored yet:
+
+- **Dump**: it contains the files that wait at that moment.
+- **Archive of the write-ahead log**: it contains every scan that was uploaded, also those of deleted documents, until its segments expire.
+- **Physical replica**: it holds the same files as the primary database.
+
+To leave the files out of a dump, add `--exclude-table-data='*.waiting_scans'` to `pg_dump`. After a restore of such a dump, the documents that waited fail, or stay `processing` if their original is in S3. Delete them and upload the files again.
 
 ### How often
 

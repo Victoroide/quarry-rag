@@ -69,7 +69,14 @@ func NewRouter(deps *RouterDeps) http.Handler {
 		handler.WithMaxPending(deps.Config.WorkerQueueSize),
 		handler.WithUploadLimiter(extractor.NewLimiter(deps.Config.ExtractConcurrency, deps.Config.ExtractQueueTimeout)),
 		handler.WithContentDedup(deps.Config.IngestContentDedup),
-		handler.WithOCR(deps.Config.OCRProvider == "textract" && !deps.Config.FakeMode),
+		handler.WithOCR(deps.Config.OCRProvider != "none" && deps.Config.OCRProvider != "" && !deps.Config.FakeMode),
+	}
+	if deps.Config.OCRProvider == "tika" && !deps.Config.FakeMode {
+		// The place of these files is chosen here and, for the worker, where the server starts it.
+		if keeper, ok := deps.ChunkStore.(domain.ScanKeeper); ok {
+			ingestOpts = append(ingestOpts, handler.WithStoredScans(keeper,
+				domain.NewScanLimits(deps.Config.WorkerQueueSize, deps.Config.OCRQueueMaxBytes), deps.Config.OCRMaxPages))
+		}
 	}
 	// A backend that can delete one incarnation's vectors may hold tagged vectors.
 	// A manifested index already fences its revisions by exact vector IDs. The

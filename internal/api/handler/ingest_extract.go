@@ -16,6 +16,8 @@ type uploadText struct {
 	text       string
 	pdf        *domain.PDFExtraction
 	ocrPending bool
+	// scanPages is the number of pages of a scan whose file the store keeps.
+	scanPages int
 }
 
 // uploadFingerprint identifies the text of an uploaded file. The stored text of a table can be
@@ -49,6 +51,11 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 	out.ocrPending = extractErr != nil && opts.ocr && opts.extractPages == nil && ft == extractor.FileTypePDF && extractionErrorIs(extractErr, extractor.ErrNoText)
 	if extractErr != nil && !out.ocrPending {
 		return out, nil, extractErr
+	}
+	if out.ocrPending && opts.scans != nil {
+		if out.scanPages, extractErr = opts.scans.pages(extractErr); extractErr != nil {
+			return out, nil, extractErr
+		}
 	}
 	text = strings.ReplaceAll(text, "\x00", "")
 	if out.ocrPending || out.pdf != nil && out.pdf.Coverage == domain.PDFPending {

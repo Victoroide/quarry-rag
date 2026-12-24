@@ -145,7 +145,7 @@ While a document is being deleted, an upload can still receive its ID, unless th
 
 #### Queue admission and retries
 
-New documents and retries of failed documents each require a slot in the [persisted ingestion queue](configuration.md#environment-variables). At or above the queue limit, or in grants mode the [places of a tenant](grant-catalog.md#transaction-and-completion), either request returns 503 with error category `queue` and `Retry-After: 30`. A rejected retry leaves the failed document and its stored error intact. When a slot opens, a successful retry returns 202 and requeues the same document UUID.
+New documents and retries of failed documents each require a slot in the [persisted ingestion queue](configuration.md#environment-variables). At or above the queue limit, or in grants mode the [places of a tenant](grant-catalog.md#transaction-and-completion), either request returns 503 with error category `queue` and `Retry-After: 30`. A rejected retry leaves the failed document and its stored error intact. When a slot opens, a successful retry returns 202 and requeues the same document UUID. A [scan for Tika](#scans-with-tika) also needs [room for its file](configuration.md#extraction-ocr-and-chunking); without it the answer is the same.
 
 In-flight duplicates return 202 `processing` and completed duplicates return 200 `already_ingested`, both with the existing UUID, even when the queue is full.
 
@@ -314,6 +314,7 @@ Content verification and extraction error codes:
 | `encrypted` | 422 | `encrypted documents are not supported` |
 | `invalid_table` | 422 | Not fixed: why a [table](#csv-and-tsv-files) cannot be read, with the line of the file |
 | `no_text` | 422 | `document contains no readable text` |
+| `ocr_page_limit` | 422 | `scanned document has too many pages, or its number of pages cannot be read` |
 | `timeout` | 422 | `document extraction exceeded the time limit` |
 | `too_large` | 422 | `extracted text exceeds the size limit` |
 | `type_mismatch` | 415 | `file extension does not match its content` |
@@ -448,11 +449,26 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 
 #### Image-only PDF OCR
 
-With [OCR enabled](configuration.md#environment-variables), a PDF whose parser returns `no_text` (fewer than 10 bytes of embedded text after trimming whitespace) qualifies for OCR. Newly accepted OCR jobs return HTTP 202 `processing` after the source file is saved to S3. PDFs with at least 10 bytes of trimmed embedded text, including partly scanned documents, are ingested from that text without OCR. PostgreSQL initially stores empty content and `text_source = 'ocr_pending'`. The original PDF bytes determine content identity even after text detection. When acceptance requires an original that cannot be stored, the API returns 503 `storage`.
+With [OCR enabled](configuration.md#environment-variables), a PDF whose parser returns `no_text` (fewer than 10 bytes of embedded text after trimming whitespace) qualifies for OCR. Newly accepted OCR jobs return HTTP 202 `processing` after the file is saved, for Amazon Textract to S3 and for [Tika](#scans-with-tika) to PostgreSQL. When it cannot be stored there, the API returns 503 `storage` or, for PostgreSQL, `unavailable`.
+
+PDFs with at least 10 bytes of trimmed embedded text, including partly scanned documents, are ingested from that text without OCR. PostgreSQL initially stores empty content and `text_source = 'ocr_pending'`. The original PDF bytes determine content identity even after text detection.
 
 During ingestion, Textract text detection runs against that original while the job lease is renewed. All result pages are read; detected lines are ordered by page, then top and left position, and joined with newlines. The detected content and preview are saved with `text_source = 'ocr'` before chunking, embedding and indexing.
 
 A retry uses saved text when available, and retries before persistence reuse the detection request for that S3 object. A requeued failed document reuses the same original and request, so a failed detection can return the same result; delete the document and upload it again to request a new detection. Empty results fail ingestion with `last_error = 'no_text'`; partial or failed detection and document or decoded-text limit errors also fail ingestion. Poll [document status](#get-documentsdoc_id) for the outcome. Provider limits, permissions and billing are described in [deployment](deployment.md#optional-pdf-ocr).
+
+#### Scans with Tika
+
+With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Tika 4 server reads image-only PDFs:
+
+- **Upload**: A scan with more than `OCR_MAX_PAGES` pages, or whose number of pages cannot be read, returns 422 `ocr_page_limit`.
+- **File**: PostgreSQL keeps the file until the text is stored, the document fails or its deletion begins. With `S3_BUCKET`, the original is also stored there, as for every other upload.
+- **Text**: The text of the pages is stored with `text_source = 'ocr'`. Bookmarks and attached files are left out.
+- **Pages**: Each hit names its pages in `pages`, for example `[7, 8]`. A page without text keeps its number. A scan of one page has no `pages`.
+- **Chunks**: Whole pages share a chunk by the rules for [slides](#powerpoint-files).
+- **Incomplete answers**: Quarry stores no text when Tika reports an error in the file, returns another number of pages or runs out of time.
+- **Attempts**: After an error in the file, the document fails at once. When time ran out, or when the file ended a process of Tika, the second counted attempt is the last. If Tika names pages, `last_error` lists those without text.
+- **Another try**: Upload the same file again, with the `document_id` if there is one. This stores the file again and requeues the failed document.
 
 #### Mixed PDF OCR
 
@@ -779,7 +795,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
-| `pages` | []int | One-based numbers of the pages that the chunk covers, for [PDF layout analysis](#pdf-layout-analysis), or of the slides, for [PowerPoint files](#powerpoint-files) (optional) |
+| `pages` | []int | One-based numbers of the pages in [layout PDFs](#pdf-layout-analysis) and [scans](#scans-with-tika), or of the [slides](#powerpoint-files) (optional) |
 | `table_ids` | []string | Document-scoped logical table identifiers covered by the chunk (optional) |
 | `row_ids` | []string | Document-scoped logical table row identifiers covered by the chunk (optional) |
 | `excerpt` | int | One-based selection index. Omitted for chunks outside the selection |

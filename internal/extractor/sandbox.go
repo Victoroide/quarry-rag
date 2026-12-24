@@ -108,6 +108,8 @@ type childResponse struct {
 	ErrorKind childErrorKind  `json:"error_kind,omitempty"`
 	// UndecodablePages counts PDF pages that show text of which none decodes.
 	UndecodablePages int `json:"undecodable_pages,omitempty"`
+	// ScanPages is the number of pages of a PDF without readable text.
+	ScanPages int `json:"scan_pages,omitempty"`
 }
 
 type childErrorKind string
@@ -116,6 +118,7 @@ const (
 	childErrorEOF         childErrorKind = "unexpected_eof"
 	childErrorContentSize childErrorKind = "content_too_large"
 	childErrorUnavailable childErrorKind = "unavailable"
+	childErrorNoText      childErrorKind = "no_text"
 )
 
 type childExtractionError struct {
@@ -214,6 +217,8 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 			return childResponse{}, childExtractionError{response.Error, ErrContentTooLarge}
 		case childErrorUnavailable:
 			return childResponse{}, childExtractionError{response.Error, ErrExtractionUnavailable}
+		case childErrorNoText:
+			return childResponse{}, childExtractionError{response.Error, &scanError{pages: response.ScanPages}}
 		default:
 			return childResponse{}, errors.New(response.Error)
 		}
@@ -347,6 +352,8 @@ func writeTextResponse(stdout io.Writer, text string, undecodable int, err error
 			response.ErrorKind = childErrorContentSize
 		case errors.Is(err, ErrExtractionUnavailable):
 			response.ErrorKind = childErrorUnavailable
+		case errors.Is(err, ErrNoText):
+			response.ErrorKind, response.ScanPages = childErrorNoText, ScanPages(err)
 		}
 	}
 	if encodeErr := json.NewEncoder(stdout).Encode(response); encodeErr != nil {

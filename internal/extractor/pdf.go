@@ -3,6 +3,7 @@ package extractor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -34,6 +35,21 @@ func (e *pdfExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 func extractPDFText(ctx context.Context, r io.Reader) (text string, undecodable int, err error) {
 	_, text, undecodable, err = extractPDF(ctx, r, false, pdfSourceBudget)
 	return text, undecodable, err
+}
+
+// scanError is ErrNoText for a PDF, with the number of its pages. The number is 0 when the page tree does not confirm the
+// count that the document declares.
+type scanError struct{ pages int }
+
+func (*scanError) Error() string { return ErrNoText.Error() }
+func (*scanError) Unwrap() error { return ErrNoText }
+
+// ScanPages returns the number of pages of a PDF whose extraction ended with ErrNoText, or 0 when it is not known.
+func ScanPages(err error) int {
+	if scan, ok := errors.AsType[*scanError](err); ok {
+		return scan.pages
+	}
+	return 0
 }
 
 // logUndecodablePDFPages reports pages whose text uses only composite fonts
@@ -168,7 +184,7 @@ func extractPDF(ctx context.Context, r io.Reader, pageAware bool, sourceBudget i
 	result = multiBlankLine.ReplaceAllString(buf.String(), "\n\n")
 	result = strings.TrimSpace(result)
 	if len(result) < domain.MinPDFTextBytes {
-		return nil, "", undecodable, fmt.Errorf("extractor: pdf: %w", ErrNoText)
+		return nil, "", undecodable, fmt.Errorf("extractor: pdf: %w", &scanError{pages: len(tree)})
 	}
 	return nil, result, undecodable, nil
 }

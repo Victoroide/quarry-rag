@@ -1199,7 +1199,7 @@ components:
           type: string
         pages:
           type: array
-          description: 'One-based numbers of the PDF layout pages, or of the slides of a PowerPoint file, that the chunk covers.'
+          description: 'One-based numbers of the PDF layout pages, of the pages of a scan that Tika read, or of the slides of a PowerPoint file, that the chunk covers.'
           items:
             type: integer
         table_ids:

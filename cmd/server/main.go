@@ -290,6 +290,17 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		}
 		textDetector = detector
 	}
+	ocrConcurrency := 0
+	if cfg.OCRProvider == "tika" && !cfg.FakeMode {
+		if scansErr := pgClient.UseStoredScans(startupCtx); scansErr != nil {
+			return fatalOCR, fmt.Errorf("startup: ocr: %w", scansErr)
+		}
+		tika := ocr.NewTika(cfg.OCRBaseURL, cfg.OCRTimeout, cfg.OCRConcurrency, pgClient)
+		if checkErr := tika.Check(startupCtx); checkErr != nil {
+			slog.WarnContext(startupCtx, "the text recognition server does not answer, scans wait for it", "error", checkErr)
+		}
+		textDetector, ocrConcurrency = tika, cfg.OCRConcurrency
+	}
 	// The last step before the worker, because it can cost requests to the model
 	// and no vector may be written before its result.
 	modelCheck := newEmbeddingCheck(cfg, stored, emb)
@@ -297,7 +308,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		return fatalEmbeddingModel, modelErr
 	}
 	owner := hostname + "-" + uuid.NewString()
-	w := worker.New(pgClient, ingestStages, vecDeleter, worker.Options{FixtureVectorIdentity: fixtureVectorIdentity, HostedVectorManifest: cfg.HostedVectorManifest, Metrics: serviceMetrics, Workers: cfg.IngestWorkers, MaxAttempts: cfg.IngestMaxAttempts, Lease: cfg.IngestLease, JobTimeout: cfg.IngestJobTimeout, PollInterval: cfg.IngestPollInterval, OutageLimit: cfg.IngestOutageLimit, Owner: owner, OCR: textDetector, RedactTelemetry: cfg.AuthzMode == config.AuthzModeGrants})
+	w := worker.New(pgClient, ingestStages, vecDeleter, worker.Options{FixtureVectorIdentity: fixtureVectorIdentity, HostedVectorManifest: cfg.HostedVectorManifest, Metrics: serviceMetrics, Workers: cfg.IngestWorkers, MaxAttempts: cfg.IngestMaxAttempts, Lease: cfg.IngestLease, JobTimeout: cfg.IngestJobTimeout, PollInterval: cfg.IngestPollInterval, OutageLimit: cfg.IngestOutageLimit, Owner: owner, OCR: textDetector, OCRConcurrency: ocrConcurrency, RedactTelemetry: cfg.AuthzMode == config.AuthzModeGrants})
 	w.Start(ctx)
 	defer func() {
 		shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

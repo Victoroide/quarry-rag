@@ -165,7 +165,7 @@ func publicFailureCategory(raw string) string {
 		return "embedding_limit"
 	case strings.Contains(raw, pipeline.ErrNoChunks.Error()):
 		return "no_chunks"
-	case strings.HasPrefix(worker.WithoutJobTimeoutReason(raw), "ocr:"):
+	case strings.HasPrefix(strings.TrimPrefix(worker.WithoutJobTimeoutReason(raw), domain.ErrPermanent.Error()+": "), "ocr:"):
 		return "ocr_failed"
 	default:
 		return "processing_failed"
