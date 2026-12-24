@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,6 +19,7 @@ import (
 type Pool struct {
 	*pgxpool.Pool
 	broadSearches connectionShare
+	rowRights     atomic.Pointer[rowRights]
 }
 
 const (

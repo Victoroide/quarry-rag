@@ -43,14 +43,37 @@ func (c *Chunker) ChunkTable(ctx context.Context, docID domain.DocumentID, text 
 		}
 		version = fmt.Sprintf("%s%s\x00%d\x00", version, profile.Fingerprint(), c.chunkSize)
 	}
-	if err := cut.rows(rows[1:], c.chunkSize); err != nil {
+	numbered := make([]numberedRow, len(rows)-1)
+	for i, cells := range rows[1:] {
+		numbered[i] = numberedRow{number: i + 1, cells: cells}
+	}
+	if err := cut.rows(numbered, c.chunkSize); err != nil {
 		return nil, err
 	}
-	chunks := make([]domain.Chunk, len(cut.texts))
-	for i, text := range cut.texts {
-		chunks[i] = makeChunk(docID, i, text, version)
+	chunks := make([]domain.Chunk, len(cut.parts))
+	first := 1 // Rows without text in front of the first chunk belong to it.
+	for i, part := range cut.parts {
+		chunks[i] = makeChunk(docID, i, part.text, version)
+		next := len(numbered) + 1
+		if i+1 < len(cut.parts) {
+			next = cut.parts[i+1].first
+		}
+		chunks[i].TableRows = &domain.TableRows{First: first, Last: max(part.first, next-1)}
+		first = next
 	}
 	return chunks, nil
+}
+
+// numberedRow is a row, or some cells of one, with its position in the table.
+type numberedRow struct {
+	number int
+	cells  []string
+}
+
+// tablePart is the text of a chunk with the number of its first row.
+type tablePart struct {
+	text  string
+	first int
 }
 
 // tableCut collects the chunks of one table.
@@ -62,7 +85,7 @@ type tableCut struct {
 	bytes   int              // The most bytes of a chunk.
 	chars   int              // The most characters of a chunk, or 0.
 	columns map[int][]string // The names for chunks of up to so many tokens; see columnsFor.
-	texts   []string
+	parts   []tablePart
 }
 
 // textSize is what counts against the limits of a chunk.
@@ -122,7 +145,7 @@ func (t *tableCut) startOf(name string, tokens int) (string, error) {
 }
 
 // rows cuts consecutive rows into chunks of up to so many tokens.
-func (t *tableCut) rows(rows [][]string, tokens int) error {
+func (t *tableCut) rows(rows []numberedRow, tokens int) error {
 	if tokens < 2 {
 		return errEmbeddingChunkBoundary
 	}
@@ -131,7 +154,7 @@ func (t *tableCut) rows(rows [][]string, tokens int) error {
 		return err
 	}
 	var lines []string
-	var group [][]string
+	var group []numberedRow
 	var size textSize
 	flush := func() error {
 		if len(group) == 0 {
@@ -145,11 +168,11 @@ func (t *tableCut) rows(rows [][]string, tokens int) error {
 		if err := t.ctx.Err(); err != nil {
 			return err
 		}
-		filled := filledColumns(row)
+		filled := filledColumns(row.cells)
 		if len(filled) == 0 {
 			continue
 		}
-		line := part(columns, row, filled)
+		line := part(columns, row.cells, filled)
 		lineSize := sizeOf(line)
 		if len(group) > 0 {
 			if next := size.and(1, lineSize); t.fits(next, tokens) {
@@ -203,10 +226,10 @@ func (s textSize) andCell(cell textSize) textSize {
 
 // divide cuts one row between its cells. Every part starts with the first cell of the row, which
 // mostly tells what the row is about, unless that cell takes more than a quarter of the chunk.
-func (t *tableCut) divide(columns, row []string, tokens int) error {
-	filled := filledColumns(row)
+func (t *tableCut) divide(columns []string, row numberedRow, tokens int) error {
+	filled := filledColumns(row.cells)
 	first := filled[0]
-	firstSize := sizeOf(part(columns, row, []int{first}))
+	firstSize := sizeOf(part(columns, row.cells, []int{first}))
 	repeated := t.fits(firstSize, tokens/4)
 	var cells []int
 	var size textSize
@@ -214,7 +237,7 @@ func (t *tableCut) divide(columns, row []string, tokens int) error {
 		if err := t.ctx.Err(); err != nil {
 			return err
 		}
-		cellSize := sizeOf(part(columns, row, []int{cell}))
+		cellSize := sizeOf(part(columns, row.cells, []int{cell}))
 		if len(cells) > 0 {
 			if next := size.andCell(cellSize); t.fits(next, tokens) {
 				cells, size = append(cells, cell), next
@@ -244,35 +267,35 @@ func (t *tableCut) divide(columns, row []string, tokens int) error {
 }
 
 // addPart adds some cells of a row as a chunk.
-func (t *tableCut) addPart(columns, row []string, cells []int, tokens int) error {
-	alone := make([]string, len(row))
+func (t *tableCut) addPart(columns []string, row numberedRow, cells []int, tokens int) error {
+	alone := make([]string, len(row.cells))
 	for _, cell := range cells {
-		alone[cell] = row[cell]
+		alone[cell] = row.cells[cell]
 	}
-	return t.add(part(columns, row, cells), [][]string{alone}, tokens)
+	return t.add(part(columns, alone, cells), []numberedRow{{row.number, alone}}, tokens)
 }
 
 // cutCell cuts a cell that is longer than a chunk like text, with its name in every part.
-func (t *tableCut) cutCell(columns, row []string, first, cell int, repeated bool, tokens int) error {
+func (t *tableCut) cutCell(columns []string, row numberedRow, first, cell int, repeated bool, tokens int) error {
 	ways := [][]int{{cell}}
 	if repeated && cell != first {
 		ways = [][]int{{first, cell}, {cell}}
 	}
-	piece := make([]string, len(row))
+	piece := make([]string, len(row.cells))
 	for _, cells := range ways {
-		piece[first], piece[cell] = row[first], ""
+		piece[first], piece[cell] = row.cells[first], ""
 		around := sizeOf(part(columns, piece, cells))
 		room := tokens - around.tokens.count()
 		if room < max(2, tokens/4) {
 			continue
 		}
-		texts, err := t.pieces(row[cell], room, t.bytes-around.bytes, t.chars-around.chars)
+		texts, err := t.pieces(row.cells[cell], room, t.bytes-around.bytes, t.chars-around.chars)
 		if err != nil {
 			return err
 		}
 		for _, text := range texts {
 			piece[cell] = text
-			if err := t.addPart(columns, piece, cells, tokens); err != nil {
+			if err := t.addPart(columns, numberedRow{row.number, piece}, cells, tokens); err != nil {
 				return err
 			}
 		}
@@ -303,7 +326,7 @@ func (t *tableCut) pieces(text string, tokens, bytes, chars int) ([]string, erro
 
 // add adds the text of these rows as a chunk. If the embedding model takes less than the
 // estimate says, the rows are cut again for half of the tokens.
-func (t *tableCut) add(text string, rows [][]string, tokens int) error {
+func (t *tableCut) add(text string, rows []numberedRow, tokens int) error {
 	if t.profile != nil {
 		err := t.profile.Allows(t.ctx, text)
 		if errors.Is(err, embeddinginput.ErrInputLimit) {
@@ -312,10 +335,10 @@ func (t *tableCut) add(text string, rows [][]string, tokens int) error {
 		if err != nil {
 			return err
 		}
-		if len(t.texts) == maxProfileChunks {
+		if len(t.parts) == maxProfileChunks {
 			return errEmbeddingChunkCount
 		}
 	}
-	t.texts = append(t.texts, text)
+	t.parts = append(t.parts, tablePart{text, rows[0].number})
 	return nil
 }

@@ -25,7 +25,9 @@ type DocumentSummary struct {
 	IndexVisibility           IndexVisibility `json:"index_visibility,omitempty"`
 	IndexVisibilityObservedAt *time.Time      `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               PDFCoverage     `json:"pdf_coverage,omitempty"`
-	Metadata                  json.RawMessage `json:"-"`
+	// TableRows is the number of rows of a table, without the names of its columns.
+	TableRows *int            `json:"table_rows,omitempty"`
+	Metadata  json.RawMessage `json:"-"`
 	// Extraction is nil unless the extraction projection read it.
 	Extraction *DocumentExtraction `json:"extraction,omitempty"`
 	// Ingestion is set by the lookup of one status for a document that is being processed. It has a limit of

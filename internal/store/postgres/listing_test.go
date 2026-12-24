@@ -254,7 +254,7 @@ func TestDocumentMetadataProjection(t *testing.T) {
 	}
 
 	const columns = `id::text, doc_type, collection, s3_key, status, chunk_count, file_name, file_type, created_at, updated_at, completed_at, last_error, COALESCE(index_visibility,'unknown'), index_visibility_observed_at,
-	COALESCE((SELECT coverage FROM document_pdf_extractions WHERE document_id=documents.id),'')`
+	COALESCE((SELECT coverage FROM document_pdf_extractions WHERE document_id=documents.id),''), table_rows`
 	// Only the read of one status joins the job, and it takes the number of attempts and a time from it.
 	const ingestionColumns = `, ingest_attempts, ingest_next_attempt_at`
 	const ingestionJoin = ` LEFT JOIN LATERAL (SELECT j.attempts AS ingest_attempts, CASE WHEN j.state='pending' THEN j.next_attempt_at

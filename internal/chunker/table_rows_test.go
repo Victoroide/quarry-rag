@@ -19,6 +19,18 @@ func tableTexts(t testing.TB, c *Chunker, rows [][]string, profile *embeddinginp
 	ids := make(map[domain.ChunkID]bool)
 	var texts []string
 	for i, chunk := range chunks {
+		// The chunks cover every row, in order and without a gap.
+		span := chunk.TableRows
+		require.LessOrEqual(t, span.First, span.Last)
+		if i == 0 {
+			require.Equal(t, 1, span.First)
+		} else {
+			before := chunks[i-1].TableRows
+			require.True(t, span.First == before.Last+1 || span.First == before.Last, "%v follows %v", span, before)
+		}
+		if i == len(chunks)-1 {
+			require.Equal(t, len(rows)-1, span.Last)
+		}
 		require.Equal(t, i, chunk.Index)
 		require.False(t, ids[chunk.ID], "chunk IDs repeat")
 		ids[chunk.ID] = true
@@ -154,6 +166,30 @@ func TestChunkTableOfAnySize(t *testing.T) {
 			require.GreaterOrEqual(t, strings.Count(all, "值"), 40)
 		})
 	}
+}
+
+func TestChunkTableCountsRows(t *testing.T) {
+	long := []string{"A3", words("w", 60), "3"}
+	blank := []string{"", " "}
+	rows := [][]string{{"Article", "Text", "Price"}, blank, {"A1", "x", "1"}, {"A2", "x", "2"}, blank, long, blank, blank, {"A4", words("v", 20), "4"}, {"A5", "x", "5"}, blank}
+	chunks, err := NewChunker(64, 0).ChunkTable(t.Context(), "table", domain.FormatTable(rows), nil)
+	require.NoError(t, err)
+	spans := make(map[string][]domain.TableRows)
+	for _, chunk := range chunks {
+		article, _, _ := strings.Cut(chunk.Text, " |")
+		spans[article] = append(spans[article], *chunk.TableRows)
+	}
+	require.Equal(t, []domain.TableRows{{First: 1, Last: 4}}, spans["Article: A1"], "blank rows count, also in front")
+	divided := spans["Article: A3"]
+	require.Greater(t, len(divided), 1)
+	for i, span := range divided {
+		want := domain.TableRows{First: 5, Last: 5}
+		if i == len(divided)-1 {
+			want.Last = 7
+		}
+		require.Equal(t, want, span)
+	}
+	require.Equal(t, []domain.TableRows{{First: 8, Last: 10}}, spans["Article: A4"])
 }
 
 func TestChunkTableWithAnEmbeddingProfile(t *testing.T) {

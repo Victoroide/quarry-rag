@@ -1,46 +1,46 @@
 {
   "Width": 840,
-  "Height": 1146,
+  "Height": 1164,
   "Nodes": {
     "documents": {
       "X": 16,
       "Y": 78,
       "W": 340,
-      "H": 636
+      "H": 654
     },
     "chunks": {
       "X": 494,
       "Y": 78,
       "W": 330,
-      "H": 168
+      "H": 204
     },
     "document_fingerprints": {
       "X": 494,
-      "Y": 254,
+      "Y": 290,
       "W": 330,
       "H": 96
     },
     "ingest_jobs": {
       "X": 494,
-      "Y": 358,
+      "Y": 394,
       "W": 330,
       "H": 276
     },
     "document_pdf_extractions": {
       "X": 16,
-      "Y": 722,
+      "Y": 740,
       "W": 340,
       "H": 222
     },
     "evaluation_fixtures": {
       "X": 16,
-      "Y": 952,
+      "Y": 970,
       "W": 340,
       "H": 132
     },
     "source_uploads": {
       "X": 494,
-      "Y": 642,
+      "Y": 678,
       "W": 330,
       "H": 402
     }

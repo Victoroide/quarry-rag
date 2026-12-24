@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"maps"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -17,13 +18,28 @@ func replaceChunkRows(ctx context.Context, tx pgx.Tx, id domain.DocumentID, chun
 	batch := &pgx.Batch{}
 	for _, ch := range chunks {
 		marks := encodeSourceLineBoundaries(ch.Text, ch.SourceLineBoundaries)
-		if marks == nil {
+		switch {
+		case ch.TableRows != nil: // A table has no source line boundaries.
+			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,table_row_first,table_row_last) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+				string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount, ch.TableRows.First, ch.TableRows.Last)
+		case marks == nil:
 			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count) VALUES($1,$2,$3,$4,$5)`, string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount)
-		} else {
+		default:
 			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,source_line_boundaries) VALUES($1,$2,$3,$4,$5,$6)`, string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount, marks)
 		}
 	}
 	return tx.SendBatch(ctx, batch).Close()
+}
+
+// setTableRows adds the number of rows of a table to an update of its document: the assignment and
+// its argument. The last chunk ends with the last row. Another document never has a number, so its
+// update does not name the column, and only tables need the right to write it.
+func setTableRows(chunks []domain.Chunk, args ...any) (assignment string, all []any) {
+	if len(chunks) == 0 || chunks[len(chunks)-1].TableRows == nil {
+		return "", args
+	}
+	args = append(args, chunks[len(chunks)-1].TableRows.Last)
+	return fmt.Sprintf(",table_rows=$%d", len(args)), args
 }
 
 // replaceVectorRows writes the vectors of a document in place of its earlier ones

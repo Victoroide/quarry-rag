@@ -63,7 +63,11 @@ func (c *Client) findDocuments(ctx context.Context, search domain.DocumentSearch
 		if search.IncludeMetadata {
 			lister.includeMetadata, lister.metadataPageBytes = true, maxMetadataPageBytes
 		}
-		rows, pageErr := tx.Query(ctx, `SELECT `+lister.columns()+` FROM documents WHERE id=ANY($1::uuid[]) ORDER BY documents.id`, page)
+		columns, columnsErr := lister.columns(ctx, tx)
+		if columnsErr != nil {
+			return domain.FoundDocuments{}, columnsErr
+		}
+		rows, pageErr := tx.Query(ctx, `SELECT `+columns+` FROM documents WHERE id=ANY($1::uuid[]) ORDER BY documents.id`, page)
 		if pageErr != nil {
 			return domain.FoundDocuments{}, fmt.Errorf("postgres: read found documents: %w", pageErr)
 		}
