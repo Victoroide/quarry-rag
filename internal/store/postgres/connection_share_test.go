@@ -117,7 +117,10 @@ func TestBroadSearchWaitsWithoutAConnection(t *testing.T) {
 			require.Len(t, c.broadSearches, cap(c.broadSearches), "a search that gave up took no place")
 
 			c.broadSearches.giveBack()
-			require.Equal(t, free, <-waited)
+			after := <-waited
+			require.NoError(t, after.err)
+			require.Equal(t, free.report, after.report)
+			requireExactScoredParity(t, free.chunks, after.chunks)
 			c.broadSearches.giveBack()
 			require.Empty(t, c.broadSearches)
 		})
@@ -256,7 +259,7 @@ func TestSearchWithGrantsWaitsWithoutAConnection(t *testing.T) {
 		c.broadSearches.giveBack()
 		after, afterReport, err := vectors.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 3, filter)
 		require.NoError(t, err)
-		require.Equal(t, free, after)
+		requireExactScoredParity(t, free, after)
 		require.Equal(t, freeReport, afterReport)
 		c.broadSearches.giveBack()
 		require.Empty(t, c.broadSearches)

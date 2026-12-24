@@ -945,7 +945,7 @@ func scanCheckedChunks(ctx context.Context, tx pgx.Tx, missed *bool, query strin
 		var incarnationRequired bool
 		var rawPages pgtype.Array[pgtype.Int4]
 		var rawTableIDs, rawRowIDs pgtype.Array[pgtype.Text]
-		columns := []any{&sc.Chunk.ID, &sc.Chunk.DocumentID, &sc.Chunk.Index, &docType, &collection, &sc.Chunk.Text, &kind, &quality, &sc.Chunk.TokenCount, &rawPages, &rawTableIDs, &rawRowIDs, &sc.Score, &sc.ObservedIncarnation, &revision, &attempt, &incarnationRequired}
+		columns := []any{&sc.Chunk.ID, &sc.Chunk.DocumentID, &sc.Chunk.Index, &docType, &collection, &sc.Chunk.Text, &kind, &quality, &sc.Chunk.TokenCount, &rawPages, &rawTableIDs, &rawRowIDs, &sc.Score, &sc.ObservedIncarnation, &revision, &attempt, &incarnationRequired, &sc.SearchSnapshot}
 		if missed != nil {
 			columns = append(columns, missed)
 		}
@@ -1198,6 +1198,10 @@ const rankedIdentitySQL = `COALESCE(d.incarnation,d.id)::text AS observed_incarn
       THEN d.vector_attempt::text END AS observed_attempt,
  d.vector_incarnation_required`
 
+// searchSnapshotSQL tells which transactions the search saw. The check of its hits
+// can lose them, and only this tells whether their document changed in between.
+const searchSnapshotSQL = `(SELECT pg_current_snapshot()::text)`
+
 func exactSQL(table, literal string, topK, scopeLimit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
 	predicates, args, documents, ok := appendFilterPredicates([]any{literal}, filter, true)
 	if !ok {
@@ -1227,7 +1231,7 @@ ranked AS (
  ORDER BY distance,chunk_id%[4]s
 )
 SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-r.distance,
-       r.observed_incarnation,r.observed_revision,r.observed_attempt,r.vector_incarnation_required
+       r.observed_incarnation,r.observed_revision,r.observed_attempt,r.vector_incarnation_required,`+searchSnapshotSQL+`
 FROM ranked r JOIN %[1]s v ON v.chunk_id=r.chunk_id
 ORDER BY r.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), predicates, scopeArg, limitClause, join)
 	return query, args, true
@@ -1263,7 +1267,7 @@ func rankedSQL(table, literal string, topK int, filter domain.VectorFilter) (que
  ORDER BY distance,v.chunk_id%[4]s
 )
 SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-r.distance,
-       `+rankedIdentitySQL+`
+       `+rankedIdentitySQL+`,`+searchSnapshotSQL+`
 FROM ranked r JOIN %[1]s v ON v.chunk_id=r.chunk_id JOIN documents d ON d.id=v.document_id
 ORDER BY r.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), join, predicates, limitClause, zero)
 	return query, args, true
@@ -1305,7 +1309,7 @@ func storeSQL(table, literal string, topK int, filter domain.VectorFilter) (quer
  WHERE s.distance<(SELECT max(distance) FROM near) AND NOT EXISTS (SELECT 1 FROM near n WHERE n.chunk_id=s.chunk_id)%[2]s
 )
 SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-h.distance,
-       h.observed_incarnation,h.observed_revision,h.observed_attempt,h.vector_incarnation_required,
+       h.observed_incarnation,h.observed_revision,h.observed_attempt,h.vector_incarnation_required,`+searchSnapshotSQL+`,
        CASE WHEN current_setting('hnsw.ef_search')::int<%[7]d THEN false ELSE (SELECT count(*) FROM missed)>=$%[6]d END
 FROM hits h JOIN %[1]s v ON v.chunk_id=h.chunk_id
 ORDER BY h.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), predicates, len(args)-3, len(args)-2, len(args)-1, len(args), indexCandidates), args
@@ -1348,7 +1352,7 @@ func matchingSQL(table, literal string, limit int, filter domain.VectorFilter, m
 		query += fmt.Sprintf(" ORDER BY distance LIMIT $%d", len(args))
 	}
 	return `SELECT chunk_id,document_id,chunk_index,doc_type,collection,text,kind,quality,token_count,pages,table_ids,row_ids,1-distance,
-        observed_incarnation,observed_revision,observed_attempt,vector_incarnation_required
+        observed_incarnation,observed_revision,observed_attempt,vector_incarnation_required,` + searchSnapshotSQL + `
  FROM (` + query + `) s`, args, true
 }
 

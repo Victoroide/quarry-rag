@@ -71,6 +71,9 @@ type ScoredChunk struct {
 	// empty unless the request asked for file names, and never comes from a
 	// vector store.
 	FileName string `json:"-"`
+	// SearchSnapshot is the PostgreSQL snapshot of the search that found this hit.
+	// It is empty for a hit of a hosted index.
+	SearchSnapshot string `json:"-"`
 	// ObservedSnapshot is the PostgreSQL snapshot taken before the search that
 	// returned this historical untagged hit.
 	ObservedSnapshot string   `json:"-"`
