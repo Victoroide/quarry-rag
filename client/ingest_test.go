@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"testing"
@@ -154,6 +155,24 @@ func TestIngestFileSendsAPageUnchanged(t *testing.T) {
 type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("source unreadable") }
+
+func TestIngestFileKeepsEveryNameOfAFile(t *testing.T) {
+	for _, name := range []string{"two\nlines\r.txt", `"quoted" \ 100%0A.txt`, "Caf\u00e9\n.txt", "Cafe\u0301.txt", "..txt", "a\ttab.txt", "\x01\x1b[2J\x7f.txt"} {
+		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, header, err := r.FormFile("file")
+			if assert.NoError(t, err) {
+				// FormFile cuts the name by the path rules of the system that the test runs on.
+				_, sent, parseErr := mime.ParseMediaType(header.Header.Get("Content-Disposition"))
+				assert.NoError(t, parseErr)
+				assert.Equal(t, name, sent["filename"])
+				assert.Equal(t, "application/octet-stream", header.Header.Get("Content-Type"))
+			}
+			writeJSON(t, w, client.IngestResponse{})
+		})
+		_, err := c.IngestFile(t.Context(), client.FileUpload{Reader: strings.NewReader("synthetic"), Filename: name})
+		require.NoError(t, err)
+	}
+}
 
 func TestIngestFileReaderFailure(t *testing.T) {
 	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
