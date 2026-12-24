@@ -25,14 +25,14 @@ func file(text string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(tex
 
 func TestScanSelectsFiles(t *testing.T) {
 	c := scan(fstest.MapFS{
-		"a.md": file(""), "sub/B.PDF": file(""), "sub/deep/c.docx": file(""), "d.doc": file(""), "g.pptx": file(""), "e.txt": file(""), "f.markdown": file(""), "h.html": file(""), "i.HTM": file(""),
+		"a.md": file(""), "sub/B.PDF": file(""), "sub/deep/c.docx": file(""), "d.doc": file(""), "g.pptx": file(""), "i.xlsx": file(""), "e.txt": file(""), "f.markdown": file(""), "h.html": file(""), "i.HTM": file(""),
 		"picture.png": file(""), "README": file(""),
 		settingsName: file(""), ".git/config.md": file(""), "sub/.hidden.md": file(""), "~$d.docx": file(""),
 		"link.md": {Mode: fs.ModeSymlink}, "linked": {Mode: fs.ModeSymlink}, "pipe.txt": {Mode: fs.ModeNamedPipe},
 		decomposed: file(""),
 	})
 	require.Equal(t, map[string]string{
-		"a.md": "a.md", "sub/B.PDF": "sub/B.PDF", "sub/deep/c.docx": "sub/deep/c.docx", "d.doc": "d.doc", "g.pptx": "g.pptx", "e.txt": "e.txt", "f.markdown": "f.markdown", "h.html": "h.html", "i.HTM": "i.HTM",
+		"a.md": "a.md", "sub/B.PDF": "sub/B.PDF", "sub/deep/c.docx": "sub/deep/c.docx", "d.doc": "d.doc", "g.pptx": "g.pptx", "i.xlsx": "i.xlsx", "e.txt": "e.txt", "f.markdown": "f.markdown", "h.html": "h.html", "i.HTM": "i.HTM",
 		composed: decomposed,
 	}, c.names)
 	require.Equal(t, map[string]string{

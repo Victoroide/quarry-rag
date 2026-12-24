@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Victoroide/quarry-rag/client"
 	"github.com/google/uuid"
 )
 
@@ -62,6 +63,24 @@ func (r report) writeJSON(w io.Writer) error {
 	return encoder.Encode(r)
 }
 
+// hiddenText says what became of the hidden parts of a workbook.
+func hiddenText(hidden *client.HiddenParts) string {
+	if hidden == nil {
+		return ""
+	}
+	var parts []string
+	if hidden.Sheets > 0 {
+		parts = append(parts, fmt.Sprintf("hidden sheets left out: %d", hidden.Sheets))
+	}
+	if hidden.Rows > 0 {
+		parts = append(parts, fmt.Sprintf("hidden rows read: %d", hidden.Rows))
+	}
+	if hidden.Columns > 0 {
+		parts = append(parts, fmt.Sprintf("hidden columns read: %d", hidden.Columns))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func (r report) writeText(w io.Writer) error {
 	var text strings.Builder
 	for _, a := range r.Actions {
@@ -70,7 +89,7 @@ func (r report) writeText(w io.Writer) error {
 		if a.From != "" {
 			details = append(details, "from "+printable(a.From))
 		}
-		for _, detail := range []string{a.Reason, a.Error, a.DocumentID} {
+		for _, detail := range []string{a.Reason, a.Error, hiddenText(a.Hidden), a.DocumentID} {
 			if detail != "" {
 				details = append(details, printable(detail))
 			}

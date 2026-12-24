@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/Victoroide/quarry-rag/client"
 )
 
 type actionKind string
@@ -33,6 +35,8 @@ type action struct {
 	DocumentID string `json:"document_id,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// Hidden is set if the service named something that an uploaded workbook hides.
+	Hidden *client.HiddenParts `json:"hidden,omitempty"`
 
 	// incarnation is the lifetime of the document that a deletion may remove.
 	incarnation string
