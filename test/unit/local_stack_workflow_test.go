@@ -11,7 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const localStackScript = ".github/scripts/local-stack-check.sh"
+const (
+	localStackScript = ".github/scripts/local-stack-check.sh"
+	tikaStackScript  = ".github/scripts/tika-stack-check.sh"
+)
+
+// localStackJobs names the script of each job.
+var localStackJobs = map[string]string{"check": localStackScript, "tika": tikaStackScript}
 
 // The guide changes with every release, so the workflow compares its commands
 // first and runs the check only when one of them changed.
@@ -25,35 +31,67 @@ func TestLocalStackWorkflowRunsOnlyForTheFilesOfTheStack(t *testing.T) {
 	require.True(t, ok)
 	require.ElementsMatch(t, []any{
 		"docker-compose.local.yml",
+		"docker-compose.tika.json",
+		"docker-compose.tika.yml",
 		localStackScript,
+		tikaStackScript,
 		".github/workflows/local-stack.yml",
 		"docs/deployment.md",
 	}, pull["paths"])
-	steps := workflowSteps(t, workflowJob(t, workflow, "check"))
-	require.Equal(t, "steps.commands.outputs.run == 'true'", steps[len(steps)-1]["if"])
+	require.Len(t, workflow["jobs"], len(localStackJobs))
+	for name, script := range localStackJobs {
+		steps := workflowSteps(t, workflowJob(t, workflow, name))
+		require.Equal(t, "steps.commands.outputs.run == 'true'", steps[len(steps)-1]["if"])
+		require.Equal(t, script, steps[len(steps)-1]["run"])
+		require.Contains(t, steps[1]["run"], script, "a change of the script runs the job")
+	}
 }
 
 func TestLocalStackWorkflowHasTheSmallestRights(t *testing.T) {
 	text := workflowText(t, "local-stack.yml")
 	workflow := readWorkflowFile(t, "local-stack.yml")
 	require.Equal(t, map[string]any{"contents": "read"}, workflow["permissions"])
-	job := workflowJob(t, workflow, "check")
-	require.Nil(t, job["permissions"])
-	timeout, ok := job["timeout-minutes"].(int)
-	require.True(t, ok, "the job needs a time limit")
-	require.LessOrEqual(t, timeout, 60)
 	require.NotContains(t, text, "actions/cache")
 	require.NotContains(t, text, "cache-from")
 	require.NotContains(t, text, "secrets.")
 	pinned := regexp.MustCompile(`uses: [\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+`)
-	for _, step := range workflowSteps(t, job) {
-		if uses, ok := step["uses"].(string); ok {
-			require.Regexp(t, pinned, "uses: "+uses+" # v0.0.0", "pin %s to a commit", uses)
+	for name := range localStackJobs {
+		job := workflowJob(t, workflow, name)
+		require.Nil(t, job["permissions"])
+		timeout, ok := job["timeout-minutes"].(int)
+		require.True(t, ok, "the job needs a time limit")
+		require.LessOrEqual(t, timeout, 60)
+		for _, step := range workflowSteps(t, job) {
+			if uses, ok := step["uses"].(string); ok {
+				require.Regexp(t, pinned, "uses: "+uses+" # v0.0.0", "pin %s to a commit", uses)
+			}
 		}
+		checkout := stepUsing(t, workflowSteps(t, job), "actions/checkout")
+		require.Equal(t, map[string]any{"persist-credentials": false, "fetch-depth": 2}, checkout["with"])
 	}
-	checkout := stepUsing(t, workflowSteps(t, job), "actions/checkout")
-	require.Equal(t, map[string]any{"persist-credentials": false, "fetch-depth": 2}, checkout["with"])
-	require.Contains(t, text, "run: "+localStackScript)
+}
+
+func TestTikaStackScriptTakesItsCommandsFromTheGuide(t *testing.T) {
+	path := filepath.Join("..", "..", filepath.FromSlash(tikaStackScript))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&0o111, "the script must be executable")
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed path in the repository
+	require.NoError(t, err)
+	require.Contains(t, string(data), "set -euo pipefail")
+	require.NotContains(t, string(data), "tika:9998", "the script must read this from the guide")
+	if _, err = exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not available")
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", path, "--commands").CombinedOutput() // #nosec G204 -- script of the repository
+	require.NoError(t, err, string(out))
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	require.Len(t, lines, 2)
+	for _, line := range lines {
+		require.True(t, strings.HasPrefix(line, "docker compose -f docker-compose.local.yml -f docker-compose.tika.yml --env-file .env.local "), line)
+	}
+	require.Contains(t, lines[0], " up ")
+	require.Contains(t, lines[1], "/version")
 }
 
 // The script takes its commands from the guide, so the guide is the test and

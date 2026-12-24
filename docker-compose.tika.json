@@ -1,0 +1,21 @@
+{
+  "engines": {
+    "tesseract": { "tesseract-ocr-parser": { "language": "eng+deu+spa", "timeoutMillis": 120000 } }
+  },
+  "text-recognizers": [ { "engine": "tesseract" } ],
+  "parsers": [
+    { "default-parser": {} },
+    { "pdf-parser": { "maxPages": 100, "pages": { "ocr": { "maxPages": 100 } } } }
+  ],
+  "parse-context": {
+    "timeout-limits": { "totalTaskTimeoutMillis": 540000, "progressTimeoutMillis": 120000 },
+    "temp-limits": { "maxTempBytes": 268435456 }
+  },
+  "pipes": { "numClients": 1, "forkedJvmArgs": ["-Xmx1g"] },
+  "server": {
+    "endpoints": ["tika", "version"],
+    "allowPipes": false,
+    "allowPerRequestConfig": false,
+    "maxRequestSizeBytes": 20971520
+  }
+}
