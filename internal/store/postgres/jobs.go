@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -840,38 +839,11 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 	if !safeToPublish {
 		return false, domain.ErrVectorTargetUnresolved
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM chunks WHERE document_id=$1`, string(j.Document.ID)); err != nil {
-		return false, err
+	if chunkErr := replaceChunkRows(ctx, tx, j.Document.ID, chunks); chunkErr != nil {
+		return false, chunkErr
 	}
-	batch := &pgx.Batch{}
-	for _, ch := range chunks {
-		marks := encodeSourceLineBoundaries(ch.Text, ch.SourceLineBoundaries)
-		if marks == nil {
-			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count) VALUES($1,$2,$3,$4,$5)`, string(ch.ID), string(j.Document.ID), ch.Index, ch.Text, ch.TokenCount)
-		} else {
-			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,source_line_boundaries) VALUES($1,$2,$3,$4,$5,$6)`, string(ch.ID), string(j.Document.ID), ch.Index, ch.Text, ch.TokenCount, marks)
-		}
-	}
-	if batchErr := tx.SendBatch(ctx, batch).Close(); batchErr != nil {
-		return false, batchErr
-	}
-	if dimensions := int(c.vectorDimensions.Load()); dimensions != 0 {
-		table := c.vectorTargetTable()
-		if _, err = tx.Exec(ctx, `DELETE FROM `+pgx.Identifier{table}.Sanitize()+` WHERE document_id=$1`, string(j.Document.ID)); err != nil {
-			return false, err
-		}
-		vectors := make([]domain.Chunk, len(chunks))
-		for i, ch := range chunks {
-			ch.DocumentID = j.Document.ID
-			ch.Metadata = maps.Clone(ch.Metadata)
-			if ch.Metadata == nil {
-				ch.Metadata = make(map[string]any)
-			}
-			ch.Metadata["doc_type"] = j.DocType
-			ch.Metadata["collection"] = j.Collection
-			vectors[i] = ch
-		}
-		if err = insertVectors(ctx, tx, table, vectors, dimensions); err != nil {
+	if c.vectorDimensions.Load() != 0 {
+		if err = c.replaceVectorRows(ctx, tx, j.Document.ID, j.DocType, j.Collection, chunks); err != nil {
 			return false, fmt.Errorf("postgres: complete vectors: %w", err)
 		}
 		observation = domain.IndexObservation{Visibility: domain.VisibilityTransactional}

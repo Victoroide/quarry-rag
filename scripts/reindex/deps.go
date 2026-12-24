@@ -134,13 +134,7 @@ func newDeps(cfg *config.Config, pg *pgstore.Client) deps {
 			if configured.Hash() != profile.Hash() {
 				return nil, fmt.Errorf("%w: configured embedding identity does not match the target profile", pgstore.ErrGenerationDrift)
 			}
-			if profile.Provider == domain.EmbeddingProviderOpenAI {
-				return embedder.NewOpenAIEmbedder(cfg)
-			}
-			// Each staging call is charged once, including a failed transport attempt.
-			staging := *cfg
-			staging.AWSMaxAttempts = 1
-			return embedder.NewBedrockEmbedder(ctx, &staging)
+			return embedder.NewSingleAttempt(ctx, cfg)
 		},
 	}
 }

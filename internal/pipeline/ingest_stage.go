@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
@@ -38,6 +39,14 @@ func NewChunkStage(c *chunker.Chunker) *ChunkStage {
 // NewChunkStageWithEmbeddingProfile creates a ChunkStage with local model limits.
 func NewChunkStageWithEmbeddingProfile(c *chunker.Chunker, p *embeddinginput.Profile) *ChunkStage {
 	return &ChunkStage{chunker: c, profile: p}
+}
+
+// NewConfiguredChunkStage creates the ChunkStage of a deployment. The server and
+// each command that cuts stored text use it, so that a setting that changes the
+// chunks reaches all of them.
+func NewConfiguredChunkStage(cfg *config.Config) *ChunkStage {
+	return NewChunkStageWithEmbeddingProfile(chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap), cfg.EmbeddingInputProfile).
+		WithSourceLineBoundaries(cfg.PreserveSourceLineBoundaries)
 }
 
 // WithSourceLineBoundaries enables capture of retained source separators.

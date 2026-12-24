@@ -20,7 +20,6 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/api"
 	"github.com/Victoroide/quarry-rag/internal/api/handler"
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
-	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/citationsupport"
 	"github.com/Victoroide/quarry-rag/internal/cleanup"
 	"github.com/Victoroide/quarry-rag/internal/config"
@@ -243,9 +242,6 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	vectorStore = queryDeps.vectorStore
 	vecDeleter := queryDeps.vecDeleter
 
-	// Initialize chunker.
-	chk := chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap)
-
 	// Initialize retriever.
 	ret := queryDeps.retriever
 
@@ -260,7 +256,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		persistOptions = append(persistOptions, pipeline.WithLSNVisibility())
 	}
 	ingestStages := []pipeline.Stage{
-		pipeline.NewChunkStageWithEmbeddingProfile(chk, cfg.EmbeddingInputProfile).WithSourceLineBoundaries(cfg.PreserveSourceLineBoundaries),
+		pipeline.NewConfiguredChunkStage(cfg),
 		pipeline.NewEmbedStage(emb, cfg.EmbedConcurrency),
 		pipeline.NewPersistStage(vectorStore, persistOptions...),
 	}

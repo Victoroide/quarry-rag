@@ -169,11 +169,7 @@ func (c *Client) LoadDocumentSnapshotBounded(ctx context.Context, id string, max
 		if err = json.Unmarshal(pageResults, &pages); err != nil {
 			return nil, fmt.Errorf("postgres: decode layout provenance of document %s: %w", id, err)
 		}
-		var sections []domain.LayoutSection
-		for _, page := range pages {
-			sections = append(sections, page.Sections...)
-		}
-		if err = chunker.AttachLayoutProvenanceToChunks(ctx, snapshot.Chunks, sections); err != nil {
+		if err = chunker.AttachLayoutProvenanceToChunks(ctx, snapshot.Chunks, domain.LayoutSections(pages)); err != nil {
 			return nil, fmt.Errorf("postgres: attach layout provenance of document %s: %w", id, err)
 		}
 	}

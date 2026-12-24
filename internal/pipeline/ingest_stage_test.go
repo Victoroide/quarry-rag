@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,27 @@ func TestChunkStageProducesFeasibleExactProfilePartition(t *testing.T) {
 	for i, chunk := range ic.Chunks {
 		require.Equal(t, "测试", chunk.Text)
 		require.Equal(t, i, chunk.Index)
+	}
+}
+
+func TestConfiguredChunkStageFollowsEachSetting(t *testing.T) {
+	const text = "The first line of a text\nends here. A second sentence follows it. A third sentence ends the text of this test."
+	cut := func(change func(*config.Config)) []domain.Chunk {
+		cfg := config.Config{ChunkTokenSize: 20}
+		change(&cfg)
+		ic := NewIngestContext("doc", text, nil)
+		require.NoError(t, NewConfiguredChunkStage(&cfg).Run(t.Context(), ic))
+		return ic.Chunks
+	}
+	base := cut(func(*config.Config) {})
+	profile := testutil.OpenAIProfile(t, "../embeddinginput/testdata/cl100k_base.tiktoken.gz", 5)
+	for name, change := range map[string]func(*config.Config){
+		"CHUNK_TOKEN_SIZE":                func(c *config.Config) { c.ChunkTokenSize = 10 },
+		"CHUNK_OVERLAP":                   func(c *config.Config) { c.ChunkOverlap = 10 },
+		"EMBEDDING_INPUT_PROFILE":         func(c *config.Config) { c.EmbeddingInputProfile = profile },
+		"PRESERVE_SOURCE_LINE_BOUNDARIES": func(c *config.Config) { c.PreserveSourceLineBoundaries = true },
+	} {
+		require.NotEqual(t, base, cut(change), name)
 	}
 }
 
