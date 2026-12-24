@@ -18,6 +18,7 @@ type fileInput struct {
 	DocumentID string                  `json:"document_id,omitempty" jsonschema:"Optional document UUID. When omitted, the service applies its content deduplication policy, and a repeated call can store a second document. Outside grants mode, a new UUID that is kept for every attempt makes a repeated call safe. In grants mode, only the ID of your own document or of a reservation is accepted; any other gets 404 document not found."`
 	Metadata   mcptools.MetadataObject `json:"metadata,omitempty" jsonschema:"Optional JSON object stored with the document."`
 	Collection string                  `json:"collection,omitempty" jsonschema:"Optional collection label that scopes content deduplication. Omit or leave empty for the default collection."`
+	Encoding   string                  `json:"encoding,omitempty" jsonschema:"Optional encoding of a .txt, .md, .markdown, .csv or .tsv file: utf-8 or windows-1252. Name windows-1252 only when you know it, for example after the service refused the file as not valid UTF-8 and the user confirmed it: a wrong name stores wrong letters."`
 }
 
 func registerIngestFileTool(s *mcp.Server, api *client.Client, cfg config) {
@@ -27,7 +28,7 @@ func registerIngestFileTool(s *mcp.Server, api *client.Client, cfg config) {
 			return nil, err
 		}
 		defer func() { _ = file.Close() }()
-		response, err := api.IngestFile(ctx, client.FileUpload{Reader: file, Filename: filepath.Base(input.Path), DocType: input.DocType, DocumentID: input.DocumentID, Metadata: input.Metadata, Collection: input.Collection})
+		response, err := api.IngestFile(ctx, client.FileUpload{Reader: file, Filename: filepath.Base(input.Path), DocType: input.DocType, DocumentID: input.DocumentID, Metadata: input.Metadata, Collection: input.Collection, Encoding: input.Encoding})
 		return mcptools.IngestionResult(response, err, input.DocumentID, repeatFile)
 	})
 }

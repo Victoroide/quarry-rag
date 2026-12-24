@@ -243,7 +243,12 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 
-	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData)
+	encoding, apiErr := uploadEncoding(r.MultipartForm)
+	if apiErr != nil {
+		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+		return
+	}
+	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData, encoding)
 	if err != nil {
 		writeExtractionError(rw, r, err)
 		return

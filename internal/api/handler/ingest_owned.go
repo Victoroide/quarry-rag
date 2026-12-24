@@ -246,7 +246,7 @@ func formField(form *multipart.Form, name string) (value string, present bool, a
 // uploadFieldNames are the multipart fields of an upload, in the order a refusal
 // reports them. A query parameter with one of these names is refused rather than
 // ignored, so a caller who meant a form field learns that it had no effect.
-var uploadFieldNames = [...]string{"document_id", "doc_type", "collection", "metadata"}
+var uploadFieldNames = [...]string{"document_id", "doc_type", "collection", "metadata", "encoding"}
 
 // uploadQueryRefusal explains why a multipart upload's query string is refused:
 // it cannot be parsed, or it names an upload field, even with an empty value. It
@@ -280,6 +280,7 @@ type ownedFields struct {
 	collection string
 	docType    string
 	metadata   map[string]any
+	encoding   string
 }
 
 // suppliedID is the canonical form of an identity the caller chose, or empty.
@@ -304,6 +305,11 @@ func parseOwnedFields(form *multipart.Form, fileName string) (ownedFields, *APIE
 		}
 		*field.dest = value
 	}
+	encoding, apiErr := uploadEncoding(form)
+	if apiErr != nil {
+		return fields, apiErr
+	}
+	fields.encoding = encoding
 	raw, present, apiErr := formField(form, "metadata")
 	if apiErr != nil {
 		return fields, apiErr
@@ -381,7 +387,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "failed to read file")
 		return
 	}
-	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData)
+	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData, fields.encoding)
 	if err != nil {
 		if o.expired(rw, r, docID) {
 			return
