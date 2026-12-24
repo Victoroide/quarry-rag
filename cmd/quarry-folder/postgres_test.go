@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -123,6 +124,29 @@ func TestFolderThroughPostgres(t *testing.T) {
 			got = command("apply", dir)
 			require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
 			require.Equal(t, first["a.md"], list()["a.md"])
+
+			// Numbers come back from the database in another form.
+			metadata := func(path string) map[string]any {
+				t.Helper()
+				d, getErr := service.GetDocumentWithOptions(t.Context(), list()[path], client.DocumentOptions{IncludeMetadata: true})
+				require.NoError(t, getErr)
+				delete(d.Metadata, markField)
+				return d.Metadata
+			}
+			setMetadata(t, dir, map[string]any{"draft": true, "size": json.Number("1.50E3"), "list": []any{json.Number("-0"), nil}})
+			got = command("apply", dir)
+			require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+			require.Contains(t, got.stdout, "metadata a.md (set draft, list, size; ")
+			require.Equal(t, exitInStep, command("plan", dir).code, "equal numbers are no difference")
+			_, err = service.UpdateDocument(t.Context(), list()["a.md"], client.DocumentChangeRequest{SetMetadata: map[string]any{"by_hand": "stays"}, RemoveMetadata: []string{markField}})
+			require.NoError(t, err)
+			setMetadata(t, dir, map[string]any{"size": json.Number("1.50E3")})
+			got = command("apply", dir)
+			require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+			require.Contains(t, got.stdout, "upload   a.md (wrote folder_sync again; "+first["a.md"]+")")
+			require.Equal(t, map[string]any{"doc_type": "guide", "source_file": "c.md", "size": 1500.0}, metadata("c.md"))
+			require.Equal(t, "stays", metadata("a.md")["by_hand"])
+			require.Equal(t, exitInStep, command("plan", dir).code)
 
 			require.NoError(t, os.Remove(filepath.Join(dir, "c.md")))
 			got = command("apply", dir)
