@@ -23,12 +23,12 @@ import (
 
 const maxExactScopeLimit = 100000
 
-// listedExactScopeMax is the number of listed chunks up to which a search of
-// listed documents, or of documents selected by their metadata, uses exactSQL.
-// Above it rankedSQL is exact too, up to listedRankedScopeMax chunks, and faster.
+// listedExactScopeMax is the number of matching chunks up to which searchListed
+// uses exactSQL. Above it rankedSQL is exact too, up to listedRankedScopeMax
+// chunks, and faster.
 const listedExactScopeMax = 10000
 
-// listedRankedScopeMax is the number of listed chunks up to which such a search is
+// listedRankedScopeMax is the number of matching chunks up to which such a search is
 // exact. The time grows with the number. With 250,000 of 1,000,000 chunks the
 // vector index was no faster and missed hits.
 const listedRankedScopeMax = 250000
@@ -38,17 +38,24 @@ const listedRankedScopeMax = 250000
 // questions about another subject than the documents got three to six of ten hits.
 const listedCandidates = 5000
 
+// A label with at least coveringPart chunks for each one outside it covers the
+// store. That is 95 percent of all chunks. Its search is like one without a filter
+// and uses the vector index, as long as at most coveredOutsideMax chunks are outside.
+const (
+	coveringPart      = 19
+	coveredOutsideMax = 50000
+)
+
 // broadSearchPart gives searches of more than listedExactScopeMax chunks, all
 // searches with grants and all work that reads the metadata of documents for a
 // filter one of two pooled connections. With 16 connections, long searches were as
 // fast together as without a limit.
 const broadSearchPart = 2
 
-// beginListedSearchSQL opens the transaction of a search of listed documents or
-// of documents selected by their metadata. The server would otherwise reuse one
-// plan for all lists after a few searches. Parallel workers need shared memory, of
-// which a container has 64 MB unless it is given more: with many searches at once
-// some failed for lack of it.
+// beginListedSearchSQL opens the transaction of searchListed. The server would
+// otherwise reuse one plan for all lists and labels after a few searches. Parallel
+// workers need shared memory, of which a container has 64 MB unless it is given
+// more: with many searches at once some failed for lack of it.
 const beginListedSearchSQL = `begin isolation level repeatable read read only;
 SET LOCAL plan_cache_mode = force_custom_plan;
 SET LOCAL max_parallel_workers_per_gather = 0`
@@ -102,10 +109,10 @@ type SearchReport struct {
 // VectorOption customizes pgvector VectorStore behavior.
 type VectorOption func(*VectorStore)
 
-// WithExactScopeMax enables exact cosine search for filtered queries whose
-// matching completed chunk count does not exceed limit. Zero disables it, except
-// for documents that are listed or selected by their metadata, whose limit is
-// always listedRankedScopeMax.
+// WithExactScopeMax enables exact cosine search for queries with grants whose
+// matching completed chunk count does not exceed limit. Zero disables it. A
+// filter without grants does not follow it: its limit is always
+// listedRankedScopeMax.
 func WithExactScopeMax(limit int) VectorOption {
 	return func(s *VectorStore) { s.exactScopeMax = limit }
 }
@@ -500,8 +507,8 @@ func (s *VectorStore) QueryFilteredWithExactness(ctx context.Context, embedding 
 // impossible filters short-circuit with SearchStatusOK, an empty Strategy, and
 // Probed=false. Single-statement paths (disabled or unfiltered) inherit the
 // pool isolation level, whereas probed filtered paths use RepeatableRead for a
-// consistent candidate count and ranking snapshot. A search of listed documents
-// or with metadata conditions is always probed.
+// consistent candidate count and ranking snapshot. A filter without grants is
+// always probed.
 func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []float32, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	if topK > 10000 {
 		return nil, SearchReport{Status: SearchStatusError}, fmt.Errorf("postgres: topK must not exceed 10000")
@@ -524,11 +531,11 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	if _, _, err = appendMetadataPredicates(nil, filter.Metadata); err != nil {
 		return nil, SearchReport{Status: SearchStatusError}, err
 	}
-	if listsDocuments(filter) || len(filter.Metadata) != 0 {
+	if filtersWithoutGrants(filter) || len(filter.Metadata) != 0 {
 		return s.searchListed(ctx, literal, topK, filter)
 	}
 	// When probing, all ranking paths must use the probe's label eligibility.
-	useProbe := s.exactScopeMax > 0 && hasScopeFilter(filter)
+	useProbe := s.exactScopeMax > 0 && filter.Authorized != nil
 	searchQuery, searchArgs, ok := searchSQL(s.table, literal, topK, filter, useProbe)
 	if !ok {
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
@@ -572,15 +579,22 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 		}
 	}
 
+	out, report, err := rankByIndex(ctx, tx, topK, report, searchQuery, searchArgs)
+	return finishVectorSearch(ctx, report, out, err)
+}
+
+// rankByIndex runs a statement of searchSQL. PostgreSQL can answer it through the
+// vector index, which can miss hits.
+func rankByIndex(ctx context.Context, tx pgx.Tx, topK int, report SearchReport, query string, args []any) ([]domain.ScoredChunk, SearchReport, error) {
 	report.Strategy = SearchStrategyHNSW
-	if _, err = tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = strict_order`); err != nil {
-		return finishVectorSearch(ctx, report, nil, err)
+	if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = strict_order`); err != nil {
+		return nil, report, err
 	}
-	out, err := scanScoredChunks(ctx, tx, searchQuery, searchArgs...)
+	out, err := scanScoredChunks(ctx, tx, query, args...)
 	if err == nil && topK > 0 && len(out) < topK {
 		report.Status = SearchStatusPartial
 	}
-	return finishVectorSearch(ctx, report, out, err)
+	return out, report, err
 }
 
 // errBroadSearchWaits reports a search of more than listedExactScopeMax chunks
@@ -588,9 +602,10 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 var errBroadSearchWaits = errors.New("postgres: broad search has to wait")
 
 // searchListed ranks the chunks of the documents that filter lists or selects by
-// their metadata. Only the count shows that the search of a list is broad. One
-// that has to wait for its turn gives its connection back first and then counts
-// again. A search by metadata always waits for its turn before it counts.
+// their collection, type or metadata. Only the count shows that a search without
+// metadata conditions is broad. One that has to wait for its turn gives its
+// connection back first and then counts again. A search by metadata always waits
+// for its turn before it counts.
 func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	// No index covers the metadata, so even counting can read every document.
 	var out []domain.ScoredChunk
@@ -611,12 +626,12 @@ func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int
 	return finishVectorSearch(ctx, report, out, err)
 }
 
-// rankListed is one attempt of searchListed. The number of matching chunks alone
-// decides how they are ranked, never an estimate, so the same question is
-// searched the same way on every call. A long list is counted too, because few of
-// its documents may be stored. A caller that has a place in broadSearches sets
-// hasPlace. Without it, a broad search that finds no free place returns
-// errBroadSearchWaits.
+// rankListed is one attempt of searchListed. The number of matching chunks, and for
+// a label also the number outside it, decides how they are ranked, never an
+// estimate, so the same question is searched the same way on every call. A long
+// list is counted too, because few of its documents may be stored. A caller that
+// has a place in broadSearches sets hasPlace. Without it, a broad search that finds
+// no free place returns errBroadSearchWaits.
 func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter, hasPlace bool) ([]domain.ScoredChunk, SearchReport, error) {
 	countSQL := listedCountSQL
 	if len(filter.Metadata) != 0 {
@@ -645,6 +660,15 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 		return nil, report, err
 	}
 	if report.Candidates > listedExactScopeMax {
+		covers, coverErr := s.labelCoversStore(ctx, tx, filter, report.Candidates)
+		if coverErr != nil {
+			return nil, report, coverErr
+		}
+		if covers {
+			report.Probed = true
+			query, args, _ := searchSQL(s.table, literal, topK, filter, false)
+			return rankByIndex(ctx, tx, topK, report, query, args)
+		}
 		if !hasPlace {
 			if ownPlace = s.client.broadSearches.tryTake(); !ownPlace {
 				return nil, report, errBroadSearchWaits
@@ -692,6 +716,29 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 		report.Status = SearchStatusPartial
 	}
 	return out, report, err
+}
+
+// labelCoversStore reports whether filter names only labels that cover the store.
+// matching is the number of matching chunks counted so far; there can be more.
+func (s *VectorStore) labelCoversStore(ctx context.Context, tx pgx.Tx, filter domain.VectorFilter, matching int) (bool, error) {
+	if filter.DocumentIDs != nil || len(filter.Metadata) != 0 {
+		return false, nil
+	}
+	var outside int
+	query, args := outsideCountSQL(s.table, coveredOutsideMax+1, filter)
+	if err := tx.QueryRow(ctx, query, args...).Scan(&outside); err != nil {
+		return false, err
+	}
+	needed := coveringPart * outside
+	if outside > coveredOutsideMax || needed <= matching {
+		return outside <= coveredOutsideMax, nil
+	}
+	// The label columns are never null, so all other chunks match. Counting all of
+	// them can use any index, while none covers the type alone.
+	var stored int
+	needed += outside
+	err := tx.QueryRow(ctx, storedCountSQL(s.table), needed).Scan(&stored)
+	return stored >= needed, err
 }
 
 // withUUIDs replaces the lists of canonical IDs in args by UUID values. The driver
@@ -803,14 +850,10 @@ func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any)
 	return out, nil
 }
 
-func hasScopeFilter(filter domain.VectorFilter) bool {
-	return filter.DocType != "" || filter.Collection != "" || filter.DocumentIDs != nil || filter.Authorized != nil || len(filter.Metadata) != 0
-}
-
-// listsDocuments reports whether filter names its documents and nothing else
-// decides what its caller may read.
-func listsDocuments(filter domain.VectorFilter) bool {
-	return filter.DocumentIDs != nil && filter.Authorized == nil
+// filtersWithoutGrants reports whether filter names a collection, a type or
+// documents, and nothing else decides what its caller may read.
+func filtersWithoutGrants(filter domain.VectorFilter) bool {
+	return filter.Authorized == nil && (filter.DocType != "" || filter.Collection != "" || filter.DocumentIDs != nil)
 }
 
 // GrantScope reports that search joins the readable-document relation itself.
@@ -962,9 +1005,9 @@ func probeSQL(table string, limit int, filter domain.VectorFilter) (query string
 	return query, args, true
 }
 
-// listedCountSQL counts the chunks of the listed documents up to limit. It does
-// not join documents, which would take as long as the exact search. It can thus
-// count a chunk that ranking leaves out, but never misses one.
+// listedCountSQL counts the chunks with the labels and documents of filter up to
+// limit. It does not join documents, which would take as long as the exact search.
+// It can thus count a chunk that ranking leaves out, but never misses one.
 func listedCountSQL(table string, limit int, filter domain.VectorFilter) (query string, args []any, matches bool) {
 	predicates, args, _, ok := appendFilterPredicates(nil, filter, false)
 	if !ok {
@@ -977,6 +1020,18 @@ func listedCountSQL(table string, limit int, filter domain.VectorFilter) (query 
  WHERE TRUE%s
  LIMIT $%d
 ) s`, pgx.Identifier{table}.Sanitize(), predicates, len(args)), args, true
+}
+
+// outsideCountSQL counts the chunks without the labels of filter up to limit.
+func outsideCountSQL(table string, limit int, filter domain.VectorFilter) (query string, args []any) {
+	labels, args := appendLabelPredicates(nil, filter, "")
+	args = append(args, limit)
+	return fmt.Sprintf(`SELECT count(*) FROM (
+ SELECT 1
+ FROM %s v
+ WHERE NOT (TRUE%s)
+ LIMIT $%d
+) s`, pgx.Identifier{table}.Sanitize(), labels, len(args)), args
 }
 
 // storedCountSQL counts the chunks of the whole store up to its argument.

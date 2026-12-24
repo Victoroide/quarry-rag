@@ -244,6 +244,27 @@ func TestVectorSearchFollowsRevocationAndPrincipalState(t *testing.T) {
 	require.Equal(t, []string{f.own}, search(1))
 }
 
+// The count reads the label of the document. Ranking has to follow it on both ways,
+// or a chunk that the count left out takes the place of a hit.
+func TestVectorSearchWithGrantsFollowsTheLabelOfTheDocument(t *testing.T) {
+	f := newRetrievalFixture(t)
+	near, _ := f.completeLabeled(t, f.owner, "guide", "", "near text", []float32{1, 0.2, 0}, 1)
+	nearest, _ := f.completeLabeled(t, f.owner, "memo", "", "nearest text", retrievalQuery, 1)
+	_, err := f.c.Pool.Exec(t.Context(), `UPDATE chunk_vectors SET doc_type='guide' WHERE document_id=$1`, nearest)
+	require.NoError(t, err)
+	filter := domain.VectorFilter{DocType: "guide", Authorized: &domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}}
+	for strategy, limit := range map[SearchStrategy]int{SearchStrategyExact: 100, SearchStrategyHNSW: 1} {
+		t.Run(string(strategy), func(t *testing.T) {
+			vectors, err := NewVectorStore(t.Context(), f.c, 3, WithExactScopeMax(limit))
+			require.NoError(t, err)
+			chunks, report, err := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 2, filter)
+			require.NoError(t, err)
+			require.Equal(t, strategy, report.Strategy)
+			require.Equal(t, []string{near, f.own}, documentIDs(chunks))
+		})
+	}
+}
+
 func TestVectorSearchRanksTheSnapshotItCounted(t *testing.T) {
 	f := newRetrievalFixture(t)
 	reader := f.addPrincipal(t, "reader")

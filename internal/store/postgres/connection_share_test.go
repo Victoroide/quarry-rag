@@ -49,14 +49,15 @@ func TestConnectionShareWithoutALimit(t *testing.T) {
 
 func TestBroadSearchWaitsWithoutAConnection(t *testing.T) {
 	c, _ := vectorDatabase(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 5 })
-	broad, small := uuid.NewString(), uuid.NewString()
-	for _, id := range []string{broad, small} {
-		seedCompletedDocument(t, c, id, "report", "")
-	}
+	broad, small, outside := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	seedCompletedDocument(t, c, broad, "report", "team")
+	seedCompletedDocument(t, c, small, "report", "")
+	seedCompletedDocument(t, c, outside, "report", "") // Without it the collection would cover the store.
 	for _, statement := range []string{
 		`INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
- SELECT 'broad-'||i, '` + broad + `'::uuid, i, 'report', '', 'text', 1, ('[1,'||i*0.001||',0]')::vector FROM generate_series(1,10001) i
- UNION ALL SELECT 'small-1', '` + small + `'::uuid, 1, 'report', '', 'text', 1, '[1,0,0]'`,
+ SELECT 'broad-'||i, '` + broad + `'::uuid, i, 'report', 'team', 'text', 1, ('[1,'||i*0.001||',0]')::vector FROM generate_series(1,10001) i
+ UNION ALL SELECT 'small-1', '` + small + `'::uuid, 1, 'report', '', 'text', 1, '[1,0,0]'
+ UNION ALL SELECT 'outside-'||i, '` + outside + `'::uuid, i, 'report', '', 'text', 1, '[-1,0,0]' FROM generate_series(1,600) i`,
 		`UPDATE documents SET metadata=jsonb_build_object('broad', id='` + broad + `')`,
 	} {
 		_, err := c.Pool.Exec(t.Context(), statement)
@@ -74,8 +75,9 @@ func TestBroadSearchWaitsWithoutAConnection(t *testing.T) {
 	}
 	require.Equal(t, 2, cap(c.broadSearches))
 	for name, filter := range map[string]domain.VectorFilter{
-		"list":     {DocumentIDs: []string{broad}},
-		"metadata": {Metadata: []domain.MetadataCondition{{Key: "broad", Op: domain.MetadataEqual, Value: true}}},
+		"list":       {DocumentIDs: []string{broad}},
+		"collection": {Collection: "team"},
+		"metadata":   {Metadata: []domain.MetadataCondition{{Key: "broad", Op: domain.MetadataEqual, Value: true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			free := search(t.Context(), filter)
