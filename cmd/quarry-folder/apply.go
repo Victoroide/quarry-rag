@@ -25,6 +25,9 @@ const (
 	// maxUnfinished is the number of deletions in a row that may stay unfinished.
 	// Then a store is probably not available, and each further one would be left over too.
 	maxUnfinished = 3
+	// maxChanges is the number of requests for the metadata of one document. It
+	// is enough to remove as many fields as the metadata of a document can hold.
+	maxChanges = 200
 )
 
 // errEndsRun marks an error that every further request would meet too.
@@ -40,10 +43,18 @@ var errNotSent = errors.New("the run ended before the request")
 // endedEarly is the error of everything that was planned and not done.
 const endedEarly = "not done, because the run ended early"
 
+// errNoWaiting marks a refusal that lasts until somebody changes the service.
+var errNoWaiting = errors.New("waiting does not help")
+
+// errNoChanges is the answer of a service that cannot change metadata.
+var errNoChanges = errors.New("the service cannot change metadata; it needs version 0.9.0")
+
 // sending is the result of one upload.
 type sending struct {
 	action action
-	err    error
+	// mark is the one that was sent.
+	mark mark
+	err  error
 }
 
 // applier carries out what a comparison decided.
@@ -70,8 +81,8 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// apply uploads what is new, waits for it and then deletes what was replaced
-// and, as far as it is allowed, the documents of removed files.
+// apply uploads what is new, waits for it, and then changes metadata and deletes
+// what was replaced and, as far as it is allowed, the documents of removed files.
 // It reports whether it sent anything, also with an error.
 func (a *applier) apply(ctx context.Context, stored inventory, limit time.Duration) (r report, sent bool, err error) {
 	deadline := time.Now().Add(limit)
@@ -108,17 +119,33 @@ func (a *applier) apply(ctx context.Context, stored inventory, limit time.Durati
 	if err != nil {
 		return early(err)
 	}
+	err = a.adoptAll(finishing, results, &after)
+	if err != nil {
+		return early(err)
+	}
 	second, err := readFolder(finishing, a.root, a.maxFileBytes, first)
 	if err != nil {
 		return early(err)
 	}
 	actions := a.compare(second, after, first)
-	deleted, err := a.deleteAll(finishing, second, actions)
+	wrote, err := a.changeAll(finishing, actions)
+	if err == nil {
+		var deleted bool
+		deleted, err = a.deleteAll(finishing, second, actions)
+		wrote = wrote || deleted
+	}
+	if err != nil {
+		for i := range actions {
+			if act := &actions[i]; !act.done && (act.Kind == actionChange || act.Kind == actionDelete) {
+				act.fail(endedEarly)
+			}
+		}
+	}
 	r = newReport(a.settings, second, after.foreign, outcome(planned, actions, results))
 	if err != nil {
 		r.Error = err.Error()
 	}
-	return r, sent || deleted, err
+	return r, sent || wrote, err
 }
 
 func latest(a, b time.Time) time.Time {
@@ -146,12 +173,15 @@ func (a *applier) uploadAll(ctx context.Context, folder contents, actions []acti
 		if !sends(act.Kind) {
 			continue
 		}
-		id, err := a.upload(ctx, folder, act)
+		m, err := a.upload(ctx, folder, act)
 		if errors.Is(err, errNotSent) {
 			return results, interruption(ctx)
 		}
-		act.DocumentID, act.Error = id, ""
-		results[act.Path] = sending{act, err}
+		act.DocumentID, act.Error = "", ""
+		if m.Path != "" {
+			act.DocumentID = a.idOf(m)
+		}
+		results[act.Path] = sending{act, m, err}
 		if errors.Is(err, errEndsRun) {
 			return results, err
 		}
@@ -168,21 +198,31 @@ func interruption(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (a *applier) upload(ctx context.Context, folder contents, act action) (string, error) {
+func (a *applier) idOf(m mark) string {
+	return m.documentID(a.settings.Collection, a.settings.DocType).String()
+}
+
+// metadataWith returns the metadata of the settings file with a mark.
+func (a *applier) metadataWith(m mark) map[string]any {
+	metadata := map[string]any{markField: m}
+	maps.Copy(metadata, a.settings.Metadata)
+	return metadata
+}
+
+// upload sends one file and returns the mark of the document that has it.
+func (a *applier) upload(ctx context.Context, folder contents, act action) (mark, error) {
 	data, err := folder.bytesOf(a.root, act.Path)
 	if err != nil {
-		return "", err
+		return mark{}, err
 	}
 	// A retry starts with the number that failed. That ID can hold a document of
 	// somebody else, so the lower numbers are tried as well.
 	for i := range maxCopies {
 		number := (act.copy + i) % maxCopies
-		m := mark{Folder: a.settings.Folder, Path: act.Path, SHA256: folder.digests[act.Path], Copy: number}
-		metadata := map[string]any{markField: m}
-		maps.Copy(metadata, a.settings.Metadata)
+		m := mark{Folder: a.settings.Folder, Path: act.Path, SHA256: folder.digests[act.Path], Copy: number, Fields: fieldNames(a.settings.Metadata)}
 		file := client.FileUpload{
 			Filename: path.Base(act.Path), DocType: a.settings.DocType, Collection: a.settings.Collection,
-			DocumentID: m.documentID(a.settings.Collection, a.settings.DocType).String(), Metadata: metadata,
+			DocumentID: a.idOf(m), Metadata: a.metadataWith(m),
 		}
 		err := a.repeat(ctx, func() error {
 			// A canceled request may still read, so every try has its own reader.
@@ -193,10 +233,132 @@ func (a *applier) upload(ctx context.Context, folder contents, act action) (stri
 		})
 		// The ID can stay reserved by a deletion, or hold the text of older extraction rules.
 		if statusOf(err) != http.StatusConflict {
-			return file.DocumentID, err
+			return m, err
 		}
 	}
-	return "", fmt.Errorf("the service refused %d document IDs for this content", maxCopies)
+	return mark{}, fmt.Errorf("the service refused %d document IDs for this content", maxCopies)
+}
+
+// adoptAll writes the mark again for documents that took an upload and are not
+// listed as documents of the folder, because somebody removed or changed it.
+func (a *applier) adoptAll(ctx context.Context, results map[string]sending, stored *inventory) error {
+	listed := map[string]bool{}
+	for _, d := range stored.documents {
+		listed[d.ID] = true
+	}
+	for path, result := range results {
+		if result.err != nil || listed[result.action.DocumentID] {
+			continue
+		}
+		d, wrote, err := a.adopt(ctx, result)
+		if errors.Is(err, errEndsRun) {
+			return err
+		}
+		if err == nil {
+			stored.add(d, a.settings)
+		}
+		if wrote {
+			stored.foreign--
+			result.action.Reason = "wrote " + markField + " again"
+		}
+		result.err = err
+		results[path] = result
+	}
+	return nil
+}
+
+// adopt needs no other proof than the answer to the upload: the ID follows from
+// the folder, the path and the content, and the service compared the content.
+func (a *applier) adopt(ctx context.Context, result sending) (found *client.DocumentIncarnationSummary, wrote bool, err error) {
+	id := result.action.DocumentID
+	err = a.repeat(ctx, func() (readErr error) {
+		found, readErr = a.api.GetDocumentWithOptions(ctx, id, client.DocumentOptions{IncludeIncarnation: true, IncludeMetadata: true})
+		return readErr
+	})
+	if isGone(err) {
+		return nil, false, errors.New("the document disappeared during the run; the next run sends the file again")
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if m, ok := readMark(found.ID, found.Collection, found.DocType, found.Metadata); ok && m.Folder == a.settings.Folder {
+		// Only the listing missed it.
+		return found, false, nil
+	}
+	if found.DocType != a.settings.DocType {
+		return nil, false, fmt.Errorf("its document %s has the type %q; delete it by hand", id, found.DocType)
+	}
+	found.Metadata, err = a.change(ctx, id, client.DocumentChangeRequest{SetMetadata: a.metadataWith(result.mark), Incarnation: found.Incarnation})
+	return found, err == nil, err
+}
+
+// change sends one metadata change and returns the metadata after it.
+func (a *applier) change(ctx context.Context, id string, request client.DocumentChangeRequest) (map[string]any, error) {
+	var answer *client.DocumentChangeResponse
+	err := a.repeat(ctx, func() (changeErr error) {
+		answer, changeErr = a.api.UpdateDocument(ctx, id, request)
+		return changeErr
+	})
+	if statusOf(err) == http.StatusMethodNotAllowed {
+		return nil, errNoChanges
+	}
+	if err != nil {
+		return nil, err
+	}
+	return answer.Metadata, nil
+}
+
+// changeAll carries out the metadata changes among the actions and keeps their errors in them.
+func (a *applier) changeAll(ctx context.Context, actions []action) (changed bool, err error) {
+	unsupported := false
+	for i := range actions {
+		act := &actions[i]
+		if act.Kind != actionChange {
+			continue
+		}
+		if ctx.Err() != nil {
+			return changed, ctx.Err()
+		}
+		err := errNoChanges
+		if !unsupported {
+			err = a.changeOne(ctx, *act)
+			changed = true
+		}
+		unsupported = errors.Is(err, errNoChanges)
+		if err != nil {
+			act.fail(err.Error())
+		}
+		act.done = err == nil
+		if errors.Is(err, errEndsRun) {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
+// changeOne repeats while the answer shows that fields are left to remove,
+// because one request removes a limited number of them.
+func (a *applier) changeOne(ctx context.Context, act action) error {
+	next := act.change
+	for range maxChanges {
+		metadata, err := a.change(ctx, act.DocumentID, client.DocumentChangeRequest{SetMetadata: next.set, RemoveMetadata: next.remove, Incarnation: act.incarnation})
+		if err != nil {
+			return err
+		}
+		m, ok := readMark(act.DocumentID, a.settings.Collection, a.settings.DocType, metadata)
+		if !ok {
+			break
+		}
+		left := changeOf(a.settings.Metadata, m, metadata)
+		if left == nil {
+			return nil
+		}
+		if len(next.remove) < maxRemovals {
+			break
+		}
+		next = left
+	}
+	return errors.New("somebody else changed the metadata at the same time; the next run repeats it")
 }
 
 // waitForAll waits until the service has processed the documents, or until the time limit.
@@ -240,22 +402,11 @@ func (a *applier) waitFor(ctx context.Context, id string) error {
 	return nil
 }
 
-// deleteAll carries out the deletions among the actions and keeps their errors
-// in them. An action that still is a deletion afterwards was carried out.
+// deleteAll carries out the deletions among the actions and keeps their errors in them.
 func (a *applier) deleteAll(ctx context.Context, folder contents, actions []action) (deleted bool, err error) {
 	if !slices.ContainsFunc(actions, func(act action) bool { return act.Kind == actionDelete }) {
 		return false, nil
 	}
-	next := 0
-	defer func() {
-		if err != nil {
-			for i := next; i < len(actions); i++ {
-				if actions[i].Kind == actionDelete {
-					actions[i].fail(endedEarly)
-				}
-			}
-		}
-	}()
 	var active bool
 	err = a.repeat(ctx, func() error {
 		mode, modeErr := a.api.GetDeletionMode(ctx)
@@ -275,7 +426,6 @@ func (a *applier) deleteAll(ctx context.Context, folder contents, actions []acti
 		if errors.Is(err, errNotSent) && !errors.Is(err, errBegun) {
 			return deleted, err
 		}
-		next = i + 1
 		switch {
 		case changed != "":
 			act.Kind, act.Reason = actionKeep, changed+"; the next run decides"
@@ -283,6 +433,7 @@ func (a *applier) deleteAll(ctx context.Context, folder contents, actions []acti
 		case err != nil && !isGone(err):
 			act.fail(err.Error())
 		}
+		act.done = act.Kind == actionDelete
 		deleted = true
 		if errors.Is(err, errEndsRun) {
 			return deleted, err
@@ -334,6 +485,12 @@ func (a *applier) deleteOne(ctx context.Context, folder contents, act action, ac
 			// The ID follows from the content, so no other document can have taken it.
 			_, requestErr = a.api.DeleteDocument(ctx, act.DocumentID)
 		}
+		var refused *client.APIError
+		if errors.As(requestErr, &refused) && refused.StatusCode == http.StatusServiceUnavailable && refused.Code == "storage" {
+			// For an upload the store is not available for a moment. For a
+			// deletion the service has no settings for the store of the document.
+			requestErr = fmt.Errorf("%w: %w", errNoWaiting, requestErr)
+		}
 		// A later answer, for example that writes are paused, does not take it back.
 		begun = begun || active && mayHaveBegun(requestErr)
 		return requestErr
@@ -352,9 +509,13 @@ func (a *applier) deleteOne(ctx context.Context, folder contents, act action, ac
 	return changed, err
 }
 
-// fail turns a deletion that was not carried out into an error.
+// fail turns a change or a deletion that was not carried out into an error.
 func (act *action) fail(message string) {
-	act.Kind, act.Error, act.Reason = actionError, "delete the document ("+act.Reason+"): "+message, ""
+	what := "delete the document"
+	if act.Kind == actionChange {
+		what = "change the metadata"
+	}
+	act.Kind, act.Error, act.Reason = actionError, what+" ("+act.Reason+"): "+message, ""
 }
 
 // isGone reports that the service has no such document, for example because
@@ -378,7 +539,7 @@ func interrupted(planned []action, results map[string]sending) []action {
 			}
 		case sends(act.Kind), act.Kind == actionWait:
 			act.Kind, act.From, act.Error = actionError, "", endedEarly
-		case act.Kind == actionDelete:
+		case act.Kind == actionDelete, act.Kind == actionChange:
 			act.fail(endedEarly)
 		}
 		done = append(done, act)
@@ -448,6 +609,8 @@ func (a *applier) repeat(ctx context.Context, call func() error) error {
 		var refused *client.APIError
 		wait := time.Second << silences
 		switch {
+		case errors.Is(err, errNoWaiting):
+			return err
 		case errors.As(err, &refused) && refused.StatusCode == http.StatusServiceUnavailable && slices.Contains([]string{"busy", "queue", "storage", "unavailable"}, refused.Code):
 			silences, wait = 0, max(refused.RetryAfter, time.Second)
 		case endsRun(err):
