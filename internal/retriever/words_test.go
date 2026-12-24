@@ -2,6 +2,7 @@ package retriever
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -48,15 +49,23 @@ func (w *joinWords) QueryWords(ctx context.Context, query domain.WordQuery) ([]d
 	return w.hits(query), w.status, nil
 }
 
-func hit(id, document string, score float64) domain.ScoredChunk {
+// hit gives a chunk an ID of 32 hexadecimal digits that holds its name.
+func hit(name, document string, score float64) domain.ScoredChunk {
+	id := fmt.Sprintf("%x", name)
+	id = strings.Repeat("0", 32-len(id)) + id
 	return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID(document)}, Score: score}
 }
 
-func hitIDs(chunks []domain.ScoredChunk) (ids []string) {
+// hitIDs returns the names of the chunks.
+func hitIDs(chunks []domain.ScoredChunk) (names []string) {
 	for _, chunk := range chunks {
-		ids = append(ids, string(chunk.Chunk.ID))
+		name, err := hex.DecodeString(string(chunk.Chunk.ID))
+		if err != nil {
+			panic(err)
+		}
+		names = append(names, strings.TrimLeft(string(name), "\x00"))
 	}
-	return ids
+	return names
 }
 
 func passVisible(_ context.Context, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
