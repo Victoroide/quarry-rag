@@ -491,6 +491,7 @@ The service can keep running. The dump is one consistent moment of the database 
 With [`OCR_PROVIDER=tika`](api.md#scans-with-tika), PostgreSQL holds the files of the scans whose text is not stored yet:
 
 - **Dump**: it contains the files that wait at that moment.
+- **Physical backup or disk snapshot**: it contains them too, and can still contain files of deleted documents.
 - **Archive of the write-ahead log**: it contains every scan that was uploaded, also those of deleted documents, until its segments expire.
 - **Physical replica**: it holds the same files as the primary database.
 
