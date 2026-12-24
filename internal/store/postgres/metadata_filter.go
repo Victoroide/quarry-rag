@@ -91,6 +91,11 @@ func MatchingDocuments(ctx context.Context, pool *Pool, filter domain.VectorFilt
 	if err != nil || !matches {
 		return nil, err
 	}
+	// No index covers the metadata, so this can read every document.
+	if err = pool.broadSearches.take(ctx); err != nil {
+		return nil, fmt.Errorf("postgres: matching documents: %w", err)
+	}
+	defer pool.broadSearches.giveBack()
 	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: matching documents: %w", err)

@@ -30,6 +30,7 @@ type Client struct {
 	authzMode        atomic.Pointer[string]
 	writerSlots      chan struct{}
 	legacy           legacySlots
+	broadSearches    connectionShare
 	hostedManifests  atomic.Bool
 	now              func() time.Time
 	rulesVersion     func(extractor.FileType) int
@@ -155,12 +156,14 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 	slog.InfoContext(ctx, "postgres connected")
 	// Startup used the raw pool for its own ping; every later caller gets the
 	// pool that reports connection failures by class.
-	wrapped := &Pool{Pool: pool}
+	broadSearches := newConnectionShare(config.MaxConns, broadSearchPart)
+	wrapped := &Pool{Pool: pool, broadSearches: broadSearches}
 	return &Client{
 		Pool:             wrapped,
 		GenerationLedger: GenerationLedger{db: wrapped, prefix: prefix},
 		writerSlots:      make(chan struct{}, config.MaxConns),
 		legacy:           legacySlots{limit: legacyBound(int(config.MaxConns), 0)},
+		broadSearches:    broadSearches,
 		metadataSchema:   schema,
 	}, nil
 }
