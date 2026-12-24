@@ -4,6 +4,21 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
+### Added
+
+- Each chunk of a [table](docs/api.md#csv-and-tsv-files) names its rows in `table_rows`, with the first and last row and the total of the table, and each document the number of its rows. A program can tell that rows are missing, but not that all are there, because the `text` of an answer can be shorter than the chunk. The Go client and the MCP tools return them too. A table that was stored without them gets them with `make recut`.
+
+### Changed
+
+- Migration 057 adds three columns. It locks `documents` and `chunks` for a moment and gives way to running requests, for up to 15 seconds ([Migration Notes](docs/configuration.md#migration-notes)). An older release runs on the new schema, but its tables get no row numbers. A database login with rights on single columns needs [new grants](docs/grant-catalog.md#pgvector-and-generation-privileges) to store tables and to read the row numbers. Everything else works without them. Before 0.6.0, first upgrade to 0.14.0 or stop the old servers.
+- In grants mode, a tenant gets a new place in the ingestion queue only while it holds fewer places than are free, so one tenant alone can fill half of `WORKER_QUEUE_SIZE`. Above that, an upload or a retry gets `503` `queue`. With a single tenant, double the setting to queue as many documents as before. Workers take the next document from the tenant with the fewest running documents. Service mode is unchanged.
+
+### Fixed
+
+- A server that is stopped during a claim gives the document back if PostgreSQL answers within 5 seconds. Before, its lease could stay in the database: the document then waited up to `INGEST_LEASE` and lost one of its attempts. In grants mode, a stop while the tenant is read no longer leaves a lease either.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added
