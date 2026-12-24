@@ -107,8 +107,10 @@ func TestWriterSQLTimeoutCannotOutrunFreeze(t *testing.T) {
 		name     string
 		deferred bool
 		legacy   bool
+		removal  bool // The statement is part of a transaction, so it ends with the connection.
 	}{
 		{name: "delete statement"},
+		{name: "statement of a removal", removal: true},
 		{name: "commit with deferred trigger", deferred: true},
 		{name: "legacy local commit", deferred: true, legacy: true},
 	} {
@@ -165,8 +167,12 @@ func TestWriterSQLTimeoutCannotOutrunFreeze(t *testing.T) {
 						// A different, successful SQL mutation must not settle the earlier COMMIT.
 						return errors.Join(workErr, owner.RemoveLiveDocument(ctx, later))
 					}
-					if !test.deferred {
+					if test.removal {
 						return productionDB.RemoveLiveDocument(ctx, &domain.Document{ID: doc.id, Incarnation: doc.incarnation})
+					}
+					if !test.deferred {
+						_, deleteErr := execWriterSQL(ctx, productionDB.Pool, `DELETE FROM documents WHERE id=$1`, string(doc.id))
+						return deleteErr
 					}
 					tx, beginErr := productionDB.Pool.Begin(ctx)
 					if beginErr != nil {
@@ -201,11 +207,27 @@ func TestWriterSQLTimeoutCannotOutrunFreeze(t *testing.T) {
 				require.NoError(t, observer.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1)`, string(later.ID)).Scan(&exists))
 				require.False(t, exists, "the later mutation committed despite the earlier lost reply")
 			}
-			var pending *ErrWriterOperationsPending
-			require.ErrorAs(t, owner.FreezeWriters(ctx, "next"), &pending)
-			require.Len(t, pending.OperationIDs, 1)
+			err = owner.FreezeWriters(ctx, "next")
+			if test.removal {
+				require.NoError(t, err, "without its commit the removal has no effect")
+			} else {
+				var pending *ErrWriterOperationsPending
+				require.ErrorAs(t, err, &pending)
+				require.Len(t, pending.OperationIDs, 1)
+			}
 			_, err = observer.Exec(ctx, `SELECT pg_advisory_unlock(71612623)`)
 			require.NoError(t, err)
+			if test.removal {
+				var live bool
+				require.Eventually(t, func() bool {
+					var ended bool
+					stateErr := observer.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1),
+						NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$2::integer AND state='active')`, string(doc.id), backend).Scan(&live, &ended)
+					return stateErr == nil && ended
+				}, 5*time.Second, 20*time.Millisecond)
+				require.True(t, live)
+				return
+			}
 			require.Eventually(t, func() bool {
 				if test.legacy {
 					var stopped bool

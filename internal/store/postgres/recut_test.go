@@ -393,6 +393,29 @@ func exchangeDuringUpdate(t *testing.T, c *Client, pause *batchPause, remove fun
 	require.Zero(t, chunks)
 }
 
+// TestExchangeReadsTheDocumentAfterTheWait lets an exchange wait for a metadata change. With a snapshot from before the
+// wait, PostgreSQL would refuse the lock on the changed row.
+func TestExchangeReadsTheDocumentAfterTheWait(t *testing.T) {
+	c, v := vectorDatabase(t, setRepeatableReadDefault)
+	v.RouteCompletion()
+	ctx := t.Context()
+	doc := loadStored(ctx, t, c, storeCut(ctx, t, c, recutText, 40))
+	change, err := c.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer rollbackFencedWriterTx(ctx, change)
+	_, err = change.Exec(ctx, `UPDATE documents SET metadata='{"team":"b"}' WHERE id=$1`, string(doc.ID))
+	require.NoError(t, err)
+	var exchanged bool
+	finished := start(func() (err error) {
+		exchanged, err = c.ExchangeChunks(ctx, doc, recutChunks(ctx, doc.ID, doc.Text, 12))
+		return err
+	})
+	waitForDocumentLock(t, c, 1)
+	require.NoError(t, change.Commit(ctx))
+	require.NoError(t, <-finished)
+	require.True(t, exchanged)
+}
+
 // TestExchangeWaitsForADocumentWithoutALockOnIt puts a deletion in line behind an update, and an exchange behind both.
 // An exchange that already had a lock on the row would wait for the deletion, and the deletion for the exchange.
 func TestExchangeWaitsForADocumentWithoutALockOnIt(t *testing.T) {

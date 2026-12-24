@@ -122,6 +122,9 @@ func (c *Client) DeleteEvaluationFixture(ctx context.Context, id domain.Document
 		return domain.FixtureBusy, nil
 	}
 
+	if lockErr := lockDocumentVectors(ctx, tx, id); lockErr != nil {
+		return "", lockErr
+	}
 	var current string
 	var source *string
 	err = tx.QueryRow(ctx, `SELECT incarnation::text, s3_key FROM documents WHERE id=$1 FOR UPDATE`, string(id)).Scan(&current, &source)

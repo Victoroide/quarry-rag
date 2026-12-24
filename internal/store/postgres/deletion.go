@@ -542,11 +542,14 @@ func clearDeletionClaim(ctx context.Context, db deletionExecer, id domain.Docume
 // finalizeDeletion removes the document and completes its receipt in one
 // transaction. A worker write that was never confirmed keeps the identity held.
 func (c *Client) finalizeDeletion(ctx context.Context, id domain.DocumentID, incarnation, claim string) error {
-	tx, err := c.Pool.Begin(ctx)
+	tx, err := c.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
+	if err = lockDocumentVectors(ctx, tx, id); err != nil {
+		return fmt.Errorf("finalize document deletion: %w", err)
+	}
 	var uncertain bool
 	err = tx.QueryRow(ctx, `DELETE FROM documents d WHERE d.id=$1 AND COALESCE(d.incarnation,d.id)=$2 AND d.status='deleting'
 		AND EXISTS (SELECT 1 FROM document_deletions r WHERE r.document_id=d.id AND r.incarnation=$2 AND r.step=$4

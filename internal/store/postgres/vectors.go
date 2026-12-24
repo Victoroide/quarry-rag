@@ -527,16 +527,20 @@ func insertVectors(ctx context.Context, tx pgx.Tx, table string, chunks []domain
 	return nil
 }
 
-// Upsert atomically inserts or replaces vectors in the default namespace.
+// Upsert atomically inserts or replaces vectors in the default namespace. It holds the documents of the chunks until the
+// vectors are committed, and returns ErrVectorDocumentGone when one of them was removed or its ID used again.
 func (s *VectorStore) Upsert(ctx context.Context, namespace string, chunks []domain.Chunk) error {
 	if namespace != "" {
 		return fmt.Errorf("postgres: vector writes require the default namespace")
 	}
-	tx, err := s.client.Pool.Begin(ctx)
+	tx, err := s.client.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
+	if err = holdVectorDocuments(ctx, tx, chunks); err != nil {
+		return fmt.Errorf("postgres: upsert vectors: %w", err)
+	}
 	if err = insertVectors(ctx, tx, s.table, chunks, s.dimensions); err != nil {
 		return fmt.Errorf("postgres: upsert vectors: %w", err)
 	}
