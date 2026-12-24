@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -77,7 +78,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		page := []map[string]any{}
 		var next any
 		for _, d := range s.documents {
-			if d["collection"] != query.Get("collection") || d["document_id"].(string) <= query.Get("after") && !s.stuck {
+			// Without a name, the service lists every collection.
+			if wanted := query.Get("collection"); wanted != "" && d["collection"] != wanted || d["document_id"].(string) <= query.Get("after") && !s.stuck {
 				continue
 			}
 			if len(page) == limit {
@@ -105,7 +107,16 @@ func (s *service) find(id string) int {
 }
 
 func (s *service) ingest(r *http.Request) (status int, body any) {
+	if r.Header.Get("Content-Type") == "application/json" {
+		return s.ingestText(r)
+	}
 	file, header, err := r.FormFile("file")
+	if err != nil {
+		return http.StatusBadRequest, refusal("validation", err.Error())
+	}
+	// The service runs on Linux. On Windows, FormFile cuts a name at a backslash
+	// and after a colon, so the name comes from the header.
+	_, sent, err := mime.ParseMediaType(header.Header.Get("Content-Disposition"))
 	if err != nil {
 		return http.StatusBadRequest, refusal("validation", err.Error())
 	}
@@ -126,12 +137,12 @@ func (s *service) ingest(r *http.Request) (status int, body any) {
 		s.documents[i]["status"] = statusProcessing
 	default:
 		var metadata map[string]any
-		if err := json.Unmarshal([]byte(r.FormValue("metadata")), &metadata); err != nil {
+		if err := json.Unmarshal([]byte(cmp.Or(r.FormValue("metadata"), "{}")), &metadata); err != nil {
 			return http.StatusBadRequest, refusal("validation", err.Error())
 		}
 		s.add(id, collection, r.FormValue("doc_type"), statusProcessing, metadata)
 		i = s.find(id)
-		s.documents[i]["text"], s.documents[i]["file_name"] = string(text), header.Filename
+		s.documents[i]["text"], s.documents[i]["file_name"] = string(text), sent["filename"]
 	}
 	return http.StatusAccepted, map[string]string{"document_id": id, "status": statusProcessing}
 }
@@ -483,7 +494,7 @@ func TestConnectChecksTheEnvironment(t *testing.T) {
 		"host and port":  {map[string]string{"QUARRY_URL": "localhost:1", "QUARRY_SERVICE_TOKEN": " a\n", "QUARRY_TIMEOUT": "10m"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			api, err := connect(func(key string) string { return tc.env[key] })
+			api, _, err := connect(func(key string) string { return tc.env[key] })
 			if tc.message == "" {
 				require.NoError(t, err)
 				require.NotNil(t, api)
@@ -503,7 +514,7 @@ func TestOneRequestHasALimit(t *testing.T) {
 		}
 	}))
 	defer unmount()
-	api, err := connect(func(name string) string {
+	api, _, err := connect(func(name string) string {
 		return map[string]string{"QUARRY_URL": address, "QUARRY_TIMEOUT": "1s"}[name]
 	})
 	require.NoError(t, err)
