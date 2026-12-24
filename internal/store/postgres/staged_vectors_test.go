@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -304,4 +306,64 @@ func TestStagingRaces(t *testing.T) {
 	_, err := c.ActivateDeletion(ctx)
 	require.NoError(t, err)
 	race(rounds/2, removeStoredCheckpointed)
+}
+
+// TestPublishedStatementsForTextWithoutADocument runs the statements of the backup guide as psql does: each row of their
+// result is the next statement.
+func TestPublishedStatementsForTextWithoutADocument(t *testing.T) {
+	c, _, _ := recutDatabase(t)
+	ctx := t.Context()
+	staged, err := CreateGenerationVectorStore(ctx, c, 3, "g2")
+	require.NoError(t, err)
+	words, err := c.ChunkWords("g2")
+	require.NoError(t, err)
+	require.NoError(t, words.Create(ctx))
+	staged.words = words
+	grantExec(t, c, `CREATE TABLE chunk_vectors_2024(document_id UUID)`)
+	kept := loadStored(ctx, t, c, storeCut(ctx, t, c, recutText, 40))
+	left := loadStored(ctx, t, c, storeCut(ctx, t, c, recutText+" Left over.", 40))
+	for _, doc := range []*StoredDocument{kept, left} {
+		require.NoError(t, staged.Upsert(ctx, "", stagedChunks(ctx, doc)))
+	}
+	// Without triggers, as while a dump is restored, neither the vectors nor the words go with their document.
+	conn, err := c.Pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	for _, statement := range []string{`SET session_replication_role=replica`, `DELETE FROM documents WHERE id='` + string(left.ID) + `'`} {
+		_, err = conn.Exec(ctx, statement)
+		require.NoError(t, err)
+	}
+	defer func() {
+		_, resetErr := conn.Exec(context.WithoutCancel(ctx), `RESET session_replication_role`)
+		require.NoError(t, resetErr)
+	}()
+
+	generated := func(marker string) (statements []string) {
+		published, isGexec := strings.CutSuffix(strings.TrimSpace(pgtest.PublishedSQL(t, "../../../docs", "backup-restore.md", marker)), `\gexec`)
+		require.True(t, isGexec)
+		rows, queryErr := conn.Query(ctx, published)
+		require.NoError(t, queryErr)
+		statements, queryErr = pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, queryErr)
+		return statements
+	}
+	count := func() map[string]int {
+		found := map[string]int{}
+		for _, statement := range generated("without a document") {
+			var table string
+			var rows int
+			require.NoError(t, conn.QueryRow(ctx, statement).Scan(&table, &rows))
+			found[table] = rows
+		}
+		return found
+	}
+	rows := len(stagedChunks(ctx, left))
+	require.Equal(t, map[string]int{"chunk_vectors": len(left.Chunks), "chunk_vectors_2024": 0, "chunk_vectors_g2": rows, "chunk_words_g2": rows}, count())
+	require.Equal(t, rows, countStaged(ctx, t, c, left.ID), "counting changes nothing")
+	for _, statement := range generated("DELETE FROM") {
+		_, err = conn.Exec(ctx, statement)
+		require.NoError(t, err)
+	}
+	require.Equal(t, map[string]int{"chunk_vectors": 0, "chunk_vectors_2024": 0, "chunk_vectors_g2": 0, "chunk_words_g2": 0}, count())
+	require.Equal(t, len(stagedChunks(ctx, kept)), countStaged(ctx, t, c, kept.ID))
 }

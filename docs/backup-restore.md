@@ -68,6 +68,42 @@ LIST="${LIST_DIR:?}/documents-$(date -u +%Y%m%d%H%M%S)" &&
 
 Each run writes a new file whose name is the time in UTC. Its last line is `~end`, so that a shortened copy is noticed. If the database cannot be read, no `.txt` file appears, and the earlier lists stay as they were. Keep the lists of several days, because the newest one can already show a deletion by mistake.
 
+### Text without a document
+
+An earlier release could leave text of a deleted document in the PostgreSQL table that `make reindex` was filling. An older server or an older `make reindex` that still runs, or a `DELETE` by hand, can do so too. No search finds this text, but a dump that contains it does not restore.
+
+1. When no older release runs any more, open `psql "${DATABASE_URL:?}"` and count these rows in every table of vectors and words. This changes nothing.
+
+   ```sql
+   SELECT format('SELECT %1$L AS "table", count(*) AS "without a document" FROM %1$s v WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = v.document_id)', oid::regclass)
+   FROM pg_class
+   WHERE relkind = 'r' AND relname ~ '^chunk_(vectors|words)(_|$)'
+     AND relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'documents'::regclass)
+   ORDER BY relname
+   \gexec
+   ```
+
+2. If a count is not `0`, wait until no `make reindex` runs, because the statement could also remove a vector that it has just written for a document with a used ID. The servers can keep running. Delete the rows, count again and make a new backup.
+
+   ```sql
+   SELECT format('DELETE FROM %s v WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = v.document_id)', oid::regclass)
+   FROM pg_class
+   WHERE relkind = 'r' AND relname ~ '^chunk_(vectors|words)(_|$)'
+     AND relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'documents'::regclass)
+   ORDER BY relname
+   \gexec
+   ```
+
+3. To restore a dump that contains such text, replace the command in step 3 of the [restore](#restore) by these two. Delete the rows between them.
+
+   ```sh
+   pg_restore --exit-on-error --single-transaction --section=pre-data --section=data --dbname="${DATABASE_URL:?}" "${BACKUP_DIR:?}/quarry.dump"
+   ```
+
+   ```sh
+   pg_restore --exit-on-error --single-transaction --section=post-data --dbname="${DATABASE_URL:?}" "${BACKUP_DIR:?}/quarry.dump"
+   ```
+
 ## Restore
 
 **Warning:** A restored database does not know what happened after the backup. Deleted documents are back and are found by queries, and withdrawn permissions are valid again. Repeat [later deletions](#later-deletions) and [later permission changes](#grants-mode) before users reach the service.
@@ -95,7 +131,7 @@ Open a new shell for the restore, with these variables. The notes on `pool_` set
 
    The message `already exists` is harmless; correct every other error before you continue. Set the passwords afterwards.
 
-3. Restore the dump. The command prints nothing and exits with `0`. After an error, for example with a damaged dump, the database is still empty.
+3. Restore the dump. The command prints nothing and exits with `0`. After an error, for example with a damaged dump, the database is still empty. If the error is `violates foreign key constraint`, the dump contains [text without a document](#text-without-a-document).
 
    ```sh
    pg_restore --exit-on-error --single-transaction --dbname="${DATABASE_URL:?}" "${BACKUP_DIR:?}/quarry.dump"
