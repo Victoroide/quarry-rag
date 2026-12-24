@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -38,6 +39,8 @@ type contents struct {
 	names map[string]string
 	// digests holds the SHA-256 digests of the files that could be read.
 	digests map[string]string
+	// encoded holds the text files among them that are not valid UTF-8.
+	encoded map[string]bool
 	infos   map[string]fs.FileInfo
 	// skipped holds the reason for everything that does not count. A folder in it was not entered.
 	skipped  map[string]string
@@ -46,7 +49,7 @@ type contents struct {
 
 // scan sorts the names below a folder into files that count, skipped entries and failures.
 func scan(fsys fs.FS) contents {
-	c := contents{names: map[string]string{}, digests: map[string]string{}, infos: map[string]fs.FileInfo{}, skipped: map[string]string{}, failures: map[string]failure{}}
+	c := contents{names: map[string]string{}, digests: map[string]string{}, encoded: map[string]bool{}, infos: map[string]fs.FileInfo{}, skipped: map[string]string{}, failures: map[string]failure{}}
 	// The function returns only SkipDir, so the walk visits everything it can reach.
 	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if !utf8.ValidString(name) {
@@ -137,24 +140,72 @@ func (c contents) readFiles(ctx context.Context, root *os.Root, maxFileBytes int
 			continue
 		}
 		digest, known := earlier.digests[key]
+		encoded := earlier.encoded[key]
 		if err == nil && (!known || !unchanged(earlier.infos[key], info)) {
-			digest, err = digestFile(root, name, info)
+			digest, encoded, err = digestFile(root, name, info)
 		}
 		if err != nil {
 			c.fail(key, failure{message: err.Error(), unread: true})
 			continue
 		}
 		c.digests[key], c.infos[key] = digest, info
+		if encoded {
+			c.encoded[key] = true
+		}
 	}
 	return nil
 }
 
-func digestFile(root *os.Root, name string, info fs.FileInfo) (string, error) {
-	hash := sha256.New()
-	if err := copyFile(hash, root, name, info); err != nil {
-		return "", err
+// digestFile also reports whether the file is a text that is not valid UTF-8.
+func digestFile(root *os.Root, name string, info fs.FileInfo) (digest string, encoded bool, err error) {
+	hash, check := sha256.New(), utf8Check{}
+	if err := copyFile(io.MultiWriter(hash, &check), root, name, info); err != nil {
+		return "", false, err
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return hex.EncodeToString(hash.Sum(nil)), check.foreignText(name), nil
+}
+
+// utf8Check looks for a byte that is not UTF-8 in what is written to it.
+type utf8Check struct {
+	start   []byte // The first bytes, which can be a byte order mark.
+	rest    []byte // The start of a letter whose other bytes follow.
+	invalid bool
+}
+
+func (u *utf8Check) Write(p []byte) (int, error) {
+	if len(u.start) < 3 {
+		u.start = append(u.start, p[:min(len(p), 3)]...)
+	}
+	if u.invalid {
+		return len(p), nil
+	}
+	data := slices.Concat(u.rest, p)
+	for len(data) > 0 {
+		r, size := utf8.DecodeRune(data)
+		if r == utf8.RuneError && size == 1 {
+			if !utf8.FullRune(data) {
+				break
+			}
+			u.invalid = true
+			break
+		}
+		data = data[size:]
+	}
+	u.rest = bytes.Clone(data[:min(len(data), utf8.UTFMax)])
+	return len(p), nil
+}
+
+// foreignText reports whether this is a file for which an encoding can be named, and is needed.
+func (u *utf8Check) foreignText(name string) bool {
+	return domain.IsEncodedExtension(path.Ext(name)) && u.foreign()
+}
+
+// foreign reports whether the text is not UTF-8 and has no byte order mark. With a mark the file
+// tells its encoding, and the service names the wrong byte.
+func (u *utf8Check) foreign() bool {
+	return (u.invalid || len(u.rest) > 0) && !slices.ContainsFunc([]string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"}, func(mark string) bool {
+		return bytes.HasPrefix(u.start, []byte(mark))
+	})
 }
 
 // copyFile writes the content of a file that must stay the one that info describes.
@@ -200,7 +251,7 @@ func (c contents) changedSince(root *os.Root, key string) string {
 			// A file with the same size and time can hold other bytes: a copy that
 			// keeps the time, a sync tool, a restore, or a clock that moves in steps.
 			// Only the files whose stored copy is about to be deleted are read.
-			digest, err := digestFile(root, c.names[key], info)
+			digest, _, err := digestFile(root, c.names[key], info)
 			switch {
 			case err == nil && digest == c.digests[key]:
 				return ""

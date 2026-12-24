@@ -198,10 +198,10 @@ func TestDigestFileRefusesAFileThatChanged(t *testing.T) {
 			root := openFolder(t, dir)
 			info, err := root.Lstat("a.md")
 			require.NoError(t, err)
-			_, err = digestFile(root, "a.md", info)
+			_, _, err = digestFile(root, "a.md", info)
 			require.NoError(t, err)
 			change(t, path)
-			_, err = digestFile(root, "a.md", info)
+			_, _, err = digestFile(root, "a.md", info)
 			require.ErrorIs(t, err, errChanged)
 		})
 	}

@@ -94,6 +94,10 @@ func uploads(t *testing.T) map[string]string {
 		"prices.csv":   "Article;Net price;Article\r\nA17;16,50;\"two\r\nlines, \"\"quoted\"\"\"\r\n;;\r\nA18;1;\r\n",
 		"names.tsv":    "\tName, first\nx\tEva\n",
 		"one.CSV":      "Name\nEva\n",
+		"latin.csv":    "Gr\xf6\xdfe;Preis\n1;2\x80\n",
+		"latin.md":     "Gr\xf6\xdfe",
+		"latin":        "Gr\xf6\xdfe without an extension",
+		"latin.log":    "Gr\xf6\xdfe with an unknown one",
 		"Caf\u00e9.md": "composed", "Cafe\u0301.md": "decomposed",
 		`..\..\up.txt`: "backslashes", "...txt": "dots", "CON.txt": "a reserved name", "a:b*?.txt": "characters", "two\nlines.txt": "a line break",
 		strings.Repeat("x", 1020) + ".txt": "the longest name",
@@ -141,8 +145,12 @@ func TestExportAndImportBetweenTwoServices(t *testing.T) {
 			metadata := map[string]any{"digits": json.Number("12345678901234567890"), "price": json.Number("1.50"), "deep": map[string]any{"list": []any{nil, true, "<&>\u2028"}}}
 			files := uploads(t)
 			for name, data := range files {
+				encoding := ""
+				if strings.HasPrefix(name, "latin") {
+					encoding = windows1252
+				}
 				_, err := from.IngestFile(t.Context(), client.FileUpload{
-					Reader: strings.NewReader(data), Filename: name, DocType: "contract", Collection: "handbook", DocumentID: uuid.NewString(), Metadata: metadata,
+					Reader: strings.NewReader(data), Filename: name, DocType: "contract", Collection: "handbook", DocumentID: uuid.NewString(), Metadata: metadata, Encoding: encoding,
 				})
 				require.NoError(t, err, name)
 			}

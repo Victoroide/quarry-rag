@@ -19,6 +19,8 @@ const (
 	// proves that the folder is mounted: an empty mount point does not have it.
 	settingsName    = ".quarry-folder.json"
 	settingsVersion = 1
+	// windows1252 is the encoding that text_encoding can name, as the service calls it.
+	windows1252 = "windows-1252"
 	// maxSettingsBytes has room for the largest metadata that the service accepts.
 	maxSettingsBytes = 1 << 20
 )
@@ -30,6 +32,9 @@ type settings struct {
 	Collection string         `json:"collection"`
 	DocType    string         `json:"doc_type"`
 	Metadata   map[string]any `json:"metadata"`
+	// TextEncoding is the encoding of text files that are not valid UTF-8. Without it the
+	// service refuses them.
+	TextEncoding string `json:"text_encoding,omitempty"`
 }
 
 // normalize applies the label rules of the service, because the document IDs
@@ -55,6 +60,9 @@ func (s *settings) normalize() error {
 	}
 	if s.DocType == "" {
 		s.DocType = domain.DefaultDocType
+	}
+	if s.TextEncoding != "" && s.TextEncoding != windows1252 {
+		return fmt.Errorf("text_encoding must be %s", windows1252)
 	}
 	for _, name := range serviceFields {
 		if _, ok := s.Metadata[name]; ok {

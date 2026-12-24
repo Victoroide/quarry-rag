@@ -229,6 +229,9 @@ func (a *applier) upload(ctx context.Context, folder contents, act action) (mark
 			Filename: path.Base(act.Path), DocType: a.settings.DocType, Collection: a.settings.Collection,
 			DocumentID: a.idOf(m), Metadata: a.metadataWith(m),
 		}
+		if folder.encoded[act.Path] {
+			file.Encoding = a.settings.TextEncoding
+		}
 		err := a.repeat(ctx, func() error {
 			// A canceled request may still read, so every try has its own reader.
 			attempt := file
@@ -248,8 +251,13 @@ func (a *applier) upload(ctx context.Context, folder contents, act action) (mark
 // listed as documents of the folder, because somebody removed or changed it.
 func (a *applier) adoptAll(ctx context.Context, results map[string]sending, stored *inventory) error {
 	listed := map[string]bool{}
-	for _, d := range stored.documents {
+	for i := range stored.documents {
+		d := &stored.documents[i]
 		listed[d.ID] = true
+		if result := results[d.Path]; result.err == nil && result.action.DocumentID == d.ID {
+			// The service took the file for this text, so it does not read tables.
+			d.asText = false
+		}
 	}
 	for path, result := range results {
 		if result.err != nil || listed[result.action.DocumentID] {

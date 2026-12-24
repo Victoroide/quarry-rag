@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/google/uuid"
 )
 
@@ -32,6 +33,9 @@ const (
 	// These are file types that the service reports.
 	typeOfTables = "csv"
 	typeOfText   = "text"
+	// checkedVersion is the lowest extraction version that only releases gave which refuse a text
+	// file that is not UTF-8. Earlier ones could store U+FFFD for each wrong byte.
+	checkedVersion = 3
 	// maxListLine has room for the largest metadata with every character escaped.
 	maxListLine = 4 << 20
 	// maxLabelBytes limits the part of a name on disk that comes from the document.
@@ -56,6 +60,8 @@ type listEntry struct {
 	// original file is a file that has the stored rows.
 	Kind string `json:"kind,omitempty"`
 	Path string `json:"path,omitempty"`
+	// Encoding is the one that the upload has to name for a text file that is not UTF-8.
+	Encoding string `json:"encoding,omitempty"`
 	// FileName is the true name. The one in Path is only a label.
 	FileName *string        `json:"file_name,omitempty"`
 	DocType  string         `json:"doc_type"`
@@ -91,7 +97,17 @@ func (e *listEntry) check() error {
 	if e.Kind != kindText && (e.Kind != kindFile || e.FileName == nil || *e.FileName == "") {
 		return errors.New("kind must be text, or file with a file_name")
 	}
+	if e.Encoding != "" && (e.Encoding != windows1252 || e.Kind != kindFile || !canNameEncoding(*e.FileName)) {
+		return errors.New("encoding must be windows-1252, and only for a text file")
+	}
 	return nil
+}
+
+// canNameEncoding reports whether the service takes an encoding for a file with this name. It also
+// does so for a text without a known extension, which an upload by hand can have.
+func canNameEncoding(name string) bool {
+	extension := path.Ext(name)
+	return domain.IsEncodedExtension(extension) || !domain.IsUploadExtension(extension)
 }
 
 func isDocumentID(id string) bool {

@@ -207,7 +207,7 @@ func (i *importer) upload(ctx context.Context, entry *listEntry) error {
 	return i.repeat(ctx, func() error {
 		// A canceled request may still read, so every try has its own reader.
 		_, sendErr := i.api.IngestFile(ctx, client.FileUpload{
-			Reader: bytes.NewReader(data), Filename: *entry.FileName, DocumentID: entry.DocumentID,
+			Reader: bytes.NewReader(data), Filename: *entry.FileName, DocumentID: entry.DocumentID, Encoding: entry.Encoding,
 			DocType: entry.DocType, Collection: i.collection, Metadata: entry.Metadata,
 		})
 		return sendErr
