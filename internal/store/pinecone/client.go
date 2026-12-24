@@ -86,7 +86,9 @@ func newPineconeClient(ctx context.Context, cfg *config.Config, pc *pinecone.Cli
 	}
 	var visibility *visibilityPlane
 	if cfg.IndexVisibilityMode == "lsn" {
-		visibility, err = newVisibilityPlane(idx, cfg.PineconeAPIKey)
+		// Queries read the watermark, and ingestion workers and legacy deletions write.
+		// A derived limit of legacy deletions (0) is not known here and adds nothing.
+		visibility, err = newVisibilityPlane(idx, cfg.PineconeAPIKey, cfg.QueryConcurrency+cfg.IngestWorkers+cfg.LegacyDeletionConcurrency)
 		if err != nil {
 			return nil, err
 		}

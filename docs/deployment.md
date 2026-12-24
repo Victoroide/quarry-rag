@@ -423,6 +423,8 @@ Start earlier workers only when the check returns `true`, and keep the pause or 
 
 Query, embedding and extraction limits are process-local, so cluster-wide maxima equal the per-replica setting times the replica count. `QUERY_CONCURRENCY` bounds concurrent queries and synthesis calls. `EMBED_CONCURRENCY` bounds ingestion and query embedding calls together. `EXTRACT_CONCURRENCY` bounds concurrent multipart uploads, using local CPU and memory without model quota.
 
+Over HTTP/1.1, the clients of the OpenAI-compatible providers and of the citation verifier keep one idle connection for each call that these limits let run at once. The Pinecone HTTP data plane of `INDEX_VISIBILITY_MODE=lsn` keeps `QUERY_CONCURRENCY` + `INGEST_WORKERS` + `LEGACY_DELETION_CONCURRENCY`. Unused connections close after 90 seconds, those of the citation verifier after 30. The citation verifier connects directly, without the proxy settings of the environment.
+
 One upload slot covers one multipart request from before its body is read until its answer: reading, extraction, storing the source file and acceptance. JSON ingestion uses no slot. Let the reverse proxy receive the whole body before it forwards an upload: each slot is then in use for a shorter time and serves more uploads. Before you raise `EXTRACT_CONCURRENCY`, check the [container memory](#document-extraction-processes).
 
 In grants mode, a principal that uploads alone can use every slot. As soon as a second principal has asked a replica for a slot, and until that replica restarts, one principal can hold one slot less than `EXTRACT_CONCURRENCY`, and at least one:
