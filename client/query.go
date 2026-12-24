@@ -99,14 +99,16 @@ func (q QueryRequest) MarshalJSON() ([]byte, error) {
 // the request set IncludeFileName and the document has a stored name of at most
 // 1,024 bytes.
 type ScoredChunkResponse struct {
-	DocID       string   `json:"doc_id"`
-	DocType     string   `json:"doc_type"`
-	FileName    string   `json:"file_name,omitempty"`
-	ChunkIndex  int      `json:"chunk_index"`
-	Score       float64  `json:"score"`
-	Text        string   `json:"text"`
-	Kind        string   `json:"kind,omitempty"`
-	Quality     string   `json:"quality,omitempty"`
+	DocID      string  `json:"doc_id"`
+	DocType    string  `json:"doc_type"`
+	FileName   string  `json:"file_name,omitempty"`
+	ChunkIndex int     `json:"chunk_index"`
+	Score      float64 `json:"score"`
+	Text       string  `json:"text"`
+	Kind       string  `json:"kind,omitempty"`
+	Quality    string  `json:"quality,omitempty"`
+	// Pages counts from one: the pages of an analyzed PDF file, or the slides of a
+	// PowerPoint file.
 	Pages       []int    `json:"pages,omitzero"`
 	TableIDs    []string `json:"table_ids,omitzero"`
 	RowIDs      []string `json:"row_ids,omitzero"`

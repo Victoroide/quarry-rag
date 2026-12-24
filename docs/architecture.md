@@ -428,7 +428,7 @@ The optional `chunk_vectors` table is created dynamically after base migrations 
 | `document_id` | `UUID NOT NULL` | References `documents(id)` with cascading deletion. |
 | `embedding` | `vector(n) NOT NULL` | Finite, nonzero cosine vector; dimension from [configuration](configuration.md#environment-variables). |
 | `kind`, `quality` | Nullable `TEXT` | Optional chunk labels. |
-| `pages` | Nullable `INTEGER[]` | Optional ordered one-based PDF layout page numbers (1 to 1,000 when present). |
+| `pages` | Nullable `INTEGER[]` | Optional ordered one-based numbers of PDF layout pages or of slides (1 to 1,000 when present). |
 | `row_ids` | Nullable `TEXT[]` | Optional ordered document-scoped row IDs (`p<page>-t<table>-r<row>`, 1 to 250,000 when present). |
 | `table_ids` | Nullable `TEXT[]` | Optional ordered document-scoped table IDs (`p<page>-t<table>`, 1 to 250,000 when present). |
 | `text` | `TEXT NOT NULL` | Chunk text. |
@@ -537,7 +537,8 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 - **Text limit**: DOCX counts text, separators, list numbers, and story labels against the [decoded-text limit](api.md#post-ingest).
 - **DOCX package**: The list of parts in the package is capped at 1 MiB, enough for about 14,000 parts; a file with a longer list returns 415 `unsupported_type`.
 - **DOCX**: Expanded XML is capped at 16 MiB per story, style or numbering part, 1 MiB per relationship part, and 50 MiB across detection and extraction (counted before UTF-16 decoding; a second reading without list numbers, when they make the text too long, counts anew), with physical XML nesting capped at 256 elements; story selection and detection XML work travel in the child request header.
-- **PPTX**: The XML limits of DOCX hold for the presentation, each slide and each notes page, with one nesting level less. A presentation has at most 1,000 slides. A slide that is listed twice is refused, and notes that several slides share are read once.
+- **PPTX**: The XML limits of DOCX hold for the presentation, each slide, notes page, chart and diagram, with one nesting level less. A presentation has at most 1,000 slides. A slide that is listed twice is refused, and notes, charts and diagrams that several slides share are read once.
+- **Slide borders**: In the stored text of a presentation, a blank line and a form feed separate two slides, so the number of form feeds before a text gives its slide. XML 1.0 does not allow that character, so a slide cannot contain it.
 - **DOC**: Legacy DOC streams must declare a positive size no larger than the source file; reads respect cancellation and stop at the declared size.
 - **PDF stream budgets**: Checks relevant decoded streams against a cumulative 8 MiB budget before text parsing (JPEG images validate without decoding and skip that budget), caps source reads at 64 MiB per document (including JPEG image data cached per stream offset), and bounds page count, font count, Unicode font-map size and declarations, and stream nesting.
 - **PDF map and filter limits**: Unicode maps allow at most 8 bytes of UTF-16 per character code (hexadecimal or literal) and at most 16 resources; content streams and Unicode maps allow at most 8 filters. Exceeding these or the stream budgets fails with HTTP 422 `unparseable`.
