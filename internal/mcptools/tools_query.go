@@ -59,6 +59,8 @@ type queryChunk struct {
 	Excerpt    int      `json:"excerpt,omitempty"`
 	Truncated  bool     `json:"truncated,omitempty"`
 	MatchedBy  []string `json:"matched_by,omitempty"`
+
+	TableRows *client.TableRows `json:"table_rows,omitempty" jsonschema:"For a CSV or TSV file: the first and last row of the stored chunk, and how many rows the table has. The text here can show fewer: it ends after 600 characters unless answer_mode is evidence, and truncated marks a shortened excerpt. Unless the text itself shows every row of the table, do not add up, count or compare over it."`
 }
 
 var querySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
@@ -111,7 +113,7 @@ func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers
 		}
 		chunks := make([]queryChunk, 0, len(response.ScoredChunks))
 		for _, c := range response.ScoredChunks {
-			chunks = append(chunks, queryChunk{DocID: c.DocID, DocType: c.DocType, FileName: c.FileName, ChunkIndex: c.ChunkIndex, Score: c.Score, Text: c.Text, Pages: c.Pages, TableIDs: c.TableIDs, RowIDs: c.RowIDs, Excerpt: c.Excerpt, Truncated: c.Truncated, MatchedBy: c.MatchedBy})
+			chunks = append(chunks, queryChunk{DocID: c.DocID, DocType: c.DocType, FileName: c.FileName, ChunkIndex: c.ChunkIndex, Score: c.Score, Text: c.Text, Pages: c.Pages, TableIDs: c.TableIDs, RowIDs: c.RowIDs, Excerpt: c.Excerpt, Truncated: c.Truncated, MatchedBy: c.MatchedBy, TableRows: c.TableRows})
 		}
 		var result *mcp.CallToolResult
 		if response.FinishReason == client.FinishReasonEvidenceOnly {

@@ -25,6 +25,8 @@ const (
 	finishTimeout = 5 * time.Minute
 	// otherModel is the similarity of two vectors of one text below which two models made them.
 	otherModel = 0.5
+	// rowNumbersDenied is the reason of a table that a login with rights on single columns cannot cut.
+	rowNumbersDenied = "the login needs SELECT and UPDATE (table_rows) on documents, and SELECT and INSERT (table_row_first, table_row_last) on chunks"
 )
 
 // corpus is the part of the PostgreSQL store that the command uses.
@@ -225,6 +227,9 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 			}
 		}
 		r.report.Finished++
+	}
+	if doc.RowNumbersDenied && slices.ContainsFunc(ic.Chunks, func(chunk domain.Chunk) bool { return chunk.TableRows != nil }) {
+		return r.keep(ctx, id, rowNumbersDenied, nil)
 	}
 	if doc.SameCut(ic.Chunks) {
 		return r.equal(ctx, doc)

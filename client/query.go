@@ -118,6 +118,17 @@ type ScoredChunkResponse struct {
 	// MatchedBy names the searches that found the chunk, "vector", "words" or both. It is
 	// empty if the server searched by vectors alone.
 	MatchedBy []string `json:"matched_by,omitempty"`
+	// TableRows is set for a chunk of a CSV or TSV file. An older server omits it.
+	TableRows *TableRows `json:"table_rows,omitempty"`
+}
+
+// TableRows tells which rows of a table a stored chunk holds, counted from 1 without the names of
+// the columns, and how many the table has. The Text of an answer can show fewer: it is a preview
+// unless the answer mode is evidence. A row that is divided between chunks counts in each.
+type TableRows struct {
+	First int `json:"first"`
+	Last  int `json:"last"`
+	Total int `json:"total"`
 }
 
 // CitationResponse links an answer marker to an excerpt and its lexical check.

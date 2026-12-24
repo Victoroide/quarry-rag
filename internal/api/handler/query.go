@@ -77,6 +77,8 @@ type ScoredChunkResponse struct {
 	Truncated   bool     `json:"truncated,omitempty"`
 	RerankScore *float64 `json:"rerank_score,omitempty"`
 	MatchedBy   []string `json:"matched_by,omitempty"`
+	// TableRows tells which rows of its table the chunk holds.
+	TableRows *domain.TableRows `json:"table_rows,omitempty"`
 }
 
 // CitationResponse links an answer marker to an excerpt and its lexical check.

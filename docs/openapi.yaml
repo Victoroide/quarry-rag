@@ -1189,6 +1189,8 @@ components:
             type: string
             enum: [vector, words]
           description: The searches that found the chunk. Present only if a search for words took part. The chunks then follow both searches, not the score.
+        table_rows:
+          $ref: '#/components/schemas/TableRows'
         text:
           type: string
         kind:
@@ -1515,6 +1517,10 @@ components:
           type: string
           enum: [pending, complete, partial, failed]
           description: Included when requested and recorded for mixed PDF OCR or PDF layout analysis. `partial` covers unresolved pages in mixed OCR as well as rotated text, unlinked lines, unmatched layout tables, ambiguous table spans, missing/unrecognized pages, or provider warnings in layout analysis; per-page reasons are stored internally and not returned.
+        table_rows:
+          type: integer
+          minimum: 1
+          description: Number of rows of a completed CSV or TSV file, without the names of its columns.
         incarnation:
           type: string
           format: uuid
@@ -1543,6 +1549,18 @@ components:
           type: string
           format: date-time
           description: Time from which the next attempt may start. Absent while an attempt runs; a time in the past means that no worker has taken the attempt yet.
+    TableRows:
+      type: object
+      description: 'Rows of its table that the stored chunk of a CSV or TSV file holds, counted from 1 without the names of the columns. The text in the answer can show fewer. See [CSV and TSV files](api.md#csv-and-tsv-files).'
+      additionalProperties: false
+      required: [first, last, total]
+      properties:
+        first:
+          type: integer
+        last:
+          type: integer
+        total:
+          type: integer
     DocumentExtraction:
       type: object
       description: 'Present when `include_extraction` is true; see [extraction version](api.md#extraction-version).'

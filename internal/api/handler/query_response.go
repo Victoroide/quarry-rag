@@ -55,6 +55,7 @@ func scoredChunkResponse(sc domain.ScoredChunk, text string, excerpt int, trunca
 		RowIDs:      metadataStrings(sc.Chunk.Metadata, "row_ids"),
 		Excerpt:     excerpt,
 		Truncated:   truncated,
+		TableRows:   sc.Chunk.TableRows,
 	}
 }
 
