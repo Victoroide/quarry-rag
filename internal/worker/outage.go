@@ -179,7 +179,7 @@ func (w *Worker) claimAdmitted(ctx context.Context) (job *domain.Job, claimed ti
 		return nil, claimed, nil
 	}
 	if scope.Text && (scope.Detection || w.opts.OCR == nil) {
-		job, err = w.claim(ctx)
+		job, err = w.finishClaim(ctx, w.claim)
 		return job, claimed, err
 	}
 	store, ok := w.store.(scopedJobStore)
@@ -187,8 +187,40 @@ func (w *Worker) claimAdmitted(ctx context.Context) (job *domain.Job, claimed ti
 		return nil, claimed, nil
 	}
 	text, mixed, layout := w.ocrCapabilities()
-	job, err = store.ClaimJobInScope(metrics.WithService(ctx, w.opts.Metrics), w.opts.Owner, w.opts.Lease, w.opts.MaxAttempts, w.opts.FixtureVectorIdentity, text, mixed, layout, scope)
+	job, err = w.finishClaim(ctx, func(ctx context.Context) (*domain.Job, error) {
+		return store.ClaimJobInScope(metrics.WithService(ctx, w.opts.Metrics), w.opts.Owner, w.opts.Lease, w.opts.MaxAttempts, w.opts.FixtureVectorIdentity, text, mixed, layout, scope)
+	})
 	return job, claimed, err
+}
+
+// finishClaim runs a claim that the end of ctx does not cut, because a cut claim can have stored its lease already and
+// nobody would know its document. After the end of ctx the claim has stateTimeout left, and a document that it still
+// returns is given back in the same time.
+func (w *Worker) finishClaim(ctx context.Context, claim func(context.Context) (*domain.Job, error)) (*domain.Job, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	claimCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() {
+		limit := time.NewTimer(stateTimeout)
+		defer limit.Stop()
+		select {
+		case <-limit.C:
+			cancel()
+		case <-claimCtx.Done():
+		}
+	})()
+	job, err := claim(claimCtx)
+	if job != nil && ctx.Err() != nil {
+		releaseCtx := claimCtx
+		if job.Tenant != "" {
+			releaseCtx = tracing.WithRedactIdentifiers(claimCtx, true)
+		}
+		w.recordOutcome(releaseCtx, *job, "released", w.store.ReleaseJob(releaseCtx, *job), nil)
+		return nil, err
+	}
+	return job, err
 }
 
 // admits reports whether documents that need s next may be claimed. When a trial is due, the check decides it.
