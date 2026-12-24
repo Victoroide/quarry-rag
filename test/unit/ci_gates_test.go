@@ -99,9 +99,11 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 		{
 			name:        "ci race",
 			source:      "job test",
-			commandDesc: "`go test -race`",
+			commandDesc: "`go test -race` or test-shard.sh",
 			commands:    workflowRootCommands(workflow, "test"),
-			match:       isGoTestRaceCountOneCommand,
+			match: func(words []string) bool {
+				return isGoTestRaceCountOneCommand(words) || isTestShardCommand(words, "race")
+			},
 		},
 		{
 			name:        "ci vulnerabilities",
@@ -334,6 +336,12 @@ func isGoTestRaceCommand(words []string) bool {
 
 func isGoTestRaceCountOneCommand(words []string) bool {
 	return isGoTestRaceCommand(words) && hasGoValueFlag(words[2:], "count", "1")
+}
+
+// isTestShardCommand matches the script that chooses the packages of one shard
+// of suite. TestShardsRunEveryPackageOnce checks that go test gets its output.
+func isTestShardCommand(words []string, suite string) bool {
+	return len(words) >= 3 && words[0] == "sh" && words[1] == testShardScript && words[2] == suite
 }
 
 func isGovulncheckCommand(words []string) bool {

@@ -25,10 +25,11 @@ type workflowStep struct {
 }
 
 type raceJob struct {
-	Name           string   `yaml:"name"`
-	If             string   `yaml:"if"`
-	Needs          []string `yaml:"needs"`
-	TimeoutMinutes int      `yaml:"timeout-minutes"`
+	Name           string            `yaml:"name"`
+	If             string            `yaml:"if"`
+	Needs          []string          `yaml:"needs"`
+	TimeoutMinutes int               `yaml:"timeout-minutes"`
+	Env            map[string]string `yaml:"env"`
 	Services       map[string]struct {
 		Image   string `yaml:"image"`
 		Command string `yaml:"command"`
@@ -55,8 +56,13 @@ func TestWorkflowPinsRaceSuiteBudget(t *testing.T) {
 		if got := step.Env["QUARRY_TEST_SHARED_DB_PARALLEL"]; got != "1" {
 			t.Errorf("%s: race suite parallel opt-in = %q, want 1", id, got)
 		}
-		if id == "test" && !slices.Contains(fields, "./...") {
-			t.Errorf("%s: the module race job must run ./...: %s", id, command)
+		_, moduleShard := job.Env["MODULE_SHARD"]
+		_, storeShard := job.Env["QUARRY_TEST_POSTGRES_STORE_SHARD"]
+		if moduleShard == storeShard {
+			t.Errorf("%s: a race job runs one shard, of the module or of the store tests", id)
+		}
+		if moduleShard && !slices.Contains(fields, `"${packages[@]}"`) {
+			t.Errorf("%s: a module race job must run the packages of its shard: %s", id, command)
 		}
 	}
 }
@@ -108,7 +114,7 @@ func loadWorkflowJobs(t *testing.T) map[string]raceJob {
 }
 
 // loadRaceJobs returns the jobs that run against both database services,
-// keyed by job id. The module job, id test, must be one of them.
+// keyed by job id. The first module shard, id test, must be one of them.
 func loadRaceJobs(t *testing.T) map[string]raceJob {
 	t.Helper()
 	jobs := make(map[string]raceJob)
@@ -120,7 +126,7 @@ func loadRaceJobs(t *testing.T) map[string]raceJob {
 		}
 	}
 	if _, ok := jobs["test"]; !ok {
-		t.Fatal("the module race job test is missing or has no database services")
+		t.Fatal("the first module race job, test, is missing or has no database services")
 	}
 	return jobs
 }
