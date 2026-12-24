@@ -36,7 +36,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 
 ### Tracing
 
-`internal/tracing` configures export and wraps provider and storage interfaces. Request middleware continues W3C trace context and baggage and names server spans by matched method and route. Query stages are sibling spans under that server span (`query.decompose`, `query.routing`, `query.retrieval`, `query.rerank` when enabled, and `query.synthesis`), with embedding, vector search, and model calls as client spans underneath. PostgreSQL spans record parameterized statements without arguments, only inside an existing span. Upload requests add extraction and optional object-upload spans; deletion adds vector and optional object-deletion spans.
+`internal/tracing` configures export and wraps provider and storage interfaces. Request middleware continues W3C trace context and baggage and names server spans by matched method and route. Query stages are sibling spans under that server span (`query.rewrite` with earlier turns, `query.decompose`, `query.routing`, `query.retrieval`, `query.rerank` when enabled, and `query.synthesis`), with embedding, vector search, and model calls as client spans underneath. PostgreSQL spans record parameterized statements without arguments, only inside an existing span. Upload requests add extraction and optional object-upload spans; deletion adds vector and optional object-deletion spans.
 
 Each background ingestion attempt starts an `ingest.job` root span carrying document ID, attempt, and outcome, containing `ingest.chunk`, `ingest.embed`, `ingest.persist`, provider calls, and database operations. Each enabled destination receives the same sampled spans via a separate batch processor; see [deployment tracing](deployment.md#tracing) for setup and content capture.
 
@@ -164,7 +164,7 @@ Retrieval looks up sidecars in the current evidence scope: for selected chunks u
 
 ## Query Pipeline
 
-The query pipeline executes semantic search and grounded answer generation through decomposition, routing, retrieval, optional reranking, and synthesis.
+The query pipeline executes semantic search and grounded answer generation through optional question rewriting, decomposition, routing, retrieval, optional reranking, and synthesis.
 
 ```mermaid
 sequenceDiagram
@@ -183,6 +183,11 @@ sequenceDiagram
 
     Caller->>Handler: POST /query (JSON body with query, mode, filters, allowlist)
     Note over Handler: Validate JSON, bounds (1-10000 decoded bytes, max_chunks 0-100)
+
+    opt Request with earlier turns
+        Handler->>LLM: Complete the question (RewriteStage)
+        LLM-->>Handler: Question to search, or the question as asked after a failure
+    end
 
     Handler->>Decompose: Run(QueryContext)
     Decompose->>Decompose: Inspect multi-need surface cues
@@ -236,11 +241,18 @@ sequenceDiagram
 
 ### Query Time Budget
 
-Each handler admits up to [`QUERY_CONCURRENCY`](configuration.md#environment-variables) queries [per replica](deployment.md#concurrency-limits), waiting at most `QUERY_QUEUE_TIMEOUT` before failing overloaded (see [POST /query](api.md#post-query)). Admission precedes all pipeline work. Each admitted query gets `QUERY_TIMEOUT` across the pipeline, with nested reranking, synthesis (covering scope checks, provider calls, and synthesis frames), and optional citation-assessment deadlines; an earlier parent deadline takes precedence.
+Each handler admits up to [`QUERY_CONCURRENCY`](configuration.md#environment-variables) queries [per replica](deployment.md#concurrency-limits), waiting at most `QUERY_QUEUE_TIMEOUT` before failing overloaded (see [POST /query](api.md#post-query)). Admission precedes all pipeline work. Each admitted query gets `QUERY_TIMEOUT` across the pipeline, with nested question rewriting, reranking, synthesis (covering scope checks, provider calls, and synthesis frames), and optional citation-assessment deadlines; an earlier parent deadline takes precedence.
 
 Bedrock transport retries use the AWS SDK retryer configured with `AWS_MAX_ATTEMPTS` ([AWS Retries and Deadlines](deployment.md#aws-retries-and-deadlines)). The ambassador makes one client call per operation without adding backoff or retrying throttled requests. Structured-output correction stays separate; answer synthesis uses plain text without correction calls, and SDK retries share the synthesis or embedding deadline. Full errors are logged at error level.
 
 ### Query Stages
+
+#### RewriteStage
+
+- Runs only for a request with [earlier turns](api.md#follow-up-questions) whose scope is not empty. It makes one call without streaming, at temperature 0, to the model that `SYNTHESIS_MODEL` selects for simple questions.
+- The prompt puts the turns between markers with a random part and calls them untrusted. The search scope is not part of the prompt or of the reply.
+- A usable reply is a finished one with at most 2,000 bytes; line breaks become spaces. After any other reply, an error or `QUERY_REWRITE_TIMEOUT`, the later stages use the question as asked, and a warning gives a fixed `reason` without any text of the request, the reply or the error. Only the end of the query itself is an error.
+- The later stages use the complete question for the embedding and its cache, sub-query count, routing, reranking and model choice. The answer prompt adds it after the original question, marked as untrusted and not evidence, when it differs.
 
 #### DecomposeStage
 

@@ -131,6 +131,8 @@ The `quarry_query` filters are document type, collection and metadata, and the a
 
 `filter_metadata` takes 1 to 8 [conditions on the stored metadata](api.md#metadata-filters) of a document. It narrows the search and is not an access restriction. A condition on a key that no document has matches nothing, and `filter_matched` is then `false`: read the keys of a document with `quarry_get_document` and `include_metadata`. A null, empty or malformed list is rejected without a request.
 
+`quarry_query` has no field for [earlier turns](api.md#follow-up-questions), because the model that calls it can write a complete question itself.
+
 `quarry_delete_document` accepts only `document_id` before the service activates [checkpointed deletion](api.md#checkpointed-deletion). `incarnation` is one canonical UUID read earlier with `include_incarnation` on `quarry_get_document` or `quarry_list_documents` and sent unchanged on every attempt. An empty, null or malformed value is rejected without a request and never becomes an ID-only deletion.
 
 `quarry_update_document` changes the [metadata of a stored document](api.md#patch-documentsdoc_id) without uploading it again. `set_metadata` overwrites each field it names as a whole, `remove_metadata` deletes the fields it names, and every other field stays. A `filter_metadata` condition of `quarry_query` uses the new values at once. `doc_type` and `source_file` cannot be changed. The tool writes, so read-only mode leaves it out; its annotations say that it overwrites values and that a repeated call has the same effect. The service does not keep old values, and the answer does not show them: read them first with `quarry_get_document` and `include_metadata`.
@@ -208,6 +210,8 @@ func ingestInCollection(ctx context.Context, c *client.Client, content string) (
 	return c.GetDocument(ctx, accepted.DocumentID)
 }
 ```
+
+Set `QueryRequest.History` to the earlier turns of a conversation to ask a [follow-up question](api.md#follow-up-questions). `SearchQuery` and `QueryRewrite`, in `QueryResponse` and `QueryStreamContext`, then say what was searched. A nil or empty list sends nothing.
 
 Set `QueryRequest.FilterMetadata` to a list of `client.MetadataCondition` to search only documents whose stored metadata satisfy every [condition](api.md#metadata-filters). A nil list sends nothing, and an empty list is sent and refused by the service. `QueryResponse.FilterMatched` and `QueryStreamContext.FilterMatched` are `nil` without a filter and `false` when no document in scope satisfies it. Give a number as a `json.Number` to keep digits that a `float64` cannot hold. An older service answers `400`. With Pinecone and in offline mode, a filter that matches too many documents gets `422` with the code `scope_too_large`. An `*client.APIError` carries the message.
 
