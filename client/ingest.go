@@ -42,6 +42,10 @@ type FileUpload struct {
 	Collection string
 	DocumentID string
 	Metadata   map[string]any
+	// Encoding names the encoding of plain text, Markdown, CSV and TSV files, "utf-8" or
+	// "windows-1252". Empty means UTF-8, or UTF-16 with a byte order mark. An older service
+	// ignores it and refuses a file that is not UTF-8.
+	Encoding string
 }
 
 // Ingest submits text for asynchronous ingestion.
@@ -103,7 +107,7 @@ func writeUpload(form *multipart.Writer, upload FileUpload, metadata []byte) err
 	if _, err := io.Copy(part, upload.Reader); err != nil {
 		return err
 	}
-	for _, field := range []struct{ name, value string }{{"doc_type", upload.DocType}, {"document_id", upload.DocumentID}, {"collection", upload.Collection}, {"metadata", string(metadata)}} {
+	for _, field := range []struct{ name, value string }{{"doc_type", upload.DocType}, {"document_id", upload.DocumentID}, {"collection", upload.Collection}, {"metadata", string(metadata)}, {"encoding", upload.Encoding}} {
 		if field.value != "" {
 			if err := form.WriteField(field.name, field.value); err != nil {
 				return err

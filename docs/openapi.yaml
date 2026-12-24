@@ -1007,6 +1007,10 @@ components:
           type: string
           format: binary
           description: 'A PDF, DOCX, DOC or PPTX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark. See [HTML pages](api.md#html-pages) and [CSV and TSV files](api.md#csv-and-tsv-files).'
+        encoding:
+          type: string
+          enum: [utf-8, windows-1252]
+          description: 'Encoding of a plain text, Markdown, CSV or TSV file; see [text encoding](api.md#text-encoding).'
         document_id:
           type: string
         doc_type:

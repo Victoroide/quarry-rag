@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"strings"
 
@@ -17,10 +18,19 @@ import (
 // errEmptyUpload marks an uploaded file with no bytes, which no format accepts.
 var errEmptyUpload = errors.New("uploaded file is empty")
 
+// uploadEncoding returns the encoding that the form names for the file, or nothing.
+func uploadEncoding(form *multipart.Form) (string, *APIError) {
+	encoding, _, apiErr := formField(form, "encoding")
+	if apiErr == nil && encoding != "" && !extractor.KnownEncoding(encoding) {
+		apiErr = &APIError{Error: "validation", Message: "encoding must be utf-8 or windows-1252"}
+	}
+	return encoding, apiErr
+}
+
 // resolveUploadType identifies the format of an upload. An empty file gets its
 // own error, because the extractor can only call it an unsupported type.
-func resolveUploadType(ctx context.Context, name string, data []byte) (extractor.FileType, context.Context, error) {
-	ft, extractCtx, err := extractor.ResolveForExtraction(ctx, name, data)
+func resolveUploadType(ctx context.Context, name string, data []byte, encoding string) (extractor.FileType, context.Context, error) {
+	ft, extractCtx, err := extractor.ResolveEncoded(ctx, name, data, encoding)
 	if err != nil && len(data) == 0 && errors.Is(err, extractor.ErrUnsupportedType) {
 		err = fmt.Errorf("%w: %w", errEmptyUpload, err)
 	}
@@ -31,6 +41,10 @@ func resolveUploadType(ctx context.Context, name string, data []byte) (extractor
 // caller's mistake and is logged at the level of information; a failure of the
 // service or of an unknown cause is logged as an error.
 func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, extractor.ErrEncodingNotRead) {
+		writeJSONError(r.Context(), w, http.StatusBadRequest, "validation", "encoding applies only to plain text, Markdown, CSV and TSV files; an HTML page declares its own")
+		return
+	}
 	level := slog.LevelInfo
 	status, code, message := http.StatusUnprocessableEntity, "unparseable", "document could not be parsed"
 	var invalidText *extractor.InvalidTextError
@@ -42,10 +56,15 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "file is empty"
 	case errors.As(err, &invalidText):
 		status, code = http.StatusUnsupportedMediaType, "unsupported_type"
-		message = fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark", invalidText.Offset)
+		message = fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark; a text or table in windows-1252 is also read when the form field encoding names it", invalidText.Offset)
+		if invalidText.Named != "" {
+			message = fmt.Sprintf("the byte at offset %d, counted from 0, has no meaning in the named encoding %s", invalidText.Offset, invalidText.Named)
+		}
 		if invalidText.Declared != "" {
 			message = fmt.Sprintf("the page declares the encoding %s, and its byte at offset %d, counted from 0, cannot be read; pages are read as UTF-8, windows-1252 or ISO 8859-1; convert the page to UTF-8", invalidText.Declared, invalidText.Offset)
 		}
+	case errors.Is(err, extractor.ErrEncodingContradicted):
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "the byte order mark of the file contradicts the named encoding; leave out the form field encoding"
 	case errors.As(err, &table):
 		code, message = "invalid_table", table.Error()
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):

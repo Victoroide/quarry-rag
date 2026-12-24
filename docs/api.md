@@ -245,12 +245,13 @@ Form fields:
 | `collection` | string | no | Collection label with the same scope, default and validation rules as JSON ingestion |
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
+| `encoding` | string | no | `utf-8` or `windows-1252`, in any case of the letters. See [text encoding](#text-encoding) |
 | `file` | file binary | yes | File to ingest: PDF, DOCX, DOC, PPTX, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
 
-Fields come only from the multipart body, and each field, including `file`, may appear once; a repeated field returns 400. A query parameter named `document_id`, `doc_type`, `collection` or `metadata` returns 400 with `<field> must be sent as a form field`, even with an empty value, and so does a query string that cannot be parsed. Other query parameters are ignored. The check runs before the upload takes a slot, with a service token alone and with a subject.
+Fields come only from the multipart body, and each field, including `file`, may appear once; a repeated field returns 400. A query parameter named `document_id`, `doc_type`, `collection`, `metadata` or `encoding` returns 400 with `<field> must be sent as a form field`, even with an empty value, and so does a query string that cannot be parsed. Other query parameters are ignored. The check runs before the upload takes a slot, with a service token alone and with a subject.
 
 A repeated `file` returns `file field must be supplied exactly once`, and a missing one `file field is required`. A body that cannot be read as a form returns `request body is not a valid multipart form`, or `Content-Type multipart/form-data requires a boundary parameter` when the header has none.
 
@@ -270,11 +271,11 @@ A text file with a byte that is not valid UTF-8, at any position and also when t
 
 A letter of several bytes is valid wherever the reading of the file splits it. When the text is already too large before that byte, the answer is `too_large`. In BOM-marked UTF-16, an unpaired surrogate or an odd last byte is still read as U+FFFD.
 
-Convert such a file and upload it again, for example `iconv -f ISO-8859-1 -t UTF-8 page.txt > page-utf8.txt`, naming the file's own encoding after `-f`. Or save it as UTF-16 with a byte order mark.
+If the file is in Windows-1252, name it as its [text encoding](#text-encoding). Otherwise convert the file and upload it again, for example `iconv -f ISO-8859-2 -t UTF-8 page.txt > page-utf8.txt`, naming the file's own encoding after `-f`. Or save it as UTF-16 with a byte order mark.
 
 Before this check covered the whole file, a file whose first wrong byte lay past its first 8 KiB was accepted, and each wrong letter was stored as U+FFFD (`�`). To list the documents of that kind, run `SELECT id, file_name FROM documents WHERE file_type = 'text' AND position(chr(65533) IN content) > 0`. A document that really contains U+FFFD is listed too. If an earlier release stored them, [`outdated_extraction=true`](#extraction-version) lists these documents as well, and a [new cut](development.md#new-cut-of-stored-documents-scriptsrecut) leaves them in that list.
 
-Sending the damaged file again returns 415, and its stored document stays. Upload the converted file as a new document, then delete the damaged one with `DELETE /documents/{doc_id}`. A page that declares windows-1252 needs no conversion.
+Sending the damaged file again returns 415, and its stored document stays. Upload the converted file, or the same file with its [encoding](#text-encoding) named, as a new document, then delete the damaged one with `DELETE /documents/{doc_id}`. A page that declares windows-1252 needs no conversion.
 
 Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis) modes, plain-text PDF extraction (`PDF_LAYOUT_MODE=plain`) derives word and line breaks from text positions and does not reconstruct table structure or guarantee reading order in complex layouts. It includes the text of forms that a page draws and skips images, including inline images. A page that cannot be interpreted fails the whole upload with `unparseable`. Text in composite fonts without a Unicode map or a Unicode-based predefined encoding cannot be decoded and is left out; when that is all the text of a page, the server logs a warning with the number of such pages.
 
@@ -407,6 +408,23 @@ A `.pptx` file, transitional or strict, is stored as the text of its slides in t
 - **Left out**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures and embedded files. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read.
 - **Refused**: A presentation without readable text, for example one of pictures, returns 422 (`no_text`), and a protected one `encrypted`. The kinds `.ppt`, `.pptm`, `.ppsx`, `.ppsm`, `.potx` and `.potm` return 415. [Architecture](architecture.md#extraction-boundaries) lists the limits.
 
+#### Text encoding
+
+Plain text, Markdown, CSV and TSV files are read as UTF-8, or as UTF-16 if they start with its byte order mark. The form field `encoding=windows-1252` reads such a file in Windows-1252 instead, the usual encoding of older Western European programs:
+
+```sh
+curl -X POST localhost:8081/ingest \
+  -H "X-Service-Token: dev-token" \
+  -F "file=@prices.csv" \
+  -F "encoding=windows-1252"
+```
+
+- **The service never guesses.** It believes the name, also for a file that is valid UTF-8. A wrong name stores wrong letters, such as `Ã¶` for `ö`. `utf-8` is the same as no name.
+- **Refused**: a byte without a meaning in Windows-1252 returns 415 with its offset, and so does a file with a byte order mark. Another name returns 400, and so does the field for any other type of file. An [HTML page](#html-pages) declares its encoding itself.
+- **Stored text** is UTF-8 in any case. The same text in two encodings counts as the same content.
+
+A `charset` in the `Content-Type` of the file part has no effect.
+
 #### CSV and TSV files
 
 A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with the name of its column in front of every cell, as in `Article: A17 | Net price: 16.50`. A question about a value in a row, such as "What is the net price of valve A17?", finds both.
@@ -420,7 +438,7 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 - **Rows**: No row is left out, and each has as many cells as there are names. Otherwise the file is refused with the line of the row, because its cells would stand under the names of other columns. Empty lines are no rows.
 - **One table for each file**: A second table below the first is refused too, unless it has as many columns. Then its rows get the names of the first, so give it a file of its own.
 - **Quotes**: A cell with the separator, a quote or a line end stands in quotes, and a quote inside is doubled.
-- **Encoding**: UTF-8, or UTF-16 with a byte order mark, as for plain text. Spreadsheet programs offer this as "CSV UTF-8" when they save a file; their ordinary CSV can have another encoding and then returns 415.
+- **Encoding**: UTF-8, or UTF-16 with a byte order mark, as for plain text. Spreadsheet programs offer this as "CSV UTF-8" when they save a file. In Western Europe their ordinary CSV is mostly Windows-1252, which has to be named as [text encoding](#text-encoding).
 - **Cost**: With the names in front of the cells, a table makes about twice as many chunks and embedding calls as plain text of the same size, and more with long names.
 - **Chunks**: Rows do not overlap. Only a row that exceeds `CHUNK_TOKEN_SIZE` is divided, between two cells, and each part starts with the first cell of the row. A name that takes more than a quarter of a chunk is shortened there.
 - **Stored text**: The rows with tabs between the cells, whatever the separator of the file was. The same rows in another file therefore count as the same content.

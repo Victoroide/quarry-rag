@@ -372,7 +372,7 @@ func TestOpenAPIMultipartFields(t *testing.T) {
 	fields := map[string]bool{}
 	// The file part is read where the form is read, and the other fields where
 	// the upload is handled.
-	for _, read := range [][2]string{{"handler/ingest.go", "handleFileIngest"}, {"handler/upload_form.go", "readUploadFile"}} {
+	for _, read := range [][2]string{{"handler/ingest.go", "handleFileIngest"}, {"handler/upload_form.go", "readUploadFile"}, {"handler/extract_errors.go", "uploadEncoding"}} {
 		ast.Inspect(sourceFunction(t, read[0], read[1]), func(node ast.Node) bool {
 			switch expr := node.(type) {
 			case *ast.CallExpr:

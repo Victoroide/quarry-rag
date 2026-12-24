@@ -74,7 +74,7 @@ func TestPageThatIsNotUTF8DoesNotStopTheRun(t *testing.T) {
 			return false
 		}
 		w.WriteHeader(http.StatusUnsupportedMediaType)
-		_, _ = w.Write([]byte(`{"error":"extraction","message":"text is not valid UTF-8: the first byte that is not valid is at offset 10, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark","code":"unsupported_type"}`))
+		_, _ = w.Write([]byte(`{"error":"extraction","message":"text is not valid UTF-8: the first byte that is not valid is at offset 10, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark; a text or table in windows-1252 is also read when the form field encoding names it","code":"unsupported_type"}`))
 		return true
 	}
 	got := s.run(t, "apply", dir)
@@ -82,6 +82,19 @@ func TestPageThatIsNotUTF8DoesNotStopTheRun(t *testing.T) {
 	require.Contains(t, got.stdout, "error    latin.html (415 extraction: text is not valid UTF-8")
 	require.Equal(t, 1, strings.Count(got.stdout, "error    "))
 	require.Equal(t, []string{"good.html=<p>good</p>", "z.htm=<p>after</p>"}, s.paths())
+}
+
+// A release from before the tables can call their text outdated too, by its rules for text. It takes
+// the file for the same document, so nothing is left to do.
+func TestOutdatedTextOfATableInAnOlderService(t *testing.T) {
+	dir := preparedFolder(t)
+	writeFile(t, dir, "prices.csv", "a;b\n1;2\n")
+	var s service
+	d := s.documents[s.find(s.store(testFolder, "prices.csv", "a;b\n1;2\n"))]
+	d["file_type"], d["extraction"] = "text", map[string]any{"version": 2, "outdated": true}
+	got := s.run(t, "apply", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	require.Len(t, s.documents, 1)
 }
 
 // A service that did not read tables stored them as plain text. After its update, the next apply

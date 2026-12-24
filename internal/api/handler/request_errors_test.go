@@ -114,7 +114,7 @@ func TestUploadExtractionRefusalsNameTheCause(t *testing.T) {
 }
 
 func notUTF8Message(offset int) string {
-	return fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark", offset)
+	return fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark; a text or table in windows-1252 is also read when the form field encoding names it", offset)
 }
 
 func TestUploadOfTextThatIsNotUTF8NamesTheFirstWrongByte(t *testing.T) {

@@ -113,8 +113,8 @@ func TestFileToolSendsAFileUnchanged(t *testing.T) {
 	page := []byte("<html><head><meta charset=\"windows-1252\"></head><body><p>f\xfcr Stra\xdfe</p></body></html>")
 	root := t.TempDir()
 	type upload struct {
-		name string
-		data []byte
+		name, encoding string
+		data           []byte
 	}
 	received := make(chan upload, 2)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,16 +125,20 @@ func TestFileToolSendsAFileUnchanged(t *testing.T) {
 		data, err := io.ReadAll(f)
 		assert.NoError(t, err)
 		assert.NoError(t, f.Close())
-		received <- upload{header.Filename, data}
+		received <- upload{header.Filename, r.FormValue("encoding"), data}
 		w.WriteHeader(http.StatusAccepted)
 		assert.NoError(t, json.NewEncoder(w).Encode(client.IngestResponse{DocumentID: "00000000-0000-4000-8000-000000000001", Status: "processing"}))
 	}))
 	defer s.Close()
 	cs := connectServer(t, config{baseURL: s.URL, timeout: time.Second, fileRoots: []string{root}})
-	for _, file := range []upload{{"guide.html", page}, {"OLD.HTM", page}, {"deck.pptx", deck}} {
+	for _, file := range []upload{{"guide.html", "", page}, {"OLD.HTM", "", page}, {"deck.pptx", "", deck}, {"prices.csv", "windows-1252", []byte("Gr\xf6\xdfe;b\n1;2\n")}} {
 		path := filepath.Join(root, file.name)
 		require.NoError(t, os.WriteFile(path, file.data, 0o600))
-		result, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "quarry_ingest_file", Arguments: map[string]any{"path": path}})
+		arguments := map[string]any{"path": path}
+		if file.encoding != "" {
+			arguments["encoding"] = file.encoding
+		}
+		result, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "quarry_ingest_file", Arguments: arguments})
 		require.NoError(t, err)
 		require.False(t, result.IsError, toolResultText(result))
 		assert.Equal(t, file, <-received)
