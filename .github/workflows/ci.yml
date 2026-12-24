@@ -271,8 +271,8 @@ jobs:
           go-version-file: go.mod
       # Windows pipes have no read deadline. The short timeout ends a blocked
       # test with a stack dump.
-      - name: Test the client and quarry-mcp
-        run: go test -short -count=1 -p 2 -timeout 3m ./client ./cmd/quarry-mcp ./internal/mcptools
+      - name: Test the client, quarry-folder and quarry-mcp
+        run: go test -short -count=1 -p 2 -timeout 3m ./client ./cmd/quarry-folder ./cmd/quarry-mcp ./internal/mcptools
 
   build:
     name: Build service and runtime image
