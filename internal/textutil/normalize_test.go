@@ -121,3 +121,18 @@ func TestCompositionRunsAfterWidthFolding(t *testing.T) {
 	assert.Equal(t, "\u30ac\u30d1", NormalizeForIngest("\uff76\uff9e\uff8a\uff9f"))
 	assert.Equal(t, "\u30ac\u30d1", NormalizeForIngest("\u30ab\u3099\u30cf\u309a"))
 }
+
+func TestNormalizeCellKeepsWhatACellSays(t *testing.T) {
+	for _, tt := range []struct{ in, want string }{
+		{" a\n\n b\tc ", "a b c"},
+		{"---", "---"},
+		{"****1234", "****1234"},
+		{"word-\nwrap", "word- wrap"},
+		{"１６,５０", "16,50"},
+		{"e\u0301", "\u00e9"},
+		{"\u00a01\u202f000\u200b", "1 000"},
+		{"a\u2028b\x00", "a b"},
+	} {
+		assert.Equal(t, tt.want, NormalizeCell(tt.in), "%q", tt.in)
+	}
+}
