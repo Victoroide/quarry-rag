@@ -2952,6 +2952,7 @@ func TestIndexSearchSettings(t *testing.T) {
 		"without a filter":            {wideIndexSQL, "150", "150"},
 		"with grants":                 {indexOrderSQL, "150", "150"},
 		"with grants, nothing is set": {indexOrderSQL, "", "40"},
+		"for candidates":              {nearestSettingsSQL, "150", "1000"},
 	} {
 		t.Run("a number set in the database counts before the extension is loaded, "+name, func(t *testing.T) {
 			client, err := NewClient(t.Context(), c.Pool.Config().ConnString(), func(cfg *pgxpool.Config) {
