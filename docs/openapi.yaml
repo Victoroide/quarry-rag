@@ -1144,7 +1144,7 @@ components:
           type: string
         pages:
           type: array
-          description: One-based PDF layout page numbers covered by the chunk.
+          description: 'One-based numbers of the PDF layout pages, or of the slides of a PowerPoint file, that the chunk covers.'
           items:
             type: integer
         table_ids:

@@ -394,10 +394,14 @@ A `.pptx` file, transitional or strict, is stored as the text of its slides in t
 
 - **Order in a slide**: The title comes first, then every other shape in the order of the file, with the shapes of a group in their place. This is the navigation order of the file. It can differ from the order that the slide shows, and Quarry does not sort shapes by position.
 - **Speaker notes are read and become searchable.** They follow the text of their slide under the label `[Notes]`. Remove them before the upload if readers of the collection must not see them.
+- **Slide numbers**: Each hit names its slides in `pages`, for example `[7, 8]`. The number is the position of the slide in the file. Hidden slides and slides without text are not read but keep their number.
+- **Chunks**: Whole slides share a chunk up to about 200 tokens, or up to `CHUNK_TOKEN_SIZE` if that is smaller. Such chunks do not overlap. A larger slide has a chunk of its own, and only one that exceeds `CHUNK_TOKEN_SIZE` is cut, with the usual overlap.
+- **Charts** follow the text of their slide: the titles, the names of the series, and one row for each category with the stored values. Percentages are written as `29%`, dates as `2024-01-01` and a missing value before others as `|`. Higher levels of categories, such as years above quarters, have lines of their own. The newer chart types of Office 2016, such as waterfall and treemap, are not read.
+- **SmartArt** follows as the text of its shapes, without sample texts.
 - **Tables, equations and scripts** follow the rules of [DOCX extraction](#docx-story-selection). The text of merged cells is written once.
 - **List numbers** are written when they are set on the paragraph itself, in Arabic or Roman numbers or letters, as in `2.` or `b)`. Numbers that come from a layout, circled numbers and bullets are not written.
 - **Symbols**: Private characters that a run shows in the Symbol or Wingdings font become their Unicode character, as in DOCX files.
-- **Left out**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures, embedded files, charts and SmartArt. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read.
+- **Left out**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures and embedded files. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read.
 - **Refused**: A presentation without readable text, for example one of pictures, returns 422 (`no_text`), and a protected one `encrypted`. The kinds `.ppt`, `.pptm`, `.ppsx`, `.ppsm`, `.potx` and `.potm` return 415. [Architecture](architecture.md#extraction-boundaries) lists the limits.
 
 #### Image-only PDF OCR
@@ -453,7 +457,7 @@ The provider bills the analysis before the result is read. A response that excee
 
 Layout reconstruction emits paragraphs in provider reading order, skips running page-number labels, preserves captions and table titles/footers, and formats tables as labeled rows with resolved column headers (including merged headers; a table without data rows keeps its header rows as rows) while preserving the input language, normalizing untrusted cell text, and escaping cell boundaries (`\` and `|`). Pages with the layout problems listed for [`partial`](#mixed-pdf-ocr) keep a stored reason.
 
-Extractor profile `quarry.pdf.layout.v1` and page provenance persist in `document_pdf_extractions` (`pdf_coverage`). Chunks carry document-scoped `pages`, `table_ids`, and `row_ids` coordinates in vector metadata and query responses across the in-memory, Pinecone, and PostgreSQL (`VECTOR_STORE=postgres`) vector stores. Legacy rows and non-layout documents leave these fields unset and omit them from responses.
+Extractor profile `quarry.pdf.layout.v1` and page provenance persist in `document_pdf_extractions` (`pdf_coverage`). Chunks carry document-scoped `pages`, `table_ids`, and `row_ids` coordinates in vector metadata and query responses across the in-memory, Pinecone, and PostgreSQL (`VECTOR_STORE=postgres`) vector stores. Hits in PowerPoint files have only `pages`, their slide numbers. Legacy rows and other documents leave these fields unset and omit them from responses.
 
 The [re-upload rule](#document-identity) also applies when `PDF_LAYOUT_MODE` changes: a `document_id` stored under a different extraction profile returns `409 Conflict`.
 
@@ -731,7 +735,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the `SYNTHESIS_CONTEXT_TOKENS` context budget |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
-| `pages` | []int | One-based page numbers covered by the chunk for [PDF layout analysis](#pdf-layout-analysis) (optional) |
+| `pages` | []int | One-based numbers of the pages that the chunk covers, for [PDF layout analysis](#pdf-layout-analysis), or of the slides, for [PowerPoint files](#powerpoint-files) (optional) |
 | `table_ids` | []string | Document-scoped logical table identifiers covered by the chunk (optional) |
 | `row_ids` | []string | Document-scoped logical table row identifiers covered by the chunk (optional) |
 | `excerpt` | int | One-based selection index. Omitted for chunks outside the selection |
