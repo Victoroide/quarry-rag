@@ -106,7 +106,7 @@ func withSelectiveStagingTargets(
 		if capacityErr := validateSelectiveReadCapacity(idx.Spec.Serverless.ReadCapacity); capacityErr != nil {
 			return fmt.Errorf("%s target %w", label, capacityErr)
 		}
-		plane, err := newVisibilityPlane(idx, cfg.key)
+		plane, err := newVisibilityPlane(idx, cfg.key, 1)
 		if err != nil || plane.endpoint.Port() != "" {
 			return fmt.Errorf("%s target has an invalid resolved host", label)
 		}
@@ -305,7 +305,7 @@ func describeSelectiveStagingTarget(ctx context.Context, sdk *pc.Client, client 
 	if idx == nil || idx.Name != name {
 		return nil, nil, selectiveDiscoveryError("SDK describe-index did not confirm the configured index")
 	}
-	plane, err := newVisibilityPlane(idx, key)
+	plane, err := newVisibilityPlane(idx, key, 1)
 	if err != nil || plane.endpoint.Port() != "" {
 		return nil, nil, selectiveDiscoveryError("resolved index is not a serverless target with a valid host")
 	}

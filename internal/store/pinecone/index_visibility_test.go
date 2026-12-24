@@ -119,7 +119,7 @@ func TestWriteVisibilityWatermarks(t *testing.T) {
 
 func visibilityClient(t *testing.T, server *httptest.Server) *Client {
 	t.Helper()
-	plane, err := newVisibilityPlane(&pc.Index{Host: strings.TrimPrefix(server.URL, "https://"), Spec: &pc.IndexSpec{Serverless: &pc.ServerlessSpec{}}}, "test-key")
+	plane, err := newVisibilityPlane(&pc.Index{Host: strings.TrimPrefix(server.URL, "https://"), Spec: &pc.IndexSpec{Serverless: &pc.ServerlessSpec{}}}, "test-key", 1)
 	require.NoError(t, err)
 	plane.http.Transport = server.Client().Transport
 	return &Client{visibility: plane, batchSize: 1, timeout: time.Second, maxAttempts: 1}
@@ -205,7 +205,7 @@ func TestWriteVisibilityPinsIndexEpoch(t *testing.T) {
 
 func TestWriteVisibilityRejectsUnsupportedIndex(t *testing.T) {
 	for _, spec := range []*pc.IndexSpec{nil, {}, {Pod: &pc.PodSpec{}}, {BYOC: &pc.BYOCSpec{}}} {
-		_, err := newVisibilityPlane(&pc.Index{Host: "index.example", Spec: spec}, "test-key")
+		_, err := newVisibilityPlane(&pc.Index{Host: "index.example", Spec: spec}, "test-key", 1)
 		require.ErrorContains(t, err, "serverless")
 	}
 }

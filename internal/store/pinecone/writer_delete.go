@@ -23,7 +23,7 @@ type WriterDeletePlane struct{ plane *visibilityPlane }
 // NewWriterDeletePlane pins the plane to the host of a serverless index
 // description.
 func NewWriterDeletePlane(idx *pinecone.Index, apiKey string) (*WriterDeletePlane, error) {
-	plane, err := newVisibilityPlane(idx, apiKey)
+	plane, err := newVisibilityPlane(idx, apiKey, 1)
 	if err != nil {
 		return nil, err
 	}

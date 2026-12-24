@@ -45,7 +45,7 @@ func TestStagingServerlessVisibilityHeaders(t *testing.T) {
 	require.NoError(t, err)
 	idx, err := sdk.DescribeIndex(ctx, indexName)
 	require.NoError(t, err)
-	plane, err := newVisibilityPlane(idx, apiKey)
+	plane, err := newVisibilityPlane(idx, apiKey, 1)
 	require.NoError(t, err)
 	require.NotNil(t, idx.Dimension)
 	require.Positive(t, *idx.Dimension)

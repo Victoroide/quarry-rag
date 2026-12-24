@@ -260,7 +260,7 @@ func TestWriteVisibilityAttemptDeadline(t *testing.T) {
 				var budgets []time.Duration
 				var bodies [][]byte
 				var firstCause error
-				plane, err := newVisibilityPlane(&pc.Index{Host: "index.test", Spec: &pc.IndexSpec{Serverless: &pc.ServerlessSpec{}}}, "test-key")
+				plane, err := newVisibilityPlane(&pc.Index{Host: "index.test", Spec: &pc.IndexSpec{Serverless: &pc.ServerlessSpec{}}}, "test-key", 1)
 				require.NoError(t, err)
 				plane.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					body, readErr := io.ReadAll(req.Body)
@@ -345,7 +345,7 @@ func TestInMemoryTransportRefusesEndedContext(t *testing.T) {
 					called++
 					return jsonResponse(req, http.Header{"X-Pinecone-Request-Lsn": {"15"}}, `{"upsertedCount":1}`), nil
 				})
-				plane, err := newVisibilityPlane(&pc.Index{Host: "index.test", Spec: &pc.IndexSpec{Serverless: &pc.ServerlessSpec{}}}, "test-key")
+				plane, err := newVisibilityPlane(&pc.Index{Host: "index.test", Spec: &pc.IndexSpec{Serverless: &pc.ServerlessSpec{}}}, "test-key", 1)
 				require.NoError(t, err)
 				plane.http.Transport = rt
 

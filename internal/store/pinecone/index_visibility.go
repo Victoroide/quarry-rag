@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/httppool"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,7 +30,10 @@ type visibilityPlane struct {
 	http     http.Client
 }
 
-func newVisibilityPlane(idx *pinecone.Index, apiKey string) (*visibilityPlane, error) {
+// newVisibilityPlane keeps up to concurrency idle connections for the index host,
+// the most requests that its callers run at once, so that on HTTP/1.1 each
+// connection serves the next request instead of closing after one.
+func newVisibilityPlane(idx *pinecone.Index, apiKey string, concurrency int) (*visibilityPlane, error) {
 	if idx.Spec == nil || idx.Spec.Serverless == nil {
 		return nil, errors.New("pinecone: INDEX_VISIBILITY_MODE=lsn requires a serverless index")
 	}
@@ -38,6 +42,7 @@ func newVisibilityPlane(idx *pinecone.Index, apiKey string) (*visibilityPlane, e
 		return nil, errors.New("pinecone: invalid index host for visibility requests")
 	}
 	return &visibilityPlane{endpoint: *endpoint, apiKey: apiKey, http: http.Client{
+		Transport:     httppool.Transport(concurrency),
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
