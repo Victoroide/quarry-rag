@@ -4,6 +4,40 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-24
+
+### Added
+
+- New program `quarry-folder` for a folder whose files are documents in Quarry. `quarry-folder init` prepares a folder for a collection of its own, and `quarry-folder plan` shows which files are new, changed, moved or removed. Neither changes a document. It does not work with `AUTHZ_MODE=grants`.
+- `quarry-folder apply` uploads the new, changed and moved files of a folder, waits until they are processed and then deletes the versions that they replace. An old version stays while the new one is not completed. Documents of removed files stay and are listed. It can be repeated after a stop and run by a scheduler. The new guide "Folder Synchronization" describes the program.
+- `quarry-folder apply --delete-up-to N` deletes the documents of files that were removed from the folder. If more than N documents would be deleted, if a part of the folder cannot be read, or if files disappear during the run, none is deleted. Without the option they stay and are listed.
+- `quarry-folder` keeps the metadata of a folder in step. After a change in the settings file, `apply` changes the stored documents without uploading the files again. It removes only fields that it wrote itself. This needs version 0.9.0 of the service or later.
+- Every release has archives of `quarry-folder` for Linux, macOS and Windows, each for `amd64` and `arm64`, with checksums and provenance like those of `quarry-mcp`.
+- `POST /documents/search` finds the completed documents whose metadata satisfies the conditions of `filter_metadata`, and counts them exactly, without a model. The answer also says how many documents do not have the field, and how many matching ones are not completed. The Go client has `FindDocuments`, and the MCP tool `quarry_list_documents` accepts `filter_metadata`. Grants mode refuses the search.
+- HTML pages are a named upload format. Upload `.html` and `.htm` files over HTTP, with the Go client and with `quarry_ingest_file`, which now accepts both endings. The file type of a page stays `text`, so no stored document counts as outdated. A PDF or Word file with one of these endings now gets 415 `type_mismatch`; before, it was read by its content. The API reference says what a page keeps and leaves out.
+- A page that declares windows-1252 or ISO 8859-1 in its first 1,024 bytes is decoded with it, and keeps its accented letters. A page that declares another encoding and is not UTF-8 gets 415 with the name of that encoding.
+- The chunk size, the overlap, the OCR provider, the Word settings, `EXTRACTION_CHUNK_VERSION` and `EMBEDDING_INPUT_PROFILE` can change after a reindex or an attestation. They act on new uploads, and stored documents keep their chunks. The server logs the recorded and its own values once at each start.
+- The report of `make reindex ARGS="-verify"` shows how many matched queries could have shown a wrong index (`conclusive_queries`) and the recall that every index reaches with them (`lowest_possible_recall`). A warning on stderr says when that recall already meets `-min-recall`.
+
+### Changed
+
+- When another provider, model, revision or vector length than the recorded one stops the start, the message names exactly the settings that differ, with both values. In grants mode it names only the settings.
+- A restricted database login needs one new grant before a server can run with other text settings than the recorded ones: `SELECT` on the columns `name` and `profile` of `vector_generations`. The grants guide contains it. Without it, the recorded settings work as before.
+- Servers of earlier releases still start only with the recorded text settings. Upgrade all servers before you change one of these settings.
+- `make reindex` accepts other text settings than those of the live index, for example another chunk size. It copies or computes the vectors of the stored chunks as before. Until now it refused with `re-extraction needs the original files`.
+- A chunk, OCR or Word setting can change while a new index is being staged. The index keeps the text settings that were configured when it was registered, and the profile file can stay as it is.
+- After a way back to the old index, its own vectors are reused even if it was recorded with other text settings.
+- For an index that is already registered, inventory shows its recorded profile instead of the one in the file.
+- Migration 056 builds an index on `documents`. Writes to documents wait meanwhile, and reads do not: 4 seconds with 300,000 documents. For a large table, build the index before the upgrade; the Migration Notes have the statement. An older release can run beside this one and still starts on the migrated database, but it does not search for other copies. The published database roles need no new privilege.
+
+### Fixed
+
+- `-verify` no longer passes when the documents of every matched query hold at most `-top-k` chunks, because every index reaches a recall of 1 then. The error names a value of `-scope-documents` or `-top-k` that helps. `-accept-unproven-recall` accepts the result as it is, for example for a store with a single chunk.
+- `-verify` fails if the new and the live index record the same embedding model but hold different vectors for a sampled chunk. This shows a provider that changed the model under its name.
+- After the deletion of a matched document, an upload of the same content without an ID returns another stored copy. Before, a document that was replaced by a copy with a new `document_id` was no longer found, and the next upload stored the content a second time. Copies that are still processing, other OCR readings of the same PDF and copies from earlier releases are found as well.
+- A text or Markdown file with a byte that is not valid UTF-8 is refused with 415 at any position, before anything is stored. Before, only the first 8 KiB were checked, and each wrong letter after that was stored and cited as `�`. The message names the position of the first wrong byte. Convert the file, for example with `iconv`, and upload it again. The API reference shows a query that lists documents stored with such letters.
+- Sending a file again that was stored with damaged letters now gets 415, and the stored document stays. Upload the converted file as a new document, then delete the damaged one.
+
 ## [0.9.2] - 2026-12-24
 
 ### Fixed
