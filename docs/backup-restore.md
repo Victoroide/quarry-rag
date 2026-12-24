@@ -336,6 +336,8 @@ Practise after each release that changes the database, and at least every few mo
 
 A restored database accepts only the index that it recorded, which is the production index. Switch the copy to its own index **before** any replica, `make cleanup` or `make reconcile` uses it. The API key must be able to read the production index and write to the drill index, so a wrong index name is the main risk.
 
+In a store of short documents, `-verify` in step 3 can stop and name a value of `-scope-documents` or `-top-k`. Add the value and go on from this command.
+
 1. Make the backup at a moment without running jobs, and do step 3 before anyone deletes a document. Otherwise attestation or verification of the copy fails.
 2. Create an empty Pinecone index for the drill and a database with the name `quarry_drill`. Restore the database and the files as in steps 2 to 5 of the [restore](#restore).
 3. In a shell with the restored `DATABASE_URL`, the drill bucket and `PINECONE_INDEX_NAME` of production, attest the source and fill the drill index.

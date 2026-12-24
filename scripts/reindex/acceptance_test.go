@@ -85,6 +85,7 @@ func TestCutoverRequiresDeclaredSamplesAndCurrentHits(t *testing.T) {
 			}
 			opts := defaultOptions()
 			opts.SampleSize, opts.ScopeDocuments, opts.MinRecall, opts.MaxP95, opts.TopK = tc.requested, 1, 1, time.Second, 2
+			opts.AcceptUnprovenRecall = true
 			var source vectorReader = src
 			if tc.name == "empty rankings" {
 				empty := func([]float32, domain.VectorFilter) []domain.ScoredChunk { return nil }

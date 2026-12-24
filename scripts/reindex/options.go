@@ -59,6 +59,8 @@ type options struct {
 	MinRecall      float64
 	MaxP95         time.Duration
 	QueryFixtures  string
+
+	AcceptUnprovenRecall bool
 }
 
 // action selects the operation; without a mode flag, -apply stages and its absence inventories.
@@ -138,6 +140,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.IntVar(&opts.TopK, "top-k", 10, "results compared per matched query (1-100)")
 	flags.IntVar(&opts.ScopeDocuments, "scope-documents", 5, "documents in each query's allowed scope")
 	flags.Float64Var(&opts.MinRecall, "min-recall", 0, "minimum mean recall at top-k against the current target")
+	flags.BoolVar(&opts.AcceptUnprovenRecall, "accept-unproven-recall", false, "let -verify pass although no matched query can show a wrong index")
 	flags.DurationVar(&opts.MaxP95, "max-p95", 0, "maximum 95th percentile latency of a target query")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
@@ -166,6 +169,9 @@ func (o options) validate(positional int, declared map[string]bool) error {
 	act := o.action()
 	if o.QueryFixtures != "" && act != actionVerify {
 		return errors.New("-query-fixtures applies only to -verify")
+	}
+	if o.AcceptUnprovenRecall && act != actionVerify {
+		return errors.New("-accept-unproven-recall applies only to -verify")
 	}
 	if (o.ConfirmTargetDrained != uuid.Nil || o.PruneAfter != "") && act != actionStage {
 		return errors.New("-confirm-target-drained and -prune-after apply only to staging with -apply")

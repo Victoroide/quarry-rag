@@ -146,7 +146,7 @@ func (h *harness) runTo(opts options, out io.Writer) error {
 		base.Apply, base.Verify, base.Freeze, base.Thaw, base.Activate, base.Attest = opts.Apply, opts.Verify, opts.Freeze, opts.Thaw, opts.Activate, opts.Attest
 		base.MaxEmbedCalls, base.Quiesce, base.SampleSize, base.TopK, base.ScopeDocuments = opts.MaxEmbedCalls, opts.Quiesce, opts.SampleSize, opts.TopK, opts.ScopeDocuments
 		base.MinRecall, base.MaxP95 = opts.MinRecall, opts.MaxP95
-		base.QueryFixtures = opts.QueryFixtures
+		base.QueryFixtures, base.AcceptUnprovenRecall = opts.QueryFixtures, opts.AcceptUnprovenRecall
 		base.After, base.PruneAfter, base.ConfirmTargetDrained = opts.After, opts.PruneAfter, opts.ConfirmTargetDrained
 		opts = base
 	}
@@ -181,7 +181,7 @@ func (h *harness) requireFreezeBlockedByDeletion(opts options, documentID string
 }
 
 func verifyOptions(generation string) options {
-	return options{Generation: generation, Verify: true, SampleSize: 6, TopK: 5, ScopeDocuments: 3, MinRecall: 0.5, MaxP95: time.Minute}
+	return options{Generation: generation, Verify: true, SampleSize: 6, TopK: 3, ScopeDocuments: 3, MinRecall: 0.5, MaxP95: time.Minute}
 }
 
 func TestDefaultInventoryWritesNothingAndCallsNoProvider(t *testing.T) {
@@ -492,7 +492,7 @@ func TestReindexHostedChunkPositionPostgresSnapshot(t *testing.T) {
 	}
 
 	opts := verifyOptions("g2")
-	opts.SampleSize, opts.TopK, opts.ScopeDocuments, opts.MinRecall = 3, 3, 1, 1
+	opts.SampleSize, opts.TopK, opts.ScopeDocuments, opts.MinRecall = 3, 2, 1, 1
 	setHostedPosition(t, index, keys[0], structpb.NewNumberValue(0.5))
 	verification, err := h.run(opts)
 	require.ErrorIs(t, err, errNotVerified)

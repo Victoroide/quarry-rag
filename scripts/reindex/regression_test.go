@@ -117,6 +117,7 @@ func TestPausedStagerExcludesCatchUpVerificationAndActivation(t *testing.T) {
 	_, err = h.run(stage)
 	require.ErrorContains(t, err, "another operation owns")
 	apply := verifyOptions("g2")
+	apply.AcceptUnprovenRecall = true // The fixture is too small for the recall.
 	apply.Apply = true
 	_, err = h.run(apply)
 	require.ErrorContains(t, err, "another operation owns")
@@ -515,7 +516,8 @@ func TestRollbackPrunesDeletedAndRecreatedDocuments(t *testing.T) {
 				require.EqualValues(t, 4, report["pruned_keys"])
 			}
 			apply = verifyOptions("legacy")
-			apply.SampleSize = 1 // This fixture removes most of the original corpus.
+			apply.AcceptUnprovenRecall = true // The fixture is too small for the recall.
+			apply.SampleSize = 1              // This fixture removes most of the original corpus.
 			apply.Apply = true
 			_, err = h.run(apply)
 			require.NoError(t, err)

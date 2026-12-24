@@ -68,25 +68,32 @@ type unexpectedReport struct {
 }
 
 type sampleReport struct {
-	Requested       int          `json:"requested"`
-	Queries         int          `json:"queries"`
-	Skipped         int          `json:"skipped"`
-	SkippedChunks   []namedChunk `json:"skipped_chunks,omitempty"`
-	MeanRecall      float64      `json:"mean_recall"`
-	HitRate         float64      `json:"self_hit_rate"`
-	ForbiddenHits   int          `json:"forbidden_hits"`
-	OwnerQueries    int          `json:"owner_queries,omitempty"`
-	OwnerMisses     int          `json:"owner_queries_without_hits,omitempty"`
-	P95Milliseconds float64      `json:"p95_ms"`
-	MinRecall       float64      `json:"min_recall"`
-	MaxP95          string       `json:"max_p95"`
-	TopK            int          `json:"top_k"`
-	ScopeDocuments  int          `json:"scope_documents"`
-	SourceProfile   string       `json:"source_profile_hash,omitempty"`
-	SourceQueryOnly bool         `json:"source_profile_query_only,omitempty"`
-	QueryVectors    string       `json:"query_vectors,omitempty"`
-	EmbeddingCalls  int          `json:"embedding_calls"`
-	ChunkIDs        []string     `json:"chunk_ids,omitempty"`
+	Requested     int          `json:"requested"`
+	Queries       int          `json:"queries"`
+	Skipped       int          `json:"skipped"`
+	SkippedChunks []namedChunk `json:"skipped_chunks,omitempty"`
+	MeanRecall    float64      `json:"mean_recall"`
+	// Conclusive counts the queries whose documents hold more chunks than -top-k.
+	// Every index returns the same chunks for the others.
+	Conclusive      int      `json:"conclusive_queries"`
+	LowestRecall    float64  `json:"lowest_possible_recall"`
+	Unproven        bool     `json:"unproven_recall_accepted,omitempty"`
+	HitRate         float64  `json:"self_hit_rate"`
+	ForbiddenHits   int      `json:"forbidden_hits"`
+	OwnerQueries    int      `json:"owner_queries,omitempty"`
+	OwnerMisses     int      `json:"owner_queries_without_hits,omitempty"`
+	P95Milliseconds float64  `json:"p95_ms"`
+	MinRecall       float64  `json:"min_recall"`
+	MaxP95          string   `json:"max_p95"`
+	TopK            int      `json:"top_k"`
+	ScopeDocuments  int      `json:"scope_documents"`
+	SourceProfile   string   `json:"source_profile_hash,omitempty"`
+	SourceQueryOnly bool     `json:"source_profile_query_only,omitempty"`
+	QueryVectors    string   `json:"query_vectors,omitempty"`
+	EmbeddingCalls  int      `json:"embedding_calls"`
+	ChunkIDs        []string `json:"chunk_ids,omitempty"`
+	// advice names the values with which the recall can fail.
+	advice string
 }
 
 // namedChunk names a sampled chunk together with its document, because a chunk
@@ -109,7 +116,11 @@ func nameChunk(named []namedChunk, c sampleChunk) []namedChunk {
 	return append(named, namedChunk{DocumentID: string(c.sourceIdentity.documentID), ChunkID: string(c.sourceIdentity.chunkID)})
 }
 
-type scopeDoc struct{ id, chunkID, revisionID, collection string }
+type scopeDoc struct {
+	id, chunkID, revisionID, collection string
+	// chunks is the chunk count of the document.
+	chunks int
+}
 
 type sampleChunk struct {
 	id, sourceKey, collection string
@@ -175,7 +186,7 @@ scan:
 			after = rev.ID
 			rep.Expected.Documents++
 			_, _ = fmt.Fprintf(digest, "%s|%s\n", rev.ID, rev.Revision)
-			docs = append(docs, scopeDoc{id: rev.ID, collection: rev.Collection})
+			docs = append(docs, scopeDoc{id: rev.ID, collection: rev.Collection, chunks: rev.Chunks})
 			if rev.DeclaredChunks != rev.Chunks {
 				rep.Coverage.Inconsistent++
 				continue
@@ -480,7 +491,9 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		return err
 	}
 	byCollection := map[string][]string{}
+	chunkCount := make(map[string]int, len(docs))
 	for _, d := range docs {
+		chunkCount[d.id] = d.chunks
 		byCollection[d.collection] = append(byCollection[d.collection], d.id)
 	}
 	// Recall compares equal chunks across stores even when their physical keys differ.
@@ -492,7 +505,8 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 		}
 	}
 	var latencies []time.Duration
-	var recallSum float64
+	var recallSum, lowestSum float64
+	sets := collectionSets(docs)
 	hits := 0
 	for _, c := range sorted {
 		q, ok := queries[c.id]
@@ -518,8 +532,10 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 			return fmt.Errorf("query the current target: %w", err)
 		}
 		allowed := map[string]struct{}{}
+		inScope := 0
 		for _, id := range allow {
 			allowed[id] = struct{}{}
+			inScope += chunkCount[id]
 		}
 		expectedHit := func(chunk domain.Chunk, key string) bool {
 			hitCollection, _ := chunk.Metadata["collection"].(string)
@@ -558,6 +574,11 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 			continue
 		}
 		rep.Sample.Queries++
+		if inScope > v.opts.TopK {
+			rep.Sample.Conclusive++
+		}
+		lowestSum += lowestRecall(len(baseline), inScope, v.opts.TopK)
+		sets[c.collection].weight++
 		latencies = append(latencies, elapsed)
 		if v.taggedTarget && c.sourceIdentity.tenantID != "" {
 			rep.Sample.OwnerQueries++
@@ -582,6 +603,10 @@ func (v *verifier) matchedQueries(ctx context.Context, seed string, chunks []sam
 	}
 	if rep.Sample.Queries > 0 {
 		rep.Sample.MeanRecall = recallSum / float64(rep.Sample.Queries)
+		rep.Sample.LowestRecall = lowestSum / float64(rep.Sample.Queries)
+		if rep.Sample.LowestRecall >= v.opts.MinRecall {
+			rep.Sample.advice = recallAdvice(sets, v.opts)
+		}
 		rep.Sample.HitRate = float64(hits) / float64(rep.Sample.Queries)
 		slices.Sort(latencies)
 		p95 := latencies[int(math.Ceil(0.95*float64(len(latencies))))-1]
@@ -686,6 +711,13 @@ func (v *verifier) judge(rep *verifyReport) {
 	if s.OwnerMisses > 0 {
 		v.fail(rep, "%d of %d queries with the access of the document's tenant found nothing", s.OwnerMisses, s.OwnerQueries)
 	}
+	if s.Queries > 0 && s.Conclusive == 0 {
+		if v.opts.AcceptUnprovenRecall {
+			rep.Sample.Unproven = true
+		} else {
+			v.fail(rep, "%s", unprovenRecall(s.TopK, s.advice))
+		}
+	}
 	if s.Queries > 0 && s.MeanRecall < s.MinRecall {
 		v.fail(rep, "mean recall %.3f is below the declared %.3f", s.MeanRecall, s.MinRecall)
 	}
@@ -743,8 +775,8 @@ func verificationFailedError(generation string, applied bool) error {
 
 // verify checks a staged generation and, with -apply under the freeze, records a passing result. Before an applied
 // verification revokes an earlier approval it runs the read-only checks, opens the target and the current target and,
-// if it has to compute queries, compares the configured model with the recorded profile. A failure of any of them leaves
-// the approval in place. The checks run again once the revocation has committed. When the commit of the revocation or of
+// if it has to compute queries, compares the configured model with the recorded profile. It also refuses queries that can
+// prove nothing whatever sample is drawn. A failure of any of them leaves the approval in place. The checks run again once the revocation has committed. When the commit of the revocation or of
 // a passing result is not confirmed, the error says that it may have taken effect.
 func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Writer) error {
 	var fence *pgstore.GenerationFence
@@ -775,6 +807,11 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 			return fmt.Errorf("configure the embedding model of the target for verification: %w", err)
 		}
 	}
+	if opts.Apply && !opts.AcceptUnprovenRecall {
+		if proofErr := d.requireProvingQueries(ctx, opts); proofErr != nil {
+			return proofErr
+		}
+	}
 	if opts.Apply {
 		frozenAt, err = fence.BeginVerification(ctx)
 		if err != nil {
@@ -797,6 +834,7 @@ func (d deps) verify(ctx context.Context, opts options, p targetPlan, out io.Wri
 		}
 		return err
 	}
+	rep.Sample.logProof(ctx)
 	var reopenErr error
 	if opts.Apply {
 		reopenErr = reopenDamaged(ctx, fence, &rep)
