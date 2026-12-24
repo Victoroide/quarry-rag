@@ -38,6 +38,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `DOCUMENT_SET_MAX_BATCHES` | `10` | Integer, 1 to 10. Total hosted search attempts per [document set](api.md#document-sets) query. See [Query and Routing](#query-document-sets-and-routing). |
 | `DOCUMENT_SET_MAX_MEMBERS` | `100000` | Integer, 1 to 100000. Max members per [document set](grant-catalog.md#document-sets) and authorized docs per set query. See [Query](#query-document-sets-and-routing). |
 | `DOCUMENT_SETS_ENABLED` | `false` | Boolean; `true` requires `AUTHZ_MODE=grants`. Enables `document_set_id` queries. See [Query and Routing](#query-document-sets-and-routing). |
+| `DOCUMENT_TEXT_DOWNLOAD` | `false` | Boolean. `true` serves the whole text of stored documents. See [Authorization and Tokens](#authorization-and-tokens). |
 | `DOCX_STORIES` | `body,footnotes,endnotes` | Comma-separated [DOCX story selection](api.md#docx-story-selection) for uploads. See [Extraction](#extraction-ocr-and-chunking). |
 | `EMBED_CONCURRENCY` | `10` | Integer, 1 to 50. Maximum number of concurrent embedding requests dispatched to the selected provider. |
 | `EMBED_TIMEOUT` | `15s` | Duration, 1s to 2m. Deadline per embedding call after acquiring a slot, including AWS SDK retries. See [Providers](#providers-embeddings-and-synthesis). |
@@ -176,6 +177,7 @@ Every other setting is checked whether or not its feature is on.
 ### Authorization and Tokens
 
 - `AUTHZ_MODE=grants` enables per-subject tenant and grant checks on all routes. It requires `GO_RAG_FAKE_MODE=false`, at least one `SERVICE_TOKEN` or `SERVICE_TOKENS` entry, valid `AUTHZ_ISSUER`, `AUTHZ_AUDIENCE` and `AUTHZ_JWKS_FILE`, `INGEST_CONTENT_DEDUP=off`, `VECTOR_STORE` in `{postgres,pinecone}`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false` and empty `EVALUATION_COLLECTION_PREFIX`. See [corpus cutover](grant-catalog.md#corpus-cutover-and-security-audit).
+- `DOCUMENT_TEXT_DOWNLOAD=true` lets every service token read the [whole text](api.md#get-documentsdoc_idtext) of every completed document, also where no original file is kept. Without it, a token reads original files and the excerpts of answers, so a lost token gives away less. Turn it on for as long as you need it, for example for an export. In grants mode the route refuses every request, whatever the setting.
 - `SERVICE_TOKEN` and `SERVICE_TOKENS` are trimmed, empty entries are dropped, and duplicates are removed across both variables. Tokens must contain no whitespace or control characters after trimming. At least one token is required when `GO_RAG_FAKE_MODE=false`; an empty combined list leaves routes open only in offline mode. Startup warns with only the count of tokens shorter than 32 bytes; use secrets of at least 32 bytes. See [Service Token Rotation](deployment.md#service-token-rotation).
 
 ### Extraction, OCR and Chunking

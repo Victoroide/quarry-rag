@@ -696,6 +696,13 @@ func TestOpenAPIMetadataFilterLimits(t *testing.T) {
 	require.Contains(t, openAPIObject(t, condition["key"])["description"], strconv.Itoa(domain.MaxMetadataKeyBytes))
 }
 
+func TestOpenAPIDocumentTextIsPlainText(t *testing.T) {
+	operation := openAPIObject(t, openAPIObject(t, openAPIObject(t, readOpenAPI(t)["paths"])["/documents/{doc_id}/text"])["get"])
+	answer := openAPIObject(t, openAPIObject(t, operation["responses"])["200"])
+	require.Equal(t, map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}}, answer["content"])
+	require.Subset(t, slices.Collect(maps.Keys(openAPIObject(t, answer["headers"]))), []string{"ETag", "X-Document-Incarnation", "X-Request-ID"})
+}
+
 func TestOpenAPIDocumentIncarnationSelectors(t *testing.T) {
 	doc := readOpenAPI(t)
 	paths := openAPIObject(t, doc["paths"])

@@ -181,6 +181,8 @@ type Config struct {
 	S3ExpectedBucketOwner string
 	// SourceUploadJournal records each original file's owner before it is written.
 	SourceUploadJournal bool
+	// DocumentTextDownload serves the whole stored text of completed documents.
+	DocumentTextDownload bool
 
 	PineconeUpsertBatchSize       int
 	PineconeTimeout               time.Duration
@@ -443,6 +445,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.SourceUploadJournal, err = envBoolOrDefault("SOURCE_UPLOAD_JOURNAL", false); err != nil {
+		return nil, err
+	}
+	if cfg.DocumentTextDownload, err = envBoolOrDefault("DOCUMENT_TEXT_DOWNLOAD", false); err != nil {
 		return nil, err
 	}
 	if cfg.ExtractTimeout, err = envDurationOrDefault("EXTRACT_TIMEOUT", 30*time.Second); err != nil {

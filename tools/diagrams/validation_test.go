@@ -535,7 +535,7 @@ func TestArchitectureGridAndDirections(t *testing.T) {
 				want = 96
 			}
 			if n.ID == "documents" {
-				want = 176
+				want = 196
 			}
 			if n.Box.H != want || math.Abs(n.Box.Y+n.Box.H/2-152) > .5 {
 				t.Errorf("%s entry size or center", n.ID)
