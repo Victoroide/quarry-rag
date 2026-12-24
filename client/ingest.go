@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"strings"
 )
 
 // IngestRequest is the JSON ingestion request, including its collection label.
@@ -85,7 +88,14 @@ func (c *Client) IngestFile(ctx context.Context, upload FileUpload) (*IngestResp
 }
 
 func writeUpload(form *multipart.Writer, upload FileUpload, metadata []byte) error {
-	part, err := form.CreateFormFile("file", upload.Filename)
+	// FormatMediaType keeps a line break in the name, which CreateFormFile replaces,
+	// and other control characters, with which a service cannot read the header.
+	header := textproto.MIMEHeader{"Content-Type": {"application/octet-stream"}}
+	header.Set("Content-Disposition", multipart.FileContentDisposition("file", upload.Filename))
+	if strings.ContainsFunc(upload.Filename, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": upload.Filename}))
+	}
+	part, err := form.CreatePart(header)
 	if err != nil {
 		return err
 	}
