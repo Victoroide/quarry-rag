@@ -52,17 +52,17 @@ type documentLister struct {
 	includeMetadata    bool
 	includeExtraction  bool
 	metadataPageBytes  int
-	rulesVersion       func(fileType *string) int
+	rulesVersion       func(fileType, fileName *string) int
 }
 
 // WithDocumentIncarnations returns a lister with the historical UUID fallback.
 func (c *Client) WithDocumentIncarnations() domain.DocumentLister {
-	return documentLister{pool: c.Pool, includeIncarnation: true, rulesVersion: c.extractionVersion}
+	return documentLister{pool: c.Pool, includeIncarnation: true, rulesVersion: c.readingVersion}
 }
 
 // WithDocumentMetadata returns a lister that also reads the stored metadata.
 func (c *Client) WithDocumentMetadata() domain.DocumentLister {
-	return documentLister{pool: c.Pool, rulesVersion: c.extractionVersion}.WithDocumentMetadata()
+	return documentLister{pool: c.Pool, rulesVersion: c.readingVersion}.WithDocumentMetadata()
 }
 
 func (c documentLister) WithDocumentMetadata() domain.DocumentLister {
@@ -74,7 +74,7 @@ func (c documentLister) WithDocumentMetadata() domain.DocumentLister {
 // WithDocumentExtraction returns a lister that also reads the version of the
 // extraction rules.
 func (c *Client) WithDocumentExtraction() domain.DocumentLister {
-	return documentLister{pool: c.Pool, rulesVersion: c.extractionVersion}.WithDocumentExtraction()
+	return documentLister{pool: c.Pool, rulesVersion: c.readingVersion}.WithDocumentExtraction()
 }
 
 func (c documentLister) WithDocumentExtraction() domain.DocumentLister {
@@ -127,10 +127,10 @@ func (c documentLister) scanDocumentSummary(row pgx.Row, withIngestion bool) (*d
 	return &doc, nil
 }
 
-func documentExtraction(doc *domain.DocumentSummary, version *int, current func(*string) int) *domain.DocumentExtraction {
+func documentExtraction(doc *domain.DocumentSummary, version *int, current func(fileType, fileName *string) int) *domain.DocumentExtraction {
 	return &domain.DocumentExtraction{
 		Version:  version,
-		Outdated: doc.Status == "completed" && belowVersion(version, current(doc.FileType)),
+		Outdated: doc.Status == "completed" && belowVersion(version, current(doc.FileType, doc.FileName)),
 	}
 }
 
@@ -402,7 +402,7 @@ func (c *Client) scanScopedDocumentSummary(row pgx.Row, includeIncarnation, incl
 		return nil, err
 	}
 	if includeExtraction {
-		doc.Extraction = documentExtraction(&doc, version, c.extractionVersion)
+		doc.Extraction = documentExtraction(&doc, version, c.readingVersion)
 	}
 	if includeIncarnation {
 		doc.Incarnation = incarnation
