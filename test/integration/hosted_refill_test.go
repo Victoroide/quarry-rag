@@ -209,6 +209,10 @@ func TestHostedRefillWithPostgreSQLVisibility(t *testing.T) {
 			if tc.cancel {
 				wantStatus = http.StatusGatewayTimeout
 			}
+			if tc.reuseDuring {
+				wantStatus = http.StatusServiceUnavailable
+				require.Contains(t, response.Body.String(), "evidence_changed")
+			}
 			require.Equal(t, wantStatus, response.Code, response.Body.String())
 			require.Equal(t, 1, emb.calls)
 			require.NotContains(t, response.Body.String(), string(private.Chunk.DocumentID))

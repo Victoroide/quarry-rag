@@ -191,6 +191,16 @@ func (f failClosedChecks) DocumentPreviews(ctx context.Context, ids []string) (m
 	return previews, unavailable(ctx, err)
 }
 
+// DocumentsChanged forwards the optional question about documents whose hits were lost.
+func (f failClosedChecks) DocumentsChanged(ctx context.Context, lost []domain.LostDocument) (bool, error) {
+	reader, ok := f.evidence.(domain.DocumentChangeReader)
+	if !ok {
+		return false, nil
+	}
+	changed, err := reader.DocumentsChanged(ctx, lost)
+	return changed, unavailable(ctx, err)
+}
+
 // ObserveEvidenceSnapshot forwards the optional observation for historical hits.
 func (f failClosedChecks) ObserveEvidenceSnapshot(ctx context.Context) (string, error) {
 	observer, ok := f.evidence.(domain.EvidenceSnapshotObserver)
