@@ -16,6 +16,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 type synthesisPromptBuilder struct {
@@ -383,7 +384,7 @@ func verificationExhausted() error {
 
 // cleanExcerptCut shortens text to at most limit bytes. It prefers the end of a
 // sentence or line, then white space, and cuts elsewhere only without prior
-// excerpts. The numbers are those of text.
+// excerpts, but not inside a character. The numbers are those of text.
 func cleanExcerptCut(text string, numbers numberSpans, limit int, hasPriorExcerpts bool) (string, bool) {
 	if end := lastExcerptEnd(text, limit); chunker.EstimateTokens(text[:end]) >= 64 {
 		return text[:end], true
@@ -401,10 +402,24 @@ func cleanExcerptCut(text string, numbers numberSpans, limit int, hasPriorExcerp
 			return trimmed, true
 		}
 	}
-	if body := text[:numbers.before(limit)]; !hasPriorExcerpts && strings.TrimSpace(body) != "" {
+	if body := text[:characterStart(text, numbers.before(limit))]; !hasPriorExcerpts && strings.TrimSpace(body) != "" {
 		return body, true
 	}
 	return "", false
+}
+
+// characterStart moves a cut that falls inside a character, as a reader sees it, to its
+// start. A vowel sign or a tone mark is a code point of its own in many scripts. The
+// first character is cut if it alone passes the limit.
+func characterStart(text string, cut int) int {
+	start := 0
+	for characters := graphemes.FromString(text); characters.Next() && characters.End() <= cut; {
+		start = characters.End()
+	}
+	if start == 0 {
+		return cut
+	}
+	return start
 }
 
 // lastExcerptEnd returns the offset after the last sentence or line of text
