@@ -27,6 +27,8 @@ var (
 
 	Presentation       = schemaURI(openXMLHost, "/presentationml/2006/main")
 	StrictPresentation = schemaURI(strictHost, "/ooxml/presentationml/main")
+	Spreadsheet        = schemaURI(openXMLHost, "/spreadsheetml/2006/main")
+	StrictSpreadsheet  = schemaURI(strictHost, "/ooxml/spreadsheetml/main")
 	Drawing            = schemaURI(openXMLHost, "/drawingml/2006/main")
 	StrictDrawing      = schemaURI(strictHost, "/ooxml/drawingml/main")
 	Diagram            = schemaURI(openXMLHost, "/drawingml/2006/diagram")

@@ -19,6 +19,7 @@ const (
 	FileTypeDOCX FileType = "docx"
 	FileTypeDOC  FileType = "doc"
 	FileTypePPTX FileType = "pptx"
+	FileTypeXLSX FileType = "xlsx"
 	FileTypeCSV  FileType = "csv" // A table with any separator, also a .tsv file.
 )
 
@@ -70,6 +71,8 @@ func NewWithStories(ft FileType, doc DOCStories, docx DOCXStories) Extractor {
 		return &docExtractor{stories: doc}
 	case FileTypePPTX:
 		return &pptxExtractor{}
+	case FileTypeXLSX:
+		return &xlsxExtractor{}
 	case FileTypeCSV:
 		return &csvExtractor{}
 	case FileTypeText:
