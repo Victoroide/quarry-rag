@@ -187,9 +187,14 @@ func TestMetadataChangesDoNotLoseEachOther(t *testing.T) {
 // waitForDocumentLock returns when count sessions wait for a lock.
 func waitForDocumentLock(t *testing.T, c *Client, count int) {
 	t.Helper()
+	waitForDocumentLockContext(t.Context(), t, c, count)
+}
+
+func waitForDocumentLockContext(ctx context.Context, t *testing.T, c *Client, count int) {
+	t.Helper()
 	require.Eventually(t, func() bool {
 		var waiting int
-		err := c.Pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiting)
+		err := c.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiting)
 		return err == nil && waiting >= count
 	}, 4*time.Second, 10*time.Millisecond)
 }
@@ -293,11 +298,6 @@ func TestMetadataChangeLetsAFreezeGoFirst(t *testing.T) {
 	defer func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) }()
 	_, err = hold.Exec(t.Context(), `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, string(held))
 	require.NoError(t, err)
-	start := func(work func() error) <-chan error {
-		done := make(chan error, 1)
-		go func() { done <- work() }()
-		return done
-	}
 	change := func(id domain.DocumentID) func() error {
 		return func() error {
 			_, changeErr := c.ChangeDocumentMetadata(t.Context(), id, domain.DocumentMetadataChange{Set: map[string]any{"a": 2}})
