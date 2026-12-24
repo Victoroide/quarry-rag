@@ -48,235 +48,247 @@
       "X": 28,
       "Y": 80,
       "W": 368,
-      "H": 28
+      "H": 32
     },
     "internal/api": {
       "X": 52,
-      "Y": 108,
+      "Y": 112,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/api/handler": {
       "X": 76,
-      "Y": 132,
+      "Y": 135,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/api/middleware": {
       "X": 76,
-      "Y": 156,
+      "Y": 158,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/awsconf": {
       "X": 52,
-      "Y": 180,
+      "Y": 181,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/chunker": {
       "X": 52,
       "Y": 204,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/citationsupport": {
       "X": 52,
-      "Y": 228,
+      "Y": 227,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/cleanup": {
       "X": 52,
-      "Y": 252,
+      "Y": 250,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/config": {
       "X": 52,
-      "Y": 276,
+      "Y": 273,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/credential": {
       "X": 52,
-      "Y": 300,
+      "Y": 296,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/domain": {
       "X": 52,
-      "Y": 324,
+      "Y": 319,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/embedder": {
       "X": 52,
-      "Y": 348,
+      "Y": 342,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/embeddinginput": {
       "X": 52,
-      "Y": 372,
+      "Y": 365,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/evaluation": {
       "X": 52,
-      "Y": 396,
+      "Y": 388,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/extractor": {
       "X": 52,
-      "Y": 420,
+      "Y": 411,
       "W": 344,
-      "H": 24
+      "H": 23
+    },
+    "internal/httppool": {
+      "X": 52,
+      "Y": 434,
+      "W": 344,
+      "H": 23
     },
     "internal/llm": {
       "X": 52,
-      "Y": 444,
+      "Y": 457,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/logctx": {
       "X": 52,
-      "Y": 468,
+      "Y": 480,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/mcphttp": {
       "X": 52,
-      "Y": 492,
+      "Y": 503,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/mcptools": {
       "X": 52,
-      "Y": 516,
+      "Y": 526,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/metrics": {
       "X": 52,
-      "Y": 540,
+      "Y": 549,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/ocr": {
       "X": 52,
-      "Y": 564,
+      "Y": 572,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/pipeline": {
       "X": 52,
-      "Y": 588,
+      "Y": 595,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/retriever": {
       "X": 52,
-      "Y": 612,
+      "Y": 618,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/store": {
       "X": 52,
-      "Y": 636,
+      "Y": 641,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/store/memory": {
       "X": 76,
-      "Y": 660,
+      "Y": 664,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/store/pinecone": {
       "X": 76,
-      "Y": 684,
+      "Y": 687,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/store/postgres": {
       "X": 76,
-      "Y": 708,
+      "Y": 710,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/store/s3": {
       "X": 76,
-      "Y": 732,
+      "Y": 733,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/subjectauth": {
       "X": 52,
       "Y": 756,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/testutil": {
       "X": 52,
-      "Y": 780,
+      "Y": 779,
       "W": 344,
-      "H": 24
+      "H": 23
+    },
+    "internal/testutil/conncount": {
+      "X": 76,
+      "Y": 802,
+      "W": 320,
+      "H": 23
     },
     "internal/testutil/docxtest": {
       "X": 76,
-      "Y": 804,
+      "Y": 825,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/testutil/grantse2e": {
       "X": 76,
-      "Y": 828,
+      "Y": 848,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/testutil/pgtest": {
       "X": 76,
-      "Y": 852,
+      "Y": 871,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/testutil/pineconetest": {
       "X": 76,
-      "Y": 876,
+      "Y": 894,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/testutil/rulestest": {
       "X": 76,
-      "Y": 900,
+      "Y": 917,
       "W": 320,
-      "H": 24
+      "H": 23
     },
     "internal/textutil": {
       "X": 52,
-      "Y": 924,
+      "Y": 940,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/tracing": {
       "X": 52,
-      "Y": 948,
+      "Y": 963,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/wordprocessingml": {
       "X": 52,
-      "Y": 972,
+      "Y": 986,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "internal/worker": {
       "X": 52,
-      "Y": 996,
+      "Y": 1009,
       "W": 344,
-      "H": 24
+      "H": 23
     },
     "scripts": {
       "X": 444,
