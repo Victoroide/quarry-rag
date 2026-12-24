@@ -15,13 +15,14 @@ import (
 // sqlStateQueryCanceled reports a statement that reached its time limit.
 const sqlStateQueryCanceled = "57014"
 
+// freezeTurn lets a waiting freeze go first. A freeze holds the admission lock while it waits for the writers that
+// passed the writer gate before it. A later writer waits for that lock too, gives it back at once and holds up no
+// upload.
+var freezeTurn = fmt.Sprintf(`SAVEPOINT turn; SELECT pg_advisory_xact_lock_shared(%d); ROLLBACK TO SAVEPOINT turn; RELEASE SAVEPOINT turn`, ingestAdmissionLock)
+
 // The lock timeout applies to each lock, and a change that queues behind another one takes two locks on the row.
 // The statement timeout limits both together.
-//
-// A freeze holds the admission lock while it waits for the changes that passed the writer gate before it. A later
-// change waits for that lock too, so the freeze goes first. It gives the lock back at once and holds up no upload.
-var metadataChangeSetup = fmt.Sprintf(`SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5500ms';
-	SAVEPOINT turn; SELECT pg_advisory_xact_lock_shared(%d); ROLLBACK TO SAVEPOINT turn; RELEASE SAVEPOINT turn`, ingestAdmissionLock)
+var metadataChangeSetup = `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5500ms'; ` + freezeTurn
 
 // metadataChangePart gives metadata changes one of four pooled connections. A
 // change that finds none free waits up to metadataChangeWait for its turn.
