@@ -412,6 +412,22 @@ func TestXLSXTextLimit(t *testing.T) {
 	}
 }
 
+// The names of all tables count together, as the text of all sheets does.
+func TestXLSXNamesOfAllTablesCountTogether(t *testing.T) {
+	rows := [][]string{{strings.Repeat("x", 9000), "b"}}
+	for range 500 {
+		rows = append(rows, []string{"#1", "#2"})
+	}
+	sheet := grid(rows...)
+	if _, err := (&xlsxExtractor{}).Extract(t.Context(), bytes.NewReader(testBook{sheets: []string{sheet}}.data(t))); err != nil {
+		t.Errorf("one table: %v", err)
+	}
+	var refused *TableError
+	if _, err := (&xlsxExtractor{}).Extract(t.Context(), bytes.NewReader(testBook{sheets: []string{sheet, sheet}}.data(t))); !errors.As(err, &refused) {
+		t.Errorf("two tables: error = %v, want a table error", err)
+	}
+}
+
 // Programs that calculate nothing store 0 or an old result, and ask for the calculation.
 func TestXLSXResultsThatWaitForCalculation(t *testing.T) {
 	b := testBook{calc: `fullCalcOnLoad="1"`, sheets: []string{`<sheetData><row r="1"><c r="A1"><f>6*7</f><v>0</v></c></row></sheetData>`}}
