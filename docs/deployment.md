@@ -162,7 +162,7 @@ When the service does not become healthy, `up --wait` prints only that the conta
 
 Set `QUARRY_IMAGE` in `.env.local` to a release image, for example `ghcr.io/victoroide/quarry-rag:0.12.1`, and leave `--build` out of the commands. Compose pulls an image that is not on the machine, so the first start downloads 36 MB and compiles nothing. Check the tag: in a checkout, Compose builds the source under that name when the pull fails.
 
-The image runs as user `10001:10001` and mounts nothing from the checkout. The stack needs two files: `docker-compose.local.yml` and `.env.local`. To upgrade, name the new tag and run the same command again.
+The image runs as user `10001:10001` and mounts nothing from the checkout. The stack needs two files: `docker-compose.local.yml` and `.env.local`. With [Tika](#tika-in-the-local-stack) it also needs `docker-compose.tika.yml` and `docker-compose.tika.json`. To upgrade, name the new tag and run the same command again.
 
 #### Change the database password
 
@@ -1360,12 +1360,58 @@ Upgrade servers up to 0.5.0 before you switch OCR off. Without OCR they claim no
 
 ### Scans with Tika
 
-`OCR_PROVIDER=tika` sends image-only PDFs to the Apache Tika 4 server at `OCR_BASE_URL` ([behavior](api.md#scans-with-tika)). Quarry uses `PUT /tika/json/xml` and `GET /version`. The files wait in PostgreSQL, so [backups](backup-restore.md#scans-that-wait-for-tika) can contain them.
+`OCR_PROVIDER=tika` sends image-only PDFs to the Apache Tika 4 server at `OCR_BASE_URL` ([behavior](api.md#scans-with-tika)). Quarry uses `PUT /tika/json/xml` and `GET /version`. The files wait in PostgreSQL, so [backups, archives of the write-ahead log and replicas](backup-restore.md#scans-that-wait-for-tika) can contain them.
 
 - **Rights**: a serving login that does not own the schema needs the [grant for the files](grant-catalog.md#database-roles). Without it the server does not start.
 - **Start**: if Tika does not answer, the server starts with a warning, and scans [wait for it](architecture.md#documents-that-wait-for-a-server).
 - **Change of the provider**: a replica with Textract reads only scans in S3, and one with Tika only those in PostgreSQL. Keep one with the old provider until its scans are done.
 - **Switch off**: as above, and leave `OCR_BASE_URL` empty.
+
+#### Tika in the local stack
+
+[docker-compose.tika.yml](../docker-compose.tika.yml) adds a Tika server to the [local stack](#local-compose-stack) and sets `OCR_PROVIDER` and `OCR_BASE_URL`. The stack needs [models](#local-model-server), because offline mode reads no scans. The image takes 2.1 GB of disk, and the server up to 2 GB of memory and 2 processors.
+
+1. Name both files, here and in every later command. With the [models in the stack](#models-in-the-stack-linux), also keep `--profile models`:
+
+   ```sh
+   docker compose -f docker-compose.local.yml -f docker-compose.tika.yml --env-file .env.local up --build -d --wait
+   ```
+
+2. Ask Tika for its version from the service. This must print `Apache Tika 4.3.0`. `--wait` does not wait for Tika, which needs about 6 seconds to start:
+
+   ```sh
+   docker compose -f docker-compose.local.yml -f docker-compose.tika.yml --env-file .env.local exec app wget -q -O - http://tika:9998/version
+   ```
+
+3. Upload a scan and wait for `completed` ([API Reference](api.md#post-ingest)).
+
+The file limits what the server can reach and use:
+
+- **Network**: `app` and `tika` share a network without a way to the internet. The database is not in it, and Tika publishes no port. On Linux, Tika can still reach programs of the machine that listen on every address (`0.0.0.0`).
+- **Container**: a read-only file system, a temporary folder of 512 MB, no capabilities, at most 300 processes and three log files of 10 MB. Docker starts it again after an end.
+- **Endpoints**: only `tika` and `version`. A request cannot change the configuration.
+
+#### Limits and languages of Tika
+
+[docker-compose.tika.json](../docker-compose.tika.json) is the configuration of the server. Some values belong to settings of Quarry, so change both:
+
+| Setting of Quarry | Default | In the file |
+|---|---|---|
+| `MAX_UPLOAD_BYTES` | 20 MiB | `maxRequestSizeBytes`, the same number |
+| `OCR_MAX_PAGES` | 100 | `maxPages` of the parser and of `ocr`, the same number |
+| `OCR_TIMEOUT` | 10 minutes | `totalTaskTimeoutMillis`, a shorter time: 9 minutes |
+| `OCR_CONCURRENCY` | 1 | `numClients`, at least the sum over all replicas. Each one is a process with up to 1 GB of its own (`-Xmx1g`) |
+
+- **Time**: 20 pages took 52 seconds with two processors, and no file of the trial needed more than 1.27 GB of memory. A single page has 2 minutes. For longer scans raise `INGEST_JOB_TIMEOUT` too.
+- **Languages**: `language` names English, German and Spanish. The image also has French (`fra`), Italian (`ita`) and Japanese (`jpn`). Each document is read with all named languages.
+- **After a change**: run the command of step 1 with `up -d --force-recreate tika`. A stored document keeps its text; to read it again, delete it and upload the file again.
+- **Updates**: keep Tika up to date, because it reads files from others. Two critical faults in its PDF reader became known in 2025. Replace the tag and the digest of the image, and repeat steps 1 to 3. Quarry was tried with Tika 4.3.0 only.
+
+#### Tika on another machine
+
+Tika has no login, and it receives the whole file of each scan. Set `OCR_BASE_URL` to an `https` address, for example of a reverse proxy in front of Tika, and let only the replicas of Quarry reach it. The proxy must accept files of `MAX_UPLOAD_BYTES` and wait for an answer as long as `OCR_TIMEOUT`. Take over the configuration file and the limits of the container.
+
+Tika can hold a file until its answer or its time limit, also when the document was deleted in between.
 
 ### Mixed PDF OCR Rollout
 

@@ -459,7 +459,7 @@ A retry uses saved text when available, and retries before persistence reuse the
 
 #### Scans with Tika
 
-With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Tika 4 server reads image-only PDFs:
+With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Tika 4 server reads image-only PDFs. [Deployment](deployment.md#scans-with-tika) describes its limits, languages and an example.
 
 - **Upload**: A scan with more than `OCR_MAX_PAGES` pages, or whose number of pages cannot be read, returns 422 `ocr_page_limit`.
 - **File**: PostgreSQL keeps the file until the text is stored, the document fails or its deletion begins. With `S3_BUCKET`, the original is also stored there, as for every other upload.
