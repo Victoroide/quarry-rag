@@ -110,7 +110,10 @@ func readTable(ctx context.Context, text string) ([][]string, error) {
 	}
 	records = records[first:]
 	records[0] = columnNames(records[0])
-	return records, checkNamedSize(records)
+	if _, err := addNamedSize(0, records); err != nil {
+		return nil, err
+	}
+	return records, nil
 }
 
 // startLine returns the line on which the record with this index starts.
@@ -252,8 +255,9 @@ func columnNames(names []string) []string {
 	return names
 }
 
-func checkNamedSize(records [][]string) error {
-	size := 0
+// addNamedSize adds the size of a table with the name of the column in front of every cell to
+// that of the tables before it in the same file.
+func addNamedSize(size int, records [][]string) (int, error) {
 	for _, row := range records[1:] {
 		for i, cell := range row {
 			if cell != "" {
@@ -261,8 +265,8 @@ func checkNamedSize(records [][]string) error {
 			}
 		}
 		if size > maxNamedTableBytes {
-			return &TableError{"the names of the columns are too long for a table with this many cells; shorten them or split the file"}
+			return size, &TableError{"the names of the columns are too long for a table with this many cells; shorten them or split the file"}
 		}
 	}
-	return nil
+	return size, nil
 }

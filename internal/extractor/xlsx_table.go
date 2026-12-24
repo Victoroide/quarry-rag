@@ -28,7 +28,7 @@ func (b *workbook) tables(limit int) ([]domain.SheetTable, error) {
 		taken[s.name] = true
 	}
 	var tables []domain.SheetTable
-	size := 0
+	size, named := 0, 0
 	for _, s := range b.sheets {
 		if err := s.spreadMerged(&size, limit); err != nil {
 			return nil, err
@@ -54,6 +54,11 @@ func (b *workbook) tables(limit int) ([]domain.SheetTable, error) {
 			if titles = nil; len(table.Rows) == 0 && i+1 < len(parts) {
 				titles = table.Titles
 				continue
+			}
+			if len(table.Rows) > 0 {
+				if named, err = addNamedSize(named, table.Rows); err != nil {
+					return nil, err
+				}
 			}
 			tables = append(tables, table)
 		}
@@ -252,7 +257,7 @@ func newSheetTable(name string, rows []sheetRow, size *int, limit int) (domain.S
 		}
 		table.Rows = append(table.Rows, cells)
 	}
-	return table, checkNamedSize(table.Rows)
+	return table, nil
 }
 
 func usedColumns(rows []sheetRow) []int {
