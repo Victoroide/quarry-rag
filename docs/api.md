@@ -233,7 +233,7 @@ Form fields:
 | `collection` | string | no | Collection label with the same scope, default and validation rules as JSON ingestion |
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
-| `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
+| `file` | file binary | yes | File to extract and ingest: PDF, DOCX, DOC, HTML pages (`.html`, `.htm`), or UTF-8 or BOM-marked UTF-16 plain text (`.txt`, `.md`, `.markdown`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -248,6 +248,7 @@ Uploads are identified by content:
 - **DOCX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. DOC files must contain a WordDocument entry.
 - **Protected files**: A DOCX, XLSX or PPTX file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Decoding then checks the rest of the file.
+- **HTML pages**: A file with the extension `.html` or `.htm` is text, so the checks for plain text apply and `file_type` is `text`. [HTML pages](#html-pages) says how the text of a page is read.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 
 Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
@@ -258,7 +259,9 @@ A letter of several bytes is valid wherever the reading of the file splits it. W
 
 Convert such a file and upload it again, for example `iconv -f ISO-8859-1 -t UTF-8 page.txt > page-utf8.txt`, naming the file's own encoding after `-f`. Or save it as UTF-16 with a byte order mark.
 
-Before this check covered the whole file, a file whose first wrong byte lay past its first 8 KiB was accepted, and each wrong letter was stored as U+FFFD (`�`). To list the documents of that kind, run `SELECT id, file_name FROM documents WHERE file_type = 'text' AND position(chr(65533) IN content) > 0`. A document that really contains U+FFFD is listed too. Delete a damaged document with `DELETE /documents/{doc_id}` and upload the converted file.
+Before this check covered the whole file, a file whose first wrong byte lay past its first 8 KiB was accepted, and each wrong letter was stored as U+FFFD (`�`). To list the documents of that kind, run `SELECT id, file_name FROM documents WHERE file_type = 'text' AND position(chr(65533) IN content) > 0`. A document that really contains U+FFFD is listed too.
+
+Sending the damaged file again returns 415, and its stored document stays. Upload the converted file as a new document, then delete the damaged one with `DELETE /documents/{doc_id}`. A page that declares windows-1252 needs no conversion.
 
 Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis) modes, plain-text PDF extraction (`PDF_LAYOUT_MODE=plain`) derives word and line breaks from text positions and does not reconstruct table structure or guarantee reading order in complex layouts. It includes the text of forms that a page draws and skips images, including inline images. A page that cannot be interpreted fails the whole upload with `unparseable`. Text in composite fonts without a Unicode map or a Unicode-based predefined encoding cannot be decoded and is left out; when that is all the text of a page, the server logs a warning with the number of such pages.
 
@@ -301,7 +304,7 @@ Content verification and extraction error codes:
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
 | `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
+| `unsupported_type` | 415 | `unsupported file type; accepted formats: pdf, docx, doc, txt, md, markdown, html, htm; text must be UTF-8 or BOM-marked UTF-16`, or `file is empty` |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
@@ -315,6 +318,19 @@ curl -X POST localhost:8081/ingest \
   -F "doc_type=research" \
   -F 'metadata={"author":"research-team"}'
 ```
+
+#### HTML pages
+
+Upload a page as it was saved, with the extension `.html` or `.htm`. Quarry does not fetch pages and does not run scripts. It cleans the page in the same way for every upload, over HTTP, in the Go client and through MCP, so one page gives one text.
+
+- **Kept:** the title, headings, paragraphs, lists (ordered lists with their numbers), table cells (cells apart, rows as paragraphs), the text of links without their addresses, captions and code.
+- **Left out:** `script` and `style` elements, comments, the markup itself, attributes (also the `alt` text of images), and, in a page that starts with a doctype or an `html` element, hidden controls such as menus that carry `hidden` or `display:none`. [Architecture](architecture.md#html-stripping-and-text-normalization) lists the rules.
+- **Stays in the text:** menus, headers, footers, side bars and cookie notices that the page shows. Quarry cannot tell them from content, and a wrong guess would remove content. Other hidden text, such as a closed answer or tab, stays too. So do the doctype line `<!DOCTYPE html>` and an XML declaration, as the first text.
+- **Size:** the 1,000,000-byte limit counts the markup of the page, not only its text, so a page with much markup can be refused with `too_large`. A page with deep nesting, many unclosed tags or many entities is read in time linear in its size, and an unclosed `script`, `style` or comment stays as text.
+
+The encoding of a page is read as for any text, with one addition. A page that declares `windows-1252` or `ISO-8859-1` (also `latin1`, `cp1252` and the other usual names) in the first `meta` element that names an encoding, or without one in its XML declaration, is decoded as windows-1252, if its bytes are not valid UTF-8. The declaration must end within the first 1,024 bytes, and one in a comment does not count. A byte order mark decides before a declaration, and a page whose bytes are valid UTF-8 is read as UTF-8 whatever it declares.
+
+A page that declares another encoding, such as `shift_jis`, is read as UTF-8. If a byte is not valid, the 415 message names the declared encoding and the position of that byte. The same answer refuses a page that declares windows-1252 but has a byte that this encoding does not define (0x81, 0x8D, 0x8F, 0x90, 0x9D), since its declaration is wrong. Files with other extensions ignore any declaration.
 
 #### DOCX story selection
 

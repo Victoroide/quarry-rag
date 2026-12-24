@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -59,7 +61,7 @@ func TestOpenUploadConfinement(t *testing.T) {
 
 func TestOpenUploadExtensions(t *testing.T) {
 	root := t.TempDir()
-	for _, extension := range []string{".pdf", ".docx", ".doc", ".txt", ".md", ".markdown"} {
+	for _, extension := range []string{".pdf", ".docx", ".doc", ".txt", ".md", ".markdown", ".html", ".htm", ".HTML"} {
 		path := filepath.Join(root, "sample"+extension)
 		syntheticFile(t, path)
 		f, err := openUpload(path, []string{root})
@@ -88,4 +90,38 @@ func TestFileToolDoesNotReturnTheToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.IsError)
 	assert.Equal(t, "500 internal: token [redacted] failed", toolResultText(result))
+}
+
+// A page is sent as it is on disk, under its own name: the service reads the
+// encoding that the page declares, so the bytes must not change on the way.
+func TestFileToolSendsAPageUnchanged(t *testing.T) {
+	page := []byte("<html><head><meta charset=\"windows-1252\"></head><body><p>f\xfcr Stra\xdfe</p></body></html>")
+	root := t.TempDir()
+	type upload struct {
+		name string
+		data []byte
+	}
+	received := make(chan upload, 2)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, header, err := r.FormFile("file")
+		if !assert.NoError(t, err) {
+			return
+		}
+		data, err := io.ReadAll(f)
+		assert.NoError(t, err)
+		assert.NoError(t, f.Close())
+		received <- upload{header.Filename, data}
+		w.WriteHeader(http.StatusAccepted)
+		assert.NoError(t, json.NewEncoder(w).Encode(client.IngestResponse{DocumentID: "00000000-0000-4000-8000-000000000001", Status: "processing"}))
+	}))
+	defer s.Close()
+	cs := connectServer(t, config{baseURL: s.URL, timeout: time.Second, fileRoots: []string{root}})
+	for _, name := range []string{"guide.html", "OLD.HTM"} {
+		path := filepath.Join(root, name)
+		require.NoError(t, os.WriteFile(path, page, 0o600))
+		result, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "quarry_ingest_file", Arguments: map[string]any{"path": path}})
+		require.NoError(t, err)
+		require.False(t, result.IsError, toolResultText(result))
+		assert.Equal(t, upload{name, page}, <-received)
+	}
 }

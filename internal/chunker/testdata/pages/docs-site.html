@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en" data-content_root="../">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Configuring retention &#8212; Quarry Documentation 1.0</title>
+<link rel="stylesheet" type="text/css" href="_static/pygments.css" />
+<style type="text/css">.highlight .k{color:#008000;font-weight:bold}</style>
+<script src="_static/documentation_options.js"></script>
+</head>
+<body>
+<div class="related" role="navigation" aria-label="Related"><h3>Navigation</h3><ul><li class="nav-item nav-item-0"><a href="index.html">Quarry 1.0 documentation</a> &#187;</li><li class="nav-item nav-item-this"><a href="">Configuring retention</a></li></ul></div>
+<div class="sphinxsidebar" role="navigation" aria-label="Main"><div class="sphinxsidebarwrapper"><h3>Table of Contents</h3><ul><li><a class="reference internal" href="#">Configuring retention</a><ul><li><a class="reference internal" href="#settings">Settings</a></li></ul></li></ul></div></div>
+<div class="document"><div class="documentwrapper"><div class="bodywrapper"><div class="body" role="main">
+<section id="configuring-retention">
+<h1>Configuring retention<a class="headerlink" href="#configuring-retention" title="Link to this heading">&#182;</a></h1>
+<p>Retention decides how long a document stays. See <a class="reference internal" href="deletion.html"><span class="doc">Deleting documents</span></a> for the commands.</p>
+<section id="settings">
+<h2>Settings<a class="headerlink" href="#settings" title="Link to this heading">&#182;</a></h2>
+<dl class="simple">
+<dt><code class="docutils literal notranslate"><span class="pre">RETENTION_DAYS</span></code></dt><dd><p>Days to keep a document. The default is <code class="docutils literal notranslate"><span class="pre">365</span></code>.</p></dd>
+<dt><code class="docutils literal notranslate"><span class="pre">RETENTION_GRACE</span></code></dt><dd><p>Hours between the mark and the deletion.</p></dd>
+</dl>
+<div class="highlight-shell notranslate"><div class="highlight"><pre><span></span><span class="nv">RETENTION_DAYS</span><span class="o">=</span><span class="m">90</span>
+</pre></div></div>
+<div class="admonition note"><p class="admonition-title">Note</p><p>A change applies at the next restart.</p></div>
+</section>
+</section>
+</div></div></div></div>
+<div class="footer">&#169;2026, Quarry Authors. Built with <a href="about.html">Sphinx</a>.</div>
+<script>var DOCUMENTATION_OPTIONS = {VERSION: '1.0'};</script>
+</body>
+</html>

@@ -914,6 +914,7 @@ components:
         file:
           type: string
           format: binary
+          description: 'A PDF, DOCX or DOC file, an HTML page (`.html`, `.htm`), or text (`.txt`, `.md`, `.markdown`) in UTF-8 or UTF-16 with a byte order mark. See [HTML pages](api.md#html-pages).'
         document_id:
           type: string
         doc_type:
