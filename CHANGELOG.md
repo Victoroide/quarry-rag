@@ -12,14 +12,17 @@ Notable changes are grouped by release.
 
 ### Changed
 
-- A search without a filter now reads up to ten times more of the vector index and takes more processor time: with 100,000 chunks and eight at once, 105 to 168 per second instead of about 1,000. With 1,024 dimensions the index takes about 8 KB for each chunk, or 800 MB for 100,000. If it does not fit into the memory of the database and the disk is slow, such a search can take seconds.
+- A search without a filter now takes more processor time and, with more than 10,000 chunks, reads up to ten times more of the vector index. With 100,000 chunks and eight at once, 170 to 370 per second were possible instead of about 1,000. The index takes about 800 MB for 100,000 chunks with 1,024 dimensions. If it does not fit into the memory of the database and the disk is slow, such a search can take seconds.
 - `ALTER DATABASE <name> SET hnsw.ef_search = 100` lowers the number, before or after the update. As the owner of the database, run `SELECT '[1]'::vector` first in the same session. Then restart the service. Every value except 40 counts, and a lower one misses more chunks.
+- New vector tables get a vector index with `ef_construction = 128` instead of 64, so that searches miss fewer near chunks. Storing a chunk with 1,024 dimensions takes 0.6 to 1 ms longer, and searches take as long as before. An existing index stays valid and keeps its number. The deployment guide shows how to build it again.
 - Quarry is tested with pgvector 1.0.0 and 0.8.7, with the same hits. The local Compose file and the test databases use `1.0.0-pg16-bookworm`. An existing volume works with it without a step by hand. The other 1.0 images are built on Debian 13: with an existing volume PostgreSQL then warns until the indexes on text are rebuilt, as the deployment guide describes. pgvector 1.0 does not support PostgreSQL 14.
 - The list of parts in a Word package is read up to 1 MiB, enough for about 14,000 parts. A `.docx` file with a longer list returns 415 `unsupported_type`.
 
 ### Fixed
 
-- With PostgreSQL vectors, a search without a filter now looks at 1,000 chunks in the vector index instead of 40, and PostgreSQL can no longer leave the index for it. In a store of 100,000 chunks it finds about 99 instead of 80 to 85 percent of the ten nearest. The same holds for a collection or type that covers almost the whole store. No migration is needed, and searches in grants mode do not change.
+- With PostgreSQL vectors, a search without a filter now compares the question with every chunk in a store of up to 10,000 and misses none. With 10,000 chunks that takes about 20 ms, and eight at once reach about 240 searches per second.
+- In a larger store, such a search now looks at 1,000 chunks in the vector index instead of 40, and PostgreSQL can no longer leave the index for it. In a store of 100,000 chunks it finds about 99 instead of 80 to 85 percent of the ten nearest. The same holds for a collection or type that covers almost the whole store. No migration is needed, and searches in grants mode do not change.
+- In a store with separate subjects, a question that fits none of them could miss all near chunks of one, because the vector index has few links between them. The search now notices most such gaps with a sample of 600 chunks and then compares every chunk. In a generated store with four subjects it finds 99 instead of 85 percent of the ten nearest for such questions. Single chunks, and rarely a small group, can still be missing.
 
 ## [0.10.0] - 2026-12-24
 
