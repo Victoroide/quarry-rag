@@ -32,6 +32,7 @@ type Client struct {
 	legacy           legacySlots
 	broadSearches    connectionShare
 	admissions       connectionShare
+	metadataChanges  connectionShare
 	hostedManifests  atomic.Bool
 	now              func() time.Time
 	rulesVersion     func(extractor.FileType) int
@@ -166,6 +167,7 @@ func newBoundClient(ctx context.Context, databaseURL, schema string, parse func(
 		legacy:           legacySlots{limit: legacyBound(int(config.MaxConns), 0)},
 		broadSearches:    broadSearches,
 		admissions:       newConnectionShare(config.MaxConns, admissionPart),
+		metadataChanges:  newConnectionShare(config.MaxConns, metadataChangePart),
 		metadataSchema:   schema,
 	}, nil
 }

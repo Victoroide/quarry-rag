@@ -181,3 +181,34 @@ func TestAdmissionWaitsWithoutAConnection(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return len(c.admissions) == 0 }, 10*time.Second, 5*time.Millisecond)
 }
+
+func TestMetadataChangeWaitsWithoutAConnection(t *testing.T) {
+	parallelDatabaseTest(t)
+	c := jobsDatabase(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 8 })
+	require.Equal(t, 2, cap(c.metadataChanges))
+	id := storedMetadata(t, c, `{"a":1}`)
+	for range cap(c.metadataChanges) {
+		require.True(t, c.metadataChanges.tryTake())
+	}
+	change := domain.DocumentMetadataChange{Set: map[string]any{"b": 2}}
+	ended, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := c.ChangeDocumentMetadata(ended, id, change)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, domain.ErrDocumentBusy)
+
+	begins := c.Pool.Stat().AcquireCount()
+	_, err = c.ChangeDocumentMetadata(t.Context(), id, change)
+	require.ErrorIs(t, err, domain.ErrDocumentBusy)
+	require.Equal(t, begins, c.Pool.Stat().AcquireCount(), "a change that waits takes no connection")
+
+	c.metadataChanges.giveBack()
+	changed, err := c.ChangeDocumentMetadata(t.Context(), id, change)
+	require.NoError(t, err)
+	require.True(t, changed.Written)
+	require.Len(t, c.metadataChanges, 1)
+	c.metadataChanges.giveBack()
+	_, err = c.ChangeDocumentMetadata(t.Context(), domain.DocumentID(uuid.NewString()), change)
+	require.ErrorIs(t, err, domain.ErrDocumentNotFound)
+	require.Empty(t, c.metadataChanges, "a refused change gives its place back")
+}

@@ -438,7 +438,7 @@ For a shared concurrent-request quota, the largest per-replica cap is:
 
 Apply this formula to `QUERY_CONCURRENCY` and `EMBED_CONCURRENCY` using their model quotas, and to `EXTRACT_CONCURRENCY` for cluster-wide upload caps. Stay within each variable's [bounds](configuration.md#environment-variables); a result below 1 means the quota cannot support that many replicas. Retries run inside these limits and add requests, not concurrency.
 
-Within a replica, up to one of eight pooled connections, and at least one, accepts documents for ingestion. PostgreSQL accepts one document at a time for all replicas, so more connections would only wait.
+Within a replica, up to one of eight pooled connections, and at least one, accepts documents for ingestion. PostgreSQL accepts one document at a time for all replicas, so more connections would only wait. Up to a quarter, and at least one, changes the metadata of stored documents.
 
 PostgreSQL connections also add up across processes. Each process opens one pool of at most `pool_max_conns` connections in [`DATABASE_URL`](configuration.md#environment-variables), which startup migrations share. Several operations also hold dedicated sessions outside the pool so locks never wait on pooled connections:
 
