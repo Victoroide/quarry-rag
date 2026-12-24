@@ -17,6 +17,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/outage"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"golang.org/x/sync/errgroup"
 )
@@ -111,6 +112,17 @@ type EmbedStage struct {
 	// accepted counts the embeddings the provider returned for any document, so that
 	// documents that share a rate limit see each other's progress.
 	accepted atomic.Int64
+	// awayLine is when the last line about an answer 503 was written, in nanoseconds.
+	awayLine atomic.Int64
+}
+
+// awayLineInterval is the time between two lines about waits after an answer 503.
+const awayLineInterval = 10 * time.Second
+
+// mayLogAway limits these lines, because every document can wait at once while the server is away.
+func (s *EmbedStage) mayLogAway() bool {
+	now, last := time.Now().UnixNano(), s.awayLine.Load()
+	return (last == 0 || now-last >= int64(awayLineInterval)) && s.awayLine.CompareAndSwap(last, now)
 }
 
 // NewEmbedStage creates an EmbedStage.
@@ -123,6 +135,12 @@ func NewEmbedStage(emb domain.EmbeddingProvider, concurrency int) *EmbedStage {
 
 // ID returns the stage identifier.
 func (s *EmbedStage) ID() StageID { return StageEmbed }
+
+// Check sends one short text to the embedding server. Its error tells whether the server is away.
+func (s *EmbedStage) Check(ctx context.Context) error {
+	_, err := s.embedder.Embed(ctx, "ping")
+	return err
+}
 
 // Run generates embeddings for all chunks. When the provider limits the rate, it
 // keeps the embeddings it has, waits with no request in flight and continues with
@@ -156,7 +174,11 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 		if !redact {
 			attrs = append(attrs, "document_id", ic.DocumentID)
 		}
-		slog.WarnContext(ctx, "embedding provider limits the rate", attrs...)
+		level := slog.LevelWarn
+		if outage.Away(err) && !s.mayLogAway() {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "embedding provider limits the rate", attrs...)
 		if err := sleep(ctx, wait); err != nil {
 			return err
 		}

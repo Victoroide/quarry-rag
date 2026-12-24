@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/outage"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/stretchr/testify/require"
@@ -535,3 +536,54 @@ func TestEmbedStageWaitKeepsIdentifiersPrivate(t *testing.T) {
 		})
 	}
 }
+
+type providerFunc func(ctx context.Context, text string) ([]float32, error)
+
+func (f providerFunc) Embed(ctx context.Context, text string) ([]float32, error) { return f(ctx, text) }
+
+// A server that is busy or still loads its model can answer 503. The document waits, and a line has to say so at once,
+// but not one for each document that waits.
+func TestAWaitAfterAnAnswer503IsLogged(t *testing.T) {
+	var buffer strings.Builder
+	var mu sync.Mutex
+	testutil.SetDefaultLogger(t, slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buffer.Write(p)
+	}), nil)))
+	lines := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Count(buffer.String(), waitMessage)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		loaded := time.Now().Add(20 * time.Second)
+		stage := NewEmbedStage(providerFunc(func(context.Context, string) ([]float32, error) {
+			if time.Now().Before(loaded) {
+				return nil, outage.KeepStatus(fmt.Errorf("openai: HTTP status 503: %w", domain.UpstreamThrottled(0)), 503)
+			}
+			return []float32{1}, nil
+		}), 1)
+		var group sync.WaitGroup
+		for i := range 10 {
+			group.Go(func() {
+				ic := NewIngestContext(domain.DocumentID(strconv.Itoa(i)), "text", nil)
+				ic.Chunks = []domain.Chunk{{ID: "c", Text: "text"}}
+				if err := stage.Run(t.Context(), ic); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		time.Sleep(time.Second / 2)
+		if n := lines(); n != 1 {
+			t.Errorf("%d lines after half a second, want one for all documents", n)
+		}
+		group.Wait()
+	})
+	require.GreaterOrEqual(t, lines(), 2)
+	require.LessOrEqual(t, lines(), 4, "at most one line in 10 seconds")
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

@@ -297,7 +297,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		return fatalEmbeddingModel, modelErr
 	}
 	owner := hostname + "-" + uuid.NewString()
-	w := worker.New(pgClient, ingestStages, vecDeleter, worker.Options{FixtureVectorIdentity: fixtureVectorIdentity, HostedVectorManifest: cfg.HostedVectorManifest, Metrics: serviceMetrics, Workers: cfg.IngestWorkers, MaxAttempts: cfg.IngestMaxAttempts, Lease: cfg.IngestLease, JobTimeout: cfg.IngestJobTimeout, PollInterval: cfg.IngestPollInterval, Owner: owner, OCR: textDetector, RedactTelemetry: cfg.AuthzMode == config.AuthzModeGrants})
+	w := worker.New(pgClient, ingestStages, vecDeleter, worker.Options{FixtureVectorIdentity: fixtureVectorIdentity, HostedVectorManifest: cfg.HostedVectorManifest, Metrics: serviceMetrics, Workers: cfg.IngestWorkers, MaxAttempts: cfg.IngestMaxAttempts, Lease: cfg.IngestLease, JobTimeout: cfg.IngestJobTimeout, PollInterval: cfg.IngestPollInterval, OutageLimit: cfg.IngestOutageLimit, Owner: owner, OCR: textDetector, RedactTelemetry: cfg.AuthzMode == config.AuthzModeGrants})
 	w.Start(ctx)
 	defer func() {
 		shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

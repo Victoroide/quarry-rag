@@ -386,7 +386,7 @@ Startup cleanup, upserts and terminal cleanup validate the processing document a
 
 Tagged worker attempts use separate physical targets. Completion publishes the winning target with the chunk metadata. A [new cut](development.md#new-cut-with-pinecone) of a completed document holds one claim from its first write to its last delete, and publishes in the same way. Any unresolved mutation on a shared untagged target prevents completion. pgvector writes commit with the chunk metadata in PostgreSQL.
 
-A request that times out ends the attempt like any other failure, and the next attempt starts after the usual delay. If it still writes tagged vectors later, queries never use them; the next attempt, `make reconcile` or the deletion of the document removes them. A confirmed request ends the attempt in the same way when PostgreSQL stores its outcome only after the claim expired, because another request for the document can have started since then.
+A request that times out ends the attempt, and the next one starts after a [delay](#worker-queue-mechanics). If it still writes tagged vectors later, queries never use them; the next attempt, `make reconcile` or the deletion of the document removes them. A confirmed request ends the attempt in the same way when PostgreSQL stores its outcome only after the claim expired, because another request for the document can have started since then.
 
 After such a request, an untagged document can no longer be published, also when it is sent again. The next attempt ends its job before it extracts or embeds anything. The document is then `failed` with `vector mutation is unresolved for the publication target` and what to do: delete it and upload it under a new ID. After a write, however, an attempt with [hosted manifests](deployment.md#hosted-vector-manifest-rollout) can still publish it. So workers without manifests leave such a job to the others for five minutes and end it then. Later, send the document again once a worker uses manifests.
 
@@ -515,6 +515,32 @@ The `legacy` generation is the target that existed before generations: the `chun
 - Expired leases are reclaimed. Before it writes, a hosted attempt removes the vectors that earlier attempts of the same incarnation left; with hosted manifests, the sweeper removes those. Retryable failures back off exponentially from 5 seconds to 5 minutes plus up to 1 second of jitter. When an OpenAI-compatible embedding server asks for a longer wait, the next attempt waits that long instead, up to 1 hour.
 - Permanent or exhausted failures remove partial vectors under the live lease before recording `failed` and `last_error`; jobs exhausted via expired leases fail during claiming while remaining vectors stay hidden by document status.
 - Deletion cascades to the job, and completion requires a processing document with its current lease ([worker vector mutations](#worker-vector-mutations)).
+
+### Documents That Wait for a Server
+
+An attempt normally does not count toward `INGEST_MAX_ATTEMPTS` when it ended because the embedding server, the vector store or Textract was away. These errors mean that a server is away:
+
+- a refused or lost connection, or a name that does not resolve
+- no connection, or no answer, within the time limit of one request, such as `EMBED_TIMEOUT`
+- the answers 502, 503 and 504, and `Unavailable` from Pinecone
+
+Everything else counts: a refused input, a wrong key, missing AWS credentials, an unknown model, a rate limit (429), an untrusted certificate, the answer 500 and the end of `INGEST_JOB_TIMEOUT`. An attempt also counts when its process dies.
+
+The document stays `processing` and holds no lease, so it blocks neither a freeze nor its deletion. It keeps its place in the queue, so [`WORKER_QUEUE_SIZE`](configuration.md#environment-variables) limits new uploads as usual.
+
+**Pause.** In each replica, only the documents wait whose next step needs the server. While Textract is away, these are the ones that need text detection; the others continue. While the embedding server or the vector store is away, scans are still read, and all other documents wait.
+
+- **Embedding server:** after such an attempt, the worker sends the server up to three short requests. When two get an answer, the server is there, so the attempt counts and nothing pauses. Otherwise the worker repeats this check after 5 seconds, then after twice the time, up to every minute. All documents continue when it succeeds.
+- **Vector store and Textract:** the pause starts with the second such attempt in a row. After the same waits, each free worker tries one document. The first success ends the pause.
+- A server can ask for a longer wait, up to 1 hour.
+
+**Single documents.** A document that was tried waits 5 seconds itself, then at least twice as long each time, up to 5 minutes, also across restarts. Up to half of the wait comes on top, so that documents which failed together are not tried together again.
+
+A document can also stop a server. Before the worker tries a document again, it checks that the embedding server is there. If the attempt then finds it away, the attempt counts. For the vector store and Textract, it counts when another document succeeded in between. Such a document fails after `INGEST_MAX_ATTEMPTS`, usually within minutes.
+
+**Limit.** [`INGEST_OUTAGE_LIMIT`](configuration.md#environment-variables) after its acceptance, the attempts of a document count again, and it is tried without regard to the pause. It fails with the last error when `INGEST_MAX_ATTEMPTS` is reached. The limit also runs while the service is stopped.
+
+An untagged document in Pinecone can still fail for good when a request was sent and its answer got lost; see [worker vector mutations](#worker-vector-mutations).
 
 ### Graceful Shutdown Sequence
 

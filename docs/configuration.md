@@ -72,7 +72,8 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `INGEST_CONTENT_DEDUP` | `collection` | `collection` or `off`. Selects [document identity policy](api.md#document-identity) for new uploads; see [rollout and rollback](deployment.md#content-deduplication-rollout). |
 | `INGEST_JOB_TIMEOUT` | `15m` | Duration, 1m to 2h and greater than `INGEST_LEASE`. Max processing time per attempt, including embedding rate-limit waits. |
 | `INGEST_LEASE` | `2m` | Duration, 30s to 30m. Renewed every third of it. A failed renewal is repeated every twelfth; work stops shortly before the lease ends. |
-| `INGEST_MAX_ATTEMPTS` | `5` | Integer, 1 to 20. Maximum processing attempts before recording terminal failure. |
+| `INGEST_MAX_ATTEMPTS` | `5` | Integer, 1 to 20. Maximum processing attempts before recording terminal failure. Attempts that found a server away [normally do not count](architecture.md#documents-that-wait-for-a-server). |
+| `INGEST_OUTAGE_LIMIT` | `24h` | Duration, 0s to 168h. Time from acceptance in which attempts that found a server away do not count; `0` counts every attempt. |
 | `INGEST_POLL_INTERVAL` | `1s` | Duration, 100ms to 1m. Polling interval for ready jobs across replicas. |
 | `INGEST_WORKERS` | `2` | Integer, 1 to 32. Parallel document claim loops per replica. |
 | `KEYWORD_SEARCH` | `off` | `on` or `off`. PostgreSQL vectors only, not with grants. Also searches for the words of a question. See [Word search](#word-search). |
@@ -642,14 +643,16 @@ Metrics use Prometheus text format:
 - For the cost, multiply the tokens by the prices of your models. Bedrock guardrails, text detection with Amazon Textract and hosted vector stores are not included.
 - `quarry_http_request_duration_seconds{route}` observes request duration.
 - `quarry_pipeline_stage_duration_seconds{stage}` observes executed ingestion and retrieval stages, including stages that return an error.
-- `quarry_ingest_jobs_total{result}` counts successful `completed`, `retried`, `failed` and `released` transitions made by the ingestion processor. Rejected or failed state updates do not increment counters. Expired-lease cleanup performed by the claim query is outside these processor outcome counters.
+- `quarry_ingest_jobs_total{result}` counts successful `completed`, `retried`, `postponed`, `failed` and `released` transitions made by the ingestion processor. Rejected or failed state updates do not increment counters. Expired-lease cleanup performed by the claim query is outside these processor outcome counters.
 - `quarry_ingest_leases_expired_total` counts jobs that a claim found with an ended lease and no result, for example after a worker crashed. The claim starts the next attempt, or fails the job when none is left. A rising value means that attempts are lost. A replica of an older version does not count the jobs that it takes up, so the value can be too low during an upgrade.
 - While the database cannot be reached, the first failed claim of a job writes one `claim ingestion job` ERROR line at once. After that the whole server writes one such line every 10 seconds, with `suppressed`, the number of failures left out, and one `claim ingestion job works again` INFO line when a claim works. A refused login or a full connection limit counts as not reached. A claim that fails for another reason writes its line every time.
-- Each counted `retried` transition writes one WARN line and each counted `failed` transition one ERROR line, with the attempt and the cause. A retry line adds the delay and any wait the provider asked for. A state update that fails is not counted; its `update ingestion state` line names the cause too.
+- Each counted `retried` transition writes one WARN line and each counted `failed` transition one ERROR line, with the attempt and the cause. A retry line adds the delay and any wait the provider asked for. While documents [wait for a server](architecture.md#documents-that-wait-for-a-server), the lines of attempts that found it away have level DEBUG. A state update that fails is not counted; its `update ingestion state` line names the cause too.
+- While documents wait for a server, `ingestion waits for a server that is away` appears about every minute, and at most every 10 seconds, for the whole queue of a replica. This WARN line has the number of documents in the queue, the time to the next trial, the error and the `server`: `embedding`, `text_detection`, or `storage` for the vector store and PostgreSQL. `ingestion continues, the server answers again` follows at INFO.
 - An attempt that ends with its lease counts nothing and writes one `ingestion attempt ended with its lease` line: ERROR with the last renewal error, or WARN when the job is no longer owned, for example because its document was deleted. A `renew ingestion lease` line alone does not end an attempt. When the ownership check before a final failure fails until the lease ends, the `update ingestion state` line names the cause instead.
 - In grants mode these lines have no document ID and give only the category of each error. When `INGEST_JOB_TIMEOUT` ended the attempt, the recorded reason starts with `ingestion did not finish within INGEST_JOB_TIMEOUT`.
 - `quarry_ingest_jobs_pending` counts pending rows in `ingest_jobs`, including delayed retries and excluding running jobs.
 - `quarry_ingest_jobs_running` counts running jobs, including those whose lease ended and that no worker has claimed again.
+- `quarry_ingest_paused_servers` is the number of servers that are away and that the documents of this process wait for, from 0 to 3. It does not say that a server is there, because only ingestion sets it. When no document is left that needs the vector store or Textract, the value falls about 10 minutes after the next trial was due.
 - `quarry_ingest_oldest_job_age_seconds` is the time since the oldest pending or running job was accepted, or 0 without such a job. Retries do not reset it.
 - One query reads these three gauges, and concurrent scrapes share its result for 10 seconds per process, including a failed refresh. A scrape waits at most one second for the database and then gets the last good values, or `NaN` initially. The gauges are shared across replicas through the database; do not sum them across replicas.
 - `quarry_query_mode_total{mode}` counts each routed query once using its effective `LOCAL` or `GLOBAL` mode, including queries that subsequently fail synthesis.
@@ -681,6 +684,15 @@ groups:
           sum by (purpose) (increase(quarry_model_calls_total{result=~"failed|timeout"}[5m])) > 0
           unless sum by (purpose) (increase(quarry_model_calls_total{result="completed"}[5m])) > 0
         for: 5m
+      - alert: QuarryIngestionPaused
+        expr: >-
+          max(quarry_ingest_paused_servers) > 0
+          and max(quarry_ingest_jobs_pending) > 0
+        for: 5m
 ```
 
-`QuarryModelServerAway` reports a model server that is away: for one `purpose`, calls failed or timed out for more than 5 minutes and none completed. Throttled and rejected calls are counted apart, so they give no alert. Only calls count: a server that is called less often than every 5 minutes gives none either, so with little traffic raise `[5m]` in both lines. The `/readyz` and `/health` probes do not call model servers, so this rule is the check for them. Outside grants mode, the log line of a failed call names the cause: see the [troubleshooting table](deployment.md#troubleshooting).
+`QuarryIngestionPaused` reports that documents [wait for a server](architecture.md#documents-that-wait-for-a-server) for more than 5 minutes. It also covers the vector store, Textract and a model server that answers 503, which the next rule does not count.
+
+`QuarryModelServerAway` reports a model server that is away: for one `purpose`, calls failed or timed out for more than 5 minutes and none completed. Throttled and rejected calls are counted apart, so they give no alert. Only calls count: a server that is called less often than every 5 minutes gives none either, so with little traffic raise `[5m]` in both lines. While documents wait for the embedding server, ingestion calls it about every minute.
+
+The `/readyz` and `/health` probes do not call model servers, so this rule is the check for them. Outside grants mode, the log line of a failed call names the cause: see the [troubleshooting table](deployment.md#troubleshooting).

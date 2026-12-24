@@ -140,7 +140,7 @@ Replace `<document_id>` with the identifier returned by ingestion:
 curl "localhost:8081/documents/<document_id>" -H "X-Service-Token: $QUARRY_SERVICE_TOKEN"
 ```
 
-Ingestion is asynchronous: query after `status` changes from `processing` to `completed`; failed documents report `last_error`.
+Ingestion is asynchronous: query after `status` changes from `processing` to `completed`; failed documents report `last_error`. While the model server cannot be reached, a document stays `processing`, and the log names the cause.
 
 ### Query the Corpus
 

@@ -313,11 +313,18 @@ Every chunk in `scored_chunks` carries a `rerank_score`. If the rerank server fa
 
 #### Troubleshooting
 
+With a wrong address of the embedding server, the service still starts, and `/readyz` returns 200. Uploads are accepted and stay `processing`, and the caller sees no reason. The operator sees it in two places:
+
+- **Log:** `ingestion waits for a server that is away` with `server` and the error, after the first attempt and then about every minute. In grants mode, `operation failed` or `operation timed out` stands for the error.
+- **Alerts:** [`QuarryIngestionPaused` and `QuarryModelServerAway`](configuration.md#metrics), after about 5 minutes.
+
+After a restart with the correct address, the documents continue without a new upload. Those older than [`INGEST_OUTAGE_LIMIT`](configuration.md#environment-variables), 24 hours by default, may have failed and must be sent again.
+
 | Symptom | Cause | Fix |
 |---|---|---|
 | A document ends `failed` with `got 3 dimensions, want 1024` (the sizes differ); queries return HTTP 500; or the service restarts with `embedding dimension mismatch` | `QUARRY_EMBEDDING_DIMENSIONS` differs from the size the model returns, and the database keeps the size of its first start | Append `QUARRY_EMBEDDING_DIMENSIONS=1024` to `.env.local`, run `down -v`, then `up -d --wait`, and ingest again |
 | Chunks in `scored_chunks` have no `rerank_score` | The rerank server is stopped or unreachable, or `-c` is below the token count of the longest question and chunk pair | Run `logs app` and find `reranking failed; retaining vector order`; `http_status` is the server's refusal, none means no connection. Start the server or raise `-c` |
-| Query returns `model_failed` (HTTP 502); a document ends `failed` with `openai: HTTP request failed: connection refused` | The model server, or the proxy in front of it, is stopped, or the address or port of a model setting is wrong | Start Ollama as in [Start the model server](#start-the-model-server), then run `curl -s 127.0.0.1:11434/api/version` on the host |
+| Query returns `model_failed` (HTTP 502); a document stays `processing`, and the log repeats `openai: HTTP request failed: connection refused` | The model server, or the proxy in front of it, is stopped, or the address or port of a model setting is wrong | Start Ollama as in [Start the model server](#start-the-model-server), then run `curl -s 127.0.0.1:11434/api/version` on the host |
 | The same text ends with `host name lookup failed` | The host name in the base address does not resolve for the service | Correct the host name in `.env.local`, use `host.docker.internal` for Ollama on the host, then run `up -d --wait` |
 | The same text ends with `TLS failure` | The certificate is not trusted, has expired or is for another name; the server refused the handshake; or it speaks `http` and the address says `https` | Use a certificate that a known authority issued for the name in the address, or an `http` address on a private network |
 | The same text ends with `timed out` | No connection in 30 seconds or no TLS handshake in 10, for example behind a firewall. A shorter limit such as `EMBED_TIMEOUT` ends the call first, as `timeout` | From the host of the service, run `curl` against the address; open the port or start the host |
