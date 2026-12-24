@@ -2,6 +2,7 @@ package extractor
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -31,6 +32,11 @@ type docxPackage struct {
 	counts    map[string]*docxNumberCounts // Of each story, by the name of its root.
 
 	withoutNumbers bool
+}
+
+// openDOCXPackage reads the list of parts of a package.
+func openDOCXPackage(data []byte) (*zip.Reader, error) {
+	return zip.NewReader(bytes.NewReader(data), int64(len(data)))
 }
 
 func newDOCXPackage(zr *zip.Reader) *docxPackage {

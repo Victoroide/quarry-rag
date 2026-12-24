@@ -1,8 +1,6 @@
 package extractor
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -75,7 +73,7 @@ func (e *docxExtractor) Extract(ctx context.Context, r io.Reader) (string, error
 	if err != nil {
 		return "", fmt.Errorf("extractor: docx: read: %w", err)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	zr, err := openDOCXPackage(data)
 	if err != nil {
 		return "", fmt.Errorf("extractor: docx: open zip: %w", err)
 	}
