@@ -23,11 +23,11 @@ func TestDetectFileType(t *testing.T) {
 		{"docx", "guide.docx", extractor.FileTypeDOCX, false},
 		{"doc", "old.doc", extractor.FileTypeDOC, false},
 		{"pptx", "deck.pptx", extractor.FileTypePPTX, false},
+		{"xlsx", "book.XLSX", extractor.FileTypeXLSX, false},
 		{"txt unsupported", "data.txt", "", true},
 		{"no extension", "noext", "", true},
 		{"csv", "data.csv", extractor.FileTypeCSV, false},
 		{"tsv", "data.TSV", extractor.FileTypeCSV, false},
-		{"xlsx unsupported", "data.xlsx", "", true},
 		{"uppercase pdf", "document.PDF", extractor.FileTypePDF, false},
 	}
 	for _, tt := range tests {

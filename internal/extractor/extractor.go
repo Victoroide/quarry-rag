@@ -42,6 +42,8 @@ func DetectFileType(filename string) (FileType, error) {
 		return FileTypeDOC, nil
 	case ".pptx":
 		return FileTypePPTX, nil
+	case ".xlsx":
+		return FileTypeXLSX, nil
 	case ".csv", ".tsv":
 		return FileTypeCSV, nil
 	default:
@@ -95,6 +97,8 @@ func ContentTypeFromFileType(ft FileType) string {
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	case FileTypeDOC:
 		return "application/msword"
+	case FileTypeXLSX:
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	case FileTypePPTX:
 		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 	default:

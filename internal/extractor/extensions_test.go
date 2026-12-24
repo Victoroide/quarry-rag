@@ -17,7 +17,7 @@ func TestServerTakesTheSharedExtensions(t *testing.T) {
 		_, _, err := ResolveEncoded(t.Context(), "a"+extension, []byte("caf\xe9"), EncodingWindows1252)
 		require.Equal(t, domain.IsEncodedExtension(extension), err == nil, "%s of type %s", extension, ft)
 	}
-	for other := range otherPresentations {
+	for other := range otherOfficeFiles {
 		require.False(t, domain.IsUploadExtension(other), other)
 	}
 }

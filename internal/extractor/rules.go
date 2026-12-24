@@ -33,7 +33,8 @@ var currentRules = map[FileType]Rules{
 	// then counts as outdated.
 	FileTypePPTX: {Version: 3, Text: 3},
 	// Tables start above the number of text for the same reason.
-	FileTypeCSV: {Version: 4, Text: 4},
+	FileTypeCSV:  {Version: 4, Text: 4},
+	FileTypeXLSX: {Version: 4, Text: 4},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type

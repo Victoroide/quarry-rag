@@ -21,8 +21,8 @@ const (
 	titleCell = " | " // Between the cells of a line above a table.
 )
 
-// tables returns the tables of all sheets. A sheet without any value has none.
-func (b *workbook) tables(limit int) ([]domain.SheetTable, error) {
+// tables returns the tables of all sheets, at most so many. A sheet without any value has none.
+func (b *workbook) tables(limit, most int) ([]domain.SheetTable, error) {
 	taken := make(map[string]bool, len(b.sheets))
 	for _, s := range b.sheets {
 		taken[s.name] = true
@@ -59,6 +59,9 @@ func (b *workbook) tables(limit int) ([]domain.SheetTable, error) {
 				if named, err = addNamedSize(named, table.Rows); err != nil {
 					return nil, err
 				}
+			}
+			if len(tables) == most {
+				return nil, &TableError{fmt.Sprintf("the workbook has more than %d tables; divide it", most)}
 			}
 			tables = append(tables, table)
 		}
@@ -200,9 +203,8 @@ func (r *sheetRow) namesNumber(below sheetRow) bool {
 
 // covers reports whether a cell of the row, or its merged area, stands in the column.
 func (r *sheetRow) covers(column int) bool {
-	return slices.ContainsFunc(r.cells, func(c sheetCell) bool {
-		return c.column <= column && column <= max(c.column, c.lastColumn)
-	})
+	at, found := r.find(column)
+	return found || at > 0 && column <= r.cells[at-1].lastColumn
 }
 
 // newSheetTable finds the names of the columns, and writes the rows below them with a cell for

@@ -110,6 +110,8 @@ type childResponse struct {
 	UndecodablePages int `json:"undecodable_pages,omitempty"`
 	// ScanPages is the number of pages of a PDF without readable text.
 	ScanPages int `json:"scan_pages,omitempty"`
+	// Hidden is set for a workbook.
+	Hidden *domain.HiddenParts `json:"hidden,omitempty"`
 }
 
 type childErrorKind string
@@ -119,6 +121,7 @@ const (
 	childErrorContentSize childErrorKind = "content_too_large"
 	childErrorUnavailable childErrorKind = "unavailable"
 	childErrorNoText      childErrorKind = "no_text"
+	childErrorTable       childErrorKind = "table"
 )
 
 type childExtractionError struct {
@@ -139,6 +142,18 @@ func (s *Sandbox) Extract(ctx context.Context, ft FileType, data []byte) (string
 		return "", ErrExtractionFailed
 	}
 	return *response.Text, nil
+}
+
+// ExtractWorkbook is Extract for a workbook, with the count of what it hides.
+func (s *Sandbox) ExtractWorkbook(ctx context.Context, data []byte) (string, domain.HiddenParts, error) {
+	response, err := s.extract(ctx, FileTypeXLSX, data, false)
+	if err != nil {
+		return "", domain.HiddenParts{}, err
+	}
+	if response.Text == nil || response.Hidden == nil {
+		return "", domain.HiddenParts{}, ErrExtractionFailed
+	}
+	return *response.Text, *response.Hidden, nil
 }
 
 // ExtractPDFPages runs page inspection in the same parser sandbox as Extract.
@@ -167,7 +182,7 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 	case FileTypeDOCX:
 		request.DOCXStories = s.docxStories
 		request.DOCXDetectionWork = docxDetectionWork(ctx)
-	case FileTypePPTX:
+	case FileTypePPTX, FileTypeXLSX:
 		request.DOCXDetectionWork = docxDetectionWork(ctx)
 	}
 	header, err := json.Marshal(request)
@@ -215,6 +230,8 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 			return childResponse{}, childExtractionError{response.Error, io.ErrUnexpectedEOF}
 		case childErrorContentSize:
 			return childResponse{}, childExtractionError{response.Error, ErrContentTooLarge}
+		case childErrorTable:
+			return childResponse{}, &TableError{response.Error}
 		case childErrorUnavailable:
 			return childResponse{}, childExtractionError{response.Error, ErrExtractionUnavailable}
 		case childErrorNoText:
@@ -270,7 +287,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	}
 	if header.DOCXStories&^allDOCXStories != 0 || header.DOCXDetectionWork > maxDOCXRelationshipsBytes ||
 		(header.Type != FileTypeDOCX && header.DOCXStories != 0) ||
-		(header.Type != FileTypeDOCX && header.Type != FileTypePPTX && header.DOCXDetectionWork != 0) {
+		(header.Type != FileTypeDOCX && header.Type != FileTypePPTX && header.Type != FileTypeXLSX && header.DOCXDetectionWork != 0) {
 		return writeChildResponse(stdout, "", errors.New("extractor: invalid extraction header"))
 	}
 	debug.SetMaxStack(header.MaxStack)
@@ -282,7 +299,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	// Prefer terminating the parser if the kernel must reclaim memory.
 	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0o600)
 	hook := childHooks[header.Type]
-	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC && header.Type != FileTypePPTX {
+	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC && header.Type != FileTypePPTX && header.Type != FileTypeXLSX {
 		return writeChildResponse(stdout, "", errors.New("extractor: unsupported file type"))
 	}
 	if header.PageAware && header.Type != FileTypePDF {
@@ -298,12 +315,17 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		return runPDFPages(ctx, stdout, data)
 	}
 	var text string
+	var hidden *domain.HiddenParts
 	undecodable := 0
 	switch {
 	case hook != nil:
 		text, err = hook()
 	case header.Type == FileTypePDF:
 		text, undecodable, err = extractPDFText(ctx, bytes.NewReader(data))
+	case header.Type == FileTypeXLSX:
+		var parts domain.HiddenParts
+		text, parts, err = ExtractWorkbook(withDOCXDetectionWork(ctx, header.DOCXDetectionWork), bytes.NewReader(data))
+		hidden = &parts
 	default:
 		extractCtx := ctx
 		if header.Type == FileTypeDOCX || header.Type == FileTypePPTX {
@@ -314,7 +336,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 1
 	}
-	return writeTextResponse(stdout, text, undecodable, err)
+	return writeTextResponse(stdout, childResponse{Text: &text, UndecodablePages: undecodable, Hidden: hidden}, err)
 }
 
 func runPDFPages(ctx context.Context, stdout io.Writer, data []byte) int {
@@ -336,16 +358,18 @@ func runPDFPages(ctx context.Context, stdout io.Writer, data []byte) int {
 }
 
 func writeChildResponse(stdout io.Writer, text string, err error) int {
-	return writeTextResponse(stdout, text, 0, err)
+	return writeTextResponse(stdout, childResponse{Text: &text}, err)
 }
 
 // writeTextResponse also reports PDF pages without decodable text, which the
 // parent logs, so the child writes no log entry.
-func writeTextResponse(stdout io.Writer, text string, undecodable int, err error) int {
-	response := childResponse{Text: &text, UndecodablePages: undecodable}
+func writeTextResponse(stdout io.Writer, response childResponse, err error) int {
 	if err != nil {
-		response.Text, response.Error = nil, err.Error()
+		response.Text, response.Hidden, response.Error = nil, nil, err.Error()
+		var table *TableError
 		switch {
+		case errors.As(err, &table): // Its reason is the whole answer to the caller.
+			response.Error, response.ErrorKind = table.Error(), childErrorTable
 		case errors.Is(err, io.ErrUnexpectedEOF):
 			response.ErrorKind = childErrorEOF
 		case errors.Is(err, ErrContentTooLarge):
