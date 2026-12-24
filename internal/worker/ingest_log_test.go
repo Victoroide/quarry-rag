@@ -48,6 +48,10 @@ func (s *outcomeStore) HeartbeatJob(context.Context, domain.Job, time.Duration) 
 	return !s.lost && s.hbErr == nil, s.hbErr
 }
 
+func (*outcomeStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
+
 func (s *outcomeStore) RetryJob(_ context.Context, _ domain.Job, _ time.Duration, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -165,6 +165,7 @@ func (q *memoryJobs) ClaimJob(_ context.Context, owner string, _ time.Duration, 
 func (q *memoryJobs) HeartbeatJob(context.Context, domain.Job, time.Duration) (bool, error) {
 	return true, nil
 }
+func (*memoryJobs) PostponeJob(context.Context, domain.Job, time.Duration, string) error { return nil }
 
 func (q *memoryJobs) set(id domain.DocumentID, state, reason string, next time.Time) {
 	q.mu.Lock()

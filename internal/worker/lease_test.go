@@ -202,6 +202,10 @@ func (s *leaseJobStore) CompleteJob(ctx context.Context, j domain.Job, _ []domai
 	return err == nil, err
 }
 
+func (*leaseJobStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
+
 func (s *leaseJobStore) RetryJob(ctx context.Context, j domain.Job, _ time.Duration, _ string) error {
 	return s.db.change(ctx, j.Attempts, "retried")
 }

@@ -112,6 +112,9 @@ func (b *mcpGrantsBackend) ClaimJob(context.Context, string, time.Duration, int)
 func (*mcpGrantsBackend) HeartbeatJob(context.Context, domain.Job, time.Duration) (bool, error) {
 	return true, nil
 }
+func (*mcpGrantsBackend) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
 func (*mcpGrantsBackend) CompleteJob(context.Context, domain.Job, []domain.Chunk, domain.IndexObservation) (bool, error) {
 	return true, nil
 }

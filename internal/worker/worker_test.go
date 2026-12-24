@@ -62,6 +62,10 @@ func (s *leaseTestStore) CompleteJob(context.Context, domain.Job, []domain.Chunk
 	s.events <- "completed"
 	return true, nil
 }
+func (*leaseTestStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
+
 func (s *leaseTestStore) RetryJob(ctx context.Context, _ domain.Job, d time.Duration, _ string) error {
 	s.mu.Lock()
 	s.delay = d

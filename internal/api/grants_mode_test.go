@@ -209,6 +209,9 @@ func (s *grantsMemoryStore) ClaimJob(context.Context, string, time.Duration, int
 func (s *grantsMemoryStore) HeartbeatJob(context.Context, domain.Job, time.Duration) (bool, error) {
 	return true, nil
 }
+func (*grantsMemoryStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
 func (s *grantsMemoryStore) CompleteJob(context.Context, domain.Job, []domain.Chunk, domain.IndexObservation) (bool, error) {
 	return true, nil
 }

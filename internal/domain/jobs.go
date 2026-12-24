@@ -103,10 +103,20 @@ type Job struct {
 	// Tenant is the owner's tenant for documents assigned in the grant catalog.
 	Tenant     string
 	RevisionID string
+	// Age is the time since the document was accepted, and LastWait the wait before this attempt, both at the claim.
+	Age, LastWait time.Duration
 
 	Collection    string
 	PDF           *PDFExtraction
 	ScopedVectors bool
+}
+
+// ClaimScope names the documents that a claim may take while a server is away.
+type ClaimScope struct {
+	// Text allows documents whose text is ready, and Detection those that still need text detection.
+	Text, Detection bool
+	// MinAge allows every document that was accepted at least this long ago.
+	MinAge time.Duration
 }
 
 // JobStore coordinates durable ingestion through owned leases.
@@ -115,6 +125,8 @@ type JobStore interface {
 	HeartbeatJob(context.Context, Job, time.Duration) (bool, error)
 	CompleteJob(context.Context, Job, []Chunk, IndexObservation) (bool, error)
 	RetryJob(context.Context, Job, time.Duration, string) error
+	// PostponeJob is RetryJob for an attempt that does not count.
+	PostponeJob(context.Context, Job, time.Duration, string) error
 	FailJob(context.Context, Job, string) error
 	ReleaseJob(context.Context, Job) error
 }
