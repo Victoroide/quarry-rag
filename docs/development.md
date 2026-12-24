@@ -541,9 +541,9 @@ make reindex ARGS="-generation g2 -verify -sample-size 50 -max-embed-calls 100 -
 
 | Command | Reads the vector length from | Embedding settings to configure |
 |---|---|---|
-| Inventory | `-profile` | Either; the text settings must match the profile |
-| Staging with `-apply` | `-profile` | New model if it may call one; the text settings must match the profile |
-| `-verify` | Recorded profile and the live index | New model, with the text settings of the profile; live model only without `-max-embed-calls` for an unknown source |
+| Inventory | `-profile` | Either; for a new generation, the [text settings](#text-settings) of the profile |
+| Staging with `-apply` | `-profile` | New model if it may call one; for a new generation, the text settings of the profile |
+| `-verify` | Recorded profile and the live index | New model; live model only without `-max-embed-calls` for an unknown source |
 | `-activate`, `-thaw` | Nothing | Either |
 | `-attest-source` | `-profile`, which must equal the settings | Live model |
 | `-check-active` | Recorded profile, otherwise `EMBEDDING_DIMENSIONS` | Live model if no profile is recorded |
@@ -553,7 +553,7 @@ make reindex ARGS="-generation g2 -verify -sample-size 50 -max-embed-calls 100 -
 
 #### Target
 
-A PostgreSQL target uses `chunk_vectors_<generation>`. Pinecone needs `-target-store pinecone` and `-target-index`. The command protects the live target recorded in PostgreSQL (even when the legacy profile is unknown) and requires the configured source to match it. Each generation keeps one store, target and profile.
+A PostgreSQL target uses `chunk_vectors_<generation>`. Pinecone needs `-target-store pinecone` and `-target-index`. The command protects the live target recorded in PostgreSQL (even when the legacy profile is unknown) and requires the configured source to match it. Each generation keeps the store, target and profile of its registration.
 
 #### Profile
 
@@ -562,15 +562,23 @@ A PostgreSQL target uses `chunk_vectors_<generation>`. Pinecone needs `-target-s
 | Field | Meaning |
 |---|---|
 | `dimensions` | `256`, `512` or `1024` for Bedrock; `1` to `4096` for OpenAI-compatible; at most `2000` for PostgreSQL. |
-| `extraction_chunk_version` | Configured text identity string; see format below. |
+| `extraction_chunk_version` | [Text settings](#text-settings) at the registration of the generation. |
 | `metric` | `cosine`. |
 | `model` | Model identifier as sent to the provider. |
 | `model_revision` | Full versioned Bedrock foundation model ID, or the immutable assertion in `EMBEDDING_MODEL_REVISION`. |
 | `provider` | `bedrock` or `openai`. |
 
-`extraction_chunk_version` has the form `<EXTRACTION_CHUNK_VERSION>/size=<CHUNK_TOKEN_SIZE>/overlap=<CHUNK_OVERLAP>/ocr=<OCR_PROVIDER>/doc=<mask>/docx=<mask>`, appending an `/input=` fingerprint of limits and tokenizer when an embedding input profile is configured. Inventory reports the expected identity on mismatch; a known profile with different text settings requires separate re-extraction from original files.
+#### Text settings
+
+`extraction_chunk_version` has the form `<EXTRACTION_CHUNK_VERSION>/size=<CHUNK_TOKEN_SIZE>/overlap=<CHUNK_OVERLAP>/ocr=<OCR_PROVIDER>/doc=<mask>/docx=<mask>`, appending an `/input=` fingerprint of limits and tokenizer when an embedding input profile is configured.
 
 Story masks sum the selected values: for DOC, footnotes = 1, endnotes = 2, headers = 4, footers = 8 and comments = 16 (body is always included and adds 0; default mask `0`); for DOCX, body = 1, footnotes = 2, endnotes = 4, headers = 8, footers = 16 and comments = 32 (default mask `7`).
+
+The text settings are a note, because a vector depends only on the model and on the text of its chunk:
+
+- **New generation**: the profile must name the configured settings. Inventory prints the expected value if it does not.
+- **Registered generation**: it keeps the note of its registration. Settings that change while it is staged stop nothing, and the profile file can stay as it is. Inventory shows the recorded profile.
+- **Source with other settings**: its vectors are copied as usual.
 
 A reindex keeps the stored chunks and does not cut documents again, whatever size the profile declares. In inventory, `chunk_sizes` shows the declared size, the largest stored chunk and, as `above_declared`, the number of chunks above the declared size, which another `CHUNK_TOKEN_SIZE` must have cut. This blocks nothing, because a corpus can hold chunks of several sizes. A declared size that is too large cannot be noticed.
 
@@ -631,8 +639,8 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 
 #### Copy or compute
 
-- **Reuse**: Requires a recorded or attested source profile in the same embedding space and a retrievable, finite, nonzero vector of the declared dimension for the same document, position and text. A target that was active before under the same profile also reuses its own vectors on these terms; if anything other than Quarry wrote to it, stage a new target instead. Otherwise staging recomputes from stored chunks within `-max-embed-calls`.
-- **Fetches and calls**: Oversized source fetch replies split rather than counting as unavailable; a single record exceeding the receive limit stops staging without using budget. Each charged Bedrock call uses one transport attempt. Attestation and model calls require the full profile to match the configured deployment. Document type and collection come from PostgreSQL.
+- **Reuse**: Requires a recorded or attested source profile in the same embedding space and a retrievable, finite, nonzero vector of the declared dimension for the same document, position and text. A target that was active before with the same provider, model, revision and dimensions also reuses its own vectors on these terms; if anything other than Quarry wrote to it, stage a new target instead. Otherwise staging recomputes from stored chunks within `-max-embed-calls`.
+- **Fetches and calls**: Oversized source fetch replies split rather than counting as unavailable; a single record exceeding the receive limit stops staging without using budget. Each charged Bedrock call uses one transport attempt. Model calls require the provider, model, revision and dimensions of the profile to match the configured deployment, and an attestation also its text settings. Document type and collection come from PostgreSQL.
 - **Pinecone identity**: Pinecone generations record the resolved physical host alongside the index name (displayed by inventory without opening the index). Credential rotation may keep the same host; reusing or replacing an index name at another host fails identity checks.
 - **Pinecone positions**: Records qualify for copy and coverage only when `chunk_index` is an explicit integer from `0` through `2147483647` matching PostgreSQL; invalid positions may need embedding budget. Rerun applied verification with the corrected command before activating a target staged with an older version.
 

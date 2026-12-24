@@ -382,7 +382,7 @@ Stop clients from sending options that the older release does not know. Then fol
 - **PDFs that wait for OCR**: complete or delete them before you start a release up to 0.5.0 without OCR.
 - **Activated checkpointed deletion**: it stays active. Every release since 0.3.0 respects it and answers a bare `DELETE` of a live document with `428`; see [Rollback after activation](#rollback-after-activation). Going back was not tested on an activated database.
 - **Switched index**: the older release starts only with the `VECTOR_GENERATION`, embedding settings and, with Pinecone, `PINECONE_INDEX_NAME` of the index in use. The old index lacks everything written since the switch; to use it again, [reindex back](#changing-models-or-vector-stores).
-- **Changed chunk, OCR or Word settings**: with a recorded vector profile, releases before 0.10.0 start only with the values that it names, also for `EMBEDDING_INPUT_PROFILE`. This query prints them in the [profile format](development.md#profile). Documents that were cut with other values stay usable.
+- **Changed chunk, OCR or Word settings**: with a recorded vector profile, releases before 0.10.0 start only with the values that it names, also for `EMBEDDING_INPUT_PROFILE`. This query prints them in the [profile format](development.md#text-settings). Documents that were cut with other values stay usable.
 
   ```sql
   SELECT g.profile->>'extraction_chunk_version'
@@ -759,7 +759,7 @@ Vectors of two embedding models cannot be compared, even if they have the same l
 
 #### Reindex procedure
 
-1. **Write the profile and run inventory.** Declare provider, model, exact revision, dimensions, `cosine` and the extraction and chunk version/settings that produced the stored chunks, then resolve every blocker. Advisory `documents.deleting_or_held` counts each existing document once if `deleting` or backed by a held/unfinalized receipt (and can overlap status totals); `open_deletions` counts all unfinalized receipts including absent documents, and the `open_deletion_ids` cap limits only the list. Document and receipt counts run in separate read-committed queries, so concurrent cleanup can commit between them.
+1. **Write the profile and run inventory.** Declare provider, model, exact revision, dimensions, `cosine` and the configured [text settings](development.md#text-settings), then resolve every blocker. Advisory `documents.deleting_or_held` counts each existing document once if `deleting` or backed by a held/unfinalized receipt (and can overlap status totals); `open_deletions` counts all unfinalized receipts including absent documents, and the `open_deletion_ids` cap limits only the list. Document and receipt counts run in separate read-committed queries, so concurrent cleanup can commit between them.
 2. **Attest the source or prepare re-embedding.** The choice depends on whether you know what produced the legacy vectors:
    - **Known profile**: Configure every legacy replica with it and run `-attest-source -apply`. Attestation waits for admitted transactions and rejects while running job attempts exist. Afterwards a running replica with other settings can no longer admit or claim work. If only its text settings differ, a restart is enough.
    - **Unknown profile**: Skip attestation. Staging embeds every stored chunk again, so pass `-max-embed-calls`.
