@@ -25,6 +25,7 @@ type Client struct {
 	Pool             *Pool
 	vectorDimensions atomic.Int64
 	vectorTable      atomic.Pointer[string]
+	chunkWords       atomic.Pointer[ChunkWords]
 	vectorPin        atomic.Pointer[vectorPin]
 	vectorStateReady atomic.Bool
 	authzMode        atomic.Pointer[string]

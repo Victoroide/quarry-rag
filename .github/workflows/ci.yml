@@ -273,7 +273,7 @@ jobs:
           QUARRY_TEST_SHARED_DB_PARALLEL: "1"
         run: |
           cd internal/store/postgres
-          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(.*/\1/p' vectors_test.go vectors_exact_test.go vectors_generation_test.go vector_layout_test.go authorized_retrieval_test.go metadata_search_test.go | paste -sd '|' -)
+          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(.*/\1/p' vectors_test.go vectors_exact_test.go vectors_generation_test.go vector_layout_test.go authorized_retrieval_test.go metadata_search_test.go chunk_words_test.go | paste -sd '|' -)
           go test -count=1 -parallel=4 -timeout=10m -run "^($tests)\$" -skip 'Postgres18$' .
 
   windows-ledger:

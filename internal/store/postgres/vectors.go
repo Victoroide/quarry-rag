@@ -181,6 +181,7 @@ type VectorStore struct {
 	dimensions    int
 	exactScopeMax int
 	table         string
+	words         *ChunkWords // nil when the words of chunks are not stored
 }
 
 var (
@@ -232,6 +233,11 @@ func CreateGenerationVectorStore(ctx context.Context, client *Client, dimensions
 	}
 	if err = client.initVectors(ctx, dimensions, store.table); err != nil {
 		return nil, fmt.Errorf("postgres: initialize vectors: %w", err)
+	}
+	if store.words != nil {
+		if wordsErr := store.words.Create(ctx); wordsErr != nil {
+			return nil, wordsErr
+		}
 	}
 	if indexErr := store.EnsureExactScopeIndexes(ctx); indexErr != nil {
 		return nil, indexErr
@@ -300,14 +306,21 @@ func OpenGenerationVectorStore(ctx context.Context, client *Client, dimensions i
 	if layoutErr := validateVectorLayoutSchema(ctx, client.Pool, table); layoutErr != nil {
 		return nil, layoutErr
 	}
+	if store.words != nil {
+		if wordsErr := store.words.Check(ctx); wordsErr != nil {
+			return nil, wordsErr
+		}
+	}
 	return store, nil
 }
 
-// RouteCompletion makes job completion write embeddings to this store's table.
+// RouteCompletion makes job completion write embeddings to this store's table, and
+// words if the store keeps them.
 func (s *VectorStore) RouteCompletion() {
 	table := s.table
 	s.client.vectorTable.Store(&table)
 	s.client.vectorDimensions.Store(int64(s.dimensions))
+	s.client.chunkWords.Store(s.words)
 }
 
 func (c *Client) vectorTargetTable() string {
@@ -526,6 +539,11 @@ func (s *VectorStore) Upsert(ctx context.Context, namespace string, chunks []dom
 	defer rollbackFencedWriterTx(ctx, tx)
 	if err = insertVectors(ctx, tx, s.table, chunks, s.dimensions); err != nil {
 		return fmt.Errorf("postgres: upsert vectors: %w", err)
+	}
+	if s.words != nil {
+		if err = s.words.insert(ctx, tx, chunks); err != nil {
+			return fmt.Errorf("postgres: upsert vectors: %w", err)
+		}
 	}
 	return tx.Commit(ctx)
 }
