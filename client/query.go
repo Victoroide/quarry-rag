@@ -115,6 +115,9 @@ type ScoredChunkResponse struct {
 	Excerpt     int      `json:"excerpt,omitempty"`
 	Truncated   bool     `json:"truncated,omitempty"`
 	RerankScore *float64 `json:"rerank_score,omitempty"`
+	// MatchedBy names the searches that found the chunk, "vector", "words" or both. It is
+	// empty if the server searched by vectors alone.
+	MatchedBy []string `json:"matched_by,omitempty"`
 }
 
 // CitationResponse links an answer marker to an excerpt and its lexical check.

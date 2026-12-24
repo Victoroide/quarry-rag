@@ -513,7 +513,7 @@ Response fields (200 OK):
 | `finish_reason` | string | Completion reason when available: `stop`, `max_tokens`, `filtered`, `context_exceeded`, `no_evidence`, or `evidence_only` |
 | `mode` | string | Retrieval mode executed: `"LOCAL"` or `"GLOBAL"`; automatic routing reflects only authorized, visible candidate documents |
 | `model_input_tokens` | int | Counted input tokens for the complete serialized model request under strict input budgeting (optional; omitted in legacy mode) |
-| `scored_chunks` | array | Retrieved chunks by reranking relevance when available; otherwise by vector similarity, routed document first under `LOCAL`. Selected excerpts in evidence mode |
+| `scored_chunks` | array | Retrieved chunks by reranking relevance, else by both searches or vector similarity, routed document first under `LOCAL`. Selected excerpts in evidence mode |
 | `stage_timings_ms` | map[string]int64 | Execution timings for pipeline stages in milliseconds (optional) |
 | `token_usage` | object | LLM token usage metrics (`input_tokens`, `output_tokens`, `total_tokens`) |
 
@@ -733,6 +733,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `chunk_index` | int | Position of the chunk in its document. A [new cut](development.md#new-cut-of-stored-documents-scriptsrecut) can give it to another passage |
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
+| `matched_by` | []string | The searches that found the chunk: `vector`, `words` or both. Only if a [word search](configuration.md#word-search) took part; the chunks then follow both searches, not `score` (optional) |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |

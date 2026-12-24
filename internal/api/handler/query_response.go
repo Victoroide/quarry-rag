@@ -46,6 +46,7 @@ func scoredChunkResponse(sc domain.ScoredChunk, text string, excerpt int, trunca
 		ChunkIndex:  sc.Chunk.Index,
 		Score:       sc.Score,
 		RerankScore: sc.RerankScore,
+		MatchedBy:   sc.MatchedBy,
 		Text:        text,
 		Kind:        kind,
 		Quality:     quality,

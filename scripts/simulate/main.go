@@ -89,11 +89,12 @@ type ingestResp struct {
 }
 
 type scoredChunk struct {
-	DocID      string  `json:"doc_id"`
-	DocType    string  `json:"doc_type"`
-	ChunkIndex int     `json:"chunk_index"`
-	Score      float64 `json:"score"`
-	Text       string  `json:"text"`
+	DocID      string   `json:"doc_id"`
+	DocType    string   `json:"doc_type"`
+	ChunkIndex int      `json:"chunk_index"`
+	Score      float64  `json:"score"`
+	MatchedBy  []string `json:"matched_by"`
+	Text       string   `json:"text"`
 }
 
 type queryResp struct {
@@ -1336,8 +1337,9 @@ func scenario7() {
 		reason = "scored_chunks is empty"
 	}
 
-	// Check sorted by score descending
-	if ok && len(qr.ScoredChunks) > 1 {
+	// Check sorted by score descending, unless a search for words took part in the order.
+	joined := slices.ContainsFunc(qr.ScoredChunks, func(sc scoredChunk) bool { return len(sc.MatchedBy) > 0 })
+	if ok && len(qr.ScoredChunks) > 1 && !joined {
 		sorted := sort.SliceIsSorted(qr.ScoredChunks, func(i, j int) bool {
 			return qr.ScoredChunks[i].Score > qr.ScoredChunks[j].Score
 		})

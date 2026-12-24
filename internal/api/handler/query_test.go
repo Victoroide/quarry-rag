@@ -32,6 +32,37 @@ func (f queryReranker) Rerank(ctx context.Context, question string, chunks []dom
 	return f(ctx, question, chunks)
 }
 
+type queryWords struct{ status domain.WordSearchStatus }
+
+func (w queryWords) QueryWords(context.Context, domain.WordQuery) ([]domain.ScoredChunk, domain.WordSearchStatus, error) {
+	return nil, w.status, nil
+}
+
+func TestQueryNamesTheSearchesThatFoundAChunk(t *testing.T) {
+	cfg := deadlineQueryConfig(t)
+	amb := llm.NewAmbassador(cfg)
+	amb.SetClient(llm.NewFakeConverser())
+	for name, test := range map[string]struct {
+		options []retriever.Option
+		want    string
+	}{
+		"off":               {nil, ""},
+		"took part":         {[]retriever.Option{retriever.WithWordSearch(queryWords{domain.WordSearchOK})}, `["vector"]`},
+		"did not take part": {[]retriever.Option{retriever.WithWordSearch(queryWords{domain.WordSearchTooBroad})}, ""},
+	} {
+		ret := retriever.NewRetriever(deadlineQueryStore{}, &deadlineEmbedder{release: closedQueryChannel()}, .7, 10, test.options...)
+		rec := httptest.NewRecorder()
+		QueryHandler(ret, amb, cfg, nil).ServeHTTP(rec, deadlineQueryRequest(t.Context()))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var got struct {
+			ScoredChunks []map[string]json.RawMessage `json:"scored_chunks"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.Len(t, got.ScoredChunks, 1)
+		require.Equal(t, test.want, string(got.ScoredChunks[0]["matched_by"]), name)
+	}
+}
+
 func TestQueryRerankScoresAreOptionalAndPreserveVectorScore(t *testing.T) {
 	for _, mode := range []string{"enabled", "disabled", "fallback"} {
 		t.Run(mode, func(t *testing.T) {
