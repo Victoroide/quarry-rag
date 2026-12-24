@@ -195,10 +195,20 @@ func (c contents) bytesOf(root *os.Root, key string) ([]byte, error) {
 // changedSince returns how the file at a path differs from this look, or nothing.
 func (c contents) changedSince(root *os.Root, key string) string {
 	if before, there := c.infos[key]; there {
-		if info, err := root.Lstat(c.names[key]); err != nil || !unchanged(before, info) {
-			return "the file changed before the deletion"
+		info, err := root.Lstat(c.names[key])
+		if err == nil && unchanged(before, info) {
+			// A file with the same size and time can hold other bytes: a copy that
+			// keeps the time, a sync tool, a restore, or a clock that moves in steps.
+			// Only the files whose stored copy is about to be deleted are read.
+			digest, err := digestFile(root, c.names[key], info)
+			switch {
+			case err == nil && digest == c.digests[key]:
+				return ""
+			case err != nil && !errors.Is(err, errChanged) && !errors.Is(err, fs.ErrNotExist):
+				return "the file could not be read before the deletion"
+			}
 		}
-		return ""
+		return "the file changed before the deletion"
 	}
 	info, err := root.Lstat(key)
 	switch {
