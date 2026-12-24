@@ -24,6 +24,7 @@ func TestDataRoutesAuthenticateBeforeAnyDatabaseAccess(t *testing.T) {
 		{http.MethodPost, "/ingest"},
 		{http.MethodPost, "/query"},
 		{http.MethodGet, "/documents"},
+		{http.MethodPost, "/documents/search"},
 		{http.MethodGet, "/documents/" + grantsQuarantineID},
 		{http.MethodGet, "/documents/" + grantsQuarantineID + "/file"},
 		{http.MethodPatch, "/documents/" + grantsQuarantineID},

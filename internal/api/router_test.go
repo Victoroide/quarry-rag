@@ -100,7 +100,7 @@ func (probeStore) ListDocuments(context.Context) ([]domain.DocumentRef, error) {
 }
 func TestServiceRoutesRequireAuthentication(t *testing.T) {
 	router := NewRouter(&RouterDeps{Config: &config.Config{ServiceToken: "secret"}, ChunkStore: probeStore{}, VectorStore: memory.NewFakeVectorStore()})
-	for _, route := range []struct{ method, path string }{{http.MethodPost, "/ingest"}, {http.MethodPost, "/query"}, {http.MethodGet, "/documents"}, {http.MethodGet, "/documents/550e8400-e29b-41d4-a716-446655440000/file"}, {http.MethodPatch, "/documents/550e8400-e29b-41d4-a716-446655440000"}, {http.MethodDelete, "/documents/550e8400-e29b-41d4-a716-446655440000"}} {
+	for _, route := range []struct{ method, path string }{{http.MethodPost, "/ingest"}, {http.MethodPost, "/query"}, {http.MethodGet, "/documents"}, {http.MethodPost, "/documents/search"}, {http.MethodGet, "/documents/550e8400-e29b-41d4-a716-446655440000/file"}, {http.MethodPatch, "/documents/550e8400-e29b-41d4-a716-446655440000"}, {http.MethodDelete, "/documents/550e8400-e29b-41d4-a716-446655440000"}} {
 		req := httptest.NewRequestWithContext(t.Context(), route.method, route.path, http.NoBody)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -129,6 +129,7 @@ func TestServiceRoutesAcceptRotationTokens(t *testing.T) {
 		{http.MethodPost, "/ingest"},
 		{http.MethodPost, "/query"},
 		{http.MethodGet, "/documents"},
+		{http.MethodPost, "/documents/search"},
 		{http.MethodGet, "/documents/not-a-uuid"},
 		{http.MethodGet, "/documents/not-a-uuid/file"},
 		{http.MethodPatch, "/documents/not-a-uuid"},

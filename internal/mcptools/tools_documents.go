@@ -12,7 +12,7 @@ import (
 )
 
 type listInput struct {
-	Limit int    `json:"limit,omitempty" jsonschema:"Documents per page, 1 to 1000."`
+	Limit int    `json:"limit,omitempty" jsonschema:"Documents per page, 1 to 1000, or to 100 with filter_metadata."`
 	After string `json:"after,omitempty" jsonschema:"Continue after this document ID, taken from next_after."`
 
 	Collection             string `json:"collection,omitempty" jsonschema:"Only list documents with this collection label; empty means all collections."`
@@ -21,6 +21,9 @@ type listInput struct {
 	IncludeIncarnation     bool   `json:"include_incarnation,omitempty" jsonschema:"Include each document's incarnation, which quarry_delete_document needs once the service has activated checkpointed deletion."`
 	IncludeExtraction      bool   `json:"include_extraction,omitempty" jsonschema:"Include the version of the extraction rules that produced each document's text, and whether it is outdated."`
 	OutdatedExtraction     bool   `json:"outdated_extraction,omitempty" jsonschema:"Only list completed documents that older extraction rules than the current ones produced. The tool reads on until it has found limit documents or examined the last one, so the list is complete only when next_after is null."`
+
+	FilterMetadata []client.MetadataCondition `json:"filter_metadata,omitempty" jsonschema:"Only list completed documents whose stored metadata satisfies every condition, 1 to 8, and count them exactly. A condition is {key, op, value}: op eq, in (a list of 1 to 20 values), gte or lte. Types never convert: text 2024 is not the number 2024. The answer then has total, the number of all matching documents on every page; missing, for each key the number of documents without a value of that type, which can never match; and not_completed, the number of matching documents still processing or failed. Read the keys of a document first with quarry_get_document and include_metadata. It cannot be combined with an include_ option or outdated_extraction."`
+	FilterDocType  string                     `json:"filter_doc_type,omitempty" jsonschema:"With filter_metadata, only search documents of this type; empty means all types."`
 }
 
 type documentInput struct {
@@ -87,6 +90,30 @@ func toListDocumentSummary(doc client.DocumentSummary, incarnation string) listD
 type listOutput struct {
 	Documents []listDocumentSummary `json:"documents"`
 	NextAfter *string               `json:"next_after"`
+
+	// The numbers are present when the call had filter_metadata.
+	Total        *int                     `json:"total,omitempty"`
+	NotCompleted *int                     `json:"not_completed,omitempty"`
+	Missing      []client.MissingMetadata `json:"missing,omitzero"`
+}
+
+// findDocuments lists and counts by metadata. The search has none of the other options, and a call that
+// lost one without a word would mislead.
+func findDocuments(ctx context.Context, api *client.Client, input listInput) (listOutput, error) {
+	if input.OutdatedExtraction || input.IncludeExtraction || input.IncludeIncarnation || input.IncludeIndexVisibility || input.IncludePDFCoverage {
+		return listOutput{}, InputError("filter_metadata cannot be combined with an include_ option or outdated_extraction")
+	}
+	found, err := api.FindDocuments(ctx, client.DocumentSearch{
+		Conditions: input.FilterMetadata, Collection: input.Collection, DocType: input.FilterDocType, Limit: input.Limit, After: input.After,
+	})
+	if err != nil {
+		return listOutput{}, err
+	}
+	out := listOutput{Documents: make([]listDocumentSummary, len(found.Documents)), NextAfter: found.NextAfter, Total: &found.Total, NotCompleted: &found.NotCompleted, Missing: found.Missing}
+	for i, document := range found.Documents {
+		out.Documents[i] = toListDocumentSummary(document, "")
+	}
+	return out, nil
 }
 
 // listOutdatedDocuments follows the pages of the service, where a page without
@@ -121,6 +148,7 @@ var listSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	schema.Properties["limit"].Minimum = new(float64(1))
 	schema.Properties["limit"].Maximum = new(float64(1000))
 	schema.Properties["limit"].Default = []byte("100")
+	describeMetadataFilter(schema.Properties["filter_metadata"])
 	return schema, nil
 })
 
@@ -141,7 +169,13 @@ func registerDocumentTools(s *mcp.Server, api *client.Client, opts Options, inte
 		return err
 	}
 	integers.record("quarry_list_documents", schema)
-	AddTool(s, &mcp.Tool{Name: "quarry_list_documents", Description: "List a page of document summaries and ingestion statuses", Annotations: readAnnotations(), InputSchema: schema}, opts.Token, func(ctx context.Context, input listInput) (listOutput, error) {
+	AddTool(s, &mcp.Tool{Name: "quarry_list_documents", Description: "List a page of document summaries and ingestion statuses, or find and count documents by their metadata", Annotations: readAnnotations(), InputSchema: schema}, opts.Token, func(ctx context.Context, input listInput) (listOutput, error) {
+		switch {
+		case len(input.FilterMetadata) != 0:
+			return findDocuments(ctx, api, input)
+		case input.FilterDocType != "":
+			return listOutput{}, InputError("filter_doc_type requires filter_metadata")
+		}
 		opts := client.ListOptions{
 			Limit: input.Limit, After: input.After, Collection: input.Collection, IncludePDFCoverage: input.IncludePDFCoverage, IncludeIndexVisibility: input.IncludeIndexVisibility, IncludeExtraction: input.IncludeExtraction,
 		}

@@ -754,6 +754,14 @@ func TestGrantsModeEndToEndIsolationCutoverAuditAndRedaction(t *testing.T) {
 	_, err = otherAClient.GetDocument(t.Context(), ingA.DocumentID)
 	require.Error(t, err)
 
+	// A search by metadata is refused and recorded, because its numbers cover documents that the caller may not see.
+	_, err = otherAClient.FindDocuments(t.Context(), client.DocumentSearch{Conditions: []client.MetadataCondition{{Key: "department", Op: "eq", Value: "legal"}}, CountOnly: true})
+	require.ErrorContains(t, err, "filter_metadata is unavailable with AUTHZ_MODE=grants")
+	store.mu.Lock()
+	searched := store.auditEvents[len(store.auditEvents)-1]
+	store.mu.Unlock()
+	require.Equal(t, [4]string{grantsOtherA, "document_list", "deny", "metadata_unsupported"}, [4]string{searched.PrincipalID, searched.Action, searched.Outcome, searched.Reason})
+
 	// Disabled/missing principal receives 403 and fails.
 	store.mu.Lock()
 	delete(store.principals, issuer+"\x00"+subjectAlpha3)
