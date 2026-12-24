@@ -484,7 +484,7 @@ A search without a document set ranks every chunk the principal can read, so its
 | 50,000 | 426.9 to 468.6 |
 | 100,000 | 531.5 to 889.3 |
 
-At about 4,000 readable chunks, p95 reaches the 50 ms reference. The value of k makes little difference. Raising `PGVECTOR_EXACT_SCOPE_MAX` does not help either: larger scopes are already ranked exactly, and the count takes time of its own. With the setting at 0, the 2,000-chunk scope took 16.7 to 27.2 ms.
+At about 4,000 readable chunks, p95 reaches the 50 ms reference. The value of k makes little difference. Raising `PGVECTOR_EXACT_SCOPE_MAX` does not help either: larger scopes are already ranked exactly, and the count takes time of its own. With the setting at 0, the 2,000-chunk scope took 16.7 to 27.2 ms. [Every search has a plan of its own](architecture.md#postgresql-vector-schema), so later searches on a connection take as long as the first ones.
 
 To shorten a slow search, reduce what it ranks. A [document set](#create-a-set) of up to 2,000 members stays within 50 ms in the first table. A `collection` filter also leaves fewer chunks to rank, but its effect on latency was not measured.
 
