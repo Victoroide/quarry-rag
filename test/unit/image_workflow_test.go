@@ -2,6 +2,7 @@ package unit
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -189,17 +190,18 @@ var (
 // dockerCheckStageFlags is the closed set of arguments the stage build may
 // pass between "docker buildx build" and the context. Every other argument is
 // rejected, so a flag that skips the build (--check, --call, --print), changes
-// its input (--file, --build-arg, --platform, --secret) or adds an export can
+// its input (--file, another --build-arg, --platform, --secret) or adds an export can
 // not be introduced silently.
 var dockerCheckStageFlags = map[string]struct {
 	value, role string
 	inline      bool // also accepted as --flag=value
 }{
-	"--target":   {value: "$STAGE", role: "target"},
-	"--builder":  {value: "$BUILDER", role: "builder"},
-	"--output":   {value: "type=cacheonly", role: "output", inline: true},
-	"-o":         {value: "type=cacheonly", role: "output"},
-	"--progress": {value: "plain", inline: true},
+	"--target":    {value: "$STAGE", role: "target"},
+	"--builder":   {value: "$BUILDER", role: "builder"},
+	"--build-arg": {value: "TEST_SHARD=$SHARD", role: "shard"},
+	"--output":    {value: "type=cacheonly", role: "output", inline: true},
+	"-o":          {value: "type=cacheonly", role: "output"},
+	"--progress":  {value: "plain", inline: true},
 }
 
 func TestDockerCheckStagesBuildInCI(t *testing.T) {
@@ -298,7 +300,7 @@ func validateDockerCheckStagesJob(workflow map[string]any, dockerfileStages map[
 		return keysErr
 	}
 
-	// Step 2: one run step with STAGE and BUILDER env vars and a single buildx command.
+	// Step 2: one run step with STAGE, SHARD and BUILDER env vars and a single buildx command.
 	runStep := steps[2]
 	if usesVal, _ := runStep["uses"].(string); usesVal != "" {
 		return fmt.Errorf("step 2 must be a run step, not uses %q", usesVal)
@@ -316,7 +318,10 @@ func validateDockerCheckStagesJob(workflow map[string]any, dockerfileStages map[
 	if got, _ := env["BUILDER"].(string); got != "${{ steps.buildx.outputs.name }}" {
 		return fmt.Errorf("step 2 env.BUILDER is %q, want ${{ steps.buildx.outputs.name }}", got)
 	}
-	if keysErr := requireOnlyKeys(env, "step 2 env", "BUILDER", "STAGE"); keysErr != nil {
+	if got, _ := env["SHARD"].(string); got != "${{ matrix.shard }}" {
+		return fmt.Errorf("step 2 env.SHARD is %q, want ${{ matrix.shard }}", got)
+	}
+	if keysErr := requireOnlyKeys(env, "step 2 env", "BUILDER", "STAGE", "SHARD"); keysErr != nil {
 		return keysErr
 	}
 	run, ok := runStep["run"].(string)
@@ -351,21 +356,20 @@ func validateDockerCheckStagesMatrix(job map[string]any, dockerfileStages map[st
 		return fmt.Errorf("job docker-stages matrix: %w", err)
 	}
 
-	seen := make(map[string]bool, len(entries))
-	var stages []string
+	shards := make(map[string][]string)
 	for i, entry := range entries {
-		if keysErr := requireOnlyKeys(entry, fmt.Sprintf("matrix include entry %d", i), "stage", "runner"); keysErr != nil {
+		if keysErr := requireOnlyKeys(entry, fmt.Sprintf("matrix include entry %d", i), "stage", "shard", "runner"); keysErr != nil {
 			return keysErr
 		}
 		stage, _ := entry["stage"].(string)
 		if stage == "" {
 			return fmt.Errorf("matrix include entry %d missing stage", i)
 		}
-		if seen[stage] {
-			return fmt.Errorf("matrix include duplicates stage %q", stage)
+		shard, _ := entry["shard"].(string)
+		if slices.Contains(shards[stage], shard) {
+			return fmt.Errorf("matrix include duplicates stage %q shard %q", stage, shard)
 		}
-		seen[stage] = true
-		stages = append(stages, stage)
+		shards[stage] = append(shards[stage], shard)
 
 		runner, _ := entry["runner"].(string)
 		if !slices.Contains(dockerCheckStageRunners, runner) {
@@ -375,9 +379,14 @@ func validateDockerCheckStagesMatrix(job map[string]any, dockerfileStages map[st
 			return fmt.Errorf("matrix include stage %q does not exist in Dockerfile", stage)
 		}
 	}
-	slices.Sort(stages)
-	if !slices.Equal(stages, []string{"lint", "test"}) {
+	if stages := slices.Sorted(maps.Keys(shards)); !slices.Equal(stages, []string{"lint", "test"}) {
 		return fmt.Errorf("matrix include stages are %v, want [lint test]", stages)
+	}
+	if !slices.Equal(shards["lint"], []string{"1/1"}) {
+		return fmt.Errorf("matrix include stage lint has shards %v, want [1/1]", shards["lint"])
+	}
+	if err := completeShards(shards["test"]); err != nil {
+		return fmt.Errorf("matrix include stage test: %w", err)
 	}
 	return nil
 }
@@ -431,7 +440,7 @@ func validateDockerCheckStagesCommand(run string) error {
 	}
 
 	args := words[3 : len(words)-1]
-	var gotTarget, gotBuilder, gotOutput bool
+	var gotTarget, gotBuilder, gotShard, gotOutput bool
 	for i := 0; i < len(args); i++ {
 		name, value, hasValue := strings.Cut(args[i], "=")
 		if !strings.HasPrefix(name, "-") {
@@ -459,12 +468,17 @@ func validateDockerCheckStagesCommand(run string) error {
 			gotTarget = true
 		case "builder":
 			gotBuilder = true
+		case "shard":
+			gotShard = true
 		case "output":
 			gotOutput = true
 		}
 	}
 	if !gotTarget {
 		return fmt.Errorf("command missing --target $STAGE")
+	}
+	if !gotShard {
+		return fmt.Errorf("command missing --build-arg TEST_SHARD=$SHARD")
 	}
 	if !gotOutput {
 		return fmt.Errorf("command missing --output type=cacheonly")
@@ -595,8 +609,9 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 						"fail-fast": false,
 						"matrix": map[string]any{
 							"include": []any{
-								map[string]any{"stage": "test", "runner": "ubuntu-latest"},
-								map[string]any{"stage": "lint", "runner": "ubuntu-latest"},
+								map[string]any{"stage": "test", "shard": "1/2", "runner": "ubuntu-latest"},
+								map[string]any{"stage": "test", "shard": "2/2", "runner": "ubuntu-latest"},
+								map[string]any{"stage": "lint", "shard": "1/1", "runner": "ubuntu-latest"},
 							},
 						},
 					},
@@ -614,8 +629,9 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 							"env": map[string]any{
 								"BUILDER": "${{ steps.buildx.outputs.name }}",
 								"STAGE":   "${{ matrix.stage }}",
+								"SHARD":   "${{ matrix.shard }}",
 							},
-							"run": `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --progress plain .`,
+							"run": `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --progress plain .`,
 						},
 					},
 				},
@@ -633,17 +649,17 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 		job := wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)
 		job["timeout-minutes"] = 30
 		job["strategy"].(map[string]any)["matrix"].(map[string]any)["include"] = []any{
-			map[string]any{"stage": "lint", "runner": "ubuntu-latest"},
-			map[string]any{"stage": "test", "runner": "ubuntu-24.04-arm"},
+			map[string]any{"stage": "lint", "shard": "1/1", "runner": "ubuntu-latest"},
+			map[string]any{"stage": "test", "shard": "1/1", "runner": "ubuntu-24.04-arm"},
 		}
-		job["steps"].([]any)[2].(map[string]any)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output=type=cacheonly .`
+		job["steps"].([]any)[2].(map[string]any)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output=type=cacheonly .`
 		require.NoError(t, validateDockerCheckStagesJob(wf, stages))
 	})
 
 	for _, run := range []string{
-		`docker buildx build --builder "$BUILDER" --target "$STAGE" -o type=cacheonly .`,
-		`docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --progress=plain .`,
-		`docker buildx build --builder "$BUILDER" --target "$STAGE" --output=type=cacheonly .`,
+		`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" -o type=cacheonly .`,
+		`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --progress=plain .`,
+		`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output=type=cacheonly .`,
 	} {
 		t.Run("valid command "+run, func(t *testing.T) {
 			wf := baseWorkflow()
@@ -704,7 +720,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			mutate: func(wf map[string]any, st map[string]string) {
 				st["extra"] = ""
 				mat := wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["strategy"].(map[string]any)["matrix"].(map[string]any)
-				mat["include"] = append(mat["include"].([]any), map[string]any{"stage": "extra", "runner": "ubuntu-latest"})
+				mat["include"] = append(mat["include"].([]any), map[string]any{"stage": "extra", "shard": "1/1", "runner": "ubuntu-latest"})
 			},
 			wantErr: "want [lint test]",
 		},
@@ -713,11 +729,49 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			mutate: func(wf map[string]any, _ map[string]string) {
 				mat := wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["strategy"].(map[string]any)["matrix"].(map[string]any)
 				mat["include"] = []any{
-					map[string]any{"stage": "test", "runner": "ubuntu-latest"},
-					map[string]any{"stage": "test", "runner": "ubuntu-latest"},
+					map[string]any{"stage": "test", "shard": "1/2", "runner": "ubuntu-latest"},
+					map[string]any{"stage": "test", "shard": "1/2", "runner": "ubuntu-latest"},
 				}
 			},
 			wantErr: "duplicates stage",
+		},
+		{
+			name: "shard of the test stage missing",
+			mutate: func(wf map[string]any, _ map[string]string) {
+				mat := dockerStagesJob(wf)["strategy"].(map[string]any)["matrix"].(map[string]any)
+				mat["include"] = mat["include"].([]any)[1:]
+			},
+			wantErr: "shards are [2/2], want shards 1 to 1 once each",
+		},
+		{
+			name: "shards of the test stage with different counts",
+			mutate: func(wf map[string]any, _ map[string]string) {
+				mat := dockerStagesJob(wf)["strategy"].(map[string]any)["matrix"].(map[string]any)
+				mat["include"].([]any)[1].(map[string]any)["shard"] = "2/3"
+			},
+			wantErr: "want shards 1 to 2 once each",
+		},
+		{
+			name: "part of the lint stage",
+			mutate: func(wf map[string]any, _ map[string]string) {
+				mat := dockerStagesJob(wf)["strategy"].(map[string]any)["matrix"].(map[string]any)
+				mat["include"].([]any)[2].(map[string]any)["shard"] = "1/2"
+			},
+			wantErr: "want [1/1]",
+		},
+		{
+			name: "missing SHARD env",
+			mutate: func(wf map[string]any, _ map[string]string) {
+				delete(dockerStagesStep(wf, 2)["env"].(map[string]any), "SHARD")
+			},
+			wantErr: "env.SHARD",
+		},
+		{
+			name: "shard not passed to the build",
+			mutate: func(wf map[string]any, _ map[string]string) {
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly .`
+			},
+			wantErr: "missing --build-arg",
 		},
 		{
 			name: "unsupported runner",
@@ -759,7 +813,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "matrix expression interpolated directly in run",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`docker buildx build --builder "$BUILDER" --target "${{ matrix.stage }}" --output type=cacheonly .`
+					`docker buildx build --builder "$BUILDER" --target "${{ matrix.stage }}" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly .`
 			},
 			wantErr: "want $STAGE",
 		},
@@ -797,7 +851,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "cache-from flag in run",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`docker buildx build --builder "$BUILDER" --target "$STAGE" --cache-from type=gha --output type=cacheonly .`
+					`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --cache-from type=gha --output type=cacheonly .`
 			},
 			wantErr: "forbidden token",
 		},
@@ -805,7 +859,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "push flag in run",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --push .`
+					`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --push .`
 			},
 			wantErr: "forbidden token",
 		},
@@ -813,7 +867,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "load flag in run",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --load .`
+					`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --load .`
 			},
 			wantErr: "forbidden token",
 		},
@@ -821,7 +875,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "type=docker export in run",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=docker .`
+					`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=docker .`
 			},
 			wantErr: "forbidden token",
 		},
@@ -836,7 +890,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "multiple commands in run",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`echo ok && docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly .`
+					`echo ok && docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly .`
 			},
 			wantErr: "yields 2 commands",
 		},
@@ -844,7 +898,7 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 			name: "command does not end with dot",
 			mutate: func(wf map[string]any, _ map[string]string) {
 				wf["jobs"].(map[string]any)["docker-stages"].(map[string]any)["steps"].([]any)[2].(map[string]any)["run"] =
-					`docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly ./sub`
+					`docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly ./sub`
 			},
 			wantErr: "must end with '.'",
 		},
@@ -985,84 +1039,84 @@ func TestValidateDockerCheckStagesJob(t *testing.T) {
 		{
 			name: "target with equals",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target=lint --output type=cacheonly .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target=lint --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly .`
 			},
 			wantErr: "--target must be followed by $STAGE",
 		},
 		{
 			name: "check flag",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --check .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --check .`
 			},
 			wantErr: `unexpected argument "--check"`,
 		},
 		{
 			name: "call flag with equals",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --call=check .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --call=check .`
 			},
 			wantErr: `unexpected argument "--call=check"`,
 		},
 		{
 			name: "call flag with separate value",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --call outline .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --call outline .`
 			},
 			wantErr: `unexpected argument "--call"`,
 		},
 		{
 			name: "print flag",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --print .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --print .`
 			},
 			wantErr: `unexpected argument "--print"`,
 		},
 		{
 			name: "file flag",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly -f Dockerfile.other .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly -f Dockerfile.other .`
 			},
 			wantErr: `unexpected argument "-f"`,
 		},
 		{
 			name: "file flag with equals",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --file=Dockerfile.other .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --file=Dockerfile.other .`
 			},
 			wantErr: `unexpected argument "--file=Dockerfile.other"`,
 		},
 		{
 			name: "build-arg flag",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --build-arg X=1 .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --build-arg X=1 .`
 			},
-			wantErr: `unexpected argument "--build-arg"`,
+			wantErr: `--build-arg value is "X=1", want TEST_SHARD=$SHARD`,
 		},
 		{
 			name: "platform flag",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --platform linux/arm64 .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --platform linux/arm64 .`
 			},
 			wantErr: `unexpected argument "--platform"`,
 		},
 		{
 			name: "secret flag",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --secret id=x .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --secret id=x .`
 			},
 			wantErr: `unexpected argument "--secret"`,
 		},
 		{
 			name: "extra positional argument",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly extra .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly extra .`
 			},
 			wantErr: `unexpected argument "extra"`,
 		},
 		{
 			name: "progress value other than plain",
 			mutate: func(wf map[string]any, _ map[string]string) {
-				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --progress=tty .`
+				dockerStagesStep(wf, 2)["run"] = `docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --progress=tty .`
 			},
 			wantErr: `--progress value is "tty", want plain`,
 		},

@@ -127,18 +127,18 @@ func TestRootModuleGatesNameHiddenPackages(t *testing.T) {
 			match:       isGoBuildCommand,
 		},
 		{
-			name:        "docker test vet",
-			source:      "Dockerfile stage test",
+			name:        "docker lint vet",
+			source:      "Dockerfile stage lint",
 			commandDesc: "`go vet`",
-			commands:    dockerStageCommands("test"),
+			commands:    dockerStageCommands("lint"),
 			match:       isGoVetCommand,
 		},
 		{
 			name:        "docker test suite",
 			source:      "Dockerfile stage test",
-			commandDesc: "`go test -race`",
+			commandDesc: "test-shard.sh",
 			commands:    dockerStageCommands("test"),
-			match:       isGoTestRaceCommand,
+			match:       func(words []string) bool { return isTestShardCommand(words, "image") },
 		},
 		{
 			name:        "docker lint",

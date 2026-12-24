@@ -87,6 +87,14 @@ func modulePackages(t *testing.T, patterns ...string) []string {
 func TestShardsRunEveryPackageOnce(t *testing.T) {
 	jobs := moduleShardJobs(t)
 	require.Contains(t, jobs, "test")
+	matrix := dockerStagesJob(readWorkflowFile(t, "ci.yml"))["strategy"].(map[string]any)["matrix"].(map[string]any)
+	var image []string
+	for _, entry := range matrix["include"].([]any) {
+		if entry := entry.(map[string]any); entry["stage"] == "test" {
+			image = append(image, entry["shard"].(string))
+		}
+	}
+	all := []string{"./...", "./" + filepath.ToSlash(filepath.Dir(testShardScript)) + "/testreport"}
 
 	for _, tc := range []struct {
 		suite    string
@@ -94,7 +102,9 @@ func TestShardsRunEveryPackageOnce(t *testing.T) {
 		patterns []string
 		without  string // runs in the shards of the store tests
 	}{
-		{"race", slices.Collect(maps.Values(jobs)), []string{"./..."}, storePackage},
+		{"race", slices.Collect(maps.Values(jobs)), all[:1], storePackage},
+		{"image", image, all, ""},
+		{"image", []string{"1/1"}, all, ""},
 	} {
 		t.Run(fmt.Sprintf("%s in %d", tc.suite, len(tc.shards)), func(t *testing.T) {
 			require.NoError(t, completeShards(tc.shards))
@@ -137,6 +147,15 @@ go test -race -count=1 -parallel=4 -timeout=10m -json "${packages[@]}" |
   "$RUNNER_TEMP/testreport" -diagnostic-spill -module-cache "$MODULE_CACHE" -build-cache "$BUILD_CACHE" "${packages[@]}" >> "$GITHUB_STEP_SUMMARY"
 `, steps[index]["run"], id)
 	}
+
+	dockerfile, err := os.ReadFile("../../Dockerfile")
+	require.NoError(t, err)
+	require.Contains(t, string(dockerfile), `FROM base AS test
+ARG TEST_SHARD=1/1
+COPY . .
+RUN sh .github/scripts/test-shard.sh image "$TEST_SHARD" ./... ./.github/scripts/testreport > /tmp/packages
+RUN CGO_ENABLED=1 go test -short -count=1 -race $(cat /tmp/packages)
+`)
 }
 
 func TestShardsPlaceNewPackagesAndRefuseWrongCalls(t *testing.T) {
