@@ -23,15 +23,17 @@ func (e *textExtractor) Extract(ctx context.Context, r io.Reader) (string, error
 }
 
 // decodeText decodes UTF-8, or UTF-16 with a byte order mark, in one pass that
-// keeps at most contentLimit bytes of text. A source error, including a source
-// longer than sourceLimit, is reported before ErrContentTooLarge.
+// keeps at most contentLimit bytes of text. A byte that is not UTF-8 refuses the
+// file with an InvalidTextError, also when it is the first byte of a letter that the
+// file ends in; the first of that and ErrContentTooLarge in the file is reported. A
+// source error, including a source longer than sourceLimit, is reported before both.
 func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int) (string, error) {
 	src := &io.LimitedReader{R: contextReader{ctx: ctx, reader: r}, N: int64(sourceLimit) + 1}
 	d := textDecoder{limit: contentLimit}
 	buf := make([]byte, textBufferBytes)
 	pending := 0 // bytes at the start of buf that are not decoded yet
 	marked, eof := false, false
-	for !eof && !d.tooLarge {
+	for !eof && !d.tooLarge && d.err == nil {
 		n, err := src.Read(buf[pending:])
 		pending += n
 		eof = err == io.EOF
@@ -44,9 +46,12 @@ func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int)
 				continue
 			}
 			used = d.readMark(buf[:pending])
+			d.offset += int64(used)
 			marked = true
 		}
-		used += d.decode(buf[used:pending], eof)
+		decoded := d.decode(buf[used:pending], eof)
+		d.offset += int64(decoded)
+		used += decoded
 		pending = copy(buf, buf[used:pending])
 	}
 	if !eof {
@@ -56,6 +61,9 @@ func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int)
 	}
 	if src.N == 0 {
 		return "", fmt.Errorf("extractor: text: source exceeds maximum size of %d bytes", sourceLimit)
+	}
+	if d.err != nil {
+		return "", d.err
 	}
 	if d.tooLarge {
 		return "", ErrContentTooLarge
@@ -72,11 +80,12 @@ type textDecoder struct {
 	order    binary.ByteOrder // nil for UTF-8
 	out      []byte
 	limit    int
-	end      int  // length of out up to its last character that is not white space
-	high     rune // high surrogate that waits for its low surrogate, or 0
-	invalid  bool // the previous UTF-8 byte was invalid
-	full     bool // white space past the limit was left out
+	end      int   // length of out up to its last character that is not white space
+	high     rune  // high surrogate that waits for its low surrogate, or 0
+	offset   int64 // bytes of the source before the bytes that decode gets
+	full     bool  // white space past the limit was left out
 	tooLarge bool
+	err      *InvalidTextError
 }
 
 // readMark selects the encoding and returns the length of the byte order mark.
@@ -103,12 +112,11 @@ func (d *textDecoder) decode(p []byte, eof bool) int {
 	return d.decodeUTF8(p, eof)
 }
 
-// decodeUTF8 replaces each run of invalid bytes with one U+FFFD.
+// decodeUTF8 stops at the first byte that is not UTF-8 and records its position.
 func (d *textDecoder) decodeUTF8(p []byte, eof bool) int {
 	i := 0
-	for i < len(p) && !d.tooLarge {
+	for i < len(p) && !d.tooLarge && d.err == nil {
 		if c := p[i]; c < utf8.RuneSelf {
-			d.invalid = false
 			i++
 			if isASCIISpace(c) && (len(d.out) == 0 || d.full) {
 				for i < len(p) && isASCIISpace(p[i]) {
@@ -123,15 +131,11 @@ func (d *textDecoder) decodeUTF8(p []byte, eof bool) int {
 			break
 		}
 		r, size := utf8.DecodeRune(p[i:])
-		i += size
 		if r == utf8.RuneError && size == 1 {
-			if !d.invalid {
-				d.add(utf8.RuneError)
-			}
-			d.invalid = true
-			continue
+			d.err = &InvalidTextError{Offset: d.offset + int64(i)}
+			break
 		}
-		d.invalid = false
+		i += size
 		d.add(r)
 	}
 	return i

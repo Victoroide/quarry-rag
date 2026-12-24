@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -97,7 +98,7 @@ func TestUploadExtractionRefusalsNameTheCause(t *testing.T) {
 		name, file, message string
 	}{
 		{"an empty file", "", "file is empty"},
-		{"a text that is not UTF-8", notUTF8Text, unsupportedTypeMessage},
+		{"a text that is not UTF-8", notUTF8Text, notUTF8Message(3)},
 		{"a binary file", "\x89PNG\r\n\x1a\n\x00\x00", unsupportedTypeMessage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +107,35 @@ func TestUploadExtractionRefusalsNameTheCause(t *testing.T) {
 			}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
 				require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, rec.Body.String())
 				require.JSONEq(t, `{"error":"extraction","message":"`+tc.message+`","code":"unsupported_type"}`, rec.Body.String())
+				require.Empty(t, accepted)
+			})
+		})
+	}
+}
+
+func notUTF8Message(offset int) string {
+	return fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the file to UTF-8, or to UTF-16 with a byte order mark", offset)
+}
+
+func TestUploadOfTextThatIsNotUTF8NamesTheFirstWrongByte(t *testing.T) {
+	// Only the Latin-1 letter is wrong, far past the 8 KiB that detection reads.
+	for _, tc := range []struct {
+		name   string
+		file   string
+		offset int
+	}{
+		{"past the first 8 KiB", strings.Repeat("Strasse ", 2000) + "f\xfcr Stra\xdfe", 16001},
+		{"in a block of the decoder", strings.Repeat("x", 40000) + "\xe9", 40000},
+		{"in a file that a letter cut off", strings.Repeat("x", 9000) + "\xe4\xb8", 9000},
+		{"after a byte order mark", "\xef\xbb\xbf" + strings.Repeat("x", 9000) + "\xe9", 9003},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request {
+				return ownedUpload(t, true, []byte(tc.file))
+			}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, rec.Body.String())
+				require.JSONEq(t, `{"error":"extraction","message":"`+notUTF8Message(tc.offset)+`","code":"unsupported_type"}`, rec.Body.String())
+				require.NotContains(t, rec.Body.String(), "Strasse")
 				require.Empty(t, accepted)
 			})
 		})

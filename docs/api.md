@@ -248,10 +248,18 @@ Uploads are identified by content:
 - **PDF**: A file starting with a PDF header is a PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the file is not plain text or ends with the PDF end-of-file marker, so text can quote one; a PDF whose header is not at the first byte is identified but cannot be read and returns 422.
 - **DOCX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. DOC files must contain a WordDocument entry.
 - **Protected files**: A DOCX, XLSX or PPTX file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
-- **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM.
+- **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Decoding then checks the rest of the file.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 
-Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, replaces invalid encoding sequences, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
+Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX and DOC extraction uses an isolated process.
+
+A text file with a byte that is not valid UTF-8, at any position and also when the file ends inside a letter, returns 415 `unsupported_type` before anything is stored. The message gives the offset of the first such byte, counted from 0 at the start of the file with a byte order mark included, and never repeats text of the file.
+
+A letter of several bytes is valid wherever the reading of the file splits it. When the text is already too large before that byte, the answer is `too_large`. In BOM-marked UTF-16, an unpaired surrogate or an odd last byte is still read as U+FFFD.
+
+Convert such a file and upload it again, for example `iconv -f ISO-8859-1 -t UTF-8 page.txt > page-utf8.txt`, naming the file's own encoding after `-f`. Or save it as UTF-16 with a byte order mark.
+
+Before this check covered the whole file, a file whose first wrong byte lay past its first 8 KiB was accepted, and each wrong letter was stored as U+FFFD (`�`). To list the documents of that kind, run `SELECT id, file_name FROM documents WHERE file_type = 'text' AND position(chr(65533) IN content) > 0`. A document that really contains U+FFFD is listed too. Delete a damaged document with `DELETE /documents/{doc_id}` and upload the converted file.
 
 Outside the [mixed OCR](#mixed-pdf-ocr) and [layout](#pdf-layout-analysis) modes, plain-text PDF extraction (`PDF_LAYOUT_MODE=plain`) derives word and line breaks from text positions and does not reconstruct table structure or guarantee reading order in complex layouts. It includes the text of forms that a page draws and skips images, including inline images. A page that cannot be interpreted fails the whole upload with `unparseable`. Text in composite fonts without a Unicode map or a Unicode-based predefined encoding cannot be decoded and is left out; when that is all the text of a page, the server logs a warning with the number of such pages.
 
