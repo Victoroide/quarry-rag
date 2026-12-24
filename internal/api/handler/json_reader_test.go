@@ -40,8 +40,11 @@ func TestLongValuesAreNotKept(t *testing.T) {
 		for field := range target.Fields() {
 			name := jsonName(field)
 			limit, long := 300<<10+3*textLimits[name].bytes, small
-			if name == "metadata" {
+			switch name {
+			case "metadata":
 				limit = 3 << 20
+			case "history":
+				limit += 3 * maxRawHistoryBytes
 			}
 			if limit > 400<<10 {
 				long = large

@@ -53,6 +53,11 @@ type QueryRequest struct {
 	// request: every document must also be readable now. It is accepted only
 	// where the deployment enabled document sets.
 	DocumentSetID documentSetReference `json:"document_set_id,omitempty"`
+
+	// History holds the earlier turns of the conversation that Query continues.
+	// They only complete the question. They never change the scope of the search
+	// and are not evidence.
+	History conversationHistory `json:"history,omitempty"`
 }
 
 // ScoredChunkResponse is a single scored chunk in the query response.
@@ -115,6 +120,10 @@ type QueryResponse struct {
 	ScoredChunks     []ScoredChunkResponse `json:"scored_chunks"`
 	Citations        []CitationResponse    `json:"citations,omitzero"`
 	CitationCoverage *CitationCoverage     `json:"citation_coverage,omitempty"`
+	// SearchQuery is the question that was searched, and QueryRewrite says how
+	// it came about. Both are present only for a request with earlier turns.
+	SearchQuery  string                  `json:"search_query,omitempty"`
+	QueryRewrite pipeline.RewriteOutcome `json:"query_rewrite,omitempty"`
 }
 
 func citationResponses(citations []pipeline.Citation) []CitationResponse {
@@ -232,6 +241,10 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			writeJSONError(r.Context(), w, status, apiErr.Error, apiErr.Message)
 			return
 		}
+		if apiErr = validateHistory(&req, amb, cfg.QueryAnswerPolicy); apiErr != nil {
+			writeJSONError(r.Context(), w, http.StatusBadRequest, apiErr.Error, apiErr.Message)
+			return
+		}
 		if len(req.FilterMetadata) != 0 && refuseMetadataFilter(r.Context(), w, authz != nil, &subject, options.audit, ret, pool) {
 			return
 		}
@@ -302,6 +315,7 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 
 		qc := &pipeline.QueryContext{
 			OriginalQuery:        req.Query,
+			History:              req.History,
 			MaxChunks:            effectiveMaxChunks(req.MaxChunks, cfg.MaxChunksPerQuery),
 			RequestedMode:        req.Mode,
 			AnswerMode:           answerMode,
@@ -349,11 +363,11 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			qc.HostedVisibilityRefill = cfg.HostedVisibilityRefill && ret.SupportsVisibilityRefill()
 			qc.HostedVisibilityExtraRequests = cfg.HostedVisibilityExtraRequests
 		}
-		stages := []pipeline.QueryStage{
-			pipeline.NewDecomposeStage(),
-			routing,
-			retrieval,
+		var stages []pipeline.QueryStage
+		if len(qc.History) != 0 {
+			stages = append(stages, pipeline.NewRewriteStage(amb, cfg))
 		}
+		stages = append(stages, pipeline.NewDecomposeStage(), routing, retrieval)
 		if answerMode != domain.AnswerModeEvidence && options.reranker != nil {
 			stages = append(stages, pipeline.NewRerankStage(options.reranker, cfg.RerankTimeout))
 		}
@@ -397,9 +411,10 @@ func QueryHandler(ret *retriever.Retriever, amb *llm.Ambassador, cfg *config.Con
 			EarlyExit:        qc.EarlyExit,
 			FilterMatched:    metadata.found,
 			StageTimings:     qc.StageTimingsMS,
-			TokenUsage:       qc.TokenUsage,
+			TokenUsage:       qc.TotalTokenUsage(),
 			ScoredChunks:     scoredChunks,
 		}
+		resp.SearchQuery, resp.QueryRewrite = searchedQuestion(qc)
 		if req.IncludeCitations {
 			resp.Citations = citationResponses(qc.Citations)
 			resp.CitationCoverage = (*CitationCoverage)(qc.CitationCoverage)

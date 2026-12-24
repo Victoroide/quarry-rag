@@ -23,6 +23,9 @@ type QueryStreamContext struct {
 	ContextChunks int                   `json:"context_chunks"`
 	FilterMatched *bool                 `json:"filter_matched,omitempty"`
 	ScoredChunks  []ScoredChunkResponse `json:"scored_chunks"`
+	// SearchQuery and QueryRewrite have the meaning they have in QueryResponse.
+	SearchQuery  string                  `json:"search_query,omitempty"`
+	QueryRewrite pipeline.RewriteOutcome `json:"query_rewrite,omitempty"`
 }
 
 // QueryStreamDelta carries the next part of the streamed answer.
@@ -85,7 +88,9 @@ func newQueryStream(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	s := &queryStream{w: w, r: r, ctx: ctx, qc: qc}
 	qc.Stream = &pipeline.QueryStream{
 		Context: func(stageCtx context.Context) error {
-			return s.event(stageCtx, "context", QueryStreamContext{Mode: qc.RetrievalMode, ChunksUsed: len(qc.RetrievedChunks), ContextChunks: qc.ContextChunks, FilterMatched: s.filterMatched, ScoredChunks: queryScoredChunks(qc)})
+			selected := QueryStreamContext{Mode: qc.RetrievalMode, ChunksUsed: len(qc.RetrievedChunks), ContextChunks: qc.ContextChunks, FilterMatched: s.filterMatched, ScoredChunks: queryScoredChunks(qc)}
+			selected.SearchQuery, selected.QueryRewrite = searchedQuestion(qc)
+			return s.event(stageCtx, "context", selected)
 		},
 		Delta: func(stageCtx context.Context, text string) error {
 			return s.event(stageCtx, "delta", QueryStreamDelta{Text: text})
@@ -178,7 +183,7 @@ func (s *queryStream) finish(ctx context.Context, err error) {
 func (s *queryStream) done() error {
 	done := QueryStreamDone{
 		FinishReason:     s.qc.FinishReason,
-		TokenUsage:       s.qc.TokenUsage,
+		TokenUsage:       s.qc.TotalTokenUsage(),
 		ContextTokens:    s.qc.ContextTokens,
 		CountMethod:      s.qc.CountMethod,
 		ModelInputTokens: s.qc.ModelInputTokens,

@@ -112,7 +112,7 @@ func (c *Client) startCall(ctx context.Context, modelID string) (context.Context
 	case c.primaryModelID:
 		model = metrics.ModelPrimary
 	}
-	return metrics.StartModelCall(ctx, metrics.PurposeAnswer, model)
+	return metrics.StartModelCall(ctx, callPurpose(ctx), model)
 }
 
 // countTokens passes the reported usage to the metrics of the call.

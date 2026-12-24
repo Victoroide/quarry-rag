@@ -396,7 +396,7 @@ Before each reranker or synthesis request, each JSON release, and each `context`
 
 Each outcome uses a fixed message with no identifier or count. A failure cancels upstream work and sends nothing from the rejected disclosure. The decision for a send is bounded by its immediately preceding check. A read that was authorized at dispatch can still be in flight when a grant changes, so a revocation stops the next disclosure, not one already delivered or a request already accepted by a model provider.
 
-Evidence-only queries never call a reranker or model. Responses set `Cache-Control: private, no-store`, the service keeps no shared retrieval, answer, or preview cache, and the Go client and stdio tools return only what the response carries.
+Evidence-only queries never call a reranker, and call the answer model only to complete a [follow-up question](api.md#follow-up-questions). Responses set `Cache-Control: private, no-store`, the service keeps no shared retrieval, answer, or preview cache, and the Go client and stdio tools return only what the response carries.
 
 ### Residual channels
 

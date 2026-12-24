@@ -26,6 +26,7 @@ const (
 	StageChunk              StageID = "chunk"
 	StageEmbed              StageID = "embed"
 	StagePersist            StageID = "persist"
+	StageQuestionRewriting  StageID = "question_rewriting"
 	StageQueryDecomposition StageID = "query_decomposition"
 	StageRetrievalRouting   StageID = "retrieval_routing"
 	StageRetrieval          StageID = "retrieval"
@@ -185,6 +186,14 @@ type QueryContext struct {
 
 	// Collection restricts routing, retrieval and visibility to one label; empty is unrestricted.
 	Collection string
+
+	// History holds the earlier turns that the rewriting stage may use.
+	History []Turn
+
+	// Populated by rewriting stage.
+	Rewrite          RewriteOutcome
+	completeQuestion string
+	rewriteUsage     domain.TokenUsage
 }
 
 // Stage is the interface for a single ingestion pipeline stage.
@@ -284,6 +293,8 @@ func RunRetrievalPipeline(ctx context.Context, qc *QueryContext, stages []QueryS
 
 func querySpanName(id StageID) string {
 	switch id {
+	case StageQuestionRewriting:
+		return "query.rewrite"
 	case StageQueryDecomposition:
 		return "query.decompose"
 	case StageRetrievalRouting:
@@ -319,11 +330,18 @@ func setQueryAttributes(ctx context.Context, span trace.Span, id StageID, qc *Qu
 	if retriever.ValidRouteReason(qc.RouteReason) {
 		span.SetAttributes(attribute.String("quarry.routing.reason", string(qc.RouteReason)))
 	}
+	if qc.Rewrite != "" {
+		span.SetAttributes(attribute.String("quarry.query.rewrite", string(qc.Rewrite)))
+	}
 	if !tracing.ContentCapture(ctx) {
 		span.SetAttributes(attribute.Int("quarry.query.bytes", len(qc.OriginalQuery)), attribute.String("quarry.query.digest", queryDigest(qc.OriginalQuery)))
 		return
 	}
 	switch id {
+	case StageQuestionRewriting:
+		input, _ := json.Marshal(map[string]string{"question": qc.OriginalQuery})
+		output, _ := json.Marshal(map[string]string{"question": qc.SearchQuestion()})
+		span.SetAttributes(attribute.String("input.value", string(input)), attribute.String("output.value", string(output)))
 	case StageRetrieval:
 		for i, result := range qc.RetrievedChunks {
 			text := []rune(result.Chunk.Text)

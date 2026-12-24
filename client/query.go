@@ -43,6 +43,18 @@ func (c *MetadataCondition) UnmarshalJSON(data []byte) error {
 	return decoder.Decode((*condition)(c))
 }
 
+// Roles of a Turn.
+const (
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+)
+
+// Turn is an earlier question or answer of a conversation.
+type Turn struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
 // QueryRequest selects the question, retrieval mode and authorized document scope.
 // A nil allowlist is unrestricted; a non-nil empty allowlist denies all documents.
 // DocumentSetID names a document set owned by the authenticated subject, which
@@ -55,6 +67,11 @@ func (c *MetadataCondition) UnmarshalJSON(data []byte) error {
 // has matches nothing, so check QueryResponse.FilterMatched. An older server
 // refuses the field with a validation error. With Pinecone and in offline mode,
 // a filter that matches too many documents gets the code "scope_too_large".
+// History holds up to 10 earlier turns of the conversation that Query continues,
+// oldest first, with at most 8,000 bytes of text together. The service then asks its
+// answer model once for a complete question and searches that one. Turns never change
+// the scope and are not evidence. An empty list sends nothing. An older server
+// refuses the field with a validation error.
 type QueryRequest struct {
 	Query            string     `json:"query"`
 	Mode             string     `json:"mode,omitempty"`
@@ -73,6 +90,8 @@ type QueryRequest struct {
 	FilterMetadata []MetadataCondition `json:"filter_metadata,omitempty"`
 
 	DocumentSetID string `json:"document_set_id,omitempty"`
+
+	History []Turn `json:"history,omitempty"`
 }
 
 // MarshalJSON preserves an explicitly empty authorization scope and an empty
@@ -154,7 +173,21 @@ type CitationCoverage struct {
 	CitedSentences int `json:"cited_sentences"`
 }
 
-// TokenUsage reports synthesis usage.
+// QueryRewrite reports whether the question was completed with earlier turns.
+type QueryRewrite string
+
+// Outcomes of completing a question. After QueryRewriteFailed or
+// QueryRewriteTimeout the service searched the question as asked. After
+// QueryRewriteSkipped it called no model, because the scope holds no document.
+const (
+	QueryRewriteCompleted QueryRewrite = "completed"
+	QueryRewriteFailed    QueryRewrite = "failed"
+	QueryRewriteTimeout   QueryRewrite = "timeout"
+	QueryRewriteSkipped   QueryRewrite = "skipped"
+)
+
+// TokenUsage reports the tokens of the answer and, for a request with History, of
+// the call that completed the question.
 type TokenUsage struct {
 	InputTokens  int32 `json:"input_tokens"`
 	OutputTokens int32 `json:"output_tokens"`
@@ -165,6 +198,8 @@ type TokenUsage struct {
 // FilterMatched is set only for a request with FilterMetadata. It is false when
 // no document in scope satisfies the conditions, for example because of a
 // misspelled key, and true when at least one does.
+// SearchQuery, the question that was searched, and QueryRewrite are set only for
+// a request with History.
 type QueryResponse struct {
 	FinishReason     string                `json:"finish_reason,omitempty"`
 	Answer           string                `json:"answer"`
@@ -181,6 +216,8 @@ type QueryResponse struct {
 	ScoredChunks     []ScoredChunkResponse `json:"scored_chunks"`
 	Citations        []CitationResponse    `json:"citations,omitzero"`
 	CitationCoverage *CitationCoverage     `json:"citation_coverage,omitempty"`
+	SearchQuery      string                `json:"search_query,omitempty"`
+	QueryRewrite     QueryRewrite          `json:"query_rewrite,omitempty"`
 }
 
 // RequestOption configures an individual HTTP request.

@@ -20,6 +20,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/api/handler"
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
@@ -185,6 +186,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"IngestResponse":         reflect.TypeFor[handler.IngestResponse](),
 		"QueryRequest":           reflect.TypeFor[handler.QueryRequest](),
 		"MetadataCondition":      reflect.TypeFor[domain.MetadataCondition](),
+		"Turn":                   reflect.TypeFor[pipeline.Turn](),
 		"QueryResponse":          reflect.TypeFor[handler.QueryResponse](),
 		"ScoredChunkResponse":    reflect.TypeFor[handler.ScoredChunkResponse](),
 		"QueryStreamContext":     reflect.TypeFor[handler.QueryStreamContext](),

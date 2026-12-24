@@ -19,7 +19,9 @@ import (
 )
 
 type synthesisPromptBuilder struct {
-	question         string
+	question string
+	// completeQuestion is empty unless earlier turns added something to question.
+	completeQuestion string
 	includeCitations bool
 	boundary         string
 	guardrail        bool
@@ -30,6 +32,11 @@ type synthesisPromptBuilder struct {
 
 func (b synthesisPromptBuilder) build(chunks []domain.ScoredChunk) (req llm.Request, system, prompt string) {
 	system, parts := buildSynthesisPrompt(b.question, chunks, b.boundary)
+	if b.completeQuestion != "" {
+		note, block := completeQuestionPrompt(b.completeQuestion, b.boundary)
+		system += "\n" + note
+		parts[0] += block
+	}
 	if b.includeCitations {
 		system += "\n" + synthesisCitationInstruction
 	}
