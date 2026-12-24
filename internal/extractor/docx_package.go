@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -19,6 +20,7 @@ const (
 	docxDefaultMainPart       = "word/document.xml"
 	docxPackageRelationships  = "_rels/.rels"
 	maxDOCXRelationshipsBytes = 1 << 20
+	maxDOCXPartListBytes      = 1 << 20
 	maxDOCXXMLWorkBytes       = 3*maxDocumentXMLBytes + 2*maxDOCXRelationshipsBytes
 )
 
@@ -34,9 +36,35 @@ type docxPackage struct {
 	withoutNumbers bool
 }
 
-// openDOCXPackage reads the list of parts of a package.
+var errDOCXPartList = errors.New("list of package parts exceeds the size limit")
+
+// docxSource is a package of which at most maxDOCXPartListBytes are read until it is open.
+type docxSource struct {
+	data *bytes.Reader
+	open bool
+	read int
+}
+
+func (s *docxSource) ReadAt(p []byte, off int64) (int, error) {
+	if !s.open {
+		if len(p) > maxDOCXPartListBytes-s.read {
+			return 0, errDOCXPartList
+		}
+		s.read += len(p)
+	}
+	return s.data.ReadAt(p, off)
+}
+
+// openDOCXPackage reads the list of parts of a package. The number of parts that a
+// package states can differ from its list, so the limit is on the bytes of the list.
 func openDOCXPackage(data []byte) (*zip.Reader, error) {
-	return zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	source := &docxSource{data: bytes.NewReader(data)}
+	zr, err := zip.NewReader(source, int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	source.open = true
+	return zr, nil
 }
 
 func newDOCXPackage(zr *zip.Reader) *docxPackage {
