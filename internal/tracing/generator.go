@@ -2,7 +2,6 @@ package tracing
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/llm"
@@ -83,26 +82,21 @@ func (g *generator) call(ctx context.Context, r llm.Request, stream bool, call f
 	}
 	attrs = append(attrs, attribute.Int("gen_ai.request.max_tokens", maxTokens))
 	if stream {
-		attrs = append(attrs, attribute.Bool("gen_ai.request.streaming", true))
+		attrs = append(attrs, streamAttributes()...)
 	}
 	ctx, span := start(ctx, "chat "+r.Model, "llm", trace.SpanKindClient, attrs...)
 	defer span.End()
 	capture := span.IsRecording() && ContentCapture(ctx)
 	if capture {
-		index := 0
-		if r.System != "" {
-			span.SetAttributes(attribute.String("gen_ai.prompt.0.role", "system"), attribute.String("gen_ai.prompt.0.content", r.System))
-			index++
-		}
+		chat := make([]chatMessage, 0, len(r.Messages))
 		for _, message := range r.Messages {
 			var text strings.Builder
 			for _, block := range message.Content {
 				text.WriteString(block.Text)
 			}
-			prefix := fmt.Sprintf("gen_ai.prompt.%d.", index)
-			span.SetAttributes(attribute.String(prefix+"role", message.Role), attribute.String(prefix+"content", text.String()))
-			index++
+			chat = append(chat, chatMessage{message.Role, text.String()})
 		}
+		span.SetAttributes(promptAttributes(r.System, chat)...)
 	}
 	out, err := call(ctx)
 	RecordError(ctx, span, err)
@@ -113,7 +107,7 @@ func (g *generator) call(ctx context.Context, r llm.Request, stream bool, call f
 			span.SetAttributes(attribute.Int64("gen_ai.usage.input_tokens", input), attribute.Int64("gen_ai.usage.prompt_tokens", input), attribute.Int64("gen_ai.usage.output_tokens", output), attribute.Int64("gen_ai.usage.completion_tokens", output))
 		}
 		if capture {
-			span.SetAttributes(attribute.String("gen_ai.completion.0.role", "assistant"), attribute.String("gen_ai.completion.0.content", out.Text))
+			span.SetAttributes(completionAttributes(out.Text)...)
 		}
 	}
 	return out, err

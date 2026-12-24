@@ -2,7 +2,9 @@ package tracing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -64,4 +66,63 @@ func modelAttributes(provider, model, operation string) []attribute.KeyValue {
 		attribute.String("gen_ai.provider.name", provider),
 		attribute.String("gen_ai.request.model", model),
 	}
+}
+
+// streamAttributes marks a streamed chat call. The older name stays for the
+// readers that know only it.
+func streamAttributes() []attribute.KeyValue {
+	return []attribute.KeyValue{
+		attribute.Bool("gen_ai.request.stream", true),
+		attribute.Bool("gen_ai.request.streaming", true),
+	}
+}
+
+// chatMessage is the text of one message of a chat request.
+type chatMessage struct{ role, text string }
+
+type textPart struct {
+	Type    string `json:"type"`
+	Content string `json:"content"`
+}
+
+type structuredMessage struct {
+	Role  string     `json:"role"`
+	Parts []textPart `json:"parts"`
+}
+
+// jsonAttribute returns the value of a content attribute as the JSON text that
+// backends read. A value that cannot be encoded is left out.
+func jsonAttribute(key string, value any) []attribute.KeyValue {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return []attribute.KeyValue{attribute.String(key, string(raw))}
+}
+
+// promptAttributes records the text sent to a model, which only a caller that
+// enabled content capture may do. The indexed names are the older form; the
+// instructions and the messages follow the current OpenTelemetry convention.
+func promptAttributes(system string, messages []chatMessage) []attribute.KeyValue {
+	attrs := make([]attribute.KeyValue, 0, 2*len(messages)+4)
+	index := 0
+	if system != "" {
+		attrs = append(attrs, attribute.String("gen_ai.prompt.0.role", "system"), attribute.String("gen_ai.prompt.0.content", system))
+		attrs = append(attrs, jsonAttribute("gen_ai.system_instructions", []textPart{{"text", system}})...)
+		index++
+	}
+	input := make([]structuredMessage, 0, len(messages))
+	for _, message := range messages {
+		prefix := fmt.Sprintf("gen_ai.prompt.%d.", index)
+		attrs = append(attrs, attribute.String(prefix+"role", message.role), attribute.String(prefix+"content", message.text))
+		input = append(input, structuredMessage{message.role, []textPart{{"text", message.text}}})
+		index++
+	}
+	return append(attrs, jsonAttribute("gen_ai.input.messages", input)...)
+}
+
+// completionAttributes records the answer of a model under the same rule.
+func completionAttributes(text string) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{attribute.String("gen_ai.completion.0.role", "assistant"), attribute.String("gen_ai.completion.0.content", text)}
+	return append(attrs, jsonAttribute("gen_ai.output.messages", []structuredMessage{{"assistant", []textPart{{"text", text}}}})...)
 }
