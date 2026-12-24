@@ -430,6 +430,7 @@ Request fields:
 | `document_set_id` | string | no | UUID of an immutable, expiring [document set](#document-sets) owned by the subject; requires `DOCUMENT_SETS_ENABLED=true` under `AUTHZ_MODE=grants` |
 | `filter_doc_type` | string | no | Restricts vector retrieval to chunks matching the given `doc_type`, using the label normalization and limits above |
 | `filter_metadata` | array of objects | no | 1 to 8 conditions that the stored metadata of a document must satisfy; not access control. See [metadata filters](#metadata-filters) |
+| `history` | array of objects | no | Up to 10 earlier turns of the conversation that the question continues. See [follow-up questions](#follow-up-questions) |
 | `include_citations` | bool | no | Request numbered inline citations, lexical checks, and [semantic assessment](#citation-support) where enabled. Defaults to false |
 | `include_file_name` | bool | no | Returns the stored `file_name` of each [scored chunk](#scored-chunks)'s document. Defaults to false |
 | `max_chunks` | int | no | Requested chunks to retrieve (0 to 100), capped by [`MAX_CHUNKS_PER_QUERY`](configuration.md#environment-variables). Omitted or zero uses that configured maximum |
@@ -461,9 +462,11 @@ Response fields (200 OK):
 | `finish_reason` | string | Completion reason when available: `stop`, `max_tokens`, `filtered`, `context_exceeded`, `no_evidence`, or `evidence_only` |
 | `mode` | string | Retrieval mode executed: `"LOCAL"` or `"GLOBAL"`; automatic routing reflects only authorized, visible candidate documents |
 | `model_input_tokens` | int | Counted input tokens for the complete serialized model request under strict input budgeting (optional; omitted in legacy mode) |
+| `query_rewrite` | string | Only with `history`: whether the question was [completed with earlier turns](#follow-up-questions) |
 | `scored_chunks` | array | Retrieved chunks by reranking relevance when available; otherwise by vector similarity, routed document first under `LOCAL`. Selected excerpts in evidence mode |
+| `search_query` | string | Only with `history`: the question that was searched |
 | `stage_timings_ms` | map[string]int64 | Execution timings for pipeline stages in milliseconds (optional) |
-| `token_usage` | object | LLM token usage metrics (`input_tokens`, `output_tokens`, `total_tokens`) |
+| `token_usage` | object | Tokens of the answer model: `input_tokens`, `output_tokens` and `total_tokens`; with `history`, for both of its calls together |
 
 Each `citations` entry contains:
 
@@ -602,6 +605,43 @@ Each search then sends Pinecone one request for up to 10,000 matching documents 
 
 Above about 1 KB, PostgreSQL keeps no statistics of the metadata and usually stores it apart from the record. For a list of several values it has no statistics at any length. It then usually ranks every matching chunk without the vector index, which finds every hit but takes longer the more chunks match. Sixteen searches at the same time took three to eight times as long as one. Metadata that you filter by is best kept short.
 
+#### Follow-up questions
+
+A question such as "And what does it cost?" can only be searched together with the turns before it. Send these turns in `history`, oldest first:
+
+```json
+{
+  "query": "And what does it cost?",
+  "history": [
+    {"role": "user", "text": "What does the Basic plan include?"},
+    {"role": "assistant", "text": "Five projects and support by e-mail."}
+  ]
+}
+```
+
+The service asks the answer model once for one complete question, such as "What does the Basic plan cost?". This question is embedded, routed, searched and reranked. The answer model then gets the original question, the complete one and the excerpts.
+
+- **Limits**: At most 10 turns with 8,000 bytes of text together. A turn has exactly `role` (`user` or `assistant`) and `text`, which is not blank. A refusal names the position of the turn and never repeats its text.
+- **First question**: Without `history`, or with `null` or an empty list, nothing is rewritten and the response has none of the fields below.
+- **Scope**: It comes only from the other fields of the request. No text in a turn changes the collection, the filters, the allowed documents, the document set or the grants.
+- **Evidence**: Earlier turns are not evidence. The prompt for the answer does not contain them, so an answer cannot cite them. It does contain the complete question, which a model wrote from them.
+- **Untrusted text**: A turn can mislead the model that writes the complete question. At worst, the service searches for something else in the same scope, and a false statement or an instruction of up to 2,000 bytes reaches the answer model, marked as untrusted. Nothing checks that `search_query` is a question or has the meaning of the original. Show it as escaped plain text.
+- **Cost**: One short model call for each question, with at most 128 tokens of output, also in evidence mode. `token_usage` includes it, and the [metrics](configuration.md#metrics) count it under its own purpose.
+- **Privacy**: The service sends the turns to the answer model and stores none. They are in no log line and no metric, and in traces only when [content capture](configuration.md#tracing) is on.
+
+The response has `search_query`, the question that was searched, and `query_rewrite`:
+
+| `query_rewrite` | Meaning |
+|---|---|
+| `completed` | The text that the model returned was searched. It can equal the question as asked |
+| `failed` | The model call failed, or its reply was empty, incomplete or too long. The question was searched as asked |
+| `timeout` | The model call reached its [time limit](configuration.md#environment-variables). The question was searched as asked |
+| `skipped` | The scope of the request holds no document, so no model was called and nothing was searched |
+
+A model that spends its output on reasoning can reach the limit of 128 tokens before it writes the question. `query_rewrite` is then `failed` each time: turn reasoning off for this model, or send complete questions. The same happens to a question that is itself longer than this limit, which is about 500 characters of English.
+
+A service with `QUERY_ANSWER_POLICY=evidence_only` uses no answer model and answers 400 to a request with turns.
+
 #### Reranking and visibility
 
 A transient similarity-probe failure selects GLOBAL retrieval in automatic mode instead of failing the query; embedding or subsequent retrieval failures use the error mapping below.
@@ -698,9 +738,9 @@ Layout fields are optional and are omitted individually when absent or empty. Fo
 
 Set `answer_mode: "evidence"` to return selected excerpts. The service uses generated answers when the field is omitted under `QUERY_ANSWER_POLICY=both`. Under `QUERY_ANSWER_POLICY=evidence_only`, omission selects evidence and an explicit request for `generated` returns HTTP 403 `forbidden`. `include_citations: true` requires generated answers and returns HTTP 400 in evidence mode.
 
-Evidence mode uses the same retrieval scope, relevance floor and adaptive context selection as generated answers. It embeds the question without calling an external reranker, answer model or citation checker. Selected excerpts preserve retrieval order under `ranked`, while under `diverse` the selected excerpts and therefore evidence-mode `scored_chunks` follow selection order. Hosted vector search receives the embedding and scope filters. Deployments that export trace contents apply their existing egress policy.
+Evidence mode uses the same retrieval scope, relevance floor and adaptive context selection as generated answers. It embeds the question without calling an external reranker, answer model or citation checker; only a request with [earlier turns](#follow-up-questions) calls the answer model, to complete the question. Selected excerpts preserve retrieval order under `ranked`, while under `diverse` the selected excerpts and therefore evidence-mode `scored_chunks` follow selection order. Hosted vector search receives the embedding and scope filters. Deployments that export trace contents apply their existing egress policy.
 
-With selected evidence, `scored_chunks` lists only the selected excerpts using the [scored chunk fields](#scored-chunks). `chunks_used` counts the candidates that passed filtering, and `context_chunks` counts the returned excerpts. Synthesis usage is zero and citations are omitted. Excerpts can contain misleading claims, markup, links or instructions. Render them as escaped plain text and treat them as untrusted data when passing them to downstream models.
+With selected evidence, `scored_chunks` lists only the selected excerpts using the [scored chunk fields](#scored-chunks). `chunks_used` counts the candidates that passed filtering, and `context_chunks` counts the returned excerpts. No answer is generated, so it uses no tokens, and citations are omitted. Excerpts can contain misleading claims, markup, links or instructions. Render them as escaped plain text and treat them as untrusted data when passing them to downstream models.
 
 Before sending JSON or each successful SSE frame, the service rechecks the retrieval and routing candidates, their document categories and requested file names. It recomputes routes that used document previews from the same PostgreSQL snapshot as the release check. A scope change detected before the response starts returns a pipeline error. After streaming starts, the service terminates the stream with an error. Previously delivered evidence remains with the recipient. With no evidence after filtering, both modes use the same localized response above.
 
@@ -716,7 +756,7 @@ The first text is sent at once. Text that arrives less than 50 ms after the last
 
 | Event | Payload | When |
 |---|---|---|
-| `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks`, and `filter_matched` with `filter_metadata` | Once, after evidence filtering and excerpt selection |
+| `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks`; `filter_matched` with a filter; `search_query` and `query_rewrite` with `history` | Once, after evidence filtering and excerpt selection |
 | `delta` | `{"text":"..."}` | Incremental answer text, one or more pieces from the model; concatenate `text` values in order |
 | `done` | `finish_reason`, `token_usage`, `context_tokens`, `stage_timings_ms`, plus optional fields listed below | Successful completion with timings for the completed stages |
 | `error` | `{"error":"...","message":"..."}` | Failure after the first frame; categories and messages follow the table below, without `Retry-After` |
@@ -777,7 +817,7 @@ The [Go client](mcp.md#go-client) reads this stream with `QueryStream`.
 
 Exact messages, `Retry-After` headers and additional status details:
 
-- `400` `validation`: Covers invalid query, retrieval mode, answer mode, chunk limit, type or collection filter, or JSON body; a citation request in evidence mode; a [metadata condition](#metadata-filters), whose message names its position and never its key or value; and a `document_set_id` that is null, not a UUID or sent where document sets are not enabled.
+- `400` `validation`: Covers invalid query, retrieval mode, answer mode, chunk limit, type or collection filter, or JSON body; a citation request in evidence mode; a [metadata condition](#metadata-filters), whose message names its position and never its key or value; an [earlier turn](#follow-up-questions) that is refused, or turns without an answer model; and a `document_set_id` that is null, not a UUID or sent where document sets are not enabled.
 - `400` `embedding_input_too_long`: Returns `query exceeds the embedding input profile limit`.
 - `404` `not_found`: Returns `document set not found`.
 - `413` `input_too_large`: Returns `synthesis input exceeds model context budget` when strict counting establishes that the base input or smallest excerpt exceeds the model context window after reserving output tokens.

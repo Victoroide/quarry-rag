@@ -27,11 +27,25 @@ func (f *FakeConverser) Converse(_ context.Context, messages []brtypes.Message) 
 }
 
 // ConverseWithModelAndSystem satisfies ModelConverser.
-func (f *FakeConverser) ConverseWithModelAndSystem(_ context.Context, _, _ string, messages []brtypes.Message, _ float32, _ int) (*bedrockruntime.ConverseOutput, error) {
+func (f *FakeConverser) ConverseWithModelAndSystem(ctx context.Context, _, _ string, messages []brtypes.Message, _ float32, _ int) (*bedrockruntime.ConverseOutput, error) {
+	if isRewriting(ctx) {
+		return f.repeatQuestion(messages), nil
+	}
 	return f.synthesize(messages), nil
 }
 
-func (f *FakeConverser) synthesize(messages []brtypes.Message) *bedrockruntime.ConverseOutput {
+// repeatQuestion answers a rewriting call with the question unchanged.
+func (f *FakeConverser) repeatQuestion(messages []brtypes.Message) *bedrockruntime.ConverseOutput {
+	prompt := joinText(messages)
+	const opening = "<question>"
+	_, question, _ := strings.Cut(prompt[max(0, strings.LastIndex(prompt, opening)):], opening)
+	question, _, _ = strings.Cut(question, "</question>")
+	out := fakeOutput(question, prompt)
+	out.StopReason = brtypes.StopReasonEndTurn
+	return out
+}
+
+func joinText(messages []brtypes.Message) string {
 	var user strings.Builder
 	for _, m := range messages {
 		for _, b := range m.Content {
@@ -41,15 +55,21 @@ func (f *FakeConverser) synthesize(messages []brtypes.Message) *bedrockruntime.C
 			}
 		}
 	}
-	prompt := user.String()
+	return user.String()
+}
+
+func (f *FakeConverser) synthesize(messages []brtypes.Message) *bedrockruntime.ConverseOutput {
+	prompt := joinText(messages)
 	answer := fmt.Sprintf(
 		"[FAKE MODE]\n\n%s",
 		groundedSummary(prompt),
 	)
-	in := fakeTokenCount(prompt)
-	out := fakeTokenCount(answer)
 	slog.Debug("offline synthesis completed", "answer_bytes", len(answer))
+	return fakeOutput(answer, prompt)
+}
 
+func fakeOutput(answer, prompt string) *bedrockruntime.ConverseOutput {
+	in, out := fakeTokenCount(prompt), fakeTokenCount(answer)
 	return &bedrockruntime.ConverseOutput{
 		Output: &brtypes.ConverseOutputMemberMessage{
 			Value: brtypes.Message{

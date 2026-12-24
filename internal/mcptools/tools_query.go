@@ -97,6 +97,16 @@ func describeMetadataFilter(filter *jsonschema.Schema) {
 	value.Description = "A string, a number or a boolean; for in, a list of 1 to 20 of them."
 }
 
+// request leaves out the earlier turns that the service accepts, because a model
+// that calls the tool can write a complete question itself.
+func (q queryInput) request() client.QueryRequest {
+	return client.QueryRequest{
+		Query: q.Query, Mode: q.Mode, AnswerMode: q.AnswerMode, FilterDocType: q.FilterDocType, MaxChunks: q.MaxChunks,
+		IncludeCitations: q.IncludeCitations, PreserveCode: q.PreserveCode, IncludeFileName: q.IncludeFileName,
+		AllowedDocumentIDs: q.AllowedDocumentIDs, Collection: q.Collection, FilterMetadata: q.FilterMetadata, DocumentSetID: q.DocumentSetID,
+	}
+}
+
 func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers integerArgumentNames) error {
 	schema, err := querySchema()
 	if err != nil {
@@ -104,7 +114,7 @@ func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers
 	}
 	integers.record("quarry_query", schema)
 	mcp.AddTool(s, &mcp.Tool{Name: "quarry_query", Description: "Answer a question or retrieve evidence from indexed documents", Annotations: readAnnotations(), InputSchema: schema}, func(ctx context.Context, _ *mcp.CallToolRequest, input queryInput) (*mcp.CallToolResult, queryOutput, error) {
-		response, err := api.Query(ctx, client.QueryRequest(input))
+		response, err := api.Query(ctx, input.request())
 		if err != nil {
 			return nil, queryOutput{}, errors.New(toolErrorMessage(err, token))
 		}

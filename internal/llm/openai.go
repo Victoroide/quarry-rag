@@ -211,7 +211,7 @@ func (c *OpenAIClient) CountRequestInput(ctx context.Context, r Request) (CountR
 
 // Generate returns one completion and its usage, without transport retries.
 func (c *OpenAIClient) Generate(ctx context.Context, r Request) (_ *Response, callErr error) {
-	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeAnswer, metrics.ModelConfigured)
+	ctx, call := metrics.StartModelCall(ctx, callPurpose(ctx), metrics.ModelConfigured)
 	defer func() { call.End(ctx, callErr) }()
 	request, err := c.request(r, false)
 	if err != nil {
@@ -242,7 +242,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 	if delta == nil {
 		return nil, errors.New("openai: stream callback is required")
 	}
-	ctx, call := metrics.StartModelCall(ctx, metrics.PurposeAnswer, metrics.ModelConfigured)
+	ctx, call := metrics.StartModelCall(ctx, callPurpose(ctx), metrics.ModelConfigured)
 	defer func() { call.End(ctx, callErr) }()
 	delta = call.Delta(delta)
 	request, err := c.request(r, true)

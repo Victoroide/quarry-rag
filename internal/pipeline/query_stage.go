@@ -48,10 +48,11 @@ func hasMultiNeedSignal(query string) bool { return multiNeedPattern.MatchString
 // Run sets the sub-query count from surface cues without external calls.
 func (s *DecomposeStage) Run(ctx context.Context, qc *QueryContext) error {
 	slog.DebugContext(ctx, "decompose_stage", "query_bytes", len(qc.OriginalQuery), "query_digest", queryDigest(qc.OriginalQuery))
-	if hasMultiNeedSignal(qc.OriginalQuery) {
-		qc.SubQueries = []string{qc.OriginalQuery, qc.OriginalQuery}
+	question := qc.SearchQuestion()
+	if hasMultiNeedSignal(question) {
+		qc.SubQueries = []string{question, question}
 	} else {
-		qc.SubQueries = []string{qc.OriginalQuery}
+		qc.SubQueries = []string{question}
 	}
 	return nil
 }
@@ -179,7 +180,7 @@ func (s *RoutingStage) Run(ctx context.Context, qc *QueryContext) error {
 	if qc.evidenceAutoRouting() && qc.HostedVisibilityRefill {
 		embedQuery = s.ret.EmbedQueryForVisibilityRefill
 	}
-	embedding, candidates, probeFailed, err := embedQuery(ctx, qc.OriginalQuery, filter, searchK)
+	embedding, candidates, probeFailed, err := embedQuery(ctx, qc.SearchQuestion(), filter, searchK)
 	if err != nil {
 		return fmt.Errorf("routing_stage: %w", err)
 	}
@@ -256,7 +257,7 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 	if qc.RequestedMode != "" && !strings.EqualFold(qc.RequestedMode, "auto") {
 		var route queryRoute
 		route.mode = strings.ToUpper(qc.RequestedMode)
-		named := matchDocumentName(qc.OriginalQuery, previews, ids)
+		named := matchDocumentName(qc.SearchQuestion(), previews, ids)
 		route.namedEntity, route.entityDocumentID = named.Entity, named.DocumentID
 		if route.mode == string(retriever.RetrievalModeGlobal) {
 			route.reason = retriever.RouteReasonExplicitGlobal
@@ -274,7 +275,7 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 		return s.selectEvidenceRoute(qc, previews, ids)
 	}
 
-	named := matchDocumentName(qc.OriginalQuery, previews, ids)
+	named := matchDocumentName(qc.SearchQuestion(), previews, ids)
 	decision := s.ret.DetermineLegacyRoute(len(qc.SubQueries), first.Score, named.Entity, string(first.Chunk.DocumentID), named.DocumentID)
 	if decision.Reason != retriever.RouteReasonMultiNeed {
 		switch {
@@ -295,9 +296,9 @@ func (s *RoutingStage) selectRoute(qc *QueryContext, previews map[string]string,
 
 func (s *RoutingStage) selectEvidenceRoute(qc *QueryContext, previews map[string]string, ids []string) queryRoute {
 	docs := retriever.AggregateDocumentScores(qc.Candidates)
-	signals := analyzeQuerySignals(qc.OriginalQuery, qc.SubQueries)
+	signals := analyzeQuerySignals(qc.SearchQuestion(), qc.SubQueries)
 	signals.ProbeSaturated, signals.ProbeCutoff = qc.probeSaturated, qc.probeCutoff
-	em := MatchNamedEntityEvidence(qc.OriginalQuery, previews, ids)
+	em := MatchNamedEntityEvidence(qc.SearchQuestion(), previews, ids)
 	entity := retriever.EntityDecision{
 		DocumentID: em.DocumentID,
 		Ambiguous:  em.Ambiguous,
@@ -788,7 +789,7 @@ func (s *RetrievalStage) Run(ctx context.Context, qc *QueryContext) error {
 	filter := qc.vectorFilter()
 	mode := retriever.RetrievalMode(qc.RetrievalMode)
 	if len(qc.QueryEmbedding) == 0 {
-		embedding, _, _, err := s.ret.EmbedQuery(ctx, qc.OriginalQuery, filter, 0)
+		embedding, _, _, err := s.ret.EmbedQuery(ctx, qc.SearchQuestion(), filter, 0)
 		if err != nil {
 			return fmt.Errorf("retrieval_stage: %w", err)
 		}
@@ -949,7 +950,7 @@ func (s *RerankStage) Run(ctx context.Context, qc *QueryContext) error {
 	err := rerankCtx.Err()
 	if err == nil {
 		passed := domain.PassedEvidenceChecks(rerankCtx)
-		chunks, err = s.reranker.Rerank(rerankCtx, qc.OriginalQuery, slices.Clone(qc.RetrievedChunks))
+		chunks, err = s.reranker.Rerank(rerankCtx, qc.SearchQuestion(), slices.Clone(qc.RetrievedChunks))
 		// The SDK can report cancellation in place of the visibility error.
 		if guardErr := domain.RecordedEvidenceCheckError(rerankCtx); guardErr != nil {
 			sent := domain.PassedEvidenceChecks(rerankCtx) != passed
@@ -2673,10 +2674,10 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 	case llmProvider == "openai":
 		boundary = newCountingBoundary()
 	default:
-		boundary = bedrockCountingBoundary(serviceTokens, qc.OriginalQuery, chunks)
+		boundary = bedrockCountingBoundary(serviceTokens, qc.OriginalQuery+qc.addedQuestion(), chunks)
 	}
 	builder := synthesisPromptBuilder{
-		question: qc.OriginalQuery, includeCitations: qc.IncludeCitations,
+		question: qc.OriginalQuery, completeQuestion: qc.addedQuestion(), includeCitations: qc.IncludeCitations,
 		boundary: boundary, guardrail: guardrailID != "",
 		maxTokens: maxOutput,
 	}

@@ -285,7 +285,7 @@ func baseValidConfig() *Config {
 		QueryTimeout: time.Minute, SynthesisTimeout: 45 * time.Second, QueryConcurrency: 32, QueryQueueTimeout: 2 * time.Second,
 		HTTPReadTimeout: time.Minute, HTTPWriteTimeout: 75 * time.Second, HTTPIdleTimeout: time.Minute,
 		SynthesisContextTokens: 2400, SynthesisMaxOutputTokens: 1024, SynthesisRelativeScoreFloor: .55,
-		RerankTimeout: 5 * time.Second,
+		RerankTimeout: 5 * time.Second, QueryRewriteTimeout: 10 * time.Second,
 	}
 }
 

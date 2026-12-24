@@ -199,7 +199,12 @@ func TestQueryWithoutEarlierTurnsIsUnchanged(t *testing.T) {
 			fmt.Fprintf(&out, "response: %d %s\n%s\n", rec.Code, header, normalizeTimings(rec.Body.String()))
 			return out.String()
 		}
-		record.WriteString(run(""))
+		plain := run("")
+		record.WriteString(plain)
+		// An empty list is the start of a conversation.
+		for _, field := range []string{`,"history":[]`, `,"history":null`} {
+			require.Equal(t, plain, run(field), field)
+		}
 	}
 	const path = "testdata/query_without_history.txt"
 	if os.Getenv("RECORD_QUERY_BASELINE") != "" {

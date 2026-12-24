@@ -15,6 +15,7 @@ const (
 	PurposeEmbedding     = "embedding"
 	PurposeReranking     = "reranking"
 	PurposeCitationCheck = "citation_check"
+	PurposeRewriting     = "question_rewriting"
 )
 
 // Configured models of a call. Only Bedrock answers have two; every other

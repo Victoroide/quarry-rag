@@ -47,12 +47,18 @@ var textLimits = map[string]textLimit{
 	"collection":      {bytes: textutil.MaxRawLabelBytes, trimmed: true},
 }
 
-// rawFields are the fields whose names and texts are kept as sent, with the
-// refusal of a value over maxRawMetadataBytes.
-var rawFields = map[string]string{
-	"metadata":        metadataTooLarge,
-	"set_metadata":    setMetadataTooLarge,
-	"remove_metadata": removeMetadataTooLarge,
+// rawField is a field whose names and texts are kept as sent, with the most bytes
+// that a value can have and the refusal of a longer one.
+type rawField struct {
+	bytes    int
+	tooLarge string
+}
+
+var rawFields = map[string]rawField{
+	"metadata":        {maxRawMetadataBytes, metadataTooLarge},
+	"set_metadata":    {maxRawMetadataBytes, setMetadataTooLarge},
+	"remove_metadata": {maxRawMetadataBytes, removeMetadataTooLarge},
+	"history":         {maxRawHistoryBytes, historyTooLarge},
 }
 
 // overlongString stands for a long string where only a short one can be valid. It
@@ -113,7 +119,7 @@ func (r *jsonReader) beginValue(field string) {
 	r.name, r.started, r.text = false, false, nil
 	r.inString, r.escaped = false, false
 	r.limit = textLimits[field]
-	r.raw, r.rawLeft = rawFields[field], maxRawMetadataBytes
+	r.raw, r.rawLeft = rawFields[field].tooLarge, rawFields[field].bytes
 	r.strings, r.digits, r.fewer = maxShortStringBytes, maxShortDigits, false
 	if field == "filter_metadata" {
 		r.strings, r.digits = maxConditionStringBytes, maxConditionDigits
@@ -142,7 +148,11 @@ func (r *jsonReader) Read(p []byte) (int, error) {
 	n, err := r.read(p)
 	if r.keep {
 		if size := len(r.kept) + n; size > cap(r.kept) {
-			size = max(2*size, min(8*size, maxRawMetadataBytes+1024))
+			most := maxRawMetadataBytes
+			if r.raw != "" {
+				most = size + r.rawLeft
+			}
+			size = max(2*size, min(8*size, most+1024))
 			r.kept = append(make([]byte, 0, size), r.kept...)
 		}
 		r.kept = append(r.kept, p[:n]...)

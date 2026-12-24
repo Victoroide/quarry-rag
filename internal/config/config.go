@@ -234,14 +234,17 @@ type Config struct {
 	QueryTimeout      time.Duration
 	QueryAnswerPolicy string
 	SynthesisTimeout  time.Duration
-	QueryConcurrency  int
-	QueryQueueTimeout time.Duration
-	MinRelevanceScore float64
-	HTTPReadTimeout   time.Duration
-	HTTPWriteTimeout  time.Duration
-	HTTPIdleTimeout   time.Duration
-	LogLevel          slog.Level
-	MetricsAddr       string
+	// QueryRewriteTimeout limits the model call that completes a question with
+	// the earlier turns of its conversation.
+	QueryRewriteTimeout time.Duration
+	QueryConcurrency    int
+	QueryQueueTimeout   time.Duration
+	MinRelevanceScore   float64
+	HTTPReadTimeout     time.Duration
+	HTTPWriteTimeout    time.Duration
+	HTTPIdleTimeout     time.Duration
+	LogLevel            slog.Level
+	MetricsAddr         string
 	// MCPHTTP is filled by LoadMCPHTTP, which only the server calls.
 	MCPHTTP  MCPHTTPConfig
 	Warnings []string
@@ -485,6 +488,7 @@ func Load() (*Config, error) {
 		{"HEALTH_CACHE_TTL", &cfg.HealthCacheTTL, 10 * time.Second},
 		{"QUERY_TIMEOUT", &cfg.QueryTimeout, time.Minute},
 		{"SYNTHESIS_TIMEOUT", &cfg.SynthesisTimeout, 45 * time.Second},
+		{"QUERY_REWRITE_TIMEOUT", &cfg.QueryRewriteTimeout, 10 * time.Second},
 		{"QUERY_QUEUE_TIMEOUT", &cfg.QueryQueueTimeout, 2 * time.Second},
 		{"HTTP_READ_TIMEOUT", &cfg.HTTPReadTimeout, time.Minute},
 		{"HTTP_IDLE_TIMEOUT", &cfg.HTTPIdleTimeout, time.Minute},
@@ -563,6 +567,9 @@ func (c *Config) validate() error {
 	}
 	if c.RerankTimeout < time.Second || c.RerankTimeout > time.Minute {
 		return ruleError("RERANK_TIMEOUT must be between 1s and 60s")
+	}
+	if c.QueryRewriteTimeout < time.Second || c.QueryRewriteTimeout > time.Minute {
+		return ruleError("QUERY_REWRITE_TIMEOUT must be between 1s and 60s")
 	}
 	if c.OCRProvider != "none" && c.OCRProvider != "textract" {
 		return ruleError("OCR_PROVIDER must be none or textract")

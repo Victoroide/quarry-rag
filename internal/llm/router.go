@@ -2,9 +2,11 @@
 package llm
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/Victoroide/quarry-rag/internal/config"
+	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 )
 
@@ -14,7 +16,27 @@ type TaskType string
 // Task types select the appropriate model route.
 const (
 	TaskSynthesis TaskType = "synthesis"
+	// TaskRewriting completes a question with the earlier turns of its conversation.
+	TaskRewriting TaskType = "question_rewriting"
 )
+
+type taskKey struct{}
+
+// WithTask names the purpose of the model calls made with the returned context.
+// A call without a purpose is a synthesis call.
+func WithTask(ctx context.Context, task TaskType) context.Context {
+	return context.WithValue(ctx, taskKey{}, task)
+}
+
+func isRewriting(ctx context.Context) bool { return ctx.Value(taskKey{}) == TaskRewriting }
+
+// callPurpose returns the purpose under which the metrics count a call.
+func callPurpose(ctx context.Context) string {
+	if isRewriting(ctx) {
+		return metrics.PurposeRewriting
+	}
+	return metrics.PurposeAnswer
+}
 
 // NovaMicroSafeContextLimit is the safe token ceiling for Nova Micro.
 const NovaMicroSafeContextLimit = 60_000

@@ -991,6 +991,27 @@ components:
           type: string
           format: uuid
           description: 'Optional reference to a document set owned by the authenticated subject. Accepted only when `DOCUMENT_SETS_ENABLED` is true; see [document sets](api.md#document-sets).'
+        history:
+          type: [array, 'null']
+          description: >-
+            Earlier turns of the conversation that the question continues, oldest first, with at most 8,000 bytes of text
+            together. They only complete the question: they never change the scope of the search and are not evidence.
+            Left out, `null` or empty, nothing changes. See [follow-up questions](api.md#follow-up-questions).
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/Turn'
+    Turn:
+      type: object
+      description: 'See [follow-up questions](api.md#follow-up-questions).'
+      additionalProperties: false
+      required: [role, text]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        text:
+          type: string
+          description: 'Text that is not blank.'
     MetadataCondition:
       type: object
       description: 'See [metadata filters](api.md#metadata-filters).'
@@ -1059,6 +1080,13 @@ components:
             $ref: '#/components/schemas/CitationResponse'
         citation_coverage:
           $ref: '#/components/schemas/CitationCoverage'
+        search_query:
+          type: string
+          description: 'Present only with `history`. The question that was searched.'
+        query_rewrite:
+          type: string
+          enum: [completed, failed, timeout, skipped]
+          description: 'Present only with `history`. Any value but `completed` leaves the question as asked. See [follow-up questions](api.md#follow-up-questions).'
     ScoredChunkResponse:
       type: object
       description: >-
@@ -1192,6 +1220,13 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ScoredChunkResponse'
+        search_query:
+          type: string
+          description: 'As in the JSON answer.'
+        query_rewrite:
+          type: string
+          enum: [completed, failed, timeout, skipped]
+          description: 'As in the JSON answer.'
     QueryStreamDelta:
       type: object
       description: 'See [streamed query answers](api.md#streamed-query-answers).'
