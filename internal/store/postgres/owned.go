@@ -117,9 +117,9 @@ func bindAcceptedDocument(ctx context.Context, tx pgx.Tx, req domain.AcceptReque
 }
 
 // documentTenant returns the tenant that owns one incarnation, or empty when no ownership remains.
-func (c *Client) documentTenant(ctx context.Context, id, incarnation string) (string, error) {
+func documentTenant(ctx context.Context, q queryRower, id, incarnation string) (string, error) {
 	var tenant *string
-	err := c.Pool.QueryRow(ctx, `SELECT grant_catalog_document_tenant($1::uuid,$2::uuid)::text`, id, incarnation).Scan(&tenant)
+	err := q.QueryRow(ctx, `SELECT grant_catalog_document_tenant($1::uuid,$2::uuid)::text`, id, incarnation).Scan(&tenant)
 	if err != nil {
 		return "", fmt.Errorf("postgres: look up document tenant: %w", err)
 	}
