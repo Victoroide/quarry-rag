@@ -15,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
+	"github.com/Victoroide/quarry-rag/internal/retriever"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
@@ -740,4 +743,47 @@ func TestTheSampleFollowsTheStore(t *testing.T) {
 	}
 	time.AfterFunc(100*time.Millisecond, cancel)
 	wg.Wait()
+}
+
+type inletQuestion struct{}
+
+func (inletQuestion) Embed(context.Context, string) ([]float32, error) {
+	return []float32{1, 1, 1}, nil
+}
+
+// TestAChunkThatBothSearchesFindIsOneHit cuts, stores and queries as the server does. The words choose one of the
+// chunks whose vectors are equally near. It has to come first and only once under each route.
+func TestAChunkThatBothSearchesFindIsOneHit(t *testing.T) {
+	parallelDatabaseTest(t)
+	c, v, words := wordsDatabase(t)
+	v.RouteCompletion()
+	ctx := t.Context()
+	for _, text := range []string{
+		"The pump stands in the cellar. Its parts hang on the wall. The list of them is in the office.",
+		"The first valve is at the outlet. The second one follows it. The valve KX-200 is at the inlet. A lamp shows its state.",
+	} {
+		storeCut(ctx, t, c, text, 12)
+	}
+	require.NoError(t, words.Refresh(ctx))
+	visibility := Visibility{Pool: c.Pool}
+	ret := retriever.NewRetriever(v, inletQuestion{}, 0.99, 5, retriever.WithWordSearch(v))
+	for _, policy := range []string{config.RoutingPolicyLegacy, config.RoutingPolicyEvidence} {
+		for _, mode := range []string{"auto", "global"} {
+			qc := &pipeline.QueryContext{OriginalQuery: "KX-200", RequestedMode: mode, MaxChunks: 5, EvidenceVisibility: visibility}
+			_, err := pipeline.RunRetrievalPipeline(ctx, qc, []pipeline.QueryStage{
+				pipeline.NewRoutingStageWithConfig(ret, visibility, Previews{Pool: c.Pool}, pipeline.RoutingConfigFromConfig(&config.Config{RoutingPolicy: policy})),
+				pipeline.NewRetrievalStageWithVisibility(ret, visibility),
+			})
+			require.NoError(t, err)
+			require.Equal(t, "GLOBAL", qc.RetrievalMode, policy, mode)
+			require.Len(t, qc.RetrievedChunks, 5)
+			seen := map[string]bool{}
+			for _, hit := range qc.RetrievedChunks {
+				require.False(t, seen[hit.Chunk.Text], "%s %s: %q is there twice", policy, mode, hit.Chunk.Text)
+				seen[hit.Chunk.Text] = true
+			}
+			require.Contains(t, qc.RetrievedChunks[0].Chunk.Text, "KX-200", "%s %s", policy, mode)
+			require.Equal(t, []string{domain.MatchedByVector, domain.MatchedByWords}, qc.RetrievedChunks[0].MatchedBy, "%s %s", policy, mode)
+		}
+	}
 }
