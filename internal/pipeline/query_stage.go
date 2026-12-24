@@ -468,7 +468,8 @@ func canonicalDocumentIDs(ids []string) []string {
 }
 
 // canonicalEvidenceIDs makes UUID aliases comparable within automatic evidence
-// routing while keeping the vector store's original identifiers intact.
+// routing while keeping the vector store's original identifiers intact. Chunk IDs
+// get their stored form, because the hits of a search for words have it.
 func canonicalEvidenceIDs(chunks []domain.ScoredChunk) []domain.ScoredChunk {
 	normalized := slices.Clone(chunks)
 	for i := range normalized {
@@ -476,9 +477,7 @@ func canonicalEvidenceIDs(chunks []domain.ScoredChunk) []domain.ScoredChunk {
 		if id, err := uuid.Parse(string(ch.DocumentID)); err == nil {
 			ch.DocumentID = domain.DocumentID(id.String())
 		}
-		if id, err := uuid.Parse(string(ch.ID)); err == nil {
-			ch.ID = domain.ChunkID(id.String())
-		}
+		ch.ID = domain.StoredChunkID(ch.ID)
 	}
 	return normalized
 }

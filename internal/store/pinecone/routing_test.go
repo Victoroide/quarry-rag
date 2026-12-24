@@ -28,8 +28,8 @@ import (
 func TestEvidenceRoutingCanonicalizesHostedDocumentAndChunkIDs(t *testing.T) {
 	db := newEvidenceDatabase(t, pgtest.Start(t))
 	const docID = "aaaaaaaa-2222-4444-8888-cccccccccccc"
-	first := domain.Chunk{DocumentID: domain.DocumentID(docID), ID: domain.ChunkID(uuid.NewString()), Text: "Cedar Archive opens each morning."}
-	second := domain.Chunk{DocumentID: first.DocumentID, ID: "bbbbbbbb-2222-4444-8888-dddddddddddd", Index: 1, Text: "Cedar Archive closes at night."}
+	first := domain.Chunk{DocumentID: domain.DocumentID(docID), ID: domain.StoredChunkID(domain.ChunkID(uuid.NewString())), Text: "Cedar Archive opens each morning."}
+	second := domain.Chunk{DocumentID: first.DocumentID, ID: "bbbbbbbb222244448888dddddddddddd", Index: 1, Text: "Cedar Archive closes at night."}
 	insertEvidenceDocument(t, db, first, "archive", "guide")
 	require.NoError(t, db.InsertChunks(t.Context(), []domain.Chunk{second}))
 	_, err := db.Pool.Exec(t.Context(), `UPDATE documents SET content_preview='Cedar Archive.' WHERE id=$1`, docID)
@@ -38,7 +38,7 @@ func TestEvidenceRoutingCanonicalizesHostedDocumentAndChunkIDs(t *testing.T) {
 	for i, ch := range []domain.Chunk{first, second, second} {
 		doc, id := string(ch.DocumentID), string(ch.ID)
 		if i == 1 {
-			doc, id = strings.ToUpper(doc), strings.ToUpper(id)
+			doc, id = strings.ToUpper(doc), strings.ToUpper(uuid.MustParse(id).String())
 		}
 		metadata, mdErr := structpb.NewStruct(map[string]any{"doc_id": doc, "text": ch.Text,
 			"chunk_index": ch.Index, "collection": "archive", "doc_type": "guide"})
