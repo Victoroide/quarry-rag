@@ -231,11 +231,11 @@ A working setup returns an answer and the ingested chunk in `scored_chunks`. Cha
 
 #### Context length
 
-Ollama picks its default context window from the memory available to the GPU: 4,096 tokens below 24 GiB, 32k from 24 to 48 GiB and 256k above. A query that fills the default excerpt budget sent about 2,500 input tokens, and the output limit, at least 1,024 tokens, comes on top. That fits in 4,096 with a margin of about 600 tokens. A raised budget, a longer question or text in [some other languages](configuration.md#strict-synthesis-budgets) does not.
+Ollama picks its default context window from the memory available to the GPU: 4,096 tokens below 24 GiB, 32k from 24 to 48 GiB and 256k above. A query that fills the default excerpt budget sends about 2,500 to 3,700 input tokens, with dense tables up to 4,400, and the answer comes on top. So 4,096 tokens are tight. They are too few for a [raised excerpt budget](configuration.md#excerpt-tokens), and can be too few for a longer question or text in [some other languages](configuration.md#strict-synthesis-budgets).
 
 A prompt that does not fit is rejected with HTTP 400, not truncated, and the service maps a 400 from the chat server to `model_rejected`.
 
-The stack keeps the defaults of `SYNTHESIS_CONTEXT_TOKENS` and `SYNTHESIS_MAX_OUTPUT_TOKENS`. A service started without the stack can raise them, and the window must then grow with them.
+The stack uses the defaults of `SYNTHESIS_CONTEXT_TOKENS` and `SYNTHESIS_MAX_OUTPUT_TOKENS` unless `.env.local` sets them with the prefix `QUARRY_`. The window must grow with them.
 
 #### What listens where
 
