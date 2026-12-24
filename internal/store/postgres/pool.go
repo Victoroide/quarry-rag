@@ -17,6 +17,7 @@ import (
 // of those methods is overridden here.
 type Pool struct {
 	*pgxpool.Pool
+	broadSearches connectionShare
 }
 
 const (

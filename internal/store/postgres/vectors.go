@@ -38,6 +38,12 @@ const listedRankedScopeMax = 250000
 // questions about another subject than the documents got three to six of ten hits.
 const listedCandidates = 5000
 
+// broadSearchPart gives searches of more than listedExactScopeMax chunks, and all
+// work that reads the metadata of documents for a filter, one of two pooled
+// connections. With eight cores and 16 connections they were as fast
+// together as without a limit.
+const broadSearchPart = 2
+
 // beginListedSearchSQL opens the transaction of a search of listed documents or
 // of documents selected by their metadata. The server would otherwise reuse one
 // plan for all lists after a few searches. Parallel workers need shared memory, of
@@ -569,11 +575,41 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	return finishVectorSearch(ctx, report, out, err)
 }
 
+// errBroadSearchWaits reports a search of more than listedExactScopeMax chunks
+// that found no free place in the connection share of such searches.
+var errBroadSearchWaits = errors.New("postgres: broad search has to wait")
+
 // searchListed ranks the chunks of the documents that filter lists or selects by
-// their metadata. The number of matching chunks alone decides how, never an
-// estimate, so the same question is searched the same way on every call. A long
-// list is counted too, because few of its documents may be stored.
+// their metadata. Only the count shows that the search of a list is broad. One
+// that has to wait for its turn gives its connection back first and then counts
+// again. A search by metadata always waits for its turn before it counts.
 func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
+	// No index covers the metadata, so even counting can read every document.
+	var out []domain.ScoredChunk
+	report, err := SearchReport{Strategy: SearchStrategyProbe, Status: SearchStatusOK}, errBroadSearchWaits
+	if len(filter.Metadata) == 0 {
+		out, report, err = s.rankListed(ctx, literal, topK, filter, false)
+	}
+	if errors.Is(err, errBroadSearchWaits) {
+		if err = s.client.broadSearches.take(ctx); err != nil {
+			return finishVectorSearch(ctx, report, nil, err)
+		}
+		defer s.client.broadSearches.giveBack()
+		out, report, err = s.rankListed(ctx, literal, topK, filter, true)
+	}
+	if err == nil && report.Strategy == "" {
+		return out, report, nil // The filter can match nothing, so no search ran.
+	}
+	return finishVectorSearch(ctx, report, out, err)
+}
+
+// rankListed is one attempt of searchListed. The number of matching chunks alone
+// decides how they are ranked, never an estimate, so the same question is
+// searched the same way on every call. A long list is counted too, because few of
+// its documents may be stored. A caller that has a place in broadSearches sets
+// hasPlace. Without it, a broad search that finds no free place returns
+// errBroadSearchWaits.
+func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter, hasPlace bool) ([]domain.ScoredChunk, SearchReport, error) {
 	countSQL := listedCountSQL
 	if len(filter.Metadata) != 0 {
 		countSQL = probeSQL // Only documents has the metadata.
@@ -583,27 +619,41 @@ func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
 	}
 	report := SearchReport{Strategy: SearchStrategyProbe, Status: SearchStatusOK}
+	ownPlace := false
+	defer func() { // Runs after the rollback, when the connection is free.
+		if ownPlace {
+			s.client.broadSearches.giveBack()
+		}
+	}()
 	tx, err := s.client.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginListedSearchSQL})
 	if err != nil {
-		return finishVectorSearch(ctx, report, nil, err)
+		return nil, report, err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 
 	report.ProbeAttempted = true
-	if err = tx.QueryRow(ctx, countQuery, withUUIDs(countArgs)...).Scan(&report.Candidates); err != nil {
-		return finishVectorSearch(ctx, report, nil, err)
+	err = tx.QueryRow(ctx, countQuery, withUUIDs(countArgs)...).Scan(&report.Candidates)
+	if err != nil {
+		return nil, report, err
 	}
 	if report.Candidates > listedExactScopeMax {
+		if !hasPlace {
+			if ownPlace = s.client.broadSearches.tryTake(); !ownPlace {
+				return nil, report, errBroadSearchWaits
+			}
+		}
 		// Counting on can take as long as the search, because it reads the metadata
 		// of every document. A store within the exact limit does not need it.
 		var stored int
-		if err = tx.QueryRow(ctx, storedCountSQL(s.table), listedRankedScopeMax+1).Scan(&stored); err != nil {
-			return finishVectorSearch(ctx, report, nil, err)
+		err = tx.QueryRow(ctx, storedCountSQL(s.table), listedRankedScopeMax+1).Scan(&stored)
+		if err != nil {
+			return nil, report, err
 		}
 		if stored > listedRankedScopeMax {
 			countQuery, countArgs, _ = countSQL(s.table, listedRankedScopeMax+1, filter)
-			if err = tx.QueryRow(ctx, countQuery, withUUIDs(countArgs)...).Scan(&report.Candidates); err != nil {
-				return finishVectorSearch(ctx, report, nil, err)
+			err = tx.QueryRow(ctx, countQuery, withUUIDs(countArgs)...).Scan(&report.Candidates)
+			if err != nil {
+				return nil, report, err
 			}
 		}
 	}
@@ -613,7 +663,7 @@ func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int
 	var args []any
 	switch {
 	case report.Candidates == 0:
-		return finishVectorSearch(ctx, report, []domain.ScoredChunk{}, nil)
+		return []domain.ScoredChunk{}, report, nil
 	case report.Candidates <= listedExactScopeMax:
 		query, args, _ = exactSQL(s.table, literal, topK, listedExactScopeMax+1, filter)
 	case report.Candidates <= listedRankedScopeMax:
@@ -626,14 +676,14 @@ func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int
 	}
 	if settings != "" {
 		if _, err = tx.Exec(ctx, settings); err != nil {
-			return finishVectorSearch(ctx, report, nil, err)
+			return nil, report, err
 		}
 	}
 	out, err := scanScoredChunks(ctx, tx, query, withUUIDs(args)...)
 	if err == nil && report.Strategy == SearchStrategyHNSW && topK > 0 && len(out) < topK {
 		report.Status = SearchStatusPartial
 	}
-	return finishVectorSearch(ctx, report, out, err)
+	return out, report, err
 }
 
 // withUUIDs replaces the lists of canonical IDs in args by UUID values. The driver
