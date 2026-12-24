@@ -698,7 +698,9 @@ Install pgvector 0.8 or later (for example `pgvector/pgvector:1.0.0-pg16-bookwor
 
 **Memory for the vector index**: Give the database enough memory to hold it. With 1,024 dimensions it takes about 8 KB for each chunk, so 100,000 chunks need about 800 MB. A search without a filter looks at 1,000 chunks in the index, and in a store of that size it read about 80 MB of it. If the index does not fit into memory, the disk decides the time: with 3,000 reads per second, that is about three seconds.
 
-In memory, the processor decides: on ten cores, eight searches at once reached about 290 per second with 29,869 chunks and 105 to 168 with 100,000.
+When the index has missed a [group of chunks](architecture.md#postgresql-vector-schema), a search reads every vector, about 4 KB each with 1,024 dimensions. In a store of 100,000 chunks that took 0.15 to 0.5 s. A lower number of chunks, as below, also turns this off.
+
+In memory, the processor decides: on ten cores, eight searches at once reached about 240 per second with 9,900 chunks, where each one is compared, 400 with 29,869 and 170 to 370 with 100,000.
 
 As the owner of the database you can lower the number for all new connections. The first statement loads pgvector. Without it, PostgreSQL lets only a superuser set the number and does not check it:
 
@@ -708,6 +710,20 @@ ALTER DATABASE rag SET hnsw.ef_search = 100;
 ```
 
 Restart the service afterwards. Every value from 1 to 1,000 is used, except 40, the default of pgvector, which counts as not set. A lower number misses more chunks. In a store of 100,000 chunks, 1,000 found 99 percent of the ten nearest, 400 found 94, 100 found 87 and 40 found 80. `ALTER DATABASE rag RESET hnsw.ef_search` goes back to 1,000.
+
+**An index from an earlier version**: New vector tables get an index with `ef_construction = 128`, which links the chunks more carefully than 64, the default of pgvector. An existing index keeps its number. In a generated store with four separate subjects, about one of six indexes with 64 left out a group of 6 to 168 chunks. In 13 indexes over real text from three sources this did not happen.
+
+As the owner of the index you can build it again while searches go on. That needs free disk space of the size of the index. Run each statement separately, outside a transaction block:
+
+```sql
+SET statement_timeout = 0;
+ALTER INDEX idx_chunk_vectors_embedding SET (ef_construction = 128);
+REINDEX INDEX CONCURRENTLY idx_chunk_vectors_embedding;
+```
+
+- **Vector generation**: The index of a [generation](architecture.md#vector-generations) is named `idx_chunk_vectors_<generation>_embedding`.
+- **Interrupted build**: The old index stays in use, but an invalid one with the suffix `_ccnew` remains. It can take as much space as the old one, and every new chunk can then take longer to store. Remove it with `DROP INDEX CONCURRENTLY idx_chunk_vectors_embedding_ccnew` before you try again. After several attempts the suffix also has a number.
+- **Time**: With 29,869 chunks and the default of 64 MB for `maintenance_work_mem`, the build took 35 s. If you raise it in a container with the default 64 MB of shared memory, run `SET max_parallel_maintenance_workers = 0` first. The build otherwise stops with `could not resize shared memory segment`.
 
 When [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) is `0`, startup skips the exact-scope composite indexes; when enabled, startup validates both and builds missing ones concurrently. On a populated database, prebuild them before enabling exact search so the builds can finish outside the 30-second startup deadline. Check both names in the schema owning `chunk_vectors` using the application's search path and a superuser or role with effective `pg_read_all_stats`:
 
@@ -973,7 +989,7 @@ CREATE TABLE public.chunk_vectors_<generation> (
   row_ids TEXT[] CONSTRAINT quarry_layout_row_ids_check
     CHECK (row_ids IS NULL OR (cardinality(row_ids) BETWEEN 1 AND 250000 AND array_ndims(row_ids) = 1 AND array_lower(row_ids, 1) = 1))
 );
-CREATE INDEX idx_chunk_vectors_<generation>_embedding ON public.chunk_vectors_<generation> USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX idx_chunk_vectors_<generation>_embedding ON public.chunk_vectors_<generation> USING hnsw (embedding vector_cosine_ops) WITH (ef_construction = 128);
 CREATE INDEX idx_chunk_vectors_<generation>_document_id ON public.chunk_vectors_<generation> (document_id);
 CREATE INDEX idx_chunk_vectors_<generation>_collection ON public.chunk_vectors_<generation> (collection);
 CREATE INDEX idx_chunk_vectors_<generation>_collection_doc_type ON public.chunk_vectors_<generation> (collection, doc_type, document_id);

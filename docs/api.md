@@ -617,7 +617,7 @@ How the filter is applied depends on the vector store:
 
 **Missing hits with PostgreSQL vectors**: Up to 250,000 matching chunks, the [search](architecture.md#search-with-a-filter) compares the question with every one of them and misses none. Without grants, the same holds for `collection`, `filter_doc_type` and `allowed_document_ids`. Above that it uses the vector index. Some of the nearest chunks can then be missing, above all when the filter chooses documents about other subjects than the question, and the answer does not show it.
 
-A query without a filter always uses the vector index. So does a collection or type of more than 10,000 chunks that holds at least 95 percent of all chunks, with at most 50,000 outside it. Both can [miss a few hits](architecture.md#postgresql-vector-schema), more of them in a larger store. Such a query needs the [index in memory](deployment.md#postgresql-vectors) to be fast.
+A query without a filter misses none in a store of up to 10,000 chunks. In a larger store it uses the vector index. So does a collection or type of more than 10,000 chunks that holds at least 95 percent of all chunks, with at most 50,000 outside it. Both can [miss a few hits](architecture.md#postgresql-vector-schema), more of them in a larger store. Such a query needs the [index in memory](deployment.md#postgresql-vectors) to be fast.
 
 No index covers the metadata, so a filter with few matches reads the metadata of every document.
 
