@@ -4,6 +4,23 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-23
+
+### Changed
+
+- Reading a document stays quick on a busy service in grants mode too. With PostgreSQL vectors, searches with grants now share the half of the pooled connections that long searches have, and further ones wait without a connection.
+
+### Fixed
+
+- With PostgreSQL vectors and without grants mode, a search limited by `collection` or `filter_doc_type` now compares the question with every matching chunk, up to 250,000, and misses none. Before, it could miss most of the nearest chunks when the question was about another subject than the collection, without a sign in the answer.
+- These searches take longer the more chunks match. With 1,024 dimensions on ten cores, one search over 15,000 chunks took about 50 ms, and one over 100,000 about 270 ms. With eight at once, 15 searches per second over 100,000 chunks were possible, where the vector index had reached about 1,400. The default route searches twice for a question.
+- If a collection or type holds at least 95 percent of all chunks, and at most 50,000 lie outside it, the search uses the vector index as before and can miss hits like a search without a filter.
+- A search by `filter_doc_type` alone costs more than one by collection, because no index covers the type. In a store of 260,000 chunks, a type of 20,000 chunks took 197 ms and a collection of that size 36 ms. A positive `PGVECTOR_EXACT_SCOPE_MAX` adds an index for it: 32 ms.
+- The limit of `PGVECTOR_EXACT_SCOPE_MAX` now applies only in grants mode. Without grants, the rules above decide.
+- With PostgreSQL vectors, a search no longer gets slower after the first five on a database connection. PostgreSQL could then reuse a plan that converted the question again for every chunk. In grants mode this happened at the default settings: with 14,454 readable chunks, a search took about 650 instead of 50 ms. The hits were right. The slowdown was measured with 0.8.0, and for a collection also with 0.6.3.
+- Without grants mode, it affected collections and types only with `PGVECTOR_EXACT_SCOPE_MAX` above 0.
+- Without grants mode, a search by a collection or type on nearly the whole store first counts chunks. In a store of 1,000,000 chunks this took about 1 s for a type. Such searches use the half of the pooled connections that long searches share.
+
 ## [0.9.0] - 2026-12-23
 
 ### Added
