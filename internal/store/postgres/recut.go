@@ -76,17 +76,17 @@ func (c *Client) RecutDocumentIDs(ctx context.Context, collection *string, outda
 func (c *Client) outdatedDocumentIDs(ctx context.Context, collection *string, after string, limit, window int) ([]string, error) {
 	var ids []string
 	for {
-		rows, err := c.Pool.Query(ctx, `SELECT d.id::text,d.file_type,d.extraction_version,`+c.openExchange()+recutSelection, collection, after, window)
+		rows, err := c.Pool.Query(ctx, `SELECT d.id::text,d.file_type,d.file_name,d.extraction_version,`+c.openExchange()+recutSelection, collection, after, window)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: list outdated documents: %w", err)
 		}
 		examined := 0
-		var fileType *string
+		var fileType, fileName *string
 		var version *int
 		var open bool
-		_, err = pgx.ForEachRow(rows, []any{&after, &fileType, &version, &open}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&after, &fileType, &fileName, &version, &open}, func() error {
 			examined++
-			if len(ids) < limit && (open || belowVersion(version, c.extractionVersion(fileType))) {
+			if len(ids) < limit && (open || belowVersion(version, c.readingVersion(fileType, fileName))) {
 				ids = append(ids, after)
 			}
 			return nil
@@ -119,20 +119,20 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 	doc := StoredDocument{ID: domain.DocumentID(id)}
-	var profile *string
+	var fileName, profile *string
 	var pageResults []byte
 	var textVersion, version *int
-	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.content,d.completed_at,
+	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.file_name,d.content,d.completed_at,
 			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results
 		FROM documents d LEFT JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1::uuid AND `+eligibleDocument, id).
-		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults)
+		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &fileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load document %s: %w", id, err)
 	}
-	rules := c.extractionRules(doc.FileType)
+	rules := c.readingRules(doc.FileType, fileName)
 	doc.Outdated = belowVersion(version, rules.Version)
 	doc.TextOutdated = doc.Outdated && (belowVersion(textVersion, rules.Text) || hasReplacedLetters(doc.FileType, doc.Text))
 	doc.UnknownType = !knownType(doc.FileType)
