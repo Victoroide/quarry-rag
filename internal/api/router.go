@@ -61,8 +61,8 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	grantsMode := deps.Config.AuthzMode == config.AuthzModeGrants
 	// Service-to-service auth: when service tokens are set, every route except the
 	// public probes requires a matching X-Service-Token header. The presigned
-	// file GET is included because it mints S3 download URLs for any document id
-	// and must never be reachable without the trusted caller in front of it.
+	// file GET and the text GET are included because they give away any document
+	// by its ID and must never be reachable without the trusted caller in front.
 	tokens := serviceTokens(deps.Config)
 	middleware.LogServiceAuthState(tokens)
 	ingestOpts := []handler.IngestOption{
@@ -154,12 +154,14 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	var fileOpts []handler.FileOption
 	var changeOpts []handler.DocumentChangeOption
 	var searchOpts []handler.DocumentSearchOption
+	textOpts := []handler.DocumentTextOption{handler.WithDocumentText(deps.Config.DocumentTextDownload)}
 	if grantsMode {
 		listOpts = append(listOpts, handler.WithScopedListing(), handler.WithListingAudit(deps.AuditRecorder))
 		statusOpts = append(statusOpts, handler.WithScopedStatus(), handler.WithStatusAudit(deps.AuditRecorder))
 		fileOpts = append(fileOpts, handler.WithScopedFile(), handler.WithFileAudit(deps.AuditRecorder))
 		changeOpts = append(changeOpts, handler.WithoutMetadataChanges(deps.AuditRecorder))
 		searchOpts = append(searchOpts, handler.WithoutDocumentSearch(deps.AuditRecorder))
+		textOpts = append(textOpts, handler.WithoutScopedText(deps.AuditRecorder))
 	}
 	mux.HandleFunc("GET /documents", protectData(handler.ListDocumentsHandler(deps.ChunkStore, listOpts...)))
 	mux.HandleFunc("POST /documents/search", protectData(handler.FindDocumentsHandler(deps.ChunkStore, deps.Config.QueryTimeout, searchOpts...)))
@@ -170,6 +172,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 		signer = deps.S3Client
 	}
 	mux.HandleFunc("GET /documents/{doc_id}/file", protectData(handler.FileHandler(deps.ChunkStore, signer, fileOpts...)))
+	mux.HandleFunc("GET /documents/{doc_id}/text", protectData(handler.DocumentTextHandler(deps.ChunkStore, textOpts...)))
 	deleteOpts := []handler.DeleteOption{handler.WithCleanupTargets(deletionTargets(deps.Config, deps.VectorStore))}
 	if deps.LegacyDeletionReservations {
 		deleteOpts = append(deleteOpts, handler.WithLegacyReservations())

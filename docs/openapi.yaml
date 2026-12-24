@@ -700,6 +700,49 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/RetryableError'
+  /documents/{doc_id}/text:
+    parameters:
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/DocumentID'
+    get:
+      operationId: getDocumentText
+      summary: Read the stored text of a completed document
+      description: 'Off unless the operator sets `DOCUMENT_TEXT_DOWNLOAD`; see [GET /documents/{doc_id}/text](api.md#get-documentsdoc_idtext).'
+      security:
+        - ServiceToken: []
+        - ServiceToken: []
+          SubjectToken: []
+      responses:
+        '200':
+          description: Stored text
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+            ETag:
+              description: SHA-256 digest of the text in hexadecimal digits, in quotation marks
+              schema:
+                type: string
+            X-Document-Incarnation:
+              description: Incarnation of the document that the text belongs to
+              schema:
+                type: string
+                format: uuid
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/RetryableError'
   /deletion-mode:
     parameters:
       - $ref: '#/components/parameters/RequestID'

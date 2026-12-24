@@ -45,6 +45,7 @@ When `SERVICE_TOKEN` or `SERVICE_TOKENS` is configured, all mutating and sensiti
 - `POST /documents/search`
 - `GET /documents/{doc_id}`
 - `GET /documents/{doc_id}/file`
+- `GET /documents/{doc_id}/text`
 - `PATCH /documents/{doc_id}`
 - `DELETE /documents/{doc_id}`
 - `GET /deletion-mode`
@@ -1166,6 +1167,42 @@ Example:
 curl localhost:8081/documents/8a3e792c-5df6-4b6e-a612-4f7db4959db2/file \
   -H "X-Service-Token: ${SERVICE_TOKEN}"
 ```
+
+---
+
+### GET /documents/{doc_id}/text
+
+Returns the whole text that the service stores for a completed document: the text sent as JSON, or the text read from an uploaded file. It is off unless the operator sets [`DOCUMENT_TEXT_DOWNLOAD=true`](configuration.md#authorization-and-tokens). To get the uploaded file itself, use [`GET /documents/{doc_id}/file`](#get-documentsdoc_idfile).
+
+- **Auth**: Required (`X-Service-Token`)
+- **Parameters**: `doc_id` (path parameter, must be a valid UUID)
+- **Answer**: `text/plain; charset=utf-8`, at most 1,000,000 bytes, in one piece and not compressed
+
+Response headers (200 OK):
+
+| Header | Description |
+|---|---|
+| `Content-Length` | Size of the text in bytes |
+| `ETag` | SHA-256 digest of the text in hexadecimal digits, in quotation marks. The service does not evaluate `If-None-Match` |
+| `X-Document-Incarnation` | Incarnation of the document that the text belongs to. It differs from an earlier one when the document was deleted and stored again under its ID |
+
+`HEAD` returns the same headers without the text. The text never appears in the access log.
+
+| Status | Error Category | Condition |
+|---|---|---|
+| `400 Bad Request` | `validation` | `doc_id` is not a UUID, or grants mode, which records the refusal |
+| `401 Unauthorized` | `unauthorized` | Missing or invalid `X-Service-Token` header |
+| `403 Forbidden` | `forbidden` | `DOCUMENT_TEXT_DOWNLOAD` is off, or the verified principal is inactive in grants mode |
+| `404 Not Found` | `not_found` | The document does not exist, is not completed, or its [deletion](#checkpointed-deletion) has begun. The answer does not say which |
+| `500 Internal Server Error` | `internal` | Database lookup failure |
+| `503 Service Unavailable` | `unavailable` | The document store is unavailable, or grants mode cannot check the authorization |
+
+```sh
+curl localhost:8081/documents/8a3e792c-5df6-4b6e-a612-4f7db4959db2/text \
+  -H "X-Service-Token: ${SERVICE_TOKEN}"
+```
+
+The Go client has `DocumentText`, which checks the digest. No MCP tool uses this route.
 
 ---
 

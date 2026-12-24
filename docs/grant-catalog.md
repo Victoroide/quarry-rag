@@ -4,7 +4,7 @@ The grant catalog stages tenant-bound access in the metadata database. Ownership
 
 ## Subject identity
 
-In `AUTHZ_MODE=grants`, all eight data routes (`POST /ingest`, `POST /query`, `GET /documents`, `POST /documents/search`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/file`, `PATCH /documents/{doc_id}`, and `DELETE /documents/{doc_id}`) enforce the subject verifier. Each request must send one valid `X-Service-Token` and one `Authorization` bearer header, each carrying a single credential. See [Authentication](api.md#authentication) for route and `AUTHZ_MODE=service` behavior.
+In `AUTHZ_MODE=grants`, all nine data routes (`POST /ingest`, `POST /query`, `GET /documents`, `POST /documents/search`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/file`, `GET /documents/{doc_id}/text`, `PATCH /documents/{doc_id}`, and `DELETE /documents/{doc_id}`) enforce the subject verifier. Each request must send one valid `X-Service-Token` and one `Authorization` bearer header, each carrying a single credential. See [Authentication](api.md#authentication) for route and `AUTHZ_MODE=service` behavior.
 
 ### Access token
 
@@ -348,6 +348,7 @@ Scoped document handlers authorize inventory, status, original-file signing, and
 
 ### Original-file signing
 
+- [`GET /documents/{doc_id}/text`](api.md#get-documentsdoc_idtext) is refused with `400`, because no grant covers the whole text of a document. The audit records the refusal as `file_sign` with the reason `text_unsupported`.
 - The store verifies active principal status and ownership or `read` plus `download` grants before signing. Before checkpointed deletion is active, shared document and principal row locks guard the check.
 - Once active, signing takes shared advisory locks on the document intent key and then the tenant/principal key, reads authorization in a fresh statement, and holds both locks through the mandatory allow audit commit. Checkpointed deletion takes the document key exclusively; grant imports take distinct affected principal keys exclusively in sorted order before locking documents or policy revision.
 - A mutation winning the lock is visible to signing; a mutation waiting on signing takes effect only after the signing transaction ends. Already-issued presigned addresses keep their original expiry. Advisory locks avoid authorization tuple-lock writes and multixacts, while the allow audit still writes WAL and commits.
