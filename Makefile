@@ -1,4 +1,4 @@
-.PHONY: build test lint vet ci image-check up down logs cleanup reconcile reindex validate fuzz diagrams diagrams-check
+.PHONY: build test lint vet ci image-check up down logs cleanup reconcile reindex recut validate fuzz diagrams diagrams-check
 
 FUZZTIME ?= 30s
 
@@ -54,6 +54,10 @@ reconcile:
 # Inventory, stage, verify and activate a vector generation.
 reindex:
 	go run ./scripts/reindex $(ARGS)
+
+# Cut stored documents again with the current chunk settings.
+recut:
+	go run ./scripts/recut $(ARGS)
 
 validate:
 	go run ./scripts/validate/main.go

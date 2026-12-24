@@ -504,7 +504,7 @@ Each `citations` entry contains:
 
 | Field | Type | Description |
 |---|---|---|
-| `chunk_index` | int | Source chunk index |
+| `chunk_index` | int | Position of the cited chunk, as in the [scored chunks](#scored-chunks) |
 | `doc_id` | string | Source document identifier |
 | `excerpt` | int | One-based index of the excerpt sent to synthesis |
 | `offset` | int | Zero-based Unicode code point index of the marker's `[` in the cleaned JSON answer or unchanged streamed answer; references in one list marker share the offset |
@@ -713,7 +713,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `doc_id` | string | Document UUID the chunk belongs to |
 | `doc_type` | string | Document category label |
 | `file_name` | string | Stored file name of the document, only with `include_file_name`; see below (optional) |
-| `chunk_index` | int | Position index of the chunk within the source document |
+| `chunk_index` | int | Position of the chunk in its document. A [new cut](development.md#new-cut-of-stored-documents-scriptsrecut) can give it to another passage |
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the `SYNTHESIS_CONTEXT_TOKENS` context budget |
@@ -821,7 +821,7 @@ Exact messages, `Retry-After` headers and additional status details:
 - `502` `model_failed`: Returns `request to the model provider failed` on an error answer such as HTTP 424, 500 or 502, no connection, an unreadable answer, or an answer or response stream that reports an error other than a rate limit or overload, or ends early. If the failure persists, check the provider and its configured address.
 - `502` `model_rejected`: Returns `model provider rejected the synthesis request` or `model provider rejected the embedding request`. Usual causes are a model identifier, request parameter, output limit, credential or permission the provider does not accept. Without an [embedding input profile](configuration.md#embedding-input-profiles), a query that is too long for the embedding model also gets this answer.
 - `502` `synthesis`: Returns `answer synthesis returned no text`, when the model stopped at its output limit, refused, or was filtered (see [Synthesis Output Limit](deployment.md#synthesis-output-limit)) or `synthesis input counting failed` when strict counting failed or exhausted its attempts before confirming a fit.
-- `503` `evidence_changed`: Returns `documents changed during the query`. A document that the query used was replaced, edited, renamed or removed before the answer was complete. A stream can have sent text already; discard it. A retry uses the current documents, but documents that change all the time can end every attempt, so wait longer after each one and stop after a few. In grants mode most of these changes answer `403` `forbidden`; see [disclosure checks](grant-catalog.md#disclosure-checks).
+- `503` `evidence_changed`: Returns `documents changed during the query`. A document that the query used was replaced, edited, renamed, cut again or removed before the answer was complete. A stream can have sent text already; discard it. A retry uses the current documents, but documents that change all the time can end every attempt, so wait longer after each one and stop after a few. In grants mode most of these changes answer `403` `forbidden`; see [disclosure checks](grant-catalog.md#disclosure-checks).
 - `503` `overloaded`: Returns `too many concurrent queries`.
 - `503` `upstream_throttled`: Returns `upstream service is busy`. `Retry-After` is the wait that an OpenAI-compatible provider, or Bedrock for an embedding, asked for, in whole seconds from 2 to 120, and 2 when none is known.
 - `504` `timeout`: Returns `query processing timed out` when the query, synthesis or PostgreSQL vector search deadline expired, the embedding or synthesis provider reported a timeout (HTTP 408 or 504), or PostgreSQL returned SQLSTATE `57014` (`query_canceled`, shared by statement timeouts and administrative cancellations) while the request context remained active.
@@ -900,7 +900,7 @@ Document summary fields:
 | `pdf_coverage` | string | Opt-in coverage (`pending`, `complete`, `partial`, or `failed`) from [mixed PDF OCR](#mixed-pdf-ocr) or [PDF layout analysis](#pdf-layout-analysis) |
 | `s3_key` | string | S3 object key for the original upload, omitted when no original was stored |
 | `status` | string | Ingestion state: `processing`, `completed` or `failed` |
-| `updated_at` | string | Latest ingestion transition timestamp in RFC 3339 format |
+| `updated_at` | string | Time of the latest ingestion transition or new cut, in RFC 3339 format |
 
 Rows present at migration use their document UUID as their `incarnation`.
 

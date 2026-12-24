@@ -8,7 +8,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for environment setup, commits and pul
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/repository-layout-dark.svg">
-  <img alt="Repository layout, from the directory listing to depth three. client/ Go client for the HTTP API. cmd/ Executable entry points. cmd/quarry-folder/ Folder synchronization. cmd/quarry-mcp/ Local MCP server over stdio. cmd/server/ Wiring and graceful shutdown. docs/ Service documentation. docs/diagrams/ Architecture, schema and layout. docs/diagrams/src/ Diagram placement sources. internal/ Private service packages. internal/api/ HTTP router. internal/api/handler/ Request handlers. internal/api/middleware/ Authentication, logs and metrics. internal/awsconf/ AWS credentials and retry policy. internal/chunker/ Text windows and fingerprints. internal/citationsupport/ Citation verifier. internal/cleanup/ Document deletion across stores. internal/config/ Configuration and validation. internal/credential/ Token files and JWT parsing. internal/domain/ Shared types and interfaces. internal/embedder/ Titan V2 and offline embeddings. internal/embeddinginput/ Model input profiles. internal/evaluation/ Versioned corpus and evidence labels. internal/extractor/ File parsing and process isolation. internal/httppool/ Reuse of outgoing connections. internal/llm/ Answer routing and Converse. internal/logctx/ Request log attributes. internal/mcphttp/ MCP tools over HTTP. internal/mcptools/ Shared MCP tool definitions. internal/metrics/ Prometheus text metrics. internal/ocr/ Asynchronous PDF text detection. internal/pipeline/ Ingestion and query stages. internal/retriever/ LOCAL and GLOBAL retrieval. internal/store/ Storage adapters. internal/store/memory/ Offline vector index. internal/store/pinecone/ Hosted vector index. internal/store/postgres/ Documents, chunks and durable jobs. internal/store/s3/ Original files and signed downloads. internal/subjectauth/ Delegated access token verification. internal/testutil/ Test support. internal/testutil/conncount/ Connection-counting server. internal/testutil/docxtest/ Word package fixtures. internal/testutil/grantse2e/ Grants integration fixtures. internal/testutil/pgtest/ Disposable test databases. internal/testutil/pineconetest/ Pinecone test transport. internal/testutil/rulestest/ Extraction rule digests. internal/textutil/ Unicode normalization. internal/tracing/ OpenTelemetry export and span helpers. internal/wordprocessingml/ Word schema identifiers. internal/worker/ Leased ingestion and retry handling. scripts/ Operational commands. scripts/citationsupport/ Calibration. scripts/cleanup/ Delete selected documents. scripts/document-sets/ Create subject-bound sets. scripts/evidenceeval/ Scoped evidence and visibility checks. scripts/fuzz/ Discover and exercise Go fuzz targets. scripts/grant-catalog/ Import tenant grants. scripts/langeval/ Answer language and latency checks. scripts/postgres-durability/ Writer journal checks. scripts/reconcile/ Find and remove orphan vectors. scripts/reindex/ Stage and verify vector generations. scripts/simulate/ Exercise the service API. scripts/validate/ Check retrieval behavior. test/ Service test suites. test/integration/ Database and API integration. test/smoke/ Opt-in live service checks. test/unit/ Package behavior checks. tools/ Repository tools. tools/diagrams/ Vector image sources and checks. tools/diagrams/fonts/ Bundled typefaces and license. tools/imagecheck/ Runtime image and license verification. The highlight follows cmd/server, internal/api, internal/pipeline, internal/retriever, internal/llm and internal/store." src="diagrams/repository-layout-light.svg">
+  <img alt="Repository layout, from the directory listing to depth three. client/ Go client for the HTTP API. cmd/ Executable entry points. cmd/quarry-folder/ Folder synchronization. cmd/quarry-mcp/ Local MCP server over stdio. cmd/server/ Wiring and graceful shutdown. docs/ Service documentation. docs/diagrams/ Architecture, schema and layout. docs/diagrams/src/ Diagram placement sources. internal/ Private service packages. internal/api/ HTTP router. internal/api/handler/ Request handlers. internal/api/middleware/ Authentication, logs and metrics. internal/awsconf/ AWS credentials and retry policy. internal/chunker/ Text windows and fingerprints. internal/citationsupport/ Citation verifier. internal/cleanup/ Document deletion across stores. internal/config/ Configuration and validation. internal/credential/ Token files and JWT parsing. internal/domain/ Shared types and interfaces. internal/embedder/ Titan V2 and offline embeddings. internal/embeddinginput/ Model input profiles. internal/evaluation/ Versioned corpus and evidence labels. internal/extractor/ File parsing and process isolation. internal/httppool/ Reuse of outgoing connections. internal/llm/ Answer routing and Converse. internal/logctx/ Request log attributes. internal/mcphttp/ MCP tools over HTTP. internal/mcptools/ Shared MCP tool definitions. internal/metrics/ Prometheus text metrics. internal/ocr/ Asynchronous PDF text detection. internal/pipeline/ Ingestion and query stages. internal/retriever/ LOCAL and GLOBAL retrieval. internal/store/ Storage adapters. internal/store/memory/ Offline vector index. internal/store/pinecone/ Hosted vector index. internal/store/postgres/ Documents, chunks and durable jobs. internal/store/s3/ Original files and signed downloads. internal/subjectauth/ Delegated access token verification. internal/testutil/ Test support. internal/testutil/conncount/ Connection-counting server. internal/testutil/docxtest/ Word package fixtures. internal/testutil/grantse2e/ Grants integration fixtures. internal/testutil/pgtest/ Disposable test databases. internal/testutil/pineconetest/ Pinecone test transport. internal/testutil/rulestest/ Extraction rule digests. internal/textutil/ Unicode normalization. internal/tracing/ OpenTelemetry export and span helpers. internal/wordprocessingml/ Word schema identifiers. internal/worker/ Leased ingestion and retry handling. scripts/ Operational commands. scripts/citationsupport/ Calibration. scripts/cleanup/ Delete selected documents. scripts/document-sets/ Create subject-bound sets. scripts/evidenceeval/ Scoped evidence and visibility checks. scripts/fuzz/ Discover and exercise Go fuzz targets. scripts/grant-catalog/ Import tenant grants. scripts/langeval/ Answer language and latency checks. scripts/postgres-durability/ Writer journal checks. scripts/reconcile/ Find and remove orphan vectors. scripts/recut/ Cut stored documents again. scripts/reindex/ Stage and verify vector generations. scripts/simulate/ Exercise the service API. scripts/validate/ Check retrieval behavior. test/ Service test suites. test/integration/ Database and API integration. test/smoke/ Opt-in live service checks. test/unit/ Package behavior checks. tools/ Repository tools. tools/diagrams/ Vector image sources and checks. tools/diagrams/fonts/ Bundled typefaces and license. tools/imagecheck/ Runtime image and license verification. The highlight follows cmd/server, internal/api, internal/pipeline, internal/retriever, internal/llm and internal/store." src="diagrams/repository-layout-light.svg">
 </picture>
 
 The tree lists directories with tracked files through depth three and omits `.git`, `.github`, `vendor` and `testdata`. The highlight traces the request path through the entry point, API, pipeline, retrieval, synthesis and storage packages.
@@ -580,7 +580,7 @@ The text settings are a note, because a vector depends only on the model and on 
 - **Registered generation**: it keeps the note of its registration. Settings that change while it is staged stop nothing, and the profile file can stay as it is. Inventory shows the recorded profile.
 - **Source with other settings**: its vectors are copied as usual.
 
-A reindex keeps the stored chunks and does not cut documents again, whatever size the profile declares. In inventory, `chunk_sizes` shows the declared size, the largest stored chunk and, as `above_declared`, the number of chunks above the declared size, which another `CHUNK_TOKEN_SIZE` must have cut. This blocks nothing, because a corpus can hold chunks of several sizes. A declared size that is too large cannot be noticed.
+A reindex keeps the stored chunks and does not cut documents again, whatever size the profile declares; [`make recut`](#new-cut-of-stored-documents-scriptsrecut) does that. In inventory, `chunk_sizes` shows the declared size, the largest stored chunk and, as `above_declared`, the number of chunks above the declared size, which another `CHUNK_TOKEN_SIZE` must have cut. This blocks nothing, because a corpus can hold chunks of several sizes. A declared size that is too large cannot be noticed.
 
 #### Modes
 
@@ -691,6 +691,75 @@ It then runs matched queries for a deterministic sample of `-sample-size` stored
 - **Applied verification**: Runs read-only checks, opens both targets and compares the configured model with the target profile first. It also refuses values of `-scope-documents` and `-top-k` with which no sample of this store can prove anything. A failure there preserves prior approval, which is revoked before the scan. The model is called after that, so a refused key or a limit costs the approval. Run `-verify` without `-apply` first, which sends the sample once more.
 - **Lost replies and approval**: If a revoke or approval commit reply is lost, the command warns the change may have taken effect. Check `target.state` via inventory. Approval needs usable scoped baseline results per sampled query and a complete scan and sample under the same freeze. Rerun `-verify -apply` with the updated CLI under the same freeze if an earlier CLI recorded same-space approval.
 - **Activation**: `-activate -apply` requires current approval and an unchanged digest of eligible documents and revisions. Traffic switches when replicas start with `VECTOR_GENERATION` set to the new generation.
+
+### New Cut of Stored Documents (`scripts/recut`)
+
+Cuts completed documents again from the text in PostgreSQL, with the chunk settings and rules of this release. It reads no original file and repeats no OCR. It needs `VECTOR_STORE=postgres`: Pinecone cannot change vectors in one transaction with the chunks, so the command refuses it.
+
+```sh
+make recut ARGS="-collection manuals"
+make recut ARGS="-collection manuals -apply -size 256 -overlap 32 -max-embed-calls 20000"
+```
+
+First give every replica the new settings or release, because an older one still cuts new uploads in its own way. Run the command from the same release with the environment of the servers. Without `-apply` it writes nothing, asks no embedding provider, and reports what a run would need. Try one collection first.
+
+The command takes one document after the other:
+
+1. It cuts the stored text, or the stored sections of a layout PDF. If this gives the stored chunks, it goes on to the next document.
+2. It keeps the vectors of the chunk texts that the document already has, and embeds the others. Before the first request of a run it embeds one stored chunk again. If the result does not fit the stored vector, another model wrote the store, and the run ends without a change. `EMBEDDING_MODEL_CHECK=false` turns this off.
+3. It exchanges the chunks and vectors in one transaction. The document stays completed and in the answers. Only `chunk_count` and `updated_at` of the document change.
+
+| Option | Effect |
+|---|---|
+| `-after` | Continue after this document UUID, the `next_after` of the last report. |
+| `-allow-staged` | With `-apply`, go on although another vector index is staged. The changed documents then have to be staged again. |
+| `-apply` | Exchange the chunks. |
+| `-collection` | Cut only this collection. An empty value names the default collection. |
+| `-max-documents` | Documents read in one run, `1000` by default. |
+| `-max-embed-calls` | Requests to the embedding provider. The default `0` forbids them. |
+| `-size`, `-overlap` | Required with `-apply`. They must equal `CHUNK_TOKEN_SIZE` and `CHUNK_OVERLAP`, so that a shell without these variables cuts nothing. |
+| `-timeout` | Duration of the run, `30m` by default. |
+
+The report is one JSON object:
+
+| Field | Meaning |
+|---|---|
+| `changed_meanwhile` | Documents that were deleted or cut by another command during the run. |
+| `complete` | The run saw all selected documents, and nothing is left. A run with `-after` never sets it: check with a run without `-after` and `-apply`. |
+| `cut`, `equal` | Exchanged documents and those that already had the right chunks. Without `-apply`, `cut` counts what a run would exchange. |
+| `embedding_calls`, `estimated_tokens` | Requests sent and the text in them. Without `-apply`, the least that a run needs, with the one that compares the model. |
+| `failed` | Documents that keep their chunks, because the provider refuses a text or the text gives no chunk. |
+| `next_after`, `next_step`, `stopped` | The limit that ended the run, and how to go on. |
+| `not_completed` | Selected documents that are in work or failed. They are not cut here. |
+| `replaced_vectors`, `live_vectors` | Replaced rows that still take room in the vector table and its index, and current ones, as PostgreSQL estimates them. |
+| `retired_generations`, `staged_generations` | Other vector indexes. |
+| `settings` | All settings that decide the chunks. `-size` and `-overlap` guard only two of them, so compare the others with those of the servers. |
+
+- **Interruption**: A limit, a freeze, a signal or a crash leaves each document whole, with its earlier or its new chunks. At most the requests for one document are lost. A limit ends the command with status `0`, an error or a signal with `1`.
+- **One document with an error**: The error names the document. If it comes again, continue with `-after` and the ID of this document, which then keeps its chunks.
+- **Two commands at once**: They leave each document whole, but both pay for the same documents. Run one at a time, or give each its own collection.
+- **Queries**: A query that used a document at the moment of its exchange can end with [`evidence_changed`](api.md#query-status-codes), in grants mode with [`forbidden`](grant-catalog.md#disclosure-checks), and can be sent again.
+- **Other changes**: A `PATCH` and an upload do not wait for the vectors of an exchange. A deletion and a freeze wait for the document in work, which takes seconds with some thousand chunks.
+- **Line boundaries**: Without `PRESERVE_SOURCE_LINE_BOUNDARIES`, a document that is `equal` keeps the line boundaries it has, and one that is cut loses them.
+- **Way back**: Nothing keeps the earlier chunks. A run with the earlier settings makes them again and costs their requests again.
+- **Earlier vector index**: A retired index no longer fits the documents that were cut again. Before you go back to it, its catch-up has to stage them. A new embedding model and a new chunk size together cost two passes, one of `make reindex` and one of this command.
+- **Database login**: Use the owner of the metadata schema, or the serving login with [one more grant](grant-catalog.md#pgvector-and-generation-privileges).
+
+Replaced rows stay in the vector table and in its HNSW index until a vacuum. A new chunk size replaces every row, so have room for the table and the index once more before the run. Measured with 60,000 chunks that fit in memory:
+
+| Replaced chunks | Growth of table and index | Pages read by a search | Recall at 10 |
+|---|---|---|---|
+| None | None | 701 | 1.000 |
+| 30% | 30% | 794 | 0.998 |
+| All | 100% | 968 | 0.963 |
+| All, then a new index | Table 100%, index none | 714 | 0.982 |
+
+The median time of a search stayed at about 1 ms. A store that does not fit in memory has to read more pages from the disk. When more than a tenth is replaced, `next_step` names two statements for the owner of the table. The first one needs room for another index:
+
+```sql
+REINDEX INDEX CONCURRENTLY idx_chunk_vectors_embedding;
+VACUUM chunk_vectors;
+```
 
 ### Language Evaluation (`scripts/langeval`)
 

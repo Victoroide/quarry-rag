@@ -194,6 +194,12 @@ Before deploying pgvector binaries that support tagged documents, grant the foll
 GRANT SELECT (document_id, incarnation, state) ON public.hosted_vector_manifests TO quarry_service;
 ```
 
+[`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) runs with the serving login and `AUTHZ_MODE=grants`. It also reads whether another vector index is staged:
+
+```sql
+GRANT SELECT (state) ON public.vector_generations TO quarry_service;
+```
+
 Whole-table `SELECT, INSERT, UPDATE, DELETE` grants on `chunk_vectors` and `chunk_vectors_<generation>` cover the `pages`, `table_ids`, and `row_ids` columns from migration `039_vector_layout_provenance.sql`. Installations using column-level grants must add `SELECT`, `INSERT`, and `UPDATE` on those layout columns (plus `DELETE` on the table) for serving and maintenance roles before starting upgraded binaries:
 
 ```sql
@@ -205,7 +211,7 @@ GRANT SELECT (chunk_id, document_id, chunk_index, doc_type, collection, text, ki
 ```
 
 - Apply vector function grants as metadata owner after migrating a new or existing corpus. First startup binds the configured target via the owner-installed initialization function, and subsequent startups validate it. `vector_writer_state()` lets serving transactions participate in freezes.
-- Restrict freezes, verification approval, activation and all other access to the generation tables to the maintenance login. The serving and operator logins read only `name` and `profile` of `vector_generations`, with a grant [above](#apply-the-schema-and-check-it). A corpus from before 0.10.0 needs it before a server or an operator command can run with [other text settings](deployment.md#documents-stored-before) than the recorded ones.
+- Restrict freezes, verification approval, activation and all other access to the generation tables to the maintenance login. The serving and operator logins read only `name` and `profile` of `vector_generations`, with a grant [above](#apply-the-schema-and-check-it), and for `make recut` also `state`. A corpus from before 0.10.0 needs it before a server or an operator command can run with [other text settings](deployment.md#documents-stored-before) than the recorded ones.
 - A non-owner maintenance login running `make reindex` also needs `EXECUTE` on `grant_catalog_document_tenant(uuid, uuid)` plus [vector reindex database privileges](deployment.md#vector-reindex-database-privileges).
 - Before starting serving replicas on a promoted pgvector generation, grant the same table privileges on `chunk_vectors_<generation>` as table owner and prepare exact-scope indexes if enabled. Serving validates dimensions and indexes without ownership or schema creation privileges.
 - After renaming a corpus schema, follow the [metadata schema rule](deployment.md#postgresql-metadata-schema); catalog entry points and document cleanup stay with the renamed corpus.
