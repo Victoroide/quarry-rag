@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 )
@@ -48,6 +47,8 @@ type comparison struct {
 	docType   string
 	// deleteUpTo is the largest number of documents of removed files that may be deleted.
 	deleteUpTo int
+	// earlier is the first look of the same run, or empty when there is only one.
+	earlier contents
 }
 
 // decide compares the folder with its documents. It reads and changes nothing,
@@ -178,11 +179,13 @@ func forFile(name string, now *document, known bool, from string) (action, bool)
 // forRemoved decides about documents whose files are gone, with their content.
 // Nobody but the user can know whether they were removed or cannot be seen.
 func (c comparison) forRemoved(removed []document) []action {
-	unread := slices.ContainsFunc(slices.Collect(maps.Values(c.folder.failures)), func(f failure) bool { return f.unread })
 	reason := ""
 	switch {
-	case unread:
+	case c.folder.incomplete() || c.earlier.incomplete():
 		reason = "not found, but a part of the folder could not be read"
+	case slices.ContainsFunc(removed, c.earlier.holder()):
+		// A disk that goes away during the run looks like many removed files.
+		reason = "removed, but files disappeared during this run; the next run decides"
 	case len(removed) > c.deleteUpTo:
 		// Deleting the first ones would remove more with every scheduled run.
 		reason = fmt.Sprintf("removed; needs --delete-up-to %d", len(removed))
@@ -196,6 +199,29 @@ func (c comparison) forRemoved(removed []document) []action {
 		}
 	}
 	return actions
+}
+
+// incomplete reports whether the content behind a path is unknown.
+func (c contents) incomplete() bool {
+	for _, f := range c.failures {
+		if f.unread {
+			return true
+		}
+	}
+	return false
+}
+
+// holder returns a function that reports whether the folder had the file of a
+// document, or its content under any path.
+func (c contents) holder() func(document) bool {
+	present := map[string]bool{}
+	for _, digest := range c.digests {
+		present[digest] = true
+	}
+	return func(d document) bool {
+		_, there := c.digests[d.Path]
+		return there || present[d.SHA256] || c.stillThere(d.Path) != ""
+	}
 }
 
 // stillThere returns why a path without a digest is not a removed file: the
