@@ -125,10 +125,11 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	var fileName, profile *string
 	var pageResults []byte
 	var textVersion, version *int
+	var textSource string
 	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.file_name,d.content,d.completed_at,
-			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results
+			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results,d.text_source
 		FROM documents d LEFT JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1::uuid AND `+eligibleDocument, id).
-		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &fileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults)
+		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &fileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults, &textSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -145,6 +146,9 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 			return nil, fmt.Errorf("postgres: decode layout sections of document %s: %w", id, err)
 		}
 		doc.Sections = domain.LayoutSections(pages)
+	}
+	if textSource == "ocr" {
+		doc.Sections = domain.ScanSections(doc.Text)
 	}
 	rights, err := c.Pool.tableRowRights(ctx, tx)
 	if err != nil {

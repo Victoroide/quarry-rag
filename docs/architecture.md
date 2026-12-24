@@ -399,7 +399,7 @@ Embedded SQL migrations define the relational schema and apply in numeric order 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/database-schema-dark.svg">
-  <img alt="PostgreSQL document lifecycle data model. The documents table holds an incarnation UUID. The chunks, document_fingerprints, ingest_jobs and document_pdf_extractions tables reference documents.id with cascading deletion. The source_uploads table journals original-file uploads and references documents.id with cascading deletion once acceptance links an upload. The evaluation_fixtures table keeps receipt-qualified UUID reservations, and its active_document_id reference to documents.id restricts deletion until cleanup completes. PK denotes primary key and FK denotes foreign key. SQL types appear beside every column." src="diagrams/database-schema-light.svg">
+  <img alt="PostgreSQL document lifecycle data model. The documents table holds an incarnation UUID. The chunks, document_fingerprints, ingest_jobs and document_pdf_extractions tables reference documents.id with cascading deletion. The source_uploads table journals original-file uploads and references documents.id with cascading deletion once acceptance links an upload. The waiting_scans table keeps the files of scans until their text is recognized and references documents.id with cascading deletion, and removed_scans notes the size of each removed file. The evaluation_fixtures table keeps receipt-qualified UUID reservations, and its active_document_id reference to documents.id restricts deletion until cleanup completes. PK denotes primary key and FK denotes foreign key. SQL types appear beside every column." src="diagrams/database-schema-light.svg">
 </picture>
 
 <picture>
@@ -414,6 +414,8 @@ Embedded SQL migrations define the relational schema and apply in numeric order 
 - **`ingest_jobs`**: Pending or running work, attempt counts, lease ownership and expiry, retry schedule, and latest error. Each claim assigns a new lease token, even when shutdown or failed-job requeue reuses an attempt number; deleting a document cascades to its job.
 - **`document_fingerprints`**: Collection-scoped SHA-256 content fingerprints mapped to document UUIDs accepted under the `collection` policy. Each fingerprint names one document, and its row goes with that document. An upload without an ID that finds no row searches `documents` for another copy. Every upload holds the same admission lock, so the search misses no stored document.
 - **`source_uploads`**: Original-file upload journal when [`SOURCE_UPLOAD_JOURNAL`](configuration.md#environment-variables) is enabled. Records bucket, object key, collection, and intended document ID before PUT, PUT settlement state, returned S3 version, and a bounded lease. A row is `staged` until the transaction that inserts the document links it (`linked`) or reclamation fences it (`claimed`). Deleting the document cascades to its linked row.
+- **`waiting_scans`**: Files of [scans for Tika](api.md#scans-with-tika), with their number of pages and, in grants mode, their tenant. A row is written before its document is accepted, and acceptance sets `document_id`. A trigger removes it when the text is stored, the document fails or its deletion begins. Each replica whose login has the rights removes rows that stayed without a document for 15 minutes.
+- **`removed_scans`**: Size and tenant of each file removed from `waiting_scans`, whether a document had it, the start of its last attempt and the time of its removal, without the document. A row counts toward [`OCR_QUEUE_MAX_BYTES`](configuration.md#environment-variables) for one hour and is then removed.
 - **`hosted_vector_manifests`**: One write intent per ingestion attempt when [`HOSTED_VECTOR_MANIFEST`](configuration.md#environment-variables) is enabled: revision, lease, and exact external vector and chunk IDs (`writing` -> `active` or `retired`). No foreign key, so it outlives document deletion and UUID reuse until completed cleanup deletes the retired manifest.
 - **`hosted_vector_revisions`**: Active revision per document, used by the current-evidence check. Cascades on document deletion.
 - **`hosted_vector_cleanups`**: Retired-revision queue for the sweeper: recorded IDs, page cursor, leased claim, convergence state, and reason (`superseded`, `failed`, `deleted`, or `abandoned`). Claimed only after the drain window elapses from `retired_at`.
@@ -433,7 +435,7 @@ The optional `chunk_vectors` table is created dynamically after base migrations 
 | `document_id` | `UUID NOT NULL` | References `documents(id)` with cascading deletion. |
 | `embedding` | `vector(n) NOT NULL` | Finite, nonzero cosine vector; dimension from [configuration](configuration.md#environment-variables). |
 | `kind`, `quality` | Nullable `TEXT` | Optional chunk labels. |
-| `pages` | Nullable `INTEGER[]` | Optional ordered one-based numbers of PDF layout pages or of slides (1 to 1,000 when present). |
+| `pages` | Nullable `INTEGER[]` | Optional ordered one-based numbers of pages or slides (1 to 1,000 when present). |
 | `row_ids` | Nullable `TEXT[]` | Optional ordered document-scoped row IDs (`p<page>-t<table>-r<row>`, 1 to 250,000 when present). |
 | `table_ids` | Nullable `TEXT[]` | Optional ordered document-scoped table IDs (`p<page>-t<table>`, 1 to 250,000 when present). |
 | `text` | `TEXT NOT NULL` | Chunk text. |
@@ -513,35 +515,43 @@ The `legacy` generation is the target that existed before generations: the `chun
 - [`INGEST_WORKERS`](configuration.md#environment-variables) loops per process claim due jobs with `FOR UPDATE SKIP LOCKED`, renew leases every `INGEST_LEASE / 3`, and poll so missed notifications or cross-replica acceptances are still picked up.
 - A failed renewal is repeated every `INGEST_LEASE / 12`. While the clocks of the worker and PostgreSQL run normally, processing stops shortly before the last confirmed lease ends, even if they show different times. If a clock jumps or stops, two workers can overlap; the claim token and the lease checks in PostgreSQL then refuse the writes of the old one.
 - Text detection of a whole document and a final failure start only after a check confirms that the job is still owned. A check that fails is repeated until a check or a renewal succeeds, the lease ends or the worker stops.
+- With Tika, a replica reads at most [`OCR_CONCURRENCY`](configuration.md#environment-variables) scans at once. It claims a scan only when it can read one more, and claims scans and other documents in turn. In grants mode, the tenant whose last scan began longest ago comes first, then its oldest scan.
+- A request to Tika goes on when its document is deleted or its lease ends. It counts toward `OCR_CONCURRENCY` until the answer or `OCR_TIMEOUT`, and its answer is dropped. Only a stop of the service ends it.
 - Expired leases are reclaimed. Before it writes, a hosted attempt removes the vectors that earlier attempts of the same incarnation left; with hosted manifests, the sweeper removes those. Retryable failures back off exponentially from 5 seconds to 5 minutes plus up to 1 second of jitter. When an OpenAI-compatible embedding server asks for a longer wait, the next attempt waits that long instead, up to 1 hour.
 - Permanent or exhausted failures remove partial vectors under the live lease before recording `failed` and `last_error`; jobs exhausted via expired leases fail during claiming while remaining vectors stay hidden by document status.
 - Deletion cascades to the job, and completion requires a processing document with its current lease ([worker vector mutations](#worker-vector-mutations)).
 
 ### Documents That Wait for a Server
 
-An attempt normally does not count toward `INGEST_MAX_ATTEMPTS` when it ended because the embedding server, the vector store or Textract was away. These errors mean that a server is away:
+An attempt normally does not count toward `INGEST_MAX_ATTEMPTS` when it ended because the embedding server, the vector store, Textract or Tika was away. These errors mean that a server is away:
 
 - a refused or lost connection, or a name that does not resolve
 - no connection, or no answer, within the time limit of one request, such as `EMBED_TIMEOUT`
 - the answers 502, 503 and 504, and `Unavailable` from Pinecone
 
-Everything else counts: a refused input, a wrong key, missing AWS credentials, an unknown model, a rate limit (429), an untrusted certificate, the answer 500 and the end of `INGEST_JOB_TIMEOUT`. An attempt also counts when its process dies.
+Everything else counts: a refused input, a wrong key, missing AWS credentials, an unknown model, a rate limit (429), an untrusted certificate, the answer 500 and the end of `INGEST_JOB_TIMEOUT`. An attempt also counts when its process dies. Tika has [rules of its own](#scans-that-tika-cannot-read-now) for 429 and 503.
 
 The document stays `processing` and holds no lease, so it blocks neither a freeze nor its deletion. It keeps its place in the queue, so [`WORKER_QUEUE_SIZE`](configuration.md#environment-variables) limits new uploads as usual.
 
-**Pause.** In each replica, only the documents wait whose next step needs the server. While Textract is away, these are the ones that need text detection; the others continue. While the embedding server or the vector store is away, scans are still read, and all other documents wait.
+**Pause.** In each replica, only the documents wait whose next step needs the server. While Textract or Tika is away, these are the ones that need text detection; the others continue. While the embedding server or the vector store is away, scans are still read, and all other documents wait.
 
-- **Embedding server:** after such an attempt, the worker sends the server up to three short requests. When two get an answer, the server is there, so the attempt counts and nothing pauses. Otherwise the worker repeats this check after 5 seconds, then after twice the time, up to every minute. All documents continue when it succeeds.
+- **Embedding server and Tika:** after such an attempt, the worker sends the server up to three short requests, for Tika `GET /version`. When two get an answer, the server is there, so the attempt counts and nothing pauses. Otherwise the worker repeats this check after 5 seconds, then after twice the time, up to every minute. All documents continue when it succeeds.
 - **Vector store and Textract:** the pause starts with the second such attempt in a row. After the same waits, each free worker tries one document. The first success ends the pause.
 - A server can ask for a longer wait, up to 1 hour.
 
 **Single documents.** A document that was tried waits 5 seconds itself, then at least twice as long each time, up to 5 minutes, also across restarts. Up to half of the wait comes on top, so that documents which failed together are not tried together again.
 
-A document can also stop a server. Before the worker tries a document again, it checks that the embedding server is there. If the attempt then finds it away, the attempt counts. For the vector store and Textract, it counts when another document succeeded in between. Such a document fails after `INGEST_MAX_ATTEMPTS`, usually within minutes.
+A document can also stop a server. Before the worker tries a document again, it checks that the embedding server is there, or Tika for a scan. If the attempt then finds it away, the attempt counts. For the vector store and Textract, it counts when another document succeeded in between. Such a document fails after `INGEST_MAX_ATTEMPTS`, usually within minutes.
 
 **Limit.** [`INGEST_OUTAGE_LIMIT`](configuration.md#environment-variables) after its acceptance, the attempts of a document count again, and it is tried without regard to the pause. It fails with the last error when `INGEST_MAX_ATTEMPTS` is reached. The limit also runs while the service is stopped.
 
 An untagged document in Pinecone can still fail for good when a request was sent and its answer got lost; see [worker vector mutations](#worker-vector-mutations).
+
+#### Scans That Tika Cannot Read Now
+
+- **429**: Tika is busy. The attempt does not count until `INGEST_OUTAGE_LIMIT` is reached, and nothing pauses. The next one follows after `Retry-After`, but not before 5 seconds and at the latest after 5 minutes.
+- **503 with a JSON body that has a `status`**: The file ended a process of Tika. The attempt counts, and the second one is the last.
+- **No answer within `OCR_TIMEOUT`**: If Tika then answers `GET /version`, the attempt counts, and the second one is the last. Otherwise Tika is away.
 
 ### Graceful Shutdown Sequence
 

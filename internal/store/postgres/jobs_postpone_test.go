@@ -76,8 +76,8 @@ func TestClaimJobInScope(t *testing.T) {
 	require.NoError(t, err)
 	storeLayoutCheckpoint(t.Context(), t, k.c, job, domain.PDFComplete)
 	require.NoError(t, k.c.PostponeJob(t.Context(), *job, 0, "connection refused"))
-	scan := jobsRequest("")
-	scan.Document.TextSource, scan.Fingerprint = "ocr_pending", "scan"
+	scan, key := jobsRequest(""), "synthetic-object"
+	scan.Document.TextSource, scan.Document.S3Key, scan.Fingerprint = "ocr_pending", &key, "scan"
 	ids := map[string]domain.DocumentID{"text": jobsAccept(t, k.c, "text"), "scan": accept(scan), "PDF": accept(layoutPDFRequest("scope", "new")), "PDF with text": readPDF}
 
 	all := func(scope domain.ClaimScope) (claimed []domain.DocumentID) {

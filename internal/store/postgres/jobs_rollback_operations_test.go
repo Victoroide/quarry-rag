@@ -244,7 +244,7 @@ func TestIngestClaimRollbackDeadlineAfterWriterGate(t *testing.T) {
 			before := ingestAdmissionState(ctx, t, observer, accepted.DocumentID)
 
 			var canceledJob *domain.Job
-			runCanceledIngestRollback(ctx, t, c, observer, releaseTrace, claimStatement(true, true, true, false, ""),
+			runCanceledIngestRollback(ctx, t, c, observer, releaseTrace, claimStatement(true, true, true, c.claimRules(domain.ClaimScope{Text: true, Detection: true})),
 				func(opCtx context.Context) { requireIngestWriterLocks(opCtx, t, observer, true) },
 				func(opCtx context.Context) error {
 					var claimErr error
@@ -277,7 +277,8 @@ func TestIngestOCRRollbackDeadlineAfterLeaseLocks(t *testing.T) {
 	releaseTrace := &ingestPoolReleaseTracer{}
 	c, observer, ctx := ingestRollbackDatabase(t, releaseTrace)
 	req := jobsRequest("")
-	req.Document.TextSource = "ocr_pending"
+	key := "synthetic-object"
+	req.Document.TextSource, req.Document.S3Key = "ocr_pending", &key
 	job := acceptIngestRollbackJob(ctx, t, c, req)
 	before := ingestAdmissionState(ctx, t, observer, job.Document.ID)
 

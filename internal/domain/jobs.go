@@ -65,6 +65,8 @@ type AcceptRequest struct {
 	TryLegacyPDFText         bool
 	// OCRUnavailable refuses to queue a stored PDF for text detection.
 	OCRUnavailable bool
+	// Scan, when set, is the file of a document that waits for text detection, for a store that keeps such files.
+	Scan *WaitingScan
 	// SupportsScopedVectors permits tagged admission if the database is active.
 	SupportsScopedVectors bool
 	// SourceUpload, when set, must still be staged for the new document's original file.
@@ -73,6 +75,44 @@ type AcceptRequest struct {
 	// reads or writes shared content fingerprints.
 	Owner *OwnerBinding
 }
+
+// WaitingScan is the file of a document whose text is not detected yet, for a store that keeps such files.
+type WaitingScan struct {
+	// ID is the key under which the file was stored. It is empty in a request that asks first: the outcome is then
+	// AcceptNeedsSource if the store needs the file and has room for it.
+	ID     string
+	Size   int64
+	Pages  int
+	Limits ScanLimits
+}
+
+// ScanLimits bounds the files of scans that a store keeps.
+type ScanLimits struct {
+	// Files is the number of files that wait, and Bytes the size of those and of the ones removed in the last hour.
+	Files int
+	Bytes int64
+}
+
+// NewScanLimits returns the limits for a queue of the given length: a quarter of its documents can be waiting scans.
+func NewScanLimits(queue int, size int64) ScanLimits {
+	return ScanLimits{Files: max(1, queue/4), Bytes: size}
+}
+
+// Tenant returns the part of the limits that one tenant can use.
+func (l ScanLimits) Tenant() ScanLimits {
+	return ScanLimits{Files: max(1, l.Files/2), Bytes: l.Bytes / 2}
+}
+
+// ScanKeeper stores the file of a scan before its document is accepted.
+type ScanKeeper interface {
+	// KeepScan returns the key of the stored file. The tenant is empty without delegated identities.
+	KeepScan(ctx context.Context, tenant string, pages int, file []byte) (string, error)
+	// DropScan removes a file that no document took.
+	DropScan(ctx context.Context, id string) error
+}
+
+// ErrScanMissing reports a document whose file no longer waits for text detection.
+var ErrScanMissing = errors.New("ocr: the stored file is missing, upload it again")
 
 // AcceptResult identifies the document selected by acceptance.
 type AcceptResult struct {
@@ -117,7 +157,19 @@ type ClaimScope struct {
 	Text, Detection bool
 	// MinAge allows every document that was accepted at least this long ago.
 	MinAge time.Duration
+	// Kind leaves out the documents of the other kind, whatever their age.
+	Kind ClaimKind
 }
+
+// ClaimKind is the next step of the documents that a claim takes.
+type ClaimKind int
+
+// A claim takes documents of both kinds, only scans that need text detection, or only documents with text.
+const (
+	ClaimAll ClaimKind = iota
+	ClaimScans
+	ClaimTexts
+)
 
 // JobStore coordinates durable ingestion through owned leases.
 type JobStore interface {

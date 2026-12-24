@@ -133,8 +133,8 @@ func schemaColumnBaseline(index int) float64 {
 }
 
 func dataModel() diagram {
-	d := diagram{Name: "database-schema", Title: "PostgreSQL document lifecycle", MaxW: 840, MaxH: 1170,
-		Description: "PostgreSQL document lifecycle data model. The documents table holds an incarnation UUID. The chunks, document_fingerprints, ingest_jobs and document_pdf_extractions tables reference documents.id with cascading deletion. The source_uploads table journals original-file uploads and references documents.id with cascading deletion once acceptance links an upload. The evaluation_fixtures table keeps receipt-qualified UUID reservations, and its active_document_id reference to documents.id restricts deletion until cleanup completes. PK denotes primary key and FK denotes foreign key. SQL types appear beside every column."}
+	d := diagram{Name: "database-schema", Title: "PostgreSQL document lifecycle", MaxW: 840, MaxH: 1340,
+		Description: "PostgreSQL document lifecycle data model. The documents table holds an incarnation UUID. The chunks, document_fingerprints, ingest_jobs and document_pdf_extractions tables reference documents.id with cascading deletion. The source_uploads table journals original-file uploads and references documents.id with cascading deletion once acceptance links an upload. The waiting_scans table keeps the files of scans until their text is recognized and references documents.id with cascading deletion, and removed_scans notes the size of each removed file. The evaluation_fixtures table keeps receipt-qualified UUID reservations, and its active_document_id reference to documents.id restricts deletion until cleanup completes. PK denotes primary key and FK denotes foreign key. SQL types appear beside every column."}
 	d.Nodes = []node{
 		{ID: "documents", Title: "documents", Columns: []column{
 			{"id", "UUID", "PK", ""}, {"content", "TEXT", "", ""}, {"metadata", "JSONB", "", ""}, {"status", "TEXT", "", ""}, {"chunk_count", "INTEGER", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"file_name", "TEXT", "", ""}, {"file_type", "TEXT", "", ""}, {"s3_key", "TEXT", "", ""}, {"content_preview", "TEXT", "", ""}, {"doc_type", "TEXT", "", ""}, {"fingerprint", "TEXT", "", ""}, {"last_error", "TEXT", "", ""}, {"updated_at", "TIMESTAMPTZ", "", ""}, {"completed_at", "TIMESTAMPTZ", "", ""}, {"collection", "TEXT", "", ""}, {"text_source", "TEXT", "", ""}, {"content_dedup", "TEXT", "", ""},
@@ -155,6 +155,10 @@ func dataModel() diagram {
 			{"document_id", "UUID", "PK", ""}, {"receipt", "UUID", "", ""}, {"incarnation", "UUID", "", ""}, {"active_document_id", "UUID", "FK", "documents.id"}, {"vector_identity", "TEXT", "", ""}}},
 		{ID: "source_uploads", Title: "source_uploads", Columns: []column{
 			{"id", "UUID", "PK", ""}, {"document_id", "UUID", "", ""}, {"collection", "TEXT", "", ""}, {"bucket", "TEXT", "", ""}, {"object_key", "TEXT", "", ""}, {"state", "TEXT", "", ""}, {"version_id", "TEXT", "", ""}, {"acknowledged_at", "TIMESTAMPTZ", "", ""}, {"write_state", "TEXT", "", ""}, {"created_at", "TIMESTAMPTZ", "", ""}, {"expires_at", "TIMESTAMPTZ", "", ""}, {"linked_document_id", "UUID", "FK", "documents.id"}, {"linked_at", "TIMESTAMPTZ", "", ""}, {"claim", "UUID", "", ""}, {"claim_until", "TIMESTAMPTZ", "", ""}, {"claimed_at", "TIMESTAMPTZ", "", ""}, {"checks", "INTEGER", "", ""}, {"last_checked_at", "TIMESTAMPTZ", "", ""}, {"next_check_at", "TIMESTAMPTZ", "", ""}, {"reason", "TEXT", "", ""}}},
+		{ID: "waiting_scans", Title: "waiting_scans", Columns: []column{
+			{"id", "UUID", "PK", ""}, {"document_id", "UUID", "FK", "documents.id"}, {"tenant_id", "UUID", "", ""}, {"pages", "INTEGER", "", ""}, {"stored_at", "TIMESTAMPTZ", "", ""}, {"started_at", "TIMESTAMPTZ", "", ""}, {"content", "BYTEA", "", ""}}},
+		{ID: "removed_scans", Title: "removed_scans", Columns: []column{
+			{"size", "BIGINT", "", ""}, {"tenant_id", "UUID", "", ""}, {"accepted", "BOOLEAN", "", ""}, {"started_at", "TIMESTAMPTZ", "", ""}, {"removed_at", "TIMESTAMPTZ", "", ""}}},
 	}
 	for _, v := range []struct {
 		id, to, card  string
@@ -173,14 +177,15 @@ func dataModel() diagram {
 		id, to        string
 		x, sourceY, y float64
 	}{
-		{"documents-evaluation", "evaluation_fixtures", 382, 174, 1066},
-		{"documents-pdf-extractions", "document_pdf_extractions", 370, 186, 782},
+		{"documents-scans", "waiting_scans", 390, 174, 1170},
+		{"documents-evaluation", "evaluation_fixtures", 378, 186, 1066},
+		{"documents-pdf-extractions", "document_pdf_extractions", 366, 198, 782},
 	} {
 		l := &label{Text: "0..1", X: 415, Y: v.y - 14, Size: edgeLabelSize, Kind: "muted", Owner: v.id}
 		d.Edges = append(d.Edges, edge{ID: v.id, From: "documents", To: v.to, Label: l, Points: []point{{356, v.sourceY}, {v.x, v.sourceY}, {v.x, v.y}, {356, v.y}}})
 	}
-	schedule(&d, []string{"documents-chunks", "documents-fingerprints", "documents-jobs", "documents-pdf-extractions", "documents-evaluation", "documents-uploads"})
-	d.Labels = []label{{Text: "PK: primary key · FK: foreign key · 0..n: zero or more · 0..1: zero or one.", X: 16, Y: 1142, Size: sublabelSize, Kind: "muted"}}
+	schedule(&d, []string{"documents-chunks", "documents-fingerprints", "documents-jobs", "documents-pdf-extractions", "documents-evaluation", "documents-uploads", "documents-scans"})
+	d.Labels = []label{{Text: "PK: primary key · FK: foreign key · 0..n: zero or more · 0..1: zero or one.", X: 16, Y: 1318, Size: sublabelSize, Kind: "muted"}}
 	return d
 }
 

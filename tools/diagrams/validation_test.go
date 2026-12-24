@@ -960,7 +960,7 @@ func TestSchemaScenesFitAndPreserveRelationships(t *testing.T) {
 	if len(schemas) != 2 {
 		t.Fatalf("expected 2 schema scenes, got %d", len(schemas))
 	}
-	wantTargets := []string{"chunks", "document_fingerprints", "ingest_jobs", "document_pdf_extractions", "evaluation_fixtures", "source_uploads", "hosted_vector_revisions"}
+	wantTargets := []string{"chunks", "document_fingerprints", "ingest_jobs", "document_pdf_extractions", "evaluation_fixtures", "source_uploads", "waiting_scans", "hosted_vector_revisions"}
 	for _, target := range wantTargets {
 		if !seenTargets[target] {
 			t.Errorf("missing documents.id relationship to %s across schema pair", target)
@@ -1097,7 +1097,8 @@ func TestParseSQLSchemaPanelColumnCoverage(t *testing.T) {
 	}
 
 	valid := `CREATE TABLE alpha (id UUID PRIMARY KEY);
-ALTER TABLE alpha ADD COLUMN IF NOT EXISTS label_one TEXT, ADD COLUMN label_two TIMESTAMPTZ;`
+ALTER TABLE alpha ADD COLUMN IF NOT EXISTS label_one TEXT, ADD COLUMN label_two TIMESTAMPTZ;
+ALTER TABLE alpha ALTER COLUMN label_one SET STORAGE EXTERNAL;`
 	got, err := parseSQL(valid)
 	if err != nil {
 		t.Fatalf("supported ADD COLUMN failed: %v", err)

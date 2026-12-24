@@ -175,6 +175,16 @@ func (c *Client) LoadDocumentSnapshotBounded(ctx context.Context, id string, max
 			return nil, fmt.Errorf("postgres: attach layout provenance of document %s: %w", id, err)
 		}
 	}
+	var scan string
+	switch err = tx.QueryRow(ctx, `SELECT content FROM documents WHERE id = $1::uuid AND text_source = 'ocr'`, id).Scan(&scan); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return nil, fmt.Errorf("postgres: load the pages of document %s: %w", id, err)
+	default:
+		if err = chunker.AttachLayoutProvenanceToChunks(ctx, snapshot.Chunks, domain.ScanSections(scan)); err != nil {
+			return nil, fmt.Errorf("postgres: attach the pages of document %s: %w", id, err)
+		}
+	}
 	var slides string
 	switch err = tx.QueryRow(ctx, `SELECT content FROM documents WHERE id = $1::uuid AND file_type = $2`, id, string(extractor.FileTypePPTX)).Scan(&slides); {
 	case errors.Is(err, pgx.ErrNoRows):

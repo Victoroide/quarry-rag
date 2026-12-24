@@ -35,6 +35,7 @@ type Client struct {
 	admissions       connectionShare
 	metadataChanges  connectionShare
 	hostedManifests  atomic.Bool
+	storedScans      atomic.Bool
 	now              func() time.Time
 	rules            func(extractor.FileType) extractor.Rules
 	scopedHooks      *scopedDeletionHooks

@@ -4,8 +4,9 @@ package domain
 // MaxContentBytes bounds decoded document text.
 const MaxContentBytes = 1_000_000
 
-// SlideBreak stands in the stored text of a presentation between two slides. XML 1.0
-// does not allow the form feed, so the text of a slide cannot contain it.
+// SlideBreak stands in the stored text of a presentation between two slides, and in that
+// of a scan read by Tika between two pages. XML 1.0 does not allow the form feed, so the
+// text of a slide or page cannot contain it.
 const SlideBreak = "\n\n\f"
 
 // DefaultDocType is used when a caller omits the document label.

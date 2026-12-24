@@ -267,7 +267,7 @@ func parseSQL(sql string) (sqlSchema, error) {
 					cols[change[1]] = c
 					continue
 				}
-				if regexp.MustCompile(`(?is)^ALTER\s+COLUMN\s+\w+\s+(?:(?:SET\s+DEFAULT\s+.+)|(?:DROP\s+DEFAULT)|(?:(?:SET|DROP)\s+NOT\s+NULL))$`).MatchString(part) {
+				if regexp.MustCompile(`(?is)^ALTER\s+COLUMN\s+\w+\s+(?:(?:SET\s+DEFAULT\s+.+)|(?:DROP\s+DEFAULT)|(?:(?:SET|DROP)\s+NOT\s+NULL)|(?:SET\s+STORAGE\s+\w+))$`).MatchString(part) {
 					continue
 				}
 				if regexp.MustCompile(`(?is)^ADD\s+CONSTRAINT\s+\w+\s+CHECK\s*\(.+\)(?:\s+NOT\s+VALID)?$`).MatchString(part) {
