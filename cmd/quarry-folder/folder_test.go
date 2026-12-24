@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,14 +25,14 @@ func file(text string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(tex
 
 func TestScanSelectsFiles(t *testing.T) {
 	c := scan(fstest.MapFS{
-		"a.md": file(""), "sub/B.PDF": file(""), "sub/deep/c.docx": file(""), "d.doc": file(""), "g.pptx": file(""), "e.txt": file(""), "f.markdown": file(""),
+		"a.md": file(""), "sub/B.PDF": file(""), "sub/deep/c.docx": file(""), "d.doc": file(""), "g.pptx": file(""), "e.txt": file(""), "f.markdown": file(""), "h.html": file(""), "i.HTM": file(""),
 		"picture.png": file(""), "README": file(""),
 		settingsName: file(""), ".git/config.md": file(""), "sub/.hidden.md": file(""), "~$d.docx": file(""),
 		"link.md": {Mode: fs.ModeSymlink}, "linked": {Mode: fs.ModeSymlink}, "pipe.txt": {Mode: fs.ModeNamedPipe},
 		decomposed: file(""),
 	})
 	require.Equal(t, map[string]string{
-		"a.md": "a.md", "sub/B.PDF": "sub/B.PDF", "sub/deep/c.docx": "sub/deep/c.docx", "d.doc": "d.doc", "g.pptx": "g.pptx", "e.txt": "e.txt", "f.markdown": "f.markdown",
+		"a.md": "a.md", "sub/B.PDF": "sub/B.PDF", "sub/deep/c.docx": "sub/deep/c.docx", "d.doc": "d.doc", "g.pptx": "g.pptx", "e.txt": "e.txt", "f.markdown": "f.markdown", "h.html": "h.html", "i.HTM": "i.HTM",
 		composed: decomposed,
 	}, c.names)
 	require.Equal(t, map[string]string{
@@ -230,4 +231,17 @@ func TestAnUnreadNameStaysUnread(t *testing.T) {
 	c := scan(badNames{fstest.MapFS{"bad\uFFFD.md": file("too large"), "file.md": file("")}})
 	require.NoError(t, c.readFiles(t.Context(), root, 1, contents{}))
 	require.Equal(t, map[string]failure{"bad\uFFFD.md": {"larger than 1 bytes", true}}, c.failures)
+}
+
+// Every extension that the service takes counts, in any case.
+func TestScanSelectsEveryExtensionOfTheService(t *testing.T) {
+	files, want := fstest.MapFS{}, map[string]string{}
+	for _, extension := range domain.UploadExtensions {
+		for _, name := range []string{"file" + extension, "UPPER" + strings.ToUpper(extension)} {
+			files[name], want[name] = file(""), name
+		}
+	}
+	c := scan(files)
+	require.Equal(t, want, c.names)
+	require.Empty(t, c.skipped)
 }

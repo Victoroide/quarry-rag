@@ -7,10 +7,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -62,12 +66,21 @@ func TestOpenUploadConfinement(t *testing.T) {
 
 func TestOpenUploadExtensions(t *testing.T) {
 	root := t.TempDir()
-	for _, extension := range []string{".pdf", ".docx", ".doc", ".pptx", ".txt", ".md", ".markdown", ".html", ".htm", ".HTML"} {
+	for _, extension := range append(slices.Clone(domain.UploadExtensions), ".HTML") {
 		path := filepath.Join(root, "sample"+extension)
 		syntheticFile(t, path)
 		f, err := openUpload(path, []string{root})
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
+	}
+}
+
+// The description of the tool is a fixed text, so it must name every extension.
+func TestFileToolDescribesEveryExtension(t *testing.T) {
+	field, ok := reflect.TypeOf(fileInput{}).FieldByName("Path")
+	require.True(t, ok)
+	for _, extension := range domain.UploadExtensions {
+		require.Regexp(t, regexp.MustCompile(" "+regexp.QuoteMeta(extension)+"[, ]"), field.Tag.Get("jsonschema"))
 	}
 }
 

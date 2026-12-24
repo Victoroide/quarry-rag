@@ -18,6 +18,16 @@ var (
 	ErrNoText          = errors.New("extractor: no readable text found")
 )
 
+// extensionTypes holds the type that each extension of domain.UploadExtensions
+// stands for. A file with another extension is judged by its content alone.
+var extensionTypes = map[string]FileType{
+	".pdf": FileTypePDF, ".docx": FileTypeDOCX, ".doc": FileTypeDOC, ".pptx": FileTypePPTX,
+	".txt": FileTypeText, ".md": FileTypeText, ".markdown": FileTypeText, ".html": FileTypeText, ".htm": FileTypeText,
+}
+
+// otherPresentations are presentations of other kinds than .pptx, which the service refuses by name.
+var otherPresentations = map[string]struct{}{".pptm": {}, ".ppsx": {}, ".ppsm": {}, ".potx": {}, ".potm": {}}
+
 // InvalidTextError reports a text file that has a byte which is not UTF-8, or not of
 // the encoding in which a page is read. It names
 // the position of that byte and never repeats any content of the file.
@@ -302,21 +312,11 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 	if sniffErr != nil {
 		return "", 0, textEncoding{}, sniffErr
 	}
-	var extension FileType
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".pdf":
-		extension = FileTypePDF
-	case ".docx":
-		extension = FileTypeDOCX
-	case ".doc":
-		extension = FileTypeDOC
-	case ".pptx":
-		extension = FileTypePPTX
-	case ".pptm", ".ppsx", ".ppsm", ".potx", ".potm":
-		return "", 0, textEncoding{}, ErrUnsupportedType // Presentations of other kinds.
-	case ".txt", ".md", ".markdown", ".html", ".htm":
-		extension = FileTypeText
+	ext := strings.ToLower(filepath.Ext(filename))
+	if _, other := otherPresentations[ext]; other {
+		return "", 0, textEncoding{}, ErrUnsupportedType
 	}
+	extension := extensionTypes[ext]
 	if extension != "" && extension != sniffed {
 		return "", 0, textEncoding{}, fmt.Errorf("%w: %s", ErrTypeMismatch, filename)
 	}

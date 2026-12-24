@@ -425,7 +425,7 @@ func TestFileToolExplainsRejections(t *testing.T) {
 	require.NoError(t, os.Mkdir(directory, 0o700))
 	cs := connectServer(t, config{baseURL: s.URL, timeout: time.Second, fileRoots: []string{root}})
 	for _, tc := range []struct{ path, message string }{
-		{unknown, "file extension must be pdf, docx, doc, pptx, txt, md, markdown, html or htm"},
+		{unknown, "file extension must be " + domain.UploadExtensionsText()},
 		{filepath.Join(root, "missing.md"), "file is unavailable"},
 		{directory, "path must identify a regular file"},
 	} {
