@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
+	pcstore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/aws/smithy-go"
 )
@@ -19,6 +21,8 @@ const (
 	documentPage = 100
 	// reportTimeout limits the counts that end a report.
 	reportTimeout = time.Minute
+	// finishTimeout limits the work on the documents of a group after a signal or the time limit of the run.
+	finishTimeout = 5 * time.Minute
 	// otherModel is the similarity of two vectors of one text below which two models made them.
 	otherModel = 0.5
 )
@@ -59,6 +63,8 @@ func (m *meteredEmbedder) Embed(ctx context.Context, text string) ([]float32, er
 
 type recutter struct {
 	corpus corpus
+	// hosted is the corpus when the vectors are in Pinecone, and nil otherwise.
+	hosted *hostedStore
 	cut    pipeline.Stage
 	// embed and meter are nil when the run may not call the provider.
 	embed pipeline.Stage
@@ -68,11 +74,38 @@ type recutter struct {
 	modelFits    bool
 	opts         options
 	report       report
+	// group holds the documents that have their vectors and are exchanged together, and last the ID read last.
+	group []*hostedCut
+	last  string
+}
+
+// cutCounts are the numbers that a document adds to the report once it is exchanged.
+type cutCounts struct {
+	before, after, reused int
+	tokens                int64
+	textOutdated          bool
+}
+
+func (r *report) add(c cutCounts) {
+	r.Cut++
+	if c.textOutdated {
+		r.TextOutdated++
+	}
+	r.ChunksBefore += c.before
+	r.ChunksAfter += c.after
+	r.Reused += c.reused
+	r.EstimatedTokens += c.tokens
 }
 
 func (r *recutter) run(ctx context.Context) error {
-	r.report.NextAfter = r.opts.After
-	err := r.documents(ctx)
+	r.report.NextAfter, r.last = r.opts.After, r.opts.After
+	work, done := r.workContext(ctx)
+	defer done()
+	err := r.documents(ctx, work)
+	// The embeddings of a group are paid for, so it is exchanged whatever ended the loop.
+	if groupErr := r.exchangeGroup(work); groupErr != nil {
+		err = groupErr
+	}
 	if r.meter != nil {
 		r.report.EmbeddingCalls = r.meter.calls.Load()
 	}
@@ -106,11 +139,26 @@ func (r *recutter) run(ctx context.Context) error {
 	return err
 }
 
-func (r *recutter) documents(ctx context.Context) error {
+// workContext lets a group of documents in Pinecone finish after a signal or the time limit of the run.
+func (r *recutter) workContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r.hosted == nil {
+		return ctx, func() {}
+	}
+	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		if pause(work, finishTimeout) == nil {
+			cancel()
+		}
+	})
+	return work, func() { stop(); cancel() }
+}
+
+// documents reads one document after the other until ctx ends. work covers the requests to the index.
+func (r *recutter) documents(ctx, work context.Context) error {
 	for {
 		limit := min(documentPage, r.opts.MaxDocuments-r.report.Scanned)
 		// At the limit, one more document tells whether the run reached the end.
-		ids, err := r.corpus.RecutDocumentIDs(ctx, r.opts.Collection, r.opts.Outdated, r.report.NextAfter, max(limit, 1))
+		ids, err := r.corpus.RecutDocumentIDs(ctx, r.opts.Collection, r.opts.Outdated, r.last, max(limit, 1))
 		if err != nil {
 			return err
 		}
@@ -118,11 +166,21 @@ func (r *recutter) documents(ctx context.Context) error {
 			return errStop(stoppedDocuments)
 		}
 		for _, id := range ids {
-			if documentErr := r.document(ctx, id); documentErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if documentErr := r.document(ctx, work, id); documentErr != nil {
 				return fmt.Errorf("document %s: %w", id, documentErr)
 			}
 			r.report.Scanned++
-			r.report.NextAfter = id
+			r.last = id
+			if len(r.group) == 0 {
+				r.report.NextAfter = id
+			} else if r.groupIsFull() {
+				if groupErr := r.exchangeGroup(work); groupErr != nil {
+					return groupErr
+				}
+			}
 		}
 		if len(ids) < max(limit, 1) {
 			return nil
@@ -130,13 +188,18 @@ func (r *recutter) documents(ctx context.Context) error {
 	}
 }
 
-func (r *recutter) document(ctx context.Context, id string) error {
+func (r *recutter) document(ctx, work context.Context, id string) error {
 	doc, err := r.corpus.LoadStoredDocument(ctx, id)
 	if err != nil {
 		return err
 	}
 	if doc == nil {
 		r.report.Changed++
+		return nil
+	}
+	if r.hosted != nil && r.hosted.loaded.Busy {
+		// Another command has the document, so an exchange would be refused after its embeddings are paid.
+		r.report.Busy++
 		return nil
 	}
 	if doc.UnknownType {
@@ -150,36 +213,123 @@ func (r *recutter) document(ctx context.Context, id string) error {
 		}
 		return r.failed(ctx, id, err)
 	}
+	if r.hosted != nil && r.hosted.loaded.Unfinished {
+		if r.opts.Apply {
+			done, finishErr := r.hosted.finish(work)
+			if finishErr != nil {
+				return finishErr
+			}
+			if !done {
+				r.report.Changed++
+				return nil
+			}
+		}
+		r.report.Finished++
+	}
 	if doc.SameCut(ic.Chunks) {
 		return r.equal(ctx, doc)
+	}
+	var version string
+	if r.hosted != nil {
+		if r.hosted.loaded.Form == pgstore.BareVectors {
+			r.report.Untagged++
+			r.report.UntaggedDocuments = append(r.report.UntaggedDocuments, id)
+			return nil
+		}
+		var reason string
+		if version, reason, err = r.hosted.label(ctx, ic); err != nil {
+			return err
+		} else if reason != "" {
+			return r.keep(ctx, id, reason, nil)
+		}
 	}
 	missing, err := r.reuseVectors(ctx, doc, ic.Chunks)
 	if err != nil {
 		return err
 	}
-	if r.opts.Apply {
-		exchanged, exchangeErr := r.exchange(ctx, doc, ic.Chunks, missing)
-		if exchangeErr != nil {
-			return r.failed(ctx, id, exchangeErr)
-		}
-		if !exchanged {
-			r.report.Changed++
-			return nil
-		}
-	} else {
+	counts := cutCounts{before: len(doc.Chunks), after: len(ic.Chunks), reused: len(ic.Chunks) - len(missing), textOutdated: doc.TextOutdated}
+	for _, i := range missing {
+		counts.tokens += int64(ic.Chunks[i].TokenCount)
+	}
+	if !r.opts.Apply {
 		r.report.EmbeddingCalls += r.neededCalls(missing)
 		r.modelFits = r.modelFits || len(missing) > 0
+		r.report.add(counts)
+		return nil
 	}
-	r.report.Cut++
-	if doc.TextOutdated {
-		r.report.TextOutdated++
+	if err = r.embedMissing(ctx, doc, ic.Chunks, missing); err != nil {
+		return r.failed(ctx, id, err)
 	}
-	r.report.ChunksBefore += len(doc.Chunks)
-	r.report.ChunksAfter += len(ic.Chunks)
-	r.report.Reused += len(ic.Chunks) - len(missing)
-	for _, i := range missing {
-		r.report.EstimatedTokens += int64(ic.Chunks[i].TokenCount)
+	if r.hosted != nil {
+		r.group = append(r.group, &hostedCut{doc: r.hosted.loaded, version: version, chunks: ic.Chunks, counts: counts})
+		return nil
 	}
+	exchanged, err := r.corpus.ExchangeChunks(ctx, doc, ic.Chunks)
+	if err != nil {
+		return r.failed(ctx, id, err)
+	}
+	if !exchanged {
+		r.report.Changed++
+		return nil
+	}
+	r.report.add(counts)
+	return nil
+}
+
+func (r *recutter) groupIsFull() bool {
+	chunks := 0
+	for _, cut := range r.group {
+		chunks += len(cut.chunks)
+	}
+	return len(r.group) >= groupDocuments || chunks >= groupChunks
+}
+
+// exchangeGroup exchanges the waiting documents and counts them in the order of their IDs. The next run continues
+// after the last document before the first error.
+func (r *recutter) exchangeGroup(ctx context.Context) error {
+	group := r.group
+	r.group = nil
+	if len(group) == 0 {
+		return nil
+	}
+	if err := r.hosted.exchangeAll(ctx, group); err != nil {
+		return err
+	}
+	var first error
+	hidden := 0
+	for _, cut := range group {
+		id := string(cut.doc.ID)
+		if cut.left {
+			r.report.Unfinished++
+		}
+		switch {
+		case errors.Is(cut.err, errNotShown):
+			hidden++
+			r.report.notShown++
+			_ = r.keep(ctx, id, "the index did not show its new vectors within INDEX_VISIBILITY_TIMEOUT", cut.err)
+		case errors.Is(cut.err, pcstore.ErrTooManyVectors):
+			_ = r.keep(ctx, id, tooManyChunks, cut.err)
+		case cut.err != nil:
+			if first == nil {
+				first = fmt.Errorf("document %s: %w", id, cut.err)
+			}
+		case cut.changed:
+			r.report.Changed++
+		default:
+			r.report.add(cut.counts)
+		}
+		if first == nil {
+			r.report.NextAfter = id
+		}
+	}
+	switch {
+	case first != nil:
+		return first
+	case hidden == len(group):
+		// Every further document would cost its embeddings and end in the same way.
+		return errStop(stoppedIndex)
+	}
+	r.report.NextAfter = r.last
 	return nil
 }
 
@@ -238,40 +388,38 @@ func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument
 	return missing, nil
 }
 
-// exchange embeds the missing chunks and replaces those of the document. It asks
-// for the limit and for a freeze before the first request, because a request
-// costs money and its result would be lost.
-func (r *recutter) exchange(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk, missing []int) (bool, error) {
+// embedMissing embeds the chunks without a vector. It asks for the limit and for a
+// freeze before the first request, because a request costs money and its result
+// would be lost.
+func (r *recutter) embedMissing(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk, missing []int) error {
 	if len(missing) > 0 {
 		if needed := r.neededCalls(missing); needed > int64(r.opts.MaxEmbedCalls)-r.calls() {
 			if r.calls() == 0 {
-				return false, fmt.Errorf("it alone needs %d embedding calls, more than -max-embed-calls allows", needed)
+				return fmt.Errorf("it alone needs %d embedding calls, more than -max-embed-calls allows", needed)
 			}
-			return false, errStop(stoppedCalls)
+			return errStop(stoppedCalls)
 		}
 	}
-	if err := r.corpus.WritersOpen(ctx); err != nil {
-		return false, err
+	if err := r.corpus.WritersOpen(ctx); err != nil || len(missing) == 0 {
+		return err
 	}
-	if len(missing) > 0 {
-		if err := r.checkModel(ctx, doc); err != nil {
-			return false, err
-		}
-		ic := pipeline.NewIngestContext(doc.ID, "", nil)
-		for _, i := range missing {
-			ic.Chunks = append(ic.Chunks, chunks[i])
-		}
-		if err := r.embed.Run(ctx, ic); err != nil {
-			if errors.Is(err, errCallLimit) {
-				return false, errStop(stoppedCalls)
-			}
-			return false, err
-		}
-		for k, i := range missing {
-			chunks[i].Embedding = ic.Chunks[k].Embedding
-		}
+	if err := r.checkModel(ctx, doc); err != nil {
+		return err
 	}
-	return r.corpus.ExchangeChunks(ctx, doc, chunks)
+	ic := pipeline.NewIngestContext(doc.ID, "", nil)
+	for _, i := range missing {
+		ic.Chunks = append(ic.Chunks, chunks[i])
+	}
+	if err := r.embed.Run(ctx, ic); err != nil {
+		if errors.Is(err, errCallLimit) {
+			return errStop(stoppedCalls)
+		}
+		return err
+	}
+	for k, i := range missing {
+		chunks[i].Embedding = ic.Chunks[k].Embedding
+	}
+	return nil
 }
 
 // neededCalls returns the requests for the missing chunks, and for the comparison of the model if it is still to come.
@@ -289,11 +437,21 @@ func (r *recutter) checkModel(ctx context.Context, doc *pgstore.StoredDocument) 
 	if !r.compareModel || r.modelFits || len(doc.Chunks) == 0 {
 		return nil
 	}
-	sample := doc.Chunks[0]
-	stored, err := r.corpus.StoredVectors(ctx, doc.ID, []int{sample.Index})
+	// A hosted index can have lost a vector, so the first one that is there is compared.
+	candidates := doc.Chunks[:min(len(doc.Chunks), pcstore.FetchBatchSize)]
+	positions := make([]int, len(candidates))
+	for i, chunk := range candidates {
+		positions[i] = chunk.Index
+	}
+	stored, err := r.corpus.StoredVectors(ctx, doc.ID, positions)
 	if err != nil {
 		return err
 	}
+	found := slices.IndexFunc(candidates, func(chunk domain.Chunk) bool { return len(stored[chunk.Text]) > 0 })
+	if found < 0 {
+		return nil
+	}
+	sample := candidates[found]
 	ic := pipeline.NewIngestContext(doc.ID, "", nil)
 	ic.Chunks = []domain.Chunk{sample}
 	if err = r.embed.Run(ctx, ic); err != nil {

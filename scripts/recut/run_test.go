@@ -487,7 +487,7 @@ func TestSettingsThatDifferFromTheServersAreRefused(t *testing.T) {
 	for want, change := range map[string]func(*options, *config.Config){
 		"differ from CHUNK_TOKEN_SIZE=512": func(o *options, _ *config.Config) { o.Size = 256 },
 		"CHUNK_OVERLAP=64":                 func(o *options, _ *config.Config) { o.Overlap = 0 },
-		"needs VECTOR_STORE=postgres":      func(_ *options, c *config.Config) { c.VectorStore = "pinecone" },
+		"INDEX_VISIBILITY_TIMEOUT":         func(_ *options, c *config.Config) { c.VectorStore = "pinecone" },
 		"offline fake mode":                func(_ *options, c *config.Config) { c.FakeMode = true },
 	} {
 		opts, changed := apply, cfg

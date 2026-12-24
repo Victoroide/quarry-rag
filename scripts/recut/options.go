@@ -69,8 +69,8 @@ func validateSettings(opts options, cfg *config.Config) error {
 	switch {
 	case cfg.FakeMode:
 		return errors.New("recut needs a stored corpus; offline fake mode keeps none")
-	case cfg.VectorStore != "postgres":
-		return errors.New("recut needs VECTOR_STORE=postgres: Pinecone cannot change vectors in one transaction with the chunks in PostgreSQL, so a document would be missing from answers in between; upload the documents again under new IDs instead")
+	case opts.Apply && cfg.VectorStore == "pinecone" && cfg.IndexVisibilityTimeout <= 0:
+		return errors.New("-apply needs INDEX_VISIBILITY_TIMEOUT above zero with Pinecone: the earlier vectors of a document are deleted only after the index shows the new ones")
 	case opts.Apply && (opts.Size != cfg.ChunkTokenSize || opts.Overlap != cfg.ChunkOverlap):
 		return fmt.Errorf("-size %d and -overlap %d differ from CHUNK_TOKEN_SIZE=%d and CHUNK_OVERLAP=%d; run the command with the settings of the servers", opts.Size, opts.Overlap, cfg.ChunkTokenSize, cfg.ChunkOverlap)
 	}
