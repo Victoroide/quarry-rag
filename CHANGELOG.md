@@ -4,6 +4,18 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-24
+
+### Documentation
+
+- The configuration guide says when `SYNTHESIS_CONTEXT_TOKENS=4000` helps, what it costs in tokens and time, and that the model then needs a context window of 8,192 tokens. The default stays at 2,400.
+- The deployment guide gives larger prompt sizes for the default limit: 2,500 to 3,700 input tokens, with dense tables up to 4,400. A window of 4,096 tokens, which Ollama takes below 24 GiB of GPU memory, has little to spare.
+
+### Fixed
+
+- `quarry-folder` now uploads HTML pages (`.html` and `.htm`, in any case), which the service has taken since 0.10.0 but the program skipped as an unsupported type. The next `apply` sends all pages of a folder, also a scheduled one; `plan` lists them first. Pages that you uploaded by hand stay beside them, so delete those. The program, `quarry-mcp` and the service read their extensions from one list.
+- Before it deletes the stored copy of a file, `quarry-folder` now also compares the content of the file, so a replacement with the same size and time (a copy that keeps the time, a sync tool, a restore) is no longer taken for the old file.
+
 ## [0.11.0] - 2026-12-24
 
 ### Documentation
