@@ -4,6 +4,28 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-24
+
+### Added
+
+- `make recut` now also cuts documents again whose vectors are in Pinecone, with tags or with hosted manifests. They stay in the answers. The new vectors are written next to the current ones, PostgreSQL changes over once the index shows all of them, and the earlier ones are deleted. The guide names the requests, the storage and the limits.
+- The report of `make recut` counts documents in Pinecone from before checkpointed deletion as `untagged` and lists them. They cannot be cut again: activate checkpointed deletion, then replace them with new uploads.
+- With Pinecone, `make recut` with `-apply` needs `INDEX_VISIBILITY_TIMEOUT` above `0`, and in `sample` mode it refuses documents of more than 10,000 chunks. Documents that another run exchanges, or one that was killed less than `PINECONE_TIMEOUT` and 30 seconds ago, are counted as `busy` and cost nothing.
+- `make reindex` says when an interrupted new cut blocks it, and that `make recut` with `-apply` finishes it.
+- `INGEST_OUTAGE_LIMIT` (default `24h`, 0s to 168h) sets how long after its acceptance a document waits for a server that is away without using up its attempts. `0` counts every attempt, as before.
+- The gauge `quarry_ingest_paused_servers` and the alert `QuarryIngestionPaused` in the guide show that documents wait for a server. `quarry_ingest_jobs_total` counts attempts that found a server away with the result `postponed`.
+
+### Changed
+
+- `INGEST_MAX_ATTEMPTS` no longer counts attempts that ended because a server was away, so documents can stay `processing` for up to 24 hours. This includes a wrong address of the embedding server: the log names the error at once, but the document does not fail after 80 seconds any more. An attempt still counts when the server answers other requests. Set `INGEST_OUTAGE_LIMIT=0` to keep the old meaning.
+- While documents wait for a server, the log has one line for the whole queue every 10 seconds at most, instead of one line for each attempt. After an answer 503, the line `embedding provider limits the rate` appears every 10 seconds at most.
+
+### Fixed
+
+- `make reconcile` no longer skips a completed document for ever when a change of its vectors in Pinecone was interrupted. Once the claim of that change has ended, it selects vectors that were written and never published. With `-apply` it also retires revisions that are still `writing` one hour after they were recorded, and removes their vectors.
+- Accepted documents wait while the embedding server, the vector store or Textract is away, and continue when it is back. Before, all documents in the queue failed after about 80 seconds and had to be sent again.
+- A Pinecone write or delete that ended at its time limit without having found a connection counts as not sent. Before, its result was stored as unknown, and a document without tagged vectors could then no longer be published under its ID.
+
 ## [0.12.1] - 2026-12-24
 
 ### Added
