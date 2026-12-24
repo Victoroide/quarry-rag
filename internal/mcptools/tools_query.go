@@ -58,6 +58,7 @@ type queryChunk struct {
 	RowIDs     []string `json:"row_ids,omitzero"`
 	Excerpt    int      `json:"excerpt,omitempty"`
 	Truncated  bool     `json:"truncated,omitempty"`
+	MatchedBy  []string `json:"matched_by,omitempty"`
 }
 
 var querySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
@@ -110,7 +111,7 @@ func registerQueryTool(s *mcp.Server, api *client.Client, token string, integers
 		}
 		chunks := make([]queryChunk, 0, len(response.ScoredChunks))
 		for _, c := range response.ScoredChunks {
-			chunks = append(chunks, queryChunk{DocID: c.DocID, DocType: c.DocType, FileName: c.FileName, ChunkIndex: c.ChunkIndex, Score: c.Score, Text: c.Text, Pages: c.Pages, TableIDs: c.TableIDs, RowIDs: c.RowIDs, Excerpt: c.Excerpt, Truncated: c.Truncated})
+			chunks = append(chunks, queryChunk{DocID: c.DocID, DocType: c.DocType, FileName: c.FileName, ChunkIndex: c.ChunkIndex, Score: c.Score, Text: c.Text, Pages: c.Pages, TableIDs: c.TableIDs, RowIDs: c.RowIDs, Excerpt: c.Excerpt, Truncated: c.Truncated, MatchedBy: c.MatchedBy})
 		}
 		var result *mcp.CallToolResult
 		if response.FinishReason == client.FinishReasonEvidenceOnly {

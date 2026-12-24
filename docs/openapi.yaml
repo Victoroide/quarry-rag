@@ -1179,6 +1179,12 @@ components:
           type: number
           format: double
           description: Relevance score from the reranker, on a scale specific to its model. Omitted when reranking is disabled or fails.
+        matched_by:
+          type: array
+          items:
+            type: string
+            enum: [vector, words]
+          description: The searches that found the chunk. Present only if a search for words took part. The chunks then follow both searches, not the score.
         text:
           type: string
         kind:
