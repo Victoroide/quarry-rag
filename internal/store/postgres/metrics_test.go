@@ -117,26 +117,16 @@ func TestIngestJobQueueUsesIndexesAmongFinishedJobs(t *testing.T) {
 	}
 	c := jobsDatabase(t)
 	ctx := t.Context()
-	_, err := c.Pool.Exec(ctx, `ALTER TABLE ingest_jobs SET (autovacuum_enabled=false)`)
-	require.NoError(t, err)
-	// The rows have no documents, so the foreign key must not be checked.
-	require.NoError(t, pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`SET LOCAL session_replication_role = replica`,
-			`INSERT INTO ingest_jobs(document_id) SELECT gen_random_uuid() FROM generate_series(1,1000000)`,
-			`DELETE FROM ingest_jobs`,
-			// Written after the finished jobs, these keep the space of the others in the table.
-			`INSERT INTO ingest_jobs(document_id,created_at) SELECT gen_random_uuid(),NOW()-interval '1 hour' FROM generate_series(1,20)`,
-			`INSERT INTO ingest_jobs(document_id,state,lease_until) SELECT gen_random_uuid(),'running',NOW()+interval '1 hour' FROM generate_series(1,5)`,
-		} {
-			if _, execErr := tx.Exec(ctx, statement); execErr != nil {
-				return execErr
-			}
-		}
-		return nil
-	}))
-	_, err = c.Pool.Exec(ctx, `VACUUM (ANALYZE) ingest_jobs`)
-	require.NoError(t, err)
+	prepare(t, c,
+		`ALTER TABLE ingest_jobs SET (autovacuum_enabled=false)`,
+		// The rows have no documents, so the foreign key must not be checked.
+		`SET session_replication_role = replica`,
+		`INSERT INTO ingest_jobs(document_id) SELECT gen_random_uuid() FROM generate_series(1,1000000)`,
+		`DELETE FROM ingest_jobs`,
+		// Written after the finished jobs, these keep the space of the others in the table.
+		`INSERT INTO ingest_jobs(document_id,created_at) SELECT gen_random_uuid(),NOW()-interval '1 hour' FROM generate_series(1,20)`,
+		`INSERT INTO ingest_jobs(document_id,state,lease_until) SELECT gen_random_uuid(),'running',NOW()+interval '1 hour' FROM generate_series(1,5)`,
+		`VACUUM (ANALYZE) ingest_jobs`)
 
 	start := time.Now()
 	queue, err := c.IngestJobQueue(ctx)
