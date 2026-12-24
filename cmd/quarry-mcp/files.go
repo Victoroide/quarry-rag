@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/mcptools"
 )
 
@@ -17,10 +18,8 @@ func openUpload(path string, roots []string) (*os.File, error) {
 	if err != nil {
 		return nil, mcptools.InputError("file path is invalid")
 	}
-	switch strings.ToLower(filepath.Ext(resolved)) {
-	case ".pdf", ".docx", ".doc", ".pptx", ".txt", ".md", ".markdown", ".html", ".htm":
-	default:
-		return nil, mcptools.InputError("file extension must be pdf, docx, doc, pptx, txt, md, markdown, html or htm")
+	if !domain.IsUploadExtension(filepath.Ext(resolved)) {
+		return nil, mcptools.InputError("file extension must be " + domain.UploadExtensionsText())
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() {
