@@ -316,6 +316,23 @@ func TestCollectionUploadRetainsSourceAfterStalePreflight(t *testing.T) {
 	require.Contains(t, objects.saved, *key)
 }
 
+// A file whose content is stored is answered before it is written to the
+// bucket, also when the document that was matched first is gone.
+func TestCollectionUploadOfAReplacementWritesNoSource(t *testing.T) {
+	c := durableDatabase(t)
+	const content = "shared sample content"
+	replacement := uuid.NewString()
+	original := privateResponse(t, durableSubmit(t, nil, c, `{"content":"shared sample content"}`), http.StatusAccepted)
+	privateResponse(t, durableSubmit(t, nil, c, `{"content":"shared sample content","document_id":"`+replacement+`"}`), http.StatusAccepted)
+	require.NoError(t, c.DeleteDocument(t.Context(), domain.DocumentID(original.DocumentID)))
+
+	objects := &privateUploadObjects{fail: true}
+	h := handler.IngestHandler(nil, c, objects, 1<<20, handler.WithExtractor(func(context.Context, extractor.FileType, []byte) (string, error) { return content, nil }))
+	rec := httptest.NewRecorder()
+	h(rec, durableFile(t))
+	require.Equal(t, replacement, privateResponse(t, rec, http.StatusAccepted).DocumentID)
+}
+
 func TestPrivateUploadFailureAndLimits(t *testing.T) {
 	c := durableDatabase(t)
 	objects := &privateUploadObjects{fail: true}

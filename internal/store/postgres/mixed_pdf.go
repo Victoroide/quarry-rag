@@ -100,15 +100,15 @@ func matchExistingPDF(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest, 
 	return domain.AcceptConflict, nil
 }
 
-func findSharedPDF(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest) (id, state string, err error) {
+// findSharedPDF looks for the file among the documents of from that satisfy where.
+func findSharedPDF(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest, from, where string) (id, state string, err error) {
 	expectedProfile := requestedPDFProfile(req)
 	if expectedProfile == domain.LayoutPDFProfile {
-		err = tx.QueryRow(ctx, `SELECT d.id::text,d.status FROM document_fingerprints f
-			JOIN documents d ON d.id=f.document_id
+		err = tx.QueryRow(ctx, `SELECT d.id::text,d.status FROM `+from+`
 			JOIN document_pdf_extractions p ON p.document_id=d.id
-			WHERE d.collection=$2 AND d.content_dedup='collection' AND f.fingerprint=$1 AND p.profile=$3
-			AND d.text_source IN ('parser','pdf_layout')
-			LIMIT 1 FOR UPDATE OF d`, req.Fingerprint, req.Collection, domain.LayoutPDFProfile).Scan(&id, &state)
+			WHERE d.collection=$2 AND f.fingerprint=$1 AND p.profile=$3
+			AND d.text_source IN ('parser','pdf_layout') AND `+where+`
+			ORDER BY `+matchedFirst+lockMatched, req.Fingerprint, req.Collection, domain.LayoutPDFProfile).Scan(&id, &state)
 		return id, state, err
 	}
 	// A text-only identity cannot establish that a different original has the
@@ -117,16 +117,14 @@ func findSharedPDF(ctx context.Context, tx pgx.Tx, req domain.AcceptRequest) (id
 	if req.PDF != nil && req.PDF.Coverage == domain.PDFComplete {
 		parser = req.LegacyParserFingerprint
 	}
-	err = tx.QueryRow(ctx, `SELECT d.id::text,d.status FROM document_fingerprints f
-		JOIN documents d ON d.id=f.document_id
+	err = tx.QueryRow(ctx, `SELECT d.id::text,d.status FROM `+from+`
 		LEFT JOIN document_pdf_extractions p ON p.document_id=d.id
-		WHERE d.collection=$2 AND d.content_dedup='collection' AND d.status<>'deleting' AND (
+		WHERE d.collection=$2 AND `+where+` AND (
 			(f.fingerprint=$1 AND p.profile=$5 AND d.text_source IN ('parser','pdf_mixed')) OR
 			(p.document_id IS NULL AND
 			((f.fingerprint=$3 AND d.text_source='parser') OR
 			 (f.fingerprint=$4 AND d.text_source IN ('ocr_pending','ocr')))))
-		ORDER BY CASE f.fingerprint WHEN $1 THEN 0 WHEN $4 THEN 1 ELSE 2 END
-		LIMIT 1 FOR UPDATE OF d`, req.Fingerprint, req.Collection, parser, req.LegacyOCRFingerprint, domain.MixedPDFProfile).Scan(&id, &state)
+		ORDER BY CASE f.fingerprint WHEN $1 THEN 0 WHEN $4 THEN 1 ELSE 2 END,`+matchedFirst+lockMatched, req.Fingerprint, req.Collection, parser, req.LegacyOCRFingerprint, domain.MixedPDFProfile).Scan(&id, &state)
 	return id, state, err
 }
 

@@ -426,12 +426,15 @@ func (c *Client) RemoveLiveDocument(ctx context.Context, doc *domain.Document) e
 	return err
 }
 
-// CheckFingerprint checks whether a document fingerprint already exists.
+// CheckFingerprint checks whether an upload with this fingerprint and without an ID has a stored document to match. It
+// takes no lock, and the acceptance of the upload decides. Any match will do, so the search ends with the first one.
 func (c *Client) CheckFingerprint(ctx context.Context, fingerprint string) (domain.DocumentID, bool, error) {
 	var docID string
 	err := c.Pool.QueryRow(ctx,
-		`SELECT f.document_id FROM document_fingerprints f JOIN documents d ON d.id = f.document_id
-		 WHERE f.fingerprint = $1 AND d.status <> 'deleting'`,
+		`SELECT id::text FROM (
+			SELECT d.id FROM `+contentEntry+` WHERE f.fingerprint=$1 AND `+matchableEntry+`
+			UNION ALL SELECT d.id FROM `+contentCopies+` WHERE f.fingerprint=$1 AND `+matchableCopy+`
+		) m LIMIT 1`,
 		fingerprint,
 	).Scan(&docID)
 	if err != nil {

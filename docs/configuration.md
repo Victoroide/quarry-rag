@@ -534,6 +534,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 | `053_grant_catalog_principal_indexes.sql` | Adds principal indexes on the grant catalog ownership and read grants. |
 | `054_vector_writer_settlement_pages.sql` | Lets a writer settlement pass list the journal after a start position, so it reaches rows past the oldest 1,000. See [settle released operations](deployment.md#settle-released-operations). |
 | `055_document_extraction_version.sql` | Adds the extraction version of each document and of the embedded text of a mixed PDF, and a trigger that clears the version when the text is replaced. |
+| `056_document_fingerprint_index.sql` | Adds an index on `documents.fingerprint` for the `collection` policy, so that an upload without an ID finds another copy of its content. |
 
 ### Migration Notes
 
@@ -550,7 +551,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 - **033:** Triggers refuse changes to the active generation and its registered binding while a batch is pending.
 - **034:** Makes grant imports take the same lock. The serving login needs execution of the two new functions; see the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role).
 
-#### Migrations 039 to 055
+#### Migrations 039 to 056
 
 For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deployment.md#drain-hosted-manifests-before-postgresql).
 
@@ -566,6 +567,15 @@ For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deploy
 - **052:** Replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the member check of document-set creation in place so each document's access is checked on its own without listing every readable document first. Rows, columns, results, owner and privileges are unchanged, restricted logins need no new grant, and older binaries read both views unchanged.
 - **053:** Writes to both tables wait while the indexes build. When applied together with migration 052, authorized searches wait as well.
 - **055:** Adds two nullable columns to `documents` and one to `document_pdf_extractions` without reading or rewriting their rows. It needs an exclusive lock for a moment: it waits up to 15 seconds for running transactions, and requests for documents wait with it. If it cannot get the lock, the server stops and applies the migration at its next start. Existing documents have no version. The published roles need no new privilege.
+- **056:** Uploads, completions and deletions wait while the index is built. A metadata change waits at most 5 seconds and then returns 503. Reads do not wait. With 300,000 documents it took 4 seconds, the table had 586 MB and the index 27 MB. First it waits for running writes, with the limit and outcome of 055. A release before 0.10.0 can run beside this one, but its uploads find no other copies. The published roles need no new privilege.
+
+A start has 30 seconds for all its migrations. If the index of 056 needs longer, the server stops, nothing of the index is kept, and the next start begins again. A table with 3,000,000 documents and 2.6 GB took 4 seconds, and 24 seconds with 0.4 processors. For a large table or a slow database, build the index before the upgrade, while the older release runs. Writes do not wait for this build, and the migration keeps the index:
+
+```sql
+CREATE INDEX CONCURRENTLY idx_documents_fingerprint ON documents (fingerprint) WHERE content_dedup = 'collection';
+```
+
+The migration refuses an index that an interrupted build left behind. Remove it with `DROP INDEX CONCURRENTLY idx_documents_fingerprint` and build it again.
 
 ### Upgrade and Rollback Order
 
