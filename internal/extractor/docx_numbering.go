@@ -149,7 +149,7 @@ func (p *docxPackage) readNumbering(ctx context.Context, main string, relationsh
 		linked:    make(map[string]bool),
 		owners:    make(map[docxListLevel]string),
 	}}
-	markup := docxMarkup{visit: parser.visit}
+	markup := docxMarkup{visit: parser.visit, understands: understandsDOCXMarkup}
 	err = readDOCXPart(part, &p.work, maxDocumentXMLBytes, func(r io.Reader) error {
 		return readDOCXXML(ctx, r, "numbering", isDOCXWordNamespace, markup.token)
 	})

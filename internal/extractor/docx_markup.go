@@ -29,6 +29,7 @@ type docxMarkupFrame struct {
 // onto their logical parent. The XML reader still validates every physical token.
 type docxMarkup struct {
 	visit          func(xml.Token, int) error
+	understands    func(namespace string) bool // Of the format that is read.
 	frames         [maxDOCXXMLDepth + 1]docxMarkupFrame
 	ignorable      map[string]bool
 	processContent map[xml.Name]bool
@@ -71,19 +72,19 @@ func (m *docxMarkup) start(element xml.StartElement, frame, parent *docxMarkupFr
 		return err
 	}
 	namespace := element.Name.Space
-	if m.ignorable[namespace] && !understandsDOCXMarkup(namespace) {
+	if m.ignorable[namespace] && !m.understands(namespace) {
 		frame.state = docxMarkupIgnored
 		if parent.state != docxMarkupAlternate &&
 			(m.processContent[element.Name] || m.processContent[xml.Name{Space: namespace, Local: "*"}]) {
 			frame.state = docxMarkupTransparent
-			return requireUnderstoodDOCXNamespaces(element, namespaces)
+			return m.requireUnderstood(element, namespaces)
 		}
 		return nil
 	}
 	if parent.state == docxMarkupAlternate {
 		return m.selectBranch(element, frame, parent, namespaces)
 	}
-	if err := requireUnderstoodDOCXNamespaces(element, namespaces); err != nil {
+	if err := m.requireUnderstood(element, namespaces); err != nil {
 		return err
 	}
 	if element.Name.Space == docxCompatibilityNamespace {
@@ -153,7 +154,7 @@ func (m *docxMarkup) selectBranch(element xml.StartElement, frame, parent *docxM
 			if namespace == "" {
 				return errors.New("DOCX markup choice requires an unbound namespace")
 			}
-			supported = supported && understandsDOCXMarkup(namespace)
+			supported = supported && m.understands(namespace)
 		}
 		if !supported {
 			return nil
@@ -168,7 +169,7 @@ func (m *docxMarkup) selectBranch(element xml.StartElement, frame, parent *docxM
 	}
 	if !parent.selected {
 		parent.selected, frame.state = true, docxMarkupTransparent
-		return requireUnderstoodDOCXNamespaces(element, namespaces)
+		return m.requireUnderstood(element, namespaces)
 	}
 	return nil
 }
@@ -183,19 +184,19 @@ func (m *docxMarkup) restore(frame *docxMarkupFrame) {
 	*frame = docxMarkupFrame{}
 }
 
-// requireUnderstoodDOCXNamespaces implements the MustUnderstand examination
+// requireUnderstood implements the MustUnderstand examination
 // of ECMA-376 Part 3 for an element that remains in the output: every declared
 // namespace must be bound, distinct from the compatibility namespace and
 // understood by this reader. Elements that are discarded, and choices that are
 // not selected, are never examined.
-func requireUnderstoodDOCXNamespaces(element xml.StartElement, namespaces map[string]string) error {
+func (m *docxMarkup) requireUnderstood(element xml.StartElement, namespaces map[string]string) error {
 	compatibility := func(namespace string) bool { return namespace == docxCompatibilityNamespace }
 	for _, prefix := range strings.Fields(docxAttr(element, "MustUnderstand", compatibility)) {
 		namespace := namespaces[prefix]
 		if namespace == "" || namespace == docxCompatibilityNamespace {
 			return errors.New("invalid DOCX MustUnderstand namespace")
 		}
-		if !understandsDOCXMarkup(namespace) {
+		if !m.understands(namespace) {
 			return errors.New("DOCX MustUnderstand declares an unsupported namespace")
 		}
 	}

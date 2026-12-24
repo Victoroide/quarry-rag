@@ -461,7 +461,7 @@ func (p *docxPackage) readStory(ctx context.Context, name, root, label string, r
 		return fmt.Errorf("missing DOCX part %q", name)
 	}
 	parser := docxStoryParser{root: root, label: label, refs: refs, text: text, capture: capture, styles: &p.styles, numbering: &p.numbering, counts: []*docxNumberCounts{p.storyCounts(root)}}
-	markup := docxMarkup{visit: parser.visit}
+	markup := docxMarkup{visit: parser.visit, understands: understandsDOCXMarkup}
 	return readDOCXPart(part, &p.work, maxDocumentXMLBytes, func(r io.Reader) error {
 		return readDOCXXML(ctx, r, root, func(namespace string) bool {
 			return isDOCXWordNamespace(namespace) || (root == "document" && namespace == "")
