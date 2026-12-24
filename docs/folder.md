@@ -1,0 +1,138 @@
+# Folder Synchronization
+
+`quarry-folder` keeps the documents that Quarry stores for a folder in step with its files: it uploads new files, replaces changed and moved ones, and names the documents of removed files. It uses the HTTP API and needs no access to the database.
+
+The program works with one folder and one collection. It does not support `AUTHZ_MODE=grants`, because it needs document IDs of its own choice and document metadata.
+
+## Install
+
+```sh
+go install github.com/Victoroide/quarry-rag/cmd/quarry-folder@latest
+```
+
+It is also in the [release archives](deployment.md#releases). To build it from the repository root, use `go build -o bin/quarry-folder ./cmd/quarry-folder`.
+
+The program reads the address, the token and the time limit for one request from `QUARRY_URL`, `QUARRY_SERVICE_TOKEN` and `QUARRY_TIMEOUT`, with the same values as [`quarry-mcp`](configuration.md#mcp-server-environment).
+
+## First Run
+
+```sh
+export QUARRY_URL=127.0.0.1:8081 QUARRY_SERVICE_TOKEN=dev-token
+quarry-folder init --collection handbook ./handbook
+quarry-folder plan ./handbook
+quarry-folder apply ./handbook
+```
+
+- **`init`** writes the settings file `.quarry-folder.json` into the folder. It refuses a collection that holds other documents.
+- **`plan`** shows what differs and changes nothing.
+- **`apply`** makes its own plan and carries it out. It asks no question, so a scheduler can run it.
+
+Options come before the folder. `quarry-folder help` lists them.
+
+## The Collection Belongs to the Folder
+
+Do not upload documents by hand into the collection of a folder. With the default [`INGEST_CONTENT_DEDUP`](configuration.md#environment-variables), an upload without a `document_id` can receive the ID of a document that has the same text in the same collection. If that is a document of the folder, it disappears for both when its file changes. `INGEST_CONTENT_DEDUP=off` avoids this.
+
+Documents that do not come from the folder are counted in the output and never changed or deleted. A document belongs to the folder only if two things hold:
+
+- Its metadata field `folder_sync` names the folder, the path and the SHA-256 digest of the file.
+- Its ID can be computed again from this field, the collection and the document type. A copy of the field in another document is not enough.
+
+## Settings File
+
+```json
+{
+  "version": 1,
+  "folder": "6194666f-370f-4a71-9373-817daa316df6",
+  "collection": "handbook",
+  "doc_type": "document",
+  "metadata": {"department": "legal"}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `folder` | Identity of the folder. It stays the same when the folder is renamed or moved |
+| `collection` | Collection of the documents. After a change, the documents in the old collection stay and have to be deleted by hand |
+| `doc_type` | Document type of every file. After a change, every file is uploaded again |
+| `metadata` | Metadata of every file, sent with its upload. A change does not reach stored documents. It cannot have the names `doc_type`, `source_file` and `folder_sync` |
+
+The file holds no secret and can be committed with the folder. It also shows that the folder is there: without it, for example because a disk is not mounted, `plan` and `apply` stop before they change anything.
+
+If the file is lost, `init` refuses the collection and prints the values to repeat it with `--folder` and `--doc-type`. Then add the metadata again. A new identity in another collection would store every file a second time.
+
+## Who May Write to the Folder
+
+**Whoever can write to the folder decides what Quarry answers from its collection.** They can add, change and remove files, and the next run carries that over. The program cannot prevent it, and everybody who may upload to the collection can add to its answers too. Give write access only to people who may do this, also when they write through a shared disk or a pull request.
+
+They can also change the settings file, and with it the collection in which your token replaces and deletes documents. To keep the other collections out of their reach, name the collection in the command. `plan` and `apply` then stop at a settings file with another one:
+
+```sh
+quarry-folder apply --collection handbook ./handbook
+```
+
+## Run It Regularly
+
+Let the scheduler of the system start the program. Put the lines `QUARRY_URL=...` and `QUARRY_SERVICE_TOKEN=...` into a file that only the user of the job can read, here `/etc/quarry-folder.env`. The script then keeps them outside of the folder and of the command line:
+
+```sh
+#!/bin/sh
+set -a
+. /etc/quarry-folder.env
+exec quarry-folder apply --collection handbook /srv/handbook
+```
+
+A run without differences sends no upload and no deletion, and two runs may overlap. Let the scheduler report an exit status other than 0: a file could not be processed, or somebody has to decide about a removed file.
+
+**Run it in one place.** An old copy of the folder with the same settings file replaces newer versions by its old ones, until the program runs again in the right place. If a copy is to become a folder of its own, delete the settings file in it and run `init` with another collection.
+
+## Which Files Count
+
+PDF, DOCX, DOC, TXT and Markdown files count, in all subfolders. These are skipped:
+
+- Files of other types.
+- Names that start with `.` or `~$`, and everything in such a folder.
+- Symbolic links and special files, because a link can lead out of the folder.
+
+These are errors for one file, and the others are still processed:
+
+- A file above 20 MiB, or above `--max-file-bytes`. Set it to the [`MAX_UPLOAD_BYTES`](configuration.md#environment-variables) of the service if that is different.
+- A file that changes while it is read. The next run sends it.
+- An empty file, and any other file that the service refuses. Each run tries it again.
+- A name that is not valid UTF-8, a path above 4096 bytes, and two names that differ only in their Unicode form.
+- A file that cannot be sent within `QUARRY_TIMEOUT`, five times in a row. Raise it for large files and a slow connection.
+
+Upper and lower case differ: `a.md` and `A.md` are two files.
+
+## What `apply` Does
+
+1. It uploads new, changed and moved files, one after the other. Each file is one document, also when two files have the same content.
+2. It waits until the service has processed them.
+3. It reads the collection and the folder again, and deletes a document only if the present content of its file is `completed`, under the same path or a new one. Until then, the old version answers questions. Directly before each deletion it looks at the file once more.
+
+If a new version fails or is refused, the old one stays. A failed document is sent again once in each run. If a deletion fails with [checkpointed deletion](api.md#checkpointed-deletion), the output names the `X-Document-Incarnation` to repeat it with, because the document is no longer listed. After three such deletions in a row the run ends, because a store is probably not available.
+
+The same file always gets the same document ID. A run that was stopped can be repeated, and two runs at the same time store no file twice. After 503, the program tries again until `--time-limit`, one hour by default; it can then need up to two more minutes to finish. A later run continues.
+
+Documents of files that were removed from the folder stay. They are listed, and the exit status is 1.
+
+## Output
+
+Each line names one action, the path and the details. The last line has the counts.
+
+| Action | Meaning |
+|---|---|
+| `upload`, `replace`, `move` | A new file, new content under a known path, or known content under a new path |
+| `retry` | The service could not process the document before |
+| `wait` | The service is processing the document |
+| `delete` | An old version, or the earlier path of a moved file |
+| `keep` | A document without a file that counts. It stays |
+| `error` | What went wrong with this file |
+
+`plan` lists what is to be done, and `apply` what was done and what is left. With `--json`, both print one object with `folder`, `collection`, `counts`, `foreign_documents` and `actions`. `error` is there too when `apply` ended early, with the reason. With exit status 2 there is no object. Messages about waiting go to the error output.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | No difference is left |
+| 1 | `plan` found differences, or `apply` left errors or documents without a file |
+| 2 | The command could not run, and nothing was changed |
