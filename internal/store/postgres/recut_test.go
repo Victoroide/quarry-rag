@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -37,9 +38,19 @@ func recutChunks(ctx context.Context, id domain.DocumentID, text string, size in
 type batchPause struct {
 	armed           atomic.Bool
 	reached, resume chan struct{}
+	// before runs before each statement that ends with its text.
+	before atomic.Pointer[beforeStatement]
 }
 
-func (p *batchPause) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+type beforeStatement struct {
+	ending string
+	run    func()
+}
+
+func (p *batchPause) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if before := p.before.Load(); before != nil && strings.HasSuffix(query.SQL, before.ending) {
+		before.run()
+	}
 	return ctx
 }
 func (p *batchPause) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -295,6 +306,210 @@ func exchangeDuringRemoval(t *testing.T, c *Client, v *VectorStore, pause *batch
 	require.Zero(t, chunks)
 }
 
+// TestExchangeKeepsItsDocumentThroughAnUpdate starts an exchange while an update of the same row is half done. An update
+// that stores a large value lets go of the page meanwhile. PostgreSQL then grants a key share lock, and the update
+// overwrites it at its end. The deletion that follows would get the document and wait for the vectors.
+func TestExchangeKeepsItsDocumentThroughAnUpdate(t *testing.T) {
+	c, _, pause := recutDatabase(t)
+	for _, name := range []string{"row", "deletion by ID", "checkpointed deletion"} {
+		if name == "checkpointed deletion" {
+			_, err := c.ActivateDeletion(t.Context())
+			require.NoError(t, err)
+		}
+		t.Run(name, func(t *testing.T) { exchangeDuringUpdate(t, c, pause, exchangeRemovals[name]) })
+	}
+}
+
+// stopLargeValues locks the table of the large values of documents, which stops an update that stores one in the middle.
+func stopLargeValues(t *testing.T, c *Client) pgx.Tx {
+	t.Helper()
+	ctx := t.Context()
+	var index string
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT x.indexrelid::regclass::text FROM pg_class d JOIN pg_index x ON x.indrelid=d.reltoastrelid WHERE d.oid='documents'::regclass`).Scan(&index))
+	stop, err := c.Pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { rollbackFencedWriterTx(context.Background(), stop) })
+	_, err = stop.Exec(ctx, `REINDEX INDEX `+index)
+	require.NoError(t, err)
+	return stop
+}
+
+// largeText does not get small enough by compression to stay in the row.
+func largeText() string {
+	var large strings.Builder
+	for range 1000 {
+		large.WriteString(uuid.NewString())
+	}
+	return large.String()
+}
+
+func lockWaits(ctx context.Context, t *testing.T, c *Client) (waiting int) {
+	t.Helper()
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiting))
+	return waiting
+}
+
+func exchangeDuringUpdate(t *testing.T, c *Client, pause *batchPause, remove func(context.Context, *Client, *StoredDocument) error) {
+	t.Helper()
+	ctx := t.Context()
+	id := storeCut(ctx, t, c, recutText+uuid.NewString(), 40)
+	doc := loadStored(ctx, t, c, id)
+
+	stop := stopLargeValues(t, c)
+	changed := start(func() error {
+		_, changeErr := c.ChangeDocumentMetadata(ctx, id, domain.DocumentMetadataChange{Set: map[string]any{"large": largeText()}})
+		return changeErr
+	})
+	waitForDocumentLock(t, c, 1)
+
+	release := pause.arm(t)
+	var exchanged bool
+	finished := start(func() (err error) {
+		exchanged, err = c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		return err
+	})
+	limit := time.Now().Add(4 * time.Second)
+	for writing := false; !writing && lockWaits(ctx, t, c) < 2; {
+		require.True(t, time.Now().Before(limit), "the exchange neither writes nor waits for the update")
+		select {
+		case <-pause.reached:
+			writing = true // It writes vectors under a lock that the update is about to overwrite.
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	require.NoError(t, stop.Rollback(ctx))
+	require.NoError(t, <-changed)
+	<-pause.reached
+	_, err := c.ChangeDocumentMetadata(ctx, id, domain.DocumentMetadataChange{Set: map[string]any{"team": "b"}})
+	require.NoError(t, err, "a metadata change does not wait for the vectors")
+
+	removed := start(func() error { return remove(ctx, c, doc) })
+	waitForDocumentLock(t, c, 1)
+	release()
+	require.NoError(t, <-finished)
+	require.NoError(t, <-removed)
+	require.True(t, exchanged, "the deletion came later")
+	chunks, _ := storedCut(ctx, t, c, id)
+	require.Zero(t, chunks)
+}
+
+// TestExchangeWaitsForADocumentWithoutALockOnIt puts a deletion in line behind an update, and an exchange behind both.
+// An exchange that already had a lock on the row would wait for the deletion, and the deletion for the exchange.
+func TestExchangeWaitsForADocumentWithoutALockOnIt(t *testing.T) {
+	c, _, pause := recutDatabase(t)
+	ctx := t.Context()
+	id := storeCut(ctx, t, c, recutText, 40)
+	doc := loadStored(ctx, t, c, id)
+	stop := stopLargeValues(t, c)
+	change, err := c.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer rollbackFencedWriterTx(ctx, change)
+	changed := start(func() error {
+		_, changeErr := change.Exec(ctx, `UPDATE documents SET metadata=jsonb_build_object('large',$2::text) WHERE id=$1`, string(id), largeText())
+		return changeErr
+	})
+	waitForDocumentLock(t, c, 1)
+
+	reached, resume := make(chan struct{}), make(chan struct{})
+	pause.before.Store(&beforeStatement{ending: "FOR NO KEY UPDATE", run: sync.OnceFunc(func() { close(reached); <-resume })})
+	finished := start(func() error {
+		_, exchangeErr := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		return exchangeErr
+	})
+	<-reached
+	removed := start(func() error { return c.DeleteDocument(ctx, id) })
+	waitForDocumentLock(t, c, 2)
+	require.NoError(t, stop.Rollback(ctx))
+	require.NoError(t, <-changed)
+	close(resume)
+	waitForDocumentLock(t, c, 2)
+	require.NoError(t, change.Commit(ctx))
+	require.NoError(t, <-removed)
+	require.NoError(t, <-finished)
+	chunks, _ := storedCut(ctx, t, c, id)
+	require.Zero(t, chunks)
+}
+
+// TestExchangeBetweenItsTwoLocks lets a deletion ask for the document while only the second transaction has it, or ends
+// the session of this transaction.
+func TestExchangeBetweenItsTwoLocks(t *testing.T) {
+	c, _, pause := recutDatabase(t)
+	ctx := t.Context()
+	removeBetweenTheLocks(t, c, pause, exchangeRemovals["row"])
+	removeBetweenTheLocks(t, c, pause, removeStoredByID)
+	_, err := c.ActivateDeletion(ctx)
+	require.NoError(t, err)
+	removeBetweenTheLocks(t, c, pause, removeStoredCheckpointed)
+
+	doc, finished, resume := exchangeBetweenItsLocks(t, c, pause)
+	var ended bool
+	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
+		WHERE datname=current_database() AND state='idle in transaction' AND query LIKE '%FOR NO KEY UPDATE'`).Scan(&ended))
+	require.True(t, ended)
+	resume()
+	require.ErrorContains(t, <-finished, "end the lock on the document", "an update can have started before the first transaction had its lock")
+	require.NoError(t, c.DeleteDocument(ctx, doc.ID))
+}
+
+// exchangeBetweenItsLocks starts an exchange that stops before the lock of its first transaction until resume is called.
+func exchangeBetweenItsLocks(t *testing.T, c *Client, pause *batchPause) (doc *StoredDocument, finished <-chan error, resume func()) {
+	t.Helper()
+	ctx := t.Context()
+	id := storeCut(ctx, t, c, recutText+uuid.NewString(), 40)
+	doc = loadStored(ctx, t, c, id)
+	reached, stopped := make(chan struct{}), make(chan struct{})
+	resume = sync.OnceFunc(func() { close(stopped) })
+	t.Cleanup(resume)
+	pause.before.Store(&beforeStatement{ending: "FOR KEY SHARE", run: sync.OnceFunc(func() { close(reached); <-stopped })})
+	finished = start(func() error {
+		exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		if err == nil && !exchanged {
+			err = errors.New("the deletion came first")
+		}
+		return err
+	})
+	<-reached
+	return doc, finished, resume
+}
+
+func removeBetweenTheLocks(t *testing.T, c *Client, pause *batchPause, remove func(context.Context, *Client, *StoredDocument) error) {
+	t.Helper()
+	ctx := t.Context()
+	doc, finished, resume := exchangeBetweenItsLocks(t, c, pause)
+	removed := start(func() error { return remove(ctx, c, doc) })
+	waitForDocumentLock(t, c, 1)
+	resume()
+	require.NoError(t, <-finished)
+	require.NoError(t, <-removed)
+	chunks, _ := storedCut(ctx, t, c, doc.ID)
+	require.Zero(t, chunks)
+}
+
+// TestExchangeGetsItsTurn changes the metadata of a document again and again, so that another update always waits for it.
+func TestExchangeGetsItsTurn(t *testing.T) {
+	c, _, _ := recutDatabase(t)
+	id := storeCut(t.Context(), t, c, recutText, 40)
+	doc := loadStored(t.Context(), t, c, id)
+	changing, stop := context.WithCancel(t.Context())
+	var changes sync.WaitGroup
+	defer changes.Wait()
+	defer stop()
+	var count atomic.Int64
+	for range metadataChangePart {
+		changes.Go(func() {
+			for changing.Err() == nil {
+				_, _ = c.ChangeDocumentMetadata(changing, id, domain.DocumentMetadataChange{Set: map[string]any{"count": count.Add(1)}})
+			}
+		})
+	}
+	require.Eventually(t, func() bool { return count.Load() > 100 }, 4*time.Second, time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+	require.NoError(t, err)
+	require.True(t, exchanged)
+}
+
 // TestUploadDoesNotWaitForAnExchange sends the content of a document again while its vectors are exchanged. An upload
 // holds the admission lock, so one that waited for the document would hold up every other upload and each PATCH.
 func TestUploadDoesNotWaitForAnExchange(t *testing.T) {
@@ -375,6 +590,7 @@ func TestExchangeLetsAFreezeGoFirst(t *testing.T) {
 func TestExchangeRaces(t *testing.T) {
 	c, _, _ := recutDatabase(t)
 	ctx := t.Context()
+	large := largeText() // An update of a row with a large value lets go of its page in the middle.
 	race := func(rounds int, removals ...func(context.Context, *Client, *StoredDocument) error) {
 		for round := range rounds {
 			setRules(c, map[extractor.FileType]int{"": 2})
@@ -393,7 +609,7 @@ func TestExchangeRaces(t *testing.T) {
 			}
 			patch := func(field string) func() error {
 				return func() error {
-					_, err := c.ChangeDocumentMetadata(ctx, id, domain.DocumentMetadataChange{Set: map[string]any{field: round}})
+					_, err := c.ChangeDocumentMetadata(ctx, id, domain.DocumentMetadataChange{Set: map[string]any{field: round, "large": large}})
 					return err
 				}
 			}
