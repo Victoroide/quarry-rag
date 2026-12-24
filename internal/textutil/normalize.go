@@ -63,6 +63,14 @@ func NormalizeForIngest(raw string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+// NormalizeCell cleans the text of one cell of a table for a chunk. Unlike in running text, a
+// run of dashes or stars is a value and a hyphen before a line end stays.
+func NormalizeCell(raw string) string {
+	s := width.Fold.String(ingestLineEndings.Replace(raw))
+	s = stripControlExceptStructure(ingestCharacterFolds.Replace(s))
+	return norm.NFC.String(strings.Join(strings.Fields(s), " "))
+}
+
 func normalizeIngestPrefix(raw string) string {
 	// 1. Preserve line structure before filtering controls.
 	s := ingestLineEndings.Replace(raw)
