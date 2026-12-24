@@ -194,7 +194,7 @@ Before deploying pgvector binaries that support tagged documents, grant the foll
 GRANT SELECT (document_id, incarnation, state) ON public.hosted_vector_manifests TO quarry_service;
 ```
 
-[`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) runs with the serving login and `AUTHZ_MODE=grants`. It also reads whether another vector index is staged:
+[`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) runs with the serving login, including its manifest grants above if the replicas have them, and `AUTHZ_MODE=grants`. It also reads whether another vector index is staged:
 
 ```sql
 GRANT SELECT (state) ON public.vector_generations TO quarry_service;

@@ -382,7 +382,9 @@ When [enabled](configuration.md#environment-variables), PostgreSQL checks curren
 
 ### Worker vector mutations
 
-Startup cleanup, upserts and terminal cleanup validate the processing document and live lease before each physical mutation. The worker records a claim in PostgreSQL, releases its connection during the provider call, then checkpoints the outcome. PostgreSQL calculates expiry from its own clock and the remaining call budget. A lost reply, partial acknowledgment or expired claim records uncertainty that survives subsequent successes. Tagged worker attempts use separate physical targets. Completion publishes the winning target with the chunk metadata. Any unresolved mutation on a shared untagged target prevents completion. pgvector writes commit with the chunk metadata in PostgreSQL.
+Startup cleanup, upserts and terminal cleanup validate the processing document and live lease before each physical mutation. The worker records a claim in PostgreSQL, releases its connection during the provider call, then checkpoints the outcome. PostgreSQL calculates expiry from its own clock and the remaining call budget. A lost reply, partial acknowledgment or expired claim records uncertainty that survives subsequent successes.
+
+Tagged worker attempts use separate physical targets. Completion publishes the winning target with the chunk metadata. A [new cut](development.md#new-cut-with-pinecone) of a completed document holds one claim from its first write to its last delete, and publishes in the same way. Any unresolved mutation on a shared untagged target prevents completion. pgvector writes commit with the chunk metadata in PostgreSQL.
 
 A request that times out ends the attempt like any other failure, and the next attempt starts after the usual delay. If it still writes tagged vectors later, queries never use them; the next attempt, `make reconcile` or the deletion of the document removes them. A confirmed request ends the attempt in the same way when PostgreSQL stores its outcome only after the claim expired, because another request for the document can have started since then.
 

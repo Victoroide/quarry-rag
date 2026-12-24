@@ -431,16 +431,16 @@ Stop clients from sending options that the older release does not know. Then fol
 
 An upgrade or a way back does not change stored text, chunks or vectors. Changelog entries, for example those of 0.4.0 and 0.5.1, say when newly ingested documents get a different text. From 0.6.0 on, [`outdated_extraction=true`](api.md#extraction-version) lists the documents that older rules produced, including all from before 0.6.0. Start that list when no older replica runs. Two ways bring a listed document up to date:
 
-- **Cut it again**, if only the splitting has changed since its text was read. [`make recut ARGS="-outdated"`](development.md#new-cut-of-stored-documents-scriptsrecut) does this from the stored text. It needs PostgreSQL vectors and no file, and the document keeps its ID and metadata.
-- **Upload it again**, if a later release reads files of its type differently, if it is a text file with [damaged letters](api.md#variant-b-multipart-form-upload), if it has no extraction version, or with Pinecone.
+- **Cut it again**, if only the splitting has changed since its text was read. [`make recut ARGS="-outdated"`](development.md#new-cut-of-stored-documents-scriptsrecut) does this from the stored text. It needs no file, and the document keeps its ID and metadata. In Pinecone, this needs [vectors with tags](development.md#new-cut-with-pinecone).
+- **Upload it again**, if a later release reads files of its type differently, if it is a text file with [damaged letters](api.md#variant-b-multipart-form-upload), if it has no extraction version, or if its vectors in Pinecone have no tags.
 
-With PostgreSQL vectors, cut first. After a complete run, the list holds only the documents to upload again.
+Cut first. After a complete run, the list holds only the documents to upload again.
 
 To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)). The new upload brings its own metadata, so first read the [stored metadata](api.md#document-metadata) if it was [changed](api.md#patch-documentsdoc_id) after the upload.
 
-A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. With PostgreSQL vectors, [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) gives them the new size without a new upload. With Pinecone, replace them:
+A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) gives them the new size without a new upload. Replace those that it reports as `untagged`:
 
-- **Which ones**: those whose [`completed_at`](api.md#get-documents) is before the time when the last server with the old size stopped. Until then an old server can still cut a new upload.
+- **When**: after the last server with the old size stopped. Until then an old server can still cut a new upload.
 - **How**: always send a new `document_id`. Without one, an upload of the same text returns the stored document and cuts nothing.
 
 The settings can also change after a [vector profile](development.md#vector-reindex-scriptsreindex) was recorded, by a reindex or an attestation. The same holds for `OCR_PROVIDER`, `DOC_STORIES`, `DOCX_STORIES`, `EXTRACTION_CHUNK_VERSION` and `EMBEDDING_INPUT_PROFILE`. The server logs the recorded and its own values at the start. A database login with restricted rights needs the [grant for the profile](grant-catalog.md#pgvector-and-generation-privileges).
@@ -651,19 +651,19 @@ In staging, rehearse provider-free mixed-version rollout and primary loss before
 
 #### Metadata Indexing
 
-Keep Pinecone's all-metadata indexing default for new deployments. With selective indexing, make every field below filterable in `__default__` for each mode you use. Pinecone cannot change this after the index or namespace exists. Quarry checks only `doc_id`, `document_revision` and `vector_attempt`, and only when it cleans up.
+Keep Pinecone's all-metadata indexing default for new deployments. With selective indexing, make every field below filterable in `__default__` for each mode you use. Pinecone cannot change this after the index or namespace exists. Quarry checks only `doc_id`, `document_revision` and `vector_attempt`, and only for a cleanup or a [new cut](development.md#new-cut-with-pinecone).
 
 Pinecone documents the effect of an unindexed field only for pod-based indexes, where a filter on it behaves as though the field did not exist. For serverless it documents none, so the last column says what Quarry does with the answer. Quarry drops hits that contradict the scope, so a missing field loses results and never widens access.
 
 | Field | Needed by | Without it |
 | --- | --- | --- |
-| `doc_id` | Searches within listed documents, document sets or metadata conditions; document cleanup; ID and collection backfills; `-verify` | Cleanup without prefix listing stays pending and is retried. Searches and backfills get the provider's answer for an unindexed field |
+| `doc_id` | Searches within listed documents, document sets or metadata conditions; document cleanup; new cuts; ID and collection backfills; `-verify` | Cleanup without prefix listing stays pending and is retried. Searches and backfills get the provider's answer for an unindexed field |
 | `doc_type` | Searches that name a document type | Quarry drops hits of another type after the search, so results can be fewer |
 | `collection` | Searches that name a collection; `-verify` | Quarry drops hits of another collection after the search, so results can be fewer |
 | `tenant_id` | Grants searches; the grants check of `-verify` | Quarry drops hits of another tenant after the search, so results can be fewer |
 | `document_revision` | Grants searches; cleanup of tagged revisions and of earlier attempts | Grants searches can miss tagged records. Cleanup skips the filter delete and deletes IDs that it verified, by listing or by query |
-| `vector_attempt` | Cleanup of one attempt of a revision | Cleanup skips the filter delete and deletes IDs that it verified, by listing or by query |
-| `revision_id` | Grants searches; manifest revision cleanup by metadata, also with new manifest writes off | Grants searches can miss manifest records. Cleanup can match nothing, and listing is tried only if the provider rejects the filter |
+| `vector_attempt` | Cleanup of one attempt of a revision; new cuts | Cleanup as for `document_revision`. A new cut needs the earlier and the new chunks to be 10,000 at most |
+| `revision_id` | Grants searches; new cuts with manifests; manifest revision cleanup by metadata, also with new manifest writes off | Grants searches can miss manifest records. Cleanup can match nothing, and listing is tried only if the provider rejects the filter |
 | `document_incarnation` | Grants searches, also with new manifest writes off: the filter checks the stamp and its absence on older records | Grants searches can miss stamped or older records. PostgreSQL still decides which are current |
 
 On compatible serverless indexes, a namespace schema overrides the index schema and inherits it when omitted; explicitly indexed fields have `filterable: true`. Inspect serverless targets via the `2026-07` provisioning API (retrieval queries remain on SDK `2025-10`, and LSN uses its `2026-07` data plane). With `PINECONE_INDEX_NAME` and `PINECONE_API_KEY` set for the target, run:
