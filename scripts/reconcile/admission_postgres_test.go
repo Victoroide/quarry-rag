@@ -72,7 +72,7 @@ func TestReconcileKeepsUploadsOutDuringADelete(t *testing.T) {
 				return nil
 			}
 			lookup := func(ctx context.Context, ids []string) (map[string]documentState, error) {
-				return lookupDocuments(ctx, pg, ids)
+				return lookupDocuments(ctx, pg, ids, true)
 			}
 			_, err = reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, pg.WithAdmissionPaused, options{Apply: true, Limit: 10, Page: 10}, &bytes.Buffer{})
 			require.NoError(t, err)

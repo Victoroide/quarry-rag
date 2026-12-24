@@ -20,6 +20,7 @@ import (
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	s3store "github.com/Victoroide/quarry-rag/internal/store/s3"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 	"google.golang.org/grpc"
@@ -431,9 +432,7 @@ func reconcileIndex(ctx context.Context, cfg *config.Config, conn *pinecone.Inde
 		}
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
-	lookup := func(lookupCtx context.Context, ids []string) (map[string]documentState, error) {
-		return lookupDocuments(lookupCtx, pg, ids)
-	}
+	lookup := lookupFor(pg, opts)
 	deleteNamespace := namespaceDeleter(writers, func(ctx context.Context, name string) error {
 		return conn.WithNamespace(name).DeleteAllVectorsInNamespace(ctx)
 	})
@@ -564,7 +563,18 @@ func (c *indexChecker) ListPrefixVectorIDs(ctx context.Context, namespace, prefi
 	return out, next, true, nil
 }
 
-func lookupDocuments(ctx context.Context, pg *pgstore.Client, ids []string) (map[string]documentState, error) {
+// lookupFor settles interrupted vector changes only for a run that deletes vectors.
+func lookupFor(pg *pgstore.Client, opts options) documentLookup {
+	return func(ctx context.Context, ids []string) (map[string]documentState, error) {
+		return lookupDocuments(ctx, pg, ids, opts.Apply)
+	}
+}
+
+// lookupDocuments reads the state of the documents from one snapshot. A revision that is
+// published between two reads would otherwise be neither the active one nor in work, and
+// its vectors would look abandoned. With settle, the answer about an interrupted vector
+// change stays true until the caller has deleted vectors.
+func lookupDocuments(ctx context.Context, pg *pgstore.Client, ids []string, settle bool) (map[string]documentState, error) {
 	canonical := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if parsed, err := uuid.Parse(id); err == nil {
@@ -575,11 +585,19 @@ func lookupDocuments(ctx context.Context, pg *pgstore.Client, ids []string) (map
 	if len(canonical) == 0 {
 		return states, nil
 	}
-	rows, err := pg.Pool.Query(ctx, `SELECT d.id::text, d.status,
+	snapshot, err := pg.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("look up documents: %w", err)
+	}
+	// Every read outside of the snapshot comes after its end, because the pool can have one connection only.
+	end := func() { _ = snapshot.Rollback(context.WithoutCancel(ctx)) }
+	defer end()
+	rows, err := snapshot.Query(ctx, `SELECT d.id::text, d.status,
         EXISTS (SELECT 1 FROM ingest_jobs j WHERE j.document_id = d.id),
         COALESCE(r.active_revision_id::text, ''),
         CASE WHEN p.settled THEN COALESCE(d.incarnation, d.id)::text ELSE '' END,
-        CASE WHEN p.settled AND d.scoped_vectors THEN COALESCE(d.vector_attempt::text, '') ELSE '' END
+        CASE WHEN p.settled AND d.scoped_vectors THEN COALESCE(d.vector_attempt::text, '') ELSE '' END,
+        `+interruptedChange+`
         FROM documents d
         LEFT JOIN hosted_vector_revisions r ON r.document_id = d.id
         CROSS JOIN LATERAL (SELECT d.status = 'completed' AND NOT d.vector_mutation_pending AS settled) p
@@ -588,24 +606,67 @@ func lookupDocuments(ctx context.Context, pg *pgstore.Client, ids []string) (map
 		if !isUndefinedTable(err) {
 			return nil, fmt.Errorf("look up documents: %w", err)
 		}
+		end()
 		return lookupLegacyDocuments(ctx, pg, canonical)
 	}
 	defer rows.Close()
+	var interrupted []string
 	for rows.Next() {
 		var id string
 		var state documentState
-		if scanErr := rows.Scan(&id, &state.Status, &state.HasJob, &state.ActiveRevision, &state.PublishedIncarnation, &state.PublishedAttempt); scanErr != nil {
+		var ended bool
+		if scanErr := rows.Scan(&id, &state.Status, &state.HasJob, &state.ActiveRevision, &state.PublishedIncarnation, &state.PublishedAttempt, &ended); scanErr != nil {
 			return nil, fmt.Errorf("read document state: %w", scanErr)
+		}
+		if ended {
+			interrupted = append(interrupted, id)
 		}
 		states[id] = state
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := addManifestRevisions(ctx, pg, canonical, states); err != nil && !isUndefinedTable(err) {
+	if err := addManifestRevisions(ctx, snapshot, canonical, states); err != nil && !isUndefinedTable(err) {
 		return nil, err
 	}
+	end()
+	if len(interrupted) > 0 {
+		if err := addInterruptedChanges(ctx, pg, interrupted, states, settle); err != nil {
+			return nil, err
+		}
+	}
 	return states, nil
+}
+
+// interruptedChange selects a completed document whose last vector change ended without
+// closing its claim. Nobody can renew or publish such a change any more.
+const interruptedChange = `(d.status = 'completed' AND d.vector_mutation_pending AND COALESCE(d.vector_mutation_until <= clock_timestamp(), FALSE))`
+
+// addInterruptedChanges adds the published incarnation and attempt of documents with an
+// interrupted change. A change tests its claim before its commit, so a claim that ends in
+// between looks interrupted although its vectors are about to be published. With settle,
+// the lock waits for this commit, and the statement then tests the row again.
+func addInterruptedChanges(ctx context.Context, pg *pgstore.Client, ids []string, states map[string]documentState, settle bool) error {
+	query := `SELECT d.id::text, COALESCE(d.incarnation, d.id)::text, CASE WHEN d.scoped_vectors THEN COALESCE(d.vector_attempt::text, '') ELSE '' END
+        FROM documents d WHERE d.id = ANY($1::uuid[]) AND ` + interruptedChange
+	if settle {
+		query += ` FOR SHARE`
+	}
+	rows, err := pg.Pool.Query(ctx, query, ids)
+	if err != nil {
+		return fmt.Errorf("look up interrupted vector changes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, incarnation, attempt string
+		if err = rows.Scan(&id, &incarnation, &attempt); err != nil {
+			return fmt.Errorf("read an interrupted vector change: %w", err)
+		}
+		state := states[id]
+		state.PublishedIncarnation, state.PublishedAttempt = incarnation, attempt
+		states[id] = state
+	}
+	return rows.Err()
 }
 
 func lookupLegacyDocuments(ctx context.Context, pg *pgstore.Client, canonical []string) (map[string]documentState, error) {
@@ -628,8 +689,8 @@ func lookupLegacyDocuments(ctx context.Context, pg *pgstore.Client, canonical []
 	return states, rows.Err()
 }
 
-func addManifestRevisions(ctx context.Context, pg *pgstore.Client, canonical []string, states map[string]documentState) error {
-	pendingRows, err := pg.Pool.Query(ctx, `
+func addManifestRevisions(ctx context.Context, snapshot pgx.Tx, canonical []string, states map[string]documentState) error {
+	pendingRows, err := snapshot.Query(ctx, `
 		SELECT document_id::text, revision_id::text
 		FROM hosted_vector_manifests
 		WHERE document_id = ANY($1::uuid[]) AND state = 'writing'`, canonical)
@@ -652,7 +713,7 @@ func addManifestRevisions(ctx context.Context, pg *pgstore.Client, canonical []s
 	if rowsErr := pendingRows.Err(); rowsErr != nil {
 		return rowsErr
 	}
-	cleanupRows, err := pg.Pool.Query(ctx, `
+	cleanupRows, err := snapshot.Query(ctx, `
 		SELECT document_id::text, revision_id::text
 		FROM hosted_vector_cleanups
 		WHERE document_id = ANY($1::uuid[])`, canonical)

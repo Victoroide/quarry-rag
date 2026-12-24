@@ -158,7 +158,7 @@ func TestReconcileSelectsVectorsOfEarlierAttempts(t *testing.T) {
 			idx.add("manifest", map[string]string{"doc_id": storedID, "revision_id": earlier})
 			idx.add("invalid attempt", tagged(incarnation, "unknown"))
 			lookup := func(ctx context.Context, ids []string) (map[string]documentState, error) {
-				return lookupDocuments(ctx, pg, ids)
+				return lookupDocuments(ctx, pg, ids, apply)
 			}
 			result, err := reconcile(t.Context(), idx, nil, idx.deleteNamespace, lookup, withoutPause, options{Apply: apply, Limit: 100, Page: 10}, &bytes.Buffer{})
 			require.NoError(t, err)
@@ -250,7 +250,7 @@ func TestLookupNamesOnlyAKnownPublishedAttempt(t *testing.T) {
 	} {
 		_, err := pg.Pool.Exec(t.Context(), "UPDATE documents SET "+tc.change+" WHERE id = $1", storedID)
 		require.NoError(t, err)
-		states, err := lookupDocuments(t.Context(), pg, []string{storedID})
+		states, err := lookupDocuments(t.Context(), pg, []string{storedID}, false)
 		require.NoError(t, err)
 		require.Equal(t, map[string]documentState{storedID: tc.want}, states, tc.change)
 	}
@@ -259,7 +259,7 @@ func TestLookupNamesOnlyAKnownPublishedAttempt(t *testing.T) {
 	_, err := pg.Pool.Exec(t.Context(), `INSERT INTO documents(id, content, status, incarnation, scoped_vectors, vector_attempt)
 		VALUES ($1, 'synthetic', 'completed', NULL, TRUE, $2)`, missingID, published)
 	require.NoError(t, err)
-	states, err := lookupDocuments(t.Context(), pg, []string{missingID})
+	states, err := lookupDocuments(t.Context(), pg, []string{missingID}, false)
 	require.NoError(t, err)
 	require.Equal(t, documentState{Status: "completed", PublishedIncarnation: missingID, PublishedAttempt: published}, states[missingID])
 }
