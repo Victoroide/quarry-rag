@@ -24,9 +24,9 @@ type Rules struct {
 // Markdown are FileTypeText.
 var currentRules = map[FileType]Rules{
 	FileTypeText: {Version: 3, Text: 1},
-	FileTypePDF:  {Version: 1, Text: 1},
-	FileTypeDOCX: {Version: 3, Text: 3},
-	FileTypeDOC:  {Version: 2, Text: 2},
+	FileTypePDF:  {Version: 2, Text: 1},
+	FileTypeDOCX: {Version: 4, Text: 3},
+	FileTypeDOC:  {Version: 3, Text: 2},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type

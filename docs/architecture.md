@@ -95,7 +95,7 @@ sequenceDiagram
 
 #### Pipeline stages
 
-1. **ChunkStage**: Splits document text into sliding-window chunks bounded by [`CHUNK_TOKEN_SIZE`](configuration.md#environment-variables) and 30,000 bytes, preferring sentence boundaries including full-width terminators without trailing whitespace. Oversized sentences split by words and oversized words split at rune boundaries, or at grapheme boundaries under [embedding input profiles](configuration.md#embedding-input-profiles) with model limits. Each window includes new text, retains up to `CHUNK_OVERLAP` estimated tokens from the previous window when both limits permit (never more than half of that window), and gets a deterministic chunk ID.
+1. **ChunkStage**: Splits document text into sliding-window chunks bounded by [`CHUNK_TOKEN_SIZE`](configuration.md#environment-variables) and 30,000 bytes, preferring the [ends of sentences](#ends-of-sentences). Oversized sentences split by words and oversized words split at rune boundaries, or at grapheme boundaries under [embedding input profiles](configuration.md#embedding-input-profiles) with model limits. Each window includes new text, retains up to `CHUNK_OVERLAP` estimated tokens from the previous window when both limits permit (never more than half of that window), and gets a deterministic chunk ID.
 2. **EmbedStage**: Embeds chunks concurrently up to [`EMBED_CONCURRENCY`](configuration.md#environment-variables); the provider also enforces its shared limit [per replica](deployment.md#concurrency-limits).
 3. **PersistStage**:
    - Transactional stores defer vector writes to completion and skip visibility polling; the remaining steps apply to hosted storage.
@@ -141,6 +141,15 @@ Text normalization:
 - Removes Unicode format characters and turns other controls (except newlines and tabs) into spaces. `textutil.SanitizeForPrompt` removes Unicode format characters and controls except newlines and tabs without otherwise normalizing text.
 - Joins a word divided by a hyphen at the end of a line, paragraph or page when a letter precedes the hyphen and a lower-case letter follows the break. Any other hyphen at the end of a line stays.
 - Collapses decoration and bullet runs, turns single line breaks into spaces, preserves paragraph breaks, and applies NFC last.
+
+#### Ends of sentences
+
+A chunk ends with a sentence where the text allows it. The marks are those with the Unicode property `Sentence_Terminal`, such as `.`, `?`, `。`, `।`, `؟` and `۔`, and the ellipsis:
+
+- **Before white space**, each of these marks ends a sentence.
+- **Without white space**, `。` does. A closing quotation mark or bracket behind it belongs to the sentence, which goes on if a comma or Hiragana follows, as in `「はい。」と`. `।`, `॥`, `။`, `።`, `፧` and `፨` end a sentence before a letter or a number, and `!` and `?` between two Chinese or Japanese characters.
+- **No end**: a semicolon, also the full-width one, because Unicode lists it with the comma. Neither are `၊`, `᭞` and `꧈`, the commas of Burmese, Balinese and Javanese, `᭎` and the leader dot `․`.
+- **Part of the text around it**: the number or letter of a list item, as in `১।`, the number of a verse, as in `॥ १ ॥`, `॥१` or `।१।`, and Urdu initials, as in `پی۔ ایچ۔ ڈی۔`. For Latin marks nothing of this is recognized, so `Dr.` ends a sentence here.
 
 #### Token estimation and chunk labels
 

@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -34,7 +35,12 @@ func TestChangedPageMergeNeedsANewRulesVersion(t *testing.T) {
 		4: section(4, "Analyzed text of the last page."),
 	}})
 	require.NoError(t, err)
+	hindi, err := mergePDFPages(domain.PDFPages{{Number: 1, Evidence: domain.PDFImage}}, ocr.PageResults{Pages: map[int]ocr.Page{
+		1: {Present: true, Text: strings.Repeat("यह एक वाक्य है और इसमें कुछ और शब्द भी हैं। ", 8)},
+	}})
+	require.NoError(t, err)
 	rulestest.Check(t, extractor.FileTypePDF, map[string]rulestest.Result{
+		"merged-sentences": rulestest.Output(t, extractor.FileTypePDF, hindi.Text, nil),
 		"merged-detection": rulestest.Output(t, extractor.FileTypePDF, detected.Text, nil),
 		"merged-layout":    rulestest.Output(t, extractor.FileTypePDF, analyzed.Text, sections),
 	})

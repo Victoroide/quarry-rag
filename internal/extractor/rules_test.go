@@ -39,6 +39,9 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 					`<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>`+
 					`<w:p><w:r><w:t>10</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>6</w:t></w:r><w:r><w:tab/><w:t>N</w:t><w:br/><w:t>next line</w:t></w:r></w:p>`+
 					`<w:tbl><w:tr><w:tc>`+docxtest.Paragraph("North")+`</w:tc><w:tc>`+docxtest.Paragraph("06:00")+`</w:tc></w:tr><w:tr><w:tc>`+docxtest.Paragraph("South")+`</w:tc><w:tc>`+docxtest.Paragraph("07:30")+`</w:tc></w:tr></w:tbl>`),
+		}), "sentences": docxtest.Package(t, map[string]string{
+			"_rels/.rels":       docxtest.Relationships(docxtest.Relationship(wordprocessingml.OfficeRelationships, "officeDocument", "r1", "word/document.xml")),
+			"word/document.xml": docxtest.Document(wordprocessingml.Word, wordprocessingml.OfficeRelationships, docxtest.Paragraph(strings.Repeat("यह एक वाक्य है और इसमें कुछ और शब्द भी हैं। ", 8))),
 		}), "equations": docxtest.Package(t, map[string]string{
 			"_rels/.rels": docxtest.Relationships(docxtest.Relationship(wordprocessingml.OfficeRelationships, "officeDocument", "r1", "word/document.xml")),
 			"word/document.xml": strings.Replace(docxtest.Document(wordprocessingml.Word, wordprocessingml.OfficeRelationships,
