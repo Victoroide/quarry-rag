@@ -1,0 +1,97 @@
+package main
+
+import "fmt"
+
+// settings are those that decide the chunks, as the command read them.
+type settings struct {
+	Size           int  `json:"size"`
+	Overlap        int  `json:"overlap"`
+	InputProfile   bool `json:"embedding_input_profile"`
+	LineBoundaries bool `json:"source_line_boundaries"`
+}
+
+type failedDocument struct {
+	ID     string `json:"document_id"`
+	Reason string `json:"reason"`
+}
+
+type report struct {
+	Applied    bool     `json:"applied"`
+	Settings   settings `json:"settings"`
+	Generation string   `json:"generation"`
+	Staged     []string `json:"staged_generations,omitempty"`
+	Retired    []string `json:"retired_generations,omitempty"`
+
+	Scanned int `json:"scanned"`
+	Equal   int `json:"equal"`
+	// Cut counts the exchanged documents, or without -apply those that a run would exchange.
+	Cut     int `json:"cut"`
+	Changed int `json:"changed_meanwhile"`
+
+	ChunksBefore int `json:"chunks_before"`
+	ChunksAfter  int `json:"chunks_after"`
+	Reused       int `json:"reused_vectors"`
+	// EmbeddingCalls counts the requests that were sent, or without -apply those that a run needs at least.
+	EmbeddingCalls  int64 `json:"embedding_calls"`
+	EstimatedTokens int64 `json:"estimated_tokens"`
+
+	NotCompleted int              `json:"not_completed"`
+	Failed       []failedDocument `json:"failed,omitempty"`
+
+	LiveVectors     int64 `json:"live_vectors,omitempty"`
+	ReplacedVectors int64 `json:"replaced_vectors,omitempty"`
+
+	Stopped   string `json:"stopped,omitempty"`
+	NextAfter string `json:"next_after,omitempty"`
+	// Complete is set when a run over the whole selection found nothing left to do.
+	Complete bool   `json:"complete"`
+	NextStep string `json:"next_step,omitempty"`
+}
+
+const (
+	stoppedDocuments = "document limit"
+	stoppedCalls     = "embedding call limit"
+	stoppedFrozen    = "writers are frozen"
+	stoppedTime      = "time limit"
+	stoppedSignal    = "interrupted"
+	stoppedError     = "error"
+)
+
+// replacedShare is the part of replaced vectors in the index above which a new
+// build is worth its time: it gives back their room, and searches read fewer pages.
+const replacedShare = 0.1
+
+// finish sets the fields that follow from the others.
+func (r *report) finish(opts options) {
+	r.Complete = r.Stopped == "" && opts.After == "" && r.Changed == 0 && len(r.Failed) == 0 && (r.Applied || r.Cut == 0)
+	switch {
+	case r.Stopped == stoppedFrozen:
+		r.NextStep = "finish the change of the vector index or thaw the writers, then " + r.again()
+	case r.Stopped != "":
+		r.NextStep = r.again()
+	case !r.Applied && r.Cut > 0:
+		r.NextStep = fmt.Sprintf("add -apply -size %d -overlap %d -max-embed-calls with at least %d", r.Settings.Size, r.Settings.Overlap, r.EmbeddingCalls)
+	case len(r.Failed) > 0:
+		r.NextStep = "the listed documents keep their earlier chunks; upload them again if they need the new ones"
+	case !r.Complete && r.Applied:
+		r.NextStep = "run the command without -apply and -after to see whether a document is left"
+	}
+}
+
+func (r *report) again() string {
+	if r.NextAfter == "" {
+		return "run the command again"
+	}
+	return "run the command again with -after " + r.NextAfter
+}
+
+// rebuildAdvice asks for a new build of the vector index once enough of it is replaced.
+func (r *report) rebuildAdvice(table string) {
+	if r.Applied && r.Cut > 0 && float64(r.ReplacedVectors) > replacedShare*float64(r.LiveVectors) {
+		advice := "when the last run is done, let the owner of the table run REINDEX INDEX CONCURRENTLY idx_" + table + "_embedding and then VACUUM " + table
+		if r.NextStep != "" {
+			advice = r.NextStep + "; " + advice
+		}
+		r.NextStep = advice
+	}
+}
