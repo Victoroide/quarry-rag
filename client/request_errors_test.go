@@ -209,6 +209,7 @@ func TestEmptyDocumentIDIsRefusedBeforeTheRequest(t *testing.T) {
 		"DeleteDocumentIncarnation":                func() error { _, err := c.DeleteDocumentIncarnation(t.Context(), "", incarnation); return err },
 		"ReleaseHeldOfflineDeletion":               func() error { _, err := c.ReleaseHeldOfflineDeletion(t.Context(), "", incarnation); return err },
 		"DocumentFileURL":                          func() error { _, err := c.DocumentFileURL(t.Context(), ""); return err },
+		"DocumentText":                             func() error { _, err := c.DocumentText(t.Context(), ""); return err },
 		"GetEvaluationFixture":                     func() error { _, err := c.GetEvaluationFixture(t.Context(), ""); return err },
 		"DeleteEvaluationFixture":                  func() error { _, err := c.DeleteEvaluationFixture(t.Context(), ""); return err },
 	} {
