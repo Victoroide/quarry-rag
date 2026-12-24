@@ -79,12 +79,15 @@ func WithExactMetadataNumbers() Option {
 
 // New constructs a client for an absolute HTTP or HTTPS base URL, including any path prefix.
 // The default timeout is 90 seconds. Redirects are returned as API errors.
+// Without WithHTTPClient, the clients of a program share a copy of the default
+// transport that keeps up to 32 idle connections for each host, where the
+// default transport keeps two, and closes them after 50 seconds.
 func New(baseURL string, opts ...Option) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return nil, errors.New("base URL must be absolute HTTP or HTTPS without credentials, query or fragment")
 	}
-	o := options{httpClient: &http.Client{Timeout: 90 * time.Second}}
+	o := options{httpClient: &http.Client{Timeout: 90 * time.Second, Transport: defaultTransport}}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, errors.New("client option is required")
@@ -103,6 +106,12 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{baseURL: strings.TrimRight(u.String(), "/"), token: o.token, subject: o.subject, httpClient: &hc, exactNumbers: o.exactNumbers}, nil
 }
+
+// CloseIdleConnections closes the connections that no request is using and does
+// not interrupt a request in progress. It applies to every client that shares
+// the transport: all clients created without WithHTTPClient, or every user of
+// the transport of the client given with it.
+func (c *Client) CloseIdleConnections() { c.httpClient.CloseIdleConnections() }
 
 func (c *Client) jsonRequest(ctx context.Context, method, path string, body, output any, opts ...RequestOption) error {
 	return c.request(ctx, method, path, body, output, false, opts...)
