@@ -373,6 +373,7 @@ func TestCommandWithTheServingLogin(t *testing.T) {
 	grant("ON public.chunk_vectors TO quarry_service")
 	service, err := pgstore.NewCorpusClient(ctx, dsn, "", func(cfg *pgxpool.Config) {
 		cfg.ConnConfig.User, cfg.ConnConfig.Password = roles["quarry_service"], "fixture-password"
+		cfg.MaxConns = 2
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Close(context.Background())) })
@@ -386,6 +387,14 @@ func TestCommandWithTheServingLogin(t *testing.T) {
 	require.NoError(t, err)
 	refused, err := runCommand(ctx, t, cfg, service, recutOptions(cfg))
 	require.ErrorContains(t, err, "the login needs DELETE on chunks;")
+	require.Zero(t, refused.EmbeddingCalls)
+	single, err := pgstore.NewCorpusClient(ctx, dsn, "", func(pool *pgxpool.Config) { pool.MaxConns = 1 })
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, single.Close(context.Background())) })
+	limited, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	refused, err = runCommand(limited, t, cfg, single, recutOptions(cfg))
+	require.ErrorContains(t, err, "set pool_max_conns in DATABASE_URL to 2 or more")
 	require.Zero(t, refused.EmbeddingCalls)
 	_, err = owner.Pool.Exec(ctx, `GRANT DELETE ON chunks TO `+serving)
 	require.NoError(t, err)

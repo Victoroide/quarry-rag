@@ -315,8 +315,12 @@ func lockStoredDocument(ctx context.Context, tx pgx.Tx, doc *StoredDocument, str
 }
 
 // CheckExchangeRights refuses a login that reads documents but cannot exchange
-// their chunks. Otherwise it would find out after the first document is embedded.
+// their chunks, and a pool with one connection. Otherwise the command would find out
+// after the first document is embedded.
 func (c *Client) CheckExchangeRights(ctx context.Context) error {
+	if c.Pool.Config().MaxConns < 2 {
+		return errors.New("postgres: an exchange needs two connections; set pool_max_conns in DATABASE_URL to 2 or more")
+	}
 	var missing []string
 	err := c.Pool.QueryRow(ctx, `SELECT array_agg(need) FILTER (WHERE NOT held) FROM (VALUES
 		('UPDATE on documents', has_column_privilege('documents','chunk_count','UPDATE') AND has_column_privilege('documents','updated_at','UPDATE')
