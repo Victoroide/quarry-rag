@@ -197,6 +197,8 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"DocumentSummary":        reflect.TypeFor[domain.DocumentMetadataSummary](),
 		"DocumentExtraction":     reflect.TypeFor[domain.DocumentExtraction](),
 		"DocumentIngestion":      reflect.TypeFor[domain.DocumentIngestion](),
+		"DocumentSearchRequest":  reflect.TypeFor[handler.DocumentSearchRequest](),
+		"MissingMetadata":        reflect.TypeFor[domain.MissingMetadata](),
 		"DocumentChangeRequest":  reflect.TypeFor[handler.DocumentChangeRequest](),
 		"DocumentChangeResponse": reflect.TypeFor[handler.DocumentChangeResponse](),
 		"DeleteResponse":         reflect.TypeFor[handler.DeleteResponse](),
@@ -256,6 +258,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"ExtractionError": {"handler/extract_errors.go", "writeExtractionError"},
 		"IngestError":     {"handler/extract_errors.go", "writeExtractionError"},
 		"DocumentList":    {"handler/document_listing.go", "listDocumentSummaries"},
+		"FoundDocuments":  {"handler/document_search.go", "writeFoundDocuments"},
 	}
 	for name, source := range inline {
 		fields := []string{}
@@ -492,6 +495,7 @@ func TestOpenAPIPayloadBindings(t *testing.T) {
 		{"post", "/ingest", "IngestRequest", "IngestResponse", []string{"200", "202"}},
 		{"post", "/query", "QueryRequest", "QueryResponse", []string{"200"}},
 		{"get", "/documents", "", "DocumentList", []string{"200"}},
+		{"post", "/documents/search", "DocumentSearchRequest", "FoundDocuments", []string{"200"}},
 		{"get", "/documents/{doc_id}", "", "DocumentSummary", []string{"200"}},
 		{"patch", "/documents/{doc_id}", "DocumentChangeRequest", "DocumentChangeResponse", []string{"200"}},
 		{"delete", "/documents/{doc_id}", "", "DeleteResponse", []string{"200"}},
@@ -678,10 +682,12 @@ func TestOpenAPIQueryScopeDescriptions(t *testing.T) {
 
 func TestOpenAPIMetadataFilterLimits(t *testing.T) {
 	schemas := openAPISchemas(t, readOpenAPI(t))
-	filter := openAPIObject(t, openAPIObject(t, openAPIObject(t, schemas["QueryRequest"])["properties"])["filter_metadata"])
-	require.EqualValues(t, 1, filter["minItems"])
-	require.EqualValues(t, domain.MaxMetadataConditions, filter["maxItems"])
-	require.Contains(t, filter["description"], "not access control")
+	for _, request := range []string{"QueryRequest", "DocumentSearchRequest"} {
+		filter := openAPIObject(t, openAPIObject(t, openAPIObject(t, schemas[request])["properties"])["filter_metadata"])
+		require.EqualValues(t, 1, filter["minItems"], request)
+		require.EqualValues(t, domain.MaxMetadataConditions, filter["maxItems"], request)
+		require.Contains(t, filter["description"], "not access control", request)
+	}
 	condition := openAPIObject(t, openAPIObject(t, schemas["MetadataCondition"])["properties"])
 	require.Equal(t, []any{"eq", "in", "gte", "lte"}, openAPIObject(t, condition["op"])["enum"])
 	value := openAPIObject(t, condition["value"])

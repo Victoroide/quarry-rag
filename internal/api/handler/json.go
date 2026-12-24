@@ -144,6 +144,8 @@ func (values jsonValues) decode(dst any) error {
 // request bodies.
 func jsonTypeName(t reflect.Type) string {
 	switch t.Kind() {
+	case reflect.Pointer:
+		return jsonTypeName(t.Elem())
 	case reflect.String:
 		return "a string"
 	case reflect.Bool:

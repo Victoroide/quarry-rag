@@ -85,6 +85,17 @@ func TestServerWithPostgresVectorsFiltersByMetadata(t *testing.T) {
 		return send(http.MethodPost, "/query", accept, `{"query":"Which notice periods apply?","filter_metadata":[{"key":"year","op":"gte","value":`+year+`}]}`)
 	}
 
+	before := embeddings.Load()
+	status, answer := send(http.MethodPost, "/documents/search", jsonType, `{"filter_metadata":[{"key":"year","op":"gte","value":2024},{"key":"title","op":"eq","value":"x"}]}`)
+	require.Equal(t, http.StatusOK, status, answer)
+	require.JSONEq(t, `{"documents":[],"count":0,"total":0,"not_completed":0,"missing":[{"key":"year","documents":0},{"key":"title","documents":2}],"next_after":null}`, answer)
+	status, answer = send(http.MethodPost, "/documents/search", jsonType, `{"filter_metadata":[{"key":"year","op":"gte","value":2024}]}`)
+	require.Equal(t, http.StatusOK, status, answer)
+	require.Contains(t, answer, `"count":1,"total":1,"not_completed":0`)
+	require.Contains(t, answer, ids["2024"])
+	require.NotContains(t, answer, ids["2023"])
+	require.Equal(t, before, embeddings.Load(), "finding documents needs no model")
+
 	for _, accept := range []string{jsonType, streamType} {
 		status, answer := query(accept, "2024")
 		require.Equal(t, http.StatusOK, status, answer)
