@@ -505,7 +505,7 @@ jobs:
           stopped=1
 
   docker-stages:
-    name: Build Docker ${{ matrix.stage }} stage
+    name: Build Docker ${{ matrix.stage }} stage ${{ matrix.shard }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -513,8 +513,13 @@ jobs:
       matrix:
         include:
           - stage: test
+            shard: 1/2
+            runner: ubuntu-latest
+          - stage: test
+            shard: 2/2
             runner: ubuntu-latest
           - stage: lint
+            shard: 1/1
             runner: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -526,7 +531,8 @@ jobs:
         env:
           BUILDER: ${{ steps.buildx.outputs.name }}
           STAGE: ${{ matrix.stage }}
-        run: docker buildx build --builder "$BUILDER" --target "$STAGE" --output type=cacheonly --progress plain .
+          SHARD: ${{ matrix.shard }}
+        run: docker buildx build --builder "$BUILDER" --target "$STAGE" --build-arg "TEST_SHARD=$SHARD" --output type=cacheonly --progress plain .
 
   govulncheck:
     name: Check reachable vulnerabilities

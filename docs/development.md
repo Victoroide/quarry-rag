@@ -35,7 +35,7 @@ make test
 make ci
 ```
 
-`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite without a nested Docker daemon.
+`make ci` runs vet, lint, the full race suite and the diagram check in order, then builds the runtime image. `docker build --target test .` runs the root module's short suite with race detection as root on Alpine, without a nested Docker daemon, and `docker build --target lint .` runs vet and lint there.
 
 ### Command Guard Rules
 
@@ -263,6 +263,12 @@ The race jobs share one service definition and setup steps, and run `go test -ra
 - **Adding a shard**: Add a job reusing the services and steps of the module or store shards, update the total in the variable of each of them, and add it to the required check's `needs` and result checks. Workflow tests fail until all agree.
 - **Caches**: Module cache and race build objects restore under separate keys; only pushes to `main` save them, so pull requests build cold on a miss. All race jobs restore the same two entries. The first module shard saves them after it has compiled the dependencies of every package.
 
+### Docker Stage Jobs
+
+The jobs `Build Docker test stage 1/2`, `Build Docker test stage 2/2` and `Build Docker lint stage 1/1` build these Dockerfile stages on the runner's platform, so a change to their commands runs before merge. They are not required checks. Each uses a fresh builder without a cache, because the layers follow `COPY . .` and would never be reused.
+
+The `test` stage runs the short suite as no other job does: as root on Alpine with musl, without a database, and with the variables that an image build sets. `go vet` runs in the `lint` stage, so `docker build --target test .` does not vet. The build argument `TEST_SHARD` names the part, chosen by the same script as in the race jobs with the seconds of the image. Without it the stage runs the whole suite.
+
 ### Test Reporter
 
 A separate step tests `.github/scripts/testreport` with race detection before the first module shard builds it, and runs `BenchmarkDiagnosticSpillPeakRSS` once:
@@ -295,7 +301,7 @@ The image job builds the `runtime` target for both published platforms (`linux/a
 
 It compiles all root-module packages, including those `./...` skips, except on pushes to `main` and pull requests targeting `main`, where the CodeQL build compiles the same packages.
 
-Layers restore from the `ci-runtime` GitHub Actions cache scope on every event and export to it only on pushes to `main`; release builds neither read nor write it. A separate job builds the Dockerfile `test` and `lint` stages on the runner's platform with a fresh builder and no cache, so a change to their commands runs before merge. Their layers follow `COPY . .`, so a cache would never be reused.
+Layers restore from the `ci-runtime` GitHub Actions cache scope on every event and export to it only on pushes to `main`; release builds neither read nor write it.
 
 Run locally with a builder supporting multi-platform OCI exports:
 

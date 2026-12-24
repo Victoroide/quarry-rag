@@ -5,15 +5,18 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 # ── test stage ──────────────────────────────────────────
+# Runs the whole short suite unless TEST_SHARD names one part of it.
 FROM base AS test
+ARG TEST_SHARD=1/1
 COPY . .
-RUN go vet ./... ./.github/scripts/testreport
-RUN CGO_ENABLED=1 go test -short ./... ./.github/scripts/testreport -count=1 -race
+RUN sh .github/scripts/test-shard.sh image "$TEST_SHARD" ./... ./.github/scripts/testreport > /tmp/packages
+RUN CGO_ENABLED=1 go test -short -count=1 -race $(cat /tmp/packages)
 
 # ── lint stage ──────────────────────────────────────────
 FROM base AS lint
 RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 COPY . .
+RUN go vet ./... ./.github/scripts/testreport
 RUN golangci-lint run --config=.golangci.yml ./... ./.github/scripts/testreport
 
 # ── builder stage ───────────────────────────────────────
