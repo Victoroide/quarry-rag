@@ -19,6 +19,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/evaluation"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/outage"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/smithy-go"
@@ -80,12 +81,14 @@ func (e *BedrockEmbedder) Embed(ctx context.Context, text string) ([]float32, er
 	}
 	defer e.sem.Release(1)
 	// The timeout bounds the model call, not the wait for a concurrency slot.
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 	if _, err := e.profile.Check(ctx, text); err != nil {
 		return nil, err
 	}
-	return e.embedSingle(ctx, text)
+	vector, err := e.embedSingle(ctx, text)
+	return vector, outage.Unanswered(caller, err)
 }
 
 func (e *BedrockEmbedder) embedSingle(ctx context.Context, text string) (_ []float32, callErr error) {

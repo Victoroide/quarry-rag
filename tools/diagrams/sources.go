@@ -34,6 +34,7 @@ var directoryDescriptions = map[string]string{
 	"internal/embeddinginput": "Model input profiles",
 	"internal/evaluation":     "Versioned corpus and evidence labels",
 	"internal/ocr":            "Asynchronous PDF text detection",
+	"internal/outage":         "Errors of a server that is away",
 	"internal/httppool":       "Reuse of outgoing connections",
 	"internal/mcphttp":        "MCP tools over HTTP",
 	"internal/mcptools":       "Shared MCP tool definitions",
