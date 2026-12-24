@@ -52,8 +52,9 @@ func (k *wordKnowledge) sample(numbers []int32) wordSample {
 func (s *VectorStore) Words() *ChunkWords { return s.words }
 
 // Refresh counts the chunks without words, and reads a new sample of the store when it has
-// changed much. Until the first call, and while a chunk has no words, QueryWords
-// gives no hits, because the chunks that it cannot see would be missing silently.
+// changed much. Until the first call, while a chunk has no words, and while the table
+// is not as Create made it, QueryWords gives no hits, because chunks would be missing
+// silently or have the words of an old text.
 func (w *ChunkWords) Refresh(ctx context.Context) error {
 	state, err := w.State(ctx)
 	if err != nil {
@@ -62,6 +63,13 @@ func (w *ChunkWords) Refresh(ctx context.Context) error {
 	next := &wordKnowledge{chunks: state.Chunks, missing: state.Missing}
 	if !state.Exists {
 		next.missing = max(1, state.Missing)
+	}
+	if state.Exists {
+		if err := w.Check(ctx); err != nil {
+			next.missing = max(1, state.Missing)
+			w.known.Store(next)
+			return err
+		}
 	}
 	if next.missing == 0 {
 		before := w.known.Load()

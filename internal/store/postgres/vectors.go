@@ -1361,6 +1361,11 @@ func finishVectorSearch(ctx context.Context, report SearchReport, chunks []domai
 }
 
 func classifyAndWrapSearchError(ctx context.Context, err error) (SearchStatus, error) {
+	status, err := classifySearchError(ctx, err)
+	return status, fmt.Errorf("postgres: query vectors: %w", err)
+}
+
+func classifySearchError(ctx context.Context, err error) (SearchStatus, error) {
 	// Explicit caller cancellation or deadline takes precedence over server
 	// SQLSTATE 57014, which covers statement timeouts and administrative cancellation.
 	cause := ctx.Err()
@@ -1383,7 +1388,7 @@ func classifyAndWrapSearchError(ctx context.Context, err error) (SearchStatus, e
 	if cause != nil && !errors.Is(err, cause) {
 		err = fmt.Errorf("%w: %w", cause, err)
 	}
-	return status, fmt.Errorf("postgres: query vectors: %w", err)
+	return status, err
 }
 
 func recordSearchTelemetry(ctx context.Context, report SearchReport, results int, err error) {
