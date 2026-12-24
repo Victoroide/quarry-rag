@@ -228,12 +228,16 @@ func TestServerComparesTheModelWithPostgresVectors(t *testing.T) {
 		_, err = pg.RegisterGeneration(t.Context(), pgstore.Generation{Name: domain.LegacyGeneration, Store: "postgres", Target: "chunk_vectors", Profile: cfg.EmbeddingSettings(), Origin: pgstore.OriginAttested})
 		require.NoError(t, err)
 		t.Setenv("OPENAI_EMBEDDING_MODEL", "other")
-		for _, mode := range []string{"grants", "service"} {
+		// Grants mode names the setting without its values.
+		for mode, differs := range map[string]string{
+			"grants":  "OPENAI_EMBEDDING_MODEL",
+			"service": fmt.Sprintf("OPENAI_EMBEDDING_MODEL (recorded %q, configured %q)", cfg.OpenAIEmbeddingModel, "other"),
+		} {
 			t.Setenv("AUTHZ_MODE", mode)
 			model.calls.Store(0)
 			status, message := startServerProcess(t).exit()
 			require.Equal(t, 1, status)
-			require.Equal(t, `startup: vector generation: the settings differ from the profile recorded for generation "legacy". It covers EMBEDDING_PROVIDER, the embedding model, EMBEDDING_MODEL_REVISION, EMBEDDING_DIMENSIONS, EMBEDDING_INPUT_PROFILE, EXTRACTION_CHUNK_VERSION, CHUNK_TOKEN_SIZE, CHUNK_OVERLAP, OCR_PROVIDER, DOC_STORIES and DOCX_STORIES`, message)
+			require.Equal(t, `startup: vector generation: the settings differ from the profile recorded for generation "legacy": `+differs+`. Configure the recorded values, or reindex to change them`, message)
 			require.Zero(t, model.calls.Load())
 		}
 	})

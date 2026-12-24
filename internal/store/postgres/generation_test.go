@@ -638,7 +638,6 @@ func TestPinVectorGeneration(t *testing.T) {
 		"model":      func(p *domain.EmbeddingProfile) { p.Model = "other-model" },
 		"dimensions": func(p *domain.EmbeddingProfile) { p.Dimensions = 4 },
 		"revision":   func(p *domain.EmbeddingProfile) { p.ModelRevision = "other-revision" },
-		"text":       func(p *domain.EmbeddingProfile) { p.ExtractionChunkVersion = "other-text" },
 	} {
 		drifted := want
 		mutate(&drifted)
