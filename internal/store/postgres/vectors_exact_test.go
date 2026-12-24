@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -309,8 +311,8 @@ func TestExactScope(t *testing.T) {
 
 		got, report, qErr = v.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, domain.VectorFilter{})
 		require.NoError(t, qErr)
-		require.Equal(t, SearchStrategyHNSW, report.Strategy)
-		require.False(t, report.Probed)
+		require.Equal(t, SearchStrategyExact, report.Strategy, "so is a small store without a filter")
+		require.True(t, report.Probed)
 		require.Len(t, got, 5)
 
 		manyIDs := make([]string, 0, 15)
@@ -944,7 +946,7 @@ func TestExactScope(t *testing.T) {
 		}
 	})
 
-	t.Run("ShortHNSWResultWithoutExhaustion", func(t *testing.T) {
+	t.Run("StoreWithFewerChunksThanAsked", func(t *testing.T) {
 		c, _ := isolatedVectorDatabase(t, baseURL)
 		docID := uuid.NewString()
 		seedCompletedDocument(t, c, docID, "report", "small")
@@ -956,10 +958,7 @@ func TestExactScope(t *testing.T) {
 		}))
 		got, rpt, qErr := v.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 10, domain.VectorFilter{})
 		require.NoError(t, qErr)
-		require.Equal(t, SearchStrategyHNSW, rpt.Strategy)
-		require.Equal(t, SearchStatusPartial, rpt.Status)
-		require.False(t, rpt.ProbeAttempted)
-		require.False(t, rpt.Probed)
+		require.Equal(t, SearchReport{Strategy: SearchStrategyExact, Status: SearchStatusOK, ProbeAttempted: true, Probed: true, Candidates: 2}, rpt)
 		require.Len(t, got, 2)
 	})
 
@@ -1110,13 +1109,13 @@ func TestExactScope(t *testing.T) {
 		enabledVS, eErr := NewVectorStore(t.Context(), c, 3, WithExactScopeMax(10))
 		require.NoError(t, eErr)
 
-		checkRuntimeIsolation := func(wantIsolation string, filter domain.VectorFilter, vs *VectorStore, wantProbed bool) {
+		checkRuntimeIsolation := func(wantIsolation string, filter domain.VectorFilter, vs *VectorStore, wantProbed bool, wantChunks int) {
 			t.Helper()
 			tracer.settings = nil
 			tracer.err = nil
 			got, rpt, qErr := vs.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 5, filter)
 			require.NoError(t, qErr)
-			require.Len(t, got, 1)
+			require.Len(t, got, wantChunks)
 			require.Equal(t, wantProbed, rpt.Probed)
 			require.Equal(t, wantProbed, rpt.ProbeAttempted)
 			require.NoError(t, tracer.err)
@@ -1130,10 +1129,13 @@ func TestExactScope(t *testing.T) {
 			require.Equal(t, "serializable", iso)
 		}
 
-		checkRuntimeIsolation("serializable", domain.VectorFilter{}, disabledVS, false)
-		checkRuntimeIsolation("repeatable read", domain.VectorFilter{Collection: "iso"}, disabledVS, true)
-		checkRuntimeIsolation("serializable", domain.VectorFilter{}, enabledVS, false)
-		checkRuntimeIsolation("repeatable read", domain.VectorFilter{Collection: "iso"}, enabledVS, true)
+		stranger := domain.AuthorizedScope{TenantID: uuid.NewString(), PrincipalID: uuid.NewString()}
+		checkRuntimeIsolation("serializable", domain.VectorFilter{Authorized: &stranger}, disabledVS, false, 0)
+		checkRuntimeIsolation("repeatable read", domain.VectorFilter{Authorized: &stranger}, enabledVS, true, 0)
+		for _, vs := range []*VectorStore{disabledVS, enabledVS} {
+			checkRuntimeIsolation("repeatable read", domain.VectorFilter{}, vs, true, 1)
+			checkRuntimeIsolation("repeatable read", domain.VectorFilter{Collection: "iso"}, vs, true, 1)
+		}
 	})
 
 	t.Run("RejectsInvalidVectorsInBothStrategies", func(t *testing.T) {
@@ -1425,15 +1427,18 @@ func TestExactScope(t *testing.T) {
 				require.NoError(t, tp.Shutdown(context.Background()))
 			})
 
+			stranger := domain.AuthorizedScope{TenantID: uuid.NewString(), PrincipalID: uuid.NewString()}
 			for _, tc := range []struct {
 				name     string
 				locale   string
 				filter   domain.VectorFilter
 				wantStat SearchStrategy
 			}{
-				{"C unfiltered", "C", domain.VectorFilter{}, SearchStrategyHNSW},
+				{"C grants", "C", domain.VectorFilter{Authorized: &stranger}, SearchStrategyHNSW},
+				{"C unfiltered", "C", domain.VectorFilter{}, SearchStrategyProbe},
 				{"C collection", "C", domain.VectorFilter{Collection: "timeout-scope"}, SearchStrategyProbe},
-				{"es_ES unfiltered", "es_ES.utf8", domain.VectorFilter{}, SearchStrategyHNSW},
+				{"es_ES grants", "es_ES.utf8", domain.VectorFilter{Authorized: &stranger}, SearchStrategyHNSW},
+				{"es_ES unfiltered", "es_ES.utf8", domain.VectorFilter{}, SearchStrategyProbe},
 				{"es_ES collection", "es_ES.utf8", domain.VectorFilter{Collection: "timeout-scope"}, SearchStrategyProbe},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -1486,7 +1491,7 @@ func TestExactScope(t *testing.T) {
 						}
 						require.Equal(t, SearchStatusTimeout, outcome.rpt.Status, "worker %d", i)
 						require.Equal(t, tc.wantStat, outcome.rpt.Strategy, "worker %d", i)
-						require.Equal(t, tc.filter.Collection != "", outcome.rpt.ProbeAttempted, "worker %d", i)
+						require.Equal(t, tc.wantStat == SearchStrategyProbe, outcome.rpt.ProbeAttempted, "worker %d", i)
 						require.False(t, outcome.rpt.Probed, "worker %d", i)
 					}
 
@@ -1507,8 +1512,12 @@ func TestExactScope(t *testing.T) {
 					require.NoError(t, lockerTx.Rollback(t.Context()))
 					reuseGot, reuseRpt, reuseErr := vs.QueryFilteredDetailed(metrics.WithService(t.Context(), m), []float32{1, 0, 0}, 5, tc.filter)
 					require.NoError(t, reuseErr)
-					require.Equal(t, SearchStatusOK, reuseRpt.Status)
-					require.Len(t, reuseGot, 5)
+					wantStatus, wantHits := SearchStatusOK, 5
+					if tc.filter.Authorized != nil { // The stranger may read nothing.
+						wantStatus, wantHits = SearchStatusPartial, 0
+					}
+					require.Equal(t, wantStatus, reuseRpt.Status)
+					require.Len(t, reuseGot, wantHits)
 					checkPoolDefaults(t, timeoutClient, "250ms", "relaxed_order", "7777", tc.locale)
 				})
 			}
@@ -1714,6 +1723,21 @@ func TestPgvectorReportsRankedVectorIdentity(t *testing.T) {
 	ctx := t.Context()
 	vs, err := NewVectorStore(ctx, c, 3)
 	require.NoError(t, err)
+	// The statement for a store that is too large to be compared as a whole.
+	throughIndex := func(t *testing.T, filter domain.VectorFilter) []domain.ScoredChunk {
+		t.Helper()
+		tx, err := c.Pool.BeginTx(t.Context(), pgx.TxOptions{BeginQuery: beginStoreSearchSQL})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		literal, err := vectorLiteral(retrievalQuery, 3)
+		require.NoError(t, err)
+		query, args := storeSQL("chunk_vectors", literal, 1, filter)
+		missed := true
+		got, err := scanCheckedChunks(t.Context(), tx, &missed, query, args...)
+		require.NoError(t, err)
+		require.False(t, missed)
+		return got
+	}
 	for _, tc := range []struct {
 		name                      string
 		scoped, pending, required bool
@@ -1758,18 +1782,23 @@ func TestPgvectorReportsRankedVectorIdentity(t *testing.T) {
 				wantMetadata[domain.VectorAttemptKey] = *tc.attempt
 				wantVectorIncarnation = incarnation
 			}
-			for wantExact, filter := range map[bool]domain.VectorFilter{false: {}, true: {Collection: tc.name}} {
+			check := func(got []domain.ScoredChunk) {
+				t.Helper()
+				require.Len(t, got, 1)
+				require.Equal(t, input.ID, got[0].Chunk.ID)
+				require.Equal(t, float64(1), got[0].Score)
+				require.Equal(t, incarnation, got[0].ObservedIncarnation)
+				require.Equal(t, wantVectorIncarnation, got[0].Chunk.VectorIncarnation)
+				require.Equal(t, wantMetadata, got[0].Chunk.Metadata)
+			}
+			for _, filter := range []domain.VectorFilter{{}, {Collection: tc.name}} {
 				for _, k := range []int{0, 1} {
 					got, exact, err := vs.QueryFilteredWithExactness(ctx, retrievalQuery, k, filter)
 					require.NoError(t, err)
-					require.Equal(t, wantExact, exact)
-					require.Len(t, got, 1)
-					require.Equal(t, input.ID, got[0].Chunk.ID)
-					require.Equal(t, float64(1), got[0].Score)
-					require.Equal(t, incarnation, got[0].ObservedIncarnation)
-					require.Equal(t, wantVectorIncarnation, got[0].Chunk.VectorIncarnation)
-					require.Equal(t, wantMetadata, got[0].Chunk.Metadata)
+					require.True(t, exact)
+					check(got)
 				}
+				check(throughIndex(t, filter))
 			}
 		})
 	}
@@ -2390,8 +2419,8 @@ func TestListedDocumentSearchAboveTheLimitRanksEveryChunk(t *testing.T) {
 // A collection is only a part of the store, and the vector index finds few of its
 // chunks when the question is about something else. The hits are compared with a
 // calculation that does not use the index. The connection prefers the index, so
-// the result cannot depend on what PostgreSQL estimates. Without a filter the index
-// is used, and it has to find almost all of them.
+// the result cannot depend on what PostgreSQL estimates. Without a filter a store of
+// this size does not use the index either.
 func TestSearchByLabelFindsEveryNearestChunk(t *testing.T) {
 	const dimensions, subjects, documents, perDocument, topK = 64, 4, 15, 100, 10
 	c, err := NewClient(t.Context(), pgtest.StartVector(t))
@@ -2441,10 +2470,6 @@ func TestSearchByLabelFindsEveryNearestChunk(t *testing.T) {
 		"both labels": {Collection: "collection-0", DocType: "type-0"},
 		"no filter":   {},
 	} {
-		mayMiss := 1e-9
-		if name == "no filter" {
-			mayMiss = 0.01 * topK // one of a hundred
-		}
 		for about, question := range map[string]func(i int) []float32{
 			"its own subject":   func(int) []float32 { return near(centers[0]) },
 			"another subject":   func(i int) []float32 { return near(centers[1+i%(subjects-1)]) },
@@ -2455,16 +2480,185 @@ func TestSearchByLabelFindsEveryNearestChunk(t *testing.T) {
 				for i := range topK {
 					embedding := question(i)
 					want := exhaustiveQuerySnapshot(t, tx, embedding, dimensions, topK, filter)
-					got, _, searchErr := vectors.QueryFilteredDetailed(t.Context(), embedding, topK, filter)
+					got, report, searchErr := vectors.QueryFilteredDetailed(t.Context(), embedding, topK, filter)
 					require.NoError(t, searchErr)
+					require.Equal(t, SearchStrategyExact, report.Strategy)
 					require.Len(t, got, topK)
 					found += recallAtK(want, got, topK)
 				}
-				require.InDelta(t, topK, found, mayMiss, "share of the nearest chunks, summed over the questions")
+				require.InDelta(t, topK, found, 1e-9, "share of the nearest chunks, summed over the questions")
 			})
 		}
 	}
 	require.EqualValues(t, 1, client.Pool.Stat().NewConnsCount(), "the searches must share the connection")
+}
+
+// The vector index of a store with separate subjects has few links from one to
+// another, and chance decides which. A question between the subjects then missed all
+// chunks of one in many builds. Each build has to find 99 of 100, for every kind of
+// question, although the store is too large to be compared as a whole each time. One
+// chunk without links can be missing for two questions, so there are 40 of each kind.
+func TestSearchFindsTheNearestChunksOfEverySubject(t *testing.T) {
+	const dimensions, subjects, topK, builds, asked = 64, 4, 10, 5, 40
+	c, err := NewClient(t.Context(), pgtest.StartVector(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, c.Close(context.Background())) })
+	require.NoError(t, c.RunMigrations(t.Context()))
+	_, err = NewVectorStore(t.Context(), c, dimensions)
+	require.NoError(t, err)
+	id := uuid.NewString()
+	seedCompletedDocument(t, c, id, "report", "team")
+	random := rand.NewPCG(1, 2)
+	near := func(center []float32) []float32 {
+		out := make([]float32, dimensions)
+		for i := range out {
+			out[i] = float32(random.Uint64()%2001)/1000 - 1
+			if center != nil {
+				out[i] = center[i] + out[i]*0.8
+			}
+		}
+		return out
+	}
+	var centers [subjects][]float32
+	var rows [][]any
+	for subject := range centers {
+		centers[subject] = near(nil)
+		for i := range listedExactScopeMax/subjects + 100 {
+			embedding, literalErr := vectorLiteral(near(centers[subject]), dimensions)
+			require.NoError(t, literalErr)
+			hash := sha256.Sum256([]byte(embedding)) // Real IDs are hashes too.
+			rows = append(rows, []any{hex.EncodeToString(hash[:16]), id, i, embedding})
+		}
+	}
+	tx, err := c.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = tx.Exec(t.Context(), `CREATE TEMP TABLE seed(chunk_id text, document_id text, chunk_index int, embedding text) ON COMMIT DROP`)
+	require.NoError(t, err)
+	_, err = tx.CopyFrom(t.Context(), pgx.Identifier{"seed"}, []string{"chunk_id", "document_id", "chunk_index", "embedding"}, pgx.CopyFromRows(rows))
+	require.NoError(t, err)
+	_, err = tx.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
+ SELECT chunk_id,document_id::uuid,chunk_index,'report','team','text',1,embedding::vector FROM seed`)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(t.Context()))
+	_, err = c.Pool.Exec(t.Context(), `ANALYZE chunk_vectors`)
+	require.NoError(t, err)
+
+	type question struct {
+		embedding []float32
+		nearest   []domain.ScoredChunk
+	}
+	questions := map[string][]question{}
+	snapshot, err := c.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = snapshot.Rollback(context.WithoutCancel(t.Context())) }()
+	for i := range asked {
+		for _, q := range []struct {
+			about     string
+			embedding []float32
+		}{{"one subject", near(centers[i%subjects])}, {"no subject at all", near(nil)}} {
+			want := exhaustiveQuerySnapshot(t, snapshot, q.embedding, dimensions, topK, domain.VectorFilter{})
+			questions[q.about] = append(questions[q.about], question{q.embedding, want})
+		}
+	}
+	require.NoError(t, snapshot.Rollback(t.Context())) // Its lock would hold up the next build.
+
+	vectors := &VectorStore{client: c, dimensions: dimensions, table: "chunk_vectors"}
+	var throughIndex, compared []float32 // questions of the last build
+	for build := range builds {
+		if build > 0 {
+			_, err = c.Pool.Exec(t.Context(), `REINDEX INDEX idx_chunk_vectors_embedding`)
+			require.NoError(t, err)
+		}
+		throughIndex, compared = nil, nil
+		for about, list := range questions {
+			var found float64
+			for _, q := range list {
+				got, report, searchErr := vectors.QueryFilteredDetailed(t.Context(), q.embedding, topK, domain.VectorFilter{})
+				require.NoError(t, searchErr)
+				require.Len(t, got, topK)
+				require.Equal(t, SearchReport{Strategy: report.Strategy, Status: SearchStatusOK, ProbeAttempted: true, Probed: true, Candidates: listedExactScopeMax + 1}, report)
+				share := recallAtK(q.nearest, got, topK)
+				if report.Strategy == SearchStrategyExact {
+					require.InDelta(t, 1, share, 1e-9, "every chunk was compared")
+					compared = q.embedding
+				} else {
+					require.Equal(t, SearchStrategyHNSW, report.Strategy)
+					throughIndex = q.embedding
+				}
+				found += share
+			}
+			// Exactly 99 of 100 holds, whatever the rounding of the sum.
+			require.InDelta(t, asked, found, 0.01*asked+1e-9, "build %d, %s: share of the nearest chunks, summed over the questions", build+1, about)
+		}
+	}
+
+	t.Run("a number of candidates set in the database counts", func(t *testing.T) {
+		client, clientErr := NewClient(t.Context(), withFixtureOptions(t, c.Pool.Config().ConnString(), "hnsw.ef_search=100"))
+		require.NoError(t, clientErr)
+		t.Cleanup(func() { require.NoError(t, client.Close(context.Background())) })
+		fewer := &VectorStore{client: client, dimensions: dimensions, table: "chunk_vectors"}
+		for _, list := range questions {
+			for _, q := range list {
+				got, report, searchErr := fewer.QueryFilteredDetailed(t.Context(), q.embedding, topK, domain.VectorFilter{})
+				require.NoError(t, searchErr)
+				require.Len(t, got, topK)
+				require.Equal(t, SearchStrategyHNSW, report.Strategy)
+			}
+		}
+	})
+
+	// Only a search that the index did not answer takes one of the places for broad ones.
+	require.NotNil(t, throughIndex)
+	require.NotNil(t, compared)
+	for range cap(c.broadSearches) {
+		require.True(t, c.broadSearches.tryTake())
+	}
+	_, report, err := vectors.QueryFilteredDetailed(t.Context(), throughIndex, topK, domain.VectorFilter{})
+	require.NoError(t, err)
+	require.Equal(t, SearchStrategyHNSW, report.Strategy)
+	waiting, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, _, err = vectors.QueryFilteredDetailed(waiting, compared, topK, domain.VectorFilter{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	for range cap(c.broadSearches) {
+		c.broadSearches.giveBack()
+	}
+	_, report, err = vectors.QueryFilteredDetailed(t.Context(), compared, topK, domain.VectorFilter{})
+	require.NoError(t, err)
+	require.Equal(t, SearchStrategyExact, report.Strategy)
+
+	// The statement for such a store has conditions of its own. It has to leave out the
+	// same chunks as the others, and to go on when most of the nearest are left out.
+	t.Run("only completed chunks with the label", func(t *testing.T) {
+		elsewhere, unfinished := uuid.NewString(), uuid.NewString()
+		seedCompletedDocument(t, c, elsewhere, "report", "elsewhere")
+		seedCompletedDocument(t, c, unfinished, "report", "team")
+		_, err := c.Pool.Exec(t.Context(), `UPDATE documents SET status='processing' WHERE id=$1`, unfinished)
+		require.NoError(t, err)
+		embedding := questions["one subject"][0].embedding
+		literal, err := vectorLiteral(embedding, dimensions)
+		require.NoError(t, err)
+		for _, move := range []struct {
+			to, collection string
+			nearest        int
+		}{{elsewhere, "elsewhere", topK / 2}, {unfinished, "team", topK / 2}, {unfinished, "team", missedRank + topK}} {
+			_, err = c.Pool.Exec(t.Context(), `UPDATE chunk_vectors SET document_id=$1, collection=$2 WHERE chunk_id IN
+ (SELECT chunk_id FROM chunk_vectors WHERE document_id=$3 ORDER BY (embedding <=> $4::text::vector)+0 LIMIT $5)`, move.to, move.collection, id, literal, move.nearest)
+			require.NoError(t, err)
+			for _, filter := range []domain.VectorFilter{{}, {Collection: "team"}} {
+				got, _, searchErr := vectors.QueryFilteredDetailed(t.Context(), embedding, topK, filter)
+				require.NoError(t, searchErr)
+				require.Len(t, got, topK)
+				for _, chunk := range got {
+					require.NotEqual(t, unfinished, string(chunk.Chunk.DocumentID), "the document is not completed")
+					if filter.Collection != "" {
+						require.Equal(t, id, string(chunk.Chunk.DocumentID), "the other document has another label")
+					}
+				}
+			}
+		}
+	})
 }
 
 // countingTx answers the counts of a store with so many chunks inside and outside
@@ -2565,8 +2759,8 @@ func TestLabelThatCoversTheStoreUsesTheIndex(t *testing.T) {
 				settings := rankedSettingsSQL
 				statement, _, _ := rankedSQL("chunk_vectors", "[1,0,0]", 10, filter)
 				if tc.covers {
-					want.Strategy, settings = SearchStrategyHNSW, wideIndexSQL
-					statement, _, _ = searchSQL("chunk_vectors", "[1,0,0]", 10, filter, false)
+					want.Strategy, settings = SearchStrategyHNSW, enterIndexSQL
+					statement, _ = storeSQL("chunk_vectors", "[1,0,0]", 10, filter)
 				}
 				require.Equal(t, want, report)
 				require.Equal(t, []string{settings, statement}, ranking())
@@ -2653,8 +2847,8 @@ func TestEverySearchIsPlannedForItsOwnValues(t *testing.T) {
 	}
 }
 
-// Only a filter without grants needs a count that no setting asked for. With grants,
-// or for more chunks than the index looks at, PostgreSQL chooses the plan.
+// Only a search without grants needs a count that no setting asked for. With grants,
+// PostgreSQL chooses the plan.
 func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 	f := newRetrievalFixture(t)
 	set := f.createSet(t, f.owner, "unchanged", f.own)
@@ -2665,20 +2859,15 @@ func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 	inSet := owner
 	inSet.DocumentSet = &domain.DocumentSetRef{ID: set.ID}
 	planned := strings.Replace(initial, "auto", "force_custom_plan", 1)
-	onIndex := strings.Replace(strings.Replace(planned, "on on on", "on on off", 1), "off on ", "off off ", 1)
 	for name, search := range map[string]struct {
-		topK           int
-		filter         domain.VectorFilter
-		sent, settings string
+		topK   int
+		filter domain.VectorFilter
 	}{
-		"no filter":              {10, domain.VectorFilter{}, wideIndexSQL, onIndex},
-		"no filter, every chunk": {0, domain.VectorFilter{}, indexOrderSQL, planned},
-		"no filter, most chunks": {indexCandidates, domain.VectorFilter{}, wideIndexSQL, onIndex},
-		"no filter, many chunks": {indexCandidates + 1, domain.VectorFilter{}, indexOrderSQL, planned},
-		"grants":                 {10, domain.VectorFilter{Authorized: &owner}, indexOrderSQL, planned},
-		"grants and labels":      {10, domain.VectorFilter{Authorized: &owner, DocType: "guide", Collection: "team"}, indexOrderSQL, planned},
-		"document set":           {10, domain.VectorFilter{Authorized: &inSet}, indexOrderSQL, planned},
-		"grants and a document":  {10, domain.VectorFilter{Authorized: &owner, DocumentIDs: []string{f.own}}, indexOrderSQL, planned},
+		"grants":                {10, domain.VectorFilter{Authorized: &owner}},
+		"grants, many chunks":   {indexCandidates + 1, domain.VectorFilter{Authorized: &owner}},
+		"grants and labels":     {10, domain.VectorFilter{Authorized: &owner, DocType: "guide", Collection: "team"}},
+		"document set":          {10, domain.VectorFilter{Authorized: &inSet}},
+		"grants and a document": {10, domain.VectorFilter{Authorized: &owner, DocumentIDs: []string{f.own}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tracer.statements = nil
@@ -2687,13 +2876,12 @@ func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 			require.False(t, report.ProbeAttempted)
 			query, _, ok := searchSQL("chunk_vectors", "[1,0,0]", search.topK, search.filter, false)
 			require.True(t, ok)
-			want := []string{beginSearchSQL, search.sent, query, "rollback"}
-			settings := search.settings
+			want := []string{beginSearchSQL, indexOrderSQL, query, "rollback"}
 			var statements []string
 			for _, statement := range tracer.statements {
 				statements = append(statements, statement.sql)
 				if statement.sql == query {
-					require.Equal(t, settings, statement.settings)
+					require.Equal(t, planned, statement.settings)
 				}
 			}
 			require.Equal(t, want, statements)
@@ -2736,7 +2924,7 @@ func TestIndexSearchSettings(t *testing.T) {
 			{"with higher values of the server", `SET hnsw.max_scan_tuples = 200000; SET hnsw.scan_mem_multiplier = 20.5`, "1000 relaxed_order 200000 20.5 off on off"},
 			{"with lower values of the server", `SET hnsw.max_scan_tuples = 10; SET hnsw.scan_mem_multiplier = 1`, "1000 relaxed_order 100000 16 off on off"},
 		}},
-		"without a filter": {beginProbedSearchSQL, wideIndexSQL, []setting{
+		"without a filter": {beginStoreSearchSQL, wideIndexSQL, []setting{
 			{"before the extension is loaded", unloaded, "1000 strict_order   off off off"},
 			{"after an earlier search ended", unloaded, "1000 strict_order   off off off"},
 			{"with the defaults", loaded, "1000 strict_order 20000 1 off off off"},
@@ -2801,6 +2989,7 @@ func TestListedDocumentSearchAboveEveryExactLimitUsesTheIndex(t *testing.T) {
 	seedCompletedDocument(t, c, outside, "note", "other") // Without it the labels would cover the store.
 	var index string
 	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT indexdef FROM pg_indexes WHERE tablename='chunk_vectors' AND indexdef LIKE '%USING hnsw%'`).Scan(&index))
+	index, _, _ = strings.Cut(index, " WITH ")
 	for _, statement := range []string{
 		`DROP INDEX idx_chunk_vectors_embedding`,
 		fmt.Sprintf(`INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)

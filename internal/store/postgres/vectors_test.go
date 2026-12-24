@@ -50,6 +50,9 @@ func TestVectorSchemaDimensions(t *testing.T) {
 	var indexes int
 	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_indexes WHERE tablename='chunk_vectors' AND (indexdef LIKE '%USING hnsw%' OR indexdef LIKE '%(document_id)%' OR indexdef LIKE '%(collection)%')`).Scan(&indexes))
 	require.Equal(t, 3, indexes)
+	var options []string
+	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT reloptions FROM pg_class WHERE oid='idx_chunk_vectors_embedding'::regclass`).Scan(&options))
+	require.Equal(t, []string{fmt.Sprintf("ef_construction=%d", efConstruction)}, options)
 }
 
 func TestVectorSchemaRejectsOlderExtension(t *testing.T) {
@@ -85,8 +88,7 @@ func seedSearchVectors(t *testing.T, c *Client, near, far int) {
 func TestVectorSearchCanUseHNSW(t *testing.T) {
 	c, _ := vectorDatabase(t)
 	seedSearchVectors(t, c, 2000, 0)
-	query, args, ok := searchSQL("chunk_vectors", "[1,0,0]", 10, domain.VectorFilter{}, false)
-	require.True(t, ok)
+	query, args := storeSQL("chunk_vectors", "[1,0,0]", 10, domain.VectorFilter{})
 	tx, err := c.Pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
@@ -105,6 +107,7 @@ func TestVectorSearchCanUseHNSW(t *testing.T) {
 	require.NoError(t, rows.Err())
 	t.Log(strings.Join(plan, "\n"))
 	require.Contains(t, strings.Join(plan, "\n"), "idx_chunk_vectors_embedding")
+	require.Contains(t, strings.Join(plan, "\n"), "chunk_vectors_pkey", "the sample must not read the whole store")
 }
 
 func filteredVectorFixtureAddress(t *testing.T, address string) string {

@@ -51,6 +51,25 @@ const (
 // five near chunks in a store of 100,000. It is also the most that pgvector allows.
 const indexCandidates = 1000
 
+// The vector index can miss a whole group of near chunks: when the store has
+// separate subjects, few of its links lead from one to another. A search for the
+// whole store therefore compares the question with missedSample chunks too. If at
+// least missedLeast of them are nearer than the missedRank-th found, but not among
+// those, there is such a gap. A single one is mostly a chunk without links. Larger
+// numbers find more gaps, but these already make a search up to one and a half
+// times as long.
+const (
+	missedSample = 600
+	missedRank   = 500
+	missedLeast  = 2
+)
+
+// efConstruction is the number of chunks that the vector index looks at to link a new
+// one. With 64, the default of pgvector, some builds left a few dozen chunks with
+// hardly a link from the others. A search then missed them, and often without a sign
+// in the sample. With 128 this did not happen. An index that exists keeps its number.
+const efConstruction = 128
+
 // broadSearchPart gives searches of more than listedExactScopeMax chunks, all
 // searches with grants and all work that reads the metadata of documents for a
 // filter one of two pooled connections. With 16 connections, long searches were as
@@ -102,6 +121,17 @@ SET LOCAL enable_seqscan = off;
 SET LOCAL enable_sort = off;
 %s;
 SELECT set_config('hnsw.ef_search', CASE WHEN coalesce(current_setting('hnsw.ef_search', true), '') IN ('', '40') THEN '%d' ELSE current_setting('hnsw.ef_search') END, true)`, indexOrderSQL, indexCandidates)
+
+// enterIndexSQL precedes storeSQL, and leaveIndexSQL takes its settings back.
+var enterIndexSQL = `SAVEPOINT before_index;
+` + wideIndexSQL
+
+const leaveIndexSQL = `ROLLBACK TO SAVEPOINT before_index`
+
+// beginStoreSearchSQL opens the transaction of a search that will probably use
+// storeSQL. The settings come along, which saves a round trip.
+var beginStoreSearchSQL = beginListedSearchSQL + `;
+` + enterIndexSQL
 
 // SearchStrategy identifies the execution strategy selected by pgvector search.
 type SearchStrategy string
@@ -404,10 +434,10 @@ func ensureVectorIndexes(ctx context.Context, tx pgx.Tx, table string) error {
 		return err
 	}
 	quoted := pgx.Identifier{table}.Sanitize()
-	indexes := fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding vector_cosine_ops);
+	indexes := fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding vector_cosine_ops) WITH (ef_construction = %d);
  CREATE INDEX IF NOT EXISTS %s ON %s(document_id);
  CREATE INDEX IF NOT EXISTS %s ON %s(collection)`,
-		pgx.Identifier{embeddingIndex}.Sanitize(), quoted,
+		pgx.Identifier{embeddingIndex}.Sanitize(), quoted, efConstruction,
 		pgx.Identifier{documentIndex}.Sanitize(), quoted,
 		pgx.Identifier{collectionIndex}.Sanitize(), quoted)
 	if _, err := tx.Exec(ctx, indexes); err != nil {
@@ -533,9 +563,9 @@ func (s *VectorStore) QueryFilteredWithExactness(ctx context.Context, embedding 
 // search strategy and completion status. Calls rejected during input validation
 // return SearchStatusError with an empty Strategy without touching PostgreSQL;
 // impossible filters short-circuit with SearchStatusOK, an empty Strategy, and
-// Probed=false. Single-statement paths (disabled or unfiltered) inherit the
-// pool isolation level, whereas probed filtered paths use RepeatableRead for a
-// consistent candidate count and ranking snapshot. A filter without grants is
+// Probed=false. With grants and without exact search, the single statement inherits
+// the pool isolation level, whereas probed paths use RepeatableRead for a
+// consistent candidate count and ranking snapshot. A search without grants is
 // always probed.
 func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []float32, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	if topK > 10000 {
@@ -559,11 +589,11 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	if _, _, err = appendMetadataPredicates(nil, filter.Metadata); err != nil {
 		return nil, SearchReport{Status: SearchStatusError}, err
 	}
-	if filtersWithoutGrants(filter) || len(filter.Metadata) != 0 {
+	if filter.Authorized == nil || len(filter.Metadata) != 0 {
 		return s.searchListed(ctx, literal, topK, filter)
 	}
 	// When probing, all ranking paths must use the probe's label eligibility.
-	useProbe := s.exactScopeMax > 0 && filter.Authorized != nil
+	useProbe := s.exactScopeMax > 0
 	searchQuery, searchArgs, ok := searchSQL(s.table, literal, topK, filter, useProbe)
 	if !ok {
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
@@ -630,15 +660,47 @@ func rankByIndex(ctx context.Context, tx pgx.Tx, topK int, filter domain.VectorF
 	return out, report, err
 }
 
+// checksIndex reports whether rankStore can tell that the vector index missed chunks.
+// The index cannot return a whole store, so PostgreSQL plans a search for more hits.
+func checksIndex(topK int) bool { return topK > 0 && topK <= indexCandidates }
+
+// rankStore searches the whole store, or the part of a label that covers it, through
+// the vector index. With missed, the index left out a group of chunks, and the caller
+// has to compare every one. entered tells that enterIndexSQL has run already.
+func (s *VectorStore) rankStore(ctx context.Context, tx pgx.Tx, literal string, topK int, filter domain.VectorFilter, report SearchReport, entered bool) (out []domain.ScoredChunk, _ SearchReport, missed bool, err error) {
+	report.Probed = true
+	report.Strategy = SearchStrategyHNSW
+	if checksIndex(topK) {
+		if !entered {
+			if _, err = tx.Exec(ctx, enterIndexSQL); err != nil {
+				return nil, report, false, err
+			}
+		}
+		query, args := storeSQL(s.table, literal, topK, filter)
+		out, err = scanCheckedChunks(ctx, tx, &missed, query, args...)
+		if err == nil && missed {
+			_, err = tx.Exec(ctx, leaveIndexSQL)
+			return nil, report, true, err
+		}
+		if err != nil || len(out) == topK {
+			return out, report, false, err
+		}
+		// Many of the nearest chunks belong to documents that are not completed.
+	}
+	query, args, _ := searchSQL(s.table, literal, topK, filter, false)
+	out, report, err = rankByIndex(ctx, tx, topK, filter, report, query, args)
+	return out, report, false, err
+}
+
 // errBroadSearchWaits reports a search of more than listedExactScopeMax chunks
 // that found no free place in the connection share of such searches.
 var errBroadSearchWaits = errors.New("postgres: broad search has to wait")
 
 // searchListed ranks the chunks of the documents that filter lists or selects by
-// their collection, type or metadata. Only the count shows that a search without
-// metadata conditions is broad. One that has to wait for its turn gives its
-// connection back first and then counts again. A search by metadata always waits
-// for its turn before it counts.
+// their collection, type or metadata, or all chunks. Only the count shows that a
+// search without metadata conditions is broad. One that has to wait for its turn
+// gives its connection back first and then counts again. A search by metadata
+// always waits for its turn before it counts.
 func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter) ([]domain.ScoredChunk, SearchReport, error) {
 	// No index covers the metadata, so even counting can read every document.
 	var out []domain.ScoredChunk
@@ -664,8 +726,10 @@ func (s *VectorStore) searchListed(ctx context.Context, literal string, topK int
 // estimate, so the same question is searched the same way on every call. A long
 // list is counted too, because few of its documents may be stored. A caller that
 // has a place in broadSearches sets hasPlace. Without it, a broad search that finds
-// no free place returns errBroadSearchWaits.
+// no free place returns errBroadSearchWaits. A search without any filter needs a
+// place only after the vector index has missed chunks, so with one it skips the index.
 func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, filter domain.VectorFilter, hasPlace bool) ([]domain.ScoredChunk, SearchReport, error) {
+	ownPlace, unfiltered := false, !filtersWithoutGrants(filter) && len(filter.Metadata) == 0
 	countSQL := listedCountSQL
 	if len(filter.Metadata) != 0 {
 		countSQL = probeSQL // Only documents has the metadata.
@@ -675,13 +739,22 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
 	}
 	report := SearchReport{Strategy: SearchStrategyProbe, Status: SearchStatusOK}
-	ownPlace := false
 	defer func() { // Runs after the rollback, when the connection is free.
 		if ownPlace {
 			s.client.broadSearches.giveBack()
 		}
 	}()
-	tx, err := s.client.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginListedSearchSQL})
+	takePlace := func() bool {
+		if !hasPlace && !ownPlace {
+			ownPlace = s.client.broadSearches.tryTake()
+		}
+		return hasPlace || ownPlace
+	}
+	begin, entered := beginListedSearchSQL, unfiltered && !hasPlace && checksIndex(topK)
+	if entered {
+		begin = beginStoreSearchSQL
+	}
+	tx, err := s.client.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 	if err != nil {
 		return nil, report, err
 	}
@@ -692,21 +765,30 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 	if err != nil {
 		return nil, report, err
 	}
+	if entered && report.Candidates <= listedExactScopeMax {
+		if _, err = tx.Exec(ctx, leaveIndexSQL); err != nil {
+			return nil, report, err
+		}
+	}
 	if report.Candidates > listedExactScopeMax {
-		if !hasPlace {
-			if ownPlace = s.client.broadSearches.tryTake(); !ownPlace {
+		covers := unfiltered && !hasPlace
+		if !unfiltered {
+			if !takePlace() {
 				return nil, report, errBroadSearchWaits
 			}
-		}
-		// These counts can read every chunk too.
-		covers, coverErr := s.labelCoversStore(ctx, tx, filter, report.Candidates)
-		if coverErr != nil {
-			return nil, report, coverErr
+			// These counts can read every chunk too.
+			if covers, err = s.labelCoversStore(ctx, tx, filter, report.Candidates); err != nil {
+				return nil, report, err
+			}
 		}
 		if covers {
-			report.Probed = true
-			query, args, _ := searchSQL(s.table, literal, topK, filter, false)
-			return rankByIndex(ctx, tx, topK, filter, report, query, args)
+			out, indexReport, missed, indexErr := s.rankStore(ctx, tx, literal, topK, filter, report, entered)
+			if indexErr != nil || !missed {
+				return out, indexReport, indexErr
+			}
+			if !takePlace() {
+				return nil, report, errBroadSearchWaits
+			}
 		}
 		// Counting on can take as long as the search, because it reads the metadata
 		// of every document. A store within the exact limit does not need it.
@@ -826,6 +908,12 @@ func (s *VectorStore) countCandidates(ctx context.Context, tx pgx.Tx, filter dom
 }
 
 func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]domain.ScoredChunk, error) {
+	return scanCheckedChunks(ctx, tx, nil, query, args...)
+}
+
+// scanCheckedChunks is scanScoredChunks for a statement with one more column, which
+// goes to missed and is the same in every row.
+func scanCheckedChunks(ctx context.Context, tx pgx.Tx, missed *bool, query string, args ...any) ([]domain.ScoredChunk, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -839,7 +927,11 @@ func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any)
 		var incarnationRequired bool
 		var rawPages pgtype.Array[pgtype.Int4]
 		var rawTableIDs, rawRowIDs pgtype.Array[pgtype.Text]
-		if scanErr := rows.Scan(&sc.Chunk.ID, &sc.Chunk.DocumentID, &sc.Chunk.Index, &docType, &collection, &sc.Chunk.Text, &kind, &quality, &sc.Chunk.TokenCount, &rawPages, &rawTableIDs, &rawRowIDs, &sc.Score, &sc.ObservedIncarnation, &revision, &attempt, &incarnationRequired); scanErr != nil {
+		columns := []any{&sc.Chunk.ID, &sc.Chunk.DocumentID, &sc.Chunk.Index, &docType, &collection, &sc.Chunk.Text, &kind, &quality, &sc.Chunk.TokenCount, &rawPages, &rawTableIDs, &rawRowIDs, &sc.Score, &sc.ObservedIncarnation, &revision, &attempt, &incarnationRequired}
+		if missed != nil {
+			columns = append(columns, missed)
+		}
+		if scanErr := rows.Scan(columns...); scanErr != nil {
 			return nil, scanErr
 		}
 		sc.Chunk.Metadata = map[string]any{"doc_type": docType}
@@ -1165,6 +1257,40 @@ func searchSQL(table, literal string, topK int, filter domain.VectorFilter, matc
 		return "", nil, false
 	}
 	return query + " ORDER BY distance,chunk_id", args, true
+}
+
+// storeSQL reads the nearest chunks from the vector index and compares the question
+// with a sample of the store. The last column tells whether the sample has a chunk
+// that the index should have found. A chunk ID is a hash, so the first ones are a
+// random sample. It is the same for every question and thus stays in memory. Whoever
+// sets a lower number of candidates in the database wants less work for each search,
+// so there is no sample then.
+func storeSQL(table, literal string, topK int, filter domain.VectorFilter) (query string, args []any) {
+	predicates, args, _, _ := appendFilterPredicates([]any{literal}, filter, false)
+	args = append(args, missedRank, topK, missedSample, missedLeast)
+	return fmt.Sprintf(`WITH near AS MATERIALIZED (
+ SELECT v.chunk_id,v.document_id,v.embedding <=> $1::text::vector AS distance
+ FROM %[1]s v
+ WHERE TRUE%[2]s
+ ORDER BY distance LIMIT greatest($%[4]d,least($%[3]d,current_setting('hnsw.ef_search')::int))
+), hits AS MATERIALIZED (
+ SELECT n.chunk_id,n.distance,
+        `+rankedIdentitySQL+`
+ FROM (SELECT * FROM near ORDER BY distance,chunk_id) n JOIN documents d ON d.id=n.document_id AND d.status='completed'
+ ORDER BY n.distance,n.chunk_id LIMIT $%[4]d
+), sample AS MATERIALIZED (
+ SELECT chunk_id,(embedding <=> $1::text::vector)+0 AS distance
+ FROM (SELECT chunk_id,embedding FROM %[1]s ORDER BY chunk_id LIMIT $%[5]d) s
+), missed AS (
+ SELECT 1
+ FROM sample s JOIN %[1]s v ON v.chunk_id=s.chunk_id JOIN documents d ON d.id=v.document_id AND d.status='completed'
+ WHERE s.distance<(SELECT max(distance) FROM near) AND NOT EXISTS (SELECT 1 FROM near n WHERE n.chunk_id=s.chunk_id)%[2]s
+)
+SELECT v.chunk_id,v.document_id::text,v.chunk_index,v.doc_type,v.collection,v.text,v.kind,v.quality,v.token_count,v.pages,v.table_ids,v.row_ids,1-h.distance,
+       h.observed_incarnation,h.observed_revision,h.observed_attempt,h.vector_incarnation_required,
+       CASE WHEN current_setting('hnsw.ef_search')::int<%[7]d THEN false ELSE (SELECT count(*) FROM missed)>=$%[6]d END
+FROM hits h JOIN %[1]s v ON v.chunk_id=h.chunk_id
+ORDER BY h.distance,v.chunk_id`, pgx.Identifier{table}.Sanitize(), predicates, len(args)-3, len(args)-2, len(args)-1, len(args), indexCandidates), args
 }
 
 // nearestSQL takes listedCandidates matching chunks from the vector index, which

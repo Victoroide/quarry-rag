@@ -795,6 +795,7 @@ func TestVectorOpenValidatesLayoutConstraints(t *testing.T) {
 		"cardinality(", "pg_catalog.cardinality ( ",
 		"array_ndims(", `"pg_catalog"."array_ndims" ( `,
 		"array_lower(", "pg_catalog.array_lower ( ",
+		"ef_construction = ", "ef_construction = ", // An option of the index, no comparison.
 		" = ", " OPERATOR(pg_catalog.=) ",
 	).Replace(publishedLayoutDDL(t, "qualified"))
 	grantExec(t, c, qualifiedDDL)
