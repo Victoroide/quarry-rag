@@ -142,6 +142,7 @@ func TestImageJobChecksBothPublishedPlatforms(t *testing.T) {
 
 	emulation := stepInputs(t, stepUsing(t, steps, "docker/setup-qemu-action"))
 	require.Equal(t, "arm64", emulation["platforms"])
+	require.Equal(t, false, emulation["cache-image"], "each pull request and tag would store a copy of the QEMU image, which the action pulls anyway")
 	require.Less(t, stepIndex(t, steps, uses("docker/setup-buildx-action")), stepIndex(t, steps, uses("docker/build-push-action")))
 	checkArchive := stepIndex(t, steps, runs("--target verify-runtime"))
 	require.Greater(t, checkArchive, stepIndex(t, steps, uses("docker/build-push-action")), "the archive is checked after it is built")
@@ -151,6 +152,7 @@ func TestImageJobChecksBothPublishedPlatforms(t *testing.T) {
 	published := stepInputs(t, stepUsing(t, release, "docker/build-push-action"))
 	require.Equal(t, published["platforms"], inputs["platforms"], "CI checks the platforms the release publishes")
 	require.Equal(t, published["target"], inputs["target"])
+	require.Equal(t, emulation, stepInputs(t, stepUsing(t, release, "docker/setup-qemu-action")))
 }
 
 func TestReleaseImageKeepsTrustedBuildChain(t *testing.T) {
