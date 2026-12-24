@@ -175,9 +175,14 @@ func (mutationDeliveryObserver) HandleRPC(ctx context.Context, event stats.RPCSt
 func classifyMutationDelivery(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	err := invoke(ctx, method, req, reply, conn, opts...)
 	// All transparent attempts share the observation. After any outbound
-	// headers, a failed RPC may have reached the provider.
-	if opened, ok := ctx.Value(mutationDeliveryKey{}).(*atomic.Bool); ok && status.Code(err) == codes.Unavailable && !opened.Load() {
-		return domain.RejectedVectorMutation(err)
+	// headers, a failed RPC may have reached the provider. gRPC reports them in
+	// the goroutine of the call, right after it queued them, so the call cannot
+	// return in between, also when its deadline ends.
+	if opened, ok := ctx.Value(mutationDeliveryKey{}).(*atomic.Bool); ok && !opened.Load() {
+		switch status.Code(err) {
+		case codes.Unavailable, codes.DeadlineExceeded:
+			return domain.RejectedVectorMutation(err)
+		}
 	}
 	return err
 }
