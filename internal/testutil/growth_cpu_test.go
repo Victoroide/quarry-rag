@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -31,4 +32,12 @@ func TestGrowsLinearlyInCPUTimeTellsLinearFromFasterGrowth(t *testing.T) {
 			require.Equal(t, work.linear, linear, "%v, and %v for four times the input", short, long)
 		})
 	}
+}
+
+func TestCPUTimeCountsTheWorkAndNotTheWaiting(t *testing.T) {
+	const wait = 200 * time.Millisecond
+	waiting := CPUTime(3, func() { time.Sleep(wait) })
+	require.Less(t, waiting, wait/10, "a wait of %v used processor time", wait)
+	working := CPUTime(3, func() { busy(1 << 22) })
+	require.Greater(t, working, waiting)
 }
