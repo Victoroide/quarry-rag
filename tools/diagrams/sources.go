@@ -20,10 +20,11 @@ import (
 )
 
 var directoryDescriptions = map[string]string{
-	"client":           "Go client for the HTTP API",
-	"cmd/quarry-mcp":   "Local MCP server over stdio",
-	"internal/tracing": "OpenTelemetry export and span helpers",
-	"cmd":              "Executable entry points", "cmd/server": "Wiring and graceful shutdown",
+	"client":            "Go client for the HTTP API",
+	"cmd/quarry-folder": "Folder synchronization",
+	"cmd/quarry-mcp":    "Local MCP server over stdio",
+	"internal/tracing":  "OpenTelemetry export and span helpers",
+	"cmd":               "Executable entry points", "cmd/server": "Wiring and graceful shutdown",
 	"docs": "Service documentation", "docs/diagrams": "Architecture, schema and layout", "docs/diagrams/src": "Diagram placement sources",
 	"internal": "Private service packages", "internal/api": "HTTP router", "internal/api/handler": "Request handlers", "internal/api/middleware": "Authentication, logs and metrics",
 	"internal/awsconf": "AWS credentials and retry policy", "internal/chunker": "Text windows and fingerprints", "internal/cleanup": "Document deletion across stores", "internal/config": "Configuration and validation",
