@@ -523,13 +523,16 @@ var claimAfterHeadStart = fmt.Sprintf(`(candidate.scoped_vectors
 		AND `, int(manifestHeadStart.Seconds()))
 
 // prior is the job as it was before the claim, because the statement does not see its own update. A
-// job that was running then had a lease that ended without a result.
+// job that was running then had a lease that ended without a result. A waiting one still has the times of
+// its last change, and their difference is the wait that was chosen then.
 const claimJobSuffix = `
 		ORDER BY ready.next_attempt_at,ready.created_at FOR UPDATE OF ready SKIP LOCKED LIMIT 1)
 	RETURNING j.document_id,j.attempts,j.lease_token)
 	SELECT d.id::text,j.attempts,d.content,d.metadata,d.file_name,d.file_type,d.s3_key,d.doc_type,d.fingerprint,d.collection,
 		d.text_source,COALESCE(d.incarnation,d.id)::text,j.lease_token::text,d.scoped_vectors,p.profile,p.coverage,p.manifest,p.page_results,
-		d.grant_catalog_assigned,prior.state='running'
+		d.grant_catalog_assigned,prior.state='running',
+		GREATEST(EXTRACT(EPOCH FROM clock_timestamp()-prior.created_at),0)::float8,
+		CASE WHEN prior.state='pending' THEN GREATEST(EXTRACT(EPOCH FROM prior.next_attempt_at-prior.updated_at),0) ELSE 0 END::float8
 	FROM claimed j JOIN documents d ON d.id=j.document_id
 	JOIN ingest_jobs prior ON prior.document_id=j.document_id
 	LEFT JOIN document_pdf_extractions p ON p.document_id=d.id`
@@ -543,7 +546,24 @@ const claimFixturePredicate = `evaluation_fixture_claimable(ready.document_id, N
 
 const claimBeforeFixturePredicate = `to_regclass('evaluation_fixtures') IS NULL`
 
-func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool) string {
+// claimScopeGuard is the condition for a claim within scope. A PDF has its own record of the detection, and only other
+// documents show it by their text source.
+func claimScopeGuard(scope domain.ClaimScope) string {
+	const needsDetection = `COALESCE(candidate_pdf.coverage='pending',candidate.text_source='ocr_pending')`
+	allowed := fmt.Sprintf(`ready.created_at<=clock_timestamp()-make_interval(secs=>%f)`, scope.MinAge.Seconds())
+	switch {
+	case scope.Text && scope.Detection:
+		return ""
+	case scope.Text:
+		allowed += ` OR NOT ` + needsDetection
+	case scope.Detection:
+		allowed += ` OR ` + needsDetection
+	}
+	return "(" + allowed + `)
+		AND `
+}
+
+func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool, scope string) string {
 	// Before migration 040 no worker may claim a layout job. The condition still names $4,
 	// because every variant of the statement gets the same arguments.
 	layoutSet := ""
@@ -559,7 +579,7 @@ func claimStatement(hasLayoutColumn, hasFixtureGuards, headStart bool) string {
 	if headStart {
 		guard = claimAfterHeadStart + guard
 	}
-	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + profileRule + claimReadySchedule + guard + claimJobSuffix
+	return claimJobUpdateHeader + layoutSet + claimJobTail + claimReadyPrefix + profileRule + claimReadySchedule + scope + guard + claimJobSuffix
 }
 
 // ClaimJob leases ordinary work on both current and pre-fixture schemas.
@@ -584,7 +604,12 @@ func (c *Client) ClaimPDFJobForFixtureStore(ctx context.Context, owner string, l
 
 // ClaimPDFProfilesForFixtureStore leases jobs matching the worker's OCR capabilities and fixture store binding.
 func (c *Client) ClaimPDFProfilesForFixtureStore(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool) (*domain.Job, error) {
-	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity)
+	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity, "")
+}
+
+// ClaimJobInScope is ClaimPDFProfilesForFixtureStore for the documents of scope.
+func (c *Client) ClaimJobInScope(ctx context.Context, owner string, lease time.Duration, maxAttempts int, vectorIdentity string, text, mixed, layout bool, scope domain.ClaimScope) (*domain.Job, error) {
+	return c.claimGuarded(ctx, owner, lease, maxAttempts, text, mixed, layout, vectorIdentity, claimScopeGuard(scope))
 }
 
 // CountJobsWaitingForOCR counts the queued jobs that no worker runs at the moment and that a worker
@@ -613,10 +638,10 @@ func (c *Client) isLayoutClaimColumnMissing(ctx context.Context) (bool, error) {
 	return false, fmt.Errorf("postgres: check layout claim column: %w", err)
 }
 
-func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity string) (*domain.Job, error) {
+func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Duration, maxAttempts int, text, mixed, layout bool, vectorIdentity, scope string) (*domain.Job, error) {
 	// Vectors in PostgreSQL have no manifests, so no other worker could publish the document.
 	headStart := !c.hostedManifests.Load() && c.vectorDimensions.Load() == 0
-	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+	job, err := c.claimJob(ctx, owner, maxAttempts, claimStatement(true, true, headStart, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 	if err == nil {
 		return job, nil
 	}
@@ -631,14 +656,14 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			return nil, err
 		}
 		hasLayoutCol = false
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(false, true, headStart, scope), owner, lease.Seconds(), mixed, layout, text, vectorIdentity)
 		if err == nil {
 			return job, nil
 		}
 	}
 	if errors.As(err, &pgErr) && pgErr.Code == "42883" {
 		// Before the fixture migration, only claim while the reservation table is absent.
-		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart), owner, lease.Seconds(), mixed, layout, text)
+		job, err = c.claimJob(ctx, owner, maxAttempts, claimStatement(hasLayoutCol, false, headStart, scope), owner, lease.Seconds(), mixed, layout, text)
 		if err != nil && hasLayoutCol && errors.As(err, &pgErr) && pgErr.Code == "42703" {
 			missing, checkErr := c.isLayoutClaimColumnMissing(ctx)
 			if checkErr != nil {
@@ -647,7 +672,7 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 			if !missing {
 				return nil, err
 			}
-			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart), owner, lease.Seconds(), mixed, layout, text)
+			return c.claimJob(ctx, owner, maxAttempts, claimStatement(false, false, headStart, scope), owner, lease.Seconds(), mixed, layout, text)
 		}
 	}
 	return job, err
@@ -655,11 +680,17 @@ func (c *Client) claimGuarded(ctx context.Context, owner string, lease time.Dura
 
 func (c *Client) claimJob(ctx context.Context, owner string, maxAttempts int, statement string, args ...any) (*domain.Job, error) {
 	var leaseExpired bool
-	return c.claimJobRow(ctx, owner, maxAttempts, statement, args, func() {
+	var age, lastWait float64
+	job, err := c.claimJobRow(ctx, owner, maxAttempts, statement, args, func() {
 		if leaseExpired {
 			metrics.FromContext(ctx).IngestLeasesExpired.WithLabelValues().Inc()
 		}
-	}, &leaseExpired)
+	}, &leaseExpired, &age, &lastWait)
+	if job != nil {
+		job.Age = time.Duration(age * float64(time.Second))
+		job.LastWait = time.Duration(lastWait * float64(time.Second))
+	}
+	return job, err
 }
 
 // claimJobRow claims with a statement that returns the columns of a job and then those of extra.
@@ -1035,6 +1066,13 @@ func abandonAttemptManifest(ctx context.Context, tx pgx.Tx, docID, revisionID st
 func (c *Client) RetryJob(ctx context.Context, j domain.Job, delay time.Duration, message string) error {
 	return c.changeJob(ctx, j, `UPDATE ingest_jobs SET state='pending',lease_owner=NULL,lease_until=NULL,lease_token=NULL,
 		next_attempt_at=clock_timestamp()+make_interval(secs=>$2),last_error=$3,updated_at=now()
+		WHERE document_id=$1 AND lease_until>clock_timestamp()`, []any{delay.Seconds(), jobError(message)}, &message)
+}
+
+// PostponeJob reschedules an owned attempt like RetryJob, without consuming it.
+func (c *Client) PostponeJob(ctx context.Context, j domain.Job, delay time.Duration, message string) error {
+	return c.changeJob(ctx, j, `UPDATE ingest_jobs SET state='pending',lease_owner=NULL,lease_until=NULL,lease_token=NULL,
+		next_attempt_at=clock_timestamp()+make_interval(secs=>$2),last_error=$3,attempts=GREATEST(attempts-1,0),updated_at=now()
 		WHERE document_id=$1 AND lease_until>clock_timestamp()`, []any{delay.Seconds(), jobError(message)}, &message)
 }
 

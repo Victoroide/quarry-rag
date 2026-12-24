@@ -140,6 +140,10 @@ func (s *telemetryJobStore) CompleteJob(ctx context.Context, _ domain.Job, _ []d
 	return false, s.completionErr
 }
 
+func (*telemetryJobStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
+
 func (s *telemetryJobStore) RetryJob(_ context.Context, _ domain.Job, _ time.Duration, reason string) error {
 	s.result, s.reason = "retried", reason
 	return s.stateErr

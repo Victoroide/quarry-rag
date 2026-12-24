@@ -22,6 +22,10 @@ type metricJobStore struct {
 func (s metricJobStore) CompleteJob(context.Context, domain.Job, []domain.Chunk, domain.IndexObservation) (bool, error) {
 	return s.complete, s.transitionErr
 }
+func (metricJobStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
+
 func (s metricJobStore) RetryJob(context.Context, domain.Job, time.Duration, string) error {
 	return s.transitionErr
 }

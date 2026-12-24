@@ -427,6 +427,9 @@ func (m *mockChunkStore) ClaimJob(_ context.Context, owner string, _ time.Durati
 func (*mockChunkStore) HeartbeatJob(context.Context, domain.Job, time.Duration) (bool, error) {
 	return true, nil
 }
+func (*mockChunkStore) PostponeJob(context.Context, domain.Job, time.Duration, string) error {
+	return nil
+}
 func (m *mockChunkStore) CompleteJob(_ context.Context, j domain.Job, chunks []domain.Chunk, _ domain.IndexObservation) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
