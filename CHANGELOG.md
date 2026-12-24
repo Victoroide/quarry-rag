@@ -4,6 +4,23 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
+### Documentation
+
+- The deployment guide lists the eight metadata fields that Quarry filters by in Pinecone, `doc_id`, `doc_type`, `collection`, `tenant_id`, `document_revision`, `vector_attempt`, `revision_id` and `document_incarnation`. For each it says which searches, cleanups and checks need it as filterable on an index with selective metadata indexing, and what happens without it. A test holds the table to the fields that requests send.
+
+### Changed
+
+- A search without a filter now reads up to ten times more of the vector index and takes more processor time: with 100,000 chunks and eight at once, 105 to 168 per second instead of about 1,000. With 1,024 dimensions the index takes about 8 KB for each chunk, or 800 MB for 100,000. If it does not fit into the memory of the database and the disk is slow, such a search can take seconds.
+- `ALTER DATABASE <name> SET hnsw.ef_search = 100` lowers the number, before or after the update. As the owner of the database, run `SELECT '[1]'::vector` first in the same session. Then restart the service. Every value except 40 counts, and a lower one misses more chunks.
+- Quarry is tested with pgvector 1.0.0 and 0.8.7, with the same hits. The local Compose file and the test databases use `1.0.0-pg16-bookworm`. An existing volume works with it without a step by hand. The other 1.0 images are built on Debian 13: with an existing volume PostgreSQL then warns until the indexes on text are rebuilt, as the deployment guide describes. pgvector 1.0 does not support PostgreSQL 14.
+- The list of parts in a Word package is read up to 1 MiB, enough for about 14,000 parts. A `.docx` file with a longer list returns 415 `unsupported_type`.
+
+### Fixed
+
+- With PostgreSQL vectors, a search without a filter now looks at 1,000 chunks in the vector index instead of 40, and PostgreSQL can no longer leave the index for it. In a store of 100,000 chunks it finds about 99 instead of 80 to 85 percent of the ten nearest. The same holds for a collection or type that covers almost the whole store. No migration is needed, and searches in grants mode do not change.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added
