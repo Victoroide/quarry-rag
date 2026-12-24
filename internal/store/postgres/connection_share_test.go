@@ -212,3 +212,35 @@ func TestMetadataChangeWaitsWithoutAConnection(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrDocumentNotFound)
 	require.Empty(t, c.metadataChanges, "a refused change gives its place back")
 }
+
+func TestSearchWithGrantsWaitsWithoutAConnection(t *testing.T) {
+	c, _ := vectorDatabase(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 5 })
+	catalog := seedReadableCatalog(t, c)
+	seedReadableVectors(t, c)
+	filter := domain.VectorFilter{Authorized: &domain.AuthorizedScope{TenantID: catalog.tenant, PrincipalID: catalog.reader}}
+	for _, exact := range []int{0, 100} {
+		vectors := &VectorStore{client: c, dimensions: 3, table: "chunk_vectors", exactScopeMax: exact}
+		free, freeReport, err := vectors.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 3, filter)
+		require.NoError(t, err)
+		require.Len(t, free, 3)
+		require.Empty(t, c.broadSearches, "a finished search gives its place back")
+
+		for range cap(c.broadSearches) {
+			require.True(t, c.broadSearches.tryTake())
+		}
+		begins := c.Pool.Stat().AcquireCount()
+		short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		_, report, err := vectors.QueryFilteredDetailed(short, []float32{1, 0, 0}, 3, filter)
+		cancel()
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, SearchStatusTimeout, report.Status)
+		require.Equal(t, begins, c.Pool.Stat().AcquireCount(), "a search that waits takes no connection")
+		c.broadSearches.giveBack()
+		after, afterReport, err := vectors.QueryFilteredDetailed(t.Context(), []float32{1, 0, 0}, 3, filter)
+		require.NoError(t, err)
+		require.Equal(t, free, after)
+		require.Equal(t, freeReport, afterReport)
+		c.broadSearches.giveBack()
+		require.Empty(t, c.broadSearches)
+	}
+}
