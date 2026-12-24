@@ -230,6 +230,52 @@ jobs:
           test "$STORE_SHARD_2_RESULT" = success
           test "$STORE_SHARD_3_RESULT" = success
 
+  pgvector-oldest:
+    name: Test the vector store on pgvector 0.8
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      pgvector:
+        image: pgvector/pgvector:0.8.7-pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
+        command: postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: rag
+          POSTGRES_PASSWORD: rag
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U rag -d postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check the database service
+        shell: bash
+        env:
+          PGVECTOR_CONTAINER: ${{ job.services.pgvector.id }}
+        run: |
+          docker exec "$PGVECTOR_CONTAINER" psql -U rag -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT name || ' ' || default_version FROM pg_available_extensions WHERE name = 'vector'" | grep -Fx 'vector 0.8.7'
+          docker exec --user root "$PGVECTOR_CONTAINER" localedef --no-archive -i es_ES -f UTF-8 es_ES.utf8
+      # The names come from the files, so a new or renamed test in them runs too.
+      # The tests of PostgreSQL 18 start a server of their own.
+      - name: Run the vector store tests
+        shell: bash
+        env:
+          QUARRY_TEST_POSTGRES_ADMIN_DSN: &pgvector-oldest-dsn postgres://rag:rag@127.0.0.1:${{ job.services.pgvector.ports['5432'] }}/postgres?sslmode=disable
+          QUARRY_TEST_PGVECTOR_ADMIN_DSN: *pgvector-oldest-dsn
+          QUARRY_TEST_SHARED_DB_PARALLEL: "1"
+        run: |
+          cd internal/store/postgres
+          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(.*/\1/p' vectors_test.go vectors_exact_test.go vectors_generation_test.go vector_layout_test.go authorized_retrieval_test.go metadata_search_test.go | paste -sd '|' -)
+          go test -count=1 -parallel=4 -timeout=10m -run "^($tests)\$" -skip 'Postgres18$' .
+
   windows-ledger:
     name: Test Windows fixture ledger
     runs-on: windows-latest
