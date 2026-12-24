@@ -768,3 +768,25 @@ func TestExcerptCutReadsNumbersOnce(t *testing.T) {
 		}))
 	}
 }
+
+// TestExcerptCutKeepsWholeCharacters cuts text of scripts without spaces, in which a vowel or a tone mark is a
+// code point of its own.
+func TestExcerptCutKeepsWholeCharacters(t *testing.T) {
+	for name, syllable := range map[string]string{"Thai": "ที่", "Tibetan": "སྒྲུ", "Devanagari": "र्कि", "flag": "🇧🇴"} {
+		t.Run(name, func(t *testing.T) {
+			text := strings.Repeat(syllable, 60)
+			for limit := len(syllable); limit < 8*len(syllable); limit++ {
+				if !utf8.RuneStart(text[limit]) {
+					continue
+				}
+				body, ok := cleanExcerptCut(text, findNumbers(text), limit, false)
+				require.True(t, ok)
+				require.Equal(t, strings.Repeat(syllable, limit/len(syllable)), body, "limit %d", limit)
+			}
+		})
+	}
+	mark := "a" + strings.Repeat("\u0301", 50)
+	body, ok := cleanExcerptCut(mark, nil, 5, false)
+	require.True(t, ok)
+	require.Equal(t, mark[:5], body, "one character that is longer than the limit")
+}
