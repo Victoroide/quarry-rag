@@ -210,6 +210,7 @@ GRANT SELECT (chunk_id, document_id, chunk_index, doc_type, collection, text, ki
   DELETE ON public.chunk_vectors TO quarry_service;
 ```
 
+- A serving login with rights on single columns of `documents` and `chunks` also needs `GRANT SELECT (xmin) ON public.documents, public.chunks` to notice a document that is cut again or replaced during a query. Without it, such a query answers as if the document did not exist, and the server logs one warning.
 - Apply vector function grants as metadata owner after migrating a new or existing corpus. First startup binds the configured target via the owner-installed initialization function, and subsequent startups validate it. `vector_writer_state()` lets serving transactions participate in freezes.
 - Restrict freezes, verification approval, activation and all other access to the generation tables to the maintenance login. The serving and operator logins read only `name` and `profile` of `vector_generations`, with a grant [above](#apply-the-schema-and-check-it), and for `make recut` also `state`. A corpus from before 0.10.0 needs it before a server or an operator command can run with [other text settings](deployment.md#documents-stored-before) than the recorded ones.
 - A non-owner maintenance login running `make reindex` also needs `EXECUTE` on `grant_catalog_document_tenant(uuid, uuid)` plus [vector reindex database privileges](deployment.md#vector-reindex-database-privileges).
@@ -401,6 +402,7 @@ Before each reranker or synthesis request, each JSON release, and each `context`
 | Database, trust data or scope capability unavailable | `503` `unavailable` | terminal `error` event, `unavailable` |
 | Grant, principal, document or preview changed | `403` `forbidden` | terminal `error` event, `forbidden` |
 | The document that evidence routing chose is no longer readable when it is searched | `503` `evidence_changed` | not applicable |
+| A document is cut again or replaced between a search and the check of its hits | `503` `evidence_changed` | not applicable |
 | Scope above hosted capacity | `422` `scope_too_large` | not applicable |
 
 Each outcome uses a fixed message with no identifier or count. A failure cancels upstream work and sends nothing from the rejected disclosure. The decision for a send is bounded by its immediately preceding check. A read that was authorized at dispatch can still be in flight when a grant changes, so a revocation stops the next disclosure, not one already delivered or a request already accepted by a model provider.
