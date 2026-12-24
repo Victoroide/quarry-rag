@@ -1,4 +1,4 @@
-// Package main compares a folder with the documents that Quarry stores for it.
+// Package main keeps the documents of a folder in step with its files.
 package main
 
 import (
@@ -17,23 +17,31 @@ import (
 	"unicode"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/google/uuid"
 )
 
-const usage = `quarry-folder compares a folder with the documents that Quarry stores for it.
+const usage = `quarry-folder keeps the documents that Quarry stores for a folder in step with its files.
 
   quarry-folder init --collection NAME [--doc-type TYPE] [--folder UUID] DIR
       Prepare a folder: write its settings file, ` + settingsName + `.
       The collection must belong to this folder alone.
       --folder makes a lost settings file again.
 
-  quarry-folder plan [--delete-up-to N] [--max-file-bytes N] [--json] DIR
+  quarry-folder plan [--collection NAME] [--delete-up-to N] [--max-file-bytes N] [--json] DIR
       Show what differs. Nothing is changed.
+      --collection refuses a settings file with another collection. Use it when
+      others can write to the folder.
+
+  quarry-folder apply [--collection NAME] [--time-limit DURATION] [--max-file-bytes N] [--json] DIR
+      Upload new, changed and moved files, wait until the service has processed
+      them, and then delete the documents that they replace. Documents of
+      removed files stay. The time limit is 1h.
 
 The address and the token of the service come from QUARRY_URL and
 QUARRY_SERVICE_TOKEN, the limit for one request from QUARRY_TIMEOUT (90s).
 
-Exit status: 0 no difference, 1 differences, 2 the command could not run.
+Exit status: 0 no difference is left, 1 differences are left, 2 the command could not run.
 `
 
 const (
@@ -42,16 +50,25 @@ const (
 	exitFailed    = 2
 )
 
+// environment is what a command uses of the system around it.
+type environment struct {
+	getenv         func(string) string
+	stdout, stderr io.Writer
+	pause          func(context.Context, time.Duration) error
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], environment{getenv: os.Getenv, stdout: os.Stdout, stderr: os.Stderr, pause: pause})
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	commands := map[string]func(context.Context, []string, func(string) string, io.Writer) (int, error){
-		"init": runInit, "plan": runPlan,
+// run carries out one command. A command that returns an error can return the
+// exit status too; otherwise it is that of a command that could not run.
+func run(ctx context.Context, args []string, env environment) int {
+	commands := map[string]func(context.Context, []string, environment) (int, error){
+		"init": runInit, "plan": runPlan, "apply": runApply,
 	}
 	name := ""
 	if len(args) > 0 {
@@ -60,20 +77,22 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	command, ok := commands[name]
 	if !ok {
 		if name == "help" || name == "-h" || name == "--help" {
-			_, _ = io.WriteString(stdout, usage)
+			_, _ = io.WriteString(env.stdout, usage)
 			return exitInStep
 		}
-		_, _ = io.WriteString(stderr, usage)
+		_, _ = io.WriteString(env.stderr, usage)
 		return exitFailed
 	}
-	code, err := command(ctx, args[1:], getenv, stdout)
+	code, err := command(ctx, args[1:], env)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = io.WriteString(stdout, usage)
+		_, _ = io.WriteString(env.stdout, usage)
 		return exitInStep
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "quarry-folder:", printableLines(err.Error()))
-		return exitFailed
+		_, _ = fmt.Fprintln(env.stderr, "quarry-folder:", printableLines(err.Error()))
+		if code == exitInStep {
+			return exitFailed
+		}
 	}
 	return code
 }
@@ -120,21 +139,52 @@ func connect(getenv func(string) string) (*client.Client, error) {
 	return api, nil
 }
 
-// openCollection lists the collection of a folder and refuses one of others.
-func openCollection(ctx context.Context, getenv func(string) string, s settings) (inventory, error) {
-	api, err := connect(getenv)
+// pin is the collection that the caller expects, or nil without the option.
+type pin struct{ collection *string }
+
+// pinCollection adds the option --collection. Whoever can write to the folder
+// can change its settings file, and would otherwise choose the collection in
+// which the token of the caller replaces and deletes documents.
+func pinCollection(flags *flag.FlagSet) *pin {
+	p := &pin{}
+	// An empty value, as from an unset variable, must not count as no option.
+	flags.Func("collection", "", func(value string) error {
+		p.collection = &value
+		return nil
+	})
+	return p
+}
+
+func (p *pin) readSettings(root *os.Root) (settings, error) {
+	s, err := readSettings(root)
+	if err != nil || p.collection == nil {
+		return s, err
+	}
+	expected, err := textutil.NormalizeLabel(*p.collection)
 	if err != nil {
-		return inventory{}, err
+		return settings{}, fmt.Errorf("--collection %w", err)
+	}
+	if expected != s.Collection {
+		return settings{}, fmt.Errorf("%s names the collection %q, and --collection %q", settingsName, s.Collection, expected)
+	}
+	return s, nil
+}
+
+// openCollection lists the collection of a folder and refuses one of others.
+func openCollection(ctx context.Context, env environment, s settings) (*client.Client, inventory, error) {
+	api, err := connect(env.getenv)
+	if err != nil {
+		return nil, inventory{}, err
 	}
 	stored, err := listDocuments(ctx, api, s)
 	if err != nil {
-		return inventory{}, err
+		return nil, inventory{}, err
 	}
 	err = stored.checkCollection(s.Collection)
-	return stored, err
+	return api, stored, err
 }
 
-func runInit(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer) (int, error) {
+func runInit(ctx context.Context, args []string, env environment) (int, error) {
 	s := settings{Version: settingsVersion, Folder: uuid.New(), Metadata: map[string]any{}}
 	flags := flag.NewFlagSet("init", flag.ContinueOnError)
 	flags.StringVar(&s.Collection, "collection", "", "")
@@ -152,7 +202,7 @@ func runInit(ctx context.Context, args []string, getenv func(string) string, std
 	if _, statErr := root.Lstat(settingsName); statErr == nil {
 		return 0, fmt.Errorf("the folder already has a %s", settingsName)
 	}
-	stored, err := openCollection(ctx, getenv, s)
+	_, stored, err := openCollection(ctx, env, s)
 	if err != nil {
 		return 0, err
 	}
@@ -160,12 +210,13 @@ func runInit(ctx context.Context, args []string, getenv func(string) string, std
 	if err != nil {
 		return 0, err
 	}
-	_, err = fmt.Fprintf(stdout, "Wrote %s for the collection %q, which holds %d documents of this folder.\n", settingsName, s.Collection, len(stored.documents))
+	_, err = fmt.Fprintf(env.stdout, "Wrote %s for the collection %q, which holds %d documents of this folder.\n", settingsName, s.Collection, len(stored.documents))
 	return exitInStep, err
 }
 
-func runPlan(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer) (int, error) {
+func runPlan(ctx context.Context, args []string, env environment) (int, error) {
 	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
+	pinned := pinCollection(flags)
 	deleteUpTo := flags.Int("delete-up-to", 0, "")
 	maxFileBytes := flags.Int64("max-file-bytes", defaultMaxFileBytes, "")
 	asJSON := flags.Bool("json", false, "")
@@ -177,27 +228,56 @@ func runPlan(ctx context.Context, args []string, getenv func(string) string, std
 	if *deleteUpTo < 0 || *maxFileBytes < 1 {
 		return 0, errors.New("--delete-up-to must not be negative, and --max-file-bytes must be positive")
 	}
-	s, err := readSettings(root)
+	s, err := pinned.readSettings(root)
 	if err != nil {
 		return 0, err
 	}
-	stored, err := openCollection(ctx, getenv, s)
+	_, stored, err := openCollection(ctx, env, s)
 	if err != nil {
 		return 0, err
 	}
-	folder, err := readFolder(ctx, root, *maxFileBytes)
+	folder, err := readFolder(ctx, root, *maxFileBytes, contents{})
 	if err != nil {
 		return 0, err
 	}
 	actions := comparison{folder: folder, documents: stored.documents, docType: s.DocType, deleteUpTo: *deleteUpTo}.decide()
-	r := newReport(s, folder, stored.foreign, actions)
-	if *asJSON {
-		err = r.writeJSON(stdout)
-	} else {
-		err = r.writeText(stdout)
-	}
+	err = newReport(s, folder, stored.foreign, actions).write(env.stdout, *asJSON)
 	if len(actions) > 0 {
 		return exitDifferent, err
 	}
 	return exitInStep, err
+}
+
+func runApply(ctx context.Context, args []string, env environment) (int, error) {
+	flags := flag.NewFlagSet("apply", flag.ContinueOnError)
+	pinned := pinCollection(flags)
+	limit := flags.Duration("time-limit", time.Hour, "")
+	maxFileBytes := flags.Int64("max-file-bytes", defaultMaxFileBytes, "")
+	asJSON := flags.Bool("json", false, "")
+	root, err := parseFolder(flags, args)
+	if err != nil {
+		return exitFailed, err
+	}
+	defer func() { _ = root.Close() }()
+	if *limit <= 0 || *maxFileBytes < 1 {
+		return exitFailed, errors.New("--time-limit and --max-file-bytes must be positive")
+	}
+	s, err := pinned.readSettings(root)
+	if err != nil {
+		return exitFailed, err
+	}
+	api, stored, err := openCollection(ctx, env, s)
+	if err != nil {
+		return exitFailed, err
+	}
+	a := applier{api: api, settings: s, root: root, maxFileBytes: *maxFileBytes, pause: env.pause, notice: env.stderr}
+	r, sent, err := a.apply(ctx, stored, *limit)
+	if err != nil && !sent {
+		return exitFailed, err
+	}
+	err = errors.Join(err, r.write(env.stdout, *asJSON))
+	if err != nil || r.Counts[string(actionError)]+r.Counts[string(actionKeep)] > 0 {
+		return exitDifferent, err
+	}
+	return exitInStep, nil
 }

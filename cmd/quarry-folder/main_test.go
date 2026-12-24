@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,16 +26,33 @@ import (
 
 const testToken = "synthetic-token"
 
-// service answers like the listing of the real one and records every request.
+// service answers like the real one and records every request.
 type service struct {
+	lock      sync.Mutex
 	documents []map[string]any
 	requests  []string
 	grants    bool
 	stuck     bool
+
+	// before runs at the start of a request and can answer it itself.
+	before func(w http.ResponseWriter, r *http.Request) bool
+	// refuse returns the reason why the ingestion of a file name fails.
+	refuse func(name string) string
+	// slow documents stay in processing.
+	slow bool
+	// reserved IDs belong to deletions that are not finished.
+	reserved map[string]bool
+	// active turns checkpointed deletion on.
+	active bool
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
+	if s.before != nil && s.before(w, r) {
+		return
+	}
 	answer := func(status int, body any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -42,7 +61,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	allowed := r.Header.Get("X-Service-Token") == testToken
 	switch {
 	case allowed && r.Method == http.MethodGet && r.URL.Path == "/deletion-mode":
-		answer(http.StatusOK, map[string]string{"deletion_mode": "inactive"})
+		answer(http.StatusOK, map[string]string{"deletion_mode": map[bool]string{false: "inactive", true: "active"}[s.active]})
 	case !allowed || s.grants:
 		answer(http.StatusUnauthorized, map[string]string{"error": "unauthorized", "message": "invalid or missing credentials"})
 	case r.Method == http.MethodGet && r.URL.Path == "/documents":
@@ -65,13 +84,88 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			page = append(page, d)
 		}
 		answer(http.StatusOK, map[string]any{"documents": page, "count": len(page), "next_after": next})
+	case r.Method == http.MethodPost && r.URL.Path == "/ingest":
+		answer(s.ingest(r))
+	case strings.HasPrefix(r.URL.Path, "/documents/"):
+		answer(s.one(r, strings.TrimPrefix(r.URL.Path, "/documents/")))
 	default:
-		answer(http.StatusMethodNotAllowed, map[string]string{"error": "method", "message": "not a reading request"})
+		answer(http.StatusMethodNotAllowed, map[string]string{"error": "method", "message": "unexpected request"})
 	}
 }
 
+func refusal(category, message string) map[string]string {
+	return map[string]string{"error": category, "message": message}
+}
+
+func (s *service) find(id string) int {
+	return slices.IndexFunc(s.documents, func(d map[string]any) bool { return d["document_id"] == id })
+}
+
+func (s *service) ingest(r *http.Request) (status int, body any) {
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		return http.StatusBadRequest, refusal("validation", err.Error())
+	}
+	text, err := io.ReadAll(file)
+	if err != nil {
+		return http.StatusBadRequest, refusal("validation", err.Error())
+	}
+	id, collection := r.FormValue("document_id"), r.FormValue("collection")
+	i := s.find(id)
+	switch {
+	case s.reserved[id]:
+		return http.StatusConflict, refusal("conflict", "document_id is reserved by a deletion")
+	case i >= 0 && (s.documents[i]["text"] != string(text) || s.documents[i]["collection"] != collection):
+		return http.StatusConflict, refusal("conflict", "document_id already exists with different content")
+	case i >= 0 && s.documents[i]["status"] == statusCompleted:
+		return http.StatusOK, map[string]string{"document_id": id, "status": "already_ingested"}
+	case i >= 0:
+		s.documents[i]["status"] = statusProcessing
+	default:
+		var metadata map[string]any
+		if err := json.Unmarshal([]byte(r.FormValue("metadata")), &metadata); err != nil {
+			return http.StatusBadRequest, refusal("validation", err.Error())
+		}
+		s.add(id, collection, r.FormValue("doc_type"), statusProcessing, metadata)
+		i = s.find(id)
+		s.documents[i]["text"], s.documents[i]["file_name"] = string(text), header.Filename
+	}
+	return http.StatusAccepted, map[string]string{"document_id": id, "status": statusProcessing}
+}
+
+// one answers a request about one document. Reading the status ends its ingestion.
+func (s *service) one(r *http.Request, id string) (status int, body any) {
+	i := s.find(id)
+	if i < 0 {
+		return http.StatusNotFound, refusal("not_found", "document not found")
+	}
+	d := s.documents[i]
+	if r.Method == http.MethodGet {
+		if d["status"] == statusProcessing && !s.slow {
+			d["status"] = statusCompleted
+			if s.refuse != nil {
+				if reason := s.refuse(d["file_name"].(string)); reason != "" {
+					d["status"], d["last_error"] = statusFailed, reason
+				}
+			}
+		}
+		return http.StatusOK, d
+	}
+	incarnation := r.Header.Get("X-Document-Incarnation")
+	switch {
+	case r.Method != http.MethodDelete:
+		return http.StatusMethodNotAllowed, refusal("method", "unexpected request")
+	case s.active && incarnation == "":
+		return http.StatusPreconditionRequired, refusal("precondition", "incarnation required")
+	case s.active != (incarnation == d["incarnation"]):
+		return http.StatusPreconditionFailed, refusal("precondition", "another incarnation")
+	}
+	s.documents = slices.Delete(s.documents, i, i+1)
+	return http.StatusOK, map[string]any{"deleted": true, "doc_id": id}
+}
+
 func (s *service) add(id, collection, docType, status string, metadata map[string]any) {
-	s.documents = append(s.documents, map[string]any{"document_id": id, "collection": collection, "doc_type": docType, "status": status, "metadata": metadata})
+	s.documents = append(s.documents, map[string]any{"document_id": id, "collection": collection, "doc_type": docType, "status": status, "metadata": metadata, "incarnation": uuid.NewString()})
 	slices.SortFunc(s.documents, func(a, b map[string]any) int {
 		return cmp.Compare(a["document_id"].(string), b["document_id"].(string))
 	})
@@ -83,6 +177,7 @@ func (s *service) store(folder uuid.UUID, path, text string) string {
 	m := mark{Folder: folder, Path: path, SHA256: hex.EncodeToString(digest[:])}
 	id := m.documentID("handbook", "document").String()
 	s.add(id, "handbook", "document", statusCompleted, map[string]any{markField: m})
+	s.documents[s.find(id)]["text"] = text
 	return id
 }
 
@@ -102,7 +197,10 @@ func (s *service) runWith(ctx context.Context, t *testing.T, token string, args 
 	defer unmount()
 	env := map[string]string{"QUARRY_URL": address, "QUARRY_SERVICE_TOKEN": token}
 	var stdout, stderr bytes.Buffer
-	code := run(ctx, args, func(name string) string { return env[name] }, &stdout, &stderr)
+	code := run(ctx, args, environment{
+		getenv: func(name string) string { return env[name] }, stdout: &stdout, stderr: &stderr,
+		pause: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	})
 	return result{code, stdout.String(), stderr.String()}
 }
 
@@ -204,6 +302,24 @@ func TestPlanStopsWithoutTheSettingsFile(t *testing.T) {
 	require.Empty(t, s.requests)
 }
 
+// Whoever can write to the folder can point its settings file at another folder.
+func TestCollectionOptionPinsTheTarget(t *testing.T) {
+	for _, command := range []string{"plan", "apply"} {
+		dir := preparedFolder(t)
+		writeFile(t, dir, "a.md", "text")
+		var s service
+		s.store(testFolder, "a.md", "victim")
+		for _, other := range []string{"other", "", "Handbook"} {
+			got := s.run(t, command, "--collection", other, dir)
+			require.Equal(t, exitFailed, got.code)
+			require.Contains(t, got.stderr, `.quarry-folder.json names the collection "handbook", and --collection "`+other+`"`)
+			require.Empty(t, s.requests)
+		}
+		got := s.run(t, command, "--collection", " handbook ", dir)
+		require.NotEqual(t, exitFailed, got.code, got.stderr)
+	}
+}
+
 func TestPlanStopsAtACollectionOfOthers(t *testing.T) {
 	dir := preparedFolder(t)
 	writeFile(t, dir, "a.md", "text")
@@ -295,7 +411,7 @@ func TestCommandLine(t *testing.T) {
 		message string
 	}{
 		"nothing":            {nil, exitFailed, "Exit status"},
-		"unknown command":    {[]string{"apply", dir}, exitFailed, "Exit status"},
+		"unknown command":    {[]string{"sync", dir}, exitFailed, "Exit status"},
 		"help":               {[]string{"--help"}, exitInStep, "Exit status"},
 		"help of a command":  {[]string{"plan", "--help"}, exitInStep, "Exit status"},
 		"no folder":          {[]string{"plan"}, exitFailed, "name one folder"},

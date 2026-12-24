@@ -13,17 +13,19 @@ import (
 )
 
 const (
-	statusCompleted = "completed"
-	statusFailed    = "failed"
+	statusCompleted  = "completed"
+	statusFailed     = "failed"
+	statusProcessing = "processing"
 )
 
 // document is a stored document that belongs to the folder.
 type document struct {
 	mark
-	ID        string
-	DocType   string
-	Status    string
-	LastError string
+	ID          string
+	Incarnation string
+	DocType     string
+	Status      string
+	LastError   string
 }
 
 // origin names a folder that documents of a collection come from.
@@ -74,7 +76,7 @@ func (i *inventory) add(d *client.DocumentIncarnationSummary, folder uuid.UUID) 
 		}
 		return
 	}
-	doc := document{mark: m, ID: d.ID, DocType: d.DocType, Status: d.Status}
+	doc := document{mark: m, ID: d.ID, Incarnation: d.Incarnation, DocType: d.DocType, Status: d.Status}
 	if d.LastError != nil {
 		doc.LastError = *d.LastError
 	}

@@ -19,6 +19,8 @@ type report struct {
 	Counts           map[string]int `json:"counts"`
 	ForeignDocuments int            `json:"foreign_documents"`
 	Actions          []action       `json:"actions"`
+	// Error is the reason why the run ended early.
+	Error string `json:"error,omitempty"`
 }
 
 func newReport(s settings, folder contents, foreign int, actions []action) report {
@@ -27,15 +29,26 @@ func newReport(s settings, folder contents, foreign int, actions []action) repor
 		r.Counts[string(kind)] = 0
 	}
 	r.Counts["skipped"] = len(folder.skipped)
-	r.Counts["unchanged"] = len(folder.digests)
+	changed := map[string]bool{}
 	for _, a := range actions {
 		r.Counts[string(a.Kind)]++
-		switch a.Kind {
-		case actionUpload, actionReplace, actionMove, actionRetry, actionWait:
-			r.Counts["unchanged"]--
+		// The two other kinds are about a document, not about the file at its path.
+		changed[a.Path] = changed[a.Path] || a.Kind != actionDelete && a.Kind != actionKeep
+	}
+	r.Counts["unchanged"] = 0
+	for path := range folder.digests {
+		if !changed[path] {
+			r.Counts["unchanged"]++
 		}
 	}
 	return r
+}
+
+func (r report) write(w io.Writer, asJSON bool) error {
+	if asJSON {
+		return r.writeJSON(w)
+	}
+	return r.writeText(w)
 }
 
 func (r report) writeJSON(w io.Writer) error {

@@ -117,14 +117,14 @@ func TestReadFolderComputesDigests(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "sub/a.md", "test")
 	writeFile(t, dir, "large.md", "12345")
-	c, err := readFolder(t.Context(), openFolder(t, dir), 4)
+	c, err := readFolder(t.Context(), openFolder(t, dir), 4, contents{})
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"sub/a.md": testMark().SHA256}, c.digests)
 	require.Equal(t, map[string]failure{"large.md": {message: "larger than 4 bytes"}}, c.failures)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = readFolder(ctx, openFolder(t, dir), 4)
+	_, err = readFolder(ctx, openFolder(t, dir), 4, contents{})
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -133,10 +133,29 @@ func TestReadFilesReportsWhatCouldNotBeRead(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "a.md", "test")
 	c := scan(fstest.MapFS{"a.md": file(""), "vanished.md": file("")})
-	require.NoError(t, c.readFiles(t.Context(), openFolder(t, dir), 4))
+	require.NoError(t, c.readFiles(t.Context(), openFolder(t, dir), 4, contents{}))
 	require.Equal(t, map[string]string{"a.md": testMark().SHA256}, c.digests)
 	require.Len(t, c.failures, 1)
 	require.True(t, c.failures["vanished.md"].unread)
+}
+
+// A program can keep the size and the time of a file that it writes.
+func TestBytesOfNeedTheSameDigest(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "a.md", "text")
+	root := openFolder(t, dir)
+	c, err := readFolder(t.Context(), root, 4, contents{})
+	require.NoError(t, err)
+	data, err := c.bytesOf(root, "a.md")
+	require.NoError(t, err)
+	require.Equal(t, "text", string(data))
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("TEXT"), 0o600))
+	require.NoError(t, os.Chtimes(path, time.Time{}, info.ModTime()))
+	_, err = c.bytesOf(root, "a.md")
+	require.ErrorIs(t, err, errChanged)
 }
 
 func TestReadFolderDoesNotFollowLinks(t *testing.T) {
@@ -147,7 +166,7 @@ func TestReadFolderDoesNotFollowLinks(t *testing.T) {
 	}
 	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "folder")))
 	require.NoError(t, os.Symlink(dir, filepath.Join(dir, "loop")))
-	c, err := readFolder(t.Context(), openFolder(t, dir), 100)
+	c, err := readFolder(t.Context(), openFolder(t, dir), 100, contents{})
 	require.NoError(t, err)
 	require.Empty(t, c.digests)
 	require.Len(t, c.skipped, 3)
@@ -209,6 +228,6 @@ func TestAnUnreadNameStaysUnread(t *testing.T) {
 	root := openFolder(t, dir)
 	writeFile(t, dir, "bad\uFFFD.md", "too large")
 	c := scan(badNames{fstest.MapFS{"bad\uFFFD.md": file("too large"), "file.md": file("")}})
-	require.NoError(t, c.readFiles(t.Context(), root, 1))
+	require.NoError(t, c.readFiles(t.Context(), root, 1, contents{}))
 	require.Equal(t, map[string]failure{"bad\uFFFD.md": {"larger than 1 bytes", true}}, c.failures)
 }
