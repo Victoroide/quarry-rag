@@ -52,7 +52,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `EXTRACT_MEMORY_LIMIT_MB` | `512` | Integer, 64 to 8192. Go memory limit per extraction child in MiB. See [Extraction](#extraction-ocr-and-chunking). |
 | `EXTRACT_QUEUE_TIMEOUT` | `5s` | Duration, 0s to 60s. Maximum wait for an upload slot; zero rejects immediately when full. |
 | `EXTRACT_TIMEOUT` | `30s` | Duration, 1s to 10m. Maximum wall-clock time for each isolated extraction. |
-| `EXTRACTION_CHUNK_VERSION` | `""` | Extraction and chunking release identifier required when staging or serving a recorded profile. See [Providers](#providers-embeddings-and-synthesis). |
+| `EXTRACTION_CHUNK_VERSION` | `""` | Extraction and chunking release identifier, required for a reindex or an attestation. See [Providers](#providers-embeddings-and-synthesis). |
 | `GO_RAG_FAKE_MODE` | `false` | Boolean. Offline fake mode with in-memory vector store and mock models, no AWS or Pinecone credentials. Never enable in production. |
 | `HEALTH_CACHE_TTL` | `10s` | Duration, 1s to 5m. Lifetime of the dependency checks behind [`GET /health` and `GET /readyz`](api.md#get-readyz), failures included; readiness keeps a failure for at most 1s. |
 | `HOSTED_VECTOR_CONVERGENCE_DELAY` | `5s` | Duration, `0s` to `1h`. Post-delete wait before checking residue on a retired revision. |
@@ -196,7 +196,7 @@ Every other setting is checked whether or not its feature is on.
 - `EMBED_TIMEOUT`: the caller context also bounds waiting for a slot, and an earlier caller deadline takes precedence.
 - `EMBEDDING_DIMENSIONS` requests the vector size from Bedrock Titan or states the output size of an OpenAI-compatible model. Responses with a different length, missing values or non-finite values are rejected. It must match the vector index dimensions. With `VECTOR_STORE=postgres` it is at most 2000, the limit of the vector index, and a larger value stops the start.
 - `EMBEDDING_MODEL_REVISION` is required for recorded profiles when the configured model ID does not itself identify an immutable Bedrock foundation model version. For an OpenAI-compatible endpoint, use a deployment-specific revision and configure the endpoint to serve that exact revision for the model name.
-- `EXTRACTION_CHUNK_VERSION` is combined with the effective chunk size, overlap, OCR provider and Word story selections. See the [profile format](development.md#vector-reindex-scriptsreindex).
+- `EXTRACTION_CHUNK_VERSION` is combined with the effective chunk size, overlap, OCR provider and Word story selections. See the [profile format](development.md#vector-reindex-scriptsreindex). A server can run with [other values than the recorded ones](deployment.md#documents-stored-before).
 - `OPENAI_API_KEY` is read only from configuration and sent only to the configured endpoint; redirects are rejected. Keep it in secret storage and out of logs.
 - `OPENAI_BASE_URL` must have no credentials, query or fragment and must include its version prefix when required. Endpoint paths are appended to this address; there is no implicit public endpoint. Use HTTPS for remote endpoints.
 - `OPENAI_EMBEDDING_BASE_URL` sends embedding requests, and only those, to a different server, for example when the embedding model and the chat model run in separate processes. `OPENAI_EMBEDDING_API_KEY` is sent only to this address, and `OPENAI_API_KEY` is never sent to it: an address without its own key sends none.
