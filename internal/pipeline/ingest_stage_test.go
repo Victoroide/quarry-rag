@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,6 +136,35 @@ func TestPersistLabelsOwnedChunksWithTheirTenant(t *testing.T) {
 			require.Equal(t, tenant, label)
 		}
 	}
+}
+
+// A caller that writes the vectors itself gives them the labels of an upload.
+func TestLabelVectorsLabelsLikeAnUpload(t *testing.T) {
+	for _, docType := range []string{"manual", ""} {
+		for name, tag := range map[string]func(*IngestContext){
+			"tagged":   func(ic *IngestContext) { ic.VectorRevision, ic.VectorAttempt = "incarnation", "attempt" },
+			"manifest": func(ic *IngestContext) { ic.RevisionID, ic.ManifestIncarnation = "revision", uuid.NewString() },
+		} {
+			chunks := []domain.Chunk{{ID: "a", Index: 0, Embedding: []float32{1}}, {ID: "b", Index: 1, Embedding: []float32{1}, Metadata: map[string]any{"pages": []int{2}}}}
+			ic := NewIngestContext("doc", "text", nil)
+			ic.DocType, ic.Collection, ic.Tenant = docType, "manuals", "tenant-a"
+			tag(ic)
+			labeled := *ic
+			labeled.Metadata = nil
+			for _, chunk := range chunks {
+				ic.Chunks = append(ic.Chunks, chunk)
+				chunk.Metadata = maps.Clone(chunk.Metadata)
+				labeled.Chunks = append(labeled.Chunks, chunk)
+			}
+			store := &tenantRecordingStore{}
+			ic.MutateVectors = func(ctx context.Context, upsert func(context.Context) error) error { return upsert(ctx) }
+			require.NoError(t, NewPersistStage(store).Run(t.Context(), ic))
+			require.NoError(t, LabelVectors(&labeled))
+			require.Equal(t, store.chunks, labeled.Chunks, name)
+			require.Equal(t, "tenant-a", labeled.Chunks[1].Metadata[domain.VectorTenantKey])
+		}
+	}
+	require.ErrorContains(t, LabelVectors(&IngestContext{RevisionID: "revision", ManifestIncarnation: "none"}), "manifest incarnation")
 }
 
 // The second slide is hidden, so its place in the text is empty.
