@@ -1812,7 +1812,7 @@ func TestCandidateCountMatchesTheFullJoin(t *testing.T) {
 			Authorized: &domain.AuthorizedScope{TenantID: who.TenantID, PrincipalID: who.ID}}
 		query, args := joinedCountSQL(filter, limit)
 		store := &VectorStore{client: f.c, table: "chunk_vectors", dimensions: 3, exactScopeMax: limit - 1}
-		require.NoError(t, pgx.BeginTxFunc(ctx, f.c.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		require.NoError(t, pgx.BeginTxFunc(ctx, f.c.Pool, pgx.TxOptions{BeginQuery: beginProbedSearchSQL}, func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, query, args...).Scan(&joined); err != nil {
 				return err
 			}
@@ -1909,8 +1909,8 @@ func TestCandidateCountSettingsNeverReachRanking(t *testing.T) {
 		counting string
 		ranking  string
 	}{
-		{"exact", readable, 100, SearchStrategyExact, early, initial},
-		{"index", readable, 1, SearchStrategyHNSW, early, initial},
+		{"exact", readable, 100, SearchStrategyExact, early, planned},
+		{"index", readable, 1, SearchStrategyHNSW, early, planned},
 		{"listed documents", listed, 100, SearchStrategyExact, planned, planned},
 		{"listed documents by index", listed, 1, SearchStrategyHNSW, planned, planned},
 	} {
@@ -1932,7 +1932,7 @@ func TestCandidateCountSettingsNeverReachRanking(t *testing.T) {
 				}
 			}
 			require.Equal(t, []string{tc.counting}, counts)
-			require.Equal(t, []string{tc.ranking}, rankings, "only a list changes a setting of ranking")
+			require.Equal(t, []string{tc.ranking}, rankings, "ranking only gets a plan of its own")
 			unchanged(t)
 		})
 	}
@@ -2134,7 +2134,7 @@ func TestCandidateCountPlansDoNotDependOnTheirOrder(t *testing.T) {
 					// The server considers a generic plan from the sixth execution on.
 					for range 10 {
 						tracer.statements = nil
-						tx, beginErr := client.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+						tx, beginErr := client.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginProbedSearchSQL})
 						require.NoError(t, beginErr)
 						candidates, countErr := vectors.countCandidates(ctx, tx, domain.VectorFilter{DocType: tc.docType,
 							Authorized: &domain.AuthorizedScope{TenantID: s.tenant, PrincipalID: tc.principal}})
@@ -2594,8 +2594,58 @@ func TestLabelThatCoversTheStoreUsesTheIndex(t *testing.T) {
 	require.Equal(t, initial, restored, "the settings must end with the search")
 }
 
-// Only a filter without grants needs a count that no setting asked for. With
-// grants, only a list needs a plan of its own.
+// PostgreSQL can reuse one plan for all calls of a statement from the sixth on. That
+// plan converts the question from text again for every chunk that it ranks, so a
+// search that was fast becomes many times slower on the same connection.
+func TestEverySearchIsPlannedForItsOwnValues(t *testing.T) {
+	f := newRetrievalFixture(t)
+	set := f.createSet(t, f.owner, "planned", f.own)
+	owner := domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}
+	inSet := owner
+	inSet.DocumentSet = &domain.DocumentSetRef{ID: set.ID}
+	filters := map[string]domain.VectorFilter{
+		"everything":        {},
+		"type":              {DocType: "guide"},
+		"list":              {DocumentIDs: []string{f.own}},
+		"grants":            {Authorized: &owner},
+		"grants and labels": {Authorized: &owner, DocType: "guide"},
+		"grants and a list": {Authorized: &owner, DocumentIDs: []string{f.own, f.shared}},
+		"document set":      {Authorized: &inSet},
+	}
+	// Whether the server prefers the shared plan depends on its estimates. The second
+	// mode always takes it unless the search asks for a plan of its own.
+	for _, mode := range []string{"auto", "force_generic_plan"} {
+		// Without the count, below its limit and above it.
+		for _, limit := range []int{0, 100, 1} {
+			for name, filter := range filters {
+				t.Run(fmt.Sprintf("%s, limit %d, %s", mode, limit, name), func(t *testing.T) {
+					client, err := NewClient(t.Context(), f.c.Pool.Config().ConnString(), func(cfg *pgxpool.Config) {
+						cfg.MaxConns = 1
+						cfg.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
+					})
+					require.NoError(t, err)
+					t.Cleanup(client.Pool.Close)
+					vectors := &VectorStore{client: client, dimensions: 3, table: "chunk_vectors", exactScopeMax: limit}
+					for call := 1; call <= 10; call++ {
+						chunks, _, searchErr := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, filter)
+						require.NoError(t, searchErr)
+						require.NotEmpty(t, chunks)
+						var own, shared int64
+						require.NoError(t, client.Pool.QueryRow(t.Context(), `SELECT min(custom_plans), sum(generic_plans)::bigint FROM pg_prepared_statements
+ WHERE statement LIKE '%chunk_vectors%' AND statement NOT LIKE '%pg_prepared_statements%'`).Scan(&own, &shared))
+						require.EqualValues(t, call, own, "call %d", call)
+						require.Zero(t, shared, "call %d reused a plan", call)
+					}
+					var after string
+					require.NoError(t, client.Pool.QueryRow(t.Context(), `SHOW plan_cache_mode`).Scan(&after))
+					require.Equal(t, mode, after, "the setting must end with the search")
+				})
+			}
+		}
+	}
+}
+
+// Only a filter without grants needs a count that no setting asked for.
 func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 	f := newRetrievalFixture(t)
 	set := f.createSet(t, f.owner, "unchanged", f.own)
@@ -2619,12 +2669,8 @@ func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 			require.False(t, report.ProbeAttempted)
 			query, _, ok := searchSQL("chunk_vectors", "[1,0,0]", 10, filter, false)
 			require.True(t, ok)
-			want := []string{"begin read only", `SET LOCAL hnsw.iterative_scan = strict_order`, query, "rollback"}
-			settings := initial
-			if filter.DocumentIDs != nil {
-				want = slices.Insert(want, 1, `SET LOCAL plan_cache_mode = force_custom_plan`)
-				settings = strings.Replace(initial, "auto", "force_custom_plan", 1)
-			}
+			want := []string{beginSearchSQL, `SET LOCAL hnsw.iterative_scan = strict_order`, query, "rollback"}
+			settings := strings.Replace(initial, "auto", "force_custom_plan", 1)
 			var statements []string
 			for _, statement := range tracer.statements {
 				statements = append(statements, statement.sql)

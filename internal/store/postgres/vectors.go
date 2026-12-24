@@ -52,12 +52,22 @@ const (
 // fast together as without a limit.
 const broadSearchPart = 2
 
-// beginListedSearchSQL opens the transaction of searchListed. The server would
-// otherwise reuse one plan for all lists and labels after a few searches. Parallel
-// workers need shared memory, of which a container has 64 MB unless it is given
-// more: with many searches at once some failed for lack of it.
-const beginListedSearchSQL = `begin isolation level repeatable read read only;
-SET LOCAL plan_cache_mode = force_custom_plan;
+// beginSearchSQL opens the transaction of a search. From the sixth call on a
+// connection the server could otherwise reuse one plan for all values. That plan
+// converts the question from text again for every chunk that it ranks, which takes
+// many times longer than the distance itself.
+const beginSearchSQL = `begin read only;
+SET LOCAL plan_cache_mode = force_custom_plan`
+
+// beginProbedSearchSQL is beginSearchSQL for a search that counts before it ranks,
+// so that both statements see the same chunks.
+const beginProbedSearchSQL = `begin isolation level repeatable read read only;
+SET LOCAL plan_cache_mode = force_custom_plan`
+
+// beginListedSearchSQL opens the transaction of searchListed. Parallel workers
+// need shared memory, of which a container has 64 MB unless it is given more: with
+// many searches at once some failed for lack of it.
+const beginListedSearchSQL = beginProbedSearchSQL + `;
 SET LOCAL max_parallel_workers_per_gather = 0`
 
 // rankedSettingsSQL precedes rankedSQL. Compiling the statement takes longer than
@@ -541,25 +551,19 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 		return []domain.ScoredChunk{}, SearchReport{Status: SearchStatusOK}, nil
 	}
 
-	txOpts := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	begin := beginSearchSQL
 	report := SearchReport{Strategy: SearchStrategyHNSW, Status: SearchStatusOK}
 	if useProbe {
-		txOpts.IsoLevel = pgx.RepeatableRead
+		begin = beginProbedSearchSQL
 		report.Strategy = SearchStrategyProbe
 	}
 
-	tx, err := s.client.Pool.BeginTx(ctx, txOpts)
+	tx, err := s.client.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 	if err != nil {
 		return finishVectorSearch(ctx, report, nil, err)
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 
-	if filter.DocumentIDs != nil {
-		// One plan reused for every list reads the grants several times slower.
-		if err = forceCustomPlan(ctx, tx); err != nil {
-			return finishVectorSearch(ctx, report, nil, err)
-		}
-	}
 	if useProbe {
 		report.ProbeAttempted = true
 		candidates, countErr := s.countCandidates(ctx, tx, filter)
@@ -778,12 +782,6 @@ func (s *VectorStore) countCandidates(ctx context.Context, tx pgx.Tx, filter dom
 	if err != nil {
 		return 0, err
 	}
-	// The best plan depends on how much the principal reads and how rare the
-	// labels are. A generic plan cached after large counts slows small ones.
-	err = forceCustomPlan(ctx, savepoint)
-	if err != nil {
-		return 0, err
-	}
 	err = savepoint.QueryRow(ctx, query, args...).Scan(&candidates)
 	if err != nil {
 		return 0, err
@@ -795,13 +793,6 @@ func (s *VectorStore) countCandidates(ctx context.Context, tx pgx.Tx, filter dom
 		return 0, fmt.Errorf("restore planner settings: %w", err)
 	}
 	return candidates, nil
-}
-
-// forceCustomPlan plans the later statements of tx for their own arguments. The
-// server would otherwise reuse one plan for all of them after a few executions.
-func forceCustomPlan(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `SET LOCAL plan_cache_mode = force_custom_plan`)
-	return err
 }
 
 func scanScoredChunks(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]domain.ScoredChunk, error) {
