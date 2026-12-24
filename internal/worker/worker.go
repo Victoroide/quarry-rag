@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
@@ -32,16 +33,19 @@ type Options struct {
 	Lease, JobTimeout, PollInterval time.Duration
 	// OutageLimit is how long after its acceptance the attempts of a document do not count when they end
 	// because a server is away. With zero every attempt counts.
-	OutageLimit     time.Duration
-	Owner           string
-	Metrics         *metrics.Service
-	OCR             TextExtractor
+	OutageLimit time.Duration
+	Owner       string
+	Metrics     *metrics.Service
+	OCR         TextExtractor
+	// OCRConcurrency is the number of scans that are read at once. With zero every worker can read one.
+	OCRConcurrency  int
 	RedactTelemetry bool
 }
 
-// TextExtractor detects text in an original object stored in S3.
+// TextExtractor detects the text of a claimed scan. It finds the file of the scan itself. When it also has the method
+// Check of serverCheck, the worker asks its server before it counts an attempt that found it away.
 type TextExtractor interface {
-	Extract(context.Context, string) (string, error)
+	Extract(context.Context, domain.Job) (string, error)
 }
 
 // maxThrottledDelay bounds the wait a provider can ask for between two attempts. When
@@ -254,6 +258,12 @@ type Worker struct {
 	// Text detection is the next step of a scan. Embedding and then storage, which is the vector store with
 	// PostgreSQL, are those of every other document.
 	detection, embedding, storage service
+
+	// places limits the scans that are read at once, turns alternates between scans and other documents, and requests
+	// counts the requests for scans, which can outlive their attempts until the service stops.
+	places   chan struct{}
+	turns    atomic.Uint64
+	requests sync.WaitGroup
 }
 
 // New constructs a durable ingestion processor.
@@ -282,9 +292,15 @@ func New(store domain.JobStore, stages []pipeline.Stage, vectors domain.VectorDe
 	w := &Worker{store: store, stages: stages, vectors: vectors, opts: opts, wake: make(chan struct{}, 1), stop: make(chan struct{})}
 	w.detection.name, w.embedding.name, w.storage.name = "text_detection", "embedding", "storage"
 	for _, stage := range stages {
-		if embedding, ok := stage.(embeddingCheck); ok {
+		if embedding, ok := stage.(serverCheck); ok {
 			w.embedding.check, w.embedding.checking = embedding.Check, make(chan struct{}, 1)
 		}
+	}
+	if detection, ok := opts.OCR.(serverCheck); ok {
+		w.detection.check, w.detection.checking = detection.Check, make(chan struct{}, 1)
+	}
+	if opts.OCR != nil && opts.OCRConcurrency > 0 {
+		w.places = make(chan struct{}, opts.OCRConcurrency)
 	}
 	return w
 }
@@ -311,6 +327,9 @@ func (w *Worker) Start(ctx context.Context) {
 	}
 	jobCtx, cancel := context.WithCancelCause(ctx)
 	w.cancel = cancel
+	if store, ok := w.store.(scanCleaner); ok {
+		w.wg.Go(func() { w.cleanScans(jobCtx, store) })
+	}
 	for range w.opts.Workers {
 		w.wg.Go(func() { w.loop(jobCtx) })
 	}
@@ -368,7 +387,7 @@ func (w *Worker) loop(ctx context.Context) {
 				return
 			default:
 			}
-			job, claimed, err := w.claimAdmitted(ctx)
+			job, claimed, seat, err := w.claimNext(ctx)
 			if err != nil {
 				w.claims.failed(ctx, err)
 				break
@@ -377,7 +396,8 @@ func (w *Worker) loop(ctx context.Context) {
 			if job == nil {
 				break
 			}
-			w.processClaimed(ctx, *job, claimed)
+			w.processClaimed(withPlace(ctx, seat), *job, claimed)
+			seat.leave()
 		}
 		select {
 		case <-w.stop:
@@ -442,12 +462,14 @@ func (w *Worker) ShutdownContext(ctx context.Context) error {
 		if cancel != nil {
 			cancel(errShutdown)
 		}
+		w.requests.Wait()
 		return nil
 	case <-ctx.Done():
 		if cancel != nil {
 			cancel(errShutdown)
 		}
 		<-done
+		w.requests.Wait()
 		return ctx.Err()
 	}
 }
@@ -567,7 +589,9 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 		found = w.missed(parent, needed, job, claimed, err)
 		away = !found.there
 	}
-	waits := away && job.Age+time.Since(claimed) < w.opts.OutageLimit
+	// A busy recognition server is there, but it did not try the scan.
+	busy := w.places != nil && needed == &w.detection && errors.Is(err, domain.ErrUpstreamThrottled) && ctx.Err() == nil
+	waits := (away || busy) && job.Age+time.Since(claimed) < w.opts.OutageLimit
 	if held.over() {
 		// Without an error the attempt was completed before its lease ended.
 		if err != nil {
@@ -598,7 +622,11 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 		return
 	}
 	postpone := waits && !found.blamed
-	if !postpone && (permanent(err) || job.Attempts >= w.opts.MaxAttempts) {
+	attempts := w.opts.MaxAttempts
+	if errors.Is(err, ocr.ErrHardScan) {
+		attempts = min(attempts, hardScanAttempts)
+	}
+	if !postpone && (permanent(err) || job.Attempts >= attempts) {
 		if confirmErr := w.confirmOwnership(leaseCtx, held, job); confirmErr != nil {
 			switch {
 			case errors.Is(confirmErr, domain.ErrJobNotOwned):
@@ -654,16 +682,21 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	}
 	outcome, message, save := "retried", "ingestion attempt failed, retry scheduled", w.store.RetryJob
 	jitter := randomUpTo(time.Second)
-	if waits {
+	if waits && !busy {
 		// The number of attempts does not tell how often a server was away, so the wait follows from the last one.
 		delay, jitter = awayDelay(job.LastWait), 0
 	}
 	if postpone {
 		outcome, message, save = "postponed", "ingestion attempt postponed, a server is away", w.store.PostponeJob
+		if busy {
+			message = "ingestion attempt postponed, the text recognition server is busy"
+		}
 	}
 	// The jitter comes last, so the next attempt never starts before the wait ends.
 	wait := domain.ThrottledWait(err)
-	if asked := askedWait(err); asked > delay {
+	if asked := askedWait(err); busy {
+		delay, jitter = busyDelay(asked), 0
+	} else if asked > delay {
 		delay, jitter = asked, randomUpTo(time.Second)
 	}
 	delay += jitter
@@ -869,10 +902,12 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		}
 	}
 	detects := needsDetection(job)
-	if !detects {
-		if checkErr := w.askBefore(ctx, job); checkErr != nil {
-			return &w.embedding, fmt.Errorf("embedding: %w", checkErr)
+	if detects {
+		if checkErr := w.askBefore(ctx, job, &w.detection); checkErr != nil {
+			return &w.detection, checkErr
 		}
+	} else if checkErr := w.askBefore(ctx, job, &w.embedding); checkErr != nil {
+		return &w.embedding, fmt.Errorf("embedding: %w", checkErr)
 	}
 	switch {
 	case job.PDF != nil && detects:
@@ -887,6 +922,9 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		if extractErr := w.extractText(ctx, held, job, ic); extractErr != nil {
 			return w.detectionOr(needed, extractErr), extractErr
 		}
+		ic.LayoutSections = domain.ScanSections(ic.RawText)
+	case job.Document.TextSource == "ocr":
+		ic.LayoutSections = domain.ScanSections(ic.RawText)
 	}
 	if contextErr := ctx.Err(); contextErr != nil {
 		return needed, contextErr
@@ -940,9 +978,6 @@ func (w *Worker) extractText(ctx context.Context, held *lease, job domain.Job, i
 	if w.opts.OCR == nil {
 		return errors.New("ocr: text detection is unavailable")
 	}
-	if job.Document.S3Key == nil || *job.Document.S3Key == "" {
-		return domain.Permanent(errors.New("ocr: original document is missing"))
-	}
 	store, ok := w.store.(interface {
 		StoreOCRText(context.Context, domain.Job, string) error
 	})
@@ -952,7 +987,7 @@ func (w *Worker) extractText(ctx context.Context, held *lease, job domain.Job, i
 	if err := w.confirmOwnership(ctx, held, job); err != nil {
 		return err
 	}
-	text, err := w.opts.OCR.Extract(ctx, *job.Document.S3Key)
+	text, err := w.detect(ctx, job)
 	if err != nil {
 		return err
 	}

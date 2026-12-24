@@ -141,7 +141,7 @@ func TestMergePDFTextByteBoundary(t *testing.T) {
 
 type pdfTestDetector func(context.Context, string, string, int) (ocr.PageResults, error)
 
-func (f pdfTestDetector) Extract(context.Context, string) (string, error) {
+func (f pdfTestDetector) Extract(context.Context, domain.Job) (string, error) {
 	return "", errors.New("legacy OCR called for mixed PDF")
 }
 
@@ -267,7 +267,7 @@ type layoutTestAnalyzer struct {
 	fn func(context.Context, string, string, string, int, func(context.Context) error) (ocr.LayoutResults, error)
 }
 
-func (a layoutTestAnalyzer) Extract(context.Context, string) (string, error) {
+func (a layoutTestAnalyzer) Extract(context.Context, domain.Job) (string, error) {
 	return "", errors.New("legacy detection called for layout PDF")
 }
 

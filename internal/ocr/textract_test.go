@@ -76,7 +76,7 @@ func TestTextractPollsPaginatesAndOrdersLines(t *testing.T) {
 		}
 		c := &Client{api: api, bucket: "synthetic-bucket", timeout: time.Minute}
 		for range 2 {
-			text, err := c.Extract(t.Context(), "synthetic-object")
+			text, err := c.Extract(t.Context(), bucketScan())
 			require.NoError(t, err)
 			require.Equal(t, "First\nRight\nLast\nPage two", text)
 		}
@@ -104,7 +104,7 @@ func TestTextractRejectsIncompleteAndOversizedResults(t *testing.T) {
 			c := &Client{api: fakeTextract{get: func(context.Context, *textract.GetDocumentTextDetectionInput) (*textract.GetDocumentTextDetectionOutput, error) {
 				return &tc.out, nil
 			}}, bucket: "synthetic-bucket", timeout: time.Minute}
-			text, err := c.Extract(t.Context(), "synthetic-object")
+			text, err := c.Extract(t.Context(), bucketScan())
 			require.Empty(t, text)
 			require.ErrorIs(t, err, tc.want)
 			require.ErrorIs(t, err, domain.ErrPermanent)
@@ -120,14 +120,14 @@ func TestTextractCancellationAndTimeout(t *testing.T) {
 			times = append(times, time.Now())
 			return &textract.GetDocumentTextDetectionOutput{JobStatus: types.JobStatusInProgress}, nil
 		}}, bucket: "synthetic-bucket", timeout: 4 * time.Second}
-		_, err := c.Extract(t.Context(), "synthetic-object")
+		_, err := c.Extract(t.Context(), bucketScan())
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Len(t, times, 3)
 		require.Equal(t, time.Second, times[1].Sub(times[0]))
 		require.Equal(t, 2*time.Second, times[2].Sub(times[1]))
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err = c.Extract(ctx, "synthetic-object")
+		_, err = c.Extract(ctx, bucketScan())
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }
@@ -137,7 +137,7 @@ func TestTextractStartErrors(t *testing.T) {
 		c := &Client{api: fakeTextract{start: func(context.Context, *textract.StartDocumentTextDetectionInput) (*textract.StartDocumentTextDetectionOutput, error) {
 			return nil, upstream
 		}}, bucket: "synthetic-bucket", timeout: time.Minute}
-		_, err := c.Extract(t.Context(), "synthetic-object")
+		_, err := c.Extract(t.Context(), bucketScan())
 		require.Error(t, err)
 		var tooLarge *types.DocumentTooLargeException
 		if errors.As(upstream, &tooLarge) {
@@ -212,4 +212,18 @@ func TestTextractMixedRejectsPageCountMismatch(t *testing.T) {
 	_, err := c.ExtractPages(t.Context(), "original.pdf", "profile", "window", 7, nil)
 	require.ErrorIs(t, err, ErrDetectionFailed)
 	require.ErrorIs(t, err, domain.ErrPermanent)
+}
+
+func bucketScan() domain.Job {
+	key := "synthetic-object"
+	return domain.Job{Document: domain.Document{S3Key: &key}}
+}
+
+func TestTextractNeedsTheOriginal(t *testing.T) {
+	empty := ""
+	for _, key := range []*string{nil, &empty} {
+		_, err := (&Client{}).Extract(t.Context(), domain.Job{Document: domain.Document{S3Key: key}})
+		require.ErrorIs(t, err, domain.ErrPermanent)
+		require.ErrorContains(t, err, "original document is missing")
+	}
 }

@@ -142,7 +142,7 @@ func (unpublishableStore) StoreOCRText(context.Context, domain.Job, string) erro
 
 type countingExtractor struct{ calls atomic.Int64 }
 
-func (e *countingExtractor) Extract(context.Context, string) (string, error) {
+func (e *countingExtractor) Extract(context.Context, domain.Job) (string, error) {
 	e.calls.Add(1)
 	return "", errors.New("ocr: no answer")
 }

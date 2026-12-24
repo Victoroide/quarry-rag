@@ -149,8 +149,8 @@ func randomUpTo(limit time.Duration) time.Duration {
 	return time.Duration(rand.Int64N(int64(limit) + 1)) // #nosec G404 -- Retry jitter does not require cryptographic randomness.
 }
 
-// embeddingCheck is a stage that can send one small request to its server.
-type embeddingCheck interface {
+// serverCheck is a stage or a text detection that can send one small request to its server.
+type serverCheck interface {
 	Check(context.Context) error
 }
 
@@ -273,10 +273,9 @@ func (w *Worker) untilStop(ctx context.Context) (context.Context, context.Cancel
 	return ctx, cancel
 }
 
-// askBefore checks the embedding server before a document is tried again. If the attempt then finds it away, the
-// server was there a moment before, so the attempt counts: see missed.
-func (w *Worker) askBefore(ctx context.Context, job domain.Job) error {
-	s := &w.embedding
+// askBefore checks the server that a document needs next before the document is tried again. If the attempt then finds it
+// away, the server was there a moment before, so the attempt counts: see missed.
+func (w *Worker) askBefore(ctx context.Context, job domain.Job, s *service) error {
 	if w.opts.OutageLimit <= 0 || s.check == nil || job.LastWait < firstRetryDelay || !s.beginCheck(ctx) {
 		return nil
 	}
