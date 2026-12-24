@@ -112,7 +112,13 @@ func TestRerankFallbackPreservesEvidenceAndOmitsScores(t *testing.T) {
 				}
 				return nil, ctx.Err()
 			})
-			require.NoError(t, NewRerankStage(r, 5*time.Millisecond).Run(metrics.WithService(t.Context(), m), qc))
+			// A reranker that fails at once needs a limit that leaves room for the steps before the call.
+			// One that waits for the limit ends by it, however late the call starts.
+			limit := 5 * time.Second
+			if mode == "timeout" || mode == "late success" {
+				limit = 5 * time.Millisecond
+			}
+			require.NoError(t, NewRerankStage(r, limit).Run(metrics.WithService(t.Context(), m), qc))
 			require.Equal(t, in, qc.RetrievedChunks)
 			require.Nil(t, qc.RetrievedChunks[0].RerankScore)
 			require.Equal(t, .9, qc.TopScore)
@@ -197,9 +203,11 @@ func (c *synthesisDeadlineClient) ConverseWithModelAndSystem(ctx context.Context
 // that timeout reaches it.
 const hangGuard = 30 * time.Second
 
+// synthesisDeadlineConfig leaves the synthesis time for the steps before the model call. A test that
+// needs the limit to pass runs on a fake clock, where no wait is real.
 func synthesisDeadlineConfig(t *testing.T) *config.Config {
 	t.Helper()
-	return &config.Config{BedrockFallbackModel: "fallback", SynthesisTimeout: 20 * time.Millisecond, MinRelevanceScore: .8}
+	return &config.Config{BedrockFallbackModel: "fallback", SynthesisTimeout: 5 * time.Second, MinRelevanceScore: .8}
 }
 func TestMinimumRelevanceScoreSkipsSynthesis(t *testing.T) {
 	cfg := synthesisDeadlineConfig(t)
@@ -265,7 +273,7 @@ func TestSynthesisIsCalledOncePerAttemptPolicy(t *testing.T) {
 			}}
 			amb := llm.NewAmbassador(cfg)
 			amb.SetClient(client)
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			if routed {
 				qc := &QueryContext{OriginalQuery: "archive", RetrievedChunks: []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "evidence"}, Score: .9}}}

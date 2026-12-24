@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,7 +46,15 @@ func TestChunkStageReadsTablesAndPagesOnlyInText(t *testing.T) {
 	require.Contains(t, ic.Chunks[0].Text, "Hello")
 }
 
-type concurrentIngestEmbedder struct{ active, peak atomic.Int32 }
+// concurrentIngestEmbedder keeps every call open until the limit of calls is open at once, so the
+// overlap does not depend on how soon the workers start. A stage that runs fewer calls never reaches
+// the limit, and each call then ends by the guard.
+type concurrentIngestEmbedder struct {
+	active, peak atomic.Int32
+	limit        int32
+	full         chan struct{}
+	once         sync.Once
+}
 
 func (e *concurrentIngestEmbedder) Embed(ctx context.Context, _ string) ([]float32, error) {
 	n := e.active.Add(1)
@@ -55,15 +64,20 @@ func (e *concurrentIngestEmbedder) Embed(ctx context.Context, _ string) ([]float
 			break
 		}
 	}
+	if n >= e.limit {
+		e.once.Do(func() { close(e.full) })
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(20 * time.Millisecond):
+	case <-e.full:
+		return []float32{1}, nil
+	case <-time.After(time.Second):
 		return []float32{1}, nil
 	}
 }
 func TestEmbedStageRunsConcurrently(t *testing.T) {
-	e := &concurrentIngestEmbedder{}
+	e := &concurrentIngestEmbedder{limit: 3, full: make(chan struct{})}
 	ic := NewIngestContext("doc", "", nil)
 	ic.Chunks = make([]domain.Chunk, 8)
 	require.NoError(t, NewEmbedStage(e, 3).Run(t.Context(), ic))

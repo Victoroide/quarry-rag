@@ -76,7 +76,8 @@ func TestSynthesisSourceLineBoundariesLookupTimeout(t *testing.T) {
 			defer cancel()
 			hit := domain.ScoredChunk{Chunk: domain.Chunk{ID: "chunk", DocumentID: "doc", Text: "a b", VectorIncarnation: "write"}, Score: .9}
 			disabled := QueryContext{AnswerMode: domain.AnswerModeEvidence, RetrievedChunks: []domain.ScoredChunk{hit}}
-			cfg := &config.Config{SynthesisTimeout: 25 * time.Millisecond}
+			// A quarter of the time left bounds the lookup, so each stage that waits for it takes 100 ms.
+			cfg := &config.Config{SynthesisTimeout: 400 * time.Millisecond}
 			require.NoError(t, NewSynthesisStage(nil, cfg).Run(ctx, &disabled))
 			qc := QueryContext{AnswerMode: domain.AnswerModeEvidence, RetrievedChunks: []domain.ScoredChunk{hit}}
 			connection := make(chan struct{}, 1)
