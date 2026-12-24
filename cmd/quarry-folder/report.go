@@ -1,0 +1,92 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/google/uuid"
+)
+
+// report is the result of one command.
+type report struct {
+	Folder     uuid.UUID `json:"folder"`
+	Collection string    `json:"collection"`
+	// Counts has every kind of action, also with 0, and the entries that need none.
+	Counts           map[string]int `json:"counts"`
+	ForeignDocuments int            `json:"foreign_documents"`
+	Actions          []action       `json:"actions"`
+}
+
+func newReport(s settings, folder contents, foreign int, actions []action) report {
+	r := report{Folder: s.Folder, Collection: s.Collection, Counts: map[string]int{}, ForeignDocuments: foreign, Actions: actions}
+	for _, kind := range actionKinds {
+		r.Counts[string(kind)] = 0
+	}
+	r.Counts["skipped"] = len(folder.skipped)
+	r.Counts["unchanged"] = len(folder.digests)
+	for _, a := range actions {
+		r.Counts[string(a.Kind)]++
+		switch a.Kind {
+		case actionUpload, actionReplace, actionMove, actionRetry, actionWait:
+			r.Counts["unchanged"]--
+		}
+	}
+	return r
+}
+
+func (r report) writeJSON(w io.Writer) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(r)
+}
+
+func (r report) writeText(w io.Writer) error {
+	var text strings.Builder
+	for _, a := range r.Actions {
+		fmt.Fprintf(&text, "%-8s %s", a.Kind, printable(a.Path))
+		var details []string
+		if a.From != "" {
+			details = append(details, "from "+printable(a.From))
+		}
+		for _, detail := range []string{a.Reason, a.Error, a.DocumentID} {
+			if detail != "" {
+				details = append(details, printable(detail))
+			}
+		}
+		if len(details) > 0 {
+			fmt.Fprintf(&text, " (%s)", strings.Join(details, "; "))
+		}
+		text.WriteByte('\n')
+	}
+	counts := []string{fmt.Sprintf("%d unchanged", r.Counts["unchanged"])}
+	for _, kind := range actionKinds {
+		if n := r.Counts[string(kind)]; n > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", n, kind))
+		}
+	}
+	fmt.Fprintf(&text, "%s, %d skipped. Collection %s: %d documents of others.\n", strings.Join(counts, ", "), r.Counts["skipped"], printable(r.Collection), r.ForeignDocuments)
+	_, err := io.WriteString(w, text.String())
+	return err
+}
+
+// printable quotes a text that could change the terminal or break the line.
+func printable(text string) string {
+	if strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(text)
+	}
+	return text
+}
+
+// printableLines is printable for a text of several lines.
+func printableLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = printable(line)
+	}
+	return strings.Join(lines, "\n")
+}
