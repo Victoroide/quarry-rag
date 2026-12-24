@@ -90,7 +90,8 @@ func TestVectorSearchCanUseHNSW(t *testing.T) {
 	tx, err := c.Pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	_, err = tx.Exec(t.Context(), `SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off`)
+	// The estimates speak against the index here, and it is used all the same.
+	_, err = tx.Exec(t.Context(), `SET LOCAL random_page_cost = 100000;`+wideIndexSQL)
 	require.NoError(t, err)
 	rows, err := tx.Query(t.Context(), "EXPLAIN "+query, args...)
 	require.NoError(t, err)
