@@ -192,11 +192,12 @@ func TestOwnedIngestionFailureRedactsAllTelemetry(t *testing.T) {
 			defer cancel()
 			store := &telemetryJobStore{leaseTestStore: leaseStore(0), completionErr: tc.completion, stateErr: stateErr}
 			opts := Options{RedactTelemetry: tc.global, MaxAttempts: 3, Lease: time.Hour}
+			// A stage waits for the limit or the lease to end. Both leave room for the steps before the stage.
 			if tc.deadline {
-				opts.JobTimeout = 20 * time.Millisecond
+				opts.JobTimeout = 250 * time.Millisecond
 			}
 			if tc.leaseLoss {
-				opts.Lease = 30 * time.Millisecond
+				opts.Lease = 250 * time.Millisecond
 				store.heartbeatErr = providerErr
 			}
 			// The real adapter rejects oversized metadata before issuing any remote call.

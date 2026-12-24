@@ -345,19 +345,26 @@ func TestTerminalFailureDoesNotDeleteAfterLeaseLoss(t *testing.T) {
 type leaseRenewalStore struct {
 	*leaseTestStore
 	renewals atomic.Int32
-	renewed  chan struct{}
+	// counted receives the number of each renewal, so a waiter never polls.
+	counted chan int32
 }
 
 func (s *leaseRenewalStore) HeartbeatJob(context.Context, domain.Job, time.Duration) (bool, error) {
-	if s.renewals.Add(1) == 3 {
-		close(s.renewed)
+	select {
+	case s.counted <- s.renewals.Add(1):
+	default:
 	}
 	return true, nil
 }
 
+// leaseBlockingVectors lets the first deletion pass, which runs before the stages. The second one is
+// the cleanup after the permanent failure. It ends only once the lease was renewed twice after the
+// cleanup began, so a lease that is not renewed during the cleanup holds it until hangGuard.
 type leaseBlockingVectors struct {
-	calls   int
-	renewed <-chan struct{}
+	store *leaseRenewalStore
+	calls int
+	// before is the number of renewals when the cleanup began.
+	before int32
 }
 
 func (*leaseBlockingVectors) DeleteAllVectorsInNamespace(context.Context, string) error { return nil }
@@ -366,25 +373,43 @@ func (v *leaseBlockingVectors) DeleteByDocID(ctx context.Context, _ string) erro
 	if v.calls == 1 {
 		return nil
 	}
-	select {
-	case <-v.renewed:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(hangGuard):
-		return errors.New("lease was not renewed during cleanup")
+	v.before = v.store.renewals.Load()
+	guard := time.After(hangGuard)
+	for {
+		select {
+		case n := <-v.store.counted:
+			if n >= v.before+2 {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-guard:
+			return errors.New("lease was not renewed during cleanup")
+		}
 	}
 }
+
+// TestTerminalCleanupKeepsHeartbeatActive checks that the lease is renewed while the vectors of a job are
+// removed after a permanent failure, when the time limit of the job has already passed. The stage waits
+// for that limit, so the cleanup always begins after it, however long the steps before the stage take.
+// The limit leaves room for those steps, so a slow machine does not end the job before its stage runs.
 func TestTerminalCleanupKeepsHeartbeatActive(t *testing.T) {
-	s := &leaseRenewalStore{leaseTestStore: leaseStore(1), renewed: make(chan struct{})}
-	vectors := &leaseBlockingVectors{renewed: s.renewed}
-	w := New(s, []pipeline.Stage{leaseTestStage{func(context.Context) error { return domain.Permanent(errors.New("invalid")) }}}, vectors, Options{Workers: 1, MaxAttempts: 5, Lease: 300 * time.Millisecond, JobTimeout: 5 * time.Millisecond, PollInterval: time.Millisecond, Owner: "renewal"})
+	s := &leaseRenewalStore{leaseTestStore: leaseStore(1), counted: make(chan int32, 64)}
+	vectors := &leaseBlockingVectors{store: s}
+	var limitEnded atomic.Bool
+	stage := leaseTestStage{func(ctx context.Context) error {
+		<-ctx.Done()
+		limitEnded.Store(errors.Is(ctx.Err(), context.DeadlineExceeded))
+		return domain.Permanent(errors.New("invalid"))
+	}}
+	w := New(s, []pipeline.Stage{stage}, vectors, Options{Workers: 1, MaxAttempts: 5, Lease: 300 * time.Millisecond, JobTimeout: 300 * time.Millisecond, PollInterval: time.Millisecond, Owner: "renewal"})
 	w.Start(t.Context())
 	defer w.Shutdown()
 	leaseEvent(t, s.leaseTestStore, "failed")
 	w.Shutdown()
-	require.GreaterOrEqual(t, s.renewals.Load(), int32(3))
+	require.True(t, limitEnded.Load(), "the stage must end by the time limit of the job")
 	require.Equal(t, 2, vectors.calls)
+	require.GreaterOrEqual(t, s.renewals.Load(), vectors.before+2)
 }
 
 type visibilityEmbedStage struct{}

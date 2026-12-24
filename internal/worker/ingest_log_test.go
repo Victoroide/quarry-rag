@@ -279,7 +279,10 @@ func TestOutcomesThatAreNotRetriesOrFailuresAddNoLine(t *testing.T) {
 }
 
 func TestReasonNamesTheJobTimeoutOnlyWhenItEndedTheAttempt(t *testing.T) {
-	const prefix = "ingestion did not finish within INGEST_JOB_TIMEOUT (50ms)"
+	// A stage that waits for the limit needs one that leaves room for the steps before it. The other
+	// stages return at once, so their limit can be long.
+	const waited, unwaited = 250 * time.Millisecond, time.Minute
+	prefix := "ingestion did not finish within INGEST_JOB_TIMEOUT (" + waited.String() + ")"
 	untilDeadline := func(wrap func(error) error) func(context.Context) error {
 		return func(ctx context.Context) error { <-ctx.Done(); return wrap(ctx.Err()) }
 	}
@@ -289,19 +292,26 @@ func TestReasonNamesTheJobTimeoutOnlyWhenItEndedTheAttempt(t *testing.T) {
 		run        func(context.Context) error
 		wantPrefix bool
 		want       string
+		// waits is set for a stage that returns only when the limit has passed.
+		waits bool
 	}{
-		{name: "embedding stage", attempts: 1, run: untilDeadline(func(err error) error { return fmt.Errorf("embed_stage: chunk c450: %w", err) }), wantPrefix: true, want: "embed_stage: chunk c450: context deadline exceeded"},
-		{name: "last attempt", attempts: 5, run: untilDeadline(func(err error) error { return fmt.Errorf("embed_stage: %w", err) }), wantPrefix: true, want: "embed_stage: context deadline exceeded"},
-		{name: "error that does not unwrap to the deadline", attempts: 1, run: untilDeadline(func(error) error { return status.Error(codes.DeadlineExceeded, "rpc deadline") }), wantPrefix: true, want: "rpc deadline"},
+		{name: "embedding stage", attempts: 1, run: untilDeadline(func(err error) error { return fmt.Errorf("embed_stage: chunk c450: %w", err) }), wantPrefix: true, want: "embed_stage: chunk c450: context deadline exceeded", waits: true},
+		{name: "last attempt", attempts: 5, run: untilDeadline(func(err error) error { return fmt.Errorf("embed_stage: %w", err) }), wantPrefix: true, want: "embed_stage: context deadline exceeded", waits: true},
+		{name: "error that does not unwrap to the deadline", attempts: 1, run: untilDeadline(func(error) error { return status.Error(codes.DeadlineExceeded, "rpc deadline") }), wantPrefix: true, want: "rpc deadline", waits: true},
 		{name: "error before the deadline", attempts: 1, run: func(context.Context) error { return errors.New("embed_stage: connection reset") }, want: "embed_stage: connection reset"},
 		{name: "provider wait that does not fit", attempts: 1, run: func(context.Context) error { return fmt.Errorf("embed_stage: %w", domain.UpstreamThrottled(time.Hour)) }, want: "embed_stage: "},
-		{name: "permanent error after the deadline", attempts: 1, run: untilDeadline(func(error) error { return domain.Permanent(errors.New("invalid")) }), want: "invalid"},
+		{name: "permanent error after the deadline", attempts: 1, run: untilDeadline(func(error) error { return domain.Permanent(errors.New("invalid")) }), want: "invalid", waits: true},
 		{name: "permanent error", attempts: 1, run: func(context.Context) error { return domain.Permanent(errors.New("invalid")) }, want: "invalid"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			store := &outcomeStore{leaseTestStore: leaseStore(0)}
-			runAttempt(t, store, Options{MaxAttempts: 5, Lease: time.Hour, JobTimeout: 50 * time.Millisecond}, logJob(tc.attempts), tc.run)
+			limit := unwaited
+			if tc.waits {
+				limit = waited
+			}
+			runAttempt(t, store, Options{MaxAttempts: 5, Lease: time.Hour, JobTimeout: limit}, logJob(tc.attempts), tc.run)
 			retried, failed, _ := store.snapshot()
 			reasons := slices.Concat(retried, failed)
 			require.Len(t, reasons, 1)
@@ -317,6 +327,8 @@ func TestReasonNamesTheJobTimeoutOnlyWhenItEndedTheAttempt(t *testing.T) {
 }
 
 func TestJobTimeoutLineIsAnonymousWhenRedacted(t *testing.T) {
+	// The stage waits for the limit, which leaves room for the steps before the stage.
+	const limit = 200 * time.Millisecond
 	tests := []struct {
 		name string
 		wrap func(error) error
@@ -333,11 +345,14 @@ func TestJobTimeoutLineIsAnonymousWhenRedacted(t *testing.T) {
 			var raw bytes.Buffer
 			testutil.SetDefaultLogger(t, slog.New(logctx.NewHandler(slog.NewJSONHandler(&raw, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 			store := &outcomeStore{leaseTestStore: leaseStore(0)}
-			runAttempt(t, store, Options{RedactTelemetry: true, MaxAttempts: 5, Lease: time.Hour, JobTimeout: 20 * time.Millisecond}, logJob(1),
+			ran := false
+			runAttempt(t, store, Options{RedactTelemetry: true, MaxAttempts: 5, Lease: time.Hour, JobTimeout: limit}, logJob(1),
 				func(ctx context.Context) error {
+					ran = true
 					<-ctx.Done()
 					return tc.wrap(ctx.Err())
 				})
+			require.True(t, ran, "the limit left room for the stage to start")
 			var lines []map[string]any
 			for l := range strings.SplitSeq(strings.TrimSpace(raw.String()), "\n") {
 				var record map[string]any
@@ -351,7 +366,7 @@ func TestJobTimeoutLineIsAnonymousWhenRedacted(t *testing.T) {
 			require.NotContains(t, raw.String(), "sk-live-4242")
 			retried, _, _ := store.snapshot()
 			require.Len(t, retried, 1)
-			require.Contains(t, retried[0], "INGEST_JOB_TIMEOUT (20ms)", "the stored reason keeps its detail")
+			require.Contains(t, retried[0], "INGEST_JOB_TIMEOUT ("+limit.String()+")", "the stored reason keeps its detail")
 		})
 	}
 }
@@ -507,10 +522,12 @@ func (s slowExistenceStore) DocumentExists(context.Context, domain.DocumentID) (
 }
 
 func TestSlowCompensationDoesNotRelabelAnEarlierError(t *testing.T) {
-	store := slowExistenceStore{outcomeStore: &outcomeStore{leaseTestStore: leaseStore(0)}, pause: 200 * time.Millisecond}
+	// The check outlasts the rest of the limit, and the limit leaves room for the steps before the stage.
+	const limit = 250 * time.Millisecond
+	store := slowExistenceStore{outcomeStore: &outcomeStore{leaseTestStore: leaseStore(0)}, pause: 2 * limit}
 	w := New(store, []pipeline.Stage{leaseTestStage{func(context.Context) error {
 		return fmt.Errorf("embed_stage: %w", errors.New("HTTP status 500"))
-	}}}, &revisionVectorRecorder{}, Options{HostedVectorManifest: true, MaxAttempts: 5, Lease: time.Hour, JobTimeout: 100 * time.Millisecond, Owner: "test"})
+	}}}, &revisionVectorRecorder{}, Options{HostedVectorManifest: true, MaxAttempts: 5, Lease: time.Hour, JobTimeout: limit, Owner: "test"})
 	job := logJob(1)
 	job.Incarnation = "6f1f2b3e-0c4d-4e5f-8a9b-0c1d2e3f4a5b"
 	w.process(t.Context(), job)

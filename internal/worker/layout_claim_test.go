@@ -272,6 +272,7 @@ func TestWorkerClaimsPDFProfilesFromOCRCapabilities(t *testing.T) {
 		}
 		s := &pdfTestStore{ocrLeaseStore: &ocrLeaseStore{leaseTestStore: leaseStore(0)}}
 		providerCalls := 0
+		waiting := make(chan struct{})
 		var stageSections []domain.LayoutSection
 		wk := New(s, []pipeline.Stage{ocrStage{func(ic *pipeline.IngestContext) error {
 			stageSections = ic.LayoutSections
@@ -284,6 +285,7 @@ func TestWorkerClaimsPDFProfilesFromOCRCapabilities(t *testing.T) {
 					return ocr.LayoutResults{}, errors.New("transient textract error")
 				}
 				if providerCalls == 2 {
+					close(waiting)
 					<-ctx.Done()
 					return ocr.LayoutResults{}, ctx.Err()
 				}
@@ -300,8 +302,9 @@ func TestWorkerClaimsPDFProfilesFromOCRCapabilities(t *testing.T) {
 
 		// 2. Context cancellation releases lease without consuming attempt.
 		cancelCtx, cancel := context.WithCancel(t.Context())
+		// The cancellation comes once the provider call waits for it, however long the steps before the call take.
 		go func() {
-			time.Sleep(10 * time.Millisecond)
+			<-waiting
 			cancel()
 		}()
 		wk.process(cancelCtx, baseJob)
