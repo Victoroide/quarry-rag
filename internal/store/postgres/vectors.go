@@ -38,10 +38,10 @@ const listedRankedScopeMax = 250000
 // questions about another subject than the documents got three to six of ten hits.
 const listedCandidates = 5000
 
-// broadSearchPart gives searches of more than listedExactScopeMax chunks, and all
-// work that reads the metadata of documents for a filter, one of two pooled
-// connections. With eight cores and 16 connections they were as fast
-// together as without a limit.
+// broadSearchPart gives searches of more than listedExactScopeMax chunks, all
+// searches with grants and all work that reads the metadata of documents for a
+// filter one of two pooled connections. With 16 connections, long searches were as
+// fast together as without a limit.
 const broadSearchPart = 2
 
 // beginListedSearchSQL opens the transaction of a search of listed documents or
@@ -512,6 +512,14 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 	literal, err := vectorLiteral(embedding, s.dimensions)
 	if err != nil {
 		return nil, SearchReport{Status: SearchStatusError}, err
+	}
+	// With grants, only the search itself shows how many chunks the principal reads.
+	// A search with metadata conditions takes its place in searchListed.
+	if filter.Authorized != nil && len(filter.Metadata) == 0 {
+		if err = s.client.broadSearches.take(ctx); err != nil {
+			return finishVectorSearch(ctx, SearchReport{Strategy: SearchStrategyProbe, Status: SearchStatusOK}, nil, err)
+		}
+		defer s.client.broadSearches.giveBack()
 	}
 	if _, _, err = appendMetadataPredicates(nil, filter.Metadata); err != nil {
 		return nil, SearchReport{Status: SearchStatusError}, err
