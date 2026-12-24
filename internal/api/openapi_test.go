@@ -188,6 +188,7 @@ func TestOpenAPIJSONFields(t *testing.T) {
 		"QueryResponse":          reflect.TypeFor[handler.QueryResponse](),
 		"ScoredChunkResponse":    reflect.TypeFor[handler.ScoredChunkResponse](),
 		"TableRows":              reflect.TypeFor[domain.TableRows](),
+		"HiddenParts":            reflect.TypeFor[domain.HiddenParts](),
 		"QueryStreamContext":     reflect.TypeFor[handler.QueryStreamContext](),
 		"QueryStreamDelta":       reflect.TypeFor[handler.QueryStreamDelta](),
 		"QueryStreamDone":        reflect.TypeFor[handler.QueryStreamDone](),

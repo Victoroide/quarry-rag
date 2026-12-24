@@ -18,13 +18,17 @@ type uploadText struct {
 	ocrPending bool
 	// scanPages is the number of pages of a scan whose file the store keeps.
 	scanPages int
+	hidden    *domain.HiddenParts // Of a workbook.
 }
 
 // uploadFingerprint identifies the text of an uploaded file. The stored text of a table can be
 // that of a plain text file, which is cut in another way, so the two never count as equal.
 func uploadFingerprint(collection string, ft extractor.FileType, text string) string {
-	if ft == extractor.FileTypeCSV {
+	switch ft {
+	case extractor.FileTypeCSV:
 		text = "quarry.table.v1\x00" + text
+	case extractor.FileTypeXLSX:
+		text = "quarry.workbook.v1\x00" + text
 	}
 	return chunker.ScopedFingerprint(collection, text)
 }
@@ -45,6 +49,13 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 			return extractor.New(ft).Extract(ctx, bytes.NewReader(data))
 		})
 		text, extractErr = extract(ctx, ft, data)
+	case ft == extractor.FileTypeXLSX:
+		var hidden domain.HiddenParts
+		text, extractErr = tracing.WrapExtract(func(ctx context.Context, _ extractor.FileType, data []byte) (text string, err error) {
+			text, hidden, err = opts.extractWorkbook(ctx, data)
+			return text, err
+		})(ctx, ft, data)
+		out.hidden = &hidden
 	default:
 		text, extractErr = opts.extract(ctx, ft, data)
 	}

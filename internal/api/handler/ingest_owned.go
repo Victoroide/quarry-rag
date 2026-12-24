@@ -411,7 +411,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 	acceptReq := o.request(docID, fields.suppliedID != "", fields.collection, fields.docType, owner)
 	acceptReq.Document.Metadata = fields.metadata
 	acceptReq.Document.FileName, acceptReq.Document.FileType, acceptReq.Document.TextSource = &fileName, &ftStr, "parser"
-	acceptReq.Document.Content = upload.text
+	acceptReq.Document.Content, acceptReq.Hidden = upload.text, upload.hidden
 	keepsScan := upload.ocrPending && o.opts.scans != nil
 	acceptReq.RequireSource = o.s3 != nil || upload.ocrPending && !keepsScan || upload.pdf != nil
 	switch {

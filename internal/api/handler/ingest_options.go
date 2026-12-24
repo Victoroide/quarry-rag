@@ -11,6 +11,7 @@ type ingestOptions struct {
 	maxPending            int
 	extract               func(context.Context, extractor.FileType, []byte) (string, error)
 	limiter               *extractor.Limiter
+	extractWorkbook       func(context.Context, []byte) (string, domain.HiddenParts, error)
 	extractPages          func(context.Context, []byte) (domain.PDFPages, error)
 	pdfLayout             bool
 	ocr                   bool
@@ -84,6 +85,11 @@ func WithContentDedup(policy domain.ContentDedup) IngestOption {
 // WithExtractor selects the function used to extract uploaded document text.
 func WithExtractor(extract func(context.Context, extractor.FileType, []byte) (string, error)) IngestOption {
 	return func(opts *ingestOptions) { opts.extract = extract }
+}
+
+// WithWorkbookExtractor selects the function used to extract uploaded workbooks.
+func WithWorkbookExtractor(extract func(context.Context, []byte) (string, domain.HiddenParts, error)) IngestOption {
+	return func(opts *ingestOptions) { opts.extractWorkbook = extract }
 }
 
 // WithUploadLimiter reserves an upload slot before reading multipart data.

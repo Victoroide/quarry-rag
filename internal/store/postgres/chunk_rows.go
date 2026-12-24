@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -32,14 +33,16 @@ func replaceChunkRows(ctx context.Context, tx pgx.Tx, id domain.DocumentID, chun
 }
 
 // setTableRows adds the number of rows of a table to an update of its document: the assignment and
-// its argument. The last chunk ends with the last row. Another document never has a number, so its
+// its argument. The last chunk with rows ends with the last one. Another document never has a number, so its
 // update does not name the column, and only tables need the right to write it.
 func setTableRows(chunks []domain.Chunk, args ...any) (assignment string, all []any) {
-	if len(chunks) == 0 || chunks[len(chunks)-1].TableRows == nil {
-		return "", args
+	for _, chunk := range slices.Backward(chunks) {
+		if chunk.TableRows != nil { // Lines of a workbook without a table can follow.
+			args = append(args, chunk.TableRows.Last)
+			return fmt.Sprintf(",table_rows=$%d", len(args)), args
+		}
 	}
-	args = append(args, chunks[len(chunks)-1].TableRows.Last)
-	return fmt.Sprintf(",table_rows=$%d", len(args)), args
+	return "", args
 }
 
 // replaceVectorRows writes the vectors of a document in place of its earlier ones

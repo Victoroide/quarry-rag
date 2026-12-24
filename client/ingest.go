@@ -25,10 +25,20 @@ type IngestRequest struct {
 type IngestResponse struct {
 	DocumentID string `json:"document_id"`
 	Status     string `json:"status"`
+	// Hidden is set for an Excel workbook.
+	Hidden *HiddenParts `json:"hidden,omitempty"`
+}
+
+// HiddenParts counts what a workbook hides. Its hidden sheets were left out of the text. The rows and
+// columns that its visible sheets hide were read like all others.
+type HiddenParts struct {
+	Sheets  int `json:"sheets"`
+	Rows    int `json:"rows"`
+	Columns int `json:"columns"`
 }
 
 // FileUpload supplies an original file and its ingestion attributes, including collection.
-// The service accepts PDF, DOCX, DOC and PPTX files, text with the extensions txt, md and
+// The service accepts PDF, DOCX, DOC, PPTX and XLSX files, text with the extensions txt, md and
 // markdown, HTML pages with the extensions html and htm, and tables with the extensions csv
 // and tsv. The name decides which
 // extension the service checks, and the bytes are sent unchanged, so a page keeps the
