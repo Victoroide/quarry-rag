@@ -19,15 +19,21 @@ var (
 	ErrNoText          = errors.New("extractor: no readable text found")
 )
 
-// InvalidTextError reports a text file that has a byte which is not UTF-8. It names
+// InvalidTextError reports a text file that has a byte which is not UTF-8, or not of
+// the encoding in which a page is read. It names
 // the position of that byte and never repeats any content of the file.
 type InvalidTextError struct {
 	// Offset is the zero-based position of the first byte that is not valid, counted
 	// from the start of the file, including a byte order mark.
 	Offset int64
+	// Declared names the encoding that a page declares instead of UTF-8, or is empty.
+	Declared string
 }
 
 func (e *InvalidTextError) Error() string {
+	if e.Declared != "" {
+		return fmt.Sprintf("extractor: page that declares %s has a byte that cannot be read at %d", e.Declared, e.Offset)
+	}
 	return fmt.Sprintf("extractor: text is not valid UTF-8 at byte %d", e.Offset)
 }
 
@@ -100,8 +106,12 @@ func checkSample(data []byte) (ok bool, invalidAt int) {
 		return false, at
 	}
 	if cut && len(sample) < 8<<10 {
-		if _, size := utf8.DecodeRune(data[len(sample):]); size == 1 {
+		r, size := utf8.DecodeRune(data[len(sample):])
+		if r == utf8.RuneError && size == 1 {
 			return false, len(sample)
+		}
+		if end := len(sample) + size; end <= 8<<10 {
+			return false, end // only bytes that cannot start a letter follow
 		}
 	}
 	return len(sample) > 0, -1
@@ -244,7 +254,7 @@ func Resolve(filename string, data []byte) (FileType, error) {
 
 // ResolveContext verifies content while preserving cancellation during package reads.
 func ResolveContext(ctx context.Context, filename string, data []byte) (FileType, error) {
-	ft, _, err := resolve(ctx, filename, data)
+	ft, _, _, err := resolve(ctx, filename, data)
 	return ft, err
 }
 
@@ -265,21 +275,31 @@ func withDOCXDetectionWork(ctx context.Context, work uint64) context.Context {
 // ResolveForExtraction verifies the format and returns an extraction context
 // that carries XML work already performed while identifying a renamed DOCX main part.
 func ResolveForExtraction(ctx context.Context, filename string, data []byte) (FileType, context.Context, error) {
-	ft, work, err := resolve(ctx, filename, data)
-	return ft, withDOCXDetectionWork(ctx, work), err
+	ft, work, enc, err := resolve(ctx, filename, data)
+	return ft, withTextEncoding(withDOCXDetectionWork(ctx, work), enc), err
 }
 
-func resolve(ctx context.Context, filename string, data []byte) (FileType, uint64, error) {
+func resolve(ctx context.Context, filename string, data []byte) (FileType, uint64, textEncoding, error) {
 	if err := ctx.Err(); err != nil {
-		return "", 0, err
+		return "", 0, textEncoding{}, err
 	}
 	var work uint64
 	sniffed, sniffErr := sniff(ctx, data, &work)
 	if err := ctx.Err(); err != nil {
-		return "", 0, err
+		return "", 0, textEncoding{}, err
+	}
+	enc := pageEncoding(filename, data)
+	var invalid *InvalidTextError
+	if errors.As(sniffErr, &invalid) {
+		switch {
+		case enc.legacy:
+			sniffed, sniffErr = FileTypeText, nil
+		case enc.declared != "":
+			sniffErr = &InvalidTextError{Offset: invalid.Offset, Declared: enc.declared}
+		}
 	}
 	if sniffErr != nil {
-		return "", 0, sniffErr
+		return "", 0, textEncoding{}, sniffErr
 	}
 	var extension FileType
 	switch strings.ToLower(filepath.Ext(filename)) {
@@ -289,11 +309,11 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 		extension = FileTypeDOCX
 	case ".doc":
 		extension = FileTypeDOC
-	case ".txt", ".md", ".markdown":
+	case ".txt", ".md", ".markdown", ".html", ".htm":
 		extension = FileTypeText
 	}
 	if extension != "" && extension != sniffed {
-		return "", 0, fmt.Errorf("%w: %s", ErrTypeMismatch, filename)
+		return "", 0, textEncoding{}, fmt.Errorf("%w: %s", ErrTypeMismatch, filename)
 	}
-	return sniffed, work, nil
+	return sniffed, work, enc, nil
 }

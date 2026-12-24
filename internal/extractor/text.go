@@ -3,11 +3,14 @@ package extractor
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
@@ -18,8 +21,16 @@ type textExtractor struct{}
 
 func (e *textExtractor) Type() FileType { return FileTypeText }
 
+// Extract reads UTF-8, or UTF-16 with a byte order mark. A page that declares
+// windows-1252 or ISO 8859-1, which ResolveForExtraction found, is read as windows-1252.
 func (e *textExtractor) Extract(ctx context.Context, r io.Reader) (string, error) {
-	return decodeText(ctx, r, domain.MaxContentBytes, maxSourceBytes)
+	enc := textEncodingOf(ctx)
+	text, err := decodeText(ctx, r, domain.MaxContentBytes, maxSourceBytes)
+	var invalid *InvalidTextError
+	if errors.As(err, &invalid) && enc.declared != "" {
+		err = &InvalidTextError{Offset: invalid.Offset, Declared: enc.declared}
+	}
+	return text, err
 }
 
 // decodeText decodes UTF-8, or UTF-16 with a byte order mark, in one pass that
@@ -29,7 +40,7 @@ func (e *textExtractor) Extract(ctx context.Context, r io.Reader) (string, error
 // source error, including a source longer than sourceLimit, is reported before both.
 func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int) (string, error) {
 	src := &io.LimitedReader{R: contextReader{ctx: ctx, reader: r}, N: int64(sourceLimit) + 1}
-	d := textDecoder{limit: contentLimit}
+	d := textDecoder{limit: contentLimit, legacy: textEncodingOf(ctx).legacy}
 	buf := make([]byte, textBufferBytes)
 	pending := 0 // bytes at the start of buf that are not decoded yet
 	marked, eof := false, false
@@ -77,7 +88,8 @@ func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int)
 // textDecoder keeps the text between the first and the last character that is
 // not white space. Its state carries sequences that span two reads.
 type textDecoder struct {
-	order    binary.ByteOrder // nil for UTF-8
+	order    binary.ByteOrder // nil for UTF-8 and windows-1252
+	legacy   bool             // windows-1252
 	out      []byte
 	limit    int
 	end      int   // length of out up to its last character that is not white space
@@ -109,7 +121,25 @@ func (d *textDecoder) decode(p []byte, eof bool) int {
 	if d.order != nil {
 		return d.decodeUTF16(p, eof)
 	}
+	if d.legacy {
+		return d.decodeLegacy(p)
+	}
 	return d.decodeUTF8(p, eof)
+}
+
+// decodeLegacy stops at the first byte that windows-1252 does not define and records
+// its position, because the page then declares an encoding that it is not written in.
+func (d *textDecoder) decodeLegacy(p []byte) int {
+	i := 0
+	for ; i < len(p) && !d.tooLarge; i++ {
+		r := charmap.Windows1252.DecodeByte(p[i])
+		if r == utf8.RuneError {
+			d.err = &InvalidTextError{Offset: d.offset + int64(i)}
+			break
+		}
+		d.add(r)
+	}
+	return i
 }
 
 // decodeUTF8 stops at the first byte that is not UTF-8 and records its position.
