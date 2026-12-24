@@ -8,7 +8,8 @@ import (
 	"testing"
 )
 
-// docxWithImages builds a document with empty images, each listed in 72 bytes.
+// docxWithImages builds a document with empty images that no relationship names. The
+// list of parts takes 71 bytes for each.
 func docxWithImages(t *testing.T, images int) []byte {
 	t.Helper()
 	var file bytes.Buffer
