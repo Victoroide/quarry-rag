@@ -101,6 +101,8 @@ type QueryContext struct {
 	// EvidenceVisibility checks vector candidates against current stored chunks.
 	EvidenceVisibility domain.EvidenceVisibility
 	untaggedSnapshot   string
+	// lostDocuments are those of which a check removed every hit.
+	lostDocuments map[domain.DocumentID]domain.LostDocument
 	// vectorObservesIncarnation identifies a search that reads the lifetime
 	// with the hit, before a separate evidence check can supply an observation.
 	vectorObservesIncarnation bool

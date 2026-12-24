@@ -121,6 +121,7 @@ type Retriever struct {
 	profile     *embeddinginput.Profile
 	words       domain.WordSearcher
 	question    string // Its words are searched too. Empty in the retriever that NewRetriever returns.
+	beforeProbe func(context.Context) error
 }
 
 // Option configures a Retriever.
@@ -146,6 +147,14 @@ func NewRetriever(vs domain.VectorStore, emb domain.EmbeddingProvider, threshold
 		opt(r)
 	}
 	return r
+}
+
+// BeforeProbe returns a retriever that calls observe when the query is embedded and
+// before the probe searches. An embedding can take longer than the search.
+func (r *Retriever) BeforeProbe(observe func(context.Context) error) *Retriever {
+	observing := *r
+	observing.beforeProbe = observe
+	return &observing
 }
 
 // ObservesVectorIncarnation reports whether hits carry their own SQL observation.
@@ -644,6 +653,11 @@ func (r *Retriever) embedQuery(ctx context.Context, query string, filter domain.
 	}
 	if probeK <= 0 {
 		return embedding, nil, false, nil
+	}
+	if r.beforeProbe != nil {
+		if observeErr := r.beforeProbe(ctx); observeErr != nil {
+			return nil, nil, false, observeErr
+		}
 	}
 	candidates, err = search(ctx, embedding, probeK, filter)
 	if err != nil {

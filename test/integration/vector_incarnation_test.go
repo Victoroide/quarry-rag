@@ -81,7 +81,7 @@ func TestUntaggedSearchRejectsBufferedHitAfterSameScopeReplacement(t *testing.T)
 					"query": "When does it open?", "collection": "public", "mode": mode, "answer_mode": "evidence",
 				})
 				require.NoError(t, err)
-				run := func() (handler.QueryResponse, string) {
+				run := func() *httptest.ResponseRecorder {
 					t.Helper()
 					req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/query", strings.NewReader(string(request)))
 					req.Header.Set("Content-Type", "application/json")
@@ -90,20 +90,21 @@ func TestUntaggedSearchRejectsBufferedHitAfterSameScopeReplacement(t *testing.T)
 					}
 					rec := httptest.NewRecorder()
 					query(rec, req)
-					require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-					return revisionQueryResponse(t, rec, transport == "sse"), rec.Body.String()
+					return rec
 				}
-				got, output := run()
+				// The new document is there, but the search came too early for it.
+				changed := run()
 				require.Nil(t, index.afterSearch)
-				if mode == "auto" {
-					require.Equal(t, "GLOBAL", got.Mode)
-				}
-				require.Empty(t, got.ScoredChunks)
-				require.Empty(t, got.Citations)
-				require.NotContains(t, output, body)
-				require.Zero(t, got.TokenUsage)
+				require.Equal(t, http.StatusServiceUnavailable, changed.Code, changed.Body.String())
+				require.Contains(t, changed.Body.String(), "evidence_changed")
+				require.NotContains(t, changed.Body.String(), body)
 
-				fresh, _ := run()
+				rec := run()
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				fresh := revisionQueryResponse(t, rec, transport == "sse")
+				if mode == "auto" {
+					require.Equal(t, "GLOBAL", fresh.Mode)
+				}
 				require.Len(t, fresh.ScoredChunks, 1)
 				require.Equal(t, string(id), fresh.ScoredChunks[0].DocID)
 				require.Equal(t, body, fresh.ScoredChunks[0].Text)

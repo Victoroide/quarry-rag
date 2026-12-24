@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -167,17 +168,13 @@ func (s *RoutingStage) Run(ctx context.Context, qc *QueryContext) error {
 	if qc.evidenceAutoRouting() {
 		searchK = max(probeK, s.ret.ForQuestion(qc.OriginalQuery).CandidateLimit(qc.MaxChunks))
 	}
-	if searchK > 0 {
-		if err := qc.observeUntaggedEvidence(ctx, s.ret); err != nil {
-			return fmt.Errorf("routing_stage: %w", err)
-		}
-	}
-	embedQuery := s.ret.EmbedQuery
+	ret := s.ret.BeforeProbe(func(ctx context.Context) error { return qc.observeUntaggedEvidence(ctx, s.ret) })
+	embedQuery := ret.EmbedQuery
 	if qc.EvidenceVisibility != nil {
-		embedQuery = s.ret.EmbedQueryWithVisibility
+		embedQuery = ret.EmbedQueryWithVisibility
 	}
 	if qc.evidenceAutoRouting() && qc.HostedVisibilityRefill {
-		embedQuery = s.ret.EmbedQueryForVisibilityRefill
+		embedQuery = ret.EmbedQueryForVisibilityRefill
 	}
 	embedding, candidates, probeFailed, err := embedQuery(ctx, qc.OriginalQuery, filter, searchK)
 	if err != nil {
@@ -239,13 +236,15 @@ func (s *RoutingStage) Run(ctx context.Context, qc *QueryContext) error {
 
 func (s *RoutingStage) visibleProbes(ctx context.Context, qc *QueryContext, chunks []domain.ScoredChunk) ([]domain.ScoredChunk, map[string]string, error) {
 	if qc.EvidenceVisibility != nil {
-		chunks = filterEvidenceScope(qc.vectorFilter(), chunks)
-		chunks = qc.matchObservedEvidence(chunks)
+		found := filterEvidenceScope(qc.vectorFilter(), chunks)
+		chunks = qc.matchObservedEvidence(found)
 		var ids []string
 		if s.previews != nil || qc.evidenceAutoRouting() {
 			ids = candidateDocumentIDs(chunks)
 		}
-		return qc.EvidenceVisibility.VisibleEvidenceWithPreviews(ctx, chunks, ids)
+		visible, previews, err := qc.EvidenceVisibility.VisibleEvidenceWithPreviews(ctx, chunks, ids)
+		qc.noteLostDocuments(found, visible)
+		return visible, previews, err
 	}
 	visible, err := scopedChunks(ctx, qc, chunks, s.visibility)
 	return visible, nil, err
@@ -489,9 +488,60 @@ func scopedChunks(ctx context.Context, qc *QueryContext, chunks []domain.ScoredC
 	}
 	chunks = filterEvidenceScope(qc.vectorFilter(), chunks)
 	if qc.EvidenceVisibility != nil && len(chunks) != 0 {
-		return qc.EvidenceVisibility.VisibleEvidence(ctx, qc.matchObservedEvidence(chunks))
+		visible, err := qc.EvidenceVisibility.VisibleEvidence(ctx, qc.matchObservedEvidence(chunks))
+		qc.noteLostDocuments(chunks, visible)
+		return visible, err
 	}
 	return visibleChunks(ctx, chunks, visibility)
+}
+
+// noteLostDocuments remembers the documents of which a check left no hit, with
+// what the first such search knew of them. A document that a later check keeps
+// is not lost.
+func (qc *QueryContext) noteLostDocuments(found, visible []domain.ScoredChunk) {
+	kept := make(map[domain.DocumentID]struct{}, len(visible))
+	for _, hit := range visible {
+		kept[hit.Chunk.DocumentID] = struct{}{}
+		delete(qc.lostDocuments, hit.Chunk.DocumentID)
+	}
+	if len(visible) == len(found) {
+		return
+	}
+	for _, hit := range found {
+		id := hit.Chunk.DocumentID
+		if _, ok := kept[id]; ok {
+			continue
+		}
+		if _, ok := qc.lostDocuments[id]; ok {
+			continue
+		}
+		if qc.lostDocuments == nil {
+			qc.lostDocuments = make(map[domain.DocumentID]domain.LostDocument)
+		}
+		qc.lostDocuments[id] = domain.LostDocument{ID: id, Snapshot: cmp.Or(hit.SearchSnapshot, qc.untaggedSnapshot)}
+	}
+}
+
+// checkLostDocuments fails when a document changed between a search and the check
+// of its hits. The hits are then of its earlier chunks, and the search came too
+// early for the new ones, so the evidence would lack a document that is there.
+// Vectors that an earlier change left behind lose their hits too, but their
+// document did not change since the search.
+func (qc *QueryContext) checkLostDocuments(ctx context.Context) error {
+	lost := qc.lostDocuments
+	qc.lostDocuments = nil
+	reader, ok := qc.EvidenceVisibility.(domain.DocumentChangeReader)
+	if !ok || len(lost) == 0 {
+		return nil
+	}
+	changed, err := reader.DocumentsChanged(ctx, slices.Collect(maps.Values(lost)))
+	if err != nil {
+		return fmt.Errorf("visibility: %w", err)
+	}
+	if changed {
+		return ErrEvidenceScopeChanged
+	}
+	return nil
 }
 
 func (qc *QueryContext) vectorFilter() domain.VectorFilter {
@@ -780,6 +830,11 @@ func (s *RetrievalStage) ID() StageID { return StageRetrieval }
 // to skip one Bedrock embed call per request.
 func (s *RetrievalStage) Run(ctx context.Context, qc *QueryContext) error {
 	qc.vectorObservesIncarnation = false
+	if qc.RetrievalMode != string(retriever.RetrievalModeLocal) {
+		// This search covers the scope again. One in a single document does not
+		// find what the probe lost.
+		qc.lostDocuments = nil
+	}
 	if qc.SkipRetrieval {
 		qc.RetrievedChunks = nil
 		qc.TopScore = 0
@@ -802,6 +857,9 @@ func (s *RetrievalStage) Run(ctx context.Context, qc *QueryContext) error {
 	result, err := s.retrieve(ctx, qc, mode, filter)
 	qc.untaggedSnapshot = ""
 	if err != nil {
+		return fmt.Errorf("retrieval_stage: %w", err)
+	}
+	if err := qc.checkLostDocuments(ctx); err != nil {
 		return fmt.Errorf("retrieval_stage: %w", err)
 	}
 	qc.RetrievedChunks = result.Chunks
@@ -836,6 +894,7 @@ func (qc *QueryContext) verifyHostedEvidence(ctx context.Context, chunks []domai
 		return chunks, false, nil
 	}
 	visible, err := qc.EvidenceVisibility.VisibleEvidence(ctx, qc.matchObservedEvidence(chunks))
+	qc.noteLostDocuments(chunks, visible)
 	return visible, len(visible) < len(chunks), err
 }
 
