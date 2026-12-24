@@ -18,7 +18,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 - **`internal/api/handler`**: Translates HTTP requests and responses into domain operations.
 - **`internal/api/middleware`**: Provides request logging with latency tracking, panic recovery returning JSON envelopes, and service token enforcement.
 - **`internal/chunker`**: Normalizes text, strips HTML from documents with recognizable markup, splits text into token-bounded chunks at paragraph and sentence boundaries, and generates content fingerprints.
-- **`internal/extractor`**: Extracts plain text from PDF, DOCX, DOC, HTML page and plain text uploads with context cancellation and XML safety bounds.
+- **`internal/extractor`**: Extracts plain text from PDF, DOCX, DOC, PPTX, HTML page and plain text uploads with context cancellation and XML safety bounds.
 - **`internal/embedder`**: Generates embeddings via AWS Bedrock Titan Embed V2 or an [OpenAI-compatible endpoint](deployment.md#openai-compatible-providers), throttled by weighted semaphores, plus a deterministic fake embedder for offline mode.
 - **`internal/llm`**: Routes plain-text synthesis through AWS Bedrock Converse (where the AWS SDK owns transport retries) or an [OpenAI-compatible chat model](deployment.md#openai-compatible-providers), plus a fake converser for offline mode.
 - **`internal/retriever`**: Runs scoped similarity searches in the default vector namespace and scores visible candidates to select `LOCAL` or `GLOBAL` mode.
@@ -135,7 +135,7 @@ Before chunking, documents with recognizable HTML markup undergo cleanup. This i
 Text normalization:
 
 - In a table separated by tabs, an empty cell reads `|` when a cell with text follows in its line. A block of lines is such a table if its first line has text in at least three cells and none before them is empty, no line has text after them, and most have as many cells. Other text with tabs and Markdown code do not change.
-- In the text of Word and PDF files, only tags are removed. Hidden elements, list items, equations and tabs stay as the extraction wrote them.
+- In the text of Word, PowerPoint and PDF files, only tags are removed. Hidden elements, list items, equations and tabs stay as the extraction wrote them.
 - Converts CRLF, CR, and Unicode line separators to newlines and Unicode paragraph separators to paragraph breaks.
 - Applies width folding, common Latin ligature expansion, and space-variant folding while preserving superscripts, fractions, and circled numbers.
 - Removes Unicode format characters and turns other controls (except newlines and tabs) into spaces. `textutil.SanitizeForPrompt` removes Unicode format characters and controls except newlines and tabs without otherwise normalizing text.
@@ -527,7 +527,7 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 
 #### Child process isolation
 
-- By default, PDF, DOCX, and DOC extraction runs in a child process of the service binary receiving only the extraction flag, `GOMAXPROCS=1`, and a soft Go memory limit. `EXTRACT_ISOLATION=false` runs extraction in process without the process boundary.
+- By default, PDF, DOCX, DOC and PPTX extraction runs in a child process of the service binary receiving only the extraction flag, `GOMAXPROCS=1`, and a soft Go memory limit. `EXTRACT_ISOLATION=false` runs extraction in process without the process boundary.
 - On Linux, the child caps its address space at startup size plus its memory limit and 128 MiB (covering the Go runtime's 64 MiB heap arenas and structures), or keeps a lower inherited limit, and attempts to set `oom_score_adj=1000` so that memory pressure ends the parser first. Non-Linux platforms and race-detector builds have no hard address-space limit.
 - Each child enforces a 64 MiB max stack, [`EXTRACT_TIMEOUT`](configuration.md#environment-variables) wall-clock timeout, 100 MiB max source data, 8 MiB stdout cap, and 64 KiB stderr cap.
 - A parser crash, the memory limit, or an exceeded output cap returns the code `unparseable`; a timeout returns `timeout` ([codes](api.md#post-ingest)).
@@ -537,6 +537,7 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 - **Text limit**: DOCX counts text, separators, list numbers, and story labels against the [decoded-text limit](api.md#post-ingest).
 - **DOCX package**: The list of parts in the package is capped at 1 MiB, enough for about 14,000 parts; a file with a longer list returns 415 `unsupported_type`.
 - **DOCX**: Expanded XML is capped at 16 MiB per story, style or numbering part, 1 MiB per relationship part, and 50 MiB across detection and extraction (counted before UTF-16 decoding; a second reading without list numbers, when they make the text too long, counts anew), with physical XML nesting capped at 256 elements; story selection and detection XML work travel in the child request header.
+- **PPTX**: The XML limits of DOCX hold for the presentation, each slide and each notes page, with one nesting level less. A presentation has at most 1,000 slides. A slide that is listed twice is refused, and notes that several slides share are read once.
 - **DOC**: Legacy DOC streams must declare a positive size no larger than the source file; reads respect cancellation and stop at the declared size.
 - **PDF stream budgets**: Checks relevant decoded streams against a cumulative 8 MiB budget before text parsing (JPEG images validate without decoding and skip that budget), caps source reads at 64 MiB per document (including JPEG image data cached per stream offset), and bounds page count, font count, Unicode font-map size and declarations, and stream nesting.
 - **PDF map and filter limits**: Unicode maps allow at most 8 bytes of UTF-16 per character code (hexadecimal or literal) and at most 16 resources; content streams and Unicode maps allow at most 8 filters. Exceeding these or the stream budgets fails with HTTP 422 `unparseable`.
