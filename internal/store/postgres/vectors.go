@@ -46,6 +46,11 @@ const (
 	coveredOutsideMax = 50000
 )
 
+// indexCandidates is the number of chunks that the vector index looks at for a
+// search without a filter. With the default of pgvector, 40, it missed one of
+// five near chunks in a store of 100,000. It is also the most that pgvector allows.
+const indexCandidates = 1000
+
 // broadSearchPart gives searches of more than listedExactScopeMax chunks, all
 // searches with grants and all work that reads the metadata of documents for a
 // filter one of two pooled connections. With 16 connections, long searches were as
@@ -84,6 +89,19 @@ SET LOCAL hnsw.iterative_scan = relaxed_order;
 SET LOCAL hnsw.ef_search = 1000;
 SELECT set_config('hnsw.max_scan_tuples', greatest(NULLIF(current_setting('hnsw.max_scan_tuples', true), '')::int, 100000)::text, true),
  set_config('hnsw.scan_mem_multiplier', greatest(NULLIF(current_setting('hnsw.scan_mem_multiplier', true), '')::float8, 16)::text, true)`
+
+// indexOrderSQL precedes a statement of searchSQL. The index returns the chunks
+// in order and looks for more until the limit is reached.
+const indexOrderSQL = `SET LOCAL hnsw.iterative_scan = strict_order`
+
+// wideIndexSQL is indexOrderSQL for indexCandidates. PostgreSQL takes so many for
+// expensive and would read every chunk instead, so the settings keep it on the
+// vector index. A number that the operator has set in the database counts.
+var wideIndexSQL = fmt.Sprintf(`SET LOCAL jit = off;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_sort = off;
+%s;
+SELECT set_config('hnsw.ef_search', CASE WHEN coalesce(current_setting('hnsw.ef_search', true), '') IN ('', '40') THEN '%d' ELSE current_setting('hnsw.ef_search') END, true)`, indexOrderSQL, indexCandidates)
 
 // SearchStrategy identifies the execution strategy selected by pgvector search.
 type SearchStrategy string
@@ -583,15 +601,26 @@ func (s *VectorStore) QueryFilteredDetailed(ctx context.Context, embedding []flo
 		}
 	}
 
-	out, report, err := rankByIndex(ctx, tx, topK, report, searchQuery, searchArgs)
+	out, report, err := rankByIndex(ctx, tx, topK, filter, report, searchQuery, searchArgs)
 	return finishVectorSearch(ctx, report, out, err)
+}
+
+// indexSettings returns the settings for a search through the vector index. With
+// grants PostgreSQL has to choose the plan: the index finds few of the chunks of a
+// principal who may read little. For more than indexCandidates chunks it has to
+// choose too, because the index cannot return a whole store.
+func indexSettings(topK int, filter domain.VectorFilter) string {
+	if filter.Authorized == nil && topK > 0 && topK <= indexCandidates {
+		return wideIndexSQL
+	}
+	return indexOrderSQL
 }
 
 // rankByIndex runs a statement of searchSQL. PostgreSQL can answer it through the
 // vector index, which can miss hits.
-func rankByIndex(ctx context.Context, tx pgx.Tx, topK int, report SearchReport, query string, args []any) ([]domain.ScoredChunk, SearchReport, error) {
+func rankByIndex(ctx context.Context, tx pgx.Tx, topK int, filter domain.VectorFilter, report SearchReport, query string, args []any) ([]domain.ScoredChunk, SearchReport, error) {
 	report.Strategy = SearchStrategyHNSW
-	if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = strict_order`); err != nil {
+	if _, err := tx.Exec(ctx, indexSettings(topK, filter)); err != nil {
 		return nil, report, err
 	}
 	out, err := scanScoredChunks(ctx, tx, query, args...)
@@ -677,7 +706,7 @@ func (s *VectorStore) rankListed(ctx context.Context, literal string, topK int, 
 		if covers {
 			report.Probed = true
 			query, args, _ := searchSQL(s.table, literal, topK, filter, false)
-			return rankByIndex(ctx, tx, topK, report, query, args)
+			return rankByIndex(ctx, tx, topK, filter, report, query, args)
 		}
 		// Counting on can take as long as the search, because it reads the metadata
 		// of every document. A store within the exact limit does not need it.

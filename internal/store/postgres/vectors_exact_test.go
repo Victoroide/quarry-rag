@@ -2382,7 +2382,8 @@ func TestListedDocumentSearchAboveTheLimitRanksEveryChunk(t *testing.T) {
 // A collection is only a part of the store, and the vector index finds few of its
 // chunks when the question is about something else. The hits are compared with a
 // calculation that does not use the index. The connection prefers the index, so
-// the result cannot depend on what PostgreSQL estimates.
+// the result cannot depend on what PostgreSQL estimates. Without a filter the index
+// is used, and it has to find almost all of them.
 func TestSearchByLabelFindsEveryNearestChunk(t *testing.T) {
 	const dimensions, subjects, documents, perDocument, topK = 64, 4, 15, 100, 10
 	c, err := NewClient(t.Context(), pgtest.StartVector(t))
@@ -2430,7 +2431,12 @@ func TestSearchByLabelFindsEveryNearestChunk(t *testing.T) {
 		"collection":  {Collection: "collection-0"},
 		"type":        {DocType: "type-0"},
 		"both labels": {Collection: "collection-0", DocType: "type-0"},
+		"no filter":   {},
 	} {
+		mayMiss := 1e-9
+		if name == "no filter" {
+			mayMiss = 0.01 * topK // one of a hundred
+		}
 		for about, question := range map[string]func(i int) []float32{
 			"its own subject":   func(int) []float32 { return near(centers[0]) },
 			"another subject":   func(i int) []float32 { return near(centers[1+i%(subjects-1)]) },
@@ -2446,7 +2452,7 @@ func TestSearchByLabelFindsEveryNearestChunk(t *testing.T) {
 					require.Len(t, got, topK)
 					found += recallAtK(want, got, topK)
 				}
-				require.InDelta(t, topK, found, 1e-9, "share of the nearest chunks, summed over the questions")
+				require.InDelta(t, topK, found, mayMiss, "share of the nearest chunks, summed over the questions")
 			})
 		}
 	}
@@ -2526,7 +2532,10 @@ func TestLabelThatCoversTheStoreUsesTheIndex(t *testing.T) {
 		"type":        {DocType: "report"},
 		"both labels": {Collection: "team", DocType: "report"},
 	}
-	ranking := func() string { return tracer.statements[len(tracer.statements)-2].sql }
+	ranking := func() []string { // the settings and the statement before the rollback
+		last := len(tracer.statements) - 1
+		return []string{tracer.statements[last-2].sql, tracer.statements[last-1].sql}
+	}
 	for _, tc := range []struct {
 		matching, outside int
 		covers            bool
@@ -2545,13 +2554,14 @@ func TestLabelThatCoversTheStoreUsesTheIndex(t *testing.T) {
 				require.NoError(t, tracer.err)
 				require.Len(t, chunks, 10)
 				want := SearchReport{Strategy: SearchStrategyExact, Status: SearchStatusOK, ProbeAttempted: true, Probed: true, Candidates: listedExactScopeMax + 1}
+				settings := rankedSettingsSQL
 				statement, _, _ := rankedSQL("chunk_vectors", "[1,0,0]", 10, filter)
 				if tc.covers {
-					want.Strategy = SearchStrategyHNSW
+					want.Strategy, settings = SearchStrategyHNSW, wideIndexSQL
 					statement, _, _ = searchSQL("chunk_vectors", "[1,0,0]", 10, filter, false)
 				}
 				require.Equal(t, want, report)
-				require.Equal(t, statement, ranking())
+				require.Equal(t, []string{settings, statement}, ranking())
 			})
 		}
 	}
@@ -2635,7 +2645,8 @@ func TestEverySearchIsPlannedForItsOwnValues(t *testing.T) {
 	}
 }
 
-// Only a filter without grants needs a count that no setting asked for.
+// Only a filter without grants needs a count that no setting asked for. With grants,
+// or for more chunks than the index looks at, PostgreSQL chooses the plan.
 func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 	f := newRetrievalFixture(t)
 	set := f.createSet(t, f.owner, "unchanged", f.own)
@@ -2645,22 +2656,31 @@ func TestOtherSearchesKeepTheirStatementAndSettings(t *testing.T) {
 	owner := domain.AuthorizedScope{TenantID: f.owner.TenantID, PrincipalID: f.owner.ID}
 	inSet := owner
 	inSet.DocumentSet = &domain.DocumentSetRef{ID: set.ID}
-	for name, filter := range map[string]domain.VectorFilter{
-		"everything":            {},
-		"grants":                {Authorized: &owner},
-		"grants and labels":     {Authorized: &owner, DocType: "guide", Collection: "team"},
-		"document set":          {Authorized: &inSet},
-		"grants and a document": {Authorized: &owner, DocumentIDs: []string{f.own}},
+	planned := strings.Replace(initial, "auto", "force_custom_plan", 1)
+	onIndex := strings.Replace(strings.Replace(planned, "on on on", "on on off", 1), "off on ", "off off ", 1)
+	for name, search := range map[string]struct {
+		topK           int
+		filter         domain.VectorFilter
+		sent, settings string
+	}{
+		"no filter":              {10, domain.VectorFilter{}, wideIndexSQL, onIndex},
+		"no filter, every chunk": {0, domain.VectorFilter{}, indexOrderSQL, planned},
+		"no filter, most chunks": {indexCandidates, domain.VectorFilter{}, wideIndexSQL, onIndex},
+		"no filter, many chunks": {indexCandidates + 1, domain.VectorFilter{}, indexOrderSQL, planned},
+		"grants":                 {10, domain.VectorFilter{Authorized: &owner}, indexOrderSQL, planned},
+		"grants and labels":      {10, domain.VectorFilter{Authorized: &owner, DocType: "guide", Collection: "team"}, indexOrderSQL, planned},
+		"document set":           {10, domain.VectorFilter{Authorized: &inSet}, indexOrderSQL, planned},
+		"grants and a document":  {10, domain.VectorFilter{Authorized: &owner, DocumentIDs: []string{f.own}}, indexOrderSQL, planned},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tracer.statements = nil
-			_, report, err := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, 10, filter)
+			_, report, err := vectors.QueryFilteredDetailed(t.Context(), retrievalQuery, search.topK, search.filter)
 			require.NoError(t, err)
 			require.False(t, report.ProbeAttempted)
-			query, _, ok := searchSQL("chunk_vectors", "[1,0,0]", 10, filter, false)
+			query, _, ok := searchSQL("chunk_vectors", "[1,0,0]", search.topK, search.filter, false)
 			require.True(t, ok)
-			want := []string{beginSearchSQL, `SET LOCAL hnsw.iterative_scan = strict_order`, query, "rollback"}
-			settings := strings.Replace(initial, "auto", "force_custom_plan", 1)
+			want := []string{beginSearchSQL, search.sent, query, "rollback"}
+			settings := search.settings
 			var statements []string
 			for _, statement := range tracer.statements {
 				statements = append(statements, statement.sql)
@@ -2687,44 +2707,78 @@ func TestRankedSQLFiltersDocumentsBeforeItComputesDistances(t *testing.T) {
 	}
 }
 
-// A search above every exact limit looks at more chunks than the server's
-// defaults, never at fewer than the operator set, and leaves the session as it was.
-func TestNearestSearchSettings(t *testing.T) {
+// A search through the vector index looks at more chunks than the server's defaults.
+// It respects what the operator set and leaves the session as it was.
+func TestIndexSearchSettings(t *testing.T) {
 	c, _ := vectorDatabase(t)
-	client, _, session := singleConnection(t, c)
-	backend, _ := session()
 	// Before the extension is loaded its settings are missing, and empty after a rollback.
 	const settings = `SELECT concat_ws(' ', coalesce(current_setting('hnsw.ef_search', true), ''), coalesce(current_setting('hnsw.iterative_scan', true), ''),
- coalesce(current_setting('hnsw.max_scan_tuples', true), ''), coalesce(current_setting('hnsw.scan_mem_multiplier', true), ''), current_setting('enable_sort'), current_setting('jit'))`
-	for _, tc := range []struct {
-		name, before, want string
+ coalesce(current_setting('hnsw.max_scan_tuples', true), ''), coalesce(current_setting('hnsw.scan_mem_multiplier', true), ''),
+ current_setting('enable_sort'), current_setting('enable_seqscan'), current_setting('jit'))`
+	const unloaded, loaded = `SELECT 1`, `SELECT '[1,0,0]'::vector <=> '[1,0,0]'::vector`
+	type setting struct{ name, before, want string }
+	for kind, search := range map[string]struct {
+		begin, settings string
+		cases           []setting
 	}{
-		{"before the extension is loaded", `SELECT 1`, "1000 relaxed_order 100000 16 off off"},
-		{"after an earlier search ended", `SELECT 1`, "1000 relaxed_order 100000 16 off off"},
-		{"with the defaults", `SELECT '[1,0,0]'::vector <=> '[1,0,0]'::vector`, "1000 relaxed_order 100000 16 off off"},
-		{"with higher values of the server", `SET hnsw.max_scan_tuples = 200000; SET hnsw.scan_mem_multiplier = 20.5`, "1000 relaxed_order 200000 20.5 off off"},
-		{"with lower values of the server", `SET hnsw.max_scan_tuples = 10; SET hnsw.scan_mem_multiplier = 1`, "1000 relaxed_order 100000 16 off off"},
+		"for candidates": {beginListedSearchSQL, nearestSettingsSQL, []setting{
+			{"before the extension is loaded", unloaded, "1000 relaxed_order 100000 16 off on off"},
+			{"after an earlier search ended", unloaded, "1000 relaxed_order 100000 16 off on off"},
+			{"with the defaults", loaded, "1000 relaxed_order 100000 16 off on off"},
+			{"with higher values of the server", `SET hnsw.max_scan_tuples = 200000; SET hnsw.scan_mem_multiplier = 20.5`, "1000 relaxed_order 200000 20.5 off on off"},
+			{"with lower values of the server", `SET hnsw.max_scan_tuples = 10; SET hnsw.scan_mem_multiplier = 1`, "1000 relaxed_order 100000 16 off on off"},
+		}},
+		"without a filter": {beginProbedSearchSQL, wideIndexSQL, []setting{
+			{"before the extension is loaded", unloaded, "1000 strict_order   off off off"},
+			{"after an earlier search ended", unloaded, "1000 strict_order   off off off"},
+			{"with the defaults", loaded, "1000 strict_order 20000 1 off off off"},
+			{"with more candidates than the default", `SET hnsw.ef_search = 150`, "150 strict_order 20000 1 off off off"},
+			{"with fewer candidates than the default", `SET hnsw.ef_search = 20`, "20 strict_order 20000 1 off off off"},
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := client.Pool.Exec(t.Context(), tc.before)
-			require.NoError(t, err)
-			var before, inside, isolation, readOnly, after string
-			require.NoError(t, client.Pool.QueryRow(t.Context(), settings).Scan(&before))
-			tx, err := client.Pool.BeginTx(t.Context(), pgx.TxOptions{BeginQuery: beginListedSearchSQL})
-			require.NoError(t, err)
-			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-			_, err = tx.Exec(t.Context(), nearestSettingsSQL)
-			require.NoError(t, err)
-			require.NoError(t, tx.QueryRow(t.Context(), settings).Scan(&inside))
-			require.NoError(t, tx.QueryRow(t.Context(), `SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')`).Scan(&isolation, &readOnly))
-			require.NoError(t, tx.Rollback(t.Context()))
-			require.Equal(t, []string{tc.want, "repeatable read", "on"}, []string{inside, isolation, readOnly})
-			require.NoError(t, client.Pool.QueryRow(t.Context(), settings).Scan(&after))
-			require.Equal(t, before, after)
-		})
+		client, _, session := singleConnection(t, c)
+		backend, _ := session()
+		for _, tc := range search.cases {
+			t.Run(kind+", "+tc.name, func(t *testing.T) {
+				_, err := client.Pool.Exec(t.Context(), tc.before)
+				require.NoError(t, err)
+				var before, inside, isolation, readOnly, after string
+				require.NoError(t, client.Pool.QueryRow(t.Context(), settings).Scan(&before))
+				tx, err := client.Pool.BeginTx(t.Context(), pgx.TxOptions{BeginQuery: search.begin})
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+				_, err = tx.Exec(t.Context(), search.settings)
+				require.NoError(t, err)
+				require.NoError(t, tx.QueryRow(t.Context(), settings).Scan(&inside))
+				require.NoError(t, tx.QueryRow(t.Context(), `SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')`).Scan(&isolation, &readOnly))
+				require.NoError(t, tx.Rollback(t.Context()))
+				require.Equal(t, []string{tc.want, "repeatable read", "on"}, []string{inside, isolation, readOnly})
+				require.NoError(t, client.Pool.QueryRow(t.Context(), settings).Scan(&after))
+				require.Equal(t, before, after)
+			})
+		}
+		after, _ := session()
+		require.Equal(t, backend, after, "the searches must share the connection")
 	}
-	after, _ := session()
-	require.Equal(t, backend, after, "the searches must share the connection")
+
+	t.Run("a number set in the database counts before the extension is loaded", func(t *testing.T) {
+		client, err := NewClient(t.Context(), c.Pool.Config().ConnString(), func(cfg *pgxpool.Config) {
+			cfg.MaxConns = 1
+			cfg.ConnConfig.RuntimeParams["hnsw.ef_search"] = "150"
+		})
+		require.NoError(t, err)
+		t.Cleanup(client.Pool.Close)
+		tx, err := client.Pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		_, err = tx.Exec(t.Context(), wideIndexSQL)
+		require.NoError(t, err)
+		_, err = tx.Exec(t.Context(), loaded)
+		require.NoError(t, err)
+		var candidates string
+		require.NoError(t, tx.QueryRow(t.Context(), `SHOW hnsw.ef_search`).Scan(&candidates))
+		require.Equal(t, "150", candidates)
+	})
 }
 
 // With more matching chunks than every exact limit the vector index is used on
