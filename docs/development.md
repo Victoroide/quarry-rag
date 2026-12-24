@@ -81,7 +81,7 @@ Scope of unit tests:
 
 - **Chat token counting (`internal/llm/chat_pretokenization_test.go`)**: Compares `cl100k_base` and `o200k_base` split boundaries and per-piece counts against a corpus recorded from tiktoken 0.14.0 (`internal/llm/testdata/chat_pretokenization.json`, regenerated with `internal/llm/testdata/chat_pretokenization.py` when the reference version changes).
 - **Chunker**: Checks word window boundaries, token estimates, HTML sanitization and SHA-256 fingerprints; `bounds_test.go` verifies clamping per raw window and aggregate bytes and chunk counts per effective window and text family.
-- **Extractor (`test/unit/extractor_test.go`, `internal/extractor/*_test.go`, `internal/api/handler/ingest_detect_test.go`)**: Covers synthetic PDF, DOCX, PPTX and plain text, content detection, extension mismatches, stable extraction error codes, decoded-text and XML limits, parser isolation and cancellation.
+- **Extractor (`test/unit/extractor_test.go`, `internal/extractor/*_test.go`, `internal/api/handler/ingest_detect_test.go`)**: Covers synthetic PDF, DOCX, PPTX, XLSX and plain text, content detection, extension mismatches, stable extraction error codes, decoded-text and XML limits, parser isolation and cancellation.
 - **DOC (`internal/extractor/doc*_test.go`, `internal/extractor/word_*_test.go`)**: Covers Word 97–2003 piece tables, Windows-1252 and UTF-16 text, nested field codes, content controls, symbols, superscripts, subscripts, tracked deletions, hidden text, corrupt structures, encrypted and older files, and decoded-text limits.
 - **Fake Mode (`fakemode_test.go`)**: Checks deterministic in-memory vector storage, mock embeddings and fake converser outputs.
 - **Named Entities (`named_entity_test.go`)**: Tests proper noun phrase extraction, stop-word filtering and Unicode capitalization.
@@ -1000,7 +1000,7 @@ Start the service with the [offline quick start](../README.md#offline-fake-mode)
 - `memory.FakeVectorStore` keeps vectors in a thread-safe Go map and computes cosine similarity in memory.
 - `embedder.FakeEmbedder` hashes input text to produce deterministic embeddings at the configured `EMBEDDING_DIMENSIONS` (constructor falls back to 1,024 for nonpositive arguments; server startup validates the dimension first).
 - `llm.FakeConverser` returns local responses.
-- Multipart ingestion decodes recognized plain text in process; PDF, DOCX, DOC and PPTX use the [isolated parser](architecture.md#extraction-boundaries) by default. Offline ingestion skips OCR and retains no original files.
+- Multipart ingestion decodes recognized plain text in process; PDF, DOCX, DOC, PPTX and XLSX use the [isolated parser](architecture.md#extraction-boundaries) by default. Offline ingestion skips OCR and retains no original files.
 - The service applies its normal migrations to the [metadata database](deployment.md#postgresql-metadata-and-chunk-store).
 
 Durable ingestion tests use disposable PostgreSQL databases and the offline vector store to cover restart recovery, terminal failures, deletion during processing, NUL handling and source upload failures; lease and atomic acceptance tests live in `internal/store/postgres/jobs_test.go`.

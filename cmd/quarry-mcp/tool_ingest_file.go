@@ -13,7 +13,7 @@ import (
 const repeatFile = "the service may have accepted the file. Look for its file_name and a recent created_at on every page of quarry_list_documents. If it is not there, ask the user before sending it again, because that can store a second copy"
 
 type fileInput struct {
-	Path       string                  `json:"path" jsonschema:"Absolute path of a .pdf, .docx, .doc, .pptx, .txt, .md, .markdown, .html, .htm, .csv or .tsv file inside a configured root."`
+	Path       string                  `json:"path" jsonschema:"Absolute path of a .pdf, .docx, .doc, .pptx, .xlsx, .txt, .md, .markdown, .html, .htm, .csv or .tsv file inside a configured root."`
 	DocType    string                  `json:"doc_type,omitempty" jsonschema:"Optional document type label."`
 	DocumentID string                  `json:"document_id,omitempty" jsonschema:"Optional document UUID. When omitted, the service applies its content deduplication policy, and a repeated call can store a second document. Outside grants mode, a new UUID that is kept for every attempt makes a repeated call safe. In grants mode, only the ID of your own document or of a reservation is accepted; any other gets 404 document not found."`
 	Metadata   mcptools.MetadataObject `json:"metadata,omitempty" jsonschema:"Optional JSON object stored with the document."`
@@ -22,7 +22,7 @@ type fileInput struct {
 }
 
 func registerIngestFileTool(s *mcp.Server, api *client.Client, cfg config) {
-	mcptools.AddTool(s, &mcp.Tool{Name: "quarry_ingest_file", Description: "Submit a document file from an allowed directory for asynchronous ingestion", Annotations: mcptools.IngestAnnotations()}, cfg.token, func(ctx context.Context, input fileInput) (*client.IngestResponse, error) {
+	mcptools.AddTool(s, &mcp.Tool{Name: "quarry_ingest_file", Description: "Submit a document file from an allowed directory for asynchronous ingestion. For an Excel workbook, hidden counts the hidden sheets that were left out of the text and the hidden rows and columns that were read: tell the user if one is not 0.", Annotations: mcptools.IngestAnnotations()}, cfg.token, func(ctx context.Context, input fileInput) (*client.IngestResponse, error) {
 		file, err := openUpload(input.Path, cfg.fileRoots)
 		if err != nil {
 			return nil, err
