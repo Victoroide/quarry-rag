@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes target the latest release (0.9.x) and main in the upstream repository. Review deployment changes before updating.
+Security fixes target the latest release (0.10.x) and main in the upstream repository. Review deployment changes before updating.
 
 ## Reporting a vulnerability
 
