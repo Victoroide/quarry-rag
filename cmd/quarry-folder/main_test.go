@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -44,6 +45,8 @@ type service struct {
 	reserved map[string]bool
 	// active turns checkpointed deletion on.
 	active bool
+	// old is a service from before metadata changes.
+	old bool
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +155,9 @@ func (s *service) one(r *http.Request, id string) (status int, body any) {
 		return http.StatusOK, d
 	}
 	incarnation := r.Header.Get("X-Document-Incarnation")
+	if r.Method == http.MethodPatch && !s.old {
+		return s.change(r, d, incarnation)
+	}
 	switch {
 	case r.Method != http.MethodDelete:
 		return http.StatusMethodNotAllowed, refusal("method", "unexpected request")
@@ -179,6 +185,37 @@ func (s *service) store(folder uuid.UUID, path, text string) string {
 	s.add(id, "handbook", "document", statusCompleted, map[string]any{markField: m})
 	s.documents[s.find(id)]["text"] = text
 	return id
+}
+
+func (s *service) change(r *http.Request, d map[string]any, incarnation string) (status int, body any) {
+	var request struct {
+		Set    map[string]any `json:"set_metadata"`
+		Remove []string       `json:"remove_metadata"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&request); err != nil || len(request.Set)+len(request.Remove) == 0 || len(request.Remove) > 100 {
+		return http.StatusBadRequest, refusal("validation", "invalid change")
+	}
+	if incarnation != d["incarnation"] {
+		return http.StatusPreconditionFailed, refusal("precondition", "another incarnation")
+	}
+	metadata := map[string]any{}
+	maps.Copy(metadata, metadataMap(d))
+	maps.Copy(metadata, request.Set)
+	for _, name := range request.Remove {
+		if name == "doc_type" || name == "source_file" {
+			return http.StatusBadRequest, refusal("validation", "service field")
+		}
+		delete(metadata, name)
+	}
+	d["metadata"] = metadata
+	return http.StatusOK, map[string]any{"document_id": d["document_id"], "incarnation": d["incarnation"], "metadata": metadata}
+}
+
+func metadataMap(d map[string]any) map[string]any {
+	metadata, _ := d["metadata"].(map[string]any)
+	return metadata
 }
 
 type result struct {
@@ -258,7 +295,7 @@ func TestPlanShowsDifferencesAndChangesNothing(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(got.stdout), &answer))
 	require.Equal(t, report{
 		Folder: testFolder, Collection: "handbook", ForeignDocuments: 2,
-		Counts: map[string]int{"unchanged": 1, "skipped": 2, "upload": 1, "replace": 1, "move": 1, "retry": 0, "wait": 0, "delete": 1, "keep": 0, "error": 0},
+		Counts: map[string]int{"unchanged": 1, "skipped": 2, "upload": 1, "replace": 1, "move": 1, "retry": 0, "wait": 0, "metadata": 0, "delete": 1, "keep": 0, "error": 0},
 		Actions: []action{
 			{Kind: actionReplace, Path: "changed.md"},
 			{Kind: actionDelete, Path: "gone.md", DocumentID: gone, Reason: "removed"},

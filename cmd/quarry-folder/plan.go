@@ -15,13 +15,14 @@ const (
 	actionMove    actionKind = "move"
 	actionRetry   actionKind = "retry"
 	actionWait    actionKind = "wait"
+	actionChange  actionKind = "metadata"
 	actionDelete  actionKind = "delete"
 	actionKeep    actionKind = "keep"
 	actionError   actionKind = "error"
 )
 
 // actionKinds is the order of the counts in the output.
-var actionKinds = []actionKind{actionUpload, actionReplace, actionMove, actionRetry, actionWait, actionDelete, actionKeep, actionError}
+var actionKinds = []actionKind{actionUpload, actionReplace, actionMove, actionRetry, actionWait, actionChange, actionDelete, actionKeep, actionError}
 
 // action is one difference between the folder and the service.
 type action struct {
@@ -37,6 +38,10 @@ type action struct {
 	incarnation string
 	// copy is the copy number of the document that a retry sends again.
 	copy int
+	// change is what a changed settings file needs in the metadata of the document.
+	change *metadataChange
+	// done tells a change or a deletion that was carried out from one that was only decided.
+	done bool
 }
 
 // comparison holds everything that the decision depends on.
@@ -162,6 +167,8 @@ func statusRank(status string) int {
 // document of this content, and from an earlier path of it.
 func forFile(name string, now *document, known bool, from string) (action, bool) {
 	switch {
+	case now != nil && now.Status == statusCompleted && now.change != nil:
+		return action{Kind: actionChange, Path: name, DocumentID: now.ID, Reason: now.change.String(), incarnation: now.Incarnation, change: now.change}, true
 	case now != nil && now.Status == statusCompleted:
 		return action{}, false
 	case now != nil && now.Status == statusFailed:

@@ -26,6 +26,8 @@ type document struct {
 	DocType     string
 	Status      string
 	LastError   string
+	// change is what the metadata needs to follow the settings file, or nil.
+	change *metadataChange
 }
 
 // origin names a folder that documents of a collection come from.
@@ -55,7 +57,7 @@ func listDocuments(ctx context.Context, api *client.Client, s settings) (invento
 			return inventory{}, explainListing(ctx, api, err)
 		}
 		for i := range page.Documents {
-			found.add(&page.Documents[i], s.Folder)
+			found.add(&page.Documents[i], s)
 		}
 		if page.NextAfter == nil {
 			return found, nil
@@ -67,9 +69,9 @@ func listDocuments(ctx context.Context, api *client.Client, s settings) (invento
 	}
 }
 
-func (i *inventory) add(d *client.DocumentIncarnationSummary, folder uuid.UUID) {
+func (i *inventory) add(d *client.DocumentIncarnationSummary, s settings) {
 	m, ok := readMark(d.ID, d.Collection, d.DocType, d.Metadata)
-	if !ok || m.Folder != folder {
+	if !ok || m.Folder != s.Folder {
 		i.foreign++
 		if ok {
 			i.others[origin{m.Folder, d.DocType}]++
@@ -77,6 +79,7 @@ func (i *inventory) add(d *client.DocumentIncarnationSummary, folder uuid.UUID) 
 		return
 	}
 	doc := document{mark: m, ID: d.ID, Incarnation: d.Incarnation, DocType: d.DocType, Status: d.Status}
+	doc.change = changeOf(s.Metadata, m, d.Metadata)
 	if d.LastError != nil {
 		doc.LastError = *d.LastError
 	}

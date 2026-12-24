@@ -36,7 +36,8 @@ const usage = `quarry-folder keeps the documents that Quarry stores for a folder
   quarry-folder apply [--collection NAME] [--delete-up-to N] [--time-limit DURATION]
                       [--max-file-bytes N] [--json] DIR
       Upload new, changed and moved files, wait until the service has processed
-      them, and then delete the documents that they replace. The time limit is 1h.
+      them, and then delete the documents that they replace. Change the metadata
+      of stored documents after a change of the settings file. The time limit is 1h.
       Documents of removed files stay, unless --delete-up-to allows as many
       deletions as are needed. With a lower number none of them is deleted.
 

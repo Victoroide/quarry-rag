@@ -56,7 +56,7 @@ func (s *settings) normalize() error {
 	if s.DocType == "" {
 		s.DocType = domain.DefaultDocType
 	}
-	for _, name := range []string{"doc_type", "source_file", markField} {
+	for _, name := range serviceFields {
 		if _, ok := s.Metadata[name]; ok {
 			return fmt.Errorf("metadata must not contain %s", name)
 		}

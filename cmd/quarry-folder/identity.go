@@ -33,6 +33,8 @@ type mark struct {
 	SHA256 string `json:"sha256"`
 	// Copy is above 0 only when the service refused the lower numbers.
 	Copy int `json:"copy"`
+	// Fields names the metadata fields that this program wrote. It is no part of the ID.
+	Fields []string `json:"fields,omitempty"`
 }
 
 // documentID returns the ID of the document that holds one content of one file.

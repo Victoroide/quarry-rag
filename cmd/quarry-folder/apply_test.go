@@ -84,7 +84,7 @@ func TestApplySendsWhatTheSettingsSay(t *testing.T) {
 	require.Equal(t, "a.md", d["file_name"])
 	require.Equal(t, map[string]any{
 		"department": "legal", "year": 2026.0,
-		markField: map[string]any{"folder": testFolder.String(), "path": "sub/a.md", "sha256": testMark().SHA256, "copy": 0.0},
+		markField: map[string]any{"folder": testFolder.String(), "path": "sub/a.md", "sha256": testMark().SHA256, "copy": 0.0, "fields": []any{"department", "year"}},
 	}, d["metadata"])
 }
 
@@ -1167,4 +1167,39 @@ func TestApplyBeginsNoDeletionAfterASignal(t *testing.T) {
 	require.Equal(t, exitDifferent, got.code)
 	require.Contains(t, got.stdout, "error    b.md (delete the document (old version): not done, because the run ended early; ")
 	require.Equal(t, 1, strings.Count(got.stdout, "X-Document-Incarnation"), "only the deletion that was on its way")
+}
+
+// Only a change of the service helps, and the other deletions do not need it.
+func TestApplyDoesNotWaitForAStoreThatIsNotConfigured(t *testing.T) {
+	dir := preparedFolder(t)
+	var s service
+	for _, file := range []string{"a.md", "b.md"} {
+		writeFile(t, dir, file, "new "+file)
+		s.store(testFolder, file, "new "+file)
+	}
+	refusedID := s.store(testFolder, "a.md", "old a.md")
+	s.store(testFolder, "b.md", "old b.md")
+	s.before = refuse(http.MethodDelete, "/documents/"+refusedID, http.StatusServiceUnavailable, `{"error":"storage","message":"file storage is not configured"}`)
+	got := s.run(t, "apply", dir)
+	require.Equal(t, exitDifferent, got.code)
+	require.Contains(t, got.stdout, "error    a.md (delete the document (old version): waiting does not help: 503 storage: file storage is not configured; ")
+	require.Contains(t, got.stdout, "delete   b.md (old version; ")
+	require.Len(t, s.writes(), 2)
+}
+
+// For an upload, the same answer means a store that does not answer at the moment.
+func TestApplyWaitsForTheStoreOfAnUpload(t *testing.T) {
+	dir := preparedFolder(t)
+	writeFile(t, dir, "a.md", "one")
+	var s service
+	s.before = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		s.before = nil
+		return refuse(http.MethodPost, "/", http.StatusServiceUnavailable, `{"error":"storage","message":"source file storage is unavailable"}`)(w, r)
+	}
+	got := s.run(t, "apply", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout)
+	require.Equal(t, []string{"a.md=one"}, s.paths())
 }
