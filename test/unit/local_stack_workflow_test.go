@@ -1,0 +1,111 @@
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const localStackScript = ".github/scripts/local-stack-check.sh"
+
+// The guide changes with every release, so the workflow compares its commands
+// first and runs the check only when one of them changed.
+func TestLocalStackWorkflowRunsOnlyForTheFilesOfTheStack(t *testing.T) {
+	workflow := readWorkflowFile(t, "local-stack.yml")
+	on, ok := workflow["on"].(map[string]any)
+	require.True(t, ok, "expected on to be a mapping")
+	require.Len(t, on, 2, "the workflow runs on a pull request and by hand, nothing else, no schedule")
+	require.Contains(t, on, "workflow_dispatch")
+	pull, ok := on["pull_request"].(map[string]any)
+	require.True(t, ok)
+	require.ElementsMatch(t, []any{
+		"docker-compose.local.yml",
+		localStackScript,
+		".github/workflows/local-stack.yml",
+		"docs/deployment.md",
+	}, pull["paths"])
+	steps := workflowSteps(t, workflowJob(t, workflow, "check"))
+	require.Equal(t, "steps.commands.outputs.run == 'true'", steps[len(steps)-1]["if"])
+}
+
+func TestLocalStackWorkflowHasTheSmallestRights(t *testing.T) {
+	text := workflowText(t, "local-stack.yml")
+	workflow := readWorkflowFile(t, "local-stack.yml")
+	require.Equal(t, map[string]any{"contents": "read"}, workflow["permissions"])
+	job := workflowJob(t, workflow, "check")
+	require.Nil(t, job["permissions"])
+	timeout, ok := job["timeout-minutes"].(int)
+	require.True(t, ok, "the job needs a time limit")
+	require.LessOrEqual(t, timeout, 60)
+	require.NotContains(t, text, "actions/cache")
+	require.NotContains(t, text, "cache-from")
+	require.NotContains(t, text, "secrets.")
+	pinned := regexp.MustCompile(`uses: [\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+`)
+	for _, step := range workflowSteps(t, job) {
+		if uses, ok := step["uses"].(string); ok {
+			require.Regexp(t, pinned, "uses: "+uses+" # v0.0.0", "pin %s to a commit", uses)
+		}
+	}
+	checkout := stepUsing(t, workflowSteps(t, job), "actions/checkout")
+	require.Equal(t, map[string]any{"persist-credentials": false, "fetch-depth": 2}, checkout["with"])
+	require.Contains(t, text, "run: "+localStackScript)
+}
+
+// The script takes its commands from the guide, so the guide is the test and
+// the script holds no copy that can differ from it.
+func TestLocalStackScriptTakesItsCommandsFromTheGuide(t *testing.T) {
+	path := filepath.Join("..", "..", filepath.FromSlash(localStackScript))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&0o111, "the script must be executable")
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed path in the repository
+	require.NoError(t, err)
+	script := string(data)
+	require.Contains(t, script, "set -euo pipefail")
+	for _, copied := range []string{"include_citations", `"doc_type"`, "qwen3", "X-Service-Token"} {
+		require.NotContains(t, script, copied, "the script must read this from the guide")
+	}
+
+	if _, err = exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not available")
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", path, "--list").CombinedOutput() // #nosec G204 -- script of the repository
+	require.NoError(t, err, string(out))
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	require.GreaterOrEqual(t, len(lines), 5)
+	require.LessOrEqual(t, len(lines), 6, "the guide promises at most 6 commands to the first answer")
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{".env.local", "--profile models up", "/ingest", "/documents", "/query", "include_citations"} {
+		require.Contains(t, joined, want)
+	}
+}
+
+// Ollama listens on every address when OLLAMA_HOST names only a port, so the
+// command of the guide must not start it without the bridge address.
+func TestGuideStartsOllamaOnTheHostOnlyWithAnAddress(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not available")
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", filepath.Join("..", "..", filepath.FromSlash(localStackScript)), "--commands").CombinedOutput() // #nosec G204 -- script of the repository
+	require.NoError(t, err, string(out))
+	serve := regexp.MustCompile(`(?m)^OLLAMA_HOST=.* ollama serve$`).FindString(string(out))
+	require.NotEmpty(t, serve)
+	stub := `ollama() { echo "started on $OLLAMA_HOST"; }; `
+	out, err = exec.CommandContext(t.Context(), "bash", "-c", stub+"BRIDGE=172.17.0.1; "+serve).CombinedOutput() // #nosec G204 -- command of the guide with a stub
+	require.NoError(t, err, string(out))
+	require.Contains(t, string(out), "started on 172.17.0.1:11434")
+	out, err = exec.CommandContext(t.Context(), "bash", "-c", stub+"BRIDGE=; "+serve).CombinedOutput() // #nosec G204 -- command of the guide with a stub
+	require.Error(t, err)
+	require.NotContains(t, string(out), "started")
+}
+
+func TestDevelopmentGuideListsTheLocalStackWorkflow(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "development.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(guide), "[Local stack](../.github/workflows/local-stack.yml)")
+}
