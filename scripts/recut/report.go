@@ -39,6 +39,19 @@ type report struct {
 	EmbeddingCalls  int64 `json:"embedding_calls"`
 	EstimatedTokens int64 `json:"estimated_tokens"`
 
+	// Untagged counts the documents that need a new cut and whose vectors in Pinecone carry no attempt or revision.
+	Untagged          int      `json:"untagged"`
+	UntaggedDocuments []string `json:"untagged_documents,omitempty"`
+	// Finished counts the documents of an interrupted run whose vectors without use were removed, or without -apply
+	// would be.
+	Finished int `json:"finished"`
+	// Unfinished counts the documents of this run that still have vectors without use in the index.
+	Unfinished int `json:"unfinished"`
+	// Busy counts the documents that another command exchanges, or one that was killed a moment ago.
+	Busy int `json:"busy"`
+	// notShown counts the documents in Failed whose new vectors the index did not show in time.
+	notShown int
+
 	NotCompleted int              `json:"not_completed"`
 	Failed       []failedDocument `json:"failed,omitempty"`
 
@@ -60,6 +73,7 @@ const (
 	stoppedTime      = "time limit"
 	stoppedSignal    = "interrupted"
 	stoppedError     = "error"
+	stoppedIndex     = "the index does not show new vectors in time"
 )
 
 // replacedShare is the part of replaced vectors in the index above which a new
@@ -68,23 +82,36 @@ const replacedShare = 0.1
 
 // finish sets the fields that follow from the others.
 func (r *report) finish(opts options) {
-	r.Complete = r.Stopped == "" && opts.After == "" && r.Changed == 0 && len(r.Failed) == 0 && (r.Applied || r.Cut+r.Renumbered == 0)
+	r.Complete = r.Stopped == "" && opts.After == "" && r.Changed+r.Untagged+r.Unfinished+r.Busy == 0 && len(r.Failed) == 0 && (r.Applied || r.Cut+r.Renumbered+r.Finished == 0)
 	switch {
 	case r.Stopped == stoppedFrozen:
 		r.NextStep = "finish the change of the vector index or thaw the writers, then " + r.again()
+	case r.Stopped == stoppedIndex:
+		r.NextStep = "raise INDEX_VISIBILITY_TIMEOUT for the command or wait until the index has less to do, then " + r.again()
 	case r.Stopped != "":
 		r.NextStep = r.again()
-	case !r.Applied && r.Cut+r.Renumbered > 0:
+	case !r.Applied && r.Cut+r.Renumbered+r.Finished > 0:
 		r.NextStep = fmt.Sprintf("add -apply -size %d -overlap %d", r.Settings.Size, r.Settings.Overlap)
 		if r.EmbeddingCalls > 0 {
 			r.NextStep += fmt.Sprintf(" -max-embed-calls with at least %d", r.EmbeddingCalls)
 		}
+	case r.Busy+r.Unfinished > 0:
+		r.NextStep = "wait until no other run works and PINECONE_TIMEOUT and 30 seconds have passed, then run the command again without -after"
+	case r.notShown > 0:
+		r.NextStep = "raise INDEX_VISIBILITY_TIMEOUT for the command or wait until the index has less to do, then run the command again without -after"
 	case len(r.Failed) > 0:
 		r.NextStep = "the listed documents keep their earlier chunks; upload them again if they need the new ones"
-	case !r.Complete && r.Applied:
+	case r.Applied && (opts.After != "" || r.Changed > 0):
 		r.NextStep = "run the command without -apply and -after to see whether a document is left"
 	case r.TextOutdated > 0:
 		r.NextStep = fmt.Sprintf("upload the %d documents in text_outdated again; GET /documents?outdated_extraction=true lists them", r.TextOutdated)
+	}
+	if r.Untagged > 0 && r.Stopped == "" {
+		advice := "activate checkpointed deletion if it is not active, upload the documents in untagged_documents again under new IDs, and then delete the listed ones"
+		if r.NextStep != "" {
+			advice = r.NextStep + "; " + advice
+		}
+		r.NextStep = advice
 	}
 }
 

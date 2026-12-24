@@ -128,7 +128,7 @@ func storedRows(ctx context.Context, t *testing.T, pg *pgstore.Client, id string
 func runCommand(ctx context.Context, t *testing.T, cfg *config.Config, pg *pgstore.Client, opts options) (report, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := execute(ctx, cfg, pg, opts, connectText, &out)
+	err := execute(ctx, cfg, pg, opts, providers{embedder: connectText}, &out)
 	var rep report
 	if out.Len() > 0 {
 		require.NoError(t, json.Unmarshal(out.Bytes(), &rep), out.String())
@@ -329,11 +329,11 @@ func TestCommandWithAnotherEmbeddingModel(t *testing.T) {
 			return vector, err
 		}), nil
 	}
-	err := execute(ctx, cfg, pg, recutOptions(cfg), connect, &bytes.Buffer{})
+	err := execute(ctx, cfg, pg, recutOptions(cfg), providers{embedder: connect}, &bytes.Buffer{})
 	require.ErrorContains(t, err, "another embedding model wrote the stored vectors")
 	_, after := storedRows(ctx, t, pg, u.id)
 	require.Equal(t, before, after)
-	require.NoError(t, execute(ctx, cfg, pg, recutOptions(cfg), connectText, &bytes.Buffer{}))
+	require.NoError(t, execute(ctx, cfg, pg, recutOptions(cfg), providers{embedder: connectText}, &bytes.Buffer{}))
 }
 
 // TestCommandWithTheServingLogin uses only the documented rights of a restricted
