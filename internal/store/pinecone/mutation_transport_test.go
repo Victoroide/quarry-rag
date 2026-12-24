@@ -99,7 +99,8 @@ func newGRPCWriteFixture(t *testing.T, options ...grpc.DialOption) *grpcWriteFix
 	t.Cleanup(control.Close)
 	pc, err := pinecone.NewClient(pinecone.NewClientParams{ApiKey: "fixture", Host: control.URL, RestClient: control.Client()})
 	require.NoError(t, err)
-	options = append(options, grpc.WithConnectParams(grpc.ConnectParams{
+	// The options of the caller come last, so that they replace these.
+	options = append([]grpc.DialOption{grpc.WithConnectParams(grpc.ConnectParams{
 		Backoff:           backoff.Config{BaseDelay: 5 * time.Millisecond, Multiplier: 1, MaxDelay: 10 * time.Millisecond},
 		MinConnectTimeout: time.Second,
 	}), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
@@ -108,7 +109,7 @@ func newGRPCWriteFixture(t *testing.T, options ...grpc.DialOption) *grpcWriteFix
 			return nil, errors.New("connection refused before any stream")
 		}
 		return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
-	}))
+	})}, options...)
 	client, err := newPineconeClient(t.Context(), &config.Config{
 		PineconeIndexName: "fixture", IndexVisibilityMode: "sample", PineconeTimeout: 5 * time.Second,
 		PineconeMaxAttempts: 2, PineconeUpsertBatchSize: 10, EmbeddingDimensions: 2,
