@@ -19,7 +19,7 @@ import (
 
 const image = "postgres:16.13-alpine3.23"
 
-const vectorImage = "pgvector/pgvector:0.8.7-pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f"
+const vectorImage = "pgvector/pgvector:1.0.0-pg16-bookworm@sha256:074426f828739ebf16d1f67451d784117337662be1b699f255346cfbfbb7f281"
 
 // server describes one kind of database server a fixture can live on.
 type server struct {

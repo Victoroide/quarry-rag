@@ -691,7 +691,7 @@ Confirm `TestSmoke_PreexistingDocumentRemainsRetrievable` passes without skippin
 
 ### PostgreSQL Vectors
 
-Install pgvector 0.8 or later (for example `pgvector/pgvector:0.8.7-pg16` or your PostgreSQL major version's package); the offline quick start's stock PostgreSQL image lacks pgvector. Follow [database roles](grant-catalog.md#database-roles) for data-only serving logins, or [vector schema initialization](architecture.md#postgresql-vector-schema) if startup initializes pgvector.
+Install pgvector 0.8 or later (for example `pgvector/pgvector:1.0.0-pg16-bookworm` or your PostgreSQL major version's package); the offline quick start's stock PostgreSQL image lacks pgvector. Quarry is tested with pgvector 0.8.7 and 1.0.0 on PostgreSQL 16, and with 1.0.0 on PostgreSQL 18. pgvector 1.0 no longer supports PostgreSQL 14, so on PostgreSQL 14 stay on 0.8.7. See [Choose the pgvector image](#choose-the-pgvector-image) before you replace the image of an existing volume. Follow [database roles](grant-catalog.md#database-roles) for data-only serving logins, or [vector schema initialization](architecture.md#postgresql-vector-schema) if startup initializes pgvector.
 
 When [`PGVECTOR_EXACT_SCOPE_MAX`](configuration.md#environment-variables) is `0`, startup skips the exact-scope composite indexes; when enabled, startup validates both and builds missing ones concurrently. On a populated database, prebuild them before enabling exact search so the builds can finish outside the 30-second startup deadline. Check both names in the schema owning `chunk_vectors` using the application's search path and a superuser or role with effective `pg_read_all_stats`:
 
@@ -725,6 +725,44 @@ CREATE INDEX CONCURRENTLY idx_chunk_vectors_doc_type_document_id ON public.chunk
 ```
 
 Resolve any name conflict or incompatible definition before enabling exact search. Wait if `building` is true; if null, have a privileged operator repeat the check. Before recovering an interrupted build, confirm it belongs to `chunk_vectors`, matches the intended definition and has `valid = false`, `live = true` and `building = false`; the table owner then runs `DROP INDEX CONCURRENTLY` on the schema-qualified index, runs the create statement separately, and repeats the catalog check before enabling exact search.
+
+#### Choose the pgvector image
+
+The `pgvector/pgvector` images of 0.8 and the images of 1.0 whose tag ends in `-bookworm` are built on Debian 12. The other 1.0 images, such as `1.0.0-pg16`, are built on Debian 13, which has a newer C library. PostgreSQL sorts text with that library. A new volume can use either.
+
+An existing volume should keep a `-bookworm` image. It then needs no step by hand: the extension in the database stays at its old version, which works with the new image. `ALTER EXTENSION vector UPDATE` is optional.
+
+With an image on Debian 13 PostgreSQL cannot tell whether text still sorts as it did when the indexes of an existing volume were built. If the order has changed, an index on text can miss rows, and a unique index can accept the same key twice. PostgreSQL warns until you have rebuilt these indexes and recorded the new version. `psql` prints the warning:
+
+```text
+WARNING:  database "rag" has a collation version mismatch
+DETAIL:  The database was created using collation version 2.36, but the operating system provides version 2.41.
+```
+
+Without `psql`, compare the two versions of each database; they differ while the warning lasts:
+
+```sql
+SELECT datname, datcollversion, pg_database_collation_actual_version(oid) FROM pg_database;
+```
+
+Stop every Quarry process before you change the image, and start them after these steps. Connect with `psql` as the owner of the database, and rebuild the indexes on text:
+
+```sql
+SELECT format('REINDEX INDEX %s', indexrelid::regclass) FROM pg_index
+WHERE 'pg_catalog."default"'::regcollation = ANY(indcollation) \gexec
+```
+
+This leaves out the vector indexes, which do not sort text. `REINDEX DATABASE` would rebuild them too, which can take minutes for 100,000 chunks and needs room for a second copy of each index.
+
+If every statement succeeded, record the new version. Replace `rag` with the name of your database:
+
+```sql
+ALTER DATABASE rag REFRESH COLLATION VERSION;
+```
+
+The warning is gone for the next connection. Each other database of the server, `postgres` among them, keeps its own warning until it is refreshed too. To go back to an image on Debian 12, repeat these steps with that image.
+
+pgvector 1.0 turns on iterative index scans for HNSW by default. Quarry sets the scan mode in every statement that uses the index, so the new default does not change its results.
 
 ### Changing Models or Vector Stores
 

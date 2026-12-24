@@ -978,7 +978,7 @@ func requireVectorLayoutInsertBounds(t *testing.T, c *Client, table, doc string)
 }
 
 func TestVectorOpenValidatesLayoutConstraintsPostgres18(t *testing.T) {
-	const image = "pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782"
+	const image = "pgvector/pgvector:1.0.0-pg18-bookworm@sha256:a4ef0e037c156e06c65a59e5633ef42cb70bf7c4008a48b2d36ebad76aa34784"
 	c := migrationTestClient(t, pgtest.StartIsolated(t, testcontainers.WithImage(image)))
 	require.NoError(t, c.RunMigrations(t.Context()))
 	var version int
