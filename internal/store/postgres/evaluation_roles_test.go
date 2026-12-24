@@ -212,16 +212,15 @@ func TestPublishedServingRolesAreCleanedUpBetweenFixtures(t *testing.T) {
 func TestClaimBeforeFixtureMigration(t *testing.T) {
 	c := jobsDatabase(t)
 	ctx := t.Context()
-	// A binary that starts before the fixture migrations finds neither the
+	first, second := jobsAccept(t, c, "claimed without a reservation table"), jobsAccept(t, c, "claimed by an unbound worker")
+	// A worker that starts before the fixture migrations finds neither the
 	// reservation table nor its predicates.
 	_, err := c.Pool.Exec(ctx, `DROP FUNCTION evaluation_fixture_claimable(uuid, text); DROP FUNCTION evaluation_fixture_reserved(uuid); DROP TABLE evaluation_fixtures`)
 	require.NoError(t, err)
-	first := jobsAccept(t, c, "claimed without a reservation table")
 	job, err := c.ClaimJobForFixtureStore(ctx, "worker", time.Minute, 3, "postgres")
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.Equal(t, first, job.Document.ID)
-	second := jobsAccept(t, c, "claimed by an unbound worker")
 	job, err = c.ClaimJob(ctx, "legacy-worker", time.Minute, 3)
 	require.NoError(t, err)
 	require.NotNil(t, job)

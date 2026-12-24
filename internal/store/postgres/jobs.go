@@ -188,12 +188,7 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 			id = string(req.Document.ID)
 		}
 	} else if !owned && req.ContentDedup == domain.ContentDedupCollection {
-		if req.PDF != nil || existingPDFOnly {
-			id, state, err = findSharedPDF(ctx, tx, req)
-		} else {
-			err = tx.QueryRow(ctx, `SELECT d.id::text,d.status FROM document_fingerprints f JOIN documents d ON d.id=f.document_id
-				WHERE f.fingerprint=$1 AND d.status<>'deleting' FOR UPDATE OF d`, req.Fingerprint).Scan(&id, &state)
-		}
+		id, state, err = findSharedDocument(ctx, tx, req, existingPDFOnly)
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return result, err
@@ -209,11 +204,17 @@ func (c *Client) acceptDocument(ctx context.Context, req domain.AcceptRequest, e
 		}
 		if ending {
 			// The caller named no ID, and shared content must not match a document
-			// that is going away.
-			if _, err = tx.Exec(ctx, `DELETE FROM document_fingerprints WHERE document_id=$1`, id); err != nil {
+			// that is going away. Another copy can take its place.
+			going := id
+			id, state, err = findStoredCopy(ctx, tx, req, existingPDFOnly)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Only now, because the search can wait for a copy that is being completed. That completion
+				// writes the entry too, and it would wait for the end of this deletion.
+				_, err = tx.Exec(ctx, `DELETE FROM document_fingerprints WHERE document_id=$1`, going)
+			}
+			if err != nil {
 				return result, err
 			}
-			id, state = "", ""
 		}
 	}
 	if existingPDFOnly && id == "" {
