@@ -2,7 +2,6 @@ package tracing
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/llm"
@@ -111,11 +110,7 @@ func (c *converser) call(ctx context.Context, model, system string, messages []b
 	defer span.End()
 	capture := span.IsRecording() && ContentCapture(ctx)
 	if capture {
-		index := 0
-		if system != "" {
-			span.SetAttributes(attribute.String("gen_ai.prompt.0.role", "system"), attribute.String("gen_ai.prompt.0.content", system))
-			index++
-		}
+		chat := make([]chatMessage, 0, len(messages))
 		for _, message := range messages {
 			var text strings.Builder
 			for _, block := range message.Content {
@@ -123,10 +118,9 @@ func (c *converser) call(ctx context.Context, model, system string, messages []b
 					text.WriteString(value)
 				}
 			}
-			prefix := fmt.Sprintf("gen_ai.prompt.%d.", index)
-			span.SetAttributes(attribute.String(prefix+"role", string(message.Role)), attribute.String(prefix+"content", text.String()))
-			index++
+			chat = append(chat, chatMessage{string(message.Role), text.String()})
 		}
+		span.SetAttributes(promptAttributes(system, chat)...)
 	}
 	output, err := call(ctx)
 	RecordError(ctx, span, err)
@@ -137,7 +131,7 @@ func (c *converser) call(ctx context.Context, model, system string, messages []b
 			span.SetAttributes(attribute.Int64("gen_ai.usage.input_tokens", input), attribute.Int64("gen_ai.usage.prompt_tokens", input), attribute.Int64("gen_ai.usage.output_tokens", completion), attribute.Int64("gen_ai.usage.completion_tokens", completion))
 		}
 		if capture {
-			span.SetAttributes(attribute.String("gen_ai.completion.0.role", "assistant"), attribute.String("gen_ai.completion.0.content", llm.ExtractText(output)))
+			span.SetAttributes(completionAttributes(llm.ExtractText(output))...)
 		}
 	}
 	return output, err

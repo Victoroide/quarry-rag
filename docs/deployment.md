@@ -22,6 +22,43 @@ Content capture sends prompts, questions, document excerpts, embedding inputs an
 
 Control export volume with the configured sampler: parent-based sampling follows incoming W3C trace context, and ratio sampling reduces new traces. Because LangSmith discards spans whose parent it never receives, a request continuing an incoming trace exports to LangSmith as a root span in the same trace; generic OTLP keeps the caller's parent. Spans carry request IDs as attributes. Ingestion acceptance and background processing create separate traces correlated by `document_id`. Health probes and unparented database polling create no traces. Pending spans flush at the end of [graceful shutdown](architecture.md#graceful-shutdown-sequence).
 
+### Langfuse
+
+Langfuse, self-hosted in version 4 or hosted, reads the generic OTLP/HTTP export, so the service needs no library of Langfuse. This setup was run against a self-hosted Langfuse 4.105.0. Create a project in Langfuse, then take its secret API key from the API key settings and its project ID from the general settings. In `.env.local` of the [local stack](#local-compose-stack):
+
+```sh
+QUARRY_OTEL_TRACES_EXPORTER=otlp
+QUARRY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+QUARRY_OTEL_EXPORTER_OTLP_ENDPOINT=<Langfuse address>/api/public/otel
+QUARRY_OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<secret key>,langfuse-project-id=<project ID>,x-langfuse-ingestion-version=4
+```
+
+Outside the local stack, use the same settings without the `QUARRY_` prefix. The service appends the trace path to the address. The `%20` is the space of the header value, which these settings percent-encode.
+
+The last header makes spans appear at once; without it Langfuse documents a delay of up to 10 minutes. A service in a container reaches a Langfuse on the same host through the host's name for containers, as it reaches [the model server](#local-model-server).
+
+Each question is one trace named after its route, `POST /query`, with about 25 spans, most of them database statements. What appears:
+
+| In Langfuse | What the service sends | Appears |
+| --- | --- | --- |
+| Steps of a question | One span per stage (`query.routing`, `query.retrieval`, `query.synthesis`) with its own start and end | Yes, as a tree under the route span |
+| Model | `gen_ai.request.model` of each model call | Yes: `chat` spans are generations and `embeddings` spans are embeddings |
+| Tokens | The input and output tokens the provider reports | Yes, with a total, when the provider reports them |
+| Cost | Nothing: the service does not know prices | Only for a model name that Langfuse has a price for; add a model definition for any other |
+| Times | Start and end of every span | Yes |
+| Failure | Span status Error and the error text, on the failed call and its stage; on the route span for a status of 500 or higher | Yes, level `ERROR` |
+| Uploads | A separate `ingest.job` trace per document, with a span for each stage | Yes, as its own trace |
+| Question and answer | Only with content capture on | Not with the default settings |
+| User and session | Nothing: the service has no end-user identifier | No |
+
+Everything else the service records, such as the `quarry.*` attributes, shows under the metadata of each span and cannot be used as a filter. The route span has no input and output, so the trace list shows none; the text is on the spans that handle it. A streamed answer that fails after it began has status 200, so its route span shows no error. A request that continues a trace of its caller keeps the caller's span as its parent, and Langfuse then shows the route span without a root above it.
+
+What leaves the process with the default settings: route names, model names, token counts, finish reasons, request IDs, document IDs, the statements of PostgreSQL queries without their values, the length and a short digest of each question, and the text of an error. No question, excerpt, prompt, embedding input or answer is sent. An error text can name a host or an uploaded file. It leaves out the message of an AWS service and the details of a file that cannot be read, because both can quote content.
+
+[`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`](configuration.md#tracing) adds them. The model span then shows the prompt and the answer, `query.synthesis` the question and the answer, and the `embeddings` span its text. The excerpts are in the metadata of `query.retrieval`.
+
+A model span carries the text in the older indexed attributes and in `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions`, which is about twice its size; Langfuse shows the older form. The setting stays off in grants mode, which also leaves out identifiers and reduces errors to a fixed text.
+
 ## Container Image
 
 The [Dockerfile](../Dockerfile) builds a minimal, non-root Alpine Linux runtime image.
