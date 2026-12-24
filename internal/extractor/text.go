@@ -39,8 +39,28 @@ func (e *textExtractor) Extract(ctx context.Context, r io.Reader) (string, error
 // file ends in; the first of that and ErrContentTooLarge in the file is reported. A
 // source error, including a source longer than sourceLimit, is reported before both.
 func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int) (string, error) {
+	return textDecoder{limit: contentLimit, legacy: textEncodingOf(ctx).legacy}.read(ctx, r, sourceLimit)
+}
+
+// textDecoder keeps the text between the first and the last character that is
+// not white space, or with spaces all of it. Its state carries sequences that span two reads.
+type textDecoder struct {
+	spaces   bool             // white space at both ends and NUL are kept
+	order    binary.ByteOrder // nil for UTF-8 and windows-1252
+	legacy   bool             // windows-1252
+	out      []byte
+	limit    int
+	end      int   // length of out up to its last character that is not white space
+	high     rune  // high surrogate that waits for its low surrogate, or 0
+	offset   int64 // bytes of the source before the bytes that decode gets
+	full     bool  // white space past the limit was left out
+	tooLarge bool
+	err      *InvalidTextError
+}
+
+// read decodes one source. decodeText describes the errors.
+func (d textDecoder) read(ctx context.Context, r io.Reader, sourceLimit int) (string, error) {
 	src := &io.LimitedReader{R: contextReader{ctx: ctx, reader: r}, N: int64(sourceLimit) + 1}
-	d := textDecoder{limit: contentLimit, legacy: textEncodingOf(ctx).legacy}
 	buf := make([]byte, textBufferBytes)
 	pending := 0 // bytes at the start of buf that are not decoded yet
 	marked, eof := false, false
@@ -83,21 +103,6 @@ func decodeText(ctx context.Context, r io.Reader, contentLimit, sourceLimit int)
 		return "", fmt.Errorf("extractor: text: %w", ErrNoText)
 	}
 	return string(d.out[:d.end]), nil
-}
-
-// textDecoder keeps the text between the first and the last character that is
-// not white space. Its state carries sequences that span two reads.
-type textDecoder struct {
-	order    binary.ByteOrder // nil for UTF-8 and windows-1252
-	legacy   bool             // windows-1252
-	out      []byte
-	limit    int
-	end      int   // length of out up to its last character that is not white space
-	high     rune  // high surrogate that waits for its low surrogate, or 0
-	offset   int64 // bytes of the source before the bytes that decode gets
-	full     bool  // white space past the limit was left out
-	tooLarge bool
-	err      *InvalidTextError
 }
 
 // readMark selects the encoding and returns the length of the byte order mark.
@@ -148,7 +153,7 @@ func (d *textDecoder) decodeUTF8(p []byte, eof bool) int {
 	for i < len(p) && !d.tooLarge && d.err == nil {
 		if c := p[i]; c < utf8.RuneSelf {
 			i++
-			if isASCIISpace(c) && (len(d.out) == 0 || d.full) {
+			if !d.spaces && isASCIISpace(c) && (len(d.out) == 0 || d.full) {
 				for i < len(p) && isASCIISpace(p[i]) {
 					i++
 				}
@@ -204,12 +209,13 @@ func (d *textDecoder) decodeUTF16(p []byte, eof bool) int {
 	return i
 }
 
-// add appends r unless it is NUL or leading white space. White space past the
+// add appends r unless it is leading white space or NUL, which only a table keeps, because its
+// reader refuses it: a cell without it can be another value. White space past the
 // limit is left out because it may be trailing; any later character then proves
 // that the text does not fit.
 func (d *textDecoder) add(r rune) {
-	space := unicode.IsSpace(r)
-	if r == 0 || space && len(d.out) == 0 {
+	space := !d.spaces && unicode.IsSpace(r)
+	if r == 0 && !d.spaces || space && len(d.out) == 0 {
 		return
 	}
 	if d.full || len(d.out)+utf8.RuneLen(r) > d.limit {

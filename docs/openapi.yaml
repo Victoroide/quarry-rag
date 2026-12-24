@@ -999,14 +999,14 @@ components:
         - required: [document_id, collection]
     MultipartIngestRequest:
       type: object
-      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction) and [PowerPoint files](api.md#powerpoint-files).'
+      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files) and [CSV and TSV files](api.md#csv-and-tsv-files).'
       additionalProperties: true
       required: [file]
       properties:
         file:
           type: string
           format: binary
-          description: 'A PDF, DOCX, DOC or PPTX file, an HTML page (`.html`, `.htm`), or text (`.txt`, `.md`, `.markdown`) in UTF-8 or UTF-16 with a byte order mark. See [HTML pages](api.md#html-pages).'
+          description: 'A PDF, DOCX, DOC or PPTX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark. See [HTML pages](api.md#html-pages) and [CSV and TSV files](api.md#csv-and-tsv-files).'
         document_id:
           type: string
         doc_type:

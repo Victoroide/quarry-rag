@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"sync"
@@ -193,4 +194,32 @@ func TestChunkStageUsesLayoutSectionsWhenPresent(t *testing.T) {
 	require.Equal(t, []int{1}, ic.Chunks[0].Metadata["pages"])
 	require.Equal(t, []string{"p1-t1"}, ic.Chunks[0].Metadata["table_ids"])
 	require.Equal(t, []string{"p1-t1-r1"}, ic.Chunks[0].Metadata["row_ids"])
+}
+
+// A table is cut between its rows, with the names of its columns in every chunk. The same text
+// of another type is cut as before.
+func TestChunkStageCutsTablesBetweenRows(t *testing.T) {
+	rows := [][]string{{"Article", "Net price"}}
+	for i := range 60 {
+		rows = append(rows, []string{fmt.Sprintf("Valve %d", i), fmt.Sprintf("%d,50", i)})
+	}
+	ic := NewIngestContext("table", domain.FormatTable(rows), nil)
+	ic.FileType = new("csv")
+	require.NoError(t, NewChunkStage(chunker.NewChunker(64, 8)).WithSourceLineBoundaries(true).Run(t.Context(), ic))
+	require.Greater(t, len(ic.Chunks), 2)
+	found := 0
+	for _, chunk := range ic.Chunks {
+		require.Contains(t, chunk.Text, "Net price")
+		for _, line := range strings.Split(chunk.Text, "\n") {
+			if strings.Contains(line, "Valve") {
+				require.Contains(t, line, ",50")
+				found++
+			}
+		}
+	}
+	require.Equal(t, 60, found)
+	tables := ic.Chunks
+	ic.FileType = new("text")
+	require.NoError(t, NewChunkStage(chunker.NewChunker(64, 8)).Run(t.Context(), ic))
+	require.NotEqual(t, tables[0].Text, ic.Chunks[0].Text)
 }

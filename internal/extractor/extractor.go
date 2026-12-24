@@ -19,6 +19,7 @@ const (
 	FileTypeDOCX FileType = "docx"
 	FileTypeDOC  FileType = "doc"
 	FileTypePPTX FileType = "pptx"
+	FileTypeCSV  FileType = "csv" // A table with any separator, also a .tsv file.
 )
 
 // Extractor reads a file and returns its text content.
@@ -40,6 +41,8 @@ func DetectFileType(filename string) (FileType, error) {
 		return FileTypeDOC, nil
 	case ".pptx":
 		return FileTypePPTX, nil
+	case ".csv", ".tsv":
+		return FileTypeCSV, nil
 	default:
 		return "", fmt.Errorf("extractor: unsupported file extension %q", ext)
 	}
@@ -67,6 +70,8 @@ func NewWithStories(ft FileType, doc DOCStories, docx DOCXStories) Extractor {
 		return &docExtractor{stories: doc}
 	case FileTypePPTX:
 		return &pptxExtractor{}
+	case FileTypeCSV:
+		return &csvExtractor{}
 	case FileTypeText:
 		return &textExtractor{}
 	default:
@@ -79,6 +84,8 @@ func ContentTypeFromFileType(ft FileType) string {
 	switch ft {
 	case FileTypeText:
 		return "text/plain; charset=utf-8"
+	case FileTypeCSV:
+		return "text/csv; charset=utf-8"
 	case FileTypePDF:
 		return "application/pdf"
 	case FileTypeDOCX:

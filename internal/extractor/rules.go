@@ -1,6 +1,7 @@
 package extractor
 
 import (
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 )
@@ -31,6 +32,8 @@ var currentRules = map[FileType]Rules{
 	// release counts one that it cuts as text and stores that number, so the document
 	// then counts as outdated.
 	FileTypePPTX: {Version: 3, Text: 3},
+	// Tables start above the number of text for the same reason.
+	FileTypeCSV: {Version: 4, Text: 4},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type
@@ -52,6 +55,15 @@ func CurrentRules(ft FileType) Rules {
 func KnownType(ft FileType) bool {
 	_, ok := currentRules[ft]
 	return ok || ft == ""
+}
+
+// ReadAs returns the type whose rules hold today for a stored file. Earlier releases stored
+// tables as plain text, so a file of type text with the name of a table is behind the rules of tables.
+func ReadAs(ft FileType, fileName string) FileType {
+	if ft == FileTypeText && extensionTypes[strings.ToLower(filepath.Ext(fileName))] == FileTypeCSV {
+		return FileTypeCSV
+	}
+	return ft
 }
 
 // HasReplacedLetters reports whether a stored text can come from a file with bytes
