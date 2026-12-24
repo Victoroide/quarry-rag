@@ -145,7 +145,7 @@ While a document is being deleted, an upload can still receive its ID, unless th
 
 #### Queue admission and retries
 
-New documents and retries of failed documents each require a slot in the [persisted ingestion queue](configuration.md#environment-variables). At or above the queue limit, either request returns 503 with error category `queue` and `Retry-After: 30`. A rejected retry leaves the failed document and its stored error intact. When a slot opens, a successful retry returns 202 and requeues the same document UUID.
+New documents and retries of failed documents each require a slot in the [persisted ingestion queue](configuration.md#environment-variables). At or above the queue limit, or in grants mode the [places of a tenant](grant-catalog.md#transaction-and-completion), either request returns 503 with error category `queue` and `Retry-After: 30`. A rejected retry leaves the failed document and its stored error intact. When a slot opens, a successful retry returns 202 and requeues the same document UUID.
 
 In-flight duplicates return 202 `processing` and completed duplicates return 200 `already_ingested`, both with the existing UUID, even when the queue is full.
 
