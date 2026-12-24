@@ -56,7 +56,8 @@ const recutSelection = ` FROM documents d WHERE ` + eligibleDocument + ` AND ` +
 const outdatedWindow = 10_000
 
 // RecutDocumentIDs lists completed documents after a document ID in ascending
-// order, on request only those whose extraction version is below the current number.
+// order, on request only those whose extraction version is below the current number
+// or whose exchange in a hosted index has an open record. The latter can be current.
 func (c *Client) RecutDocumentIDs(ctx context.Context, collection *string, outdated bool, after string, limit int) ([]string, error) {
 	if outdated {
 		return c.outdatedDocumentIDs(ctx, collection, after, limit, outdatedWindow)
@@ -75,16 +76,17 @@ func (c *Client) RecutDocumentIDs(ctx context.Context, collection *string, outda
 func (c *Client) outdatedDocumentIDs(ctx context.Context, collection *string, after string, limit, window int) ([]string, error) {
 	var ids []string
 	for {
-		rows, err := c.Pool.Query(ctx, `SELECT d.id::text,d.file_type,d.extraction_version`+recutSelection, collection, after, window)
+		rows, err := c.Pool.Query(ctx, `SELECT d.id::text,d.file_type,d.extraction_version,`+c.openExchange()+recutSelection, collection, after, window)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: list outdated documents: %w", err)
 		}
 		examined := 0
 		var fileType *string
 		var version *int
-		_, err = pgx.ForEachRow(rows, []any{&after, &fileType, &version}, func() error {
+		var open bool
+		_, err = pgx.ForEachRow(rows, []any{&after, &fileType, &version, &open}, func() error {
 			examined++
-			if len(ids) < limit && belowVersion(version, c.extractionVersion(fileType)) {
+			if len(ids) < limit && (open || belowVersion(version, c.extractionVersion(fileType))) {
 				ids = append(ids, after)
 			}
 			return nil
@@ -383,10 +385,14 @@ func (c *Client) CheckExchangeRights(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("postgres: read the rights of the login: %w", err)
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("postgres: the login needs %s; use the owner of the metadata schema or the login of the servers", strings.Join(missing, ", "))
+	return missingRights(missing)
+}
+
+func missingRights(missing []string) error {
+	if len(missing) == 0 {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("postgres: the login needs %s; use the owner of the metadata schema or the login of the servers", strings.Join(missing, ", "))
 }
 
 // InactiveGenerations returns the names of the vector indexes that are being

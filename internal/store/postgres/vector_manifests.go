@@ -70,6 +70,17 @@ func (c *Client) PersistVectorManifest(ctx context.Context, j domain.Job, m doma
 	if err != nil {
 		return fmt.Errorf("postgres: verify lease for manifest: %w", err)
 	}
+	m.DocumentID, m.Incarnation = j.Document.ID, j.Incarnation
+	if err := insertVectorManifest(ctx, tx, m); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("postgres: commit vector manifest: %w", err)
+	}
+	return nil
+}
+
+func insertVectorManifest(ctx context.Context, tx pgx.Tx, m domain.VectorManifest) error {
 	chunkIDs := m.ChunkIDs
 	if chunkIDs == nil {
 		chunkIDs = []string{}
@@ -78,19 +89,16 @@ func (c *Client) PersistVectorManifest(ctx context.Context, j domain.Job, m doma
 	if vectorIDs == nil {
 		vectorIDs = []string{}
 	}
-	_, err = tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 		INSERT INTO hosted_vector_manifests (
 			revision_id, document_id, incarnation, attempt, lease_token,
 			collection, vector_namespace, id_prefix, vector_ids, chunk_ids, state
 		) VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6, $7, $8, $9, $10::uuid[], 'writing')
 		ON CONFLICT (revision_id) DO NOTHING`,
-		m.RevisionID, string(j.Document.ID), j.Incarnation, m.Attempt, m.LeaseToken,
+		m.RevisionID, string(m.DocumentID), m.Incarnation, m.Attempt, m.LeaseToken,
 		m.Collection, m.VectorNamespace, m.IDPrefix, vectorIDs, chunkIDs)
 	if err != nil {
 		return fmt.Errorf("postgres: insert vector manifest: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("postgres: commit vector manifest: %w", err)
 	}
 	return nil
 }
