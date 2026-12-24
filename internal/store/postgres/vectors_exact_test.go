@@ -851,18 +851,11 @@ func TestExactScope(t *testing.T) {
 		seedCompletedDocument(t, c, rareDoc, "report", "shared")
 		seedCompletedDocument(t, c, mediumDoc, "report", "medium")
 
-		seedTx, seedErr := c.Pool.Begin(t.Context())
-		require.NoError(t, seedErr)
-		defer func() { _ = seedTx.Rollback(context.Background()) }()
-		_, execErr := seedTx.Exec(t.Context(), `SET LOCAL statement_timeout = '2min'`)
-		require.NoError(t, execErr)
-		_, execErr = seedTx.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
-			SELECT 'dist-'||i,$1::uuid,i,'report','shared','distractor',1,('[1,'||((i%1000)*0.0001)||','||((i/1000)*0.0001)||']')::vector
-			FROM generate_series(1,25000) i`, distractorDoc)
-		require.NoError(t, execErr)
-		require.NoError(t, seedTx.Commit(t.Context()))
+		prepare(t, c, fmt.Sprintf(`INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
+			SELECT 'dist-'||i,'%s'::uuid,i,'report','shared','distractor',1,('[1,'||((i%%1000)*0.0001)||','||((i/1000)*0.0001)||']')::vector
+			FROM generate_series(1,25000) i`, distractorDoc))
 		// Place six eligible chunks farther from the query than the dense distractors.
-		_, execErr = c.Pool.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
+		_, execErr := c.Pool.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
 			SELECT 'rare-'||i,$1::uuid,i,'report','shared','rare',1,('['||(-0.8+i*0.05)||',0.3,0]')::vector
 			FROM generate_series(1,6) i`, rareDoc)
 		require.NoError(t, execErr)
@@ -2358,16 +2351,13 @@ func TestListedDocumentSearchAboveTheLimitRanksEveryChunk(t *testing.T) {
 	seedCompletedDocument(t, c, far, "report", "legal")
 	seedCompletedDocument(t, c, extra, "report", "legal")
 	seedCompletedDocument(t, c, near, "note", "")
-	_, err := c.Pool.Exec(t.Context(), `INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
- SELECT 'far-'||i, $1::uuid, i, 'report', 'legal', 'far', 1, ('[1,'||(1+i%1000)||','||(1+i/1000)||']')::vector FROM generate_series(1,$4::int) i
- UNION ALL SELECT 'extra-1', $2::uuid, 1, 'report', 'legal', 'extra', 1, '[1,0.9,0.9]'
- UNION ALL SELECT 'near-'||i, $3::uuid, i, 'note', '', 'near', 1, ('[1,'||i*0.0001||',0]')::vector FROM generate_series(1,2000) i`,
-		far, extra, near, listedExactScopeMax)
-	require.NoError(t, err)
-	_, err = c.Pool.Exec(t.Context(), `UPDATE documents SET metadata=jsonb_build_object('team', 'legal') WHERE id=ANY($1::uuid[])`, []string{far, extra})
-	require.NoError(t, err)
-	_, err = c.Pool.Exec(t.Context(), `ANALYZE chunk_vectors`)
-	require.NoError(t, err)
+	prepare(t, c, fmt.Sprintf(`INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
+ SELECT 'far-'||i, '%[1]s'::uuid, i, 'report', 'legal', 'far', 1, ('[1,'||(1+i%%1000)||','||(1+i/1000)||']')::vector FROM generate_series(1,%[4]d) i
+ UNION ALL SELECT 'extra-1', '%[2]s'::uuid, 1, 'report', 'legal', 'extra', 1, '[1,0.9,0.9]'
+ UNION ALL SELECT 'near-'||i, '%[3]s'::uuid, i, 'note', '', 'near', 1, ('[1,'||i*0.0001||',0]')::vector FROM generate_series(1,2000) i`,
+		far, extra, near, listedExactScopeMax),
+		fmt.Sprintf(`UPDATE documents SET metadata=jsonb_build_object('team', 'legal') WHERE id IN ('%s','%s')`, far, extra),
+		`ANALYZE chunk_vectors`)
 	query := []float32{1, 0, 0}
 	var want []string
 	rows, err := c.Pool.Query(t.Context(), `SELECT chunk_id FROM (SELECT chunk_id, (embedding <=> '[1,0,0]')+0 AS distance FROM chunk_vectors WHERE document_id<>$1) s ORDER BY distance, chunk_id LIMIT 20`, near)
@@ -2533,6 +2523,8 @@ func TestSearchFindsTheNearestChunksOfEverySubject(t *testing.T) {
 	tx, err := c.Pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = tx.Exec(t.Context(), `SET LOCAL statement_timeout = 0`) // See prepare.
+	require.NoError(t, err)
 	_, err = tx.Exec(t.Context(), `CREATE TEMP TABLE seed(chunk_id text, document_id text, chunk_index int, embedding text) ON COMMIT DROP`)
 	require.NoError(t, err)
 	_, err = tx.CopyFrom(t.Context(), pgx.Identifier{"seed"}, []string{"chunk_id", "document_id", "chunk_index", "embedding"}, pgx.CopyFromRows(rows))
@@ -2567,8 +2559,7 @@ func TestSearchFindsTheNearestChunksOfEverySubject(t *testing.T) {
 	var throughIndex, compared []float32 // questions of the last build
 	for build := range builds {
 		if build > 0 {
-			_, err = c.Pool.Exec(t.Context(), `REINDEX INDEX idx_chunk_vectors_embedding`)
-			require.NoError(t, err)
+			prepare(t, c, `REINDEX INDEX idx_chunk_vectors_embedding`)
 		}
 		throughIndex, compared = nil, nil
 		for about, list := range questions {
