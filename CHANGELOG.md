@@ -4,6 +4,25 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-26
+
+### Added
+
+- Excel workbooks (`.xlsx`) are read as [tables](docs/api.md#excel-workbooks), over HTTP, with `quarry-folder` and with `quarry_ingest_file`. Rows are cut as in CSV files, behind a chunk with the sheet name and the title. Charts, pictures, comments and hidden sheets are not read, but hidden rows and columns are. `hidden` in the answer counts hidden sheets, rows and columns. A formula counts with its stored result; a file where one is missing or out of date is refused, with sheet and row.
+- `quarry-folder export` writes an Excel workbook without its original file as an `.xlsx` file again, under its true name, and `import` stores it with the same tables. A workbook that would not be read as the same tables is copied as text, and a line says why.
+
+### Changed
+
+- The model now reads up to 4,000 tokens of excerpts instead of 2,400. In a measurement, right answers about annual reports rose from 52 to 58 percent. An answer reads about 1,900 more input tokens, and took about 3 seconds longer on a laptop. Evidence-only queries return up to 4,000 too. `SYNTHESIS_CONTEXT_TOKENS=2400` keeps the earlier limit ([numbers](docs/configuration.md#excerpt-tokens)). A `.env` copied from an earlier `.env.example` has this line; remove it to get the new default.
+- **Check the context window of a local model before the upgrade.** The new default needs [at least 8,192 tokens](docs/deployment.md#context-length). The service [asks vLLM, the llama.cpp server and Ollama for the window](docs/deployment.md#how-the-service-learns-the-window) and stays at 2,400 if it is too small, so you lose the gain but nothing else. Other servers, such as gateways, can refuse or cut a prompt. There, raise the window or set 2,400.
+- If a prompt or its answer does not fit into a window that is not known, the service mostly notices it. It answers once more with 2,400 and keeps this limit for an hour, or for a day after [a cut prompt](docs/deployment.md#prompts-that-a-server-cuts). A stream keeps the text that it has sent, so only the next queries change. With a value that is set, nothing is repeated.
+- **Local stack with `--profile models`:** Add `QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` to `.env.local`. Its model server uses no graphics processor, and longer prompts can exceed the time limit of an answer. The command of the guide now writes this line.
+- The `context` event of a streamed answer waits for the first text until the model has taken ten long prompts in a row. After that, with 2,400, and with a value that is set, it comes first as before.
+
+### Fixed
+
+- A document whose embeddings need more than 64 MiB and that stops the embedding server fails after `INGEST_MAX_ATTEMPTS` again. Since 0.16.2 it was tried until `INGEST_OUTAGE_LIMIT`, 24 hours by default, and stopped the server each time. A healthy document of this size can now fail when the server refuses a part of the requests for a long time; upload it again then. Smaller documents are not affected.
+
 ## [0.16.3] - 2026-12-26
 
 ### Changed
