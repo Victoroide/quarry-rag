@@ -218,6 +218,7 @@ While the service is busy, the program waits and says so.
 - **Only what is missing is sent.** A second import stores nothing twice. A document that is already there keeps its name, type and metadata, and is an error if they differ. Its content is not compared: if a document was stored again under its ID with other content, delete it in the target before the import.
 - **The service reads the files again.** It cuts and embeds them, which costs model calls, and text detection for scanned pages. Its settings and limits apply, such as [`MAX_UPLOAD_BYTES`](configuration.md#environment-variables), and without `S3_BUCKET` it keeps no original files.
 - **Original files in Windows-1252**: The list has their [encoding](api.md#text-encoding), and the import names it. So update the service and the program at the new installation first; an older one refuses these files with 415.
+- **Files that the service refuses now**, such as an RTF file that an earlier release stored, are errors with the reason, and all others are stored. See [which files are read](api.md#variant-b-multipart-form-upload).
 - **Digests are checked.** A file that does not match its line is refused, and so is a link.
 - **An ID in use** by another collection is an error. The import changes no document that it finds.
 - **The time limit** is one hour for sending and processing, or `--time-limit`. Documents left over are errors, and the next import continues.
