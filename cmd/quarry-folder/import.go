@@ -41,6 +41,14 @@ type expected struct {
 	id, name string
 }
 
+// pending is a document of the list that waits for room in the queue of the other installation.
+type pending struct {
+	entry *listEntry
+	like  likeness
+	// refusal is the answer that put it behind the others.
+	refusal error
+}
+
 // importer stores the documents of a copy in another installation.
 type importer struct {
 	caller
@@ -49,6 +57,10 @@ type importer struct {
 	out        io.Writer
 	documents  []expected
 
+	// later holds the documents that the service had no room for, in the order of the list.
+	later []pending
+	// first decides when to wait while the list is read.
+	first turns
 	// tried is true after the first upload, also without an answer.
 	tried                                   bool
 	sent, imported, stored, missing, failed int
@@ -89,6 +101,7 @@ func runImport(ctx context.Context, args []string, env environment) (int, error)
 		return exitFailed, err
 	}
 	i := importer{caller: caller{api: api, pause: env.pause, notice: env.stderr}, root: root, collection: header.Collection, out: env.stdout}
+	i.first.caller = &i.caller
 	err = i.run(ctx, *limit)
 	if err != nil {
 		if !i.tried {
@@ -111,6 +124,9 @@ func (i *importer) run(ctx context.Context, limit time.Duration) error {
 		return err
 	}
 	_, err = readList(i.root, listName, func(entry *listEntry) error { return i.send(limited, entry, before) })
+	if err == nil {
+		err = i.sendLater(limited)
+	}
 	if err == nil {
 		err = i.wait(limited, before)
 	}
@@ -174,18 +190,57 @@ func (i *importer) send(ctx context.Context, entry *listEntry, before map[string
 	}
 	if !ok || t.status == statusFailed {
 		i.tried = true
-		err = i.upload(ctx, entry)
-		if errors.Is(err, errEndsRun) || interruption(ctx) != nil {
-			return err
+		err = i.try(ctx, pending{entry: entry, like: like})
+		var full *noRoom
+		if errors.As(err, &full) {
+			// The documents behind it come first. How many are left is not known here.
+			i.later = append(i.later, pending{entry, like, err})
+			// The end of the context, also during the wait, is decided below.
+			_ = i.first.refuse(ctx, full, maxRefusals)
+			return interruption(ctx)
 		}
-		if err != nil {
-			i.fail(entry.name(), entry.DocumentID, err.Error())
-			return nil
+		if err == nil {
+			i.first.taken()
 		}
-		i.sent++
+		return err
 	}
 	i.documents = append(i.documents, expected{likeness: like, id: entry.DocumentID, name: entry.name()})
 	return nil
+}
+
+// try uploads one document. It returns an error only when the run has to end or when the
+// service has no room for the document now.
+func (i *importer) try(ctx context.Context, p pending) error {
+	err := i.upload(ctx, p.entry)
+	if err != nil && ctx.Err() != nil && p.refusal != nil && interruption(ctx) == nil {
+		// The time limit came during a request. The reason that matters is the refusal before it.
+		i.fail(p.entry.name(), p.entry.DocumentID, fmt.Sprintf("no answer before the end of the run: %v", p.refusal))
+		return nil
+	}
+	if errors.Is(err, errEndsRun) || interruption(ctx) != nil || errors.As(err, new(*noRoom)) {
+		return err
+	}
+	if err != nil {
+		i.fail(p.entry.name(), p.entry.DocumentID, err.Error())
+		return nil
+	}
+	i.sent++
+	i.documents = append(i.documents, expected{likeness: p.like, id: p.entry.DocumentID, name: p.entry.name()})
+	return nil
+}
+
+// sendLater sends the documents that the service had no room for.
+func (i *importer) sendLater(ctx context.Context) error {
+	if ctx.Err() != nil {
+		// The time limit came during the first round. Each document keeps its reason.
+		for _, p := range i.later {
+			i.fail(p.entry.name(), p.entry.DocumentID, fmt.Sprintf("no answer before the end of the run: %v", p.refusal))
+		}
+		return interruption(ctx)
+	}
+	return inTurns(ctx, &i.caller, i.later, func(p pending) error { return i.try(ctx, p) }, func(p pending, err error) {
+		i.fail(p.entry.name(), p.entry.DocumentID, err.Error())
+	})
 }
 
 func (i *importer) upload(ctx context.Context, entry *listEntry) error {
@@ -201,7 +256,7 @@ func (i *importer) upload(ctx context.Context, entry *listEntry) error {
 			_, sendErr := i.api.Ingest(ctx, client.IngestRequest{
 				DocumentID: entry.DocumentID, Content: string(data), DocType: entry.DocType, Collection: i.collection, Metadata: entry.Metadata,
 			})
-			return sendErr
+			return forUpload(sendErr)
 		})
 	}
 	return i.repeat(ctx, func() error {
@@ -210,7 +265,7 @@ func (i *importer) upload(ctx context.Context, entry *listEntry) error {
 			Reader: bytes.NewReader(data), Filename: *entry.FileName, DocumentID: entry.DocumentID, Encoding: entry.Encoding,
 			DocType: entry.DocType, Collection: i.collection, Metadata: entry.Metadata,
 		})
-		return sendErr
+		return forUpload(sendErr)
 	})
 }
 

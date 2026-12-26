@@ -137,6 +137,8 @@ If a new version fails or is refused, the old one stays. A failed document is se
 
 The same file always gets the same document ID. A run that was stopped can be repeated, and two runs at the same time store no file twice. After 503, the program tries again until `--time-limit`, one hour by default; it can then need up to two more minutes to finish. Only a deletion that the service refuses because a store is not configured is an error at once. A later run continues.
 
+A file that gets 503 with the category `queue`, such as a scan without room, goes behind the other files. The program waits when every file that is left, or 20 files in a row, were refused.
+
 ## Removed Files
 
 A missing file has two meanings: somebody removed it, or it cannot be seen, for example because a disk is not mounted. The program cannot know which. So `apply` keeps the documents of removed files, lists them, and ends with 1. To delete them, give the number that the output names:
