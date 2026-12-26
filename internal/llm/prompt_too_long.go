@@ -20,6 +20,7 @@ var openAIPromptTooLongMessages = regexp.MustCompile(`^(?:` + strings.Join([]str
 	`'max_tokens' or 'max_completion_tokens' is too large: [0-9]+\. This model's maximum context length is [0-9]+ tokens and your request has [0-9]+ input tokens `,
 	`Input length \([0-9]+\) exceeds model's maximum context length \([0-9]+\)`,
 	`request \([0-9]+ tokens\) exceeds the available context size \([0-9]+ tokens\)`,
+	`You passed [0-9]+ input (?:tokens|characters) and requested [0-9]+ output tokens\. However, the model's context length is only [0-9]+ tokens`,
 	`the prompt is longer than the context length currently available to the model`,
 }, "|") + `)`)
 
