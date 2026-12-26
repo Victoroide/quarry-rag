@@ -2,16 +2,17 @@ package postgres
 
 import (
 	"context"
-	"net"
+	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/Victoroide/quarry-rag/internal/worker"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,82 +49,133 @@ func TestClaimThatEndsAtTheTenantLeavesNoLease(t *testing.T) {
 	require.Equal(t, f.owner.TenantID, job.Tenant)
 }
 
-// heldReply sends a commit to the server and holds its answer until the stop, and then until the client gives up, or for
-// a moment.
-type heldReply struct {
-	net.Conn
-	commit, held          atomic.Bool
-	sent, stopped, gaveUp chan struct{}
-	once                  sync.Once
-}
+func isCommit(sql string) bool { return strings.EqualFold(sql, "commit") }
 
-func (h *heldReply) Write(p []byte) (int, error) {
-	n, err := h.Conn.Write(p)
-	if h.commit.CompareAndSwap(true, false) {
-		h.held.Store(true)
-		close(h.sent)
-	}
-	return n, err
-}
-
-func (h *heldReply) Read(p []byte) (int, error) {
-	if h.held.Load() {
-		h.once.Do(func() {
-			<-h.stopped
-			select {
-			case <-h.gaveUp:
-			case <-time.After(500 * time.Millisecond):
-			}
-		})
-	}
-	return h.Conn.Read(p)
-}
-
-func (h *heldReply) SetDeadline(deadline time.Time) error {
-	err := h.Conn.SetDeadline(deadline)
-	if !deadline.IsZero() && h.held.Load() {
-		select {
-		case h.gaveUp <- struct{}{}:
-		default:
-		}
-	}
-	return err
+// holdAnswer returns another client of the database of owner, and the answer that it waits for.
+func holdAnswer(t *testing.T, owner *Client, match func(sql string) bool) (*Client, *pgtest.HeldAnswer) {
+	t.Helper()
+	var answer *pgtest.HeldAnswer
+	c, err := NewClient(t.Context(), owner.Pool.Config().ConnString(), func(config *pgxpool.Config) { answer = pgtest.HoldAnswer(config, match) })
+	require.NoError(t, err)
+	t.Cleanup(c.Pool.Close)
+	return c, answer
 }
 
 func TestStopBetweenTheCommitOfAClaimAndItsAnswer(t *testing.T) {
 	parallelDatabaseTest(t)
 	owner := jobsDatabase(t)
 	id := jobsAccept(t, owner, "stopped")
-	sent, stopped, gaveUp := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
-	trace := &writerFaultTrace{
-		match:  func(sql string) bool { return strings.EqualFold(sql, "commit") },
-		before: func(_ context.Context, conn *pgx.Conn) { conn.PgConn().Conn().(*heldReply).commit.Store(true) },
-	}
-	c, err := NewClient(t.Context(), withFixtureOptions(t, owner.Pool.Config().ConnString(), "sslmode=disable"), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = trace
-		dial := config.ConnConfig.DialFunc
-		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, dialErr := dial(ctx, network, address)
-			if dialErr != nil {
-				return nil, dialErr
-			}
-			return &heldReply{Conn: conn, sent: sent, stopped: stopped, gaveUp: gaveUp}, nil
-		}
-	})
-	require.NoError(t, err)
-	t.Cleanup(c.Pool.Close)
+	c, answer := holdAnswer(t, owner, isCommit)
 
 	w := worker.New(c, nil, nil, worker.Options{Owner: "stopped", Workers: 1, MaxAttempts: 5, Lease: time.Minute, JobTimeout: time.Minute, PollInterval: time.Minute})
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	w.Start(ctx)
 	select {
-	case <-sent:
+	case <-answer.Sent():
 	case <-time.After(30 * time.Second):
 		t.Fatal("no claim was committed")
 	}
 	stop()
-	close(stopped)
+	answer.Release()
 	w.Shutdown()
 	requireWaitingJob(t, owner, string(id))
+}
+
+// requireLostClaimCleared runs the claims of prepare in both cases: the row is free again, and another one has it.
+func requireLostClaimCleared(t *testing.T, owner *Client, match func(sql string) bool, prepare func(t *testing.T, c *Client) pgtest.LostClaim) {
+	t.Helper()
+	for name, taken := range map[string]bool{"the row is free again": false, "another one keeps the row": true} {
+		t.Run(name, func(t *testing.T) {
+			c, answer := holdAnswer(t, owner, match)
+			prepare(t, c).RequireCleared(t, owner.Pool.Pool, answer, taken)
+		})
+	}
+}
+
+// requireClaimClearedAfterCommit runs the claim of prepare and ends it while its commit still runs.
+func requireClaimClearedAfterCommit(t *testing.T, owner *Client, prepare func(t *testing.T, c *Client) pgtest.LostClaim) {
+	t.Helper()
+	t.Run("its commit still runs", func(t *testing.T) {
+		c, err := NewClient(t.Context(), owner.Pool.Config().ConnString(), pgtest.KeepCommits)
+		require.NoError(t, err)
+		t.Cleanup(c.Pool.Close)
+		prepare(t, c).RequireClearedAfterCommit(t, owner.Pool.Pool)
+	})
+}
+
+func TestVectorRequestWithoutTheAnswerToItsClaim(t *testing.T) {
+	parallelDatabaseTest(t)
+	owner := jobsDatabase(t)
+	prepare := func(t *testing.T, c *Client) pgtest.LostClaim {
+		id := jobsAccept(t, owner, t.Name())
+		job, err := owner.ClaimJob(t.Context(), "worker", time.Minute, 5)
+		require.NoError(t, err)
+		return pgtest.LostClaim{
+			Run: func(ctx context.Context) error {
+				return c.mutateJobVectors(ctx, *job, false, func(context.Context) error { return errors.New("a request was sent") })
+			},
+			Again: func(ctx context.Context) error {
+				requireMutationState(ctx, t, owner, id, false, false)
+				err := owner.mutateJobVectors(ctx, *job, false, func(context.Context) error { return nil })
+				return errors.Join(err, owner.CheckPublication(ctx, *job))
+			},
+			Table:  "documents",
+			Key:    "id",
+			Row:    string(id),
+			Column: "vector_mutation_claim",
+		}
+	}
+	requireLostClaimCleared(t, owner, isCommit, prepare)
+	t.Run("its time limit has passed", func(t *testing.T) {
+		c, answer := holdAnswer(t, owner, isCommit)
+		claim := prepare(t, c)
+		claim.Expire = expireVectorMutation
+		claim.RequireCleared(t, owner.Pool.Pool, answer, false)
+	})
+	requireClaimClearedAfterCommit(t, owner, prepare)
+}
+
+const expireVectorMutation = `UPDATE documents SET vector_mutation_until=clock_timestamp()-interval '1 second' WHERE id=$1`
+
+// endedCommit ends the caller after the answer to its first commit.
+type endedCommit struct {
+	end   func()
+	ended atomic.Bool
+}
+
+type committing struct{}
+
+func (*endedCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, committing{}, isCommit(data.SQL))
+}
+
+func (e *endedCommit) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if commit, _ := ctx.Value(committing{}).(bool); commit && e.ended.CompareAndSwap(false, true) {
+		e.end()
+	}
+}
+
+func TestTimeLimitBetweenAClaimAndItsVectorRequestLeavesNothingUnknown(t *testing.T) {
+	parallelDatabaseTest(t)
+	owner := jobsDatabase(t)
+	id := jobsAccept(t, owner, "not sent")
+	job, err := owner.ClaimJob(t.Context(), "worker", time.Minute, 5)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	trace := &endedCommit{end: func() {
+		_, expireErr := owner.Pool.Exec(t.Context(), expireVectorMutation, id)
+		assert.NoError(t, expireErr)
+		cancel()
+	}}
+	c, err := NewClient(t.Context(), owner.Pool.Config().ConnString(), func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	require.NoError(t, err)
+	t.Cleanup(c.Pool.Close)
+
+	err = c.mutateJobVectors(ctx, *job, true, func(context.Context) error { return errors.New("a request was sent") })
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, err.Error(), "a request was sent")
+	requireMutationState(t.Context(), t, owner, id, false, false)
+	require.NoError(t, owner.CheckPublication(t.Context(), *job))
 }
