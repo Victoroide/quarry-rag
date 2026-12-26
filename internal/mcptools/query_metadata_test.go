@@ -200,7 +200,7 @@ func TestQueryToolReturnsTheDocumentsOfTheHTTPRequest(t *testing.T) {
 	f := newFilterServer(t)
 	f.respond = func(w http.ResponseWriter) {
 		_, _ = io.WriteString(w, `{"answer":"ok","finish_reason":"stop","mode":"LOCAL","chunks_used":2,"filter_matched":true,"scored_chunks":[`+
-			`{"doc_id":"a","doc_type":"guide","chunk_index":3,"score":0.9,"matched_by":["vector","words"],"table_rows":{"first":41,"last":80,"total":300},"text":"one"},{"doc_id":"b","doc_type":"guide","text":"two"}]}`)
+			`{"doc_id":"a","doc_type":"guide","chunk_index":3,"score":0.9,"matched_by":["vector","words"],"table_rows":{"first":41,"last":80,"total":300},"table_heading":"2023: Shops","text":"one"},{"doc_id":"b","doc_type":"guide","text":"two"}]}`)
 	}
 	conditions := []client.MetadataCondition{{Key: "year", Op: "gte", Value: 2024}}
 	api, err := client.New(f.url, client.WithServiceToken("synthetic-token"))
@@ -217,10 +217,13 @@ func TestQueryToolReturnsTheDocumentsOfTheHTTPRequest(t *testing.T) {
 		if chunk.MatchedBy == nil {
 			require.NotContains(t, chunks[i], "matched_by")
 			require.NotContains(t, chunks[i], "table_rows")
+			require.NotContains(t, chunks[i], "table_heading")
 		} else {
 			require.Equal(t, []any{"vector", "words"}, chunks[i].(map[string]any)["matched_by"])
 			require.Equal(t, map[string]any{"first": 41.0, "last": 80.0, "total": 300.0}, chunks[i].(map[string]any)["table_rows"])
 			require.Equal(t, &client.TableRows{First: 41, Last: 80, Total: 300}, chunk.TableRows)
+			require.Equal(t, "2023: Shops", chunks[i].(map[string]any)["table_heading"])
+			require.Equal(t, "2023: Shops", chunk.TableHeading)
 		}
 	}
 	requests := f.recorder.drain()

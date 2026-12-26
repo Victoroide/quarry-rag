@@ -121,6 +121,10 @@ type ScoredChunkResponse struct {
 	// TableRows is set for a chunk with rows of a CSV or TSV file or a workbook, which counts
 	// them through all its tables. An older server omits it.
 	TableRows *TableRows `json:"table_rows,omitempty"`
+	// TableHeading holds the name of the sheet and the titles of the table that a chunk of a workbook
+	// has rows of, in one line of at most 1,024 bytes. It is text from the file. An older server omits
+	// it, and so does a document that was stored before the release with this field.
+	TableHeading string `json:"table_heading,omitempty"`
 }
 
 // TableRows tells which rows of a table a stored chunk holds, counted from 1 without the names of
@@ -144,6 +148,8 @@ type CitationResponse struct {
 	// excerpt cited there contains. The field is absent when there are none.
 	UnmatchedNumbers []string         `json:"unmatched_numbers,omitempty"`
 	Support          *CitationSupport `json:"support,omitempty"`
+	// TableHeading is that of the cited chunk, as in ScoredChunkResponse.
+	TableHeading string `json:"table_heading,omitempty"`
 }
 
 // CitationSupportStatus is the calibrated assessment against the evidence set.

@@ -1224,6 +1224,9 @@ components:
           description: The searches that found the chunk. Present only if a search for words took part. The chunks then follow both searches, not the score.
         table_rows:
           $ref: '#/components/schemas/TableRows'
+        table_heading:
+          type: string
+          description: 'Sheet and titles of the table that a chunk of an XLSX or ODS file has rows of, at most 1,024 bytes. See [Excel workbooks](api.md#excel-workbooks).'
         text:
           type: string
         kind:
@@ -1279,6 +1282,9 @@ components:
             maxLength: 64
         support:
           $ref: '#/components/schemas/CitationSupport'
+        table_heading:
+          type: string
+          description: That of the cited chunk.
     CitationSupport:
       type: object
       description: 'See [citation support](api.md#citation-support).'
