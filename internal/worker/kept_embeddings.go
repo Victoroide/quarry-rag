@@ -38,21 +38,28 @@ func (w *Worker) embeddingKeeper() embeddingKeeper {
 }
 
 // settleEmbeddings keeps the finished embeddings of an attempt that ended with err when another attempt can use
-// them, and drops them otherwise. It returns the attributes for the log line of the attempt.
-func (w *Worker) settleEmbeddings(ic *pipeline.IngestContext, err error) []any {
+// them, and drops them otherwise. It returns the attributes for the log line of the attempt, and whether the next
+// attempt has fewer chunks to send than this one had.
+func (w *Worker) settleEmbeddings(ic *pipeline.IngestContext, err error) (attrs []any, further bool) {
 	keeper := w.embeddingKeeper()
 	if keeper == nil {
-		return nil
+		return nil, false
 	}
 	if err == nil || permanent(err) || errors.Is(err, domain.ErrJobNotOwned) || w.opts.OutageLimit <= 0 {
 		keeper.Forget(ic.Incarnation)
-		return nil
+		return nil, false
 	}
 	kept := keeper.Keep(ic)
 	if kept == 0 && ic.ReusedEmbeddings == 0 {
-		return nil
+		return nil, false
 	}
-	return []any{"embeddings_kept", kept, "embeddings_reused", ic.ReusedEmbeddings}
+	embedded := 0
+	for i := range ic.Chunks {
+		if len(ic.Chunks[i].Embedding) > 0 {
+			embedded++
+		}
+	}
+	return []any{"embeddings_kept", kept, "embeddings_reused", ic.ReusedEmbeddings}, kept > 0 && embedded > ic.ReusedEmbeddings
 }
 
 func (w *Worker) forgetEmbeddings(incarnation string) {

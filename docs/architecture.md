@@ -536,13 +536,18 @@ The document stays `processing` and holds no lease, so it blocks neither a freez
 
 **Pause.** In each replica, only the documents wait whose next step needs the server. While Textract or Tika is away, these are the ones that need text detection; the others continue. While the embedding server or the vector store is away, scans are still read, and all other documents wait.
 
-- **Embedding server and Tika:** after such an attempt, the worker sends the server up to three short requests, for Tika `GET /version`. When two get an answer, the server is there, so the attempt counts and nothing pauses. Otherwise the worker repeats this check after 5 seconds, then after twice the time, up to every minute. All documents continue when it succeeds.
+- **Embedding server and Tika:** after such an attempt, the worker sends the server up to three short requests, for Tika `GET /version`. When two get an answer, nothing pauses. Otherwise the worker repeats this check after 5 seconds, then after twice the time, up to every minute. All documents continue when it succeeds.
 - **Vector store and Textract:** the pause starts with the second such attempt in a row. After the same waits, each free worker tries one document. The first success ends the pause.
 - A server can ask for a longer wait, up to 1 hour.
 
 **Single documents.** A document that was tried waits 5 seconds itself, then at least twice as long each time, up to 5 minutes, also across restarts. Up to half of the wait comes on top, so that documents which failed together are not tried together again.
 
-A document can also stop a server. Before the worker tries a document again, it checks that the embedding server is there, or Tika for a scan. If the attempt then finds it away, the attempt counts. For the vector store and Textract, it counts when another document succeeded in between. Such a document fails after `INGEST_MAX_ATTEMPTS`, usually within minutes.
+A document can also stop a server. Its attempts count only while the server answers the others reliably. Otherwise healthy documents would fail when a server refuses a part of the requests.
+
+- **Embedding server and Tika:** an attempt counts when all three short requests after it get an answer. It also counts when all three did just before it and the server is away after it. An attempt that embedded further chunks does not count. The next one sends the chunks last that this one left out in between, so a chunk that stops the server is soon the only one left.
+- **Vector store and Textract:** an attempt counts from the second one on, when another document succeeded in between and the last three that succeeded needed one attempt each. After the first counted attempt, the last one is enough. Each replica looks only at the documents that it processed itself.
+
+Such a document fails after `INGEST_MAX_ATTEMPTS`, mostly within an hour. It takes longer while few other documents arrive, and at the latest until the limit below when many documents stop the vector store by turns.
 
 **Limit.** [`INGEST_OUTAGE_LIMIT`](configuration.md#environment-variables) after its acceptance, the attempts of a document count again, and it is tried without regard to the pause. It fails with the last error when `INGEST_MAX_ATTEMPTS` is reached. The limit also runs while the service is stopped.
 

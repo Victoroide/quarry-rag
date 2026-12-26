@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -417,7 +418,10 @@ func TestAPauseEndsWhenNoDocumentIsLeft(t *testing.T) {
 }
 
 func TestTwoOfThreeRequestsDecideTheCheck(t *testing.T) {
-	for answers, there := range map[string]bool{"++": true, "+-+": true, "-++": true, "--": false, "-+-": false, "+--": false} {
+	for answers, want := range map[string]struct{ there, steady bool }{
+		"+++": {true, true}, "++-": {true, false}, "+-+": {true, false}, "-++": {true, false},
+		"--": {}, "-+-": {}, "+--": {},
+	} {
 		sent := 0
 		s := service{check: func(ctx context.Context) error {
 			sent++
@@ -426,7 +430,9 @@ func TestTwoOfThreeRequestsDecideTheCheck(t *testing.T) {
 			}
 			return nil
 		}}
-		require.Equal(t, there, s.ask(t.Context()) == nil, answers)
+		steady, err := s.ask(t.Context())
+		require.Equal(t, want.there, err == nil, answers)
+		require.Equal(t, want.steady, steady, answers)
 		require.Len(t, answers, sent)
 	}
 }
@@ -885,7 +891,7 @@ func TestABadDocumentAloneEndsAfterItsAttempts(t *testing.T) {
 			for store.job("bad").tries == tries {
 				time.Sleep(time.Second)
 			}
-			time.Sleep(time.Second)
+			time.Sleep(3 * time.Second)
 			w.Shutdown()
 		}
 		require.Equal(t, "failed", store.job("bad").state)
@@ -984,4 +990,115 @@ func TestDocumentsThatFailedTogetherAreTriedApart(t *testing.T) {
 		require.GreaterOrEqual(t, least, min(max(2*last, firstRetryDelay), 2*maxRetryDelay/3))
 		require.Greater(t, most-least, least/3, "last wait %s", last)
 	}
+}
+
+// refusing refuses a share of all requests at once and answers the others after a while.
+func refusing(percent int, away func(context.Context, string) error, answer time.Duration) func(context.Context, string) error {
+	var mu sync.Mutex
+	random := rand.New(rand.NewPCG(1, uint64(percent))) //nolint:gosec // reproducible test data
+	return func(ctx context.Context, text string) error {
+		mu.Lock()
+		refused := random.IntN(100) < percent
+		mu.Unlock()
+		if refused {
+			return away(ctx, text)
+		}
+		select {
+		case <-time.After(answer):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// Whether an attempt counts here depends on chance, so one document may fail. None of 20,000 did in longer runs of each
+// case. When each success of another document let a miss count, about 20 of 200 failed at the vector store with 70%.
+func TestAServerThatRefusesSomeRequestsFailsNoDocument(t *testing.T) {
+	for name, set := range map[string]func(*servers){
+		"vector store, 50%":     func(s *servers) { s.set(nil, refusing(50, storeAway, 0)) },
+		"vector store, 70%":     func(s *servers) { s.set(nil, refusing(70, storeAway, 0)) },
+		"embedding server, 50%": func(s *servers) { s.set(refusing(50, refusedConnection, 0), nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, s := &queueStore{}, &servers{}
+				set(s)
+				store.accept(documents(200)...)
+				begin(t, outageWorker(store, s, 24*time.Hour))
+				time.Sleep(time.Hour)
+				s.set(nil, nil)
+				time.Sleep(10 * time.Minute)
+				require.LessOrEqual(t, store.count("failed"), 1)
+				require.Zero(t, store.count("processing"))
+			})
+		})
+	}
+}
+
+// Documents that stop the vector store do not keep each other waiting until the limit.
+func TestSeveralDocumentsThatStopTheVectorStoreEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, s, server := &queueStore{}, &servers{}, new(crashes)
+		s.set(nil, func(ctx context.Context, text string) error {
+			if strings.HasPrefix(text, "bad") {
+				text = "bad"
+			}
+			return server.embed(ctx, text)
+		})
+		store.accept(numbered("bad", 3)...)
+		begin(t, outageWorker(store, s, 24*time.Hour))
+		for i := range 240 {
+			time.Sleep(time.Minute)
+			store.accept(fmt.Sprintf("later-%d", i))
+		}
+		time.Sleep(6 * time.Minute)
+		require.Equal(t, 3, store.count("failed"))
+		require.Equal(t, 240, store.count("completed"))
+	})
+}
+
+func TestAttemptsThatEmbedFurtherChunksDoNotCount(t *testing.T) {
+	run := func(t *testing.T, embed func(context.Context, string) error, check func(*incarnationStore)) {
+		synctest.Test(t, func(t *testing.T) {
+			store, s := &incarnationStore{queueStore: &queueStore{}}, &servers{}
+			s.set(embed, nil)
+			store.accept("doc")
+			begin(t, New(store, []pipeline.Stage{manyChunks(100), pipeline.NewEmbedStage(s, 4), storeVectors{s}}, nil,
+				Options{Owner: "w", Workers: 2, MaxAttempts: 5, OutageLimit: 24 * time.Hour, Metrics: metrics.NewService(nil)}))
+			time.Sleep(6 * time.Hour)
+			check(store)
+		})
+	}
+	t.Run("the server refuses some requests", func(t *testing.T) {
+		run(t, refusing(20, refusedConnection, 200*time.Millisecond), func(store *incarnationStore) {
+			require.Equal(t, "completed", store.job("doc").state)
+			require.Greater(t, store.job("doc").tries, 5)
+		})
+	})
+	t.Run("a chunk stops the server", func(t *testing.T) {
+		server := new(crashes)
+		run(t, func(ctx context.Context, text string) error {
+			if text == "doc 50" {
+				text = "bad"
+			}
+			return server.embed(ctx, text)
+		}, func(store *incarnationStore) {
+			require.Equal(t, "failed", store.job("doc").state)
+			require.LessOrEqual(t, store.job("doc").tries, 10, "attempts without a further chunk count")
+		})
+	})
+	t.Run("a chunk stops the server after answers to others", func(t *testing.T) {
+		server := new(crashes)
+		run(t, func(ctx context.Context, text string) error {
+			if text == "doc 0" {
+				time.Sleep(600 * time.Millisecond)
+				text = "bad"
+			}
+			return server.embed(ctx, text)
+		}, func(store *incarnationStore) {
+			require.Equal(t, "failed", store.job("doc").state)
+			require.LessOrEqual(t, server.count, 10, "the server does not stop again for every few chunks")
+		})
+	})
 }
