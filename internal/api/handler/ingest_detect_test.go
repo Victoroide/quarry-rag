@@ -226,6 +226,8 @@ func TestTableRefusals(t *testing.T) {
 	}{
 		{"a.csv", "a;b\n1;2\n3;\"secret\n", 422, "invalid_table", "line 3"},
 		{"a.csv", "a;b,c\n1;2,5\n", 422, "invalid_table", "sep="},
+		{"a.csv", "a;b\n1;2\x00\n", 422, "invalid_table", "line 2 has a NUL"},
+		{"a.txt", "a;b\n1;2\x00\n", 415, "unsupported_type", "accepted formats"},
 		{"a.csv", " \n", 422, "no_text", "readable"},
 		{"a.csv", "Gr\xf6\xdfe;b\n1;2\n", 415, "unsupported_type", "offset 2"},
 		{"a.csv", "%PDF-1.4\n", 415, "type_mismatch", "extension"},

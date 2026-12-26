@@ -63,6 +63,10 @@ func TestNamedEncodingRefusals(t *testing.T) {
 		require.EqualValues(t, 6, invalid.Offset)
 		require.Equal(t, "windows-1252", invalid.Named)
 		_, _, err = extractNamed(t, name, "a;b\n1;\x00\xe9\n", "windows-1252")
+		if name == "a.csv" {
+			require.EqualError(t, err, "line 2 has a NUL character, so the file is damaged or in another encoding")
+			continue
+		}
 		require.ErrorIs(t, err, ErrUnsupportedType)
 	}
 	_, _, err = extractNamed(t, "a.txt", "caf\xe9", "utf-8")
