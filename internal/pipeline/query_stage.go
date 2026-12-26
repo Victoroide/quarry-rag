@@ -2704,7 +2704,7 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 	}
 	qc.FinalAnswer = result.Text
 	if strings.TrimSpace(qc.FinalAnswer) == "" {
-		return emptySynthesis(result.StopReason, maxOutput)
+		return emptySynthesis(result, maxOutput)
 	}
 	if qc.IncludeCitations {
 		cancel()

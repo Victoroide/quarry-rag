@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Victoroide/quarry-rag/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,4 +93,44 @@ func askForCut(t *testing.T, client *OpenAIClient, request Request, stream bool)
 	require.NoError(t, err)
 	require.Equal(t, "answer", out.Text)
 	return out.PromptCut
+}
+
+// A length stop below the limit of the request is told apart from one at the limit.
+func TestAnswerThatEndedEarly(t *testing.T) {
+	for _, tc := range []struct {
+		finish string
+		usage  string
+		want   bool
+	}{
+		{"length", `{"prompt_tokens":3800,"completion_tokens":296}`, true},
+		{"length", `{"prompt_tokens":3800,"completion_tokens":296,"total_tokens":4096}`, true},
+		{"length", `{"prompt_tokens":3800,"completion_tokens":296,"total_tokens":4824}`, false}, // reasoning that is not counted
+		{"length", `{"prompt_tokens":3000,"completion_tokens":1024}`, false},
+		{"length", `{"prompt_tokens":3000,"completion_tokens":1021}`, false},
+		{"length", `{"prompt_tokens":3800}`, false},
+		{"length", `null`, false},
+		{"stop", `{"prompt_tokens":3800,"completion_tokens":296}`, false},
+	} {
+		for _, stream := range []bool{false, true} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Text\"},\"finish_reason\":%q}]}\n\ndata: {\"choices\":[],\"usage\":%s}\n\ndata: [DONE]\n\n", tc.finish, tc.usage)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"content":"Text"},"finish_reason":%q}],"usage":%s}`, tc.finish, tc.usage)
+			}))
+			client, err := NewOpenAIClient(&config.Config{OpenAIBaseURL: server.URL, OpenAIChatModel: "chat"})
+			require.NoError(t, err)
+			var out *Response
+			if stream {
+				out, err = client.Stream(t.Context(), Request{MaxTokens: 1024}, func(string) error { return nil })
+			} else {
+				out, err = client.Generate(t.Context(), Request{MaxTokens: 1024})
+			}
+			server.Close()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, out.EndedEarly, "%s %s stream=%t", tc.finish, tc.usage, stream)
+		}
+	}
 }

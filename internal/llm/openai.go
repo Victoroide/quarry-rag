@@ -85,6 +85,7 @@ type openAIResponse struct {
 	Usage *struct {
 		InputTokens  int32 `json:"prompt_tokens"`
 		OutputTokens int32 `json:"completion_tokens"`
+		TotalTokens  int32 `json:"total_tokens"`
 	} `json:"usage"`
 	Error json.RawMessage `json:"error"`
 }
@@ -143,7 +144,7 @@ func (r openAIResponse) usage() *Usage {
 	if r.Usage == nil {
 		return nil
 	}
-	return &Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens}
+	return &Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, total: r.Usage.TotalTokens}
 }
 
 // countTokens passes the reported usage to the metrics of the call.
@@ -231,7 +232,7 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (_ *Response, ca
 	}
 	choice := response.Choices[0]
 	out := &Response{Text: withoutInlineReasoning(choice.Message.Content), StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}
-	out.PromptCut = cutPrompt(r, out.Usage)
+	out.PromptCut, out.EndedEarly = cutPrompt(r, out.Usage), endedEarly(r, out)
 	if choice.Message.refused() && strings.TrimSpace(out.Text) == "" && out.StopReason == StopEndTurn {
 		out.StopReason = StopRefused
 	}
@@ -350,7 +351,8 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 				return nil, err
 			}
 			if done {
-				out.Text, out.PromptCut = text.String(), cutPrompt(r, out.Usage)
+				out.Text = text.String()
+				out.PromptCut, out.EndedEarly = cutPrompt(r, out.Usage), endedEarly(r, out)
 				return out, nil
 			}
 		} else if value, ok := strings.CutPrefix(line, "data:"); ok {

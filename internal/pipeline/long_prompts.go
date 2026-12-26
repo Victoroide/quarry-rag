@@ -25,6 +25,18 @@ const (
 	// later refusal says that a single prompt was unusually long, not that the window
 	// is small.
 	provenPrompts = 10
+	// windowSlack is how far from the end of its window, in tokens, a server can end an answer.
+	windowSlack = 16
+)
+
+// promptFit tells whether a prompt and its answer fit into the context window of the model.
+type promptFit int
+
+const (
+	promptFits    promptFit = iota
+	promptRefused           // The server refused the prompt as too long.
+	promptCut               // It read only a part of the prompt.
+	noRoom                  // It read the prompt and had too little room for the answer.
 )
 
 // longPrompts remembers which models refused a prompt with the default number of
@@ -100,27 +112,27 @@ func (l *longPrompts) update(model string, change func(*longPromptState)) {
 	l.models[model] = state
 }
 
-// answer calls the model with the excerpts of qc. If the model refuses the prompt as
-// too long, or its server cuts it, and the limit of the excerpts is the default, it
-// selects fewer excerpts and calls the model once more. It returns the output limit of
-// the last call.
+// answer calls the model with the excerpts of qc. If the limit of the excerpts is the
+// default, it selects fewer excerpts for a model with a small window, and calls the model
+// once more if the prompt or the answer did not fit. It returns the output limit of the
+// last call.
 func (s *SynthesisStage) answer(ctx context.Context, qc *QueryContext, selection excerptSelection) (*llm.Response, int, error) {
 	callCtx, request, err := s.composeRequest(ctx, qc)
 	if err != nil {
 		return nil, 0, err
 	}
 	shorter := s.shorterBudget(qc)
-	if shorter == 0 || !s.longPrompts.refused(request.Model) {
-		result, refused, callErr := s.converse(callCtx, qc, request, shorter > 0)
+	if shorter == 0 || !s.tooLong(ctx, qc, request, shorter) {
+		result, fit, repeat, callErr := s.converse(callCtx, qc, request, shorter > 0, shorter > 0)
 		switch {
-		case result != nil && result.PromptCut:
-			s.noteCutPrompt(ctx, qc, request.Model, result, selection.budget, shorter)
-		case refused:
+		case fit == promptRefused && repeat:
 			s.noteRefusedPrompt(ctx, request.Model, shorter)
+		case fit == promptCut, fit == noRoom:
+			s.noteMisfit(ctx, qc, request.Model, fit, result, selection.budget, shorter)
 		case callErr == nil && shorter > 0:
 			s.longPrompts.accept(request.Model)
 		}
-		if !refused {
+		if !repeat {
 			return result, request.MaxTokens, callErr
 		}
 	}
@@ -135,9 +147,9 @@ func (s *SynthesisStage) answer(ctx context.Context, qc *QueryContext, selection
 	if callCtx, request, err = s.composeRequest(ctx, qc); err != nil {
 		return nil, 0, err
 	}
-	result, _, err := s.converse(callCtx, qc, request, false)
-	if err == nil && result.PromptCut {
-		s.noteCutPrompt(ctx, qc, request.Model, result, shorter, 0)
+	result, fit, _, err := s.converse(callCtx, qc, request, false, true)
+	if fit == promptCut || fit == noRoom {
+		s.noteMisfit(ctx, qc, request.Model, fit, result, shorter, 0)
 	}
 	return result, request.MaxTokens, err
 }
@@ -152,32 +164,81 @@ func (s *SynthesisStage) shorterBudget(qc *QueryContext) int {
 	return s.cfg.SynthesisContextRepeatTokens
 }
 
+// tooLong reports whether the prompt of qc is too long for the model, because it refused
+// one or because the server names a small window. A model can count half as many tokens
+// again as the estimate, and the window has to hold the longest answer as well.
+func (s *SynthesisStage) tooLong(ctx context.Context, qc *QueryContext, request llm.Request, shorter int) bool {
+	if s.longPrompts.refused(request.Model) {
+		return true
+	}
+	window := s.ambassador.ContextWindow(ctx, request.Model, false)
+	if window == llm.WindowNotLoaded {
+		return true // Its window is known after this answer.
+	}
+	needed := qc.ContextTokens*3/2 + request.MaxTokens
+	if window == 0 || needed <= window {
+		return false
+	}
+	if s.longPrompts.warn(request.Model) {
+		s.warnWindow(ctx, request.Model, "the context window of the model is too small for the default number of excerpt tokens",
+			"context_window", window, "needed", needed, "shortened_to", shorter, "remedy", "raise the context window of the model and restart the service; SYNTHESIS_CONTEXT_TOKENS="+strconv.Itoa(shorter)+" keeps the shorter prompts without this warning")
+	}
+	return true
+}
+
+// fitOf tells whether the prompt of an answer and the answer fitted into the window. With
+// ask, the server can be asked for the window.
+func (s *SynthesisStage) fitOf(ctx context.Context, model string, result *llm.Response, ask bool) promptFit {
+	switch {
+	case result.PromptCut:
+		return promptCut
+	case result.Usage == nil:
+		return promptFits
+	}
+	window, tokens := 0, int(result.Usage.InputTokens)+int(result.Usage.OutputTokens)
+	if ask {
+		window = s.ambassador.ContextWindow(ctx, model, true)
+	}
+	// Ollama drops the beginning of the prompt while it answers, and goes on.
+	if window > 0 && tokens > window || result.EndedEarly && tokens >= window-windowSlack {
+		return noRoom
+	}
+	return promptFits
+}
+
 func (s *SynthesisStage) noteRefusedPrompt(ctx context.Context, model string, shorter int) {
 	kept, news := s.longPrompts.refuse(model, refusalMemory)
 	if !news {
 		return
 	}
-	attrs := []any{
+	s.warnWindow(ctx, model, "the model refused a prompt as too long; repeating the query with fewer excerpts",
 		"excerpt_tokens", s.cfg.SynthesisContextTokens, "repeated_with", shorter, "kept_for", kept.String(),
-		"remedy", "raise the context window of the model, or set SYNTHESIS_CONTEXT_TOKENS=" + strconv.Itoa(shorter),
-	}
+		"remedy", "raise the context window of the model, or set SYNTHESIS_CONTEXT_TOKENS="+strconv.Itoa(shorter))
+}
+
+func (s *SynthesisStage) warnWindow(ctx context.Context, model, message string, attrs ...any) {
 	if !tracing.RedactIdentifiers(ctx) {
 		attrs = append(attrs, "model_id", model)
 	}
-	slog.WarnContext(ctx, "the model refused a prompt as too long; repeating the query with fewer excerpts", attrs...)
+	slog.WarnContext(ctx, message, attrs...)
 }
 
-// noteCutPrompt notes that the server read only a part of the prompt of qc, whose
-// excerpts had limit tokens. With a shorter limit it counts as a refusal. Without one,
-// the log line is all that can be done.
-func (s *SynthesisStage) noteCutPrompt(ctx context.Context, qc *QueryContext, model string, result *llm.Response, limit, shorter int) {
+// noteMisfit notes that the server read only a part of the prompt of qc, whose excerpts
+// had limit tokens, or had no room for the answer. With a shorter limit it counts as a
+// refusal. Without one, the log line is all that can be done.
+func (s *SynthesisStage) noteMisfit(ctx context.Context, qc *QueryContext, model string, fit promptFit, result *llm.Response, limit, shorter int) {
 	remedy := "raise the context window of the model"
 	if excerptTokens(qc.Excerpts) > config.RepeatSynthesisContextTokens {
 		remedy += ", or set SYNTHESIS_CONTEXT_TOKENS=" + strconv.Itoa(config.RepeatSynthesisContextTokens)
 	}
+	message, memory := "the model server cut a prompt that is too long, with the instructions in it", cutMemory
 	attrs := []any{"input_tokens", result.Usage.InputTokens, "context_tokens", qc.ContextTokens, "excerpt_tokens", limit}
+	if fit == noRoom {
+		message, memory = "the context window of the model had no room for the whole answer", refusalMemory
+		attrs = append(attrs, "output_tokens", result.Usage.OutputTokens)
+	}
 	if shorter > 0 {
-		kept, news := s.longPrompts.refuse(model, cutMemory)
+		kept, news := s.longPrompts.refuse(model, memory)
 		if !news {
 			return
 		}
@@ -185,9 +246,5 @@ func (s *SynthesisStage) noteCutPrompt(ctx context.Context, qc *QueryContext, mo
 	} else if !s.longPrompts.warn(model) {
 		return
 	}
-	attrs = append(attrs, "remedy", remedy)
-	if !tracing.RedactIdentifiers(ctx) {
-		attrs = append(attrs, "model_id", model)
-	}
-	slog.WarnContext(ctx, "the model server cut a prompt that is too long, with the instructions in it", attrs...)
+	s.warnWindow(ctx, model, message, append(attrs, "remedy", remedy)...)
 }
