@@ -124,10 +124,12 @@ func TestTableAndMessageStoredAsTextStayOutdated(t *testing.T) {
 	}
 	table, message := stored("Prices.CSV", "text"), stored("Note.EML", "text")
 	note, sent := stored("prices.txt", "text"), stored("sent.csv", "")
+	// Files of OpenDocument could not be stored, so a text with such a name was never one of them.
+	letter, sheet := stored("letter.odt", "text"), stored("Sheet.ODS", "text")
 	outdated, err := c.RecutDocumentIDs(ctx, nil, true, "", 10)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{string(table), string(message)}, outdated)
-	for id, want := range map[domain.DocumentID]bool{table: true, message: true, note: false, sent: false} {
+	for id, want := range map[domain.DocumentID]bool{table: true, message: true, note: false, sent: false, letter: false, sheet: false} {
 		listed, listErr := c.WithDocumentExtraction().GetDocumentSummary(ctx, id)
 		require.NoError(t, listErr)
 		require.Equal(t, want, listed.Extraction.Outdated, *listed.FileName)

@@ -1,6 +1,7 @@
 package extractor
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -30,6 +31,14 @@ func (e *odsExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 	return text, err
 }
 
+// ExtractSheets is ExtractWorkbook for a workbook of the type ft: xlsx or ods.
+func ExtractSheets(ctx context.Context, ft FileType, r io.Reader) (string, domain.HiddenParts, error) {
+	if ft == FileTypeODS {
+		return ExtractODS(ctx, r)
+	}
+	return ExtractWorkbook(ctx, r)
+}
+
 // ExtractODS is Extract with the count of what the workbook hides.
 func ExtractODS(ctx context.Context, r io.Reader) (string, domain.HiddenParts, error) {
 	data, err := readSource(ctx, r)
@@ -44,7 +53,7 @@ func ExtractODS(ctx context.Context, r io.Reader) (string, domain.HiddenParts, e
 }
 
 func odsText(ctx context.Context, data []byte, limit int) (string, domain.HiddenParts, error) {
-	p, err := openODF(ctx, data, odfSpreadsheetMimetype)
+	p, err := openODF(ctx, data, FileTypeODS)
 	if err != nil {
 		return "", domain.HiddenParts{}, err
 	}
@@ -265,12 +274,15 @@ func cellValue(element xml.StartElement) string {
 
 // storedValue writes the value of a cell as a workbook writes it: a number in its general
 // form, a share with its percent sign, a day as 2024-03-01, a time as 13:45:00, and a
-// truth as TRUE or FALSE. A cell of text, or without a usable value, has none.
+// truth as TRUE or FALSE. A text has its value only where the program shows it in another way,
+// and a cell without a usable value has none.
 func storedValue(element xml.StartElement) string {
 	value := func(name string) string {
 		return strings.TrimSpace(strings.Map(noOtherControl, odfAttr(element, odfNSOffice, name)))
 	}
 	switch odfAttr(element, odfNSOffice, "value-type") {
+	case "string":
+		return cellValue(element)
 	case "float", "currency", "percentage":
 		number, err := strconv.ParseFloat(value("value"), 64)
 		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
@@ -330,7 +342,7 @@ func odfDuration(value string) (string, bool) {
 			continue
 		}
 		number, err := strconv.ParseFloat(before, 64)
-		if err != nil || number < 0 || number > lastSerial*daySeconds {
+		if err != nil || math.IsNaN(number) || number < 0 || number > lastSerial*daySeconds {
 			return "", false
 		}
 		parts[unit.index], rest = number, after
@@ -338,7 +350,7 @@ func odfDuration(value string) (string, bool) {
 	if rest != "" {
 		return "", false
 	}
-	seconds := int64(parts[0]*3600 + parts[1]*60 + parts[2])
+	seconds := int64(math.Round(parts[0]*3600 + parts[1]*60 + parts[2]))
 	return fmt.Sprintf("%s%02d:%02d:%02d", sign, seconds/3600, seconds/60%60, seconds%60), true
 }
 
@@ -368,17 +380,25 @@ func (r *odsReader) end(depth int) error {
 	return nil
 }
 
-// text is what the open cell keeps: its value in the form that a workbook keeps it, and for
-// text, or where no usable value stands, the text as a program shows it, or else what the
-// cell names.
+// text is what the open cell keeps: its value in the form that a workbook keeps it. Where no
+// usable value stands, it is the text as a program shows it, or else what the cell names.
 func (c *odsCell) text() string {
-	if c.stored != "" {
-		return c.stored
+	shown := strings.Map(noOtherControl, c.String())
+	switch {
+	case strings.TrimSpace(shown) == "":
+		return cmp.Or(c.stored, c.named)
+	case c.stored == "", c.showsMore(shown):
+		return shown
 	}
-	if text := strings.Map(noOtherControl, c.String()); strings.TrimSpace(text) != "" {
-		return text
-	}
-	return c.named
+	return c.stored
+}
+
+// showsMore reports whether a cell shows what its number does not have: the error of a formula,
+// which some programs save as the number 0, or zeros in front, as in 01067.
+func (c *odsCell) showsMore(shown string) bool {
+	isError := strings.HasPrefix(shown, "#") || strings.HasPrefix(shown, "Err")
+	return isError && strings.Trim(c.stored, "0%") == "" ||
+		strings.Trim(shown, "0123456789") == "" && strings.TrimLeft(shown, "0") == c.stored
 }
 
 // isNumber also holds for what stands in the place of a number: an error, true or false, a

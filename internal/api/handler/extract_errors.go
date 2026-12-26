@@ -121,8 +121,8 @@ func codedFileMessage(format extractor.CodedFormat) string {
 		advice = "a mailbox holds many messages and their attached files as one document; upload each message as an EML file, and each attached document on its own"
 	case extractor.CodedOldWorkbook:
 		advice = "an XLS file is not read, and a table saved with that name loses the names of its columns; save it as XLSX, or as CSV or TSV"
-	case extractor.CodedOpenSheet:
-		advice = "an ODS file is not read; save it as XLSX, or as CSV or TSV"
+	case extractor.CodedFlatODF:
+		advice = "an OpenDocument file in one XML part would be stored with its markup and coded pictures; save it as ODT or ODS"
 	}
 	return "unsupported file type: " + advice + "; accepted formats: " + strings.Join(domain.UploadFormatNames(), ", ")
 }

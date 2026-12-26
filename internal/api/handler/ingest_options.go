@@ -11,7 +11,7 @@ type ingestOptions struct {
 	maxPending            int
 	extract               func(context.Context, extractor.FileType, []byte) (string, error)
 	limiter               *extractor.Limiter
-	extractWorkbook       func(context.Context, []byte) (string, domain.HiddenParts, error)
+	extractWorkbook       func(context.Context, extractor.FileType, []byte) (string, domain.HiddenParts, error)
 	extractMail           func(context.Context, []byte) (string, []domain.Attachment, error)
 	extractPages          func(context.Context, []byte) (domain.PDFPages, error)
 	pdfLayout             bool
@@ -88,8 +88,8 @@ func WithExtractor(extract func(context.Context, extractor.FileType, []byte) (st
 	return func(opts *ingestOptions) { opts.extract = extract }
 }
 
-// WithWorkbookExtractor selects the function used to extract uploaded workbooks.
-func WithWorkbookExtractor(extract func(context.Context, []byte) (string, domain.HiddenParts, error)) IngestOption {
+// WithWorkbookExtractor selects the function used to extract uploaded workbooks, of the type xlsx or ods.
+func WithWorkbookExtractor(extract func(context.Context, extractor.FileType, []byte) (string, domain.HiddenParts, error)) IngestOption {
 	return func(opts *ingestOptions) { opts.extractWorkbook = extract }
 }
 

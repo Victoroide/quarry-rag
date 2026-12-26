@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	unsupportedTypeMessage = "unsupported file type; accepted formats: pdf, docx, doc, pptx, xlsx, txt, md, markdown, html, htm, csv, tsv, eml; text must be UTF-8 or BOM-marked UTF-16"
+	unsupportedTypeMessage = "unsupported file type; accepted formats: pdf, docx, doc, pptx, xlsx, txt, md, markdown, html, htm, csv, tsv, eml, odt, ods; text must be UTF-8 or BOM-marked UTF-16"
 	notUTF8Text            = "caf\xe9 au lait, a text in Windows-1252"
 )
 

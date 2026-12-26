@@ -24,7 +24,7 @@ var extensionTypes = map[string]FileType{
 	".pdf": FileTypePDF, ".docx": FileTypeDOCX, ".doc": FileTypeDOC, ".pptx": FileTypePPTX, ".xlsx": FileTypeXLSX,
 	".txt": FileTypeText, ".md": FileTypeText, ".markdown": FileTypeText, ".html": FileTypeText, ".htm": FileTypeText,
 	".csv": FileTypeCSV, ".tsv": FileTypeCSV,
-	".eml": FileTypeEML,
+	".eml": FileTypeEML, ".odt": FileTypeODT, ".ods": FileTypeODS,
 }
 
 // otherOfficeFiles are presentations and workbooks of other kinds than .pptx and .xlsx, which
@@ -45,17 +45,16 @@ const (
 	CodedWebArchive  CodedFormat = "web archive"
 	CodedMailbox     CodedFormat = "mailbox"
 	CodedOldWorkbook CodedFormat = "xls"
-	CodedOpenSheet   CodedFormat = "ods"
+	CodedFlatODF     CodedFormat = "flat opendocument"
 )
 
 // codedFileNames are the extensions that the service refuses by name when the content is text or
-// is not known. A PDF or Office file with such a name is read as what it is. The entry of .ods
-// goes when a release reads OpenDocument spreadsheets.
+// is not known. A PDF or Office file with such a name is read as what it is.
 var codedFileNames = map[string]CodedFormat{
 	".mht": CodedWebArchive, ".mhtml": CodedWebArchive,
 	".mbox": CodedMailbox,
 	".xls":  CodedOldWorkbook,
-	".ods":  CodedOpenSheet,
+	".fodt": CodedFlatODF, ".fods": CodedFlatODF,
 }
 
 // CodedFileError reports a file of a coded format. It is an unsupported type that names the format,
@@ -140,6 +139,9 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 		if err == nil {
 			if docxPart(zr, docxDefaultMainPart) != nil {
 				return FileTypeDOCX, nil
+			}
+			if ft := odfFileType(zr); ft != "" {
+				return ft, nil
 			}
 			main, err := docxRelatedMainPart(ctx, docxPart(zr, docxPackageRelationships), docxWork)
 			if err == nil && main != "" {

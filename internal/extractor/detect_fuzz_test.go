@@ -30,6 +30,10 @@ func FuzzResolveContext(f *testing.F) {
 			f.Add(name, []byte(seed))
 		}
 	}
+	for _, name := range []string{"letter.odt", "book.ods", ""} {
+		f.Add(name, odt(f, "", "", `<text:p>A text of words.</text:p>`))
+		f.Add(name, ods(f, "", odsSheet("S", odsRows([]string{"A", "B"}, []string{"x", "#1"}))))
+	}
 	for _, name := range []string{"note.eml", "prices.csv", "prices.tsv"} {
 		f.Add(name, []byte("Subject: a\n\nM\u00e4rz"))
 		f.Add(name, []byte("Subject: a\n\nM\xe4rz\x00"))
@@ -46,7 +50,7 @@ func FuzzResolveContext(f *testing.F) {
 		got, err := resolve()
 		if err == nil {
 			switch got {
-			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeCSV, FileTypeEML:
+			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeCSV, FileTypeEML, FileTypeODT, FileTypeODS:
 			default:
 				t.Fatalf("unsupported successful type %q", got)
 			}

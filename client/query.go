@@ -118,7 +118,7 @@ type ScoredChunkResponse struct {
 	// MatchedBy names the searches that found the chunk, "vector", "words" or both. It is
 	// empty if the server searched by vectors alone.
 	MatchedBy []string `json:"matched_by,omitempty"`
-	// TableRows is set for a chunk with rows of a CSV or TSV file or an Excel workbook, which counts
+	// TableRows is set for a chunk with rows of a CSV or TSV file or a workbook, which counts
 	// them through all its tables. An older server omits it.
 	TableRows *TableRows `json:"table_rows,omitempty"`
 }
