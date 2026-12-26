@@ -113,6 +113,12 @@ func (s *ChunkStage) name(ctx context.Context, ic *IngestContext) (string, error
 	return chunker.FitName(ctx, chunker.DocumentName(fileName, text, fileType), s.profile)
 }
 
+// IsWorkbook reports whether the document is cut as the sheets of a workbook.
+func (ic *IngestContext) IsWorkbook() bool {
+	fileType := extractor.FileType(orEmpty(ic.FileType))
+	return fileType == extractor.FileTypeXLSX || fileType == extractor.FileTypeODS
+}
+
 func (s *ChunkStage) cut(ctx context.Context, ic *IngestContext, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
 	chunks := s.chunker
 	slides := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypePPTX
@@ -126,11 +132,13 @@ func (s *ChunkStage) cut(ctx context.Context, ic *IngestContext, profile *embedd
 		}
 	}
 	table := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypeCSV
-	workbook := ic.FileType != nil && (extractor.FileType(*ic.FileType) == extractor.FileTypeXLSX || extractor.FileType(*ic.FileType) == extractor.FileTypeODS)
 	switch {
 	case table: // A row is a line of its own in every chunk, so no separator gets lost.
 		return chunks.ChunkTable(ctx, ic.DocumentID, ic.RawText, profile)
-	case workbook:
+	case ic.IsWorkbook():
+		if ic.WithoutSheetLines {
+			chunks = chunks.WithoutSheetLines()
+		}
 		return chunks.ChunkSheets(ctx, ic.DocumentID, ic.RawText, profile)
 	case slides:
 		return chunks.ChunkSlides(ctx, ic.DocumentID, ic.RawText, profile)
@@ -202,7 +210,8 @@ func (s *EmbedStage) KeptSince(oldest time.Time) map[string]domain.DocumentID {
 
 // Run generates embeddings for all chunks, with the name of the document if it has one, except
 // those that an earlier attempt finished and Keep still holds. When the provider limits the rate, it keeps the embeddings it has,
-// waits with no request in flight and continues with the chunks that are left.
+// waits with no request in flight and continues with the chunks that are left. At the end it mixes the
+// lines of the sheets into the vectors of their rows, which takes no request of its own.
 func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
 	pending := make([]int, len(ic.Chunks))
@@ -210,6 +219,7 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 		pending[i] = i
 	}
 	done := make([]bool, len(ic.Chunks))
+	ic.mixed = make([]bool, len(ic.Chunks))
 	if ic.ReusedEmbeddings = s.kept.use(ic, done); ic.ReusedEmbeddings > 0 {
 		pending = slices.DeleteFunc(pending, func(i int) bool { return done[i] })
 		attrs := []any{"embeddings_reused", ic.ReusedEmbeddings, "chunks_left", len(pending)}
@@ -259,6 +269,9 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 		// Refused requests can count against the limit, so one request finds out
 		// whether it has passed before the others follow.
 		batch, idle = pending[:1], idle+1
+	}
+	if err := domain.MixSheetLines(ic.Chunks, ic.mixed); err != nil {
+		return fmt.Errorf("embed_stage: %w", err)
 	}
 	if redact {
 		slog.DebugContext(ctx, "document chunks embedded", "chunks", len(ic.Chunks))

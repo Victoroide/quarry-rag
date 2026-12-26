@@ -37,6 +37,8 @@ type Chunk struct {
 	// TableRows is set for a chunk of a table. The total is known only to a chunk that was
 	// read with its document.
 	TableRows *TableRows `json:"-"`
+	// SheetLine is set for a chunk with rows of a workbook whose table has a sheet with a name or titles.
+	SheetLine *SheetLine `json:"-"`
 	// VectorIncarnation binds an untagged vector to its write-time document identity.
 	VectorIncarnation string `json:"-"`
 	RevisionID        string `json:"-"`
@@ -59,6 +61,8 @@ type Document struct {
 	// EmbeddedName is the name that the vectors of the document hold beside the text of
 	// each chunk. It is empty if they come from the text alone.
 	EmbeddedName string `json:"-"`
+	// WithoutSheetLines is set for a workbook that was cut without the lines of its sheets.
+	WithoutSheetLines bool `json:"-"`
 }
 
 // EmbeddingInput is the text that a chunk is embedded as: the name of its document, a line

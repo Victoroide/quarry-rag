@@ -18,6 +18,10 @@ type Rules struct {
 	Text int
 }
 
+// VersionBeforeSheetLines is the number of a workbook whose chunks have no line of their sheet. A login
+// without the right to store the lines writes it, so that the workbook counts as outdated.
+const VersionBeforeSheetLines = 4
+
 // currentRules is the only place for these numbers. The parsers, the reading of
 // OCR results and the joining of pages make the extracted text: a change of them
 // raises Version and sets Text to the same number. The chunker cleans and splits
@@ -34,10 +38,10 @@ var currentRules = map[FileType]Rules{
 	FileTypePPTX: {Version: 3, Text: 3},
 	// Tables start above the number of text for the same reason.
 	FileTypeCSV:  {Version: 4, Text: 4},
-	FileTypeXLSX: {Version: 4, Text: 4},
+	FileTypeXLSX: {Version: 5, Text: 4},
 	FileTypeEML:  {Version: 4, Text: 4},
 	FileTypeODT:  {Version: 4, Text: 4},
-	FileTypeODS:  {Version: 4, Text: 4},
+	FileTypeODS:  {Version: 5, Text: 4},
 	// A picture has no text of its own. The text is that of the recognition, joined as for a scanned PDF, also in the
 	// releases before pictures. They cut it as plain text, so pictures start above the number of text too.
 	FileTypePNG:  {Version: 4, Text: 1},

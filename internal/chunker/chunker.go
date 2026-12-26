@@ -21,10 +21,11 @@ import (
 
 // Chunker splits raw text into Chunks using semantic-aware boundaries.
 type Chunker struct {
-	chunkSize int
-	overlap   int
-	extracted bool
-	message   bool
+	chunkSize    int
+	overlap      int
+	extracted    bool
+	message      bool
+	withoutLines bool
 }
 
 // NewChunker creates a Chunker with estimated token budgets. Sizes below two
@@ -45,6 +46,13 @@ func (c *Chunker) ForExtractedText() *Chunker {
 	extracted := *c
 	extracted.extracted = true
 	return &extracted
+}
+
+// WithoutSheetLines returns a Chunker that cuts workbooks as the releases before the lines did.
+func (c *Chunker) WithoutSheetLines() *Chunker {
+	plain := *c
+	plain.withoutLines = true
+	return &plain
 }
 
 type textUnit struct {

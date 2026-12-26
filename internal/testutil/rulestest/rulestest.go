@@ -24,7 +24,7 @@ type Result struct {
 	// Text and Sections are stored with a document and cut again from there.
 	Text     string
 	Sections []domain.LayoutSection
-	// Chunks holds the text of the chunks.
+	// Chunks holds the text of the chunks, each after the line of its sheet if it has one.
 	Chunks []string
 }
 
@@ -85,7 +85,11 @@ func Output(t testing.TB, ft extractor.FileType, text string, sections []domain.
 			}
 		}
 		for _, chunk := range chunks {
-			result.Chunks = append(result.Chunks, chunk.Text)
+			text := chunk.Text
+			if chunk.SheetLine != nil {
+				text = chunk.SheetLine.Text + "\x00" + text
+			}
+			result.Chunks = append(result.Chunks, text)
 		}
 	}
 	return result
