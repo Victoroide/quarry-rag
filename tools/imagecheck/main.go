@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const usage = "usage: imagecheck -license <file> -notices <dir> <oci-archive> <os>/<arch>..."
+const usage = "usage: imagecheck -license <file> -notices <dir> -stack <dir> <oci-archive> <os>/<arch>..."
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -27,11 +27,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	licensePath := flags.String("license", "", "project license every image must carry")
 	noticesDir := flags.String("notices", "", "directory with one expected notice tree per platform, named like linux_amd64")
-	if err := flags.Parse(args); err != nil || *licensePath == "" || *noticesDir == "" || flags.NArg() < 2 {
+	stackDir := flags.String("stack", "", "directory with the files of the local stack that every image must carry")
+	if err := flags.Parse(args); err != nil || *licensePath == "" || *noticesDir == "" || *stackDir == "" || flags.NArg() < 2 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	passed, failed, err := verify(flags.Arg(0), flags.Args()[1:], *licensePath, *noticesDir)
+	passed, failed, err := verify(flags.Arg(0), flags.Args()[1:], *licensePath, *noticesDir, *stackDir)
 	for _, line := range passed {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
@@ -49,7 +50,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // verify checks every wanted platform and returns a line per passing platform
 // and a line per problem.
-func verify(archivePath string, platforms []string, licensePath, noticesDir string) (passed, failed []string, err error) {
+func verify(archivePath string, platforms []string, licensePath, noticesDir, stackDir string) (passed, failed []string, err error) {
 	for _, value := range platforms {
 		if !supportedPlatform(value) {
 			return nil, nil, fmt.Errorf("unsupported platform: %s", value)
@@ -58,6 +59,10 @@ func verify(archivePath string, platforms []string, licensePath, noticesDir stri
 	license, err := readFile(licensePath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot read the project license: %w", err)
+	}
+	stack, err := loadStack(stackDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot read the stack files: %w", err)
 	}
 	loaded, err := readArchive(archivePath)
 	if err != nil {
@@ -101,12 +106,12 @@ func verify(archivePath string, platforms []string, licensePath, noticesDir stri
 			continue
 		}
 		report := &problems{platform: name}
-		checkImage(loaded, current, expectation{license: license, notices: notices}, report)
+		checkImage(loaded, current, expectation{license: license, notices: notices, stack: stack}, report)
 		if len(report.list) > 0 {
 			failed = append(failed, report.list...)
 			continue
 		}
-		passed = append(passed, fmt.Sprintf("PASS: %s runs %s %s built for %s with certificates, timezone data and %d notice files", name, requiredUser, serverPath, current.platform.Architecture, len(notices)+1))
+		passed = append(passed, fmt.Sprintf("PASS: %s runs %s %s built for %s with certificates, timezone data, the stack files and %d notice files", name, requiredUser, serverPath, current.platform.Architecture, len(notices)+1))
 	}
 	if len(failed) == 0 && len(passed) == 0 {
 		return nil, nil, errors.New("no platform was checked")

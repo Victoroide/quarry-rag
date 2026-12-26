@@ -46,11 +46,15 @@ RUN --mount=type=bind,from=runtime-output,target=/image \
 # ── final runtime image (minimal) ───────────────────────
 # Stays on the target platform so its packages and user are installed for it.
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
-RUN apk add --no-cache ca-certificates tzdata && addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
+RUN apk add --no-cache ca-certificates tzdata && addgroup -S -g 10001 app && adduser -S -u 10001 -G app app && mkdir -m 0755 /usr/share/quarry-rag
 WORKDIR /app
 COPY --from=builder /bin/server /app/server
 COPY --from=builder /licenses /usr/share/licenses/quarry-rag
 COPY LICENSE /usr/share/licenses/quarry-rag/LICENSE
+# The files of the local stack that fit this version of the image. One command prints
+# a file: docker run --rm --entrypoint cat <image> /usr/share/quarry-rag/<file>
+# The directory exists already, because COPY would give a new one the mode of the files.
+COPY --chmod=0644 docker-compose.local.yml docker-compose.tika.yml docker-compose.tika.json /usr/share/quarry-rag/
 USER 10001:10001
 EXPOSE 8081
 ENTRYPOINT ["/app/server"]

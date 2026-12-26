@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +30,7 @@ const (
 	bundlePath    = "/etc/ssl/certs/ca-certificates.crt"
 	zonePath      = "/usr/share/zoneinfo/UTC"
 	noticesRoot   = "/usr/share/licenses/quarry-rag"
+	stackRoot     = "/usr/share/quarry-rag"
 	licenseName   = "LICENSE"
 	// maxListed bounds how many files one notice difference names.
 	maxListed = 10
@@ -76,10 +78,28 @@ func loadInventory(dir string) (inventory, error) {
 	return found, err
 }
 
+// stackFiles are the files of the local stack that the image carries under stackRoot,
+// the ones that a guide tells people to take from it. The directory holds nothing else.
+var stackFiles = []string{"docker-compose.local.yml", "docker-compose.tika.json", "docker-compose.tika.yml"}
+
+// loadStack reads the stack files of the repository from a directory.
+func loadStack(dir string) (inventory, error) {
+	found := inventory{}
+	for _, name := range stackFiles {
+		data, err := readFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		found[name] = sha256.Sum256(data)
+	}
+	return found, nil
+}
+
 // expectation is what the build inputs say the image must carry for a platform.
 type expectation struct {
 	license []byte
 	notices inventory
+	stack   inventory
 }
 
 func supportedPlatform(value string) bool {
@@ -116,6 +136,7 @@ func checkImage(a *archive, current image, want expectation, report *problems) {
 	checkAccounts(root, report)
 	checkRuntimeFiles(root, report)
 	checkNotices(root, want, report)
+	checkStack(root, want.stack, report)
 }
 
 func checkExecutable(root *rootfs, arch string, report *problems) {
@@ -342,19 +363,52 @@ func checkNotices(root *rootfs, want expectation, report *problems) {
 			extra = append(extra, name)
 		}
 	}
-	list := func(label string, names []string) {
-		if len(names) == 0 {
-			return
-		}
-		sort.Strings(names)
-		more := ""
-		if len(names) > maxListed {
-			more = fmt.Sprintf(" and %d more", len(names)-maxListed)
-			names = names[:maxListed]
-		}
-		report.addf("%s: %s%s", label, strings.Join(names, ", "), more)
+	report.listNames("missing notices", missing)
+	report.listNames("notices differing from the build inputs", changed)
+	report.listNames("unexpected notices", extra)
+}
+
+// listNames reports a problem with the names that it concerns, at most maxListed of them.
+func (p *problems) listNames(label string, names []string) {
+	if len(names) == 0 {
+		return
 	}
-	list("missing notices", missing)
-	list("notices differing from the build inputs", changed)
-	list("unexpected notices", extra)
+	sort.Strings(names)
+	more := ""
+	if len(names) > maxListed {
+		more = fmt.Sprintf(" and %d more", len(names)-maxListed)
+		names = names[:maxListed]
+	}
+	p.addf("%s: %s%s", label, strings.Join(names, ", "), more)
+}
+
+// checkStack requires the directory of the stack files to hold the files of the
+// repository, readable by the account of the service and changed only by root, and
+// nothing else.
+func checkStack(root *rootfs, want inventory, report *problems) {
+	prefix := stackRoot + "/"
+	var missing, changed, unreadable, writable, extra []string
+	for name, sum := range want {
+		found, err := root.lookup(prefix+name, &runtimeIdentity, true)
+		switch {
+		case err != nil || found == nil || !found.isRegular():
+			missing = append(missing, name)
+		case sha256.Sum256(found.data) != sum:
+			changed = append(changed, name)
+		case !runtimeIdentity.allows(found, permRead):
+			unreadable = append(unreadable, name)
+		case found.uid != 0 || found.mode.Perm()&0o022 != 0:
+			writable = append(writable, name)
+		}
+	}
+	for name := range root.entries {
+		if _, listed := want[strings.TrimPrefix(name, prefix)]; strings.HasPrefix(name, prefix) && !listed {
+			extra = append(extra, strings.TrimPrefix(name, prefix))
+		}
+	}
+	report.listNames("missing stack files", missing)
+	report.listNames("stack files differing from the repository", changed)
+	report.listNames("stack files that the service cannot read", unreadable)
+	report.listNames("stack files that an account other than root can change", writable)
+	report.listNames("unexpected stack files", extra)
 }

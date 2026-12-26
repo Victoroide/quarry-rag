@@ -33,4 +33,4 @@ for platform in "$@"; do
     sh .github/scripts/third-party-licenses.sh ./cmd/server "$notices/${platform%/*}_${platform#*/}"
 done
 
-go run ./tools/imagecheck -license LICENSE -notices "$notices" "$archive" "$@"
+go run ./tools/imagecheck -license LICENSE -notices "$notices" -stack . "$archive" "$@"
