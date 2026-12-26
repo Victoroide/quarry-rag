@@ -16,6 +16,15 @@ func markRejected(err error) error {
 	return fmt.Errorf("%w: %w", domain.ErrModelRejected, err)
 }
 
+// bedrockRejection is markRejected for an error of Bedrock, and marks a refusal for
+// the length of the prompt with domain.ErrPromptTooLong as well.
+func bedrockRejection(err error) error {
+	if bedrockPromptTooLong(err) {
+		return domain.PromptTooLong(markRejected(err))
+	}
+	return markRejected(err)
+}
+
 // bedrockError marks err with domain.ErrUpstreamThrottled when Bedrock is at
 // capacity, with domain.ErrModelRejected when Bedrock refused the request itself,
 // and with domain.ErrModelFailed when the request was sent and failed in another
@@ -27,7 +36,7 @@ func bedrockError(err error) error {
 	case BedrockThrottled(err):
 		return domain.ModelThrottled(err)
 	case BedrockRejected(err):
-		return markRejected(err)
+		return bedrockRejection(err)
 	case BedrockFailed(err):
 		return domain.ModelFailed(err)
 	}

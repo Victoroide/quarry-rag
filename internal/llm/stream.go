@@ -122,7 +122,7 @@ func readConverseStream(ctx context.Context, stream converseStream, call *metric
 						return nil, fmt.Errorf("llm: read stream: %w", domain.ModelThrottled(err))
 					}
 					if BedrockRejected(err) {
-						return nil, fmt.Errorf("llm: read stream: %w", markRejected(err))
+						return nil, fmt.Errorf("llm: read stream: %w", bedrockRejection(err))
 					}
 					return nil, fmt.Errorf("llm: read stream: %w", domain.ModelFailed(err))
 				}
