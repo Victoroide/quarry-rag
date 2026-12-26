@@ -315,7 +315,7 @@ func TestPlanShowsDifferencesAndChangesNothing(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(got.stdout), &answer))
 	require.Equal(t, report{
 		Folder: testFolder, Collection: "handbook", ForeignDocuments: 2,
-		Counts: map[string]int{"unchanged": 1, "skipped": 2, "upload": 1, "replace": 1, "move": 1, "retry": 0, "wait": 0, "metadata": 0, "delete": 1, "keep": 0, "error": 0},
+		Counts: map[string]int{"unchanged": 1, "skipped": 2, "upload": 1, "replace": 1, "move": 1, "retry": 0, "wait": 0, "metadata": 0, "delete": 1, "keep": 0, "error": 0, "left_out": 0},
 		Actions: []action{
 			{Kind: actionReplace, Path: "changed.md"},
 			{Kind: actionDelete, Path: "gone.md", DocumentID: gone, Reason: "removed"},

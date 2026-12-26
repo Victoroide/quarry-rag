@@ -25,6 +25,11 @@ type report struct {
 	// encoding in which the settings file has them read.
 	NotUTF8      int    `json:"not_utf8"`
 	TextEncoding string `json:"text_encoding,omitempty"`
+	// LeftOut lists the files and folders that a pattern of leave_out names. It is the
+	// same in plan and apply, and has no actions: only the documents of such files do.
+	LeftOut []leftOutEntry `json:"left_out,omitempty"`
+	// UnmatchedPatterns are the patterns that fitted nothing, which can be a typing error.
+	UnmatchedPatterns []string `json:"unmatched_patterns,omitempty"`
 	// Error is the reason why the run ended early.
 	Error string `json:"error,omitempty"`
 }
@@ -35,6 +40,11 @@ func newReport(s settings, folder contents, foreign int, actions []action) repor
 		r.Counts[string(kind)] = 0
 	}
 	r.Counts["skipped"] = len(folder.skipped)
+	r.Counts["left_out"] = len(folder.leftOut)
+	r.LeftOut, r.UnmatchedPatterns = folder.leftOutList(), folder.unmatched
+	if len(r.LeftOut) == 0 {
+		r.LeftOut = nil
+	}
 	changed := map[string]bool{}
 	for _, a := range actions {
 		r.Counts[string(a.Kind)]++
@@ -118,13 +128,31 @@ func (r report) writeText(w io.Writer) error {
 		}
 		text.WriteByte('\n')
 	}
+	for _, entry := range r.LeftOut {
+		kind := "file"
+		if entry.Folder {
+			kind = "folder"
+		}
+		fmt.Fprintf(&text, "%-8s %s (%s; pattern %s)\n", "left out", printable(entry.Path), kind, strconv.Quote(entry.Pattern))
+	}
 	counts := []string{fmt.Sprintf("%d unchanged", r.Counts["unchanged"])}
 	for _, kind := range actionKinds {
 		if n := r.Counts[string(kind)]; n > 0 {
 			counts = append(counts, fmt.Sprintf("%d %s", n, kind))
 		}
 	}
-	fmt.Fprintf(&text, "%s, %d skipped. Collection %s: %d documents of others.\n", strings.Join(counts, ", "), r.Counts["skipped"], printable(r.Collection), r.ForeignDocuments)
+	leftOut := ""
+	if n := r.Counts["left_out"]; n > 0 {
+		leftOut = fmt.Sprintf(", %d left out", n)
+	}
+	fmt.Fprintf(&text, "%s, %d skipped%s. Collection %s: %d documents of others.\n", strings.Join(counts, ", "), r.Counts["skipped"], leftOut, printable(r.Collection), r.ForeignDocuments)
+	if len(r.UnmatchedPatterns) > 0 {
+		quoted := make([]string, len(r.UnmatchedPatterns))
+		for i, p := range r.UnmatchedPatterns {
+			quoted[i] = strconv.Quote(p)
+		}
+		fmt.Fprintf(&text, "Patterns in leave_out that fit nothing, which can be a typing error: %s.\n", strings.Join(quoted, ", "))
+	}
 	switch {
 	case r.NotUTF8 > 0 && r.TextEncoding != "":
 		fmt.Fprintf(&text, "Text files that are not UTF-8 and are read as %s: %d.\n", r.TextEncoding, r.NotUTF8)

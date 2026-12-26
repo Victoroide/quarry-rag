@@ -35,6 +35,11 @@ type settings struct {
 	// TextEncoding is the encoding of text files that are not valid UTF-8. Without it the
 	// service refuses them.
 	TextEncoding string `json:"text_encoding,omitempty"`
+	// LeaveOut names files and folders that are not synchronized; see compileLeaveOut.
+	LeaveOut []string `json:"leave_out,omitempty"`
+
+	// leaveOut is LeaveOut, checked and prepared by normalize.
+	leaveOut []pattern
 }
 
 // normalize applies the label rules of the service, because the document IDs
@@ -63,6 +68,9 @@ func (s *settings) normalize() error {
 	}
 	if s.TextEncoding != "" && s.TextEncoding != windows1252 {
 		return fmt.Errorf("text_encoding must be %s", windows1252)
+	}
+	if s.leaveOut, err = compileLeaveOut(s.LeaveOut); err != nil {
+		return err
 	}
 	for _, name := range serviceFields {
 		if _, ok := s.Metadata[name]; ok {

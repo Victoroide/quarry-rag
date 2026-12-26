@@ -43,13 +43,20 @@ type contents struct {
 	encoded map[string]bool
 	infos   map[string]fs.FileInfo
 	// skipped holds the reason for everything that does not count. A folder in it was not entered.
-	skipped  map[string]string
-	failures map[string]failure
+	skipped map[string]string
+	// leftOut holds the files and folders that a pattern of leave_out names. A folder in it was not
+	// entered. Unlike a skipped entry, it does not keep the documents below it.
+	leftOut map[string]leftOutEntry
+	// unmatched holds the patterns that fitted nothing.
+	unmatched []string
+	failures  map[string]failure
 }
 
-// scan sorts the names below a folder into files that count, skipped entries and failures.
-func scan(fsys fs.FS) contents {
-	c := contents{names: map[string]string{}, digests: map[string]string{}, encoded: map[string]bool{}, infos: map[string]fs.FileInfo{}, skipped: map[string]string{}, failures: map[string]failure{}}
+// scan sorts the names below a folder into files that count, skipped entries,
+// entries that the patterns leave out, and failures.
+func scan(fsys fs.FS, patterns ...pattern) contents {
+	c := contents{names: map[string]string{}, digests: map[string]string{}, encoded: map[string]bool{}, infos: map[string]fs.FileInfo{}, skipped: map[string]string{}, leftOut: map[string]leftOutEntry{}, failures: map[string]failure{}}
+	hits := make(leaveOutHits, len(patterns))
 	// The function returns only SkipDir, so the walk visits everything it can reach.
 	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if !utf8.ValidString(name) {
@@ -71,6 +78,11 @@ func scan(fsys fs.FS) contents {
 			c.fail(key, failure{message: fmt.Sprintf("the path is longer than %d bytes", maxPathBytes), unread: true})
 			return skipFolder(entry)
 		}
+		// A pattern comes before the rules for skipped names, so that it also fits and names those.
+		if found, left := hits.first(patterns, key); left {
+			c.leftOut[key] = leftOutEntry{Path: key, Pattern: found, Folder: entry.IsDir()}
+			return skipFolder(entry)
+		}
 		if reason := skipReason(name, entry); reason != "" {
 			c.skipped[key] = reason
 			return skipFolder(entry)
@@ -87,6 +99,7 @@ func scan(fsys fs.FS) contents {
 		c.names[key] = name
 		return nil
 	})
+	c.unmatched = hits.unmatched(patterns)
 	return c
 }
 
@@ -123,8 +136,8 @@ func skipReason(name string, entry fs.DirEntry) string {
 
 // readFolder looks at the folder once and computes the digest of every file that
 // counts. A file that did not change since an earlier look keeps its digest.
-func readFolder(ctx context.Context, root *os.Root, maxFileBytes int64, earlier contents) (contents, error) {
-	c := scan(root.FS())
+func readFolder(ctx context.Context, root *os.Root, maxFileBytes int64, earlier contents, patterns ...pattern) (contents, error) {
+	c := scan(root.FS(), patterns...)
 	return c, c.readFiles(ctx, root, maxFileBytes, earlier)
 }
 
@@ -260,6 +273,13 @@ func (c contents) changedSince(root *os.Root, key string) string {
 			}
 		}
 		return "the file changed before the deletion"
+	}
+	if c.leftOutAt(key) {
+		// The file is there, and a pattern names it. The settings file shows that the folder is mounted.
+		if _, err := root.Lstat(settingsName); err != nil {
+			return "the folder could not be read before the deletion"
+		}
+		return ""
 	}
 	info, err := root.Lstat(key)
 	switch {
