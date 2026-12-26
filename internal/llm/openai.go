@@ -229,7 +229,7 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (_ *Response, ca
 		return nil, openAIFailure("openai: invalid completion response")
 	}
 	choice := response.Choices[0]
-	out := &Response{Text: choice.Message.Content, StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}
+	out := &Response{Text: withoutInlineReasoning(choice.Message.Content), StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}
 	if choice.Message.refused() && strings.TrimSpace(out.Text) == "" && out.StopReason == StopEndTurn {
 		out.StopReason = StopRefused
 	}
@@ -264,6 +264,23 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 	var text, event strings.Builder
 	out := &Response{}
 	done, refused := false, false
+	// The size limit counts the content that the server sends, reasoning included.
+	var received int
+	var filter reasoningFilter
+	// emit delivers text that is certain to belong to the answer.
+	emit := func(answer string) error {
+		if answer == "" {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := delta(answer); err != nil {
+			return err
+		}
+		text.WriteString(answer)
+		return nil
+	}
 	dispatch := func() error {
 		if event.Len() == 0 {
 			return nil
@@ -301,20 +318,22 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 			refused = refused || choice.Delta.refused()
 			if choice.Delta.Content != "" {
 				// The stream limit leaves room for reasoning chunks, which are not
-				// kept. The answer text is kept, so it has the bound of a response.
-				if text.Len()+len(choice.Delta.Content) > maxOpenAIResponseBytes {
+				// kept. The content is bounded like a response, so a block of
+				// reasoning inside it counts as well, and is not kept either.
+				if received+len(choice.Delta.Content) > maxOpenAIResponseBytes {
 					return openAIFailure("openai: answer exceeds size limit")
 				}
-				if err := ctx.Err(); err != nil {
+				received += len(choice.Delta.Content)
+				if err := emit(filter.write(choice.Delta.Content)); err != nil {
 					return err
 				}
-				if err := delta(choice.Delta.Content); err != nil {
-					return err
-				}
-				text.WriteString(choice.Delta.Content)
 			}
 			if choice.FinishReason != "" {
 				out.StopReason = openAIStopReason(choice.FinishReason)
+				// No content follows a finish reason, so the held text is answer.
+				if err := emit(filter.flush()); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

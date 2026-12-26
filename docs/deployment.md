@@ -610,6 +610,8 @@ With hosted manifests disabled, admission to a hosted or offline backend support
 
 Admitted queries follow the [query time budget](architecture.md#query-time-budget). Proxy and load balancer timeouts must cover the request body, the work before the response, and [`HTTP_WRITE_TIMEOUT`](configuration.md#environment-variables), which starts with the response.
 
+A [streamed answer](api.md#streamed-query-answers) sends nothing between `context` and the first `delta`, also while a model reasons. The time limit of a proxy for a connection without data must therefore be longer than [`SYNTHESIS_TIMEOUT`](configuration.md#environment-variables).
+
 ## MCP Endpoint behind a Proxy
 
 The [MCP endpoint](mcp.md#http-endpoint) has no TLS. Keep it on its loopback address and let a proxy on the same host accept the connections. This configuration of Caddy 2 is complete; Caddy obtains the certificate for a public host name itself:
@@ -1247,6 +1249,14 @@ Synthesis requests the temperature in [Bedrock sampling parameters](#bedrock-sam
 | `OPENAI_CHAT_TOKEN_LIMIT_FIELD` | `max_tokens` | The limit in `max_tokens` |
 
 Requests never send `top_p` or reasoning effort, so reasoning models use their default effort. Which parameters a model accepts depends on the model and, for reasoning models, on that effort. A compatible server may accept only one of the two limit fields. Set both variables to match what the server and model accept (`max_completion_tokens` includes reasoning tokens; see [synthesis output limit](#synthesis-output-limit)). Startup and readiness do not call the model, so rejected parameters fail each query with [`model_rejected`](api.md#post-query).
+
+Some servers send the reasoning of a model inside the answer text, between `<think>` and `</think>`: vLLM without `--reasoning-parser` and llama.cpp with `--reasoning-format none`. Turn on the reasoning parser of the server, so that the reasoning arrives in a field of its own, which Quarry ignores. Without the parser:
+
+- **Left out**: A block that begins the answer, up to the first `</think>`, and the white space before and behind it. A second block at that place goes too. The first `delta` of a stream is the text behind the block, and a number in the reasoning names no source.
+- **Kept**: A tag anywhere else, for example in code.
+- **Not recognized**: A chat template that puts `<think>` into the prompt. The answer then has only the end tag, and Quarry returns all of it, reasoning included.
+- **Limits**: The 4 MiB limit of an answer and `token_usage` count the reasoning. Without an end tag, for example at the output limit, the answer has no text, and the query fails as [the output limit](#synthesis-output-limit) describes.
+- **Streams**: While the model reasons, the stream is [silent](#query-and-proxy-timeouts).
 
 #### HTTP Reranking
 

@@ -54,6 +54,44 @@ func TestOpenAISynthesisPaths(t *testing.T) {
 	}
 }
 
+// The numbers in the reasoning that a server sends inside the answer name no source.
+func TestOpenAIInlineReasoningNamesNoCitation(t *testing.T) {
+	const want = "The pressure is 3 bar [1]."
+	content, err := json.Marshal("<think>Excerpt [2] says 5 bar.</think>\n\n" + want)
+	require.NoError(t, err)
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprint(stream), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", content)
+				} else {
+					_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"content":%s},"finish_reason":"stop"}]}`, content)
+				}
+			}))
+			defer server.Close()
+			cfg := &config.Config{LLMProvider: "openai", OpenAIBaseURL: server.URL, OpenAIChatModel: "chat", SynthesisTimeout: 10 * time.Second, SynthesisContextTokens: 2400}
+			client, err := llm.NewOpenAIClient(cfg)
+			require.NoError(t, err)
+			amb := llm.NewAmbassador(cfg)
+			amb.SetGenerator(client)
+			qc := &QueryContext{OriginalQuery: "What is the pressure?", IncludeCitations: true, RetrievedChunks: citationEvidence("The pressure is 3 bar.", "KX-100 needs 5 bar.")}
+			var deltas strings.Builder
+			if stream {
+				qc.Stream = &QueryStream{Context: func(context.Context) error { return nil }, Delta: func(_ context.Context, s string) error { deltas.WriteString(s); return nil }}
+			}
+			require.NoError(t, NewSynthesisStage(amb, cfg).Run(t.Context(), qc))
+			require.Len(t, qc.Excerpts, 2)
+			require.Equal(t, want, qc.FinalAnswer)
+			require.Len(t, qc.Citations, 1)
+			require.Equal(t, 1, qc.Citations[0].Excerpt)
+			if stream {
+				require.Equal(t, want, deltas.String())
+			}
+		})
+	}
+}
+
 func TestOpenAISynthesisAtTokenLimit(t *testing.T) {
 	const (
 		emptyStream   = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1024}}\n\ndata: [DONE]\n\n"
