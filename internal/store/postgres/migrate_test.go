@@ -886,6 +886,9 @@ func TestFailedMigrationRollsBack(t *testing.T) {
 	var tables int
 	require.NoError(t, client.Pool.QueryRow(t.Context(), `SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('chunks', 'schema_migrations', 'document_fingerprints')`).Scan(&tables))
 	require.Zero(t, tables, "failed migration left partially applied schema")
+	var columns int
+	require.NoError(t, client.Pool.QueryRow(t.Context(), `SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='documents'`).Scan(&columns))
+	require.Equal(t, 1, columns, "failed migration changed a table that was there before")
 }
 
 func TestPoolDefaultsApplyWhenAbsent(t *testing.T) {

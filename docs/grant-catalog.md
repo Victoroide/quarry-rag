@@ -99,7 +99,7 @@ The metadata owner must own the schema, because the catalog refuses every import
 
 ### Apply the schema and check it
 
-Apply migrations as `quarry_owner` before starting a restricted serving login. For pgvector, add the [vector size](#pgvector-and-generation-privileges). Upgrades need `USAGE`, `CREATE` and ownership of the existing metadata tables.
+Apply migrations as `quarry_owner` before starting a restricted serving login. A server with such a login that starts while they run can get its turn between two of them. It then tries the next one, has no right to it and stops; start it again when all have finished. For pgvector, add the [vector size](#pgvector-and-generation-privileges). Upgrades need `USAGE`, `CREATE` and ownership of the existing metadata tables.
 
 ```sh
 go run ./scripts/grant-catalog -migrate

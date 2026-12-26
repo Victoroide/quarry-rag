@@ -516,13 +516,15 @@ These cases report failures as follows:
 
 Database schema migrations are SQL files named with a three-digit version and a descriptive suffix, such as `006_add_index.sql`. Every file under `internal/store/postgres/migrations` matching `NNN_name.sql` is embedded in the binary automatically. Versions must be unique and are applied in ascending order by `internal/store/postgres/migrate.go`.
 
-On startup, the runner acquires a PostgreSQL transaction-scoped advisory lock and applies missing versions in one transaction. The standalone cleanup command uses the same runner with a 30-second migration deadline before starting cleanup. The `schema_migrations` table records each version, filename, SHA-256 checksum and application timestamp. Concurrent replicas wait for the lock before checking this table.
+On startup, the runner applies the missing versions one after the other, each in a transaction of its own. A start that fails or is stopped keeps the migrations that finished, and the next start continues with the one that failed. A database without `schema_migrations` gets all versions in one transaction, so a first start that fails leaves nothing behind. The standalone cleanup command uses the same runner with a 30-second migration deadline before starting cleanup.
+
+The `schema_migrations` table records each version, filename, SHA-256 checksum and application timestamp. Every one of these transactions first acquires the same PostgreSQL advisory lock and then reads this table. Servers that start at the same time therefore take turns, and none applies a version again.
 
 Subsequent startups verify checksums and skip applied SQL, avoiding table locks on document data when no migration is pending. Never edit an applied migration; add a new numbered file instead. A checksum mismatch stops startup. Existing databases without migration history apply the original idempotent files once and record them without removing stored documents.
 
 ### Migration Lock Timeouts
 
-The migration transaction disables statement and lock timeouts while waiting for the advisory lock, then uses a 15-second lock timeout when applying SQL. A deadlock or lock timeout rolls the migration back and keeps its PostgreSQL error code; the error tells the schema owner to pause conflicting metadata activity and rerun the migrations.
+Each migration transaction disables statement and lock timeouts while waiting for the advisory lock, then uses a 15-second lock timeout when applying SQL. A deadlock or lock timeout rolls this migration back, not the ones before it, and keeps its PostgreSQL error code; the error tells the schema owner to pause conflicting metadata activity and rerun the migrations.
 
 A failed migration, or a failed vector schema initialization under the same lock, has five seconds to roll back. If PostgreSQL does not confirm the rollback in time, the process closes that connection and returns the original error. PostgreSQL then releases the advisory lock and the table locks when the session ends, so replicas waiting for the lock continue. Transaction-local settings do not change application connection settings after commit or rollback.
 
@@ -616,13 +618,13 @@ For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deploy
 - **049:** Takes exclusive locks on `vector_state` and `vector_generations` without waiting and fails if either is busy.
 - **051:** Locks `vector_state` without waiting and fails if the table is busy.
 - **052:** Replaces `grant_catalog_document_access`, `grant_catalog_document_set_readable` and the member check of document-set creation in place so each document's access is checked on its own without listing every readable document first. Rows, columns, results, owner and privileges are unchanged, restricted logins need no new grant, and older binaries read both views unchanged.
-- **053:** Writes to both tables wait while the indexes build. When applied together with migration 052, authorized searches wait as well.
+- **053:** Writes to both tables wait while the indexes build.
 - **055:** Adds two nullable columns to `documents` and one to `document_pdf_extractions` without reading or rewriting their rows. It needs an exclusive lock for a moment: it waits up to 15 seconds for running transactions, and requests for documents wait with it. If it cannot get the lock, the server stops and applies the migration at its next start. Existing documents have no version. The published roles need no new privilege.
 - **056:** Uploads, completions and deletions wait while the index is built. A metadata change waits at most 5 seconds and then returns 503. Reads do not wait. With 300,000 documents it took 4 seconds, the table had 586 MB and the index 27 MB. First it waits for running writes, with the limit and outcome of 055. A release before 0.10.0 can run beside this one, but its uploads find no other copies. The published roles need no new privilege.
 - **057:** Adds one nullable column to `documents` and two to `chunks` without rewriting their rows: 26 milliseconds with 2,000,000 chunks (884 MB). It locks both tables for that moment. It tries for up to 15 seconds and gives way after each 0.2 seconds, so requests wait only as long. A longer transaction has the outcome of 055. An older release can run beside this one, without row numbers for its tables. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant.
 - **058:** Creates two empty tables and a trigger on `documents`. Writes to `documents` wait for a moment, reads do not. First it waits for running writes, with the limit and outcome of 055. Only a login that serves with `OCR_PROVIDER=tika` needs [new privileges](grant-catalog.md#database-roles).
 
-A start has 30 seconds for all its migrations. If the index of 056 needs longer, the server stops, nothing of the index is kept, and the next start begins again. A table with 3,000,000 documents and 2.6 GB took 4 seconds, and 24 seconds with 0.4 processors. For a large table or a slow database, build the index before the upgrade, while the older release runs. Writes do not wait for this build, and the migration keeps the index:
+A start has 30 seconds for all its migrations. If the index of 056 needs longer, the server stops, nothing of the index is kept, and the next start begins again with 056. A table with 3,000,000 documents and 2.6 GB took 4 seconds, and 24 seconds with 0.4 processors. For a large table or a slow database, build the index before the upgrade, while the older release runs. Writes do not wait for this build, and the migration keeps the index:
 
 ```sql
 CREATE INDEX CONCURRENTLY idx_documents_fingerprint ON documents (fingerprint) WHERE content_dedup = 'collection';
