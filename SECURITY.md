@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes target the latest release (0.23.x) and main in the upstream repository. Review deployment changes before updating.
+Security fixes target the latest release (0.24.x) and main in the upstream repository. Review deployment changes before updating.
 
 ## Reporting a vulnerability
 

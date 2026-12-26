@@ -4,6 +4,14 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-26
+
+### Added
+
+- `EMBEDDING_CONTEXT=name` embeds each chunk with the [name of its document](docs/configuration.md#names-in-vectors): the file name and the first line. For 748 questions about annual reports, the needed passage was among the first five hits in 86% instead of 68% and 71% with two models. Questions that need several news articles lost about one point. It needs `KEYWORD_SEARCH=on`. The default `none` changes nothing.
+- `make recut` with `-context name` gives stored documents names without a new upload, and `-context none` takes them out. It embeds every chunk again. The report has `names_changed` and `settings.embedding_context`. Without `-context`, `-apply` stops before it changes a name. Do not run `make recut` or `make reindex` of an older release on documents with names.
+- `make reindex` and the check of the embedding model at the start use the stored name of each document. `make reindex` refuses Pinecone as target while documents have names. A database login with rights on single columns needs [a grant](docs/grant-catalog.md#pgvector-and-generation-privileges) for names.
+
 ## [0.23.1] - 2026-12-26
 
 ### Fixed
