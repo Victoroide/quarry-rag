@@ -29,8 +29,8 @@ type synthesisPromptBuilder struct {
 	evidenceCheck    func(context.Context, []domain.ScoredChunk) error
 }
 
-func (b synthesisPromptBuilder) build(chunks []domain.ScoredChunk) (req llm.Request, system, prompt string) {
-	system, parts := buildSynthesisPrompt(b.question, chunks, b.boundary)
+func (b synthesisPromptBuilder) build(chunks []domain.ScoredChunk, truncated []bool) (req llm.Request, system, prompt string) {
+	system, parts := buildSynthesisPrompt(b.question, chunks, truncated, b.boundary)
 	if b.includeCitations {
 		system += "\n" + synthesisCitationInstruction
 	}
@@ -123,7 +123,7 @@ func (b synthesisPromptBuilder) measure(
 	if err := ctx.Err(); err != nil {
 		return strictBudgetOutcome{}, err
 	}
-	req, system, prompt := b.build(chunks)
+	req, system, prompt := b.build(chunks, truncated)
 	if budget != nil && len(chunks) != 0 {
 		ctx = b.disclosureContext(ctx, chunks)
 		if err := domain.CheckEvidenceBeforeSend(ctx); err != nil {
