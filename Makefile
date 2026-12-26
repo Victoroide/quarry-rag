@@ -1,4 +1,4 @@
-.PHONY: build test lint vet ci image-check up down logs cleanup reconcile reindex recut words validate fuzz diagrams diagrams-check
+.PHONY: build test lint vet ci image-check up down logs cleanup reconcile reindex recut words fuzz diagrams diagrams-check
 
 FUZZTIME ?= 30s
 
@@ -62,9 +62,6 @@ recut:
 # Store the words of all chunks next to their vectors, or check or remove them.
 words:
 	go run ./scripts/words $(ARGS)
-
-validate:
-	go run ./scripts/validate/main.go
 
 # Refresh the documentation images.
 diagrams:
