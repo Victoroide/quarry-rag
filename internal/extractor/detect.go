@@ -40,6 +40,8 @@ type InvalidTextError struct {
 	Declared string
 	// Named is the encoding that the caller named instead of UTF-8, or is empty.
 	Named string
+	// Page is true for an HTML page without a declared encoding, which no form field can name.
+	Page bool
 }
 
 func (e *InvalidTextError) Error() string {
@@ -318,6 +320,8 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 			sniffed, sniffErr = FileTypeText, nil
 		case enc.declared != "":
 			sniffErr = &InvalidTextError{Offset: invalid.Offset, Declared: enc.declared}
+		case isPage(filename) && !hasByteOrderMark(data):
+			sniffErr = &InvalidTextError{Offset: invalid.Offset, Page: true}
 		}
 	}
 	if sniffErr != nil {
