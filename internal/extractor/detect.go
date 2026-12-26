@@ -33,6 +33,64 @@ var otherOfficeFiles = map[string]struct{}{
 	".xlsm": {}, ".xlsb": {}, ".xltx": {}, ".xltm": {}, ".xlam": {},
 }
 
+// CodedFormat names a kind of file that is text to the eye but whose stored text is of no use,
+// because control codes, encoded pictures or many messages make up most of it.
+type CodedFormat string
+
+// The formats that the service refuses before it stores anything.
+const (
+	CodedRTF         CodedFormat = "rtf"
+	CodedPostScript  CodedFormat = "postscript"
+	CodedWebArchive  CodedFormat = "web archive"
+	CodedMailbox     CodedFormat = "mailbox"
+	CodedOldWorkbook CodedFormat = "xls"
+	CodedOpenSheet   CodedFormat = "ods"
+)
+
+// codedFileNames are the extensions that the service refuses by name when the content is text or
+// is not known. A PDF or Office file with such a name is read as what it is. The entry of .ods
+// goes when a release reads OpenDocument spreadsheets.
+var codedFileNames = map[string]CodedFormat{
+	".mht": CodedWebArchive, ".mhtml": CodedWebArchive,
+	".mbox": CodedMailbox,
+	".xls":  CodedOldWorkbook,
+	".ods":  CodedOpenSheet,
+}
+
+// CodedFileError reports a file of a coded format. It is an unsupported type that names the format,
+// so that the answer can say what to do instead.
+type CodedFileError struct {
+	Format CodedFormat
+}
+
+func (e *CodedFileError) Error() string {
+	return fmt.Sprintf("%s: %s file", ErrUnsupportedType.Error(), e.Format)
+}
+
+// Is makes a coded file an unsupported type.
+func (e *CodedFileError) Is(target error) bool { return target == ErrUnsupportedType }
+
+// codedContent returns the format of a file that starts as RTF or PostScript does, whatever its
+// name is. A byte order mark, blank lines and the Ctrl-D of print drivers before the signature are
+// skipped within the first 1,024 bytes, so a text that only mentions it later stays text.
+// A print job can have PJL lines, which no text starts with, in front of PostScript.
+func codedContent(data []byte) CodedFormat {
+	head := data[:min(len(data), 1024)]
+	if bytes.HasPrefix(head, []byte{0xc5, 0xd0, 0xd3, 0xc6}) {
+		return CodedPostScript // The header of an EPS file with a preview.
+	}
+	head = bytes.TrimPrefix(head, []byte{0xef, 0xbb, 0xbf})
+	head = bytes.TrimLeft(head, " \t\r\n\f\v\x04")
+	switch {
+	case bytes.HasPrefix(head, []byte(`{\rtf`)):
+		return CodedRTF
+	case bytes.HasPrefix(head, []byte("%!PS")),
+		bytes.HasPrefix(head, []byte("\x1b%-12345X")) && bytes.Contains(data, []byte("%!PS")):
+		return CodedPostScript
+	}
+	return ""
+}
+
 // InvalidTextError reports a text file that has a byte which is not UTF-8, or not of
 // the encoding in which a page is read. It names
 // the position of that byte and never repeats any content of the file.
@@ -93,6 +151,9 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 	}
 	if bytes.HasPrefix(data, []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}) {
 		return sniffCompoundFile(data)
+	}
+	if format := codedContent(data); format != "" {
+		return "", &CodedFileError{Format: format}
 	}
 	isText, invalidAt := checkSample(data)
 	// Text can quote a PDF header, so a later one counts only in a file that is
@@ -337,6 +398,10 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 	ext := strings.ToLower(filepath.Ext(filename))
 	if errors.Is(sniffErr, errNULInSample) && extensionTypes[ext] == FileTypeCSV {
 		sniffErr = nulInTable(string(data[:bytes.IndexByte(data, 0)])) // Its name says what the file should be.
+	}
+	if format, coded := codedFileNames[ext]; coded && len(data) > 0 && !errors.As(sniffErr, new(*CodedFileError)) &&
+		(sniffed == FileTypeText || errors.Is(sniffErr, ErrUnsupportedType)) {
+		return "", 0, textEncoding{}, &CodedFileError{Format: format} // The name tells more than a byte that is not text.
 	}
 	if sniffErr != nil {
 		return "", 0, textEncoding{}, sniffErr

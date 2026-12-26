@@ -3,6 +3,9 @@ package extractor
 import (
 	"bytes"
 	"context"
+	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,6 +23,11 @@ func FuzzResolveContext(f *testing.F) {
 	for _, seed := range pdfMarkerCases(f) {
 		for _, name := range []string{"document.pdf", "document.md", "document.docx", ""} {
 			f.Add(name, seed.data)
+		}
+	}
+	for _, seed := range []string{rtfLetter, postScript, "\xef\xbb\xbf\n" + rtfLetter, "\n\n" + postScript, "notes about {\\rtf1 and %!PS"} {
+		for _, name := range []string{"letter.rtf", "letter.doc", "notes.txt", "mail.mbox", "table.xls", ""} {
+			f.Add(name, []byte(seed))
 		}
 	}
 	f.Fuzz(func(t *testing.T, name string, data []byte) {
@@ -49,6 +57,19 @@ func FuzzResolveContext(f *testing.F) {
 		}
 		if bytes.HasPrefix(data, []byte("%PDF-")) && sniffed != FileTypePDF {
 			t.Fatalf("content that starts with a PDF header sniffs as %q", sniffed)
+		}
+		var coded *CodedFileError
+		isCoded := errors.As(err, &coded)
+		if isCoded && !errors.Is(err, ErrUnsupportedType) {
+			t.Fatalf("coded file %q is not an unsupported type", coded.Format)
+		}
+		if bytes.HasPrefix(data, []byte(`{\rtf`)) || bytes.HasPrefix(data, []byte("%!PS")) {
+			if !isCoded || sniffed != "" {
+				t.Fatalf("content with an RTF or PostScript signature resolves as %q, %v", sniffed, err)
+			}
+		}
+		if _, byName := codedFileNames[strings.ToLower(filepath.Ext(name))]; byName && got == FileTypeText {
+			t.Fatal("a text with a coded name resolves as text")
 		}
 		if err == nil && got != sniffed {
 			t.Fatalf("resolved %q but the content sniffs as %q", got, sniffed)
