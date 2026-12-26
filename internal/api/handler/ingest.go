@@ -254,7 +254,7 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, apiErr.Error, apiErr.Message)
 		return
 	}
-	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData, encoding)
+	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData, encoding, opts.ocr)
 	if err != nil {
 		writeExtractionError(rw, r, err)
 		return

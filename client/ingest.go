@@ -50,7 +50,8 @@ type HiddenParts struct {
 // FileUpload supplies an original file and its ingestion attributes, including collection.
 // The service accepts PDF, DOCX, DOC, PPTX, XLSX, ODT and ODS files, text with the extensions txt, md and
 // markdown, HTML pages with the extensions html and htm, tables with the extensions csv
-// and tsv, and e-mail messages with the extension eml. The name decides which
+// and tsv, and e-mail messages with the extension eml. With text recognition it also accepts pictures
+// of pages with the extensions png, jpg, jpeg, tif and tiff. The name decides which
 // extension the service checks, and the bytes are sent unchanged, so a page keeps the
 // encoding that it declares. Reader is streamed and remains owned by the caller, who must close it when needed.
 // IngestFile can return while Reader is still in use, for example after a
