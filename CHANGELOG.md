@@ -4,6 +4,18 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-26
+
+### Added
+
+- E-mail messages (`.eml`) are read over HTTP, by the Go client, the MCP tool and `quarry-folder`. The stored text has the subject, sender, recipients, date and text, so names and addresses can be found. Technical headers and Bcc are left out. An encrypted message returns 422 `encrypted`.
+- The upload response names the attached files of a message in `attachments`, with name, type and size. They are not read. The guide has a script that uploads them as documents of their own.
+
+### Changed
+
+- An `.eml` file that an earlier release stored as plain text is listed by `outdated_extraction=true`. Upload it again and delete the old document. Upload messages only after the last old replica has stopped, because it stores them as plain text.
+- An `.eml` file whose content is no message returns 422 `unparseable`, and with the form field `encoding` it returns 400. Earlier releases stored both as plain text.
+
 ## [0.17.1] - 2026-12-26
 
 ### Changed
