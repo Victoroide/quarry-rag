@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,4 +115,66 @@ func TestVerifyCitationsComparesWholeSentence(t *testing.T) {
 			require.Equal(t, tc.overlap >= .3, last.Verified)
 		})
 	}
+}
+
+// The stored text of a workbook has numbers without separators and days as 2024-03-01.
+func TestTheOverlapKnowsOtherFormsOfANumberOrDay(t *testing.T) {
+	for _, tc := range []struct {
+		excerpt, answer string
+		overlap         float64
+		unmatched       []string
+	}{
+		{"City: Berlin | Total: 1234567", "The total for Berlin is 1234567 EUR [1].", .5, nil},
+		{"City: Berlin | Total: 1234567", "The total for Berlin is 1,234,567 EUR [1].", .5, nil},
+		{"City: Berlin | Total: 1234567", "The total for Berlin is 1.234.567 EUR [1].", .5, nil},
+		{"City: Berlin | Total: 1234567.5", "The total for Berlin is 1 234 567,50 EUR [1].", .57, nil},
+		{"City: Berlin | Total: 1,234,567", "The total for Berlin is 1234567 EUR [1].", .5, nil},
+		{"Fee: 1234", "It is 1,234 [1].", 1, nil},
+		{"Fee: 1234", "It is 1.234 [1].", 1, nil},
+		{"Fee: 1,234", "It is 1234 [1].", 1, nil},
+		// A workbook stores a decimal like this.
+		{"Fee: 1.234", "It is 1234 [1].", 0, nil},
+		// The groups of a number count no more than the stored number.
+		{"City: Berlin | Total: 1234567", "The fee for Madrid is 1234567 [1].", .2, nil},
+		{"City: Berlin | Total: 1234567", "The fee for Madrid is 1,234,567 [1].", .2, nil},
+		// The excerpt has both forms, and the better overlap stays.
+		{"Fee: 1,234 or 1234", "The fee here is 1,234 [1].", .6, nil},
+		{"Ｆｅｅ： １２３４", "It is １，２３４ [1].", 1, nil},
+		// No group of three digits.
+		{"Fee: 1.23", "It is 1,23 [1].", 1, nil},
+		{"Fee: 123", "It is 1,23 [1].", 0, []string{"1,23"}},
+		{"Fee: 123", "It is 1.2.3 [1].", 0, []string{"1.2.3"}},
+		{"Fee: 1234567", "It is 12,34,567 [1].", 0, nil},
+		{"Code: B1234", "It is 1,234 [1].", 0, nil},
+		{"Fee: 1234.56", "It is 1,234 [1].", 0, []string{"1,234"}},
+		// Days with one meaning.
+		{"End: 2024-03-01", "It ends March 1, 2024 [1].", .75, nil},
+		{"End: 2024-03-01", "It ends 01.03.2024 [1].", .75, nil},
+		{"End: March 1, 2024", "It ends 2024-03-01 [1].", .75, nil},
+		{"End: 2024-03-01", "It ends 3/1/2024 [1].", .25, nil},
+		// A wrong number gains nothing by a right one, and neither does a wrong day.
+		{"City: Berlin | Total: 1234567", "Berlin had 9 of 1,234,567 [1].", .17, []string{"9"}},
+		{"End: 2024-03-01", "It ends March 2, 2024 [1].", .25, []string{"2"}},
+		{"City: Berlin | Total: 1234567", "The total for Berlin is 1,234,568 EUR [1].", .25, []string{"1,234,568"}},
+	} {
+		excerpts := []domain.ScoredChunk{{Chunk: domain.Chunk{Text: tc.excerpt}}}
+		_, citations := VerifyCitations(tc.answer, excerpts)
+		require.Len(t, citations, 1, tc.answer)
+		require.Equal(t, citations, VerifyStreamCitations(tc.answer, excerpts))
+		assert.InDelta(t, tc.overlap, citations[0].Overlap, .001, "%s | %s", tc.excerpt, tc.answer)
+		assert.Equal(t, tc.overlap >= .3, citations[0].Verified, tc.answer)
+		assert.Equal(t, tc.unmatched, citations[0].UnmatchedNumbers, tc.answer)
+	}
+}
+
+// Every citation of a run gets the higher overlap, also one that repeats an excerpt, and each
+// run of a sentence is judged alone.
+func TestTheOverlapOfOtherFormsHoldsForARun(t *testing.T) {
+	excerpts := []domain.ScoredChunk{{Chunk: domain.Chunk{Text: "Oslo: 1234567"}}, {Chunk: domain.Chunk{Text: "Rome: 7654321"}}}
+	_, citations := VerifyCitations("Oslo 1,234,567 [1][1] and Rome 9,654,321 [2].", excerpts)
+	require.Len(t, citations, 3)
+	assert.InDelta(t, 1, citations[0].Overlap, .001)
+	assert.InDelta(t, 1, citations[1].Overlap, .001)
+	assert.False(t, citations[2].Verified)
+	assert.Equal(t, []string{"9,654,321"}, citations[2].UnmatchedNumbers)
 }
