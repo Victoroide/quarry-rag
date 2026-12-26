@@ -694,7 +694,7 @@ Each `citations` entry contains:
 | `doc_id` | string | Source document identifier |
 | `excerpt` | int | One-based index of the excerpt sent to synthesis |
 | `offset` | int | Zero-based Unicode code point index of the marker's `[` in the cleaned JSON answer or unchanged streamed answer; references in one list marker share the offset |
-| `overlap` | number | Fraction of distinct sentence tokens also in the excerpt, to two decimal places; zero without tokens. Full-width letters and digits equal normal ones |
+| `overlap` | number | Fraction of distinct sentence tokens also in the excerpt, to two decimal places; zero without tokens. [Forms of a number](#citations-and-code-preservation) are equal |
 | `support` | object | Optional [semantic assessment](#citation-support) of the sentence against its cited excerpts |
 | `unmatched_numbers` | array | Optional [numbers that the cited excerpt does not contain](#unmatched-numbers), as the answer writes them |
 | `verified` | bool | Whether the rounded lexical overlap is at least 0.30; this is not an entailment check |
@@ -743,6 +743,9 @@ Sentence segmentation and token counting for lexical citation checks:
 - `.`, `!` and `?` end a sentence only before white space, a marker or the end of the text, after any closing quotation marks and brackets. Other sentence marks, such as `。` and `।`, always do. The commas `၊`, `᭞` and `꧈`, `᭎` and the leader dot `․` never do. Periods in numbers, versions, file names, titles, initials and likely abbreviations do not.
 - Tokens are maximal runs of letters, combining marks and digits after NFC normalization and lowercasing, ignoring invisible format characters; runs of at least three code points or containing a digit are kept.
 - Dense-script runs (Han, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar and Tibetan) use character bigrams, and script-neutral letters such as `ー` stay in the run they follow.
+- Full-width letters and digits equal normal ones.
+- A number with separators between its groups of three digits counts like the same number without them, and the reverse: `1,234,567` or `1.234.567` like `1234567`. The same holds for a day with one meaning, such as `March 1, 2024` or `01.03.2024` for `2024-03-01`, but not `01/03/2024`. Neither counts for a citation with `unmatched_numbers`. Month names are known in English and Spanish.
+- `1.234` in an excerpt can be a decimal, so it does not count like `1234`.
 - Lexical checks use the actual sanitized, possibly truncated excerpt body rather than the response snippet.
 
 #### Allowlists and no-evidence answers

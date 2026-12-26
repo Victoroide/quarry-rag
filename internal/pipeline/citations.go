@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -46,6 +47,10 @@ func VerifyStreamCitations(answer string, excerpts []domain.ScoredChunk) []Citat
 // literal byte range; skipped markers stay in the sentence text.
 func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, literal [][2]int) []Citation {
 	citations := make([]Citation, 0)
+	excerptForms := make(map[int]map[string]bool)
+	// The overlaps of a run if another form of a number or day counts. They hold only for a
+	// run without an unmatched number, so that no wrong number gains by a right one.
+	rewritten := make(map[int]float64)
 	excerptTokens := make(map[int]map[string]struct{})
 	var sentence strings.Builder
 	ended := "" // the last complete sentence on the current line
@@ -58,7 +63,12 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 			for _, i := range cited.citations {
 				citations[i].UnmatchedNumbers = missing
 			}
+		} else {
+			for i, overlap := range rewritten {
+				citations[i].Overlap, citations[i].Verified = overlap, overlap >= minVerifiedOverlap
+			}
 		}
+		clear(rewritten)
 	}
 	for _, match := range citationMarker.FindAllStringIndex(cleaned, -1) {
 		if overlapsCitationCode(match[0], match[1], literal) {
@@ -95,7 +105,7 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 				comparedStart = match[0]
 			}
 		}
-		tokens := citationTokens(compared)
+		tokens, written := citationTokens(compared), textutil.WrittenValues(width.Fold.String(compared))
 		runeOffset += utf8.RuneCountInString(cleaned[byteOffset:match[0]])
 		byteOffset = match[0]
 		numbers := citationNumbers(cleaned[match[0]:match[1]])
@@ -120,19 +130,14 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 			}
 			if _, ok := excerptTokens[number]; !ok {
 				excerptTokens[number] = citationTokens(excerpts[number-1].Chunk.Text)
+				excerptForms[number] = writtenForms(excerpts[number-1].Chunk.Text)
 			}
-			shared := 0
-			for token := range tokens {
-				if _, ok := excerptTokens[number][token]; ok {
-					shared++
-				}
-			}
-			overlap := 0.0
-			if len(tokens) > 0 {
-				overlap = math.Round(100*float64(shared)/float64(len(tokens))) / 100
+			overlap := tokenOverlap(tokens, excerptTokens[number], nil)
+			if stored, plain := storedTokens(tokens, written, excerptForms[number]); plain != nil {
+				rewritten[len(citations)] = max(overlap, tokenOverlap(stored, excerptTokens[number], plain))
 			}
 			excerpt := excerpts[number-1].Chunk
-			citations = append(citations, Citation{Excerpt: number, DocumentID: excerpt.DocumentID, ChunkIndex: excerpt.Index, Offset: runeOffset, Verified: overlap >= .3, Overlap: overlap, markerByte: match[0]})
+			citations = append(citations, Citation{Excerpt: number, DocumentID: excerpt.DocumentID, ChunkIndex: excerpt.Index, Offset: runeOffset, Verified: overlap >= minVerifiedOverlap, Overlap: overlap, markerByte: match[0]})
 		}
 		previous = match[1]
 	}
@@ -261,6 +266,58 @@ func cleanCitationMarkersInto(answer string, count int, cleanup *citationCleanup
 
 func citationWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// minVerifiedOverlap is the overlap from which a citation counts as verified.
+const minVerifiedOverlap = .3
+
+// tokenOverlap returns the share of the tokens that the excerpt or plain holds.
+func tokenOverlap(tokens, excerpt, plain map[string]struct{}) float64 {
+	if len(tokens) == 0 {
+		return 0
+	}
+	shared := 0
+	for token := range tokens {
+		_, held := excerpt[token]
+		if _, equal := plain[token]; held || equal {
+			shared++
+		}
+	}
+	return math.Round(100*float64(shared)/float64(len(tokens))) / 100
+}
+
+// writtenForms holds the numbers and days of an excerpt in their plain form. The value says
+// that one is a day or has separators between its groups of digits. A number such as 1.234
+// is left out, because a workbook stores a decimal like that.
+func writtenForms(text string) map[string]bool {
+	forms := make(map[string]bool)
+	for _, value := range textutil.WrittenValues(width.Fold.String(text)) {
+		if value.Grouped && strings.Count(value.Text, ".") == 1 && strings.Trim(value.Text, "0123456789") == "." {
+			continue
+		}
+		forms[value.Plain] = forms[value.Plain] || value.Grouped || value.Day
+	}
+	return forms
+}
+
+// storedTokens returns the tokens of a sentence as if it wrote its numbers and days in their
+// plain form where the excerpt has them in another one: 1234567 for 1,234,567, and 2024-03-01
+// for March 1, 2024. So the three groups of a number count no more than the stored number.
+// plain has the tokens of these forms, and is nil if there are none.
+func storedTokens(tokens map[string]struct{}, written []textutil.Written, excerpt map[string]bool) (stored, plain map[string]struct{}) {
+	for _, value := range written {
+		if other, held := excerpt[value.Plain]; held && (other || value.Grouped || value.Day) {
+			if plain == nil {
+				stored, plain = maps.Clone(tokens), make(map[string]struct{})
+			}
+			for token := range citationTokens(value.Text) {
+				delete(stored, token)
+			}
+			maps.Copy(plain, citationTokens(value.Plain))
+		}
+	}
+	maps.Copy(stored, plain)
+	return stored, plain
 }
 
 func citationTokens(text string) map[string]struct{} {
