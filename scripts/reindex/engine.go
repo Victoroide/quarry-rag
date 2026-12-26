@@ -413,7 +413,8 @@ func (s *stager) deleteKeys(ctx context.Context, ids []string) error {
 // source, or else of the target itself, is reused only when it is valid, belongs
 // to the same chunk text and its profile is proven identical to the target's;
 // everything else is computed from the stored text within the embedding call
-// budget.
+// budget. A stored vector already holds the line of its sheet; a computed one gets it from the
+// chunk with the sheet and the titles, which is in the same document.
 func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (chunks []domain.Chunk, copied, embedded int, err error) {
 	chunks = make([]domain.Chunk, len(snap.Chunks))
 	var reusable map[string]domain.Chunk
@@ -488,18 +489,26 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	stored := make([]bool, len(chunks))
+	for i := range stored {
+		stored[i] = true
+	}
 	for k, i := range missing {
-		chunks[i].Embedding = vectors[k]
+		chunks[i].Embedding, stored[i] = vectors[k], false
+	}
+	if mixErr := domain.MixSheetLines(chunks, stored); mixErr != nil {
+		return nil, 0, 0, mixErr
 	}
 	return chunks, copied, len(missing), nil
 }
 
 // embedInput is the stored text of a chunk that needs a vector, and the name that the vectors
-// of its document hold.
+// of its document hold. lineKey is that of a sampleChunk.
 type embedInput struct {
 	documentID string
 	chunkID    domain.ChunkID
 	name, text string
+	lineKey    string
 }
 
 // embedInputs returns the vector of every input or an error, and errStop when the

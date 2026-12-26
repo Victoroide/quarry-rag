@@ -162,3 +162,46 @@ func TestSetupCheckRefusesALoginThatCannotStoreNames(t *testing.T) {
 		require.Equal(t, tc.want, find(t, lines, "database"))
 	}
 }
+
+// sheetTable also knows the chunks of workbooks.
+type sheetTable struct {
+	nameTable
+	lines map[string]string
+}
+
+func (s *sheetTable) SheetLineChunks(context.Context, []string) (map[string]string, error) {
+	return s.lines, s.err
+}
+
+// The vector of rows also holds the line of their sheet, so the check takes the chunk of the line instead.
+func TestEmbeddingCheckTakesTheSheetInPlaceOfItsRows(t *testing.T) {
+	store := storedBy(eight("old")...)
+	keys, _, err := store.ListIDs(t.Context(), "", embeddingSampleKeys)
+	require.NoError(t, err)
+	lines := map[string]string{}
+	for _, key := range keys[1:] {
+		lines[key] = keys[0]
+		chunk := store.chunks[key]
+		chunk.Embedding = modelVector("mixed", chunk.Text, 0)
+		store.chunks[key] = chunk
+	}
+	for _, tc := range []struct {
+		model  string
+		answer sheetTable
+		want   string
+	}{
+		{"old", sheetTable{lines: lines}, ""},
+		{"new", sheetTable{lines: lines}, "1 of 1 sampled chunks differ"},
+	} {
+		captureLog(t)
+		check := testCheck(store, &fakeModel{model: tc.model})
+		check.names = &tc.answer
+		err := check.start(t.Context())
+		if tc.want == "" {
+			require.NoError(t, err)
+			require.Equal(t, []string{keys[0]}, check.sampled)
+			continue
+		}
+		require.ErrorContains(t, err, tc.want)
+	}
+}
