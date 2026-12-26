@@ -56,7 +56,7 @@ func (e *csvExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 	}
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 	if at := strings.IndexByte(text, 0); at >= 0 {
-		return "", &TableError{fmt.Sprintf("line %d has a NUL character, so the file is damaged or in another encoding", 1+strings.Count(text[:at], "\n"))}
+		return "", nulInTable(text[:at])
 	}
 	rows, err := readTable(ctx, text)
 	if err != nil {
@@ -67,6 +67,12 @@ func (e *csvExtractor) Extract(ctx context.Context, r io.Reader) (string, error)
 		return "", err
 	}
 	return text, nil
+}
+
+// nulInTable refuses a table for its first NUL character. before is what stands in front of it.
+func nulInTable(before string) error {
+	line := 1 + strings.Count(before, "\n") + strings.Count(before, "\r") - strings.Count(before, "\r\n")
+	return &TableError{fmt.Sprintf("line %d has a NUL character, so the file is damaged or in another encoding", line)}
 }
 
 func readTable(ctx context.Context, text string) ([][]string, error) {

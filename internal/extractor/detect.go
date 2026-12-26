@@ -64,6 +64,9 @@ func Sniff(data []byte) FileType {
 	return ft
 }
 
+// errNULInSample is the reason of a file without a known signature that has a NUL character in its first 8 KiB.
+var errNULInSample = fmt.Errorf("%w: the file has a NUL character", ErrUnsupportedType)
+
 // sniff is Sniff with the reason why a file has no supported format.
 func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error) {
 	if bytes.HasPrefix(data, []byte("%PDF-")) {
@@ -101,6 +104,9 @@ func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error)
 	}
 	if invalidAt >= 0 {
 		return "", &InvalidTextError{Offset: int64(invalidAt)}
+	}
+	if len(data) > 0 {
+		return "", errNULInSample
 	}
 	return "", ErrUnsupportedType
 }
@@ -324,10 +330,13 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 			sniffErr = &InvalidTextError{Offset: invalid.Offset, Page: true}
 		}
 	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	if errors.Is(sniffErr, errNULInSample) && extensionTypes[ext] == FileTypeCSV {
+		sniffErr = nulInTable(string(data[:bytes.IndexByte(data, 0)])) // Its name says what the file should be.
+	}
 	if sniffErr != nil {
 		return "", 0, textEncoding{}, sniffErr
 	}
-	ext := strings.ToLower(filepath.Ext(filename))
 	if _, other := otherPresentations[ext]; other {
 		return "", 0, textEncoding{}, ErrUnsupportedType
 	}
