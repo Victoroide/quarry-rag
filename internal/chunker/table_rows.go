@@ -15,7 +15,12 @@ import (
 const (
 	tableChunkVersion = "quarry.chunk.table.v1\x00"
 	cellSeparator     = " | "
+
+	// maxTableChunks bounds the chunks of a document whose text is a table.
+	maxTableChunks = 25_000
 )
+
+var errTableChunkCount = domain.Permanent(fmt.Errorf("the rows would become more than %d chunks; divide the file or raise CHUNK_TOKEN_SIZE", maxTableChunks))
 
 // ChunkTable cuts the stored text of a table between its rows. Every chunk holds whole rows, one
 // in each line, with the name of its column in front of every cell. Empty cells are left out, and
@@ -335,9 +340,9 @@ func (t *tableCut) add(text string, rows []numberedRow, tokens int) error {
 		if err != nil {
 			return err
 		}
-		if len(t.parts) == maxProfileChunks {
-			return errEmbeddingChunkCount
-		}
+	}
+	if len(t.parts) == maxTableChunks {
+		return errTableChunkCount
 	}
 	t.parts = append(t.parts, tablePart{text, rows[0].number})
 	return nil

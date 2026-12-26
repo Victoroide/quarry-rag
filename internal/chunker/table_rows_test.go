@@ -234,16 +234,26 @@ func TestChunkTableWithATokenProfile(t *testing.T) {
 	require.NotEqual(t, plain[0].ID, profiled[0].ID)
 }
 
-func TestChunkTableOfTooManyRowsForAProfile(t *testing.T) {
+func TestChunkTableOfTooManyRows(t *testing.T) {
 	profile := chunkInputProfile(t, `{"provider":"openai","model":"embed","revision":"r1","max_characters":7}`,
 		embeddinginput.Target{Provider: "openai", Model: "embed"})
-	text := "a" + strings.Repeat("\n1234", maxProfileChunks)
-	chunks, err := NewChunker(512, 0).ChunkTable(t.Context(), "table", text, profile)
-	require.NoError(t, err)
-	require.Len(t, chunks, maxProfileChunks)
-	require.Equal(t, "a: 1234", chunks[0].Text)
-	_, err = NewChunker(512, 0).ChunkTable(t.Context(), "table", text+"\n1", profile)
-	require.ErrorIs(t, err, errEmbeddingChunkCount)
+	for name, tt := range map[string]struct {
+		size    int
+		row     string
+		profile *embeddinginput.Profile
+	}{
+		"estimated tokens": {8, "1 2 3 4", nil},
+		"with a profile":   {512, "1234", profile},
+	} {
+		text := "a" + strings.Repeat("\n"+tt.row, maxTableChunks)
+		chunks, err := NewChunker(tt.size, 0).ChunkTable(t.Context(), "table", text, tt.profile)
+		require.NoError(t, err, name)
+		require.Len(t, chunks, maxTableChunks, name)
+		require.Equal(t, "a: "+tt.row, chunks[0].Text, name)
+		_, err = NewChunker(tt.size, 0).ChunkTable(t.Context(), "table", text+"\n1", tt.profile)
+		require.ErrorIs(t, err, errTableChunkCount, name)
+		require.ErrorIs(t, err, domain.ErrPermanent, name)
+	}
 }
 
 // Without a profile too, a chunk of many tokens stays below the bytes that a store takes.
