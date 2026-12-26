@@ -213,7 +213,7 @@ func TestRunStopsOnBrokenFileStoreProfile(t *testing.T) {
 func TestRunLogsStopSignalAndStoppedOnCleanShutdown(t *testing.T) {
 	const child = "QUARRY_TEST_CLEAN_SHUTDOWN_CHILD"
 	if os.Getenv(child) == "1" {
-		main()
+		startWithoutArguments()
 		return
 	}
 

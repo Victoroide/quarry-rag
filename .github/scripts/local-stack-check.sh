@@ -233,6 +233,22 @@ answer=$(eval "$question" 2>> "$log_dir/curl.err")
 seconds['second answer']=$((SECONDS - start))
 check_answer "$answer"
 note "second answer, models loaded: ${seconds['second answer']} s"
+
+# --- The check of the setup, with the right and with a wrong chat model --------
+note 'server check'
+stack=(docker compose -f "$compose" --env-file "$env_file" --profile models exec -T)
+status=0
+out=$("${stack[@]}" app /app/server check 2>&1) || status=$?
+printf '%s\n' "$out"
+[ "$status" -eq 0 ] || fail "the check of a healthy stack ended with $status"
+! grep -q '^FAILED' <<< "$out" || fail 'the check of a healthy stack has a FAILED line'
+# -e sets the name only for this run of the check. The service keeps its own.
+status=0
+out=$("${stack[@]}" -e OPENAI_CHAT_MODEL=absent:1b app /app/server check 2>&1) || status=$?
+printf '%s\n' "$out"
+[ "$status" -eq 1 ] || fail "the check with a wrong chat model ended with $status, expected 1"
+grep -q '^FAILED   chat       the server does not know the model absent:1b' <<< "$out" || fail 'the check did not name the wrong chat model'
+[ "$(grep -c '^FAILED' <<< "$out")" -eq 1 ] || fail 'the check with a wrong chat model has another FAILED line'
 sleep 4
 disk_after=$(disk_used)
 volume_mb=$(docker compose -f "$compose" --env-file "$env_file" --profile models exec -T ollama du -sm /root/.ollama | cut -f1)

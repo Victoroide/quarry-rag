@@ -26,7 +26,7 @@ import (
 func TestMainLogsFatalErrorsAsSingleErrorJSONLine(t *testing.T) {
 	const child = "QUARRY_TEST_FATAL_JSON_CHILD"
 	if os.Getenv(child) == "1" {
-		main()
+		startWithoutArguments()
 		return
 	}
 

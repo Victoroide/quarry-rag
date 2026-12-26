@@ -101,7 +101,7 @@ func (p *serverProcess) checkLines() []string {
 func TestServerComparesTheModelWithPostgresVectors(t *testing.T) {
 	if os.Getenv(embeddingCheckChild) == "1" {
 		embeddingCheckInterval = 50 * time.Millisecond
-		main()
+		startWithoutArguments()
 		os.Exit(0)
 	}
 	configureFatalStartupTest(t)
