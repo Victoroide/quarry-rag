@@ -588,6 +588,7 @@ Old and new replicas can share the database and the job queue while you replace 
 - **CSV and TSV files**: upload them after the last old replica has stopped. An old replica stores them as plain text, and cuts a table that a new replica accepted as such. Both are [listed as outdated](api.md#extraction-version).
 - **PowerPoint files, Excel workbooks and OpenDocument files**: upload them after the last old replica has stopped. An old replica answers 422 to a `.pptx` file and 415 to an `.xlsx`, `.odt` or `.ods` file. If it takes the job of one that a new replica accepted, it cuts the text by the rules of plain text, and the document is [listed as outdated](api.md#extraction-version).
 - **E-mail messages**: upload them after the last old replica has stopped too. An old replica stores an `.eml` file as plain text, with its coded files. If it takes the job of a message that a new replica accepted, it removes what looks like markup. Both are [listed as outdated](api.md#extraction-version).
+- **Pictures of pages**: upload them after the last old replica has stopped. An old replica answers 415. If it takes the job of a picture that a new replica accepted, the document fails with Tika (`returned 0 of 1 pages`); upload the file again. With Textract it cuts the text by the rules of plain text, and the document is [listed as outdated](api.md#extraction-version).
 - **`make reindex` into PostgreSQL**: run the command of the new release, after the last old replica has stopped. An older command or replica can leave [text of a deleted document](backup-restore.md#text-without-a-document) in the table that is being filled.
 - **Switch of the index**: finish the upgrade first. With `HOSTED_VECTOR_MANIFEST=true`, a replica up to 0.5.1 that still runs on the old index can drop cleanup records of the new one, and the replaced vectors stay there.
 
@@ -1457,7 +1458,7 @@ make reconcile ARGS="-source-uploads -apply"
 
 ## Optional PDF OCR
 
-Enable the [OCR configuration](configuration.md#environment-variables) to accept [image-only PDFs](api.md#image-only-pdf-ocr), with Amazon Textract as described here or with an [Apache Tika server](#scans-with-tika).
+Enable the [OCR configuration](configuration.md#environment-variables) to accept [image-only PDFs](api.md#image-only-pdf-ocr) and [pictures of pages](api.md#pictures-of-pages), with Amazon Textract as described here or with an [Apache Tika server](#scans-with-tika).
 
 The S3 bucket and Textract endpoint must be in the same AWS Region, using the shared AWS credential chain and retry policy. Polling needs no SNS topic or notification role.
 
@@ -1475,7 +1476,7 @@ Upgrade servers up to 0.5.0 before you switch OCR off. Without OCR they claim no
 
 ### Scans with Tika
 
-`OCR_PROVIDER=tika` sends image-only PDFs to the Apache Tika 4 server at `OCR_BASE_URL` ([behavior](api.md#scans-with-tika)). Quarry uses `PUT /tika/json/xml` and `GET /version`. The files wait in PostgreSQL, so [backups, archives of the write-ahead log and replicas](backup-restore.md#scans-that-wait-for-tika) can contain them.
+`OCR_PROVIDER=tika` sends image-only PDFs and [pictures of pages](#pictures-of-pages) to the Apache Tika 4 server at `OCR_BASE_URL` ([behavior](api.md#scans-with-tika)). Quarry uses `PUT /tika/json/xml` and `GET /version`. The files wait in PostgreSQL, so [backups, archives of the write-ahead log and replicas](backup-restore.md#scans-that-wait-for-tika) can contain them.
 
 - **Rights**: a serving login that does not own the schema needs the [grant for the files](grant-catalog.md#database-roles). Without it the server does not start.
 - **Start**: if Tika does not answer, the server starts with a warning, and scans [wait for it](architecture.md#documents-that-wait-for-a-server).
@@ -1521,6 +1522,28 @@ The file limits what the server can reach and use:
 - **Languages**: `language` names English, German and Spanish. The image also has French (`fra`), Italian (`ita`) and Japanese (`jpn`). Each document is read with all named languages.
 - **After a change**: run the command of step 1 with `up -d --force-recreate tika`. A stored document keeps its text; to read it again, delete it and upload the file again.
 - **Updates**: keep Tika up to date, because it reads files from others. Two critical faults in its PDF reader became known in 2025. Replace the tag and the digest of the image, and repeat steps 1 to 3. Quarry was tried with Tika 4.3.0 only.
+
+#### Pictures of pages
+
+PNG, JPEG and TIFF files go the way of a scanned PDF, with Tika and with Textract ([behavior and limits](api.md#pictures-of-pages)). No setting, permission or migration is new: Textract reads them with the same asynchronous call as a PDF, and a PNG or JPEG file has at most 10 MB, which is its own limit.
+
+Measured with Tika 4.3.0, 2 GB, 2 processors and `eng+deu+spa`. The pages are 60 printed ones, 20 each in English, German and Spanish, half clean (200 dots per inch) and half worn (150 dots, tilted, blurred, with noise). They went through the service as scanned PDFs, and straight to Tika as PNG (lossless), JPEG, TIFF (one page, LZW) and as JPEG turned by 90 degrees with an orientation note, as telephones write it.
+
+| Form | Words found | Numbers found | Time |
+|---|---|---|---|
+| Scanned PDF, English, 20 pages | 99.1% | 96.3% | 29.2 s until stored |
+| Scanned PDF, German, 20 pages | 98.9% | 99.0% | 34.1 s until stored |
+| Scanned PDF, Spanish, 20 pages | 97.4% | 97.9% | 32.7 s until stored |
+| Scanned PDF, all 60 pages | 98.4% | 97.8% | 1.6 s a page |
+| PNG, 60 pages | 99.2% | 98.9% | 1.1 s a page |
+| JPEG, 60 pages | 99.2% | 99.1% | 1.1 s a page |
+| TIFF, 60 pages | 99.2% | 98.9% | 1.1 s a page |
+| JPEG turned by 90 degrees, 60 pages | 99.0% | 98.6% | 1.1 s a page |
+
+- **Questions**: For 50 questions about the 60 pages, the right page was among the first five hits for 46 with the text that Tika read, and for 46 with the text that the pages were made from.
+- **Memory**: Tika used at most 1220 MiB for the scanned PDFs. A picture of 50,000,000 pixels needs up to 1.5 GB in Tika, measured with seven pictures, so do not give the container less than the 2 GB of the example.
+- **Not measured**: pictures with Textract, also turned ones, photographs with shadows and folds, handwriting, tables, pages with several columns, languages other than the three, and TIFF files that are not LZW. The numbers are those of printed pages.
+- **Limits**: 50,000,000 pixels cover an A4 page of 600 dots per inch (about 35 million) and a telephone with 48 million pixels. 10,000 is the longest side.
 
 #### Tika on another machine
 

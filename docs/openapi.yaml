@@ -56,7 +56,7 @@ paths:
     post:
       operationId: ingestDocument
       summary: Accept a document
-      description: 'See [document identity](api.md#document-identity), [owned ingestion in grants mode](grant-catalog.md#owned-ingestion), [queue admission and retries](api.md#queue-admission-and-retries), and optional [image-only](api.md#image-only-pdf-ocr), [mixed](api.md#mixed-pdf-ocr), or [layout](api.md#pdf-layout-analysis) PDF processing.'
+      description: 'See [document identity](api.md#document-identity), [owned ingestion in grants mode](grant-catalog.md#owned-ingestion), [queue admission and retries](api.md#queue-admission-and-retries), and optional [image-only](api.md#image-only-pdf-ocr), [mixed](api.md#mixed-pdf-ocr), or [layout](api.md#pdf-layout-analysis) PDF processing, and [pictures of pages](api.md#pictures-of-pages).'
       security:
         - ServiceToken: []
         - ServiceToken: []
@@ -999,14 +999,14 @@ components:
         - required: [document_id, collection]
     MultipartIngestRequest:
       type: object
-      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks), [OpenDocument files](api.md#opendocument-files) and [e-mail messages](api.md#e-mail-messages).'
+      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks), [OpenDocument files](api.md#opendocument-files), [e-mail messages](api.md#e-mail-messages) and [pictures of pages](api.md#pictures-of-pages).'
       additionalProperties: true
       required: [file]
       properties:
         file:
           type: string
           format: binary
-          description: 'A PDF, DOCX, DOC, PPTX or XLSX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark, an e-mail message (`.eml`), or an OpenDocument text or workbook (`.odt`, `.ods`). See [HTML pages](api.md#html-pages), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks), [OpenDocument files](api.md#opendocument-files) and [e-mail messages](api.md#e-mail-messages).'
+          description: 'A PDF, DOCX, DOC, PPTX or XLSX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark, an e-mail message (`.eml`), or an OpenDocument text or workbook (`.odt`, `.ods`). With text recognition on, also a picture of one page (`.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`): at most 50,000,000 pixels and 10,000 on one side (422 `too_large`), one page in a TIFF file (422 `ocr_page_limit`), and with Textract at most 10 MB for a PNG or JPEG file (422 `too_large`). Without text recognition a picture returns 415 `unsupported_type`. See [pictures of pages](api.md#pictures-of-pages), [HTML pages](api.md#html-pages), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks), [OpenDocument files](api.md#opendocument-files) and [e-mail messages](api.md#e-mail-messages).'
         encoding:
           type: string
           enum: [utf-8, windows-1252]

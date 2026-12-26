@@ -246,7 +246,7 @@ Form fields:
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
 | `encoding` | string | no | `utf-8` or `windows-1252`, in any case of the letters. See [text encoding](#text-encoding) |
-| `file` | file binary | yes | PDF, DOCX, DOC, PPTX, XLSX, `.eml`, `.odt` or `.ods`, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
+| `file` | file binary | yes | One file, in a format of the [list below](#variant-b-multipart-form-upload) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -254,6 +254,8 @@ In `metadata`, `source_file` overrides any caller-supplied value, and the result
 Fields come only from the multipart body, and each field, including `file`, may appear once; a repeated field returns 400. A query parameter named `document_id`, `doc_type`, `collection`, `metadata` or `encoding` returns 400 with `<field> must be sent as a form field`, even with an empty value, and so does a query string that cannot be parsed. Other query parameters are ignored. The check runs before the upload takes a slot, with a service token alone and with a subject.
 
 A repeated `file` returns `file field must be supplied exactly once`, and a missing one `file field is required`. A body that cannot be read as a form returns `request body is not a valid multipart form`, or `Content-Type multipart/form-data requires a boundary parameter` when the header has none.
+
+The file is a PDF, DOCX, DOC, PPTX, XLSX, `.eml`, `.odt` or `.ods` file, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`). With text recognition it can also be a [picture of a page](#pictures-of-pages).
 
 Uploads are identified by content:
 
@@ -265,6 +267,7 @@ Uploads are identified by content:
 - **Tables**: A file with the extension `.csv` or `.tsv` is checked like plain text and then read as a [table](#csv-and-tsv-files). Its `file_type` is `csv`.
 - **Workbooks**: The tables of an `.xlsx` file are [read from its sheets](#excel-workbooks). Its `file_type` is `xlsx`, and the answer has `hidden` next to `document_id` and `status`. An `.ods` file is read the same way, as [OpenDocument](#opendocument-files), and has `file_type` `ods` and the same answer.
 - **OpenDocument texts**: A package whose `mimetype` part names a text of OpenDocument, or a template of one, is an `.odt` file. Its `file_type` is `odt`.
+- **Pictures**: A file that starts as a PNG, JPEG or TIFF file is a [picture of a page](#pictures-of-pages), whatever its name is. Its `file_type` is `png`, `jpeg` or `tiff`.
 - **Messages**: A file with the extension `.eml` whose content is no other known format is read as an [e-mail message](#e-mail-messages). Its `file_type` is `eml`, and the answer has `attachments` next to `document_id` and `status`.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 - **Coded files**: A file that starts with `{\rtf` (RTF) or `%!PS` (PostScript) returns 415 (`unsupported_type`) under any name, also as `.doc`, and not `type_mismatch`. A byte order mark, blank lines and the first lines of a print job before the signature do not hide it; a text that mentions it later is text. The message names the format and what to do, and nothing is stored.
@@ -322,13 +325,13 @@ Content verification and extraction error codes:
 | `encrypted` | 422 | `encrypted documents are not supported` |
 | `invalid_table` | 422 | Not fixed: why a [table](#csv-and-tsv-files) or [workbook](#excel-workbooks) cannot be read, with the line of the file or the sheet and row |
 | `no_text` | 422 | `document contains no readable text` |
-| `ocr_page_limit` | 422 | `scanned document has too many pages, or its number of pages cannot be read` |
+| `ocr_page_limit` | 422 | `scanned document has too many pages, or its number of pages cannot be read`; for a [TIFF file](#pictures-of-pages) with several pages, advice to save it as PDF |
 | `timeout` | 422 | `document extraction exceeded the time limit` |
-| `too_large` | 422 | `extracted text exceeds the size limit` |
+| `too_large` | 422 | `extracted text exceeds the size limit`; for a [picture](#pictures-of-pages), the limit of pixels or of bytes that it breaks |
 | `type_mismatch` | 415 | `file extension does not match its content` |
 | `unavailable` | 503 | `document extraction is unavailable` |
-| `unparseable` | 422 | `document could not be parsed` |
-| `unsupported_type` | 415 | Not fixed: the accepted formats, what to do with a coded file or a refused name, where a text is not valid UTF-8, or `file is empty` |
+| `unparseable` | 422 | `document could not be parsed`; for a [picture](#pictures-of-pages), that its header cannot be read |
+| `unsupported_type` | 415 | Not fixed: the accepted formats, what to do with a coded file or a refused name, where a text is not valid UTF-8, `file is empty`, or a [picture](#pictures-of-pages) that is not read |
 | `unsupported_version` | 422 | `document version is not supported` |
 
 With OCR disabled, a PDF without a readable text layer returns 422 with `{"error":"extraction","message":"document contains no readable text","code":"no_text"}`.
@@ -571,7 +574,7 @@ A retry uses saved text when available, and retries before persistence reuse the
 
 #### Scans with Tika
 
-With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Tika 4 server reads image-only PDFs. [Deployment](deployment.md#scans-with-tika) describes its limits, languages and an example.
+With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Tika 4 server reads image-only PDFs and [pictures of pages](#pictures-of-pages). [Deployment](deployment.md#scans-with-tika) describes its limits, languages and an example.
 
 - **Upload**: A scan with more than `OCR_MAX_PAGES` pages, or whose number of pages cannot be read, returns 422 `ocr_page_limit`.
 - **File**: PostgreSQL keeps the file until the text is stored, the document fails or its deletion begins. With `S3_BUCKET`, the original is also stored there, as for every other upload.
@@ -581,6 +584,23 @@ With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Ti
 - **Incomplete answers**: Quarry stores no text when Tika reports an error in the file, returns another number of pages or runs out of time.
 - **Attempts**: After an error in the file, the document fails at once. [Other failures](architecture.md#scans-that-tika-cannot-read-now) allow two counted attempts. If Tika names pages, `last_error` lists those without text.
 - **Another try**: Upload the same file again, with the `document_id` if there is one. This stores the file again and requeues the failed document.
+
+#### Pictures of pages
+
+With `OCR_PROVIDER=tika` or `textract`, a `.png`, `.jpg`, `.jpeg`, `.tif` or `.tiff` file is a scan of one page. It waits, is read, retried and deleted like a [scanned PDF](#scans-with-tika), and `text_source` is `ocr`. HEIC and WebP return 415.
+
+- **Content**: The first bytes decide, not the name. A picture named `.pdf`, a PDF named `.png` or a JPEG named `.png` returns 415 `type_mismatch`.
+- **Without a provider**: 415 `unsupported_type`. The message names `OCR_PROVIDER` if text recognition would take the picture.
+- **Header**: The service reads the size and the number of pages from the header and never decodes a picture. A header that is cut off, or has no size, returns 422 `unparseable`.
+- **Limits**: They are checked before the queue and store nothing. A picture has at most 50,000,000 pixels and 10,000 on one side, otherwise 422 `too_large`. The same limits hold for the tiles of a TIFF file; a tile with a tag that is not one number, or with a size of 0, returns 422 `unparseable`. With Textract, a PNG or JPEG file has at most 10 MB, otherwise 422 `too_large`.
+- **Formats**: With text recognition on, the list of accepted formats in a 415 names the pictures.
+- **Pages**: A picture is one page. A TIFF file with several directories returns 422 `ocr_page_limit`, because Tika joins such pages without a border. Save it as PDF. A BigTIFF file returns 415 `unsupported_type`.
+- **Text**: A hit has no `pages`, as for a scan of one page. A picture without readable text fails with `no_text`.
+- **Unreadable**: If Tika cannot decode a picture whose header was fine, the answer was 202 and the document fails. `last_error` says that the server refused the file or reported an error in it.
+- **Original**: With `S3_BUCKET` the file is stored there with the content type `image/png`, `image/jpeg` or `image/tiff`.
+- **Folder and MCP**: The folder program and the MCP upload tool leave pictures out, because most pictures in a folder are not pages.
+
+What was measured is in [Pictures of pages](deployment.md#pictures-of-pages) of the deployment guide.
 
 #### Mixed PDF OCR
 
@@ -1144,7 +1164,7 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`, `eml`, `odt`, `ods`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`, `eml`, `odt`, `ods`, `png`, `jpeg`, `tiff`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
 
 A `.csv`, `.tsv` or `.eml` file that an earlier release stored as `text` is measured against the number of `csv` or `eml` and is therefore outdated. Upload it again and delete the old document. A text with the name `.odt` or `.ods` is not listed: an earlier release could not store a file of OpenDocument, so such a document is only a text with an unusual name.
 
