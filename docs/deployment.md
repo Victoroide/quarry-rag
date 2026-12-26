@@ -365,13 +365,15 @@ While `SYNTHESIS_CONTEXT_TOKENS` is empty, the service asks an OpenAI-compatible
 | Ollama since 0.10 | `context_length` in `/api/ps`, if the address ends in `/v1`, `/v1/models` names the model with its tag, and the model is loaded |
 | OpenAI (not asked), Bedrock, gateways | Nothing, so the window is not known |
 
-If the window is smaller than one and a half times the estimated prompt plus `SYNTHESIS_MAX_OUTPUT_TOKENS`, the prompt gets 2,400 excerpt tokens. The log says once an hour `the context window of the model is too small` with both numbers. After you raise the window, restart the service, or wait an hour. If several servers stand behind one address, give them the same window, because the service sees only one of them.
+If the window is smaller than one and a half times the estimated prompt plus `SYNTHESIS_MAX_OUTPUT_TOKENS`, the prompt gets 2,400 excerpt tokens. The log says once an hour `the context window of the model is too small` with both numbers and the most that the answer can take (`answer_tokens`). The shorter prompt needs that room as well. After you raise the window, restart the service, or wait an hour. If several servers stand behind one address, give them the same window, because the service sees only one of them.
 
 **While Ollama has not loaded the model**, as before the first question after a start, a question gets 2,400 excerpt tokens, whatever the window is. The window is read after the answer, and the next question uses it. With `OLLAMA_KEEP_ALIVE=0` the model is never loaded at that time, so every question gets 2,400. If the window is large enough, set `SYNTHESIS_CONTEXT_TOKENS=4000`.
 
-If a window becomes known only after an answer, and the prompt and the answer had more tokens, Ollama has dropped the beginning of the prompt while it answered. A whole answer is then made once more if the first one took less than half of the time that is left. A stream keeps its text.
+If a window becomes known only after an answer, and the prompt and the answer had more tokens, Ollama has dropped the beginning of the prompt while it answered. A whole answer is then made once more if the first one took less than half of the time that is left. A stream keeps its text. If the prompt was already the shorter one, the log says once an hour `had no room for the whole answer`.
 
-If the window is not known, the service still notices an answer that ends for its length before the output limit, and treats it like a refusal. A server with a lower output limit of its own looks the same. There, set `SYNTHESIS_CONTEXT_TOKENS=4000` to keep the longer prompts.
+**With a value that is set**, the service does not ask for the window. The token counts of Ollama do not show this loss, so nothing reports it then. Set the value only if the window has room for the prompt and the longest answer.
+
+If the window is not known, the service still notices an answer that ends for its length before the output limit, and treats it like a refusal. So it does with an answer that ends because the context window is full, as Bedrock can report. A server with a lower output limit of its own looks the same. There, set `SYNTHESIS_CONTEXT_TOKENS=4000` to keep the longer prompts.
 
 #### Prompts that a server cuts
 
