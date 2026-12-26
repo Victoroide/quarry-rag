@@ -140,7 +140,7 @@ func TestWordsFollowTheChunksOfADocument(t *testing.T) {
 	require.Zero(t, missing)
 	require.Equal(t, 2, first)
 
-	exchanged, err := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), recutChunks(ctx, id, recutText, 12))
+	exchanged, err := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), "", recutChunks(ctx, id, recutText, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	smaller, missing := requireOwnWords(t, words)
@@ -275,7 +275,7 @@ func TestAStoreWithoutWordsNeverNamesThem(t *testing.T) {
 	c, v := vectorDatabase(t, WithQueryTracer(recorder))
 	ctx := t.Context()
 	id := storeCut(ctx, t, c, recutText, 40)
-	exchanged, err := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), recutChunks(ctx, id, recutText, 12))
+	exchanged, err := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), "", recutChunks(ctx, id, recutText, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	require.NoError(t, v.Upsert(ctx, "", []domain.Chunk{wordChunk("a", string(id), "text")}))

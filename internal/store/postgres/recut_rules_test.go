@@ -70,7 +70,7 @@ func TestNewCutSetsTheExtractionVersion(t *testing.T) {
 
 			cut := storeNumbered(t, c, tc.name+" cut", tc.fileType, tc.text, tc.version)
 			doc = loadStored(ctx, t, c, cut)
-			exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, cut, doc.Text, 12))
+			exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, cut, doc.Text, 12))
 			require.NoError(t, err)
 			require.True(t, exchanged)
 			text, version = extractionVersions(t, c, cut)
@@ -99,7 +99,7 @@ func TestNumberIsNotSetForChunksOfAnotherCommand(t *testing.T) {
 	id := storeNumbered(t, c, "", "pdf", new(2), new(2))
 	setRules(c, map[extractor.FileType]int{extractor.FileTypePDF: 2})
 	doc := loadStored(ctx, t, c, id)
-	exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	newCutRules(c)

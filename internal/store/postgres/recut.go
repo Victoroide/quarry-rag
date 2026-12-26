@@ -25,6 +25,8 @@ type StoredDocument struct {
 	Collection  string
 	FileType    *string
 	Text        string
+	// EmbeddedName is the name that the stored vectors hold, as in domain.Document.
+	EmbeddedName string
 	// Sections holds the units of a layout PDF, which is cut from them instead of Text.
 	Sections []domain.LayoutSection
 	Chunks   []domain.Chunk
@@ -127,14 +129,14 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	var textVersion, version *int
 	var textSource string
 	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.file_name,d.content,d.completed_at,
-			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results,d.text_source
+			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results,d.text_source,COALESCE(d.embedded_name,'')
 		FROM documents d LEFT JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1::uuid AND `+eligibleDocument, id).
-		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &fileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults, &textSource)
+		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &fileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults, &textSource, &doc.EmbeddedName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("postgres: load document %s: %w", id, err)
+		return nil, fmt.Errorf("postgres: load document %s: %w", id, embeddedNameError(err))
 	}
 	rules := c.readingRules(doc.FileType, fileName)
 	doc.Outdated = belowVersion(version, rules.Version)
@@ -219,6 +221,7 @@ func (c *Client) StoredVectors(ctx context.Context, id domain.DocumentID, positi
 
 // ExchangeChunks replaces the chunks and vectors of a completed document in one
 // transaction, so that a search finds either the earlier ones or the new ones. The
+// new vectors hold name, or only the text of their chunks if it is empty. The
 // document also gets the current extraction version, unless its text is outdated. It
 // reports false, and changes nothing, when the document or its chunks are no
 // longer those that LoadStoredDocument read.
@@ -230,7 +233,7 @@ func (c *Client) StoredVectors(ctx context.Context, id domain.DocumentID, positi
 //
 // It uses two connections of the pool for a moment. As many calls at once as the pool
 // has connections would wait for one another.
-func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks []domain.Chunk) (bool, error) {
+func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, name string, chunks []domain.Chunk) (bool, error) {
 	if c.vectorDimensions.Load() == 0 {
 		return false, errors.New("postgres: an exchange of chunks needs vectors in this database")
 	}
@@ -253,7 +256,8 @@ func (c *Client) ExchangeChunks(ctx context.Context, doc *StoredDocument, chunks
 		return false, fmt.Errorf("postgres: exchange chunks: %w", err)
 	}
 	tableRows, args := setTableRows(chunks, string(doc.ID), len(chunks), !doc.TextOutdated, c.extractionVersion(doc.FileType))
-	if _, err = tx.Exec(ctx, `UPDATE documents SET chunk_count=$2`+tableRows+`,updated_at=statement_timestamp(),
+	embeddedName, args := setEmbeddedName(doc.EmbeddedName, name, args)
+	if _, err = tx.Exec(ctx, `UPDATE documents SET chunk_count=$2`+tableRows+embeddedName+`,updated_at=statement_timestamp(),
 			extraction_version=CASE WHEN $3 THEN $4 ELSE extraction_version END WHERE id=$1`, args...); err != nil {
 		return false, fmt.Errorf("postgres: record exchanged chunks: %w", err)
 	}
@@ -373,10 +377,12 @@ func sameStoredChunks(ctx context.Context, tx pgx.Tx, doc *StoredDocument) (same
 }
 
 // lockStoredDocument locks the row and reports whether it is still the document that
-// was read. A later completion can have stored another text for it.
+// was read. A later completion can have stored another text for it, and another command
+// vectors with another name.
 func lockStoredDocument(ctx context.Context, tx pgx.Tx, doc *StoredDocument, strength string) (current bool, err error) {
 	err = tx.QueryRow(ctx, `SELECT status='completed' AND COALESCE(incarnation,id)=$2::uuid AND doc_type=$3 AND collection=$4 AND completed_at IS NOT DISTINCT FROM $5
-		FROM documents WHERE id=$1 FOR `+strength, string(doc.ID), doc.Incarnation, doc.DocType, doc.Collection, doc.completedAt).Scan(&current)
+			AND COALESCE(embedded_name,'')=$6
+		FROM documents WHERE id=$1 FOR `+strength, string(doc.ID), doc.Incarnation, doc.DocType, doc.Collection, doc.completedAt, doc.EmbeddedName).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

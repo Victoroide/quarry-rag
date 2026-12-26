@@ -44,6 +44,9 @@ type DocumentRevision struct {
 	// VectorIncarnationRequired marks a document whose vectors must carry the
 	// separate incarnation tag in addition to any revision-qualified identity.
 	VectorIncarnationRequired bool
+	// EmbeddedName is the name that the vectors of the document hold, as in
+	// domain.Document. A copy with new vectors needs it. Revision does not include it.
+	EmbeddedName string
 	// MutationPending marks a document whose vector write has not settled.
 	MutationPending bool
 }
@@ -66,7 +69,7 @@ const revisionSQL = `SELECT d.id::text, COALESCE(d.incarnation, d.id)::text, d.d
  encode(sha256(convert_to((CASE WHEN d.scoped_vectors AND r.active_revision_id IS NULL
   THEN jsonb_build_array('v4', COALESCE(d.incarnation, d.id)::text, d.doc_type, d.collection, ` + documentTenantSQL + `, '', c.n, c.fingerprint, 'tagged', COALESCE(d.vector_attempt::text, ''))
   ELSE jsonb_build_array('v4', COALESCE(d.incarnation, d.id)::text, d.doc_type, d.collection, ` + documentTenantSQL + `, COALESCE(r.active_revision_id::text, ''), c.n, c.fingerprint) END)::text, 'UTF8')), 'hex'),
- d.scoped_vectors, COALESCE(r.active_revision_id::text, ''), COALESCE(d.vector_attempt::text, ''), d.vector_incarnation_required, d.vector_mutation_pending
+ d.scoped_vectors, COALESCE(r.active_revision_id::text, ''), COALESCE(d.vector_attempt::text, ''), d.vector_incarnation_required, d.vector_mutation_pending, COALESCE(d.embedded_name, '')
  FROM eligible d
  LEFT JOIN hosted_vector_revisions r ON r.document_id = d.id
  CROSS JOIN LATERAL (
@@ -77,7 +80,7 @@ const revisionSQL = `SELECT d.id::text, COALESCE(d.incarnation, d.id)::text, d.d
  ) c`
 
 func scanRevision(rows pgx.Row, r *DocumentRevision) error {
-	return rows.Scan(&r.ID, &r.Incarnation, &r.DocType, &r.Collection, &r.TenantID, &r.DeclaredChunks, &r.Chunks, &r.TextBytes, &r.Revision, &r.ScopedVectors, &r.ActiveRevisionID, &r.VectorAttempt, &r.VectorIncarnationRequired, &r.MutationPending)
+	return rows.Scan(&r.ID, &r.Incarnation, &r.DocType, &r.Collection, &r.TenantID, &r.DeclaredChunks, &r.Chunks, &r.TextBytes, &r.Revision, &r.ScopedVectors, &r.ActiveRevisionID, &r.VectorAttempt, &r.VectorIncarnationRequired, &r.MutationPending, &r.EmbeddedName)
 }
 
 // DocumentRevisions lists completed documents after a document ID in ascending order.
@@ -93,7 +96,7 @@ func (c *Client) DocumentRevisions(ctx context.Context, after string, limit int)
 	rows, err := tx.Query(ctx, `WITH eligible AS MATERIALIZED (SELECT d.* FROM documents d WHERE `+eligibleDocument+
 		` AND ($1::text = '' OR d.id > NULLIF($1::text, '')::uuid) ORDER BY d.id LIMIT $2) `+revisionSQL+` ORDER BY d.id`, after, limit)
 	if err != nil {
-		return nil, fmt.Errorf("postgres: list document revisions: %w", err)
+		return nil, fmt.Errorf("postgres: list document revisions: %w", embeddedNameError(err))
 	}
 	defer rows.Close()
 	var out []DocumentRevision
@@ -104,7 +107,10 @@ func (c *Client) DocumentRevisions(ctx context.Context, after string, limit int)
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: list document revisions: %w", embeddedNameError(err))
+	}
+	return out, nil
 }
 
 // HasDocumentsAfter checks whether a bounded scan stopped before the end.
@@ -139,7 +145,7 @@ func (c *Client) LoadDocumentSnapshotBounded(ctx context.Context, id string, max
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("postgres: load document revision %s: %w", id, err)
+		return nil, fmt.Errorf("postgres: load document revision %s: %w", id, embeddedNameError(err))
 	}
 	if snapshot.DocumentRevision.Chunks > maxChunks || snapshot.TextBytes > maxBytes {
 		return nil, fmt.Errorf("%w (%d chunks, %d bytes)", ErrSnapshotLimit, snapshot.DocumentRevision.Chunks, snapshot.TextBytes)

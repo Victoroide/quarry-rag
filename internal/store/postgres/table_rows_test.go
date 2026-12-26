@@ -85,7 +85,7 @@ func TestTableRowsFollowTheChunks(t *testing.T) {
 
 	doc := loadStored(ctx, t, c, id)
 	require.True(t, doc.SameCut(tableChunks(ctx, t, id, doc.Text, 64)))
-	exchanged, err := c.ExchangeChunks(ctx, doc, tableChunks(ctx, t, id, doc.Text, 30))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", tableChunks(ctx, t, id, doc.Text, 30))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	check(30)
@@ -96,7 +96,7 @@ func TestTableRowsFollowTheChunks(t *testing.T) {
 	require.Equal(t, make([]domain.TableRows, len(tableChunks(ctx, t, id, doc.Text, 30))), rowsOfHits(ctx, t, c, v, id))
 	doc = loadStored(ctx, t, c, id)
 	require.False(t, doc.SameCut(tableChunks(ctx, t, id, doc.Text, 30)))
-	exchanged, err = c.ExchangeChunks(ctx, doc, tableChunks(ctx, t, id, doc.Text, 30))
+	exchanged, err = c.ExchangeChunks(ctx, doc, "", tableChunks(ctx, t, id, doc.Text, 30))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	check(30)
@@ -184,13 +184,19 @@ func TestTableRowsFollowAHostedExchange(t *testing.T) {
 	}
 }
 
-// rightsBeforeTheRowNumbers leaves a login the rights on every column that existed before migration 057.
+// rightsBeforeTheRowNumbers leaves a login the rights on every column but those of migration 057.
 func rightsBeforeTheRowNumbers(t *testing.T, c *Client, login string) {
+	t.Helper()
+	rightsWithout(t, c, login, "table_rows", "table_row_first", "table_row_last")
+}
+
+// rightsWithout leaves a login the rights on every other column of documents and chunks.
+func rightsWithout(t *testing.T, c *Client, login string, columns ...string) {
 	t.Helper()
 	for _, table := range []string{"documents", "chunks"} {
 		var before string
 		require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT string_agg(quote_ident(attname),',') FROM pg_attribute
-			WHERE attrelid=to_regclass($1) AND attnum>0 AND NOT attisdropped AND attname NOT IN ('table_rows','table_row_first','table_row_last')`, table).Scan(&before))
+			WHERE attrelid=to_regclass($1) AND attnum>0 AND NOT attisdropped AND attname<>ALL($2::text[])`, table, columns).Scan(&before))
 		grantExec(t, c, `REVOKE SELECT, INSERT, UPDATE ON `+table+` FROM `+login)
 		grantExec(t, c, `GRANT SELECT (`+before+`), INSERT (`+before+`), UPDATE (`+before+`) ON `+table+` TO `+login)
 	}

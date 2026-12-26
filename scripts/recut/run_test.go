@@ -62,7 +62,7 @@ func (c *fakeCorpus) StoredVectors(_ context.Context, id domain.DocumentID, posi
 	return vectors, nil
 }
 
-func (c *fakeCorpus) ExchangeChunks(_ context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk) (bool, error) {
+func (c *fakeCorpus) ExchangeChunks(_ context.Context, doc *pgstore.StoredDocument, name string, chunks []domain.Chunk) (bool, error) {
 	for _, ch := range chunks {
 		if len(ch.Embedding) == 0 {
 			return false, fmt.Errorf("chunk %d has no vector", ch.Index)
@@ -72,7 +72,7 @@ func (c *fakeCorpus) ExchangeChunks(_ context.Context, doc *pgstore.StoredDocume
 		return false, nil
 	}
 	c.exchanged = append(c.exchanged, string(doc.ID))
-	doc.Chunks = chunks
+	doc.Chunks, doc.EmbeddedName = chunks, name
 	doc.Outdated = doc.TextOutdated
 	return true, nil
 }
@@ -278,6 +278,25 @@ func TestKnownTextsKeepTheirVectors(t *testing.T) {
 	require.Equal(t, len(doc.Chunks)-1, r.report.Reused)
 	for i, ch := range doc.Chunks {
 		require.Equal(t, i == 2, ch.Embedding[0] == 1, "chunk %d", i)
+	}
+}
+
+// A new vector comes from the text alone, so a document gets no vectors of both kinds.
+func TestVectorsWithANameAreNotKept(t *testing.T) {
+	c := newCorpus(article("a", 40))
+	doc := c.docs[documentID(1)]
+	doc.EmbeddedName = "pump-7"
+	doc.Chunks[2].Text = "made by an older rule"
+	calls := len(doc.Chunks)
+	for _, opts := range []options{{MaxDocuments: 1000}, applied(calls)} {
+		r := newRecutter(c, 40, opts, nil)
+		require.NoError(t, r.run(t.Context()))
+		require.EqualValues(t, calls, r.report.EmbeddingCalls)
+		require.Zero(t, r.report.Reused)
+	}
+	require.Empty(t, doc.EmbeddedName)
+	for i, ch := range doc.Chunks {
+		require.Equal(t, []float32{1}, ch.Embedding, "chunk %d", i)
 	}
 }
 

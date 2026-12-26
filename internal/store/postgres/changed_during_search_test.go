@@ -68,7 +68,7 @@ func TestSearchReportsADocumentThatWasCutMeanwhile(t *testing.T) {
 					}
 					doc := loadStored(ctx, t, c, id)
 					store := &changingSearch{VectorStore: v, at: at + 1, change: func() {
-						exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+						exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 						require.NoError(t, err)
 						require.True(t, exchanged)
 					}}
@@ -202,7 +202,7 @@ func storeOther(ctx context.Context, t *testing.T, c *Client) string {
 
 // exchangeCut gives a document other chunks with the given vector.
 func exchangeCut(ctx context.Context, t *testing.T, c *Client, doc *StoredDocument, vector []float32) {
-	exchanged, err := c.ExchangeChunks(ctx, doc, nearChunks(ctx, doc.ID, doc.Text, 12, vector))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", nearChunks(ctx, doc.ID, doc.Text, 12, vector))
 	assert.NoError(t, err)
 	assert.True(t, exchanged)
 }
@@ -285,7 +285,7 @@ func TestLoginsKeepTheirSearches(t *testing.T) {
 				require.Equal(t, tt.found, foundBy(hits), login)
 				doc := loadStored(ctx, t, c, id)
 				hits, err = queryBoth(ctx, t, stores[login], config.RoutingPolicyLegacy, "global", []string{string(id), other}, id, func() { exchangeCut(ctx, t, c, doc, tt.vector) })
-				exchanged, exchangeErr := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), nearChunks(ctx, id, doc.Text, 40, tt.vector))
+				exchanged, exchangeErr := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), "", nearChunks(ctx, id, doc.Text, 40, tt.vector))
 				require.NoError(t, exchangeErr)
 				require.True(t, exchanged)
 				return hits, err

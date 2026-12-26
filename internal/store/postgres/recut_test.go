@@ -136,7 +136,7 @@ func TestExchangeGivesTheRowsOfANewUpload(t *testing.T) {
 	require.NoError(t, err)
 	before := document()
 
-	exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, recutText, 12))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, recutText, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	require.Equal(t, before, document(), "metadata, completion time, identity and vector state stay")
@@ -197,7 +197,7 @@ func TestExchangeRefusesAnotherState(t *testing.T) {
 		var raised int
 		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE id=$1 AND extraction_version<>2`, string(id)).Scan(&raised))
 		require.Zero(t, raised, name)
-		exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 		require.NoError(t, err, name)
 		require.False(t, exchanged, name)
 		require.NoError(t, c.Pool.QueryRow(ctx, count, string(id)).Scan(&after))
@@ -207,13 +207,13 @@ func TestExchangeRefusesAnotherState(t *testing.T) {
 	id := storeCut(ctx, t, c, recutText, 40)
 	doc := loadStored(ctx, t, c, id)
 	require.NoError(t, c.FreezeWriters(ctx, LegacyGeneration))
-	_, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, recutText, 12))
+	_, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, recutText, 12))
 	require.ErrorIs(t, err, domain.ErrWritersFrozen)
 	_, err = c.MarkCurrent(ctx, doc)
 	require.ErrorIs(t, err, domain.ErrWritersFrozen)
 
 	unrouted := jobsDatabase(t)
-	_, err = unrouted.ExchangeChunks(ctx, doc, nil)
+	_, err = unrouted.ExchangeChunks(ctx, doc, "", nil)
 	require.ErrorContains(t, err, "needs vectors in this database")
 }
 
@@ -274,7 +274,7 @@ func exchangeDuringRemoval(t *testing.T, c *Client, v *VectorStore, pause *batch
 	release := pause.arm(t)
 	exchange := func(size int, exchanged *bool) func() error {
 		return func() (err error) {
-			*exchanged, err = c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, size))
+			*exchanged, err = c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, size))
 			return err
 		}
 	}
@@ -365,7 +365,7 @@ func exchangeDuringUpdate(t *testing.T, c *Client, pause *batchPause, remove fun
 	release := pause.arm(t)
 	var exchanged bool
 	finished := start(func() (err error) {
-		exchanged, err = c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		exchanged, err = c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 		return err
 	})
 	limit := time.Now().Add(4 * time.Second)
@@ -407,7 +407,7 @@ func TestExchangeReadsTheDocumentAfterTheWait(t *testing.T) {
 	require.NoError(t, err)
 	var exchanged bool
 	finished := start(func() (err error) {
-		exchanged, err = c.ExchangeChunks(ctx, doc, recutChunks(ctx, doc.ID, doc.Text, 12))
+		exchanged, err = c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, doc.ID, doc.Text, 12))
 		return err
 	})
 	waitForDocumentLock(t, c, 1)
@@ -436,7 +436,7 @@ func TestExchangeWaitsForADocumentWithoutALockOnIt(t *testing.T) {
 	reached, resume := make(chan struct{}), make(chan struct{})
 	pause.before.Store(&beforeStatement{ending: "FOR NO KEY UPDATE", run: sync.OnceFunc(func() { close(reached); <-resume })})
 	finished := start(func() error {
-		_, exchangeErr := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		_, exchangeErr := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 		return exchangeErr
 	})
 	<-reached
@@ -485,7 +485,7 @@ func exchangeBetweenItsLocks(t *testing.T, c *Client, pause *batchPause) (doc *S
 	t.Cleanup(resume)
 	pause.before.Store(&beforeStatement{ending: "FOR KEY SHARE", run: sync.OnceFunc(func() { close(reached); <-stopped })})
 	finished = start(func() error {
-		exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+		exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 		if err == nil && !exchanged {
 			err = errors.New("the deletion came first")
 		}
@@ -528,7 +528,7 @@ func TestExchangeGetsItsTurn(t *testing.T) {
 	require.Eventually(t, func() bool { return count.Load() > 100 }, 4*time.Second, time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 }
@@ -542,7 +542,7 @@ func TestUploadDoesNotWaitForAnExchange(t *testing.T) {
 	doc := loadStored(ctx, t, c, id)
 	release := pause.arm(t)
 	exchanged := start(func() error {
-		_, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, recutText, 12))
+		_, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, recutText, 12))
 		return err
 	})
 	<-pause.reached
@@ -568,7 +568,7 @@ func TestSearchFindsTheNewChunksAfterAnExchange(t *testing.T) {
 	stale, err := v.QueryFiltered(ctx, []float32{1, 1, 1}, 10, filter)
 	require.NoError(t, err)
 	next := recutChunks(ctx, id, recutText, 12)
-	exchanged, err := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), next)
+	exchanged, err := c.ExchangeChunks(ctx, loadStored(ctx, t, c, id), "", next)
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	visibility := Visibility{Pool: c.Pool}
@@ -589,7 +589,7 @@ func TestExchangeLetsAFreezeGoFirst(t *testing.T) {
 	exchange := func(id domain.DocumentID) func() error {
 		doc := loadStored(ctx, t, c, id)
 		return func() error {
-			_, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+			_, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 			return err
 		}
 	}
@@ -623,7 +623,7 @@ func TestExchangeRaces(t *testing.T) {
 			var exchanged atomic.Int32
 			exchange := func(size int) func() error {
 				return func() error {
-					ok, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, size))
+					ok, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, size))
 					if ok {
 						exchanged.Add(1)
 					}
