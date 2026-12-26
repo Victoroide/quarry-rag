@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/testutil/pgtest"
 	"github.com/Victoroide/quarry-rag/internal/worker"
 	"github.com/jackc/pgx/v5"
@@ -201,4 +202,35 @@ func TestDeletionWithoutTheAnswerToItsClaim(t *testing.T) {
 	}
 	requireLostClaimCleared(t, owner, func(sql string) bool { return strings.Contains(sql, "UPDATE document_deletions r SET claim=") }, prepare)
 	requireClaimClearedAfterCommit(t, owner, prepare)
+}
+
+func TestVectorCleanupWithoutTheAnswerToItsClaim(t *testing.T) {
+	parallelDatabaseTest(t)
+	owner := manifestDatabase(t)
+	match := func(sql string) bool { return strings.Contains(sql, "UPDATE hosted_vector_cleanups c") }
+	requireLostClaimCleared(t, owner, match, func(t *testing.T, c *Client) pgtest.LostClaim {
+		id := acceptManifested(t, owner, t.Name())
+		attempt := startManifestAttempt(t, owner, id, "worker")
+		completed, err := owner.CompleteJob(t.Context(), attempt.job, attempt.chunks(id, t.Name()), domain.IndexObservation{})
+		require.NoError(t, err)
+		require.True(t, completed)
+		require.NoError(t, owner.DeleteDocument(t.Context(), id))
+		claim := func(c *Client) func(context.Context) error {
+			return func(ctx context.Context) error {
+				task, claimErr := c.ClaimVectorCleanup(ctx, "sweeper", time.Minute, 0)
+				if claimErr == nil && (task == nil || task.RevisionID != attempt.revision) {
+					return errors.New("the revision was not claimed")
+				}
+				return claimErr
+			}
+		}
+		return pgtest.LostClaim{
+			Run:    claim(c),
+			Again:  claim(owner),
+			Table:  "hosted_vector_cleanups",
+			Key:    "revision_id",
+			Row:    attempt.revision,
+			Column: "lease_token",
+		}
+	})
 }
