@@ -456,7 +456,7 @@ func listLabel(text string) bool {
 	if lead == "" || before == '\n' || before == '\r' {
 		return true
 	}
-	return number && len(lead) < len(head) && (before == ':' || before == '：' || unicode.Is(unicode.Sentence_Terminal, before))
+	return number && len(lead) < len(head) && (before == ':' || before == '：' || textutil.IsSentenceTerminal(before))
 }
 
 // numberPattern matches digits joined by single separators, an exponent or
