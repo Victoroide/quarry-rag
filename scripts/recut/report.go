@@ -7,6 +7,8 @@ type settings struct {
 	Size         int  `json:"size"`
 	Overlap      int  `json:"overlap"`
 	InputProfile bool `json:"embedding_input_profile"`
+	// Context is EMBEDDING_CONTEXT. It decides the vectors and the IDs of the chunks.
+	Context string `json:"embedding_context"`
 }
 
 type failedDocument struct {
@@ -26,6 +28,8 @@ type report struct {
 	// Cut counts the exchanged documents, or without -apply those that a run would exchange.
 	Cut     int `json:"cut"`
 	Changed int `json:"changed_meanwhile"`
+	// NamesChanged counts the documents in Cut whose vectors got another name or lost it, or without -apply would.
+	NamesChanged int `json:"names_changed"`
 	// Renumbered counts the equal documents that got the current extraction version, or without -apply would get it.
 	Renumbered int `json:"renumbered"`
 	// TextOutdated counts the equal and cut documents that stay outdated, because an older release extracted their text.
@@ -72,6 +76,7 @@ const (
 	stoppedTime      = "time limit"
 	stoppedSignal    = "interrupted"
 	stoppedError     = "error"
+	stoppedName      = "the name of a document would change"
 	stoppedIndex     = "the index does not show new vectors in time"
 )
 
@@ -87,10 +92,15 @@ func (r *report) finish(opts options) {
 		r.NextStep = "finish the change of the vector index or thaw the writers, then " + r.again()
 	case r.Stopped == stoppedIndex:
 		r.NextStep = "raise INDEX_VISIBILITY_TIMEOUT for the command or wait until the index has less to do, then " + r.again()
+	case r.Stopped == stoppedName:
+		r.NextStep = fmt.Sprintf("if EMBEDDING_CONTEXT=%s is the setting of the servers too, add -context %s and %s", r.Settings.Context, r.Settings.Context, r.again())
 	case r.Stopped != "":
 		r.NextStep = r.again()
 	case !r.Applied && r.Cut+r.Renumbered+r.Finished > 0:
 		r.NextStep = fmt.Sprintf("add -apply -size %d -overlap %d", r.Settings.Size, r.Settings.Overlap)
+		if r.NamesChanged > 0 {
+			r.NextStep += " -context " + r.Settings.Context
+		}
 		if r.EmbeddingCalls > 0 {
 			r.NextStep += fmt.Sprintf(" -max-embed-calls with at least %d", r.EmbeddingCalls)
 		}

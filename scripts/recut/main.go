@@ -116,7 +116,7 @@ func execute(ctx context.Context, cfg *config.Config, pg *pgstore.Client, opts o
 		return fmt.Errorf("the vector index %s is staged, and every document that is cut now has to be staged again; activate it first, or go on with -allow-staged", strings.Join(staged, ", "))
 	}
 	r := &recutter{corpus: pg, cut: pipeline.NewConfiguredChunkStage(cfg), compareModel: cfg.EmbeddingModelCheck, opts: opts}
-	checkRights := pg.CheckExchangeRights
+	checkRights := func(ctx context.Context) error { return pg.CheckExchangeRights(ctx, opts.Context != "") }
 	if hosted != nil {
 		r.corpus, r.hosted, checkRights = hosted, hosted, pg.CheckHostedExchangeRights
 	}
@@ -127,7 +127,7 @@ func execute(ctx context.Context, cfg *config.Config, pg *pgstore.Client, opts o
 	}
 	r.report = report{
 		Applied: opts.Apply, Generation: generation, Staged: staged, Retired: retired,
-		Settings: settings{Size: cfg.ChunkTokenSize, Overlap: cfg.ChunkOverlap, InputProfile: cfg.EmbeddingInputProfile != nil},
+		Settings: settings{Size: cfg.ChunkTokenSize, Overlap: cfg.ChunkOverlap, InputProfile: cfg.EmbeddingInputProfile != nil, Context: embeddingContext(cfg)},
 	}
 	if opts.Apply && opts.MaxEmbedCalls > 0 {
 		provider, connectErr := connect.embedder(ctx, cfg)

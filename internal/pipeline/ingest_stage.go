@@ -29,6 +29,7 @@ var ErrNoChunks = errors.New("no chunks produced")
 type ChunkStage struct {
 	chunker *chunker.Chunker
 	profile *embeddinginput.Profile
+	names   bool
 }
 
 // NewChunkStage creates a ChunkStage.
@@ -45,16 +46,74 @@ func NewChunkStageWithEmbeddingProfile(c *chunker.Chunker, p *embeddinginput.Pro
 // each command that cuts stored text use it, so that a setting that changes the
 // chunks reaches all of them.
 func NewConfiguredChunkStage(cfg *config.Config) *ChunkStage {
-	return NewChunkStageWithEmbeddingProfile(chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap), cfg.EmbeddingInputProfile)
+	return NewChunkStageWithEmbeddingProfile(chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap), cfg.EmbeddingInputProfile).
+		WithDocumentNames(cfg.EmbeddingContext == config.EmbeddingContextName)
+}
+
+// WithDocumentNames gives each document the name that its vectors hold.
+func (s *ChunkStage) WithDocumentNames(enabled bool) *ChunkStage {
+	s.names = enabled
+	return s
 }
 
 // ID returns the stage identifier.
 func (s *ChunkStage) ID() StageID { return StageChunk }
 
 // Run splits the raw text, the slides, the rows of tables or ordered layout sections into chunks.
+// With names, each chunk leaves room for the name of the document in the embedding input profile. A
+// document that can only be cut without its name gets none, so that a name never refuses a document.
 func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
-	var err error
+	name, err := s.name(ctx, ic)
+	if err == nil {
+		ic.Chunks, err = s.cut(ctx, ic, s.profile.WithPrefix(domain.EmbeddingInput(name, "")))
+	}
+	if name != "" && s.profile != nil && errors.Is(err, domain.ErrPermanent) {
+		if ic.Chunks, err = s.cut(ctx, ic, s.profile); err == nil {
+			name = ""
+			attrs := []any{}
+			if !redact {
+				attrs = append(attrs, "document_id", ic.DocumentID)
+			}
+			slog.InfoContext(ctx, "the vectors of a document hold no name, because its text needs all the room of the embedding input profile", attrs...)
+		}
+	}
+	if err != nil {
+		if redact {
+			return fmt.Errorf("chunk_stage: %w", err)
+		}
+		return fmt.Errorf("chunk_stage: document %s: %w", ic.DocumentID, err)
+	}
+	if len(ic.Chunks) == 0 {
+		if redact {
+			return fmt.Errorf("chunk_stage: %w", ErrNoChunks)
+		}
+		return fmt.Errorf("chunk_stage: document %s: %w", ic.DocumentID, ErrNoChunks)
+	}
+	ic.EmbeddedName = name
+	chunker.NameChunks(ic.Chunks, name)
+	if redact {
+		slog.DebugContext(ctx, "document chunked", "chunks", len(ic.Chunks))
+	} else {
+		slog.DebugContext(ctx, "document chunked", "document_id", ic.DocumentID, "chunks", len(ic.Chunks))
+	}
+	return nil
+}
+
+// name returns the name for the vectors of a document, or nothing without names.
+func (s *ChunkStage) name(ctx context.Context, ic *IngestContext) (string, error) {
+	if !s.names {
+		return "", nil
+	}
+	fileName, fileType, text := orEmpty(ic.FileName), orEmpty(ic.FileType), ic.RawText
+	if string(extractor.ReadAs(extractor.FileType(fileType), fileName)) != fileType {
+		// An earlier release stored this table or message as plain text. Its first line names columns or a mail server.
+		text = ""
+	}
+	return chunker.FitName(ctx, chunker.DocumentName(fileName, text, fileType), s.profile)
+}
+
+func (s *ChunkStage) cut(ctx context.Context, ic *IngestContext, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
 	chunks := s.chunker
 	slides := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypePPTX
 	if ic.FileType != nil {
@@ -70,34 +129,22 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	workbook := ic.FileType != nil && (extractor.FileType(*ic.FileType) == extractor.FileTypeXLSX || extractor.FileType(*ic.FileType) == extractor.FileTypeODS)
 	switch {
 	case table: // A row is a line of its own in every chunk, so no separator gets lost.
-		ic.Chunks, err = chunks.ChunkTable(ctx, ic.DocumentID, ic.RawText, s.profile)
+		return chunks.ChunkTable(ctx, ic.DocumentID, ic.RawText, profile)
 	case workbook:
-		ic.Chunks, err = chunks.ChunkSheets(ctx, ic.DocumentID, ic.RawText, s.profile)
+		return chunks.ChunkSheets(ctx, ic.DocumentID, ic.RawText, profile)
 	case slides:
-		ic.Chunks, err = chunks.ChunkSlides(ctx, ic.DocumentID, ic.RawText, s.profile)
+		return chunks.ChunkSlides(ctx, ic.DocumentID, ic.RawText, profile)
 	case len(ic.LayoutSections) > 0:
-		ic.Chunks, err = chunks.ChunkLayout(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
-	default:
-		ic.Chunks, err = chunks.ChunkForEmbedding(ctx, ic.DocumentID, ic.RawText, s.profile)
+		return chunks.ChunkLayout(ctx, ic.DocumentID, ic.LayoutSections, profile)
 	}
-	if err != nil {
-		if redact {
-			return fmt.Errorf("chunk_stage: %w", err)
-		}
-		return fmt.Errorf("chunk_stage: document %s: %w", ic.DocumentID, err)
+	return chunks.ChunkForEmbedding(ctx, ic.DocumentID, ic.RawText, profile)
+}
+
+func orEmpty(s *string) string {
+	if s == nil {
+		return ""
 	}
-	if len(ic.Chunks) == 0 {
-		if redact {
-			return fmt.Errorf("chunk_stage: %w", ErrNoChunks)
-		}
-		return fmt.Errorf("chunk_stage: document %s: %w", ic.DocumentID, ErrNoChunks)
-	}
-	if redact {
-		slog.DebugContext(ctx, "document chunked", "chunks", len(ic.Chunks))
-	} else {
-		slog.DebugContext(ctx, "document chunked", "document_id", ic.DocumentID, "chunks", len(ic.Chunks))
-	}
-	return nil
+	return *s
 }
 
 // EmbedStage generates embeddings for all chunks concurrently.
@@ -153,8 +200,8 @@ func (s *EmbedStage) KeptSince(oldest time.Time) map[string]domain.DocumentID {
 	return s.kept.keptSince(oldest)
 }
 
-// Run generates embeddings for all chunks, except those that an earlier attempt finished
-// and Keep still holds. When the provider limits the rate, it keeps the embeddings it has,
+// Run generates embeddings for all chunks, with the name of the document if it has one, except
+// those that an earlier attempt finished and Keep still holds. When the provider limits the rate, it keeps the embeddings it has,
 // waits with no request in flight and continues with the chunks that are left.
 func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
@@ -244,7 +291,7 @@ func (s *EmbedStage) embed(ctx context.Context, ic *IngestContext, batch []int, 
 			if stopped() {
 				return groupCtx.Err()
 			}
-			emb, err := s.embedder.Embed(groupCtx, ic.Chunks[i].Text)
+			emb, err := s.embedder.Embed(groupCtx, domain.EmbeddingInput(ic.EmbeddedName, ic.Chunks[i].Text))
 			if err == nil {
 				ic.Chunks[i].Embedding, done[i] = emb, true
 				s.accepted.Add(1)

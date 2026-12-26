@@ -145,11 +145,27 @@ func TestLoginWithoutTheEmbeddedName(t *testing.T) {
 
 	_, _, err = completeNamed(ctx, t, serving, pumpManual)
 	requireSQLState(t, err, "42501")
+	require.ErrorIs(t, serving.CheckNameWriter(ctx), ErrNamesNotWritable)
+	// This login writes no vectors itself. An exchange does, so it needs these rights too.
+	grantExec(t, c, `GRANT INSERT, UPDATE, DELETE ON `+pgx.Identifier{serving.vectorTargetTable()}.Sanitize()+` TO `+login)
+	require.NoError(t, serving.CheckExchangeRights(ctx, false), "exchanges that change no name need no new right")
+	require.ErrorContains(t, serving.CheckExchangeRights(ctx, true), "the login needs UPDATE (embedded_name) on documents;")
 	grantExec(t, c, `GRANT UPDATE (embedded_name) ON documents TO `+login)
+	require.NoError(t, serving.CheckExchangeRights(ctx, true))
+	require.NoError(t, serving.CheckNameWriter(ctx))
 	named, done, err := completeNamed(ctx, t, serving, pumpManual)
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, pumpManual, loadStored(ctx, t, serving, named).EmbeddedName)
+}
+
+func TestStoredDocumentHasItsFileName(t *testing.T) {
+	c, _, _ := recutDatabase(t)
+	ctx := t.Context()
+	id := storeCut(ctx, t, c, recutText, 40)
+	require.Nil(t, loadStored(ctx, t, c, id).FileName, "a text sent as JSON has none")
+	grantExec(t, c, `UPDATE documents SET file_name='Pump KX-200.docx' WHERE id=$1`, string(id))
+	require.Equal(t, new("Pump KX-200.docx"), loadStored(ctx, t, c, id).FileName)
 }
 
 // A completion of the release before holds documents while the migration waits, and searches still read

@@ -81,6 +81,10 @@ type IngestContext struct {
 	// LayoutSections holds ordered PDF layout units with coordinate provenance.
 	LayoutSections []domain.LayoutSection
 
+	// EmbeddedName is the name that the vectors of the document are to hold, as in
+	// domain.Document. ChunkStage sets it.
+	EmbeddedName string
+
 	// RevisionID fences hosted external vector writes to one immutable attempt.
 	RevisionID string
 	// ManifestIncarnation is the document incarnation of that attempt's claim.

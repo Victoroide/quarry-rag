@@ -22,6 +22,7 @@ type StoredDocument struct {
 	Incarnation string
 	DocType     string
 	Collection  string
+	FileName    *string
 	FileType    *string
 	Text        string
 	// EmbeddedName is the name that the stored vectors hold, as in domain.Document.
@@ -123,21 +124,21 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 	doc := StoredDocument{ID: domain.DocumentID(id)}
-	var fileName, profile *string
+	var profile *string
 	var pageResults []byte
 	var textVersion, version *int
 	var textSource string
 	err = tx.QueryRow(ctx, `SELECT COALESCE(d.incarnation,d.id)::text,d.doc_type,d.collection,d.file_type,d.file_name,d.content,d.completed_at,
 			d.text_extraction_version,d.extraction_version,`+chunksDigest+`,p.profile,p.page_results,d.text_source,COALESCE(d.embedded_name,'')
 		FROM documents d LEFT JOIN document_pdf_extractions p ON p.document_id=d.id WHERE d.id=$1::uuid AND `+eligibleDocument, id).
-		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &fileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults, &textSource, &doc.EmbeddedName)
+		Scan(&doc.Incarnation, &doc.DocType, &doc.Collection, &doc.FileType, &doc.FileName, &doc.Text, &doc.completedAt, &textVersion, &version, &doc.digest, &profile, &pageResults, &textSource, &doc.EmbeddedName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load document %s: %w", id, embeddedNameError(err))
 	}
-	rules := c.readingRules(doc.FileType, fileName)
+	rules := c.readingRules(doc.FileType, doc.FileName)
 	doc.Outdated = belowVersion(version, rules.Version)
 	doc.TextOutdated = doc.Outdated && (belowVersion(textVersion, rules.Text) || hasReplacedLetters(doc.FileType, doc.Text))
 	doc.UnknownType = !knownType(doc.FileType)
@@ -182,7 +183,8 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 }
 
 // SameCut reports whether a new cut gives the chunks that are stored. Chunk IDs do
-// not count, because an embedding input profile changes them without the text. Stored
+// not count, because an embedding input profile changes them without the text. The
+// name that the vectors hold is not in the chunks, so the caller compares it. Stored
 // line boundaries do not count either: no cut records them any more, and they stay as
 // they are. Row numbers that are missing in the store are a change.
 func (d *StoredDocument) SameCut(chunks []domain.Chunk) bool {
@@ -389,8 +391,9 @@ func lockStoredDocument(ctx context.Context, tx pgx.Tx, doc *StoredDocument, str
 
 // CheckExchangeRights refuses a login that reads documents but cannot exchange
 // their chunks, and a pool with one connection. Otherwise the command would find out
-// after the first document is embedded.
-func (c *Client) CheckExchangeRights(ctx context.Context) error {
+// after the first document is embedded. With names, the exchanges can also change the
+// name that the vectors of a document hold.
+func (c *Client) CheckExchangeRights(ctx context.Context, names bool) error {
 	if c.Pool.Config().MaxConns < 2 {
 		return errors.New("postgres: an exchange needs two connections; set pool_max_conns in DATABASE_URL to 2 or more")
 	}
@@ -398,12 +401,13 @@ func (c *Client) CheckExchangeRights(ctx context.Context) error {
 	err := c.Pool.QueryRow(ctx, `SELECT array_agg(need) FILTER (WHERE NOT held) FROM (VALUES
 		('UPDATE on documents', has_column_privilege('documents','chunk_count','UPDATE') AND has_column_privilege('documents','updated_at','UPDATE')
 			AND has_column_privilege('documents','extraction_version','UPDATE')),
+		('UPDATE (embedded_name) on documents', NOT $2::boolean OR has_column_privilege('documents','embedded_name','UPDATE')),
 		('INSERT on chunks', has_any_column_privilege('chunks','INSERT')),
 		('DELETE on chunks', has_table_privilege('chunks','DELETE')),
 		('INSERT on the vector table', has_any_column_privilege($1::text,'INSERT')),
 		('UPDATE on the vector table', has_any_column_privilege($1::text,'UPDATE')),
 		('DELETE on the vector table', has_table_privilege($1::text,'DELETE'))) rights(need,held)`,
-		pgx.Identifier{c.vectorTargetTable()}.Sanitize()).Scan(&missing)
+		pgx.Identifier{c.vectorTargetTable()}.Sanitize(), names).Scan(&missing)
 	if err != nil {
 		return fmt.Errorf("postgres: read the rights of the login: %w", err)
 	}

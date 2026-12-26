@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/embeddinginput"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
@@ -42,6 +43,10 @@ type corpus interface {
 }
 
 var errCallLimit = errors.New("the limit of embedding calls is reached")
+
+// errNameChange ends a run that was not asked to change names. Otherwise a shell without
+// EMBEDDING_CONTEXT would take the names out of the vectors of every document.
+var errNameChange = errors.New("the name that its vectors hold would change, and -context is not set")
 
 // errStop ends a run at a limit. The report names the limit and where to go on.
 type errStop string
@@ -86,12 +91,16 @@ type cutCounts struct {
 	before, after, reused int
 	tokens                int64
 	textOutdated          bool
+	nameChanged           bool
 }
 
 func (r *report) add(c cutCounts) {
 	r.Cut++
 	if c.textOutdated {
 		r.TextOutdated++
+	}
+	if c.nameChanged {
+		r.NamesChanged++
 	}
 	r.ChunksBefore += c.before
 	r.ChunksAfter += c.after
@@ -117,6 +126,8 @@ func (r *recutter) run(ctx context.Context) error {
 		r.report.Stopped, err = string(stop), nil
 	case errors.Is(err, domain.ErrWritersFrozen):
 		r.report.Stopped, err = stoppedFrozen, nil
+	case errors.Is(err, errNameChange):
+		r.report.Stopped = stoppedName
 	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		r.report.Stopped, err = stoppedTime, nil
 	case err != nil && ctx.Err() != nil:
@@ -208,12 +219,12 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 		return r.keep(ctx, id, "only a later release knows this file type; cut the document with that release", nil)
 	}
 	ic := pipeline.NewIngestContext(doc.ID, doc.Text, nil)
-	ic.FileType, ic.LayoutSections = doc.FileType, doc.Sections
+	ic.FileName, ic.FileType, ic.LayoutSections = doc.FileName, doc.FileType, doc.Sections
 	if err = r.cut.Run(ctx, ic); err != nil {
 		if errors.Is(err, domain.ErrPermanent) && !errors.Is(err, embeddinginput.ErrInputLimit) {
 			return r.keep(ctx, id, "the text cannot be cut with these settings", err)
 		}
-		return r.failed(ctx, id, err)
+		return r.failed(ctx, ic, err)
 	}
 	if r.hosted != nil && r.hosted.loaded.Unfinished {
 		if r.opts.Apply {
@@ -231,8 +242,12 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 	if doc.RowNumbersDenied && slices.ContainsFunc(ic.Chunks, func(chunk domain.Chunk) bool { return chunk.TableRows != nil }) {
 		return r.keep(ctx, id, rowNumbersDenied, nil)
 	}
-	if doc.SameCut(ic.Chunks) {
+	nameChanged := doc.EmbeddedName != ic.EmbeddedName
+	if !nameChanged && doc.SameCut(ic.Chunks) {
 		return r.equal(ctx, doc)
+	}
+	if nameChanged && r.opts.Apply && r.opts.Context == "" {
+		return errNameChange
 	}
 	var version string
 	if r.hosted != nil {
@@ -248,13 +263,13 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 			return r.keep(ctx, id, reason, nil)
 		}
 	}
-	missing, err := r.reuseVectors(ctx, doc, ic.Chunks)
+	missing, err := r.reuseVectors(ctx, doc, ic)
 	if err != nil {
 		return err
 	}
-	counts := cutCounts{before: len(doc.Chunks), after: len(ic.Chunks), reused: len(ic.Chunks) - len(missing), textOutdated: doc.TextOutdated}
+	counts := cutCounts{before: len(doc.Chunks), after: len(ic.Chunks), reused: len(ic.Chunks) - len(missing), textOutdated: doc.TextOutdated, nameChanged: nameChanged}
 	for _, i := range missing {
-		counts.tokens += int64(ic.Chunks[i].TokenCount)
+		counts.tokens += int64(chunker.EstimateTokens(domain.EmbeddingInput(ic.EmbeddedName, ic.Chunks[i].Text)))
 	}
 	if !r.opts.Apply {
 		r.report.EmbeddingCalls += r.neededCalls(missing)
@@ -262,16 +277,16 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 		r.report.add(counts)
 		return nil
 	}
-	if err = r.embedMissing(ctx, doc, ic.Chunks, missing); err != nil {
-		return r.failed(ctx, id, err)
+	if err = r.embedMissing(ctx, doc, ic, missing); err != nil {
+		return r.failed(ctx, ic, err)
 	}
 	if r.hosted != nil {
 		r.group = append(r.group, &hostedCut{doc: r.hosted.loaded, version: version, chunks: ic.Chunks, counts: counts})
 		return nil
 	}
-	exchanged, err := r.corpus.ExchangeChunks(ctx, doc, "", ic.Chunks)
+	exchanged, err := r.corpus.ExchangeChunks(ctx, doc, ic.EmbeddedName, ic.Chunks)
 	if err != nil {
-		return r.failed(ctx, id, err)
+		return r.failed(ctx, ic, err)
 	}
 	if !exchanged {
 		r.report.Changed++
@@ -363,11 +378,12 @@ func (r *recutter) equal(ctx context.Context, doc *pgstore.StoredDocument) error
 
 // reuseVectors gives each chunk whose text the document already has its stored
 // vector, and returns the positions of the others. A vector depends only on the
-// model and the text, unless it also holds a name, which the new ones do not.
+// model, the text and the name that it holds, so another name reuses none.
 // Without -apply it reads no vector.
-func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk) (missing []int, err error) {
+func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument, cut *pipeline.IngestContext) (missing []int, err error) {
+	chunks := cut.Chunks
 	stored := make(map[string]int, len(doc.Chunks))
-	if doc.EmbeddedName == "" {
+	if doc.EmbeddedName == cut.EmbeddedName {
 		for _, ch := range doc.Chunks {
 			stored[ch.Text] = ch.Index
 		}
@@ -399,7 +415,7 @@ func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument
 // embedMissing embeds the chunks without a vector. It asks for the limit and for a
 // freeze before the first request, because a request costs money and its result
 // would be lost.
-func (r *recutter) embedMissing(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk, missing []int) error {
+func (r *recutter) embedMissing(ctx context.Context, doc *pgstore.StoredDocument, cut *pipeline.IngestContext, missing []int) error {
 	if len(missing) > 0 {
 		if needed := r.neededCalls(missing); needed > int64(r.opts.MaxEmbedCalls)-r.calls() {
 			if r.calls() == 0 {
@@ -415,8 +431,9 @@ func (r *recutter) embedMissing(ctx context.Context, doc *pgstore.StoredDocument
 		return err
 	}
 	ic := pipeline.NewIngestContext(doc.ID, "", nil)
+	ic.EmbeddedName = cut.EmbeddedName
 	for _, i := range missing {
-		ic.Chunks = append(ic.Chunks, chunks[i])
+		ic.Chunks = append(ic.Chunks, cut.Chunks[i])
 	}
 	if err := r.embed.Run(ctx, ic); err != nil {
 		if errors.Is(err, errCallLimit) {
@@ -425,7 +442,7 @@ func (r *recutter) embedMissing(ctx context.Context, doc *pgstore.StoredDocument
 		return err
 	}
 	for k, i := range missing {
-		chunks[i].Embedding = ic.Chunks[k].Embedding
+		cut.Chunks[i].Embedding = ic.Chunks[k].Embedding
 	}
 	return nil
 }
@@ -461,7 +478,7 @@ func (r *recutter) checkModel(ctx context.Context, doc *pgstore.StoredDocument) 
 	}
 	sample := candidates[found]
 	ic := pipeline.NewIngestContext(doc.ID, "", nil)
-	ic.Chunks = []domain.Chunk{sample}
+	ic.Chunks, ic.EmbeddedName = []domain.Chunk{sample}, doc.EmbeddedName
 	if err = r.embed.Run(ctx, ic); err != nil {
 		if errors.Is(err, errCallLimit) {
 			return errStop(stoppedCalls)
@@ -484,13 +501,16 @@ func (r *recutter) calls() int64 {
 }
 
 // failed lists a document that no repetition can cut, and returns every other error.
-func (r *recutter) failed(ctx context.Context, id string, err error) error {
+func (r *recutter) failed(ctx context.Context, ic *pipeline.IngestContext, err error) error {
 	var reason string
 	switch {
 	case errors.Is(err, pipeline.ErrNoChunks):
 		reason = "the stored text gives no chunk"
 	case errors.Is(err, embeddinginput.ErrInputLimit), errors.Is(err, domain.ErrEmbeddingModelLimit):
 		reason = "a chunk exceeds the limit of the embedding model"
+		if ic.EmbeddedName != "" {
+			reason = "a chunk and the name of the document exceed the limit of the embedding model; lower CHUNK_TOKEN_SIZE"
+		}
 	case errors.Is(err, domain.ErrEmbeddingInputRefused):
 		reason = "the embedding provider refuses the text of a chunk"
 	case r.modelFits && validationFailure(err):
@@ -498,7 +518,7 @@ func (r *recutter) failed(ctx context.Context, id string, err error) error {
 	default:
 		return err
 	}
-	return r.keep(ctx, id, reason, err)
+	return r.keep(ctx, string(ic.DocumentID), reason, err)
 }
 
 // keep lists a document that keeps its earlier chunks and lets the run go on.

@@ -117,3 +117,48 @@ func TestEmbeddingCheckAsksForNamesOnlyWhereTheyCanBe(t *testing.T) {
 		require.Equal(t, tc.asked, names.asked, "%s, %s", tc.store, tc.authz)
 	}
 }
+
+type nameLogin struct {
+	err   error
+	asked int
+}
+
+func (l *nameLogin) CheckNameWriter(context.Context) error {
+	l.asked++
+	return l.err
+}
+
+func TestStartNeedsTheRightToStoreNamesOnlyWithNames(t *testing.T) {
+	login := &nameLogin{err: pgstore.ErrNamesNotWritable}
+	require.NoError(t, checkNameWriter(t.Context(), &config.Config{EmbeddingContext: config.EmbeddingContextNone}, login))
+	require.Zero(t, login.asked, "an update without a change of settings needs no new right")
+	named := &config.Config{EmbeddingContext: config.EmbeddingContextName}
+	err := checkNameWriter(t.Context(), named, login)
+	require.ErrorContains(t, err, "GRANT SELECT (embedded_name), UPDATE (embedded_name) ON documents")
+	login.err = nil
+	require.NoError(t, checkNameWriter(t.Context(), named, login))
+	require.Equal(t, 2, login.asked)
+}
+
+func TestSetupCheckRefusesALoginThatCannotStoreNames(t *testing.T) {
+	for _, tc := range []struct {
+		context        string
+		applied, known int
+		err            error
+		status         int
+		want           string
+	}{
+		{"none", 59, 59, pgstore.ErrNamesNotWritable, 0, "ok       database   schema 059"},
+		{"name", 59, 59, nil, 0, "ok       database   schema 059"},
+		{"name", 59, 59, fmt.Errorf("postgres: %w", pgstore.ErrNamesNotWritable), 1, "FAILED   database   " + pgstore.ErrNamesNotWritable.Error()},
+		{"name", 58, 59, errors.New("no such column"), 0, "warning  database   schema 058 of 059; the server applies the rest at its next start"},
+	} {
+		s := newStandIn(t)
+		checkSettings(t, s, map[string]string{"KEYWORD_SEARCH": "on", "EMBEDDING_CONTEXT": tc.context})
+		db := healthyDatabase()
+		db.applied, db.known, db.login.err = tc.applied, tc.known, tc.err
+		status, lines := report(t, testDeps(db))
+		require.Equal(t, tc.status, status, strings.Join(lines, "\n"))
+		require.Equal(t, tc.want, find(t, lines, "database"))
+	}
+}

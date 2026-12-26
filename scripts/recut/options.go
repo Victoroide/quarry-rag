@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,8 @@ type options struct {
 	Outdated      bool
 	After         string
 	Size, Overlap int
+	// Context is the expected EMBEDDING_CONTEXT. Without it, no exchange may change the name of a document.
+	Context       string
 	MaxDocuments  int
 	MaxEmbedCalls int
 	Timeout       time.Duration
@@ -36,6 +39,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.StringVar(&opts.After, "after", "", "continue after this document UUID")
 	flags.IntVar(&opts.Size, "size", 0, "with -apply, the expected CHUNK_TOKEN_SIZE")
 	flags.IntVar(&opts.Overlap, "overlap", 0, "with -apply, the expected CHUNK_OVERLAP")
+	flags.StringVar(&opts.Context, "context", "", "the expected EMBEDDING_CONTEXT, none or name; -apply needs it to change the name that the vectors of a document hold")
 	flags.IntVar(&opts.MaxDocuments, "max-documents", 1000, "maximum documents read in one run")
 	flags.IntVar(&opts.MaxEmbedCalls, "max-embed-calls", 0, "maximum embedding provider calls; zero forbids them")
 	flags.DurationVar(&opts.Timeout, "timeout", 30*time.Minute, "maximum duration of the run")
@@ -52,6 +56,8 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 		return opts, errors.New("no positional arguments are accepted")
 	case opts.MaxDocuments < 1 || opts.MaxEmbedCalls < 0 || opts.Timeout <= 0:
 		return opts, errors.New("provide -max-documents and -timeout greater than zero and -max-embed-calls of zero or more")
+	case set["context"] && opts.Context != config.EmbeddingContextNone && opts.Context != config.EmbeddingContextName:
+		return opts, errors.New("-context must be none or name")
 	case opts.Apply && (!set["size"] || !set["overlap"]):
 		return opts, errors.New("-apply needs -size and -overlap, the chunk size and overlap that you expect")
 	}
@@ -73,6 +79,12 @@ func validateSettings(opts options, cfg *config.Config) error {
 		return errors.New("-apply needs INDEX_VISIBILITY_TIMEOUT above zero with Pinecone: the earlier vectors of a document are deleted only after the index shows the new ones")
 	case opts.Apply && (opts.Size != cfg.ChunkTokenSize || opts.Overlap != cfg.ChunkOverlap):
 		return fmt.Errorf("-size %d and -overlap %d differ from CHUNK_TOKEN_SIZE=%d and CHUNK_OVERLAP=%d; run the command with the settings of the servers", opts.Size, opts.Overlap, cfg.ChunkTokenSize, cfg.ChunkOverlap)
+	case opts.Context != "" && opts.Context != embeddingContext(cfg):
+		return fmt.Errorf("-context %s differs from EMBEDDING_CONTEXT=%s; run the command with the settings of the servers", opts.Context, embeddingContext(cfg))
 	}
 	return nil
+}
+
+func embeddingContext(cfg *config.Config) string {
+	return cmp.Or(cfg.EmbeddingContext, config.EmbeddingContextNone)
 }

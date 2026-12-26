@@ -140,6 +140,7 @@ type fakeDatabase struct {
 	vectors        storedVectors
 	vectorsErr     error
 	names          nameTable
+	login          nameLogin
 	servedErr      error
 	others         []string
 	othersErr      error
@@ -201,6 +202,11 @@ func (d *fakeDatabase) Vectors(context.Context, int, string) (storedVectors, err
 func (d *fakeDatabase) EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (map[domain.DocumentID]string, error) {
 	d.note("EmbeddedNames")
 	return d.names.EmbeddedNames(ctx, ids)
+}
+
+func (d *fakeDatabase) CheckNameWriter(ctx context.Context) error {
+	d.note("CheckNameWriter")
+	return d.login.CheckNameWriter(ctx)
 }
 
 func (d *fakeDatabase) Close(context.Context) error {

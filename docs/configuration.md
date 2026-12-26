@@ -42,6 +42,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `DOCX_STORIES` | `body,footnotes,endnotes` | Comma-separated [DOCX story selection](api.md#docx-story-selection) for uploads. See [Extraction](#extraction-ocr-and-chunking). |
 | `EMBED_CONCURRENCY` | `10` | Integer, 1 to 50. Maximum number of concurrent embedding requests dispatched to the selected provider. |
 | `EMBED_TIMEOUT` | `15s` | Duration, 1s to 2m. Deadline per embedding call after acquiring a slot, including AWS SDK retries. See [Providers](#providers-embeddings-and-synthesis). |
+| `EMBEDDING_CONTEXT` | `none` | `none` or `name`. `name` puts the [name of the document](#names-in-vectors) into each vector. It needs `KEYWORD_SEARCH=on`. |
 | `EMBEDDING_DIMENSIONS` | `1024` | Integer: Bedrock 256, 512 or 1024; OpenAI 1 to 4096; PostgreSQL at most 2000. See [Providers](#providers-embeddings-and-synthesis). |
 | `EMBEDDING_INPUT_PROFILE` | `""` (disabled) | File path to a local JSON profile for the configured embedding provider and model. See [Embedding input profiles](#embedding-input-profiles). |
 | `EMBEDDING_MODEL_CHECK` | `true` | Boolean. Refuse the start when another model wrote the stored vectors. `false` can mix vectors of two models: [Check at the start](deployment.md#check-at-the-start). |
@@ -269,6 +270,36 @@ The first three rows are questions about annual reports. Weighted by their share
 - **Room and time**: about 2.3 KB for each chunk of 300 words, and one more database connection for each query.
 - **All servers alike**: An upload through a server without the setting leaves chunks without words. All queries then use the vectors alone until `make words ARGS="-apply"` runs again.
 - **Going back**: Set it to `off` and restart all servers, because one that still has it on cannot store uploads without the table. `make words ARGS="-drop -apply"` then removes the table.
+
+### Names in Vectors
+
+`EMBEDDING_CONTEXT=name` sends the name of the document in front of each chunk to the embedding model. This helps with many similar documents and questions that name one of them, such as annual reports, contracts or manuals for several sites. Texts, excerpts, citations and prompts stay as they are.
+
+| Questions with the needed passage among the first five hits | Model | `none` | `name` |
+|---|---|---:|---:|
+| 748 about annual reports | `qwen3-embedding:0.6b` | 67.5% | 85.7% |
+| 748 about annual reports | `bge-m3` | 70.6% | 85.6% |
+| 942 that need several news articles | `qwen3-embedding:0.6b` | 70.9% | 69.8% |
+| 942 that need several news articles | `bge-m3` | 70.1% | 69.6% |
+
+These names had a file name that says nothing, such as `scan-0001`, and the right title in the first line. With a file name such as `AAL-2010` and no title, the annual reports gained 9.1 and 7.6 points. Not tested: PDF files, collections in which only a part of the documents has names, and searches without the word search.
+
+- **The name** is the name of the file without its ending, and the first line of the text that has a letter. CSV files and workbooks have only the file name, and texts sent as JSON only the first line. It has at most 64 estimated tokens. It helps only if it holds the words that people ask with.
+- **Needs**: `KEYWORD_SEARCH=on`, so PostgreSQL vectors and no grants. A database login with rights on single columns needs [a grant](grant-catalog.md#pgvector-and-generation-privileges). Without it the server does not start, and `server check` says so.
+- **Input limits**: with an [input profile](#embedding-input-profiles), the name takes at most a quarter of each limit, and the chunks get smaller by as much. A document that only fits without its name gets none. The profile must allow at least 256 tokens, 1,024 bytes and 1,024 characters.
+- **Models with short inputs**: without a profile, the name comes on top of `CHUNK_TOKEN_SIZE`. For a model that takes 512 tokens, lower that setting by 64 before you turn names on. Otherwise it can refuse uploads that it takes today, and some model servers drop the end of a chunk without an error.
+- **Data**: file names and first lines can hold personal data. They go to the embedding provider with every chunk, and into traces if these record content.
+- **Scores**: `score` changes with the vectors, so check `MIN_RELEVANCE_SCORE` and `LOCAL_RETRIEVAL_THRESHOLD` with some of your questions.
+
+To turn names on:
+
+1. Update all servers to this release. Turn on the [word search](#word-search) and wait until `chunks_without_words` is `0`.
+2. Set `EMBEDDING_CONTEXT=name` for every server and restart them. New uploads now get names.
+3. Run [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) with `-context name` for the stored documents. It embeds every chunk again, but needs no file and takes no document out of the answers. Without `-apply` it shows the number of requests.
+
+- **Meanwhile**: stored documents keep their vectors, and searches find both kinds. The run can stop at any time and go on later.
+- **To turn names off**: set `none` for every server, restart them, and run `make recut` with `-context none`. Turn off the word search only after that. Without the run, stored names stay in the vectors and searches still work.
+- **Servers with different settings** do no harm. Each upload follows the server that completes it, and the store remembers which name the vectors of each document hold.
 
 ### HTTP Reranking
 
@@ -630,7 +661,7 @@ For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deploy
 - **056:** Uploads, completions and deletions wait while the index is built. A metadata change waits at most 5 seconds and then returns 503. Reads do not wait. With 300,000 documents it took 4 seconds, the table had 586 MB and the index 27 MB. First it waits for running writes, with the limit and outcome of 055. A release before 0.10.0 can run beside this one, but its uploads find no other copies. The published roles need no new privilege.
 - **057:** Adds one nullable column to `documents` and two to `chunks` without rewriting their rows: 26 milliseconds with 2,000,000 chunks (884 MB). It locks both tables for that moment. It tries for up to 15 seconds and gives way after each 0.2 seconds, so requests wait only as long. A longer transaction has the outcome of 055. An older release can run beside this one, without row numbers for its tables. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant.
 - **058:** Creates two empty tables and a trigger on `documents`. Writes to `documents` wait for a moment, reads do not. First it waits for running writes, with the limit and outcome of 055. Only a login that serves with `OCR_PROVIDER=tika` needs [new privileges](grant-catalog.md#database-roles).
-- **059:** Adds one nullable column to `documents` without reading or rewriting its rows. It locks the table for a moment, and tries and gives way as 057 does. A longer transaction has the outcome of 055. The column stays empty, because no document gets such a name yet. An older release can run beside this one. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant, for `make recut` and `make reindex`.
+- **059:** Adds one nullable column to `documents` without reading or rewriting its rows. It locks the table for a moment, and tries and gives way as 057 does. A longer transaction has the outcome of 055. The column stays empty with `EMBEDDING_CONTEXT=none`. An older release can run beside this one, but not its [`make recut` and `make reindex`](deployment.md#going-back) once documents have names. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant, for `make recut`, `make reindex` and names.
 
 A start has 30 seconds for all its migrations. If the index of 056 needs longer, the server stops, nothing of the index is kept, and the next start begins again with 056. A table with 3,000,000 documents and 2.6 GB took 4 seconds, and 24 seconds with 0.4 processors. For a large table or a slow database, build the index before the upgrade, while the older release runs. Writes do not wait for this build, and the migration keeps the index:
 

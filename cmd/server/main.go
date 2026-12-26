@@ -191,6 +191,10 @@ func runServer(ctx context.Context) (fatalStage, error) {
 		auditRecorder = pgClient
 	}
 
+	if nameErr := checkNameWriter(startupCtx, cfg, pgClient); nameErr != nil {
+		return fatalPostgresVectors, fmt.Errorf("startup: postgres vectors: %w", nameErr)
+	}
+
 	// Select vector store, embedder, and LLM. FAKE MODE (GO_RAG_FAKE_MODE) wires
 	// deterministic offline implementations so the full HTTP API can be exercised
 	// in local QA without Bedrock/Pinecone/S3 cost. Postgres is still the
