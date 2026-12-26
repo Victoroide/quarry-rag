@@ -117,6 +117,8 @@ type EmbedStage struct {
 	accepted atomic.Int64
 	// awayLine is when the last line about an answer 503 was written, in nanoseconds.
 	awayLine atomic.Int64
+	// kept holds the embeddings of attempts that ended early.
+	kept keptEmbeddings
 }
 
 // awayLineInterval is the time between two lines about waits after an answer 503.
@@ -133,7 +135,7 @@ func NewEmbedStage(emb domain.EmbeddingProvider, concurrency int) *EmbedStage {
 	if concurrency < 1 {
 		concurrency = 1
 	}
-	return &EmbedStage{embedder: emb, concurrency: concurrency}
+	return &EmbedStage{embedder: emb, concurrency: concurrency, kept: keptEmbeddings{limit: maxKeptBytes}}
 }
 
 // ID returns the stage identifier.
@@ -145,9 +147,23 @@ func (s *EmbedStage) Check(ctx context.Context) error {
 	return err
 }
 
-// Run generates embeddings for all chunks. When the provider limits the rate, it
-// keeps the embeddings it has, waits with no request in flight and continues with
-// the chunks that are left.
+// Keep holds the finished embeddings of an attempt that ended early in memory, so that Run sends only the other
+// chunks when the document is tried again. It returns how many the document has. No request of the attempt may
+// still run.
+func (s *EmbedStage) Keep(ic *IngestContext) int { return s.kept.keep(ic) }
+
+// Forget drops the kept embeddings of a document that has no further attempt.
+func (s *EmbedStage) Forget(incarnation string) { s.kept.forget(incarnation) }
+
+// KeptSince drops the embeddings of the documents first kept before oldest and returns the other documents by
+// their incarnation.
+func (s *EmbedStage) KeptSince(oldest time.Time) map[string]domain.DocumentID {
+	return s.kept.keptSince(oldest)
+}
+
+// Run generates embeddings for all chunks, except those that an earlier attempt finished
+// and Keep still holds. When the provider limits the rate, it keeps the embeddings it has,
+// waits with no request in flight and continues with the chunks that are left.
 func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 	redact := tracing.RedactIdentifiers(ctx) || ic.Tenant != ""
 	pending := make([]int, len(ic.Chunks))
@@ -155,6 +171,14 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 		pending[i] = i
 	}
 	done := make([]bool, len(ic.Chunks))
+	if ic.ReusedEmbeddings = s.kept.use(ic, done); ic.ReusedEmbeddings > 0 {
+		pending = slices.DeleteFunc(pending, func(i int) bool { return done[i] })
+		attrs := []any{"embeddings_reused", ic.ReusedEmbeddings, "chunks_left", len(pending)}
+		if !redact {
+			attrs = append(attrs, "document_id", ic.DocumentID)
+		}
+		slog.InfoContext(ctx, "embeddings of an earlier attempt are used again", attrs...)
+	}
 	accepted := s.accepted.Load()
 	for batch, idle := pending, 0; len(pending) > 0; {
 		err := s.embed(ctx, ic, batch, done, redact)
