@@ -1258,9 +1258,7 @@ func TestApplyNamesTheReasonOfARefusedFileThatIsThenRemoved(t *testing.T) {
 		// state is what the stored document has besides its text.
 		state map[string]any
 	}{
-		"new file":                     {file: "b.pdf"},
 		"new version of a stored file": {file: "b.pdf", stored: "old scan"},
-		"file that failed before":      {"b.pdf", "scan", map[string]any{"status": statusFailed, "last_error": "no text"}},
 		"table that is stored as text": {"b.csv", "scan", map[string]any{"file_type": typeOfText, "extraction": map[string]any{"version": 2, "outdated": true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1297,6 +1295,55 @@ func TestApplyNamesTheReasonOfARefusedFileThatIsThenRemoved(t *testing.T) {
 				documents = append(documents, test.file+"="+test.stored)
 			}
 			require.Equal(t, documents, s.paths(), "the refusal stores nothing")
+		})
+	}
+}
+
+// The service takes the file, and the processing fails after the file was removed. The upload line is
+// true, but the report has to name the failure, and the file has one line only.
+func TestApplyNamesAFailedProcessingOfAFileThatIsThenRemoved(t *testing.T) {
+	const reason = "document has no text"
+	for name, test := range map[string]struct {
+		// stored is the text of a document of the file, and state what it has besides its text.
+		stored string
+		state  map[string]any
+		// processed is false for a file whose processing succeeds.
+		processed bool
+		// kinds are the lines of the file, without the lines of its documents that stay.
+		kinds  []string
+		counts map[string]int
+	}{
+		"completed document": {processed: true, kinds: []string{"upload"}, counts: map[string]int{"upload": 2, "keep": 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := preparedFolder(t)
+			writeFile(t, dir, "a.md", "text")
+			writeFile(t, dir, "b.pdf", "scan")
+			var s service
+			if test.stored != "" {
+				id := s.store(testFolder, "b.pdf", test.stored)
+				maps.Copy(s.documents[s.find(id)], test.state)
+			}
+			if !test.processed {
+				s.refuse = func(file string) string { return map[bool]string{true: reason}[file == "b.pdf"] }
+			}
+			s.before = removeThen(t, dir, "b.pdf", func(http.ResponseWriter, *http.Request) bool { return false })
+			got := s.run(t, "apply", "--json", dir)
+			require.Equal(t, exitDifferent, got.code, got.stdout+got.stderr)
+			var r report
+			require.NoError(t, json.Unmarshal([]byte(got.stdout), &r))
+			var kinds []string
+			for _, act := range r.Actions {
+				if act.Path != "b.pdf" || act.Kind == actionKeep {
+					continue
+				}
+				kinds = append(kinds, string(act.Kind))
+				if act.Kind == actionError {
+					require.Equal(t, "the service could not process it: "+reason, act.Error)
+				}
+			}
+			require.Equal(t, test.kinds, kinds)
+			require.Equal(t, test.counts, nonZero(r.Counts))
 		})
 	}
 }
