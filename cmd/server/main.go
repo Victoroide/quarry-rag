@@ -43,11 +43,16 @@ import (
 )
 
 func main() {
-	slog.SetDefault(newJSONLogger(os.Stderr, slog.LevelInfo))
-	if err := run(); err != nil {
-		slog.Error("server error: " + err.Error())
-		os.Exit(1)
+	if status := start(os.Args[1:]); status != 0 {
+		os.Exit(status)
 	}
+}
+
+// start sets up the log and does what the arguments ask for. It returns the exit
+// status, which is 0 when the service stopped without an error.
+func start(args []string) int {
+	slog.SetDefault(newJSONLogger(os.Stderr, slog.LevelInfo))
+	return command(args, os.Stdout, os.Stderr, run, checkCommand)
 }
 
 func newJSONLogger(w io.Writer, level slog.Leveler) *slog.Logger {
@@ -68,36 +73,56 @@ func run() error {
 	return fatalErrorForTelemetry(ctx, stage, err)
 }
 
-func runServer(ctx context.Context) (fatalStage, error) {
-	// The check of the embedding model can stop a running server.
-	ctx, stopServer := context.WithCancelCause(ctx)
-	defer stopServer(nil)
+// settings is what the server reads from its environment before its first
+// connection.
+type settings struct {
+	cfg               *config.Config
+	noEvidenceCatalog *pipeline.NoEvidenceCatalog
+	citationVerifier  *citationsupport.Verifier
+}
+
+// loadSettings reads and checks every setting that needs no connection. The server
+// and `server check` both call it, so that the check reads the settings in the same
+// way and fails with the same errors. The stage says where an error came from.
+func loadSettings(ctx context.Context) (*settings, fatalStage, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", err)
+		return nil, fatalConfiguration, fmt.Errorf("startup: configuration error: %w", err)
 	}
 	// Everything below that reads only the configuration comes before the first
 	// connection, so a wrong setting never costs a database round trip.
 	if addrErr := cfg.ValidateMetricsAddr(ctx); addrErr != nil {
-		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", addrErr)
+		return nil, fatalConfiguration, fmt.Errorf("startup: configuration error: %w", addrErr)
 	}
 	if mcpErr := cfg.LoadMCPHTTP(ctx); mcpErr != nil {
-		return fatalConfiguration, fmt.Errorf("startup: configuration error: %w", mcpErr)
+		return nil, fatalConfiguration, fmt.Errorf("startup: configuration error: %w", mcpErr)
 	}
 	if profileErr := llm.ValidateSynthesisProfile(cfg); profileErr != nil {
-		return fatalSynthesisProfile, synthesisProfileError(profileErr)
+		return nil, fatalSynthesisProfile, synthesisProfileError(profileErr)
 	}
 	noEvidenceCatalog, err := pipeline.LoadNoEvidenceCatalog(cfg.NoEvidenceCatalogFile)
 	if err != nil {
-		return fatalNoEvidenceCatalog, fmt.Errorf("startup: NO_EVIDENCE_CATALOG_FILE: %w", err)
+		return nil, fatalNoEvidenceCatalog, fmt.Errorf("startup: NO_EVIDENCE_CATALOG_FILE: %w", err)
 	}
 	var citationVerifier *citationsupport.Verifier
 	if !cfg.FakeMode {
 		citationVerifier, err = citationsupport.New(cfg.CitationSupportModel, cfg.CitationSupportEndpoint, cfg.CitationSupportToken, cfg.CitationSupportCalibrationFile, cfg.QueryConcurrency)
 		if err != nil {
-			return fatalCitationVerifier, fmt.Errorf("startup: configure citation verifier: CITATION_SUPPORT_CALIBRATION_FILE: %w", err)
+			return nil, fatalCitationVerifier, fmt.Errorf("startup: configure citation verifier: CITATION_SUPPORT_CALIBRATION_FILE: %w", err)
 		}
 	}
+	return &settings{cfg: cfg, noEvidenceCatalog: noEvidenceCatalog, citationVerifier: citationVerifier}, 0, nil
+}
+
+func runServer(ctx context.Context) (fatalStage, error) {
+	// The check of the embedding model can stop a running server.
+	ctx, stopServer := context.WithCancelCause(ctx)
+	defer stopServer(nil)
+	loaded, stage, err := loadSettings(ctx)
+	if err != nil {
+		return stage, err
+	}
+	cfg, noEvidenceCatalog, citationVerifier := loaded.cfg, loaded.noEvidenceCatalog, loaded.citationVerifier
 	slog.SetDefault(newJSONLogger(os.Stderr, cfg.LogLevel))
 	shutdownTracing, err := tracing.Setup(ctx, cfg.Tracing, buildVersion())
 	if err != nil {
