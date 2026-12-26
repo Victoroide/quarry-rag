@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // maxQueryFileNameBytes bounds a name that a response repeats on every chunk of
@@ -96,13 +95,12 @@ func (v Visibility) ObserveEvidenceSnapshot(ctx context.Context) (string, error)
 }
 
 var (
-	_ domain.DocumentVisibility           = Visibility{}
-	_ domain.RevisionVisibility           = Visibility{}
-	_ domain.EvidenceVisibility           = Visibility{}
-	_ domain.EvidenceSnapshotObserver     = Visibility{}
-	_ domain.SourceLineBoundaryVisibility = Visibility{}
-	_ domain.FileNameVisibility           = Visibility{}
-	_ domain.DocumentChangeReader         = Visibility{}
+	_ domain.DocumentVisibility       = Visibility{}
+	_ domain.RevisionVisibility       = Visibility{}
+	_ domain.EvidenceVisibility       = Visibility{}
+	_ domain.EvidenceSnapshotObserver = Visibility{}
+	_ domain.FileNameVisibility       = Visibility{}
+	_ domain.DocumentChangeReader     = Visibility{}
 )
 
 // VisibleEvidence checks that vector hits match current completed chunks and
@@ -118,25 +116,14 @@ func (v Visibility) VisibleEvidence(ctx context.Context, candidates []domain.Sco
 // VisibleEvidenceWithPreviews checks current evidence and reads previews only
 // for visible probe documents using the same statement snapshot.
 func (v Visibility) VisibleEvidenceWithPreviews(ctx context.Context, candidates []domain.ScoredChunk, probeIDs []string) ([]domain.ScoredChunk, map[string]string, error) {
-	return v.visibleEvidenceProjection(ctx, v.Pool, candidates, probeIDs, false)
-}
-
-// VisibleEvidenceWithLineBoundaries reads the optional sidecar from the same
-// row and snapshot used to verify an evidence hit.
-func (v Visibility) VisibleEvidenceWithLineBoundaries(ctx context.Context, candidates []domain.ScoredChunk) ([]domain.ScoredChunk, error) {
-	visible, _, err := v.visibleEvidenceProjection(ctx, v.Pool, candidates, nil, true)
-	return visible, err
-}
-
-func (v Visibility) visibleEvidence(ctx context.Context, source evidenceQueryer, candidates []domain.ScoredChunk, probeIDs []string) ([]domain.ScoredChunk, map[string]string, error) {
-	return v.visibleEvidenceProjection(ctx, source, candidates, probeIDs, false)
+	return v.visibleEvidence(ctx, v.Pool, candidates, probeIDs)
 }
 
 type evidenceQueryer interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-func (v Visibility) visibleEvidenceProjection(ctx context.Context, source evidenceQueryer, candidates []domain.ScoredChunk, probeIDs []string, withBoundaries bool) ([]domain.ScoredChunk, map[string]string, error) {
+func (v Visibility) visibleEvidence(ctx context.Context, source evidenceQueryer, candidates []domain.ScoredChunk, probeIDs []string) ([]domain.ScoredChunk, map[string]string, error) {
 	probeIDs = canonicalDocumentIDs(probeIDs)
 	chunkIDs := make([]string, 0, len(candidates))
 	docIDs := make([]string, 0, len(candidates))
@@ -222,9 +209,6 @@ func (v Visibility) visibleEvidenceProjection(ctx context.Context, source eviden
 	if rights.hits {
 		projection = ", c.table_row_first, c.table_row_last, d.table_rows"
 	}
-	if withBoundaries {
-		projection += ", c.source_line_boundaries"
-	}
 	if v.fileNames {
 		projection += fmt.Sprintf(", CASE WHEN octet_length(d.file_name)<=%d THEN d.file_name END", maxQueryFileNameBytes)
 	}
@@ -267,14 +251,10 @@ ORDER BY hit.ord`, args...)
 		var ord int
 		var docType, incarnation string
 		var preview, fileName *string
-		var boundaries pgtype.Array[pgtype.Int4]
 		var first, last, total *int
 		dest := []any{&ord, &docType, &incarnation, &preview}
 		if rights.hits {
 			dest = append(dest, &first, &last, &total)
-		}
-		if withBoundaries {
-			dest = append(dest, &boundaries)
 		}
 		if v.fileNames {
 			dest = append(dest, &fileName)
@@ -294,9 +274,6 @@ ORDER BY hit.ord`, args...)
 		candidate.FileName = ""
 		if fileName != nil {
 			candidate.FileName = *fileName
-		}
-		if withBoundaries {
-			candidate.Chunk.SourceLineBoundaries = decodeSourceLineBoundaries(candidate.Chunk.Text, boundaries)
 		}
 		if candidate.Chunk.Metadata["doc_type"] != docType {
 			metadata := make(map[string]any, len(candidate.Chunk.Metadata)+1)

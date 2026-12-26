@@ -111,12 +111,10 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `PDF_LAYOUT_MODE` | `plain` | `plain` or `textract`; controls new PDF upload admissions only. See [Extraction](#extraction-ocr-and-chunking). |
 | `PGVECTOR_EXACT_SCOPE_MAX` | `0` (disabled) | Integer, `0` to `100000`. PostgreSQL vectors only; matching completed chunk limit for exact cosine search with grants. See [Storage](#storage-vectors-and-visibility). |
 | `PINECONE_API_KEY` | `""` | Non-empty API key for Pinecone vector indices; required when `GO_RAG_FAKE_MODE=false` and `VECTOR_STORE=pinecone`. |
-| `PINECONE_ENVIRONMENT` | `""` | Ignored and not stored. Non-empty adds startup warning `PINECONE_ENVIRONMENT is ignored`; remove from deployment configuration. |
 | `PINECONE_INDEX_NAME` | `""` | Target Pinecone index (e.g. `quarry-rag`, no default); required if `GO_RAG_FAKE_MODE=false` and `VECTOR_STORE=pinecone`, optional with PostgreSQL or fake mode. |
 | `PINECONE_MAX_ATTEMPTS` | `5` | Integer, 1 to 10. See [Pinecone request limits and retries](deployment.md#pinecone-vector-index). |
 | `PINECONE_TIMEOUT` | `10s` | Duration, 1s to 2m. Timeout for each vector index request attempt, and for a whole vector cleanup by query. |
 | `PINECONE_UPSERT_BATCH_SIZE` | `100` | Integer, 1 to 1000. Maximum records per vector upsert; each batch also has a 1.5 MiB estimated size limit. |
-| `PRESERVE_SOURCE_LINE_BOUNDARIES` | `false` | Boolean. Captures line and paragraph separators for internal retrieval consumers; apply migration 046 first. See [Extraction](#extraction-ocr-and-chunking). |
 | `QUERY_ANSWER_POLICY` | `both` | `both` or `evidence_only`. Deployment policy for [query answer modes](api.md#evidence-only-queries). |
 | `QUERY_CONCURRENCY` | `32` | Integer, 1 to 1024. Maximum concurrent queries per handler instance. |
 | `QUERY_QUEUE_TIMEOUT` | `2s` | Duration, 0s to 60s. Maximum wait for query admission; zero rejects immediately when all slots are occupied. |
@@ -139,7 +137,6 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `SERVICE_TOKENS` | `""` | Comma-separated secrets accepted in `X-Service-Token` for rotation. See [Authorization and Tokens](#authorization-and-tokens). |
 | `SHUTDOWN_DRAIN_DELAY` | `5s` | Duration, 0s to 60s. Delay after readiness starts returning draining, before HTTP shutdown; a second termination signal skips the rest. |
 | `SOURCE_UPLOAD_JOURNAL` | `false` | Boolean; `true` requires `S3_BUCKET`. Records original-file ownership in PostgreSQL before S3 write. See [Storage](#storage-vectors-and-visibility). |
-| `SYNTHESIS_CONTEXT_POLICY` | `"ranked"` | `"ranked"` or `"diverse"`. Controls how retrieved candidates fill `SYNTHESIS_CONTEXT_TOKENS`. See [Providers](#providers-embeddings-and-synthesis). |
 | `SYNTHESIS_CONTEXT_TOKENS` | `4000` | Integer, 256 to 100000. Estimated tokens of all excerpts in a prompt, without instructions, question and markers. See [Excerpt Tokens](#excerpt-tokens). |
 | `SYNTHESIS_INPUT_PROFILE` | `""` | `""` or `"strict"`. Enables [strict synthesis budgets](#strict-synthesis-budgets); incompatible with `GO_RAG_FAKE_MODE=true`. |
 | `SYNTHESIS_MAX_OUTPUT_TOKENS` | `1024` | Integer, 1024 to 128000. Output token limit per answer, including reasoning tokens; see [synthesis output limit](deployment.md#synthesis-output-limit). |
@@ -177,6 +174,7 @@ These settings do not stop the start while nothing uses them, so that an upgrade
 - `CITATION_SUPPORT_ENDPOINT`, `CITATION_SUPPORT_TOKEN`, `CITATION_SUPPORT_CALIBRATION_FILE`, `CITATION_SUPPORT_TIMEOUT` and `CITATION_SUPPORT_MAX_PAIRS`, when `CITATION_SUPPORT_MODEL` is empty or offline mode is on, and the model itself in offline mode. A timeout or number of pairs equal to its default gives no warning.
 - `MCP_HTTP_ADDR`, `MCP_HTTP_ALLOWED_ORIGINS`, `MCP_HTTP_CONCURRENCY`, `MCP_HTTP_OAUTH_DISCOVERY` and `MCP_HTTP_READ_ONLY`, when `MCP_HTTP_ENABLED` is off. A value equal to its default gives no warning.
 - `EMBEDDING_DIMENSIONS` above 2000 with `VECTOR_STORE=postgres`, when offline mode keeps the vectors in memory.
+- `SYNTHESIS_CONTEXT_POLICY` and `PRESERVE_SOURCE_LINE_BOUNDARIES`, which no longer have an effect: excerpts always follow their rank, and no line boundaries are stored. Any value that earlier releases accepted gives the warning, and the line can go; a value that they refused still stops the start. `PINECONE_ENVIRONMENT` is ignored in the same way when it is not empty.
 
 Every other setting is checked whether or not its feature is on.
 
@@ -197,7 +195,6 @@ Every other setting is checked whether or not its feature is on.
 - `OCR_QUEUE_MAX_BYTES` counts the files in PostgreSQL and those removed in the last hour. The scans also take at most a quarter of `WORKER_QUEUE_SIZE`, and at least one place. With `AUTHZ_MODE=grants`, one tenant can use half of each limit. Beyond a limit, an upload returns [503 `queue`](api.md#queue-admission-and-retries).
 - `OCR_PDF_MODE=mixed` selects [page-aware detection](api.md#mixed-pdf-ocr) instead of [whole-document detection](api.md#image-only-pdf-ocr) and requires `OCR_PROVIDER=textract`, `S3_BUCKET`, `EXTRACT_ISOLATION=true` and `GO_RAG_FAKE_MODE=false`. Follow the [rollout procedure](deployment.md#mixed-pdf-ocr-rollout) before enabling `mixed`.
 - `PDF_LAYOUT_MODE=textract` requires `OCR_PROVIDER=textract`, `S3_BUCKET`, `EXTRACT_ISOLATION=true` and `GO_RAG_FAKE_MODE=false`. It controls only new PDF upload admissions for [PDF layout analysis](api.md#pdf-layout-analysis) (reading order and tables, overriding `OCR_PDF_MODE=mixed` for new uploads). Worker processing of already-queued layout jobs is governed by the worker's OCR capability (`OCR_PROVIDER=textract`, `GO_RAG_FAKE_MODE=false`), not this flag; see the [rollout procedure](deployment.md#pdf-layout-analysis-rollout).
-- `PRESERVE_SOURCE_LINE_BOUNDARIES`: under `SYNTHESIS_CONTEXT_POLICY=diverse`, selection also reads the separators to recognize page and copyright reference lines; see [SynthesisStage](architecture.md#query-stages).
 
 ### Providers, Embeddings and Synthesis
 
@@ -211,7 +208,6 @@ Every other setting is checked whether or not its feature is on.
 - `OPENAI_BASE_URL` must have no credentials, query or fragment and must include its version prefix when required. Endpoint paths are appended to this address; there is no implicit public endpoint. Use HTTPS for remote endpoints.
 - `OPENAI_EMBEDDING_BASE_URL` sends embedding requests, and only those, to a different server, for example when the embedding model and the chat model run in separate processes. `OPENAI_EMBEDDING_API_KEY` is sent only to this address, and `OPENAI_API_KEY` is never sent to it: an address without its own key sends none.
 - Changing `OPENAI_EMBEDDING_BASE_URL` does not change the [embedding profile](development.md#vector-reindex-scriptsreindex) of an existing index, so serve the same model and revision at the new address or reindex. With an [exact input profile](#embedding-input-profiles), startup fails at any address except the public OpenAI one, and changing that profile changes the embedding profile. [Calibrated routing](routing-calibration.md) uses `GLOBAL` until its calibration matches the new address.
-- `SYNTHESIS_CONTEXT_POLICY`: `ranked` keeps candidate order; `diverse` retains complementary passages using vector relevance (or rank weight after reranking or non-positive scores), bounded Unicode shingles, meaning-bearing difference checks and remaining budget. See [SynthesisStage](architecture.md#query-stages).
 - `SYNTHESIS_MODEL`: `"fallback"` uses Llama 4 Maverick, `"primary"` uses Nova Micro, and `"hybrid"` dynamically selects between models based on query complexity.
 
 ### Excerpt Tokens

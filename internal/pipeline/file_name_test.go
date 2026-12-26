@@ -135,8 +135,7 @@ func TestExcerptsKeepTheirFileNames(t *testing.T) {
 		name string
 		cfg  config.Config
 	}{
-		{"ranked", config.Config{SynthesisContextPolicy: config.SynthesisContextPolicyRanked}},
-		{"diverse", config.Config{SynthesisContextPolicy: config.SynthesisContextPolicyDiverse}},
+		{"estimate", config.Config{}},
 		{"strict", config.Config{SynthesisInputProfile: "strict", SynthesisTimeout: 5 * time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

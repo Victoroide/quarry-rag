@@ -26,6 +26,25 @@ func (c *Config) warnSetting(key, state, why string) {
 	c.Warnings = append(c.Warnings, fmt.Sprintf("%s is %s: %s", key, state, why))
 }
 
+// warnRetiredSettings names the settings that a start still accepts but no longer reads:
+// excerpts always follow their rank, and no line boundaries are stored. A value that was
+// allowed before is accepted, so an update stops nobody; a wrong one still ends the start.
+func (c *Config) warnRetiredSettings() error {
+	if policy := os.Getenv("SYNTHESIS_CONTEXT_POLICY"); policy != "" {
+		if policy != "ranked" && policy != "diverse" {
+			return ruleError("SYNTHESIS_CONTEXT_POLICY must be ranked or diverse")
+		}
+		c.warnSetting("SYNTHESIS_CONTEXT_POLICY", stateNotUsed, "excerpts always follow their rank; delete the line")
+	}
+	if strings.TrimSpace(os.Getenv("PRESERVE_SOURCE_LINE_BOUNDARIES")) != "" {
+		if _, err := envBoolOrDefault("PRESERVE_SOURCE_LINE_BOUNDARIES", false); err != nil {
+			return err
+		}
+		c.warnSetting("PRESERVE_SOURCE_LINE_BOUNDARIES", stateNotUsed, "no line boundaries are stored; delete the line")
+	}
+	return nil
+}
+
 // checkModelNames checks the settings that name a model. A Bedrock identifier
 // has no whitespace or control characters. A server behind an OpenAI-compatible
 // address can use any name, so only a blank one is malformed, and

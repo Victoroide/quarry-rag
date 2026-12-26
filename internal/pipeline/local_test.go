@@ -296,36 +296,34 @@ func TestSparseLocalContextKeepsRoutedDocument(t *testing.T) {
 		{"reranked after the top-up", []domain.ScoredChunk{passage("acme-contract", 0, .60, "Either party may terminate with sixty days notice.")},
 			scriptedReranker{"warehouse-manual-0", "warehouse-manual-1", "acme-contract-0"}, []domain.ChunkID{"acme-contract-0"}},
 	} {
-		for _, policy := range []string{config.SynthesisContextPolicyRanked, config.SynthesisContextPolicyDiverse} {
-			t.Run(tc.name+"/"+policy, func(t *testing.T) {
-				excerpts := func(routing retriever.RoutingPolicy, mode string) []domain.ChunkID {
-					ret := retriever.NewRetriever(&routedCorpusStore{corpus: slices.Concat(manual, tc.routed)}, routedEmbedder{}, .99, 10)
-					cfg := &config.Config{BedrockFallbackModel: "fallback", MinRelevanceScore: .35, SynthesisContextTokens: 2400, SynthesisRelativeScoreFloor: .55, SynthesisContextPolicy: policy}
-					amb := llm.NewAmbassador(cfg)
-					amb.SetClient(llm.NewFakeConverser())
-					stages := []QueryStage{
-						NewDecomposeStage(),
-						NewRoutingStageWithConfig(ret, nil, namedDocumentPreviews, RoutingConfig{Policy: routing, Margin: .3, Calibrated: true}),
-						NewRetrievalStage(ret),
-					}
-					if tc.rerank != nil {
-						stages = append(stages, NewRerankStage(tc.rerank, time.Second))
-					}
-					qc := &QueryContext{OriginalQuery: namedDocumentQuestion, RequestedMode: mode, MaxChunks: 10}
-					_, err := RunRetrievalPipeline(t.Context(), qc, append(stages, NewSynthesisStage(amb, cfg)))
-					require.NoError(t, err)
-					require.Equal(t, "LOCAL", qc.RetrievalMode)
-					require.Equal(t, "acme-contract", qc.LocalDocumentID)
-					require.Equal(t, .90, qc.TopScore)
-					return candidateChunkIDs(qc.Excerpts)
+		t.Run(tc.name, func(t *testing.T) {
+			excerpts := func(routing retriever.RoutingPolicy, mode string) []domain.ChunkID {
+				ret := retriever.NewRetriever(&routedCorpusStore{corpus: slices.Concat(manual, tc.routed)}, routedEmbedder{}, .99, 10)
+				cfg := &config.Config{BedrockFallbackModel: "fallback", MinRelevanceScore: .35, SynthesisContextTokens: 2400, SynthesisRelativeScoreFloor: .55}
+				amb := llm.NewAmbassador(cfg)
+				amb.SetClient(llm.NewFakeConverser())
+				stages := []QueryStage{
+					NewDecomposeStage(),
+					NewRoutingStageWithConfig(ret, nil, namedDocumentPreviews, RoutingConfig{Policy: routing, Margin: .3, Calibrated: true}),
+					NewRetrievalStage(ret),
 				}
-				want := excerpts(retriever.RoutingPolicyEvidence, "auto")
-				require.Subset(t, want, tc.want)
-				require.Equal(t, slices.Contains(tc.want, "acme-contract-0"), slices.Contains(want, "acme-contract-0"))
-				require.Equal(t, want, excerpts(retriever.RoutingPolicyLegacy, "local"))
-				require.Equal(t, want, excerpts(retriever.RoutingPolicyLegacy, "auto"))
-				require.Equal(t, want, excerpts(retriever.RoutingPolicyEvidence, "local"))
-			})
-		}
+				if tc.rerank != nil {
+					stages = append(stages, NewRerankStage(tc.rerank, time.Second))
+				}
+				qc := &QueryContext{OriginalQuery: namedDocumentQuestion, RequestedMode: mode, MaxChunks: 10}
+				_, err := RunRetrievalPipeline(t.Context(), qc, append(stages, NewSynthesisStage(amb, cfg)))
+				require.NoError(t, err)
+				require.Equal(t, "LOCAL", qc.RetrievalMode)
+				require.Equal(t, "acme-contract", qc.LocalDocumentID)
+				require.Equal(t, .90, qc.TopScore)
+				return candidateChunkIDs(qc.Excerpts)
+			}
+			want := excerpts(retriever.RoutingPolicyEvidence, "auto")
+			require.Subset(t, want, tc.want)
+			require.Equal(t, slices.Contains(tc.want, "acme-contract-0"), slices.Contains(want, "acme-contract-0"))
+			require.Equal(t, want, excerpts(retriever.RoutingPolicyLegacy, "local"))
+			require.Equal(t, want, excerpts(retriever.RoutingPolicyLegacy, "auto"))
+			require.Equal(t, want, excerpts(retriever.RoutingPolicyEvidence, "local"))
+		})
 	}
 }

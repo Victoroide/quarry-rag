@@ -23,12 +23,6 @@ type EvidenceVisibility interface {
 	VisibleEvidenceWithPreviews(ctx context.Context, candidates []ScoredChunk, probeIDs []string) ([]ScoredChunk, map[string]string, error)
 }
 
-// SourceLineBoundaryVisibility additionally reads optional source separators
-// from the same scoped evidence check and canonical chunk text.
-type SourceLineBoundaryVisibility interface {
-	VisibleEvidenceWithLineBoundaries(context.Context, []ScoredChunk) ([]ScoredChunk, error)
-}
-
 // FileNameVisibility supplies evidence checks that also read each document's
 // stored file name from the row and snapshot that verify the hit.
 type FileNameVisibility interface {

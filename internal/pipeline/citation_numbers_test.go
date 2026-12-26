@@ -287,16 +287,12 @@ func questionSetTexts(t *testing.T) []string {
 	for _, document := range loadContextCoverageFixture(t).Documents {
 		add(document.Content)
 	}
-	data, err := os.ReadFile(filepath.Join("testdata", "meaning_bearing_pairs.json"))
+	data, err := os.ReadFile(filepath.Join("testdata", "citation_sample_texts.json"))
 	require.NoError(t, err)
-	var fixture struct {
-		Pairs []struct {
-			Excerpt string `json:"excerpt"`
-		} `json:"pairs"`
-	}
-	require.NoError(t, json.Unmarshal(data, &fixture))
-	for _, pair := range fixture.Pairs {
-		add(pair.Excerpt)
+	var samples []string
+	require.NoError(t, json.Unmarshal(data, &samples))
+	for _, text := range samples {
+		add(text)
 	}
 	return texts
 }

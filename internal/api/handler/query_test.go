@@ -596,21 +596,19 @@ func (c *capturePromptConverser) ConverseStreamWithModelAndSystem(ctx context.Co
 	return out, nil
 }
 
-func TestQueryDiversePolicyJSONAndSSEIdentity(t *testing.T) {
+func TestQueryJSONAndSSEIdentity(t *testing.T) {
 	firstHead := strings.Repeat("Primary archive retention lasts five years ", 10) + "."
 	firstFull := firstHead + " " + strings.Repeat("appendix detail ", 40)
-	dupChunk := firstFull
 	trailChunk := "Exception: security incidents extend retention by ninety days."
 	chunks := []domain.ScoredChunk{
-		{Chunk: domain.Chunk{ID: "c1", DocumentID: "00000000-0000-4000-8000-000000000001", Index: 0, Text: firstFull}, Score: .95},
-		{Chunk: domain.Chunk{ID: "c2", DocumentID: "00000000-0000-4000-8000-000000000001", Index: 1, Text: dupChunk}, Score: .92},
-		{Chunk: domain.Chunk{ID: "c3", DocumentID: "00000000-0000-4000-8000-000000000002", Index: 3, Text: trailChunk}, Score: .85},
+		{Chunk: domain.Chunk{ID: "c1", DocumentID: "00000000-0000-4000-8000-000000000001", Index: 0, Text: firstHead}, Score: .95},
+		{Chunk: domain.Chunk{ID: "c2", DocumentID: "00000000-0000-4000-8000-000000000002", Index: 3, Text: trailChunk}, Score: .92},
+		{Chunk: domain.Chunk{ID: "c3", DocumentID: "00000000-0000-4000-8000-000000000001", Index: 1, Text: firstFull}, Score: .85},
 	}
 
 	cfg := streamQueryConfig()
-	cfg.SynthesisContextTokens = 140
+	cfg.SynthesisContextTokens = 300
 	cfg.SynthesisRelativeScoreFloor = .55
-	cfg.SynthesisContextPolicy = config.SynthesisContextPolicyDiverse
 
 	conv := &capturePromptConverser{answer: "Primary archive retention lasts five years [1]. Security incidents extend retention by ninety days [2]."}
 	amb := llm.NewAmbassador(cfg)
@@ -627,14 +625,14 @@ func TestQueryDiversePolicyJSONAndSSEIdentity(t *testing.T) {
 
 	var jsonResp QueryResponse
 	require.NoError(t, json.Unmarshal(jsonRec.Body.Bytes(), &jsonResp))
-	require.Equal(t, 2, jsonResp.ContextChunks)
+	require.Equal(t, 3, jsonResp.ContextChunks)
 	require.Len(t, jsonResp.ScoredChunks, 3)
 	require.Equal(t, 1, jsonResp.ScoredChunks[0].Excerpt)
-	require.True(t, jsonResp.ScoredChunks[0].Truncated)
-	require.Equal(t, 0, jsonResp.ScoredChunks[1].Excerpt)
+	require.False(t, jsonResp.ScoredChunks[0].Truncated)
+	require.Equal(t, 2, jsonResp.ScoredChunks[1].Excerpt)
 	require.False(t, jsonResp.ScoredChunks[1].Truncated)
-	require.Equal(t, 2, jsonResp.ScoredChunks[2].Excerpt)
-	require.False(t, jsonResp.ScoredChunks[2].Truncated)
+	require.Equal(t, 3, jsonResp.ScoredChunks[2].Excerpt)
+	require.True(t, jsonResp.ScoredChunks[2].Truncated)
 	require.Len(t, jsonResp.Citations, 2)
 	require.Equal(t, 2, jsonResp.Citations[1].Excerpt)
 	require.Equal(t, "00000000-0000-4000-8000-000000000002", jsonResp.Citations[1].DocID)
@@ -665,14 +663,15 @@ func TestQueryDiversePolicyJSONAndSSEIdentity(t *testing.T) {
 	excerptRe := regexp.MustCompile(`(?s)<excerpt-[0-9a-f]+ id="(\d+)">\n(.*?)\n</excerpt-[0-9a-f]+>`)
 	jsonBodies := excerptRe.FindAllStringSubmatch(conv.prompts[0], -1)
 	sseBodies := excerptRe.FindAllStringSubmatch(conv.prompts[1], -1)
-	require.Len(t, jsonBodies, 2)
-	require.Len(t, sseBodies, 2)
+	require.Len(t, jsonBodies, 3)
+	require.Len(t, sseBodies, 3)
 	for i := range jsonBodies {
 		require.Equal(t, fmt.Sprint(i+1), jsonBodies[i][1])
 		require.Equal(t, jsonBodies[i][1:], sseBodies[i][1:])
 	}
 	require.Equal(t, firstHead, jsonBodies[0][2])
 	require.Equal(t, trailChunk, jsonBodies[1][2])
+	require.Equal(t, firstHead, jsonBodies[2][2])
 
 	// Evidence mode JSON and SSE match the exact selected bodies.
 	evidBody := `{"query":"retention","mode":"global","answer_mode":"evidence"}`
@@ -684,8 +683,9 @@ func TestQueryDiversePolicyJSONAndSSEIdentity(t *testing.T) {
 	var evidJSON QueryResponse
 	require.NoError(t, json.Unmarshal(evidJSONRec.Body.Bytes(), &evidJSON))
 	require.Equal(t, []ScoredChunkResponse{
-		{DocID: "00000000-0000-4000-8000-000000000001", ChunkIndex: 0, Score: .95, Text: firstHead, Excerpt: 1, Truncated: true},
-		{DocID: "00000000-0000-4000-8000-000000000002", ChunkIndex: 3, Score: .85, Text: trailChunk, Excerpt: 2, Truncated: false},
+		{DocID: "00000000-0000-4000-8000-000000000001", ChunkIndex: 0, Score: .95, Text: firstHead, Excerpt: 1, Truncated: false},
+		{DocID: "00000000-0000-4000-8000-000000000002", ChunkIndex: 3, Score: .92, Text: trailChunk, Excerpt: 2, Truncated: false},
+		{DocID: "00000000-0000-4000-8000-000000000001", ChunkIndex: 1, Score: .85, Text: firstHead, Excerpt: 3, Truncated: true},
 	}, evidJSON.ScoredChunks)
 
 	evidSSERec := httptest.NewRecorder()

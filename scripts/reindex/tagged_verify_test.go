@@ -817,9 +817,11 @@ func TestRollbackTaggedDocumentAfterPostgresRepublication(t *testing.T) {
 	h.attestSource()
 	ctx := t.Context()
 	canonical := f.chunks[plain.ID][0]
-	mark := domain.SourceLineBoundary{Offset: strings.IndexByte(canonical.Text, ' '), Kind: domain.SourceLineBreak}
-	canonical.SourceLineBoundaries = []domain.SourceLineBoundary{mark}
 	require.NoError(t, f.pg.InsertChunks(ctx, []domain.Chunk{canonical}))
+	// An earlier release stored the line boundaries of this chunk.
+	boundary := strings.IndexByte(canonical.Text, ' ')
+	_, updateErr := f.pg.Pool.Exec(ctx, `UPDATE chunks SET source_line_boundaries=ARRAY[$2::int] WHERE id=$1`, canonical.ID, boundary)
+	require.NoError(t, updateErr)
 	var beforeWrite string
 	require.NoError(t, f.pg.Pool.QueryRow(ctx, `SELECT xmin::text FROM chunks WHERE id=$1`, canonical.ID).Scan(&beforeWrite))
 	checkBoundaries := func(search domain.FilteredVectorStore) {
@@ -828,11 +830,9 @@ func TestRollbackTaggedDocumentAfterPostgresRepublication(t *testing.T) {
 		hits, err := search.QueryFiltered(ctx, query, 2, domain.VectorFilter{Collection: plain.Collection})
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
-		require.Nil(t, hits[0].Chunk.SourceLineBoundaries)
-		rows, err := (pgstore.Visibility{Pool: f.pg.Pool, Collection: plain.Collection}).VisibleEvidenceWithLineBoundaries(ctx, hits)
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		require.Equal(t, canonical.SourceLineBoundaries, rows[0].Chunk.SourceLineBoundaries)
+		var stored []int
+		require.NoError(t, f.pg.Pool.QueryRow(ctx, `SELECT source_line_boundaries FROM chunks WHERE id=$1`, canonical.ID).Scan(&stored))
+		require.Equal(t, []int{boundary}, stored)
 	}
 	profile := h.profileFile("same.json", testProfile(sourceModel))
 	_, err := h.run(options{Generation: "g2", Profile: profile, TargetStore: "postgres", Apply: true})

@@ -164,7 +164,6 @@ func TestCommandGivesTheChunksOfANewUpload(t *testing.T) {
 	}
 	profile := testutil.OpenAIProfile(t, "../../internal/embeddinginput/testdata/cl100k_base.tiktoken.gz", 25)
 	for name, cfg := range map[string]*config.Config{"smaller chunks": serverConfig(40, 5), "larger chunks": serverConfig(300, 0)} {
-		cfg.PreserveSourceLineBoundaries = name == "smaller chunks"
 		if name == "larger chunks" {
 			cfg.EmbeddingInputProfile = profile
 		}

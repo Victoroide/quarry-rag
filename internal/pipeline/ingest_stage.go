@@ -46,8 +46,7 @@ func NewChunkStageWithEmbeddingProfile(c *chunker.Chunker, p *embeddinginput.Pro
 // each command that cuts stored text use it, so that a setting that changes the
 // chunks reaches all of them.
 func NewConfiguredChunkStage(cfg *config.Config) *ChunkStage {
-	return NewChunkStageWithEmbeddingProfile(chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap), cfg.EmbeddingInputProfile).
-		WithSourceLineBoundaries(cfg.PreserveSourceLineBoundaries)
+	return NewChunkStageWithEmbeddingProfile(chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap), cfg.EmbeddingInputProfile)
 }
 
 // WithSourceLineBoundaries enables capture of retained source separators.
