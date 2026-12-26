@@ -4,6 +4,20 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-26
+
+### Documentation
+
+- The README now shows how to upload a file, an Excel workbook, an e-mail message and a whole folder, and says that a refused file returns 413, 415 or 422 and is not stored. The upgrade guide names the one default that changed since 0.3.0, `SYNTHESIS_CONTEXT_TOKENS`, which went from 2,400 to 4,000 in 0.17.0.
+
+### Added
+
+- OpenDocument texts (`.odt`) and workbooks (`.ods`) are accepted over HTTP, in the Go client, by the MCP tool and by `quarry-folder`, with `file_type` `odt` or `ods`. A text keeps its paragraphs, numbered headings and lists, tables, footnotes and text in frames, without tracked deletions and comments. A workbook gives its tables, merged cells and values in the form of an Excel file. A file with a password returns 422 `encrypted`. Files named `.fodt` or `.fods` return 415.
+
+### Changed
+
+- Migration 059 adds one empty column to `documents`. It locks the table for a moment. If a transaction holds the table, it tries for up to 15 seconds, and requests wait at most 0.2 seconds each time ([Migration Notes](docs/configuration.md#migration-notes)). An older release can run beside this one. A database login with rights on single columns needs [a new grant](docs/grant-catalog.md#pgvector-and-generation-privileges) for `make recut` and `make reindex`.
+
 ## [0.18.0] - 2026-12-26
 
 ### Added
