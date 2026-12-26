@@ -4,6 +4,16 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-26
+
+### Added
+
+- Pictures of pages: with `OCR_PROVIDER=tika` or `textract`, PNG, JPEG and TIFF files (`.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`) are accepted and read like a scanned PDF. Only the header is read. More than 50 million pixels or 10,000 on one side, and with Textract a PNG or JPEG above 10 MB, return 422 `too_large`. A TIFF with several pages returns 422 `ocr_page_limit`. Without a provider the answer stays 415 and names `OCR_PROVIDER`.
+
+### Changed
+
+- A PDF, text or other document whose name ends in `.png`, `.jpg`, `.jpeg`, `.tif` or `.tiff` now returns 415 `type_mismatch`, also without text recognition. Before, such an ending was unknown and the content decided. Give the file the ending of its content.
+
 ## [0.21.0] - 2026-12-26
 
 ### Added
