@@ -140,6 +140,8 @@ type fakeDatabase struct {
 	vectors        storedVectors
 	vectorsErr     error
 	servedErr      error
+	others         []string
+	othersErr      error
 	wordsErr       error
 	calls          []string
 	closed         bool
@@ -158,6 +160,11 @@ func (d *fakeDatabase) note(call string) {
 func (d *fakeDatabase) SchemaVersions(context.Context) (applied, known int, err error) {
 	d.note("SchemaVersions")
 	return d.applied, d.known, nil
+}
+
+func (d *fakeDatabase) OtherStores(context.Context) ([]string, error) {
+	d.note("OtherStores")
+	return d.others, d.othersErr
 }
 
 func (d *fakeDatabase) CountFailedDocuments(context.Context) (int64, error) {
