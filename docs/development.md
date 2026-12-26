@@ -73,6 +73,7 @@ go test -short -race -count=1 ./... ./.github/scripts/testreport
 
 - `internal/api/handler` tests use `awaitSignal` to wait for asynchronous events up to the test deadline; the stream disconnect fixture waits for provider readiness before canceling the client.
 - Queue and health probe concurrency checks and the Pinecone attempt-deadline visibility check use `testing/synctest` so timers do not depend on runner speed; the visibility check uses an in-memory transport.
+- The queue query among a million finished jobs is judged by its plan in PostgreSQL, not by its time, which depends on the runner.
 - Tests replacing the default logger must use `testutil.SetDefaultLogger` or `testutil.RestoreDefaultLogger` (which also restore `log`'s writer and flags) and must not run in parallel with logging tests.
 - A unit test rejects direct swaps, including through a `log.Default()` value stored in a variable, struct field or function result anywhere in the same package, in test files and in the non-test files of test helper packages (the subpackages of `internal/testutil`, `test/`, and any file that imports `testing`).
 - Packages that call `config.Load` or read or set `OTEL_` or `LANGSMITH_` variables must call `testutil.ClearTelemetryEnv` from `TestMain`, enforced by a unit test. It removes inherited `OTEL_` and `LANGSMITH_` variables, because configuration loading validates them and a container image build exports some of them to every step. Tests that exercise the variables set them with `t.Setenv`.
