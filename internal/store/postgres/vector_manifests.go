@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -180,6 +181,7 @@ func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, dr
 	var task domain.VectorCleanupTask
 	var docID string
 	var lastErr *string
+	token := uuid.NewString()
 	err := c.Pool.QueryRow(ctx, `
 		WITH serving AS MATERIALIZED (
 			SELECT 1 FROM `+c.prefix+`vector_writer_state() WHERE active = $4
@@ -213,7 +215,7 @@ func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, dr
 		)
 		UPDATE hosted_vector_cleanups c
 		   SET lease_owner = $1,
-		       lease_token = gen_random_uuid(),
+		       lease_token = $5,
 		       lease_until = clock_timestamp() + make_interval(secs => $2)
 		  FROM ready
 		 WHERE c.revision_id = ready.revision_id
@@ -222,7 +224,7 @@ func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, dr
 		          c.next_offset, c.state, c.attempts, c.convergence_checks,
 		          c.last_error, c.lease_owner, c.lease_token::text,
 		          c.next_attempt_at, c.retired_at, c.reason`,
-		owner, lease.Seconds(), max(drain, 0).Seconds(), c.servingPin().generation).
+		owner, lease.Seconds(), max(drain, 0).Seconds(), c.servingPin().generation, token).
 		Scan(&task.RevisionID, &docID, &task.Incarnation,
 			&task.Collection, &task.VectorNamespace, &task.IDPrefix, &task.VectorIDs,
 			&task.NextOffset, &task.State, &task.Attempts, &task.ConvergenceChecks,
@@ -232,7 +234,13 @@ func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, dr
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("postgres: claim vector cleanup: %w", observeWriterSQL(ctx, err))
+		err = observeWriterSQL(ctx, err)
+		// The lease can be stored although its answer did not arrive. The row is not known, so the release cannot wait
+		// for a claim that still runs. Such a lease stays until its time limit.
+		releaseCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		_, _ = execWriterSQL(releaseCtx, c.Pool, dropCleanupLease+`lease_token=$1`, token)
+		return nil, fmt.Errorf("postgres: claim vector cleanup: %w", err)
 	}
 	task.DocumentID = domain.DocumentID(docID)
 	if lastErr != nil {
@@ -240,6 +248,8 @@ func (c *Client) ClaimVectorCleanup(ctx context.Context, owner string, lease, dr
 	}
 	return &task, nil
 }
+
+const dropCleanupLease = `UPDATE hosted_vector_cleanups SET lease_owner=NULL,lease_token=NULL,lease_until=NULL WHERE `
 
 const cleanupLeaseMatch = `revision_id=$1 AND lease_owner=$2 AND lease_token IS NOT DISTINCT FROM $3 AND lease_until>clock_timestamp()`
 
@@ -310,12 +320,7 @@ func (c *Client) CompleteVectorCleanup(ctx context.Context, task domain.VectorCl
 
 // ReleaseVectorCleanup drops the cleanup lease without advancing attempts on shutdown.
 func (c *Client) ReleaseVectorCleanup(ctx context.Context, task domain.VectorCleanupTask) error {
-	_, err := execWriterSQL(ctx, c.Pool, `
-		UPDATE hosted_vector_cleanups
-		   SET lease_owner = NULL,
-		       lease_token = NULL,
-		       lease_until = NULL
-		 WHERE revision_id=$1 AND lease_owner=$2 AND lease_token IS NOT DISTINCT FROM $3`,
+	_, err := execWriterSQL(ctx, c.Pool, dropCleanupLease+`revision_id=$1 AND lease_owner=$2 AND lease_token IS NOT DISTINCT FROM $3`,
 		task.RevisionID, task.LeaseOwner, task.LeaseToken)
 	if err != nil {
 		return fmt.Errorf("postgres: release vector cleanup: %w", err)
