@@ -4,6 +4,16 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-26
+
+### Fixed
+
+- A server that sends the reasoning of a model inside the answer, between `<think>` and `</think>`, no longer puts it into the answer, the stream or the citations. The block that begins the answer, and the white space behind it, are left out; a tag anywhere else stays. If the end tag is missing, the query fails like any empty answer. `token_usage` still counts the reasoning. The deployment guide recommends the reasoning parser of the server.
+- Healthy documents almost never fail any more when the vector store, the embedding server, Tika or Textract refuses a part of the requests for a longer time. They wait and are tried again until `INGEST_OUTAGE_LIMIT`. In a simulated hour in which the vector store refused 70%, 11% of 200 documents failed before and none now.
+- A long document completes although the embedding server refuses some requests. An attempt that embedded further chunks does not count toward `INGEST_MAX_ATTEMPTS`, and a refused request no longer cancels the ones beside it.
+- A document that itself stops a server still fails after `INGEST_MAX_ATTEMPTS`. At the vector store this can take about half as long again as before, and longer when many such documents arrive together.
+- `quarry-folder apply` now names the reason when the service accepted a file, the processing failed, and the file was removed from the folder before the end of the run. The line was `upload` and the reason was missing. It is an `error` line with the reason, as when the file is still there, and the counts, the exit code and the JSON follow it. A file whose document is completed keeps its `upload` line.
+
 ## [0.16.1] - 2026-12-26
 
 ### Changed
