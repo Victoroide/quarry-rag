@@ -54,6 +54,11 @@ type IngestContext struct {
 
 	IndexObservation domain.IndexObservation
 
+	// Incarnation names one lifetime of the document. Without it no embedding is kept for the next attempt.
+	Incarnation string
+	// ReusedEmbeddings counts the chunks whose embeddings come from an earlier attempt.
+	ReusedEmbeddings int
+
 	// VectorRevision qualifies hosted vector IDs and metadata.
 	VectorRevision string
 	VectorAttempt  string
