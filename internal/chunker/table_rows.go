@@ -18,6 +18,11 @@ const (
 	sheetChunkVersion = "quarry.chunk.sheet.v1\x00"
 	cellSeparator     = " | "
 
+	// linedChunkVersion stands in the IDs of chunks whose vectors and words hold the line of their
+	// sheet. Another way to put the line in needs another version, because a reindex knows a vector
+	// by its ID.
+	linedChunkVersion = "quarry.chunk.sheetline.v1\x00"
+
 	// maxTableChunks bounds the chunks of a document whose text is a table.
 	maxTableChunks = 25_000
 )
@@ -41,7 +46,8 @@ func (c *Chunker) ChunkTable(ctx context.Context, docID domain.DocumentID, text 
 
 // ChunkSheets cuts the stored text of a workbook. The name of the sheet and the titles are chunks
 // of their own in front of each table, whose rows are cut as by ChunkTable. No chunk has rows of
-// two tables. Rows are counted through all tables.
+// two tables. Rows are counted through all tables. Each chunk with rows also gets the name and the
+// titles as its line, which is not in its text.
 func (c *Chunker) ChunkSheets(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
 	tables, err := domain.ParseSheets(text)
 	if err != nil {
@@ -74,6 +80,10 @@ func (c *Chunker) cutTables(ctx context.Context, docID domain.DocumentID, versio
 		if !hasRows(part) {
 			continue
 		}
+		if line := part.line; line != nil {
+			chunks[i].SheetLine = line
+			chunks[i].ID = domain.ChunkID(chunkID(linedChunkVersion+cut.parts[line.Chunk].text+"\x00"+line.Text+"\x00"+string(chunks[i].ID), i))
+		}
 		first := part.first
 		if i == start {
 			first = 1
@@ -90,10 +100,12 @@ type numberedRow struct {
 	cells  []string
 }
 
-// tablePart is the text of a chunk with the number of its first row, or 0 if it has none.
+// tablePart is the text of a chunk with the number of its first row, or 0 if it has none, and the
+// line of its table.
 type tablePart struct {
 	text  string
 	first int
+	line  *domain.SheetLine
 }
 
 // tableCut collects the chunks of all tables of a document.
@@ -102,21 +114,29 @@ type tableCut struct {
 	chunker *Chunker
 	profile *embeddinginput.Profile
 	names   []string
-	bytes   int              // The most bytes of a chunk.
-	chars   int              // The most characters of a chunk, or 0.
-	columns map[int][]string // The names for chunks of up to so many tokens; see columnsFor.
+	line    *domain.SheetLine // Of the table that is cut.
+	bytes   int               // The most bytes of a chunk.
+	chars   int               // The most characters of a chunk, or 0.
+	columns map[int][]string  // The names for chunks of up to so many tokens; see columnsFor.
 	parts   []tablePart
 }
 
 // table cuts one table, whose rows are counted after so many others.
 func (t *tableCut) table(table domain.SheetTable, before, tokens int) error {
-	if title := titleOf(table); title != "" {
+	title, head := titleOf(table), len(t.parts)
+	if title != "" {
 		if err := t.addTitle(title, tokens); err != nil {
 			return err
 		}
 	}
 	if len(table.Rows) < 2 {
 		return nil
+	}
+	t.line = nil
+	if line, err := t.quarter(title, tokens); err != nil {
+		return err
+	} else if line != "" && !t.chunker.withoutLines {
+		t.line = &domain.SheetLine{Text: line, Chunk: head}
 	}
 	for _, row := range table.Rows {
 		for i, cell := range row {
@@ -191,18 +211,23 @@ func (t *tableCut) columnsFor(tokens int) ([]string, error) {
 	}
 	columns := make([]string, len(t.names))
 	for i, name := range t.names {
-		size := sizeOf(name)
-		if 4*size.tokens.count() > tokens || 4*size.bytes > t.bytes || 4*size.chars > t.chars && t.chars > 0 {
-			start, err := t.startOf(name, tokens/4-1)
-			if err != nil {
-				return nil, err
-			}
-			name = start
+		start, err := t.quarter(name, tokens)
+		if err != nil {
+			return nil, err
 		}
-		columns[i] = name
+		columns[i] = start
 	}
 	t.columns[tokens] = columns
 	return columns, nil
+}
+
+// quarter returns a name, or its start if it takes more than a quarter of a chunk.
+func (t *tableCut) quarter(name string, tokens int) (string, error) {
+	size := sizeOf(name)
+	if 4*size.tokens.count() > tokens || 4*size.bytes > t.bytes || 4*size.chars > t.chars && t.chars > 0 {
+		return t.startOf(name, tokens/4-1)
+	}
+	return name, nil
 }
 
 // startOf returns the start of a name that is too long, or nothing if there is no room for it.
@@ -403,7 +428,7 @@ func (t *tableCut) pieces(text string, tokens, bytes, chars int) ([]string, erro
 // add adds the text of these rows as a chunk. If the embedding model takes less than the
 // estimate says, the rows are cut again for half of the tokens.
 func (t *tableCut) add(text string, rows []numberedRow, tokens int) error {
-	added, err := t.addChunk(tablePart{text, rows[0].number})
+	added, err := t.addChunk(tablePart{text, rows[0].number, t.line})
 	if err == nil && !added {
 		return t.rows(rows, tokens/2)
 	}

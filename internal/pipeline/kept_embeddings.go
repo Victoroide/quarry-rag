@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -21,7 +22,7 @@ const (
 	numberBytes = 4
 )
 
-// keptEmbedding is a finished embedding and the digest of the exact text that was sent for it.
+// keptEmbedding is a finished embedding and the digest of all that it was made from.
 type keptEmbedding struct {
 	digest [sha256.Size]byte
 	vector []float32
@@ -66,7 +67,7 @@ func newKeptDocument(ic *IngestContext, limit int) *keptDocument {
 		if !slices.ContainsFunc(vector, func(value float32) bool { return value != 0 }) {
 			continue
 		}
-		digest := inputDigest(ic, i)
+		digest := vectorDigest(ic, i, ic.isMixed(i))
 		if seen[digest] {
 			continue
 		}
@@ -138,7 +139,13 @@ func (k *keptEmbeddings) use(ic *IngestContext, done []bool) (used int) {
 		vectors[e.digest] = e.vector
 	}
 	for i := range ic.Chunks {
-		if vector, ok := vectors[inputDigest(ic, i)]; ok {
+		vector, ok := vectors[vectorDigest(ic, i, false)]
+		if ic.Chunks[i].SheetLine != nil {
+			if finished, found := vectors[vectorDigest(ic, i, true)]; found {
+				vector, ok, ic.mixed[i] = finished, true, true
+			}
+		}
+		if ok {
 			ic.Chunks[i].Embedding, done[i] = vector, true
 			used++
 		}
@@ -146,10 +153,20 @@ func (k *keptEmbeddings) use(ic *IngestContext, done []bool) (used int) {
 	return used
 }
 
-// inputDigest identifies what is sent for a chunk, so that another name of the document needs another request.
-func inputDigest(ic *IngestContext, i int) [sha256.Size]byte {
-	return sha256.Sum256([]byte(domain.EmbeddingInput(ic.EmbeddedName, ic.Chunks[i].Text)))
+// vectorDigest identifies what the vector of a chunk was made from: the text that is sent for it, so that another
+// name of the document needs another request. A mixed vector also has the text that was sent for the line of its
+// sheet, so that no attempt takes it for the vector of the text alone.
+func vectorDigest(ic *IngestContext, i int, mixed bool) [sha256.Size]byte {
+	input := domain.EmbeddingInput(ic.EmbeddedName, ic.Chunks[i].Text)
+	if !mixed {
+		return sha256.Sum256([]byte(input))
+	}
+	line := ic.Chunks[ic.Chunks[i].SheetLine.Chunk].Text
+	return sha256.Sum256(fmt.Appendf(nil, "quarry.mixed.v1\x00%d\x00%s%s", len(line), line, input))
 }
+
+// isMixed reports whether the vector of a chunk holds the line of its sheet.
+func (ic *IngestContext) isMixed(i int) bool { return i < len(ic.mixed) && ic.mixed[i] }
 
 func (k *keptEmbeddings) forget(incarnation string) {
 	k.mu.Lock()

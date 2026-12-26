@@ -84,6 +84,10 @@ type IngestContext struct {
 	// EmbeddedName is the name that the vectors of the document are to hold, as in
 	// domain.Document. ChunkStage sets it.
 	EmbeddedName string
+	// WithoutSheetLines leaves out the lines of the sheets, because the store may not write them.
+	WithoutSheetLines bool
+	// mixed marks the chunks whose vector already holds the line of their sheet. EmbedStage sets it.
+	mixed []bool
 
 	// RevisionID fences hosted external vector writes to one immutable attempt.
 	RevisionID string

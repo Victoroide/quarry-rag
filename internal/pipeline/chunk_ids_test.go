@@ -58,6 +58,7 @@ func TestIDsAndRequestsWithoutNamesStayTheSame(t *testing.T) {
 	const plain, limited = "2064dfa9fe6d383d", "5f2a76c7e6d8984d" // An ID holds the way to cut and the position, not the text.
 	prose := [2]digests{{plain, "9584acd866b651d9"}, {limited, "0a35210b36ab8564"}}
 	workbook := [2]digests{{"98e742a9d2f71e70", "62794e6ee9895c1a"}, {"dfd94f9e262a43be", "34d785519798ea4c"}}
+	lined := [2]string{"43ef961d17f90429", "853d493d1b8170ff"}
 	want := map[string][2]digests{
 		"": prose, "pdf": prose, "docx": prose, "doc": prose, "odt": prose, "xlsx": workbook, "ods": workbook,
 		"text":   {{plain, "7753d21a0819cfc0"}, {limited, "e732dd388ee152e6"}},
@@ -84,6 +85,16 @@ func TestIDsAndRequestsWithoutNamesStayTheSame(t *testing.T) {
 				_, _ = fmt.Fprintf(requests, `%q\n`, text)
 			}
 			got := digests{fmt.Sprintf("%x", ids.Sum(nil)[:8]), fmt.Sprintf("%x", requests.Sum(nil)[:8])}
+			if name == "xlsx" || name == "ods" { // The lines of the sheets are in the IDs of their rows and in no request.
+				require.Equal(t, digests{lined[i], want[name][i].requests}, got, "%s, %d", name, i)
+				ic.WithoutSheetLines = true
+				require.NoError(t, NewConfiguredChunkStage(&cfg).Run(t.Context(), ic))
+				ids.Reset()
+				for _, chunk := range ic.Chunks {
+					_, _ = fmt.Fprintln(ids, chunk.ID)
+				}
+				got.ids = fmt.Sprintf("%x", ids.Sum(nil)[:8])
+			}
 			require.Equal(t, want[name][i], got, "%s, %d", name, i)
 		}
 	}
