@@ -353,13 +353,10 @@ func New(ctx context.Context, cfg *config.Config, opts ...Option) (*Cleaner, err
 	}
 	pg.SetVectorGeneration(cfg.ActiveVectorGeneration())
 	migrationCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	migrationErr := pg.RunMigrations(migrationCtx)
+	migrationErr := pgstore.MigrateCorpus(migrationCtx, pg)
 	cancel()
 	if migrationErr != nil {
 		return nil, errors.Join(fmt.Errorf("prepare cleanup schema: %w", migrationErr), pg.Close(ctx))
-	}
-	if corpusErr := pg.CheckMetadataCorpus(ctx); corpusErr != nil {
-		return nil, errors.Join(fmt.Errorf("prepare cleanup schema: %w", corpusErr), pg.Close(ctx))
 	}
 	pg.EnableHostedVectorManifests(cfg.HostedVectorManifest)
 	pg.SetLegacyDeletionConcurrency(cfg.LegacyDeletionConcurrency)

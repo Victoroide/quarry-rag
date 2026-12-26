@@ -157,7 +157,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	}()
 	pgClient.EnableHostedVectorManifests(cfg.HostedVectorManifest)
 	pgClient.SetLegacyDeletionConcurrency(cfg.LegacyDeletionConcurrency)
-	if migrationErr := migrateCorpus(startupCtx, pgClient); migrationErr != nil {
+	if migrationErr := pgstore.MigrateCorpus(startupCtx, pgClient); migrationErr != nil {
 		return fatalMigrations, fmt.Errorf("startup: migrations: %w", migrationErr)
 	}
 	pgClient.SetAuthzMode(cfg.AuthzMode)
@@ -533,16 +533,6 @@ func synthesisProfileError(err error) error {
 		Safe: "SYNTHESIS_INPUT_PROFILE=strict does not support the configured model, region or deployment",
 		Err:  err,
 	})
-}
-
-// migrateCorpus applies the migrations and then verifies that the bound
-// metadata schema holds the migrated corpus, so a single startup stage covers
-// both.
-func migrateCorpus(ctx context.Context, client *pgstore.Client) error {
-	if err := client.RunMigrations(ctx); err != nil {
-		return err
-	}
-	return client.CheckMetadataCorpus(ctx)
 }
 
 func buildVersion() string {

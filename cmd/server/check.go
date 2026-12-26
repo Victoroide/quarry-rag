@@ -90,6 +90,8 @@ func (l checkLine) String() string {
 // none writes.
 type setupDatabase interface {
 	SchemaVersions(ctx context.Context) (applied, known int, err error)
+	// OtherStores names the schemas with documents beside one that has no store.
+	OtherStores(ctx context.Context) ([]string, error)
 	CountFailedDocuments(ctx context.Context) (int64, error)
 	IngestJobQueue(ctx context.Context) (metrics.JobQueue, error)
 	VectorTableExists(ctx context.Context, generation string) (bool, error)
@@ -336,7 +338,7 @@ func (c *checker) database(ctx context.Context) {
 	}
 	switch {
 	case applied == 0:
-		c.set(askDatabase, lineWarning, "no tables yet; the server makes them at its first start")
+		c.set(askDatabase, lineWarning, "no tables yet; the server makes them at its first start"+otherStores(ctx, db))
 	case applied < known:
 		c.set(askDatabase, lineWarning, fmt.Sprintf("schema %03d of %03d; the server applies the rest at its next start", applied, known))
 	case applied > known:

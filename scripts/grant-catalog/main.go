@@ -77,11 +77,8 @@ func run(ctx context.Context, args []string, databaseURL, databaseSchema string,
 	}
 	defer client.Pool.Close()
 	if *migrate {
-		if migrationErr := client.RunMigrations(ctx); migrationErr != nil {
+		if migrationErr := postgres.MigrateCorpus(ctx, client); migrationErr != nil {
 			return migrationErr
-		}
-		if corpusErr := client.CheckMetadataCorpus(ctx); corpusErr != nil {
-			return corpusErr
 		}
 		if dimensionSet {
 			_, vectorErr := postgres.NewVectorStore(ctx, client, *dimensions)

@@ -543,6 +543,8 @@ Each line starts with `ok`, `FAILED`, `warning` or `off`. `warning` means that t
 
 With offline mode on, the first line says that answers and search results mean nothing, and the model servers are not asked.
 
+If `database` finds no tables, it names every other schema with documents that the login may read, because the start would make a new, [empty store](configuration.md#storage-vectors-and-visibility).
+
 A login that may only read passes the `database` line, although the service must also write, and refuses to start with such a login. A local model server that has just started can need longer than `EMBED_TIMEOUT` to load a model, so the first run can say `FAILED`; run the check once more.
 
 **It changes nothing.** It stores no document, applies no migration, writes no row, starts no worker and opens no port. It takes no lock that a running service waits for. The model servers get one short request each, and the comparison of vectors costs up to five more embeddings.

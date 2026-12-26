@@ -12,7 +12,7 @@ import (
 func historyRows(t *testing.T, c *Client) int {
 	t.Helper()
 	var exists bool
-	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists))
+	require.NoError(t, c.Pool.QueryRow(t.Context(), `SELECT to_regclass(format('%I.schema_migrations', current_schema())) IS NOT NULL`).Scan(&exists))
 	if !exists {
 		return -1
 	}
