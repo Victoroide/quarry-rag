@@ -35,7 +35,7 @@ type corpus interface {
 	CountUnfinishedDocuments(ctx context.Context, collection *string) (int, error)
 	LoadStoredDocument(ctx context.Context, id string) (*pgstore.StoredDocument, error)
 	StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[string][]float32, error)
-	ExchangeChunks(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk) (bool, error)
+	ExchangeChunks(ctx context.Context, doc *pgstore.StoredDocument, name string, chunks []domain.Chunk) (bool, error)
 	MarkCurrent(ctx context.Context, doc *pgstore.StoredDocument) (bool, error)
 	WritersOpen(ctx context.Context) error
 	VectorRows(ctx context.Context) (live, dead int64, err error)
@@ -269,7 +269,7 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 		r.group = append(r.group, &hostedCut{doc: r.hosted.loaded, version: version, chunks: ic.Chunks, counts: counts})
 		return nil
 	}
-	exchanged, err := r.corpus.ExchangeChunks(ctx, doc, ic.Chunks)
+	exchanged, err := r.corpus.ExchangeChunks(ctx, doc, "", ic.Chunks)
 	if err != nil {
 		return r.failed(ctx, id, err)
 	}
@@ -363,11 +363,14 @@ func (r *recutter) equal(ctx context.Context, doc *pgstore.StoredDocument) error
 
 // reuseVectors gives each chunk whose text the document already has its stored
 // vector, and returns the positions of the others. A vector depends only on the
-// model and the text. Without -apply it reads no vector.
+// model and the text, unless it also holds a name, which the new ones do not.
+// Without -apply it reads no vector.
 func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument, chunks []domain.Chunk) (missing []int, err error) {
 	stored := make(map[string]int, len(doc.Chunks))
-	for _, ch := range doc.Chunks {
-		stored[ch.Text] = ch.Index
+	if doc.EmbeddedName == "" {
+		for _, ch := range doc.Chunks {
+			stored[ch.Text] = ch.Index
+		}
 	}
 	var positions []int
 	for _, ch := range chunks {

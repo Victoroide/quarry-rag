@@ -58,6 +58,18 @@ type Document struct {
 	FileType       *string        `json:"file_type,omitempty"`
 	S3Key          *string        `json:"s3_key,omitempty"`
 	TextSource     string         `json:"text_source,omitempty"`
+	// EmbeddedName is the name that the vectors of the document hold beside the text of
+	// each chunk. It is empty if they come from the text alone.
+	EmbeddedName string `json:"-"`
+}
+
+// EmbeddingInput is the text that a chunk is embedded as: the name of its document, a line
+// break and its own text. Without a name it is the text alone.
+func EmbeddingInput(name, text string) string {
+	if name == "" {
+		return text
+	}
+	return name + "\n" + text
 }
 
 // TokenUsage tracks token consumption from Bedrock calls.

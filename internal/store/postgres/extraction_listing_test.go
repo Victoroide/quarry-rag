@@ -141,7 +141,7 @@ func TestTableAndMessageStoredAsTextStayOutdated(t *testing.T) {
 	marked, err := c.MarkCurrent(ctx, doc)
 	require.NoError(t, err)
 	require.True(t, marked)
-	exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, table, doc.Text, 12))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, table, doc.Text, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	require.True(t, loadStored(ctx, t, c, table).TextOutdated)

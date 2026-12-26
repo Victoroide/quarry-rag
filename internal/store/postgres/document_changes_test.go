@@ -165,7 +165,7 @@ func TestDocumentsChangedNeedsNewChunksForAHostedIndex(t *testing.T) {
 	require.True(t, marked)
 	check(false, "only the number of the extraction changed")
 
-	exchanged, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, id, doc.Text, 12))
+	exchanged, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, id, doc.Text, 12))
 	require.NoError(t, err)
 	require.True(t, exchanged)
 	check(true, "the chunks are new")

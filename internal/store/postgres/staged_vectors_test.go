@@ -268,7 +268,7 @@ func TestStagingRaces(t *testing.T) {
 				return err
 			}
 			work := []func() error{stage, stage, patch, func() error {
-				_, err := c.ExchangeChunks(ctx, doc, recutChunks(ctx, doc.ID, doc.Text, 20))
+				_, err := c.ExchangeChunks(ctx, doc, "", recutChunks(ctx, doc.ID, doc.Text, 20))
 				return err
 			}}
 			removed := round%4 != 0
