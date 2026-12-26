@@ -792,17 +792,15 @@ func TestInterruptedCleanupResumesWithoutLosingAnObject(t *testing.T) {
 	})
 	t.Run("delete succeeds but the outcome is not recorded", func(t *testing.T) {
 		r := newRig(t, pg, "stop-record", false)
-		r.store.stopBefore = func(domain.AcceptRequest) bool { return true }
-		require.Equal(t, http.StatusServiceUnavailable, r.upload("", noteText).Code)
-		r.expire()
+		stageUnlinked(t, r, 3)
 		journal := &countingJournal{Client: pg, failDone: errors.New("connection lost")}
 		_, err := reconcileSourceUploads(t.Context(), journal, r.bucket, r.bucket.name, applyOptions())
-		require.Error(t, err)
-		require.Empty(t, r.bucket.keys(), "the object was removed before the failure")
-		_, err = pg.Pool.Exec(t.Context(), `UPDATE source_uploads SET claim_until=NOW()-interval '1 second' WHERE bucket=$1`, r.bucket.name)
-		require.NoError(t, err)
+		require.ErrorIs(t, err, journal.failDone)
+		require.Equal(t, []int{3}, journal.claims)
+		require.Len(t, r.bucket.keys(), 2, "one object was removed before the failure")
+		require.Equal(t, 3, r.reconcile(applyOptions()).Examined, "the whole batch is due again")
 		r.quiesce(applyOptions())
-		require.Zero(t, r.states()["claimed"])
+		require.Empty(t, r.bucket.keys())
 	})
 	t.Run("cleanup claims an upload before acceptance", func(t *testing.T) {
 		r := newRig(t, pg, "fenced", false)

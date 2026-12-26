@@ -472,7 +472,7 @@ An upload stays `pending` until uncertainty ends: `awaiting_settlement` rechecks
 
 Supported key formats for `unrecognized_key` are `documents/{type}/{document}/{upload}/{file}` and `documents/{type}/{document}/{incarnation}/{upload}/{file}` with canonical UUID incarnation spelling.
 
-Database errors exit nonzero; S3 errors leave the upload pending. Rerun inventory until `journal` shows no `staged` or `claimed` rows outside uploads legitimately in flight, protected or pending with `unacknowledged_write`.
+Database errors exit nonzero and make the claimed uploads due again; S3 errors leave the upload pending. Rerun inventory until `journal` shows no `staged` or `claimed` rows outside uploads legitimately in flight, protected or pending with `unacknowledged_write`.
 
 ### Collection Metadata Backfill
 

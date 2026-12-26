@@ -165,6 +165,15 @@ func (c *Client) SettleSourceUpload(ctx context.Context, id, claim string) (bool
 	return tag.RowsAffected() == 1, nil
 }
 
+// ReleaseSourceUploads ends the claim of a run that stops, so that its uploads are due again. It does not wait for a claim
+// that still runs, because the rows are not known. Such a claim stays until its time limit.
+func (c *Client) ReleaseSourceUploads(ctx context.Context, claim string) error {
+	if _, err := c.Pool.Exec(ctx, `UPDATE source_uploads SET claim=NULL,claim_until=NULL WHERE claim=$1 AND state='claimed'`, claim); err != nil {
+		return fmt.Errorf("postgres: release source uploads: %w", err)
+	}
+	return nil
+}
+
 // SourceUploadSummaries counts the bucket's journal rows by state, pending reason
 // and acknowledgment, so uncertainty stays visible to operators.
 func (c *Client) SourceUploadSummaries(ctx context.Context, bucket string) ([]SourceUploadSummary, error) {
