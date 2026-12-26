@@ -746,7 +746,7 @@ The report is one JSON object:
 | `complete` | The run saw all selected documents, and nothing is left. A run with `-after` never sets it: check with a run without `-after` and `-apply`. |
 | `cut`, `equal` | Exchanged documents and those that already had the right chunks. Without `-apply`, `cut` counts what a run would exchange. |
 | `embedding_calls`, `estimated_tokens` | Requests sent and the text in them. Without `-apply`, the least that a run needs, with the one that compares the model. |
-| `failed` | Documents that keep their chunks, each with the reason: the provider refuses a text, the text gives no chunk, or only a later release knows the file type. |
+| `failed` | Documents that keep their chunks, each with the reason, such as a text that the provider refuses, a missing right or a file type of a later release. |
 | `finished`, `unfinished` | With Pinecone: documents of a killed run whose unused vectors were removed, and documents of this run that still have some. The next run removes them. |
 | `next_after`, `next_step`, `stopped` | The limit that ended the run, and how to go on. |
 | `not_completed` | Selected documents that are in work or failed. They are not cut here. |

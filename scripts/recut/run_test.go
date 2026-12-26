@@ -545,6 +545,8 @@ func TestTypeOfALaterReleaseKeepsItsChunks(t *testing.T) {
 	require.Empty(t, c.exchanged)
 	require.Equal(t, []string{documentID(3)}, c.marked)
 	require.False(t, r.report.Complete)
+	require.Contains(t, r.report.NextStep, "correct the reason in failed")
+	require.NotContains(t, r.report.NextStep, "upload them again")
 }
 
 // TestTableWithoutTheRightsOnItsRowNumbersKeepsItsChunks has a table between two documents that are cut.
@@ -565,6 +567,7 @@ func TestTableWithoutTheRightsOnItsRowNumbersKeepsItsChunks(t *testing.T) {
 	require.NoError(t, r.run(t.Context()))
 	require.Equal(t, []string{documentID(1), documentID(3)}, c.exchanged)
 	require.Equal(t, []failedDocument{{ID: documentID(2), Reason: rowNumbersDenied}}, r.report.Failed)
+	require.Contains(t, r.report.NextStep, "correct the reason in failed and run the command again")
 	require.Zero(t, embedded)
 
 	c.docs[documentID(2)].RowNumbersDenied = false

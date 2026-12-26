@@ -100,7 +100,7 @@ func (r *report) finish(opts options) {
 	case r.notShown > 0:
 		r.NextStep = "raise INDEX_VISIBILITY_TIMEOUT for the command or wait until the index has less to do, then run the command again without -after"
 	case len(r.Failed) > 0:
-		r.NextStep = "the listed documents keep their earlier chunks; upload them again if they need the new ones"
+		r.NextStep = "the listed documents keep their earlier chunks: correct the reason in failed and run the command again without -after, or upload a changed file where its text is the reason"
 	case r.Applied && (opts.After != "" || r.Changed > 0):
 		r.NextStep = "run the command without -apply and -after to see whether a document is left"
 	case r.TextOutdated > 0:
