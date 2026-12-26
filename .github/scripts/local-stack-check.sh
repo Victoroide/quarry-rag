@@ -4,8 +4,9 @@
 # It builds the image and runs the commands of the Quick Start in README.md as they
 # stand, in an empty directory, with that image in place of the published one, from
 # the Compose file of the image to an answer that cites the text. It then checks
-# what the network outside can reach, a model server on the same host and a
-# published image, with commands of docs/deployment.md. It prints the times, the
+# what the network outside can reach, a model server on the same host, that the
+# README costs an earlier stack no document, and a published image, with commands of
+# docs/deployment.md. It prints the times, the
 # memory and the disk used, and stops at the first step that fails. Everything it
 # starts is removed at its end.
 #
@@ -20,9 +21,10 @@ guide=$root/docs/deployment.md
 readme=$root/README.md
 compose=docker-compose.local.yml
 # The sections of the README that make the start, in the order of the commands.
-readme_sections=('### Get the files' '### Write the settings' '### Start on Linux' '### Check the setup' '### Send a document and ask')
+readme_sections=('### Look for an earlier stack' '### Get the files' '### Write the settings' '### Start on Linux' '### Check the setup' '### Send a document and ask')
 host_section='#### Ollama on the Linux host'
 clean_section='#### Stop and clean up'
+password_section='### If something fails'
 min_commands=8
 max_commands=16
 # The tag that the image gets in the job, in place of the published one.
@@ -46,12 +48,17 @@ readme_commands() {
   for heading in "${readme_sections[@]}"; do section "$readme" "$heading"; done
 }
 
+# The line for a second stack stands in a list, so its block is indented.
+second_stack_command() { sed -n "s/^ *\(printf 'COMPOSE_PROJECT_NAME=.*\)$/\1/p" "$readme"; }
+
 if [ "${1:-}" = "--commands" ]; then
   guide=${2:-$guide}
   readme=${3:-$readme}
   # A release changes the version in the README before the image of that version is
   # published, so the version alone is no reason to run the check.
   readme_commands | sed -E 's/^(image=[^:]+:)[0-9]+\.[0-9]+\.[0-9]+$/\1<version>/'
+  second_stack_command
+  section "$readme" "$password_section"
   for name in "$host_section" "$clean_section"; do section "$guide" "$name"; done
   exit 0
 fi
@@ -76,6 +83,7 @@ out_dir=$(mktemp -d)
 samples=$log_dir/samples
 sampler=
 image_dir=
+second_dir=
 declare -A seconds=()
 
 note() { echo "== $*"; }
@@ -128,9 +136,11 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     tail -20 "$log_dir/curl.err" 2>/dev/null || true
     docker compose -f "$compose" --env-file "$env_file" --profile models logs --no-color --tail 80 2>&1 || true
+    [ -f "$second_dir/$env_file" ] && docker compose -f "$second_dir/$compose" --env-file "$second_dir/$env_file" --profile models logs --no-color --tail 80 2>&1 || true
   fi
   docker rm -f hostollama imageuser >/dev/null 2>&1 || true
   sudo ip netns del outside 2>/dev/null || true
+  [ -f "$second_dir/$env_file" ] && docker compose -f "$second_dir/$compose" --env-file "$second_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
   [ -n "$image_dir" ] && docker compose -f "$image_dir/$compose" --env-file "$image_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
   docker compose -f "$compose" --env-file "$env_file" --profile models down -v >/dev/null 2>&1 || true
   docker rmi "$built_image" >/dev/null 2>&1 || true
@@ -217,6 +227,9 @@ answer=
 for command in "${guide_commands[@]}"; do
   note "$command" | cut -c1-120
   case $command in
+    'docker volume ls '*)
+      earlier=$(eval "$command")
+      [ -z "$earlier" ] || fail "the machine has an earlier stack: $earlier" ;;
     image=ghcr.io/victoroide/quarry-rag:[0-9]*)
       # The job runs the image that it built, in place of the published one.
       named_image=${command#image=}
@@ -252,8 +265,7 @@ for command in "${guide_commands[@]}"; do
     *)
       eval "$command" >> "$all_output" 2>&1 || { cat "$all_output"; fail "the command failed: $command"; } ;;
   esac
-  # The first commands make the two files that the README promises, and nothing else.
-  if [ "$command" = "${guide_commands[0]}" ]; then
+  if [[ $command == mkdir* ]]; then
     stack_dir=$PWD
   fi
 done
@@ -417,6 +429,79 @@ for bind in bridge loopback all; do
   wait "$server" 2>/dev/null || true
 done
 
+# --- The README costs an earlier stack no document -------------------------------
+# The memory of a second stack does not belong to the numbers of one stack.
+kill "$sampler" 2>/dev/null || true
+sampler=
+command_like() { printf '%s\n' "${guide_commands[@]}" | grep -m1 -- "$1"; }
+list_command=$(command_like '/documents')
+documents() { eval "$1" 2>> "$log_dir/curl.err" | jq -r '.documents[] | "\(.document_id) \(.status)"' | LC_ALL=C sort; }
+kept=$(documents "$list_command")
+[[ $kept == *completed* ]] || fail 'the first stack has no completed document, so the next steps show nothing'
+still_there() { # WHEN : the first stack has the same documents and answers from them
+  [ "$(documents "$list_command")" = "$kept" ] || fail "the first stack has other documents $1"
+  check_answer "$(eval "$question" 2>> "$log_dir/curl.err")"
+  note "the first stack has its document and answers $1"
+}
+settings_commands=()
+while IFS= read -r line; do settings_commands+=("$line"); done < <(section "$readme" '### Write the settings')
+second_command=$(second_stack_command)
+[ -n "$second_command" ] || fail 'the README has no line for a second stack'
+eval "$(command_like '^docker volume ls ')" | grep -x quarry-local_pgdata || fail 'the README does not find the volume of an earlier stack'
+
+note 'the settings where .env.local exists'
+cp -p "$env_file" "$out_dir/env.before"
+(for command in "${settings_commands[@]}" "$second_command"; do eval "$command"; done) > "$out_dir/settings" 2>&1
+cat "$out_dir/settings"
+grep -q 'exists and stays as it is' "$out_dir/settings" || fail 'the README does not say that .env.local exists'
+cmp "$out_dir/env.before" "$env_file" || fail 'the README changed a .env.local that exists'
+[ "$(stat -c '%a %Y' "$out_dir/env.before")" = "$(stat -c '%a %Y' "$env_file")" ] || fail 'the README wrote to a .env.local that exists'
+
+note 'a second stack'
+second_dir=$work/quarry-demo
+(
+  cd "$work"
+  for command in "${guide_commands[@]}"; do
+    # The README names another directory, and the line of the second stack follows the settings.
+    case $command in
+      mkdir*) eval "${command//quarry/quarry-demo}" ;;
+      image=*) eval "image=$built_image" ;;
+      *' up '*) eval "$second_command"; eval "$command"; break ;;
+      'docker volume ls '*) ;;
+      *) eval "$command" ;;
+    esac
+  done
+  [ "$PWD" = "$second_dir" ] || fail 'the second stack has no directory of its own'
+  second_list=${list_command/localhost:8081/localhost:8082}
+  eval "$second_list" 2>> "$log_dir/curl.err" | jq -e '.documents | length == 0' > /dev/null || fail 'the second stack does not start empty'
+  ingest_command=$(command_like '/ingest')
+  eval "${ingest_command/localhost:8081/localhost:8082}" > /dev/null 2>> "$log_dir/curl.err"
+  wait_for_document "$second_list"
+  second_kept=$(documents "$second_list")
+  [ -n "$second_kept" ] && [ "$second_kept" != "$kept" ] || fail 'the second stack has no document of its own'
+)
+docker volume ls -q | grep -x quarry-demo_pgdata || fail 'the second stack has no volume of its own'
+still_there 'beside a second stack'
+docker compose -f "$second_dir/$compose" --env-file "$second_dir/$env_file" --profile models down -v
+still_there 'after the second stack is gone'
+
+note 'a new password in .env.local'
+sed -i "s/^QUARRY_POSTGRES_PASSWORD=.*/QUARRY_POSTGRES_PASSWORD=$(hex 24)/" "$env_file"
+if eval "$later_command --wait-timeout 120"; then fail 'the service started with a password that the database does not have'; fi
+docker compose -f "$compose" --env-file "$env_file" logs --no-color app > "$out_dir/refused" 2>&1
+grep -q 'SQLSTATE 28P01' "$out_dir/refused" || { tail -5 "$out_dir/refused"; fail 'the log does not show SQLSTATE 28P01'; }
+password_commands=()
+while IFS= read -r line; do password_commands+=("$line"); done < <(section "$readme" "$password_section")
+[ "${#password_commands[@]}" -ge 1 ] || fail 'the README has no command for SQLSTATE 28P01'
+for command in "${password_commands[@]}"; do
+  note "$command" | cut -c1-120
+  eval "$command" 2>&1 | tee -a "$out_dir/password"
+done
+eval "$later_command"
+docker compose -f "$compose" --env-file "$env_file" logs --no-color >> "$out_dir/password" 2>&1
+if grep -qF "$(sed -n 's/^QUARRY_POSTGRES_PASSWORD=//p' "$env_file")" "$out_dir/password"; then fail 'the commands or a log show the new password'; fi
+still_there 'with the new password'
+
 # --- A published image from a folder with two files ---------------------------
 note 'published image'
 # A new database, because the image can be older than the checkout. The models stay.
@@ -457,8 +542,6 @@ if docker image ls | grep -q '^ollama/ollama'; then fail 'the clean-up left the 
 docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'pgvector|quarry' || true
 
 # --- Report ---------------------------------------------------------------------
-kill "$sampler" 2>/dev/null || true
-sampler=
 {
   echo '### Local stack with its model server'
   echo
