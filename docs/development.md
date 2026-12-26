@@ -662,6 +662,7 @@ Mode flags default to off; see [Modes](#modes). Verification threshold flags (`-
 - **Fetches and calls**: Oversized source fetch replies split rather than counting as unavailable; a single record exceeding the receive limit stops staging without using budget. Each charged Bedrock call uses one transport attempt. Model calls require the provider, model, revision and dimensions of the profile to match the configured deployment, and an attestation also its text settings. Document type and collection come from PostgreSQL.
 - **Pinecone identity**: Pinecone generations record the resolved physical host alongside the index name (displayed by inventory without opening the index). Credential rotation may keep the same host; reusing or replacing an index name at another host fails identity checks.
 - **Pinecone positions**: Records qualify for copy and coverage only when `chunk_index` is an explicit integer from `0` through `2147483647` matching PostgreSQL; invalid positions may need embedding budget. Rerun applied verification with the corrected command before activating a target staged with an older version.
+- **Names in vectors**: A document whose vectors hold [its name](configuration.md#names-in-vectors) keeps this name, whatever `EMBEDDING_CONTEXT` says. Computed vectors and the queries of the verification get it too. If the new model refuses a chunk with its name as too long, first turn names off or cut smaller chunks. Pinecone does not take such documents: inventory shows this under `blockers`, and staging refuses to start before it asks the model. To move there, first turn names off.
 
 #### Bounds and cost
 
@@ -718,14 +719,15 @@ Cuts completed documents again from the text in PostgreSQL, with the chunk setti
 make recut ARGS="-collection manuals"
 make recut ARGS="-outdated"
 make recut ARGS="-collection manuals -apply -size 256 -overlap 32 -max-embed-calls 20000"
+make recut ARGS="-apply -size 512 -overlap 64 -context name -max-embed-calls 20000"
 ```
 
 First give every replica the new settings or release, because an older one still cuts new uploads in its own way. Run the command from the same release with the environment of the servers. Without `-apply` it writes nothing, asks no embedding provider, and reports what a run would need. Try one collection first.
 
 The command takes one document after the other:
 
-1. It cuts the stored text, or the stored sections of a layout PDF. If this gives the stored chunks, it goes on to the next document. One that is [outdated](api.md#extraction-version) only because of the splitting gets the current extraction version first, without a request.
-2. It keeps the vectors of the chunk texts that the document already has, and embeds the others. Before the first request of a run it embeds one stored chunk again. If the result does not fit the stored vector, another model wrote the store, and the run ends without a change. `EMBEDDING_MODEL_CHECK=false` turns this off.
+1. It cuts the stored text, or the stored sections of a layout PDF. If this gives the stored chunks and the same [name](configuration.md#names-in-vectors), it goes on to the next document. One that is [outdated](api.md#extraction-version) only because of the splitting gets the current extraction version first, without a request.
+2. It keeps the vectors of the chunk texts that the document already has, unless the name changes, and embeds the others. Before the first request of a run it embeds one stored chunk again. If the result does not fit the stored vector, another model wrote the store, and the run ends without a change. `EMBEDDING_MODEL_CHECK=false` turns this off.
 3. It exchanges the chunks and vectors. With PostgreSQL vectors this is one transaction. The document stays completed and in the answers. Only `chunk_count`, `updated_at`, the extraction version and the state of its vectors change.
 
 | Option | Effect |
@@ -734,6 +736,7 @@ The command takes one document after the other:
 | `-allow-staged` | With `-apply`, go on although another vector index is staged. The changed documents then have to be staged again. |
 | `-apply` | Exchange the chunks. |
 | `-collection` | Cut only this collection. An empty value names the default collection. |
+| `-context` | The expected `EMBEDDING_CONTEXT`, `none` or `name`. Without it, `-apply` stops before it changes a name. |
 | `-max-documents` | Documents read in one run, `1000` by default. |
 | `-max-embed-calls` | Requests to the embedding provider. The default `0` forbids them. |
 | `-outdated` | Cut only the documents that `outdated_extraction=true` lists. |
@@ -751,16 +754,18 @@ The report is one JSON object:
 | `embedding_calls`, `estimated_tokens` | Requests sent and the text in them. Without `-apply`, the least that a run needs, with the one that compares the model. |
 | `failed` | Documents that keep their chunks, each with the reason, such as a text that the provider refuses, a missing right or a file type of a later release. |
 | `finished`, `unfinished` | With Pinecone: documents of a killed run whose unused vectors were removed, and documents of this run that still have some. The next run removes them. |
+| `names_changed` | Documents in `cut` whose vectors got another name or lost it. Without `-apply`, those that would. |
 | `next_after`, `next_step`, `stopped` | The limit that ended the run, and how to go on. |
 | `not_completed` | Selected documents that are in work or failed. They are not cut here. |
 | `renumbered` | Documents in `equal` that got the current extraction version. Without `-apply`, those that would get it. |
 | `replaced_vectors`, `live_vectors` | Replaced rows that still take room in the vector table and its index, and current ones, as PostgreSQL estimates them. |
 | `retired_generations`, `staged_generations` | Other vector indexes. |
-| `settings` | All settings that decide the chunks. `-size` and `-overlap` guard only two of them, so compare the others with those of the servers. |
+| `settings` | All settings that decide the chunks. `-size`, `-overlap` and `-context` guard only three, so compare the others with the servers. |
 | `text_outdated` | Documents in `cut` and `equal` that stay outdated, because the text itself is old. They have to be [uploaded again](deployment.md#documents-stored-before). |
 | `untagged`, `untagged_documents` | With Pinecone: documents that need a new cut and cannot get one, so the run is not `complete`. See [below](#new-cut-with-pinecone). |
 
 - **Interruption**: A limit, a freeze, a signal or a crash leaves each document whole, with its earlier or its new chunks. With PostgreSQL vectors, at most the requests for one document are lost. A limit ends the command with status `0`, an error or a signal with `1`.
+- **Names stay without `-context`**: With `-apply`, the run stops with status `1` at the first document whose name would change, before it costs a request. So a shell without `EMBEDDING_CONTEXT` takes no names out. The report says which value of `-context` goes on.
 - **One document with an error**: The error names the document. If it comes again, continue with `-after` and the ID of this document, which then keeps its chunks.
 - **Outdated texts**: A text is recent enough for a new cut to count as current when no later release changed how files of its type are read, for a PDF with OCR and layout. A text sent as JSON always is. A document without an extraction version never is, nor a text file with [damaged letters](api.md#variant-b-multipart-form-upload) (`�`). Documents in `text_outdated` stay listed. The run still counts as `complete`, because no new cut helps them.
 - **Two commands at once**: They leave each document whole, but both pay for the same documents. Run one at a time, or give each its own collection.
