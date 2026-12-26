@@ -406,7 +406,7 @@ A `.pptx` file, transitional or strict, is stored as the text of its slides in t
 - **Tables, equations and scripts** follow the rules of [DOCX extraction](#docx-story-selection). The text of merged cells is written once.
 - **List numbers** are written when they are set on the paragraph itself, in Arabic or Roman numbers or letters, as in `2.` or `b)`. Numbers that come from a layout, circled numbers and bullets are not written.
 - **Symbols**: Private characters that a run shows in the Symbol or Wingdings font become their Unicode character, as in DOCX files.
-- **Left out**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures and embedded files. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read.
+- **Left out of the text**: Hidden slides with their notes, hidden shapes, footers, dates and slide numbers, comments, alternative texts, pictures and embedded files. Text that stands only in a layout or master, such as "Click to add title" or a closing slide that is part of the template, is not read. An original file that the service keeps still has all of them.
 - **Refused**: A presentation without readable text, for example one of pictures, returns 422 (`no_text`), and a protected one `encrypted`. The kinds `.ppt`, `.pptm`, `.ppsx`, `.ppsm`, `.potx` and `.potm` return 415. [Architecture](architecture.md#extraction-boundaries) lists the limits.
 
 #### Text encoding

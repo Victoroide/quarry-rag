@@ -2,7 +2,6 @@ package extractor
 
 import (
 	"archive/zip"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/xml"
@@ -33,7 +32,7 @@ func (e *pptxExtractor) Extract(ctx context.Context, r io.Reader) (string, error
 	if err != nil {
 		return "", fmt.Errorf("extractor: pptx: read: %w", err)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	zr, err := openDOCXPackage(data)
 	if err != nil {
 		return "", fmt.Errorf("extractor: pptx: open zip: %w", err)
 	}
