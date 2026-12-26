@@ -179,3 +179,26 @@ func TestTimeLimitBetweenAClaimAndItsVectorRequestLeavesNothingUnknown(t *testin
 	requireMutationState(t.Context(), t, owner, id, false, false)
 	require.NoError(t, owner.CheckPublication(t.Context(), *job))
 }
+
+func TestDeletionWithoutTheAnswerToItsClaim(t *testing.T) {
+	parallelDatabaseTest(t)
+	owner := activatedDatabase(t)
+	prepare := func(t *testing.T, c *Client) pgtest.LostClaim {
+		doc := acceptDocument(t, owner, t.Name(), false, false)
+		remove := func(c *Client) func(context.Context) error {
+			return func(ctx context.Context) error {
+				return c.DeleteWithCleanup(ctx, doc.id, newDeletionRecorder().ops(doc.incarnation))
+			}
+		}
+		return pgtest.LostClaim{
+			Run:    remove(c),
+			Again:  remove(owner),
+			Table:  "document_deletions",
+			Key:    "document_id",
+			Row:    string(doc.id),
+			Column: "claim",
+		}
+	}
+	requireLostClaimCleared(t, owner, func(sql string) bool { return strings.Contains(sql, "UPDATE document_deletions r SET claim=") }, prepare)
+	requireClaimClearedAfterCommit(t, owner, prepare)
+}

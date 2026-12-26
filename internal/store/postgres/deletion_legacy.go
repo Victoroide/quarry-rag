@@ -288,7 +288,7 @@ func (l *legacyDeletion) PrepareLegacyDeletion(ctx context.Context, id domain.Do
 		// Another cleanup owns the reservation, or an operator holds this identity.
 		return target, domain.ErrDeletionBusy
 	}
-	return target, commitWriterSQL(ctx, tx)
+	return target, l.commitReservation(ctx, tx, id, target.Claim)
 }
 
 // resumeRemovedDocument takes over the reservation of a document whose row is
@@ -327,7 +327,22 @@ func (l *legacyDeletion) resumeRemovedDocument(ctx context.Context, tx pgx.Tx, i
 		WHERE document_id=$1`, string(id), target.Claim, remaining.Seconds()); err != nil {
 		return target, fmt.Errorf("reserve legacy cleanup: %w", err)
 	}
-	return target, commitWriterSQL(ctx, tx)
+	return target, l.commitReservation(ctx, tx, id, target.Claim)
+}
+
+// commitReservation commits a claim, and clears it when the commit has no answer, because it can still take effect.
+func (l *legacyDeletion) commitReservation(ctx context.Context, tx pgx.Tx, id domain.DocumentID, claim string) error {
+	err := commitWriterSQL(ctx, tx)
+	if !sqlMutationUnconfirmed(err) {
+		return err
+	}
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deletionClaimReleaseTimeout)
+	defer cancel()
+	// The first reservation is a new row, which nobody sees before the commit ends. The commit holds the document, so
+	// the first statement waits for it, and the second one sees the row. Without a document the row is an old one.
+	_, _ = l.client.Pool.Exec(clearCtx, `SELECT 1 FROM documents WHERE id=$1 FOR KEY SHARE`, string(id))
+	_ = clearDeletionClaim(clearCtx, l.client.Pool, id, claim)
+	return err
 }
 
 // rollbackReservation rolls back an unfinished reservation within five

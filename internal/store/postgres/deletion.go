@@ -394,10 +394,12 @@ func (c *Client) resumeDeletion(ctx context.Context, id domain.DocumentID, incar
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c.unclaimedDeletion(ctx, id, incarnation)
 	}
+	// The claim can be stored although its answer did not arrive. One that has not locked the receipt when the release
+	// runs is not seen, and stays until its time limit.
+	defer c.releaseDeletionClaim(ctx, id, claim)
 	if err != nil {
 		return err
 	}
-	defer c.releaseDeletionClaim(ctx, id, claim)
 	if targetErr := checkDeletionTarget(mode, source, bucket, index, ops); targetErr != nil {
 		return targetErr
 	}
@@ -534,8 +536,11 @@ type deletionExecer interface {
 }
 
 func clearDeletionClaim(ctx context.Context, db deletionExecer, id domain.DocumentID, claim string) error {
-	_, err := execWriterSQL(ctx, db, `UPDATE document_deletions SET claim=NULL,claim_until=NULL
-		WHERE document_id=$1 AND claim=$2`, string(id), claim)
+	// The token is compared after the lock, so that a claim that is still being committed is not skipped.
+	_, err := execWriterSQL(ctx, db, `WITH locked AS MATERIALIZED (
+		SELECT document_id,claim FROM document_deletions WHERE document_id=$1 FOR UPDATE
+	) UPDATE document_deletions r SET claim=NULL,claim_until=NULL
+		FROM locked WHERE r.document_id=locked.document_id AND locked.claim=$2`, string(id), claim)
 	return err
 }
 
