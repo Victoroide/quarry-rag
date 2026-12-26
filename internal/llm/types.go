@@ -59,6 +59,9 @@ type Response struct {
 	Text       string
 	StopReason StopReason
 	Usage      *Usage
+	// PromptCut says that the server read only a part of the prompt, as cutPrompt
+	// tells from its count of the input tokens. It reports no error then.
+	PromptCut bool
 }
 
 // Generator supports synchronous and incremental synthesis.
