@@ -240,7 +240,9 @@ func TestHeldReleaseFinalizeRollbackContext(t *testing.T) {
 							cleanupCount++
 							require.Equal(t, wantRollbacks, finalRollbacks, "claim cleanup preceded rollback completion")
 							require.NoError(t, clearCtx.Err())
-							require.Contains(t, sql, "WHERE document_id=$1 AND incarnation=$2 AND claim=$3")
+							require.Contains(t, sql, clearHeldClaimText)
+							require.Contains(t, sql, "WHERE document_id=$1 AND incarnation=$2 FOR UPDATE")
+							require.Contains(t, sql, "locked.claim=$3")
 							require.Equal(t, []any{string(id), incarnation, claim}, args)
 							require.NotEmpty(t, claim)
 							return pgconn.NewCommandTag("UPDATE 1"), nil
@@ -1136,7 +1138,7 @@ func (heldReleaseFinalizeTracer) TraceQueryStart(ctx context.Context, conn *pgx.
 			return context.WithValue(ctx, heldReleaseRollbackTraceKey{}, trace)
 		}
 	default:
-		if trace.finalizePID != 0 && pid != trace.finalizePID && strings.HasPrefix(data.SQL, "UPDATE document_deletions SET claim=NULL,claim_until=NULL") {
+		if trace.finalizePID != 0 && pid != trace.finalizePID && strings.Contains(data.SQL, clearHeldClaimText) {
 			trace.cleanupPID = pid
 			trace.cleanupOrdered = errors.Is(trace.rollbackQueryErr, context.DeadlineExceeded)
 			trace.cleanupSQL = data.SQL
@@ -1151,6 +1153,9 @@ func (heldReleaseFinalizeTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 		trace.rollbackQueryErr = data.Err
 	}
 }
+
+// clearHeldClaimText finds the statement that clears the claim of a held deletion.
+const clearHeldClaimText = "UPDATE document_deletions r SET claim=NULL,claim_until=NULL"
 
 func TestLegacyHostedReleaseFinalizeRollbackUnblocksFreeze(t *testing.T) {
 	c, observer := sessionTestClientWithPool(t, 1, WithQueryTracer(heldReleaseFinalizeTracer{}))
@@ -1237,8 +1242,10 @@ func TestLegacyHostedReleaseFinalizeRollbackUnblocksFreeze(t *testing.T) {
 	require.Positive(t, trace.cleanupPID)
 	require.NotEqual(t, trace.finalizePID, trace.cleanupPID)
 	require.True(t, trace.cleanupOrdered, "claim cleanup began before rollback returned")
-	require.Equal(t, `UPDATE document_deletions SET claim=NULL,claim_until=NULL
-		WHERE document_id=$1 AND incarnation=$2 AND claim=$3`, trace.cleanupSQL)
+	require.Equal(t, `WITH locked AS MATERIALIZED (
+		SELECT document_id,claim FROM document_deletions WHERE document_id=$1 AND incarnation=$2 FOR UPDATE
+	) UPDATE document_deletions r SET claim=NULL,claim_until=NULL
+		FROM locked WHERE r.document_id=locked.document_id AND locked.claim=$3`, trace.cleanupSQL)
 	require.Equal(t, []any{string(id), incarnation, originalClaim}, trace.cleanupArgs)
 
 	receipt := readReceipt(t, c, id)
