@@ -18,6 +18,7 @@ var (
 	OfficeRelationships       = schemaURI(openXMLHost, "/officeDocument/2006/relationships")
 	StrictOfficeRelationships = schemaURI(strictHost, "/ooxml/officeDocument/relationships")
 	PackageRelationships      = schemaURI(openXMLHost, "/package/2006/relationships")
+	PackageContentTypes       = schemaURI(openXMLHost, "/package/2006/content-types")
 
 	Math       = schemaURI(openXMLHost, "/officeDocument/2006/math")
 	StrictMath = schemaURI(strictHost, "/ooxml/officeDocument/math")
