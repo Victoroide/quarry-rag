@@ -97,7 +97,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `OCR_CONCURRENCY` | `1` | Integer, at least 1 and below `INGEST_WORKERS`; 1 with one worker. Scans that a replica reads with Tika at the same time. |
 | `OCR_MAX_PAGES` | `100` | Integer, 1 to 1000. Most pages of a scan for Tika; one with more pages returns 422 `ocr_page_limit`. |
 | `OCR_PDF_MODE` | `image_only` | `image_only` or `mixed`; selects whole-document or page-aware PDF detection. See [Extraction](#extraction-ocr-and-chunking). |
-| `OCR_PROVIDER` | `none` | `none`, `textract` (requires `S3_BUCKET`) or `tika` (requires `OCR_BASE_URL`). Enables PDF OCR; offline fake mode keeps parser-only ingestion. |
+| `OCR_PROVIDER` | `none` | `none`, `textract` (requires `S3_BUCKET`) or `tika` (requires `OCR_BASE_URL`). Reads scanned PDFs and [pictures of pages](api.md#pictures-of-pages); offline fake mode keeps parser-only ingestion. |
 | `OCR_QUEUE_MAX_BYTES` | `1073741824` | Integer, at least `MAX_UPLOAD_BYTES`, in grants mode twice that. Limits the [files of scans for Tika](#extraction-ocr-and-chunking). |
 | `OCR_TIMEOUT` | `10m` | Duration, positive; below `INGEST_JOB_TIMEOUT` with OCR enabled. Time per attempt for Tika, or Textract start, polling and paging; earlier job cancellation wins. |
 | `OPENAI_API_KEY` | `""` | Optional secret bearer credential; no whitespace or control characters. See [Providers](#providers-embeddings-and-synthesis). |
