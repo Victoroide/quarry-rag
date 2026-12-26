@@ -58,6 +58,10 @@ type IngestContext struct {
 	Incarnation string
 	// ReusedEmbeddings counts the chunks whose embeddings come from an earlier attempt.
 	ReusedEmbeddings int
+	// finishedBefore is the highest number of finished chunks of the earlier attempts that EmbedStage knew at the start.
+	finishedBefore int
+	// Further reports whether this attempt finished more chunks than that. EmbedStage.Keep sets it.
+	Further bool
 
 	// VectorRevision qualifies hosted vector IDs and metadata.
 	VectorRevision string
