@@ -1258,7 +1258,9 @@ func TestApplyNamesTheReasonOfARefusedFileThatIsThenRemoved(t *testing.T) {
 		// state is what the stored document has besides its text.
 		state map[string]any
 	}{
+		"new file":                     {file: "b.pdf"},
 		"new version of a stored file": {file: "b.pdf", stored: "old scan"},
+		"file that failed before":      {"b.pdf", "scan", map[string]any{"status": statusFailed, "last_error": "no text"}},
 		"table that is stored as text": {"b.csv", "scan", map[string]any{"file_type": typeOfText, "extraction": map[string]any{"version": 2, "outdated": true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1307,13 +1309,16 @@ func TestApplyNamesAFailedProcessingOfAFileThatIsThenRemoved(t *testing.T) {
 		// stored is the text of a document of the file, and state what it has besides its text.
 		stored string
 		state  map[string]any
-		// processed is false for a file whose processing succeeds.
+		// processed is true for a file whose processing succeeds.
 		processed bool
 		// kinds are the lines of the file, without the lines of its documents that stay.
 		kinds  []string
 		counts map[string]int
 	}{
-		"completed document": {processed: true, kinds: []string{"upload"}, counts: map[string]int{"upload": 2, "keep": 1}},
+		"new file":                {kinds: []string{"error"}, counts: map[string]int{"upload": 1, "error": 1, "keep": 1}},
+		"file that failed before": {stored: "scan", state: map[string]any{"status": statusFailed, "last_error": "an earlier reason", "file_name": "b.pdf"}, kinds: []string{"error"}, counts: map[string]int{"upload": 1, "error": 1, "keep": 1}},
+		"new version of a file":   {stored: "old scan", kinds: []string{"error"}, counts: map[string]int{"upload": 1, "error": 1, "keep": 2}},
+		"completed document":      {processed: true, kinds: []string{"upload"}, counts: map[string]int{"upload": 2, "keep": 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := preparedFolder(t)
