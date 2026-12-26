@@ -121,7 +121,7 @@ func TestLocalStackScriptTakesItsCommandsFromTheReadme(t *testing.T) {
 	require.LessOrEqual(t, len(lines), 16, "the README is a short start, not a manual")
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{
-		"mkdir quarry && cd quarry", "image=ghcr.io/victoroide/quarry-rag:", "/usr/share/quarry-rag/docker-compose.local.yml",
+		"mkdir -p quarry && cd quarry", "image=ghcr.io/victoroide/quarry-rag:", "/usr/share/quarry-rag/docker-compose.local.yml",
 		"umask 077", "/dev/urandom", ".env.local", "--profile models up", "/app/server check", "/ingest", "/documents", "/query", "include_citations",
 	} {
 		require.Contains(t, joined, want)
@@ -147,7 +147,7 @@ func TestLocalStackScriptTakesItsCommandsFromTheReadme(t *testing.T) {
 	released := regexp.MustCompile(`quarry-rag:\d+\.\d+\.\d+`).ReplaceAllString(string(readme), "quarry-rag:99.0.0")
 	require.NotEqual(t, string(readme), released)
 	require.Equal(t, commands(string(readme)), commands(released))
-	require.NotEqual(t, commands(string(readme)), commands(strings.Replace(string(readme), "mkdir quarry", "mkdir other", 1)))
+	require.NotEqual(t, commands(string(readme)), commands(strings.Replace(string(readme), "mkdir -p quarry", "mkdir -p other", 1)))
 }
 
 // Ollama listens on every address when OLLAMA_HOST names only a port, so the

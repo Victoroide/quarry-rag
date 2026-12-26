@@ -16,51 +16,68 @@ This starts Quarry with PostgreSQL and a model server of its own on one machine,
 
 You need:
 
-- Docker with the Compose plugin: `docker compose version` must print a version, and your user must be allowed to run `docker`.
+- Docker with the Compose plugin: `docker compose version` must print a version.
 - `curl`, 6 GB of free memory, 15 GB of free disk and port 8081 free. On Linux the first start downloads about 6.5 GB: the Ollama image (3.5 GB, 8.6 GB on the disk) and two models (3.0 GB). On macOS it is only the models.
+
+### Look for an earlier stack
+
+The stack is named `quarry-local` in every directory, so a new one uses the database of an earlier one, also of one from a checkout. Look for it first:
+
+```sh
+docker volume ls -q -f name=quarry-local
+```
+
+If this prints nothing, go on. Otherwise its documents are still there; choose one way:
+
+1. **Upgrade it and keep the documents.** Follow [Upgrade the local stack](docs/deployment.md#upgrade-the-local-stack) instead of this page.
+2. **Start a second stack beside it.** Follow the steps in a new terminal, with the directory `quarry-demo` and, in the `curl` commands, port 8082. After the settings, add [a name and a port](docs/deployment.md#run-a-second-stack):
+
+   ```sh
+   printf 'COMPOSE_PROJECT_NAME=quarry-demo\nQUARRY_SERVER_PORT=8082\n' >> "${settings:?write the settings first}"
+   ```
+
+3. **Start empty**, only if nobody needs the documents: [delete the old stack](docs/deployment.md#stop-and-clean-up).
 
 ### Get the files
 
-An empty directory is enough. The image holds the Compose file that fits its version, so name a version and not `latest`, which moves with each release.
+The image holds the Compose file that fits its version, so name a version and not `latest`, which moves with each release.
 
 ```sh
-mkdir quarry && cd quarry
+mkdir -p quarry && cd quarry
 image=ghcr.io/victoroide/quarry-rag:0.22.0
 docker run --rm --entrypoint cat "$image" /usr/share/quarry-rag/docker-compose.local.yml > docker-compose.local.yml
 ```
 
-This downloads the image (36 MB) and prints nothing. After an error the file is empty: the version does not exist or is too old to hold the file.
+This downloads the image (36 MB) and prints nothing. After an error the file is empty: this version does not exist or is too old.
 
 ### Write the settings
 
-**Warning:** This replaces `.env.local` and the database password in it. The stack has the same name in every directory, so an earlier one on this computer, also from a checkout, left a database with the old password. `docker volume ls -q -f name=quarry-local` prints nothing if there was none. Otherwise [delete the old stack](docs/deployment.md#stop-and-clean-up) and its documents first.
-
-Stay in the same terminal. The commands write a random database password and service token, the image and the models into `.env.local`, which only you can read. They print no secret and leave none in the history of the shell:
+Stay in the same terminal. The commands write a random database password and service token, the image and the models into `.env.local`, which only you can read. No secret is printed or kept in the history of the shell. A file that exists stays as it is:
 
 ```sh
 hex() { head -c "$1" /dev/urandom | od -An -vtx1 | tr -d ' \n'; }
-(umask 077; rm -f .env.local; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$(hex 24)" "$(hex 32)" > .env.local)
-printf 'QUARRY_IMAGE=%s\nQUARRY_FAKE_MODE=false\n' "${image:?is empty, name it again}" >> .env.local
-printf 'QUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' >> .env.local
+settings=/dev/null
+if [ -e .env.local ]; then echo '.env.local exists and stays as it is. See "Look for an earlier stack".'; else (umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\nQUARRY_IMAGE=%s\n' "$(hex 24)" "$(hex 32)" "${image:?is empty, name it again}" > .env.local) && settings=.env.local; fi
+printf 'QUARRY_FAKE_MODE=false\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' >> "$settings"
+case $(uname -sm) in Linux*) printf 'QUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n';; *x86_64) printf 'QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n';; esac >> "$settings"
 export QUARRY_SERVICE_TOKEN="$(sed -n 's/^QUARRY_SERVICE_TOKEN=//p' .env.local)"
 ```
 
-The last line sets the token for the `curl` commands. Run it before the start, because an exported value wins over `.env.local`.
+The `case` line names the model container on Linux and [shortens the prompts](docs/deployment.md#models-in-the-stack-linux) for a machine without a graphics processor. The last line sets the token for `curl`. Run it before the start, because an exported value wins over `.env.local`.
 
 ### Start on Linux
 
-The models run in a container, on the processor. The first line shortens the prompts, because reading the default of 4,000 excerpt tokens can take longer than the time limit of an answer without a graphics processor. The second starts the stack and waits until it is healthy:
+This starts the stack with its models and waits until it is healthy:
 
 ```sh
-printf 'QUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n' >> .env.local
 docker compose -f docker-compose.local.yml --env-file .env.local --profile models up -d --wait
 ```
 
-Compose prints each download, then one line for each container that ends with `Healthy`. The first start took 1 to 2 minutes on a hosted runner with a fast network (the images 34 to 46 seconds, the models 14 to 36, the start about 10), and a later start takes about 10 seconds. The models stay loaded, which takes about 5.4 GB of memory until you stop the stack.
+The first start took 1 to 2 minutes on a hosted runner, and a later one takes about 10 seconds. The models stay loaded, which takes about 5.4 GB of memory until you stop the stack.
 
 ### Start on macOS
 
-A container on macOS cannot use the graphics processor, so Ollama runs on the host. Install Ollama 0.40.25 or later and quit its app if it runs. In a second terminal, start it with the window that the service needs, and leave it running:
+A container on macOS cannot use the graphics processor, so Ollama runs on the host. Install Ollama 0.40.25 or later and quit its app if it runs. In a second terminal, start it and leave it running:
 
 ```sh
 OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_KEEP_ALIVE=-1 ollama serve
@@ -74,8 +91,6 @@ ollama pull qwen3:4b-instruct
 docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
 ```
 
-On a Mac with an Intel processor Ollama uses no graphics processor. Run `printf 'QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n' >> .env.local` before the start there, for the reason given for Linux.
-
 ### Check the setup
 
 The service answers `/readyz` even when a model address is wrong, so ask every server one question. Each line says `ok`, `warning`, `FAILED` or `off`, and the command ends with `1` if one says `FAILED`:
@@ -84,11 +99,11 @@ The service answers `/readyz` even when a model address is wrong, so ask every s
 docker compose -f docker-compose.local.yml --env-file .env.local exec app /app/server check
 ```
 
-A healthy stack has no `FAILED` line. [Check the Setup](docs/deployment.md#check-the-setup) explains each line.
+[Check the Setup](docs/deployment.md#check-the-setup) explains each line.
 
 ### Send a document and ask
 
-The document stays `processing` while the service reads it; repeat the second command until `status` is `completed`. A working setup answers with a marker such as `[1]`, the chunk in `scored_chunks` and an entry in `citations`. On a runner with 4 processors the first answer came 22 seconds after the start returned, and a second one 6 to 11 seconds after that:
+The document stays `processing` while the service reads it; repeat the second command until it is `completed`. A working setup answers with a marker such as `[1]`, the chunk in `scored_chunks` and an entry in `citations`. On 4 processors the first answer took 22 seconds:
 
 ```sh
 curl -X POST localhost:8081/ingest -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" -H "Content-Type: application/json" -d '{"content": "The storage engine distributes records across replicated partitions for fault tolerance.", "doc_type": "technical_spec"}'
@@ -99,17 +114,23 @@ curl -X POST localhost:8081/query -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" -H
 ### If something fails
 
 - `up --wait` ends with `unhealthy` or `dependency failed to start`: run the same command with `logs app ollama-pull` in place of `up -d --wait` and read its end. Run the start command again after a failed download; a finished model is kept. [Troubleshooting](docs/deployment.md#troubleshooting) lists the causes.
-- The line `chat` says `FAILED` with `does not know the model`: the model is not downloaded; see the same list.
 - `port is already allocated` or `address already in use`: another container or program holds port 8081. Stop it, or add `QUARRY_SERVER_PORT=8082` to `.env.local` and use that port in the `curl` commands.
 - `Cannot connect to the Docker daemon`: start Docker first. `permission denied` with the Docker socket: your user may not run `docker`.
-- `logs app` shows `SQLSTATE 28P01`: the database is older than the password in `.env.local`. Run the Compose command with `down -v`, which deletes its documents, and start again.
-- `curl` gets 401: the terminal holds another token. Run the `export` line of [Write the settings](#write-the-settings) again, then the start command.
+- `curl` gets 401: the terminal holds another token. Run the `export` line of the settings again, then the start command.
+- `logs app` shows `SQLSTATE 28P01`: the database is older than the password in `.env.local`. Its documents are still there. Give it the password of the file with the next two commands, which do not show it, then run the start command.
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local stop app
+sed -n 's/^QUARRY_POSTGRES_PASSWORD=//p' .env.local | sed -n '$p;$p' | docker compose -f docker-compose.local.yml --env-file .env.local exec -T db psql -U rag -d rag -c '\password rag'
+```
+
+If the service still does not start, see [Old documents and new settings](docs/deployment.md#old-documents-and-new-settings).
 
 ### Later
 
 After a restart of the computer the stack starts with Docker; on macOS also run `ollama serve` again as above. In a new terminal, go to the directory `quarry` and run the `export` line again before you use `curl`.
 
-To stop the stack and keep the documents, run the start command with `down` in place of `up -d --wait`. With `down -v` it deletes every document and the models ([Stop and clean up](docs/deployment.md#stop-and-clean-up)). To upgrade, follow [Upgrade the local stack](docs/deployment.md#upgrade-the-local-stack); do not repeat the steps above, which make a new password. To try the API without a model server, see [Start in offline mode](docs/development.md#start-in-offline-mode).
+To stop the stack and keep the documents, run the start command with `down` in place of `up -d --wait`. [Stop and clean up](docs/deployment.md#stop-and-clean-up) says how to delete them. An [upgrade](docs/deployment.md#upgrade-the-local-stack) has its own steps. To try the API without a model server, see [Start in offline mode](docs/development.md#start-in-offline-mode).
 
 ## Features
 
@@ -146,7 +167,7 @@ To stop the stack and keep the documents, run the start command with `down` in p
 
 ## Usage
 
-The examples send the token of the Quick Start in `QUARRY_SERVICE_TOKEN`. [Send a document and ask](#send-a-document-and-ask) ingests a text and asks about it.
+The examples send the token of the Quick Start in `QUARRY_SERVICE_TOKEN`.
 
 ### Ingest a File or a Folder
 
@@ -159,9 +180,9 @@ curl -X POST localhost:8081/ingest \
   -F "doc_type=price_list"
 ```
 
-An e-mail message works the same way, with `-F "file=@offer.eml"`. The [accepted files](docs/api.md#variant-b-multipart-form-upload) also include PDF, DOCX, DOC, PPTX, ODT, ODS, CSV, TSV, HTML and text. A workbook is read as [tables](docs/api.md#excel-workbooks), sheet by sheet. A message is stored as its headers and text, and the response lists its [attached files](docs/api.md#e-mail-messages), which are not read. To keep a whole folder in step with the service, use [`quarry-folder`](docs/folder.md#first-run).
+An e-mail message works the same way, with `-F "file=@offer.eml"`. The API lists all [accepted files](docs/api.md#variant-b-multipart-form-upload). A workbook is read as [tables](docs/api.md#excel-workbooks), sheet by sheet. A message is stored as its headers and text, and the response lists its [attached files](docs/api.md#e-mail-messages), which are not read. To keep a whole folder in step with the service, use [`quarry-folder`](docs/folder.md#first-run).
 
-A file that the service refuses returns 413, 415 or 422 with the reason, and nothing is stored. Examples are an unknown type, an RTF, PostScript or `.xls` file, a text that is not UTF-8, and an encrypted file. The [error codes](docs/api.md#variant-b-multipart-form-upload) list them all. A file that is accepted and then fails, such as a table that becomes too many chunks, stays as a document with `status` `failed` and a `last_error`, as shown next.
+A file that the service refuses returns 413, 415 or 422 with the reason, and nothing is stored. The [error codes](docs/api.md#variant-b-multipart-form-upload) list all cases. A file that is accepted and then fails, such as a table that becomes too many chunks, stays as a document with `status` `failed` and a `last_error`, as shown next.
 
 ### Check Ingestion Status
 
@@ -171,7 +192,7 @@ Replace `<document_id>` with the identifier returned by ingestion:
 curl "localhost:8081/documents/<document_id>" -H "X-Service-Token: $QUARRY_SERVICE_TOKEN"
 ```
 
-Ingestion is asynchronous: query after `status` changes from `processing` to `completed`; failed documents report `last_error`. While the model server cannot be reached, a document stays `processing`, and the log names the cause.
+Ingestion is asynchronous: query after `status` changes from `processing` to `completed`. While the model server cannot be reached, a document stays `processing`, and the log names the cause.
 
 ### Query the Corpus
 
@@ -187,7 +208,7 @@ The service reads configuration only from environment variables. [Configuration]
 
 ## Operations
 
-`GET /livez` and `GET /readyz` serve liveness and readiness probes, and `GET /health` reports dependency status. Setting `METRICS_ADDR` starts a separate Prometheus-format metrics listener. Logs are JSON on stderr and carry each request's `X-Request-ID`. [Deployment](docs/deployment.md) covers logging, probes, metrics, shutdown and token rotation, and [Tracing](docs/deployment.md#tracing) covers optional trace export, including LangSmith, sampling and content capture. [Upgrades and Going Back](docs/deployment.md#upgrades-and-going-back) gives the order of an upgrade and says when an older version can run again.
+`GET /livez` and `GET /readyz` serve liveness and readiness probes, and `GET /health` reports dependency status. Setting `METRICS_ADDR` starts a separate Prometheus-format metrics listener. Logs are JSON on stderr and carry each request's `X-Request-ID`. [Deployment](docs/deployment.md) covers logging, probes, metrics, shutdown and token rotation, and [Tracing](docs/deployment.md#tracing) covers trace export, sampling and content capture. [Upgrades and Going Back](docs/deployment.md#upgrades-and-going-back) gives the order of an upgrade and says when an older version can run again.
 
 ## Limitations
 
