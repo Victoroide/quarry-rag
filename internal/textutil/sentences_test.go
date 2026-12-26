@@ -148,3 +148,13 @@ func FuzzSplitSentencesKeepsTheText(f *testing.F) {
 		}
 	})
 }
+
+func TestIsSentenceTerminalLeavesCommaMarks(t *testing.T) {
+	for _, r := range "၊᭎᭞꧈․" {
+		assert.False(t, IsSentenceTerminal(r), "%U", r)
+	}
+	for _, r := range ".!?။።。！？" {
+		assert.True(t, IsSentenceTerminal(r), "%U", r)
+	}
+	assert.False(t, IsSentenceTerminal(','))
+}

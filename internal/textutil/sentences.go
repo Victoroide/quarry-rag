@@ -20,7 +20,8 @@ const (
 	// the dandas of Indic scripts and the full stops of Burmese and Ethiopic.
 	unspacedMarks = "।॥။።፧፨"
 	// commaMarks have the property too, but do the work of a comma in Burmese,
-	// Balinese and Javanese. The one dot leader fills a line up to a page number.
+	// Balinese and Javanese. The one dot leader fills a line up to a page number and
+	// is the semicolon of Armenian.
 	commaMarks = "၊᭎᭞꧈․"
 	// arabicFullStop also stands behind the letters of an abbreviation.
 	arabicFullStop = "۔"
@@ -95,7 +96,13 @@ func isSentenceMark(r rune) bool {
 	if r < utf8.RuneSelf {
 		return r == '.' || r == '!' || r == '?'
 	}
-	return r == '…' || unicode.Is(unicode.Sentence_Terminal, r) && !strings.ContainsRune(commaMarks, r)
+	return r == '…' || IsSentenceTerminal(r)
+}
+
+// IsSentenceTerminal reports whether r has the Unicode property Sentence_Terminal and
+// ends a sentence: it leaves out the marks that do the work of a comma or a leader.
+func IsSentenceTerminal(r rune) bool {
+	return unicode.Is(unicode.Sentence_Terminal, r) && !strings.ContainsRune(commaMarks, r)
 }
 
 // sentenceEnd returns the end of the sentence, with the white space behind it, that the
