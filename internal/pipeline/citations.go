@@ -71,7 +71,7 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 			if !boundary {
 				end = pos + size
 				// A mark right after a marker ends the cited sentence even without a space.
-				boundary = r == '\n' || (pos == previous && pos > 0 && unicode.Is(unicode.Sentence_Terminal, r))
+				boundary = r == '\n' || (pos == previous && pos > 0 && textutil.IsSentenceTerminal(r))
 			}
 			if boundary {
 				sentence.WriteString(cleaned[start:end])

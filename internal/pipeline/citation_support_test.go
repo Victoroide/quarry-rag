@@ -893,3 +893,62 @@ func TestCitationClaimsKeepListIntroduction(t *testing.T) {
 		})
 	}
 }
+
+// TestCitedClaimsKeepMarksThatEndNoSentence checks the marks that the chunker
+// keeps inside a sentence: the comma of Burmese, which has the property
+// Sentence_Terminal, and the dot leader of a table of contents or a decimal.
+func TestCitedClaimsKeepMarksThatEndNoSentence(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		want         []string
+	}{
+		{"Burmese comma", "ကျွန်ုပ်တို့သည် ရန်ကုန်တွင် နေထိုင်သည်၊ မန္တလေးတွင် အလုပ်လုပ်သည် [1]။", []string{"ကျွန်ုပ်တို့သည် ရန်ကုန်တွင် နေထိုင်သည်၊ မန္တလေးတွင် အလုပ်လုပ်သည်"}},
+		{"Burmese full stop", "ဤသည် ပထမဝါကျ။ ဤသည် ဒုတိယဝါကျ [1]။", []string{"ဤသည် ဒုတိယဝါကျ"}},
+		{"dot leader in a number", "The fee is 5․5 percent for members [1].", []string{"The fee is 5․5 percent for members"}},
+		{"dot leaders before a page number", "Contents ․․․ 7 and the plan covers repairs [1].", []string{"Contents ․․․ 7 and the plan covers repairs"}},
+		{"dot leader after a word", "Open Monday․ closed Sunday [1].", []string{"Open Monday․ closed Sunday"}},
+		{"full stop still ends", "The shop opens daily. It closes at noon [1].", []string{"It closes at noon"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, claim := range citationClaims(tc.answer, VerifyStreamCitations(tc.answer, citationEvidence("a", "b")), nil) {
+				if len(claim.citations) > 0 {
+					got = append(got, claim.text)
+				}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestSentenceEndIgnoresMarksThatEndNoSentence covers the cut of an excerpt and the lexical comparison.
+func TestSentenceEndIgnoresMarksThatEndNoSentence(t *testing.T) {
+	for _, text := range []string{"နေထိုင်သည်၊ မန္တလေး", "Contents ․․․ 7", "5․5 percent"} {
+		for pos, r := range text {
+			if strings.ContainsRune("၊․", r) {
+				_, ok := sentenceEnd(text, pos)
+				require.False(t, ok, "%q at %d", text, pos)
+			}
+		}
+	}
+	_, ok := sentenceEnd("ပထမဝါကျ။ ဒုတိယ", strings.IndexRune("ပထမဝါကျ။ ဒုတိယ", '။'))
+	require.True(t, ok)
+	require.True(t, listLabel("ပထမဝါကျ။ 2"))
+	require.False(t, listLabel("ပထမဝါကျ၊ 2"), "the number after a comma is no list item")
+	require.False(t, listLabel("Contents ․․․ 7"), "a page number is no list item")
+}
+
+// TestCommaMarkBehindAMarkerOrQuotation covers a mark that touches a marker or ends a quotation.
+func TestCommaMarkBehindAMarkerOrQuotation(t *testing.T) {
+	for mark, overlap := range map[string]float64{"၊": 0.5, "․": 0.5, "။": 1} {
+		answer := "Members pay five euros [1]" + mark + " Children enter free today [2]."
+		citations := VerifyStreamCitations(answer, citationEvidence("Members pay five euros", "Children enter free today"))
+		require.Len(t, citations, 2)
+		require.InDelta(t, overlap, citations[1].Overlap, 0.001, mark)
+	}
+	for mark, ambiguous := range map[string]bool{"၊": false, "။": true} {
+		claims := citationClaims(`The sign says "open`+mark+`" Members enter free [1].`, nil, nil)
+		require.Len(t, claims, 1)
+		require.Equal(t, ambiguous, claims[0].ambiguous, mark)
+	}
+}

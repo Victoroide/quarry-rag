@@ -13,6 +13,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/citationsupport"
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 )
 
 // CitationVerifier assesses a bounded batch for the configured model version.
@@ -175,9 +176,9 @@ func citationClaims(answer string, citations []Citation, cleanup *citationCleanu
 				quotedEnd = following == '\n' || following == '\r'
 				quotedTerminal = false
 			}
-		case brackets == 0 && len(quotes) > 0 && unicode.Is(unicode.Sentence_Terminal, r):
+		case brackets == 0 && len(quotes) > 0 && textutil.IsSentenceTerminal(r):
 			quotedTerminal = true
-		case brackets == 0 && parentheses == 0 && unicode.Is(unicode.Sentence_Terminal, r):
+		case brackets == 0 && parentheses == 0 && textutil.IsSentenceTerminal(r):
 			boundary := true
 			if r == '.' {
 				var uncertain bool
@@ -383,7 +384,7 @@ func claimPeriod(text string, pos int, cited bool) (boundary, uncertain bool) {
 // an abbreviation ends the sentence before a capital letter.
 func sentenceEnd(text string, pos int) (end int, ok bool) {
 	mark, size := utf8.DecodeRuneInString(text[pos:])
-	if !unicode.Is(unicode.Sentence_Terminal, mark) {
+	if !textutil.IsSentenceTerminal(mark) {
 		return 0, false
 	}
 	before, _ := utf8.DecodeLastRuneInString(text[:pos])
