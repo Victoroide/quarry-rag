@@ -389,7 +389,7 @@ func TestSynthesisCitationsUseSentExcerptBody(t *testing.T) {
 		overlap            float64
 	}{
 		{"beyond response snippet", strings.Repeat("prefix ", 100) + "archives", "Archives [1].", false, 1},
-		{"discarded tail", strings.Repeat("prefix ", 2000) + "archives", "Archives [1].", true, 0},
+		{"discarded tail", strings.Repeat("prefix ", defaultSynthesisContextBudget) + "archives", "Archives [1].", true, 0},
 		{"sanitized body", "Archi\u200bves", "Archives [1].", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

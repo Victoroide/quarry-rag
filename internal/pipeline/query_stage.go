@@ -1078,6 +1078,7 @@ type SynthesisStage struct {
 	cfg               *config.Config
 	noEvidenceCatalog *NoEvidenceCatalog
 	citationVerifier  CitationVerifier
+	longPrompts       longPrompts
 }
 
 // NewSynthesisStage creates a SynthesisStage.
@@ -1094,7 +1095,7 @@ func NewSynthesisStageWithCatalog(amb *llm.Ambassador, cfg *config.Config, catal
 func (s *SynthesisStage) ID() StageID { return StageSynthesis }
 
 const (
-	defaultSynthesisContextBudget = 2400
+	defaultSynthesisContextBudget = config.DefaultSynthesisContextTokens
 	defaultRelativeScoreFloor     = 0.55
 	minPartialExcerptTokens       = 64
 	maxSynthesisExcerpts          = 100
@@ -2670,137 +2671,30 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 		return s.finishWithoutEvidence(synthesisCtx, qc)
 	}
 
-	var policy, llmProvider, guardrailID string
-	var budget int
-	maxOutput := answerSynthesisMaxOutput
-	var floor float64
-	var strict bool
-	var serviceTokens []string
-	if s.cfg != nil {
-		strict = s.cfg.SynthesisInputProfile != "" && qc.AnswerMode != domain.AnswerModeEvidence
-		budget = s.cfg.SynthesisContextTokens
-		maxOutput = max(maxOutput, s.cfg.SynthesisMaxOutputTokens)
-		floor = s.cfg.SynthesisRelativeScoreFloor
-		policy = s.cfg.SynthesisContextPolicy
-		llmProvider = s.cfg.LLMProvider
-		guardrailID = s.cfg.BedrockGuardrailID
-		serviceTokens = s.cfg.ServiceTokens
+	selection, err := s.newExcerptSelection(synthesisCtx, qc)
+	if err != nil {
+		return fmt.Errorf("synthesis_stage: %w", err)
 	}
-	// Diverse selection reads stored line boundaries as evidence, so the one
-	// lookup runs before selection and the other policies keep it after.
-	preserveLines := s.cfg != nil && s.cfg.PreserveSourceLineBoundaries
-	var lines []string
-	if preserveLines && policy == config.SynthesisContextPolicyDiverse {
-		if err := hydrateSourceLineBoundaries(synthesisCtx, qc, qc.RetrievedChunks); err != nil {
-			return fmt.Errorf("synthesis_stage: %w", err)
-		}
-		lines = buildLineViews(qc.RetrievedChunks)
+	if err = selection.fill(synthesisCtx, qc, qc.RetrievedChunks, selection.budget); err != nil {
+		return fmt.Errorf("synthesis_stage: %w", err)
 	}
-	chunks, truncated, trimErr := trimChunksForSynthesis(synthesisCtx, qc.RetrievedChunks, budget, floor, policy, lines)
-	if trimErr != nil {
-		return fmt.Errorf("synthesis_stage: %w", trimErr)
-	}
-	if len(chunks) == 0 {
+	if len(qc.Excerpts) == 0 {
 		qc.RetrievedChunks = nil
 		return s.finishWithoutEvidence(synthesisCtx, qc)
 	}
-	if preserveLines && policy != config.SynthesisContextPolicyDiverse {
-		if err := hydrateSourceLineBoundaries(synthesisCtx, qc, chunks); err != nil {
-			return fmt.Errorf("synthesis_stage: %w", err)
-		}
-	}
-	qc.ContextChunks = len(chunks)
-	qc.Truncated = truncated
-	qc.Excerpts = chunks
-	qc.CountMethod = ""
-	qc.ModelInputTokens = 0
 	if qc.AnswerMode == domain.AnswerModeEvidence {
 		qc.FinishReason = domain.FinishReasonEvidenceOnly
 		qc.FinalAnswer = ""
 		qc.TokenUsage = domain.TokenUsage{}
 		qc.ContentLanguage = ""
-		qc.ContextTokens = 0
-		for _, sc := range chunks {
-			qc.ContextTokens += llm.EstimateTokens(sc.Chunk.Text)
-		}
+		qc.ContextTokens = excerptTokens(qc.Excerpts)
 		if qc.Stream != nil {
 			return qc.Stream.start(synthesisCtx)
 		}
 		return synthesisCtx.Err()
 	}
 
-	var boundary string
-	switch {
-	case !strict:
-		boundary = newBoundary()
-	case llmProvider == "openai":
-		boundary = newCountingBoundary()
-	default:
-		boundary = bedrockCountingBoundary(serviceTokens, qc.OriginalQuery, chunks)
-	}
-	builder := synthesisPromptBuilder{
-		question: qc.OriginalQuery, includeCitations: qc.IncludeCitations,
-		boundary: boundary, guardrail: guardrailID != "",
-		maxTokens: maxOutput,
-	}
-	request, system, prompt := builder.build(chunks)
-
-	tokenEst := llm.EstimateTokens(prompt) + llm.EstimateTokens(system)
-	qc.ContextTokens = tokenEst
-
-	// SubQueries length > 1 is our cheap multi-need / aggregation
-	// signal (set by the decomposition heuristic). The hybrid router
-	// uses it to send aggregation queries to the stronger model.
-	multiNeed := len(qc.SubQueries) > 1
-	modelID, _ := llm.Route(s.cfg, llm.RoutingRequest{
-		TaskType:      llm.TaskSynthesis,
-		ContextTokens: tokenEst,
-		MultiNeed:     multiNeed,
-	})
-
-	request.Model = modelID
-
-	// Synthesis is free-form text — never JSON. Use the plain path so
-	// the ambassador's JSON-correction retry loop is bypassed even when
-	// SYNTHESIS_MODEL=primary routes us through Nova Micro.
-	if strict {
-		profile, err := s.ambassador.ResolveInputProfile(s.cfg, modelID)
-		if err != nil {
-			return fmt.Errorf("synthesis_stage: %w", translatePipelineCountError(err))
-		}
-		if transportErr := s.ambassador.ValidateSynthesisTransport(profile, qc.Stream != nil); transportErr != nil {
-			return fmt.Errorf("synthesis_stage: %w", translatePipelineCountError(transportErr))
-		}
-		reservedOutput, err := resolveReservedOutput(profile, maxOutput)
-		if err != nil {
-			return fmt.Errorf("synthesis_stage: %w", err)
-		}
-		inputBudget := profile.ContextWindow - reservedOutput
-		if inputBudget <= 0 {
-			return fmt.Errorf("synthesis_stage: %w: output reserve %d exceeds window %d", ErrSynthesisInputTooLarge, reservedOutput, profile.ContextWindow)
-		}
-		builder.modelID, builder.maxTokens = modelID, reservedOutput
-		if qc.Authorization != nil || qc.EvidenceVisibility != nil || qc.HostedVisibilityRefill || qc.RequireCitationScope {
-			builder.evidenceCheck = qc.checkStrictEvidence
-		}
-		outcome, err := budgetStrictSynthesisInput(synthesisCtx, s.ambassador, s.cfg, builder, profile, inputBudget, chunks, truncated)
-		if err != nil {
-			return fmt.Errorf("synthesis_stage: %w", err)
-		}
-		qc.Excerpts = outcome.chunks
-		qc.Truncated = outcome.truncated
-		qc.ContextChunks = len(outcome.chunks)
-		qc.ContextTokens = llm.EstimateTokens(outcome.prompt) + llm.EstimateTokens(outcome.system)
-		qc.CountMethod = string(outcome.count.Method)
-		qc.ModelInputTokens = outcome.count.InputTokens
-		request = outcome.request
-		synthesisCtx = builder.disclosureContext(synthesisCtx, outcome.chunks)
-		if err := domain.CheckEvidenceBeforeSend(synthesisCtx); err != nil {
-			return fmt.Errorf("synthesis_stage: %w", err)
-		}
-	}
-
-	result, err := s.converse(synthesisCtx, qc, request)
+	result, maxOutput, err := s.answer(synthesisCtx, qc, selection)
 	if err != nil {
 		return fmt.Errorf("synthesis_stage: %w", err)
 	}
@@ -2810,7 +2704,7 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 	}
 	qc.FinalAnswer = result.Text
 	if strings.TrimSpace(qc.FinalAnswer) == "" {
-		return emptySynthesis(result.StopReason, request.MaxTokens)
+		return emptySynthesis(result.StopReason, maxOutput)
 	}
 	if qc.IncludeCitations {
 		cancel()
@@ -2838,4 +2732,148 @@ func (s *SynthesisStage) Run(ctx context.Context, qc *QueryContext) error {
 
 	slog.DebugContext(ctx, "synthesis completed", "mode", qc.RetrievalMode, "chunks", len(qc.RetrievedChunks), "answer_bytes", len(qc.FinalAnswer))
 	return nil
+}
+
+// excerptSelection fills a prompt with excerpts. The zero value takes candidates in
+// their order.
+type excerptSelection struct {
+	budget        int
+	floor         float64
+	policy        string
+	preserveLines bool
+	lines         []string
+}
+
+func (s *SynthesisStage) newExcerptSelection(ctx context.Context, qc *QueryContext) (excerptSelection, error) {
+	if s.cfg == nil {
+		return excerptSelection{}, nil
+	}
+	selection := excerptSelection{
+		budget: s.cfg.SynthesisContextTokens, floor: s.cfg.SynthesisRelativeScoreFloor,
+		policy: s.cfg.SynthesisContextPolicy, preserveLines: s.cfg.PreserveSourceLineBoundaries,
+	}
+	// Diverse selection reads stored line boundaries as evidence, so the one
+	// lookup runs before selection and the other policies keep it after.
+	if selection.preserveLines && selection.policy == config.SynthesisContextPolicyDiverse {
+		if err := hydrateSourceLineBoundaries(ctx, qc, qc.RetrievedChunks); err != nil {
+			return excerptSelection{}, err
+		}
+		selection.lines = buildLineViews(qc.RetrievedChunks)
+	}
+	return selection, nil
+}
+
+// fill selects the excerpts of qc from candidates within budget. Without a usable
+// passage it selects none.
+func (e excerptSelection) fill(ctx context.Context, qc *QueryContext, candidates []domain.ScoredChunk, budget int) error {
+	chunks, truncated, err := trimChunksForSynthesis(ctx, candidates, budget, e.floor, e.policy, e.lines)
+	if err != nil || len(chunks) == 0 {
+		return err
+	}
+	if e.preserveLines && e.policy != config.SynthesisContextPolicyDiverse {
+		if err := hydrateSourceLineBoundaries(ctx, qc, chunks); err != nil {
+			return err
+		}
+	}
+	qc.ContextChunks = len(chunks)
+	qc.Truncated = truncated
+	qc.Excerpts = chunks
+	qc.CountMethod = ""
+	qc.ModelInputTokens = 0
+	return nil
+}
+
+func excerptTokens(excerpts []domain.ScoredChunk) (tokens int) {
+	for _, sc := range excerpts {
+		tokens += llm.EstimateTokens(sc.Chunk.Text)
+	}
+	return tokens
+}
+
+// composeRequest builds the prompt from the excerpts of qc and selects the model. A strict
+// input profile can leave fewer excerpts in qc. The returned context carries its
+// evidence check.
+func (s *SynthesisStage) composeRequest(ctx context.Context, qc *QueryContext) (context.Context, llm.Request, error) {
+	var llmProvider, guardrailID string
+	maxOutput := answerSynthesisMaxOutput
+	var strict bool
+	var serviceTokens []string
+	if s.cfg != nil {
+		strict = s.cfg.SynthesisInputProfile != ""
+		maxOutput = max(maxOutput, s.cfg.SynthesisMaxOutputTokens)
+		llmProvider = s.cfg.LLMProvider
+		guardrailID = s.cfg.BedrockGuardrailID
+		serviceTokens = s.cfg.ServiceTokens
+	}
+	var boundary string
+	switch {
+	case !strict:
+		boundary = newBoundary()
+	case llmProvider == "openai":
+		boundary = newCountingBoundary()
+	default:
+		boundary = bedrockCountingBoundary(serviceTokens, qc.OriginalQuery, qc.Excerpts)
+	}
+	builder := synthesisPromptBuilder{
+		question: qc.OriginalQuery, includeCitations: qc.IncludeCitations,
+		boundary: boundary, guardrail: guardrailID != "",
+		maxTokens: maxOutput,
+	}
+	request, system, prompt := builder.build(qc.Excerpts)
+
+	tokenEst := llm.EstimateTokens(prompt) + llm.EstimateTokens(system)
+	qc.ContextTokens = tokenEst
+
+	// SubQueries length > 1 is our cheap multi-need / aggregation
+	// signal (set by the decomposition heuristic). The hybrid router
+	// uses it to send aggregation queries to the stronger model.
+	multiNeed := len(qc.SubQueries) > 1
+	modelID, _ := llm.Route(s.cfg, llm.RoutingRequest{
+		TaskType:      llm.TaskSynthesis,
+		ContextTokens: tokenEst,
+		MultiNeed:     multiNeed,
+	})
+
+	request.Model = modelID
+
+	// Synthesis is free-form text — never JSON. Use the plain path so
+	// the ambassador's JSON-correction retry loop is bypassed even when
+	// SYNTHESIS_MODEL=primary routes us through Nova Micro.
+	if strict {
+		profile, err := s.ambassador.ResolveInputProfile(s.cfg, modelID)
+		if err != nil {
+			return ctx, llm.Request{}, translatePipelineCountError(err)
+		}
+		if transportErr := s.ambassador.ValidateSynthesisTransport(profile, qc.Stream != nil); transportErr != nil {
+			return ctx, llm.Request{}, translatePipelineCountError(transportErr)
+		}
+		reservedOutput, err := resolveReservedOutput(profile, maxOutput)
+		if err != nil {
+			return ctx, llm.Request{}, err
+		}
+		inputBudget := profile.ContextWindow - reservedOutput
+		if inputBudget <= 0 {
+			return ctx, llm.Request{}, fmt.Errorf("%w: output reserve %d exceeds window %d", ErrSynthesisInputTooLarge, reservedOutput, profile.ContextWindow)
+		}
+		builder.modelID, builder.maxTokens = modelID, reservedOutput
+		if qc.Authorization != nil || qc.EvidenceVisibility != nil || qc.HostedVisibilityRefill || qc.RequireCitationScope {
+			builder.evidenceCheck = qc.checkStrictEvidence
+		}
+		outcome, err := budgetStrictSynthesisInput(ctx, s.ambassador, s.cfg, builder, profile, inputBudget, qc.Excerpts, qc.Truncated)
+		if err != nil {
+			return ctx, llm.Request{}, err
+		}
+		qc.Excerpts = outcome.chunks
+		qc.Truncated = outcome.truncated
+		qc.ContextChunks = len(outcome.chunks)
+		qc.ContextTokens = llm.EstimateTokens(outcome.prompt) + llm.EstimateTokens(outcome.system)
+		qc.CountMethod = string(outcome.count.Method)
+		qc.ModelInputTokens = outcome.count.InputTokens
+		request = outcome.request
+		ctx = builder.disclosureContext(ctx, outcome.chunks)
+		if err := domain.CheckEvidenceBeforeSend(ctx); err != nil {
+			return ctx, llm.Request{}, err
+		}
+	}
+	return ctx, request, nil
 }

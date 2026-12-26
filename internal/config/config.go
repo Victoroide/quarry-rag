@@ -65,6 +65,14 @@ const (
 	PDFLayoutTextract = "textract"
 )
 
+const (
+	// DefaultSynthesisContextTokens is the default of SYNTHESIS_CONTEXT_TOKENS.
+	DefaultSynthesisContextTokens = 4000
+	// repeatSynthesisContextTokens leaves a prompt that a context window of 4,096
+	// tokens usually holds.
+	repeatSynthesisContextTokens = 2400
+)
+
 // Synthesis context policies control how retrieved chunks fill the synthesis budget.
 const (
 	SynthesisContextPolicyRanked  = "ranked"
@@ -165,6 +173,10 @@ type Config struct {
 
 	// SynthesisContextTokens bounds the estimated tokens in excerpt bodies.
 	SynthesisContextTokens int
+	// SynthesisContextRepeatTokens is the bound with which a query is tried once more
+	// when the model refuses the prompt as too long. Load sets it only while
+	// SYNTHESIS_CONTEXT_TOKENS is not set; 0 means that no query is repeated.
+	SynthesisContextRepeatTokens int
 	// SynthesisMaxOutputTokens bounds the output tokens of one answer, including
 	// the reasoning tokens of models that count them against the limit. 0, as in a
 	// Config built without Load, means 1024.
@@ -407,8 +419,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	var err error
-	if cfg.SynthesisContextTokens, err = envIntOrDefault("SYNTHESIS_CONTEXT_TOKENS", 2400); err != nil {
+	if cfg.SynthesisContextTokens, err = envIntOrDefault("SYNTHESIS_CONTEXT_TOKENS", DefaultSynthesisContextTokens); err != nil {
 		return nil, err
+	}
+	if os.Getenv("SYNTHESIS_CONTEXT_TOKENS") == "" {
+		cfg.SynthesisContextRepeatTokens = repeatSynthesisContextTokens
 	}
 	if cfg.SynthesisMaxOutputTokens, err = envIntOrDefault("SYNTHESIS_MAX_OUTPUT_TOKENS", 1024); err != nil {
 		return nil, err

@@ -58,7 +58,7 @@ func (r *streamRecorder) stream(ctx context.Context, model generatorFunc) error 
 	ambassador := &llm.Ambassador{}
 	ambassador.SetGenerator(model)
 	qc := &QueryContext{Stream: &QueryStream{Context: func(context.Context) error { return nil }, Delta: r.delta}}
-	_, err := (&SynthesisStage{ambassador: ambassador}).converse(ctx, qc, llm.Request{})
+	_, _, err := (&SynthesisStage{ambassador: ambassador}).converse(ctx, qc, llm.Request{}, false)
 	return err
 }
 
