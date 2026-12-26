@@ -92,15 +92,24 @@ type exporter struct {
 	out       io.Writer
 	// paths holds the files of the new list by the ID of their document.
 	paths map[string]string
+	// last holds the documents of the last list, with true for one that had a file.
+	last map[string]bool
+	// lifetimes holds every document of earlier runs with its incarnation.
+	lifetimes map[lifetime]bool
 	// noText is the refusal of the service to return text. It is the same for every document.
 	noText error
 
 	listed, copied, unchanged, waiting, failed, deleted int
 }
 
+// lifetime is one stored state of a document. Another installation gives a document a new
+// incarnation, also when an import stores it there under the same ID.
+type lifetime struct{ id, incarnation string }
+
 func runExport(ctx context.Context, args []string, env environment) (int, error) {
 	flags := flag.NewFlagSet("export", flag.ContinueOnError)
 	pinned := pinCollection(flags)
+	newSource := flags.Bool("new-source", false, "")
 	folder, err := parseArguments(flags, args)
 	if err != nil {
 		return exitFailed, err
@@ -124,8 +133,12 @@ func runExport(ctx context.Context, args []string, env environment) (int, error)
 	e := exporter{
 		caller: caller{api: api, pause: env.pause, notice: env.stderr}, root: root, collection: collection, out: env.stdout,
 		bucket: newBucketClient(timeout), known: map[string]listEntry{}, paths: map[string]string{},
+		last: map[string]bool{}, lifetimes: map[lifetime]bool{},
 	}
 	err = e.readKnown()
+	if err == nil && !*newSource {
+		err = e.checkSource(ctx)
+	}
 	if err != nil {
 		return exitFailed, err
 	}
@@ -184,6 +197,10 @@ func (e *exporter) readKnown() error {
 	found := false
 	for _, name := range []string{listName, journalName} {
 		header, err := readList(e.root, name, func(entry *listEntry) error {
+			e.remember(entry)
+			if name == listName {
+				e.last[entry.DocumentID] = entry.Path != ""
+			}
 			if entry.Path != "" {
 				entry.FileName, entry.Metadata = nil, nil
 				e.known[entry.DocumentID] = *entry
@@ -204,6 +221,11 @@ func (e *exporter) readKnown() error {
 		e.continues = err == nil && name == journalName
 	}
 	if found {
+		// After --new-source, the earlier source is known from the kept list.
+		_, _ = readList(e.root, oldListName, func(entry *listEntry) error {
+			e.remember(entry)
+			return nil
+		})
 		return nil
 	}
 	entries, err := fs.ReadDir(e.root.FS(), ".")
@@ -217,6 +239,40 @@ func (e *exporter) readKnown() error {
 		}
 	}
 	return nil
+}
+
+func (e *exporter) remember(entry *listEntry) {
+	if entry.Incarnation != "" {
+		e.lifetimes[lifetime{entry.DocumentID, entry.Incarnation}] = true
+	}
+}
+
+// checkSource stops before anything is changed when the service has documents, but none as
+// an earlier run saw it. Then the address is most likely that of another installation, for
+// example of the one that has just imported the copy.
+func (e *exporter) checkSource(ctx context.Context) error {
+	if len(e.lifetimes) == 0 {
+		return nil
+	}
+	errSame := errors.New("the service has a document of the copy")
+	there := 0
+	err := e.eachDocument(ctx, e.collection, func(d *client.DocumentIncarnationSummary) error {
+		there++
+		// Without an incarnation, nothing tells two installations apart.
+		if d.Incarnation == "" || e.lifetimes[lifetime{d.ID, d.Incarnation}] {
+			return errSame
+		}
+		return nil
+	})
+	if errors.Is(err, errSame) {
+		return nil
+	}
+	if err != nil || there == 0 {
+		return err // A run that finds no document has its own message.
+	}
+	return fmt.Errorf("nothing was changed: none of the documents in the collection %q is stored as this copy has it (%d looked at). "+
+		"QUARRY_URL probably names another installation than the one that was copied. Set the address of that one, name a new folder, "+
+		"or add --new-source if all documents were stored again", e.collection, there)
 }
 
 func (e *exporter) run(ctx context.Context) error {
@@ -278,7 +334,10 @@ func (e *exporter) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = e.root.Rename(nextListName, listName)
+	err = e.keepLastList()
+	if err == nil {
+		err = e.root.Rename(nextListName, listName)
+	}
 	if err == nil {
 		err = e.root.Remove(journalName)
 	}
@@ -286,6 +345,44 @@ func (e *exporter) run(ctx context.Context) error {
 		return err
 	}
 	return e.report()
+}
+
+// keepLastList copies the last list when the new one lacks a document of it, or the file of
+// one. Only a list has the true names, the types and the metadata. The last list stays in its
+// place until the new one replaces it, so a run that ends here loses nothing.
+func (e *exporter) keepLastList() error {
+	lacking := 0
+	for id, hadFile := range e.last {
+		if path, listed := e.paths[id]; !listed || hadFile && path == "" {
+			lacking++
+		}
+	}
+	if lacking == 0 {
+		return nil
+	}
+	last, err := e.root.Open(listName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = last.Close() }()
+	const temporary = oldListName + ".part"
+	kept, err := createFile(e.root, temporary)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(kept, last)
+	if err == nil {
+		err = kept.Sync()
+	}
+	err = errors.Join(err, kept.Close())
+	if err == nil {
+		err = e.root.Rename(temporary, oldListName)
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("keep the last list: %w", err), e.root.Remove(temporary))
+	}
+	_, err = fmt.Fprintf(e.out, "%-8s %s (the last list; %d of its documents are not in the new one or have no file there)\n", "kept", oldListName, lacking)
+	return err
 }
 
 // copyDocument writes the file and the line of one document. It returns an error
@@ -501,11 +598,11 @@ func writeOutcome(w io.Writer, what, name, id, why string) {
 	_, _ = fmt.Fprintf(w, "%-8s %s (%s; %s)\n", what, printable(name), printable(why), id)
 }
 
-// hasListed reports whether the list has a file, or its document without a new
-// file. The name alone does not tell: a system can ignore case or store another
+// hasListed reports whether a list with these paths has a file, or its document without a
+// new file. The name alone does not tell: a system can ignore case or store another
 // Unicode form.
-func (e *exporter) hasListed(name string) bool {
-	listed, ok := e.paths[name[:min(len(name), len(uuid.Nil.String()))]]
+func (e *exporter) hasListed(paths map[string]string, name string) bool {
+	listed, ok := paths[name[:min(len(name), len(uuid.Nil.String()))]]
 	if listed == "" || listed == filesName+"/"+name {
 		return ok
 	}
@@ -520,12 +617,27 @@ func (e *exporter) report() error {
 	if err != nil {
 		return err
 	}
+	kept := map[string]string{}
+	_, keptErr := readList(e.root, oldListName, func(entry *listEntry) error {
+		if entry.Path != "" {
+			kept[entry.DocumentID] = entry.Path
+		}
+		return nil
+	})
 	left := 0
 	for _, file := range files {
-		if name := filesName + "/" + file.Name(); !e.hasListed(file.Name()) {
-			left++
-			_, _ = fmt.Fprintf(e.out, "%-8s %s (not in the collection any more; delete it if you do not need it)\n", "left", printable(name))
+		if e.hasListed(e.paths, file.Name()) {
+			continue
 		}
+		left++
+		advice := "; delete it if you do not need it"
+		switch {
+		case e.hasListed(kept, file.Name()):
+			advice = "; " + oldListName + " still names it"
+		case keptErr != nil && !errors.Is(keptErr, fs.ErrNotExist):
+			advice = "; " + oldListName + " cannot be read, so it may still name it"
+		}
+		_, _ = fmt.Fprintf(e.out, "%-8s %s (not in the collection any more%s)\n", "left", printable(filesName+"/"+file.Name()), advice)
 	}
 	_, err = fmt.Fprintf(e.out, "Collection %s: %d copied, %d unchanged, %d waiting, %d errors, %d deleted meanwhile, %d files left over.\n",
 		printable(e.collection), e.copied, e.unchanged, e.waiting, e.failed, e.deleted, left)

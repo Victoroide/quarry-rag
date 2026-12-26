@@ -27,10 +27,12 @@ const (
 	journalName = listName + ".part"
 	// nextListName is the list that a run writes and that takes the place of the last one.
 	nextListName = listName + ".new"
-	listVersion  = 1
-	filesName    = "files"
-	kindFile     = "file"
-	kindText     = "text"
+	// oldListName is the last list that had documents which a newer one lacks.
+	oldListName = listName + ".old"
+	listVersion = 1
+	filesName   = "files"
+	kindFile    = "file"
+	kindText    = "text"
 	// These are file types that the service reports.
 	typeOfTables    = "csv"
 	typeOfText      = "text"

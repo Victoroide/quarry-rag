@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -156,7 +157,7 @@ func TestExportAndImportKeepEveryDocument(t *testing.T) {
 	from.requests = nil
 	got = from.run(t, "export", "--collection", "handbook", dir)
 	require.Equal(t, result{exitInStep, "Collection handbook: 0 copied, 18 unchanged, 0 waiting, 0 errors, 0 deleted meanwhile, 0 files left over.\n", ""}, got)
-	require.Equal(t, []string{"GET /documents"}, from.requests, "a second export downloads nothing")
+	require.Equal(t, []string{"GET /documents", "GET /documents"}, from.requests, "a second export checks the source, lists it and downloads nothing")
 	require.Equal(t, first, snapshot(t, dir))
 
 	var to service
@@ -332,11 +333,12 @@ func TestExportNamesNoFileOfTheListAsLeft(t *testing.T) {
 	for old, name := range map[string]string{"Plan.pdf": "plan.pdf", "Caf\u00e9.md": "Cafe\u0301.md"} {
 		from := newArchive(t)
 		id := from.put(1, old, "old", map[string]any{})
+		from.put(2, "same.md", "same", map[string]any{})
 		dir := t.TempDir()
 		require.Equal(t, exitInStep, from.run(t, "export", "--collection", "handbook", dir).code)
 		from.documents[0]["incarnation"], from.documents[0]["file_name"], from.documents[0]["text"] = uuid.NewString(), name, "new"
 		got := from.run(t, "export", "--collection", "handbook", dir)
-		require.Contains(t, got.stdout, "1 copied, 0 unchanged")
+		require.Contains(t, got.stdout, "1 copied, 1 unchanged")
 		if strings.HasPrefix(got.stdout, "left ") {
 			require.NoError(t, os.Remove(filepath.Join(dir, "files", id+"-"+old)))
 		}
@@ -352,13 +354,102 @@ func TestExportNamesNoFileOfTheListAsLeft(t *testing.T) {
 func TestExportNamesNoOldFileOfAListedDocumentAsLeft(t *testing.T) {
 	a := newArchive(t)
 	id := a.put(1, "a.md", "old", nil)
+	a.put(2, "same.md", "same", nil)
 	dir := t.TempDir()
 	require.Equal(t, exitInStep, a.run(t, "export", "--collection", "handbook", dir).code)
 	a.documents[0]["incarnation"], a.documents[0]["status"] = uuid.NewString(), statusFailed
 	got := a.run(t, "export", "--collection", "handbook", dir)
 	require.Equal(t, exitDifferent, got.code)
 	require.NotContains(t, got.stdout, "delete it")
+	require.Contains(t, got.stdout, "kept     quarry-export.jsonl.old (the last list; 1 of its documents")
 	require.Equal(t, "old", snapshot(t, dir)["files/"+id+"-a.md"])
+}
+
+// TestExportFromAnotherInstallation repeats an export after a part of the copy was imported,
+// with the address of the target. That installation has the same collection and IDs.
+func TestExportFromAnotherInstallation(t *testing.T) {
+	from, to := newArchive(t), newArchive(t)
+	ids := make([]string, 3)
+	for i, name := range []string{"a.md", "b.md", "c.md"} {
+		ids[i] = from.put(i+1, name, name, map[string]any{"n": i})
+	}
+	to.put(1, "a.md", "a.md", map[string]any{"n": 0})
+	dir := t.TempDir()
+	export := func(a *archive, options ...string) result {
+		return a.run(t, append(append([]string{"export", "--collection", "handbook"}, options...), dir)...)
+	}
+	require.Equal(t, exitInStep, export(from).code)
+	want := snapshot(t, dir)
+
+	got := export(to)
+	require.Equal(t, exitFailed, got.code)
+	require.Empty(t, got.stdout)
+	require.Contains(t, got.stderr, "nothing was changed: none of the documents in the collection \"handbook\" is stored as this copy has it (1 looked at)")
+	require.Contains(t, got.stderr, "--new-source")
+	require.Equal(t, want, snapshot(t, dir))
+
+	got = export(to, "--new-source")
+	require.Equal(t, exitInStep, got.code, got.stderr)
+	require.Equal(t, "kept     quarry-export.jsonl.old (the last list; 2 of its documents are not in the new one or have no file there)\n"+
+		"left     files/"+ids[1]+"-b.md (not in the collection any more; quarry-export.jsonl.old still names it)\n"+
+		"left     files/"+ids[2]+"-c.md (not in the collection any more; quarry-export.jsonl.old still names it)\n"+
+		"Collection handbook: 1 copied, 0 unchanged, 0 waiting, 0 errors, 0 deleted meanwhile, 2 files left over.\n", got.stdout)
+	require.Equal(t, want[listName], snapshot(t, dir)[oldListName])
+	require.NotContains(t, export(to).stdout, "delete it", "a later run that lacks nothing leaves the kept list and its files")
+	require.Equal(t, want[listName], snapshot(t, dir)[oldListName])
+
+	// Without its list, nobody knows what the files are.
+	damaged := want[listName][:len(want[listName])-20]
+	writeFile(t, dir, oldListName, damaged)
+	got = export(to)
+	require.Contains(t, got.stdout, "quarry-export.jsonl.old cannot be read, so it may still name it")
+	require.NotContains(t, got.stdout, "delete it")
+	writeFile(t, dir, oldListName, want[listName])
+
+	// The first source is known from the kept list.
+	got = export(from)
+	require.Equal(t, exitInStep, got.code, got.stderr)
+	require.Equal(t, want[listName], snapshot(t, dir)[listName])
+}
+
+// TestExportGoesOnWithoutIncarnations reads a list that names none, as an old service gave it.
+func TestExportGoesOnWithoutIncarnations(t *testing.T) {
+	a := newArchive(t)
+	a.put(1, "a.md", "text", nil)
+	dir := t.TempDir()
+	require.Equal(t, exitInStep, a.run(t, "export", "--collection", "handbook", dir).code)
+	writeFile(t, dir, listName, regexp.MustCompile(`"incarnation":"[^"]*",`).ReplaceAllString(snapshot(t, dir)[listName], ""))
+	got := a.run(t, "export", "--collection", "handbook", dir)
+	require.Equal(t, exitInStep, got.code, got.stderr)
+	require.Contains(t, got.stdout, "1 copied, 0 unchanged")
+}
+
+// TestExportThatStopsKeepsTheLastList ends a run that lacks a document after every possible
+// number of looks at the context.
+func TestExportThatStopsKeepsTheLastList(t *testing.T) {
+	a := newArchive(t)
+	for i := range 3 {
+		a.put(i+1, "a.md", fmt.Sprintf("text %d", i), nil)
+	}
+	first := t.TempDir()
+	require.Equal(t, exitInStep, a.run(t, "export", "--collection", "handbook", first).code)
+	want := snapshot(t, first)
+	a.documents = a.documents[1:]
+	a.documents[0]["incarnation"] = uuid.NewString()
+	for looks := 1; ; looks++ {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, filesName), 0o700))
+		for name, text := range want {
+			writeFile(t, dir, name, text)
+		}
+		got := a.runWith(endAfter(t.Context(), looks), t, testToken, "export", "--collection", "handbook", dir)
+		if got.code == exitInStep {
+			require.Equal(t, want[listName], snapshot(t, dir)[oldListName])
+			require.Greater(t, looks, 3, "the run was stopped at several places")
+			return
+		}
+		require.Equal(t, want[listName], snapshot(t, dir)[listName])
+	}
 }
 
 func TestExportThatFindsNothingKeepsTheCopy(t *testing.T) {
