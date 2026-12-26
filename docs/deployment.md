@@ -95,7 +95,7 @@ docker run -d \
   quarry-rag:local
 ```
 
-Compose runs the application container alone against a database and services that you provide: copy `.env.example` to `.env`, set the required variables from the [prerequisite matrix](#required-external-services) and a [service token](configuration.md#environment-variables), and run `docker compose up --build -d`. The container publishes the port that `SERVER_PORT` names, 8081 when it is empty.
+Compose runs the application container alone against a database and services that you provide: copy `.env.example` to `.env` if you have no `.env` yet, set the required variables from the [prerequisite matrix](#required-external-services) and a [service token](configuration.md#environment-variables), and run `docker compose up --build -d`. The container publishes the port that `SERVER_PORT` names, 8081 when it is empty.
 
 By default Docker kills a container ten seconds after `docker stop`, which can interrupt a job. `--stop-timeout 75` and the `stop_grace_period: 75s` of both Compose files give the [shutdown](#graceful-shutdown) its time with the default drain delay, plus 10 seconds of room. Raise them by the same amount when you raise `SHUTDOWN_DRAIN_DELAY`.
 
@@ -145,7 +145,7 @@ Settings come from `.env.local`, passed with `--env-file`. The stack passes ever
 The project name is `quarry-local` in every directory. The stack therefore shares no container, image or volume with `docker-compose.yml`, but two directories share one stack unless one has [a name of its own](#run-a-second-stack).
 
 - `QUARRY_POSTGRES_PASSWORD` and `QUARRY_SERVICE_TOKEN` are required. The stack refuses to start when either is missing or empty.
-- `QUARRY_FAKE_MODE` defaults to `true`, which is [offline mode](development.md#start-in-offline-mode). The README sets it to `false`.
+- `QUARRY_FAKE_MODE` defaults to `true`, which is [offline mode](development.md#start-in-offline-mode). The README sets it to `false`. Keep that line in a stack with documents: offline mode finds none of them, and it completes waiting uploads without storing their vectors.
 - `QUARRY_IMAGE` is empty by default, which builds the checkout; that is for developers. The README sets it to a published image, which compiles nothing; see [Run a published image](#run-a-published-image).
 - `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither. `QUARRY_LLM_PROVIDER` and `QUARRY_EMBEDDING_PROVIDER` name another provider.
 - `QUARRY_OPENAI_BASE_URL` defaults to port 11434 on the host, and `QUARRY_OPENAI_API_KEY` is empty by default.
@@ -166,10 +166,10 @@ When the service does not become healthy, `up --wait` prints only that the conta
 
 The [README](../README.md#get-the-files) prints the Compose file from the image and names the image in `.env.local` as `QUARRY_IMAGE`. Compose pulls an image that is not on the machine, so the first start downloads 36 MB and compiles nothing. Check the tag: where a checkout is present, Compose builds the source under that name when the pull fails, and in an empty directory the start fails because no `Dockerfile` is there.
 
-The image holds three files under `/usr/share/quarry-rag`: `docker-compose.local.yml` and, for [Tika](#tika-in-the-local-stack), `docker-compose.tika.yml` and `docker-compose.tika.json`. The check of the image compares them with the repository. No file needs another one beside it except the Tika file, which reads the JSON file. Print the two for Tika the same way, with `image` as in the README:
+The image holds three files under `/usr/share/quarry-rag`: `docker-compose.local.yml` and, for [Tika](#tika-in-the-local-stack), `docker-compose.tika.yml` and `docker-compose.tika.json`. The check of the image compares them with the repository. No file needs another one beside it except the Tika file, which reads the JSON file. Print the two for Tika the same way, with `image` as in the README. This replaces both files, so first keep a copy of your own [languages and limits](#limits-and-languages-of-tika). If the image cannot be read, they stay as they are:
 
 ```sh
-for file in docker-compose.tika.yml docker-compose.tika.json; do docker run --rm --entrypoint cat "$image" "/usr/share/quarry-rag/$file" > "$file"; done
+for file in docker-compose.tika.yml docker-compose.tika.json; do docker run --rm --entrypoint cat "$image" "/usr/share/quarry-rag/$file" > "$file.new" && mv "$file.new" "$file"; done
 ```
 
 Name a version, not `latest`. The `latest` tag moves to each new release, so the file that you took from it once would no longer fit a later pull. The image runs as user `10001:10001` and mounts nothing from a checkout. To upgrade, name the new version and take the files again ([Upgrade the local stack](#upgrade-the-local-stack)).
@@ -236,7 +236,7 @@ Run the commands in the directory that holds the `.env.local` of the stack. If t
 
 5. Run [`server check`](#check-the-setup). No line may say `FAILED`. After a restore, also [check the local stack](backup-restore.md#check-a-local-stack).
 
-To go back, name the previous version and repeat steps 3 and 4. The images up to 0.20.0 hold no Compose file: for those keep the newer file, change only `QUARRY_IMAGE` in `.env.local`, and repeat step 4. The database keeps the schema of the newer release, and an older release starts on it ([What stays the same](#what-stays-the-same)). If the changelog entry says that the older release cannot work with the new schema, [restore the backup into a new stack](backup-restore.md#restore-into-a-new-local-stack).
+To go back, first check the points of [Going back](#going-back). Then name the previous version and repeat steps 3 and 4. The images up to 0.20.0 hold no Compose file: for those keep the newer file, change only `QUARRY_IMAGE` in `.env.local`, and repeat step 4. The database keeps the schema of the newer release, and an older release starts on it ([What stays the same](#what-stays-the-same)). If the changelog entry says that the older release cannot work with the new schema, [restore the backup into a new stack](backup-restore.md#restore-into-a-new-local-stack).
 
 A stack that was started from a checkout can change to the image: do steps 1 and 2 in the checkout, copy `.env.local` into an empty directory and go on there with step 3. The volumes belong to the project `quarry-local`, so the documents stay.
 
@@ -481,7 +481,7 @@ After a restart with the correct address, the documents continue without a new u
 
 To stop the stack and keep the documents and the models, run `docker compose -f docker-compose.local.yml --env-file .env.local --profile models down`. To keep a copy of documents that you delete, [make a backup](backup-restore.md#back-up-the-local-stack) first.
 
-**Warning:** The first command below deletes the database volume, every document in it, the downloaded models and the image the stack built. It deletes them for the stack that `.env.local` names, also if it was started from another directory.
+**Warning:** The first command below deletes the database volume, every document in it, the downloaded models and the image the stack built. It deletes them for the stack that `.env.local` names, also if it was started from another directory. For a stack that you started with `-p`, such as a [restored copy](backup-restore.md#restore-into-a-new-local-stack), add the same `-p` to every command here, and keep `.env.local` while another stack uses it.
 
 The PostgreSQL image stays, because the tests of this repository use it. Docker keeps the Ollama image too, so the second command removes it and frees 8.6 GB. Skip that command if you did not use the models in the stack, or if you use this Ollama image for something else. It removes only the version that the Compose file names; `docker image ls ollama/ollama` shows older ones.
 
@@ -641,6 +641,7 @@ Stop clients from sending options that the older release does not know. Then fol
 - **Other settings of 0.5.0**: without `SERVER_HOST` the server is open on every interface ([Container Image](#container-image)). Without `RERANK_BASE_URL` results keep the retrieval order.
 - **PDFs that wait for OCR**: complete or delete them before you start a release up to 0.5.0 without OCR.
 - **Scans that wait for Tika**: complete or delete them before you start an older release with Textract. An older release refuses `OCR_PROVIDER=tika`; with `none` it leaves these scans in the queue. It does not remove files that no document took, so wait until `waiting_scans` is empty.
+- **Files of a newer type that wait**: let the queue run empty before you start a release that does not read them. It fails a picture of a page, and the service then deletes the waiting file, its only copy without `S3_BUCKET`. It cuts the text of workbooks, messages and OpenDocument files by the rules of plain text.
 - **Activated checkpointed deletion**: it stays active. Every release since 0.3.0 respects it and answers a bare `DELETE` of a live document with `428`; see [Rollback after activation](#rollback-after-activation). Going back was not tested on an activated database.
 - **Switched index**: the older release starts only with the `VECTOR_GENERATION`, embedding settings and, with Pinecone, `PINECONE_INDEX_NAME` of the index in use. The old index lacks everything written since the switch; to use it again, [reindex back](#changing-models-or-vector-stores).
 - **Changed chunk, OCR or Word settings**: with a recorded vector profile, releases before 0.10.0 start only with the values that it names, also for `EMBEDDING_INPUT_PROFILE`. This query prints them in the [profile format](development.md#text-settings). Documents that were cut with other values stay usable.
@@ -817,7 +818,7 @@ Set `DATABASE_URL` to a PostgreSQL 14 or later database. It stores document reco
 
 Metadata statements, the writer gate and vector state resolve through the login's `search_path`. A login that can create objects ahead of the metadata schema could place a counterfeit gate, state table and document view there, letting writer admission follow that schema while a freeze runs against the real corpus.
 
-Set [`DATABASE_SCHEMA`](configuration.md#environment-variables) to the metadata schema name so every pooled and dedicated connection puts it first while keeping the rest of the login's search path. Connections are refused if the schema is missing or the login lacks `USAGE`, and startup and maintenance commands refuse a schema without a migrated corpus.
+Set [`DATABASE_SCHEMA`](configuration.md#environment-variables) to the metadata schema name so every pooled and dedicated connection puts it first while keeping the rest of the login's search path. Connections are refused if the schema is missing or the login lacks `USAGE`. A server start [creates an empty store](configuration.md#storage-vectors-and-visibility) in a schema that has none.
 
 With `DATABASE_SCHEMA` set, the gate, vector state, writer journal, corpus mode, drain, freeze, thaw, verification and activation statements are schema-qualified. Admission, freeze, thaw and reindex generation operations refuse if `vector_writer_state()` or `vector_state` resolves elsewhere. Create the schema beforehand and grant `USAGE` and `CREATE` to the migrating login used by server startup, cleanup or `grant-catalog -migrate`. One database can host multiple migrated corpora via distinct `DATABASE_SCHEMA` values.
 
@@ -868,6 +869,7 @@ In staging, rehearse provider-free mixed-version rollout and primary loss before
 
 - **Configuration**: Set `PINECONE_API_KEY` and `PINECONE_INDEX_NAME`. Chunks are upserted only into the default namespace (`""`, mapped and displayed as `__default__`) with `doc_id` metadata; legacy per-document namespaces are removed on document deletion. SDK namespace operations share one connection closed only at client shutdown.
 - **API versions**: The v5 Go SDK uses `2025-10`. With `INDEX_VISIBILITY_MODE=lsn`, ingestion upserts, visibility probes, guarded deletes ([Attempt evidence](#attempt-evidence)) and watermark queries ([settlement](#settle-released-operations)) use the `2026-07` HTTP data plane. Both pin the unique index host and ingest into `__default__`.
+- **One index for each database**: Give every installation, and every `DATABASE_SCHEMA`, an index of its own. `make reconcile` with `-apply` deletes all vectors that its database does not know, so in a shared index it deletes those of the other installation.
 - **Startup requirements**: Startup fails unless the index is ready, uses metric `cosine` and matches [`EMBEDDING_DIMENSIONS`](configuration.md#environment-variables).
 - **Request limits**: Upserts send at most [`PINECONE_UPSERT_BATCH_SIZE`](configuration.md#environment-variables) records per batch and 1.5 MiB (estimated for SDK, serialized size for HTTP). [`PINECONE_TIMEOUT`](configuration.md#environment-variables) bounds each attempt; each tracked worker mutation shares one RPC deadline for its durable claim and transport attempt. Explicit auth/permission rejections are definite outcomes.
 - **Retries**: Untracked writes and deletes try up to [`PINECONE_MAX_ATTEMPTS`](configuration.md#environment-variables) times, and queries up to three, with full-jitter exponential backoff from 200 ms to 5 seconds, stopping on parent cancellation.
@@ -1549,7 +1551,7 @@ The file limits what the server can reach and use:
 
 - **Time**: 20 pages took 52 seconds with two processors, and no file of the trial needed more than 1.27 GB of memory. A single page has 2 minutes. For longer scans raise `INGEST_JOB_TIMEOUT` too.
 - **Languages**: `language` names English, German and Spanish. The image also has French (`fra`), Italian (`ita`) and Japanese (`jpn`). Each document is read with all named languages.
-- **After a change**: run the command of step 1 with `up -d --force-recreate tika`. A stored document keeps its text; to read it again, delete it and upload the file again.
+- **After a change**: run the command of step 1 with `up -d --force-recreate tika`. A stored document keeps its text. To read it again, upload the file with a new `document_id`, and delete the old document when the new one is `completed`.
 - **Updates**: keep Tika up to date, because it reads files from others. Two critical faults in its PDF reader became known in 2025. Replace the tag and the digest of the image, and repeat steps 1 to 3. Quarry was tried with Tika 4.3.0 only.
 
 #### Pictures of pages
@@ -1760,7 +1762,9 @@ Use synchronous replication and fence the former primary so failover preserves a
 
 For PostgreSQL, [scoped metadata backfill](development.md#scoped-metadata-backfill) can finish verification during a freeze; resume after thaw to publish quarantined documents.
 
-For Pinecone, run `make reconcile` during a maintenance window to inspect orphaned vectors and legacy document namespaces. Configure the same PostgreSQL database and Pinecone index as the deployment, apply the ingestion job migrations, and pause ingestion and other index writers until reconciliation finishes. Always inspect a dry run before applying deletions:
+For Pinecone, run `make reconcile` during a maintenance window to inspect orphaned vectors and legacy document namespaces. Configure the same PostgreSQL database and Pinecone index as the deployment, apply the ingestion job migrations, and pause ingestion and other index writers until reconciliation finishes. Always inspect a dry run before applying deletions.
+
+**Warning:** `-apply` deletes every vector whose document this database does not have. If `orphan_vectors` in the dry run is close to the size of the index, stop: `DATABASE_URL` or `DATABASE_SCHEMA` names the wrong database, or another installation uses the same index.
 
 ```sh
 make reconcile ARGS="-limit=10000 -page=100"
@@ -1929,6 +1933,8 @@ In `AUTHZ_MODE=grants`, Quarry enforces delegated subject credentials and tenant
 ### Grants cutover
 
 **Warning:** A mixed rollout is unsafe while any older build (including builds that only read the migration 029 marker) can write; close mutating ingress and fence every older executable via network policy and separate PostgreSQL logins before cutover.
+
+**Warning:** After the switch, nobody finds or sees a stored document until it is [assigned to an owner and verified](grant-catalog.md#assign-historical-documents). The preview does not count these documents, and no command switches back to service mode. Make a [backup](backup-restore.md) and prepare the assignments first.
 
 Before enabling grants, apply metadata migrations, complete the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role), and deploy receipt-capable replicas taking the corpus writer lock. Drain in-flight requests, workers and provider work (which may already be in flight when publication is fenced) per the [checkpointed deletion upgrade order](#upgrade-order), and complete any required reindex under [Changing Models or Vector Stores](#changing-models-or-vector-stores) before you permit the new replicas to write. A PostgreSQL reindex target for a corpus with incarnation-tagged vectors needs a build that can stage and delete those records.
 
