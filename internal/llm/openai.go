@@ -20,6 +20,7 @@ type OpenAIClient struct {
 	model           string
 	sampling        string
 	tokenLimitField string
+	windows         contextWindows
 }
 
 // NewOpenAIClient creates a chat client from explicit provider configuration.

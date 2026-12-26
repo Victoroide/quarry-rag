@@ -180,6 +180,16 @@ func TestStrictSynthesisProviderStartupValidation(t *testing.T) {
 
 }
 
+func TestSynthesisProviderAsksForTheContextWindow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"chat","max_model_len":4096}]}`)
+	}))
+	defer server.Close()
+	amb, err := newSynthesisProvider(t.Context(), &config.Config{LLMProvider: "openai", OpenAIBaseURL: server.URL + "/v1", OpenAIChatModel: "chat"})
+	require.NoError(t, err)
+	require.Equal(t, 4096, amb.ContextWindow(t.Context(), "chat", false))
+}
+
 func TestStrictSynthesisRejectsNovaProAtStartup(t *testing.T) {
 	cfg := &config.Config{
 		LLMProvider: "bedrock", AWSRegion: "us-east-1",
