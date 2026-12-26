@@ -59,12 +59,13 @@ Documents that do not come from the folder are counted in the output and never c
 | `doc_type` | Document type of every file. After a change, every file is uploaded again |
 | `metadata` | [Metadata](#metadata) of every file. It cannot have the names `doc_type`, `source_file` and `folder_sync` |
 | `text_encoding` | Optional. `windows-1252` is the encoding of all `.txt`, `.md`, `.markdown`, `.csv` and `.tsv` files that are not valid UTF-8 |
+| `leave_out` | Optional. Up to 100 [patterns](#leave-files-out) for files and folders that are not synchronized |
 
-**Files that are not UTF-8** are refused by the service unless `text_encoding` names their encoding. A file that is valid UTF-8 is always read as UTF-8. The program cannot see whether the name is right, so look at one of the documents. `plan` and `apply` count the files that are not UTF-8. The setting acts on uploads: a stored document stays as it is when you change it, until its file changes. A program from before this setting refuses a settings file that has it.
+**Files that are not UTF-8** are refused by the service unless `text_encoding` names their encoding. A file that is valid UTF-8 is always read as UTF-8. The program cannot see whether the name is right, so look at one of the documents. `plan` and `apply` count the files that are not UTF-8. The setting acts on uploads: a stored document stays as it is when you change it, until its file changes. A program from before `text_encoding` or `leave_out` refuses a settings file that has it, and changes nothing.
 
 The file holds no secret and can be committed with the folder. It also shows that the folder is there: without it, for example because a disk is not mounted, `plan` and `apply` stop before they change anything.
 
-If the file is lost, `init` refuses the collection and prints the values to repeat it with `--folder` and `--doc-type`. Add the metadata again before the next `apply`, which otherwise removes it from the documents. A new identity in another collection would store every file a second time.
+If the file is lost, `init` refuses the collection and prints the values to repeat it with `--folder` and `--doc-type`. Add the metadata and `leave_out` again before the next `apply`. Without the metadata it removes it from the documents, and without `leave_out` it sends the files again that you left out. A new identity in another collection would store every file a second time.
 
 ## Metadata
 
@@ -128,6 +129,37 @@ These are errors for one file, and the others are still processed:
 
 Upper and lower case differ: `a.md` and `A.md` are two files.
 
+## Leave Files Out
+
+A file that the service refuses is an error in every run, so a scheduled `apply` ends with 1 and a new error is easy to miss. `leave_out` names files and folders that are not synchronized:
+
+```json
+"leave_out": ["prices/broken.xlsx", "old", "*-draft.docx"]
+```
+
+A pattern without `/` fits the name of a file or folder at every level. One with `/` fits the path from the top of the folder. `*`, `?` and `[a-z]` work inside a name, and `*` does not go over a `/`. Upper and lower case differ, as everywhere in the program. A name with accents fits in both of its Unicode forms, whichever one the settings file or the disk has.
+
+| Pattern | Leaves out |
+|---|---|
+| `old` | Every file and folder named `old`, at every level |
+| `/old`, `./old` | The file or folder `old` at the top of the folder only |
+| `a/**` | What is in the folder `a` at the top, with everything below it. `a` itself stays |
+| `prices/*.xlsx` | The workbooks directly in `prices` at the top |
+| `old/` | Nothing: the program refuses it. Write `old`, or `/old` for the top |
+
+A folder that fits is not entered. So a folder that cannot be read, or is very large, can be left out.
+
+These patterns end `plan` and `apply` with 2 before any request, and the message names the pattern. Nothing is ignored in silence:
+
+- An empty pattern, a pattern that ends with `/`, or one that has an empty part (`a//b`) or a part `.` or `..`. Only a leading `./` is allowed.
+- `**` anywhere but as the last part after a folder. `**/old` is not needed, because `old` already fits at every level.
+- A pattern that is malformed, such as `[a`, or has a backslash that does not escape one of `*?[]\`. Separate folders with `/`.
+- More than 100 patterns, or a pattern longer than a path can be.
+
+`plan` and `apply` list what is left out, and count it. With `--json`, `left_out` has the `path` and the `pattern` of each entry, and `folder` is true for a folder that was not entered. A pattern that fits nothing is named in the output, because it can be a typing error, and `--json` has it in `unmatched_patterns`. It does not change the exit status. A pattern also fits files that are skipped anyway, such as hidden ones, and then names them.
+
+**A pattern alone never deletes a document.** A file that is left out counts as removed, also when it is still there. Its document is listed as `keep`, with the pattern, and stays until `--delete-up-to` allows its deletion, together with the other [removed files](#removed-files). This holds for a document that is still in processing or has failed too. Add the pattern, run `plan`, and then run `apply --delete-up-to N` with the number that the output names. A scheduled run that already has the option deletes such documents within its number.
+
 ## What `apply` Does
 
 1. It uploads new, changed and moved files, one after the other. Each file is one document, also when two files have the same content.
@@ -152,7 +184,7 @@ quarry-folder apply --delete-up-to 3 ./handbook
 - **More than N**: If more than N documents would be deleted, none is. A scheduled run with a small number then reports a missing disk each time and does not delete N more documents in every run.
 - **Read errors**: If any part of the folder cannot be read, or a name is not valid UTF-8 or too long, none is deleted.
 - **Changes during the run**: If a file disappears while the program runs, none is deleted. If one comes back before its document is deleted, the document stays. The next run decides.
-- **Files that are still there** keep their documents, also when they do not count any more, for example after a folder was replaced by a link.
+- **Files that are still there** keep their documents, also when they do not count any more, for example after a folder was replaced by a link. A [file that `leave_out` names](#leave-files-out) is the exception: it counts as removed.
 
 Old versions and moved files need no permission and do not count, because their present content is in the collection. This is also true for one of two files with the same content: when it is removed, the content stays in the collection under the path of the other. `plan --delete-up-to N` shows what `apply` with the same number would delete.
 
@@ -171,8 +203,9 @@ Each line names one action, the path and the details. The last line has the coun
 | `delete` | An old version, the earlier path of a moved file, or a removed file |
 | `keep` | A document without a file that counts. It stays |
 | `error` | What went wrong with this file |
+| `left out` | A file or folder that a [pattern](#leave-files-out) names. It is not an action and has no effect on the exit status |
 
-`plan` lists what is to be done, and `apply` what was done and what is left. With `--json`, both print one object with `folder`, `collection`, `counts`, `foreign_documents`, `not_utf8`, `text_encoding` and `actions`. `error` is there too when `apply` ended early, with the reason. With exit status 2 there is no object. Messages about waiting go to the error output.
+`plan` lists what is to be done, and `apply` what was done and what is left. With `--json`, both print one object with `folder`, `collection`, `counts`, `foreign_documents`, `not_utf8`, `text_encoding`, `actions`, and, when there is something to list, `left_out` and `unmatched_patterns`. `counts` has `left_out` too. `error` is there too when `apply` ended early, with the reason. With exit status 2 there is no object. Messages about waiting go to the error output.
 
 | Exit status | Meaning |
 |---|---|
