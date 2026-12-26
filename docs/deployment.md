@@ -140,7 +140,9 @@ The server reads `AUTHZ_JWKS_FILE` again while it runs and refuses it when group
 
 [docker-compose.local.yml](../docker-compose.local.yml) runs the service with a digest-pinned PostgreSQL and pgvector image. The [README](../README.md#quick-start) takes it from the image and starts it. The image of every release holds the file of its own version.
 
-Settings come from `.env.local`, passed with `--env-file`. The stack passes every setting of [Configuration](configuration.md#environment-variables) under its name with the prefix `QUARRY_`: `QUARRY_QUERY_TIMEOUT` sets `QUERY_TIMEOUT`. `QUARRY_FAKE_MODE` is the one shorter name; it sets `GO_RAG_FAKE_MODE`. A name that does not match a setting, or has no prefix, is ignored. Variables exported in the shell for other tools therefore cannot change the stack, and `.env` is not read. A `QUARRY_` variable exported in the shell wins over `.env.local`. The project name is `quarry-local`, so the stack shares no container, image or volume with `docker-compose.yml`.
+Settings come from `.env.local`, passed with `--env-file`. The stack passes every setting of [Configuration](configuration.md#environment-variables) under its name with the prefix `QUARRY_`: `QUARRY_QUERY_TIMEOUT` sets `QUERY_TIMEOUT`. `QUARRY_FAKE_MODE` is the one shorter name; it sets `GO_RAG_FAKE_MODE`. A name that does not match a setting, or has no prefix, is ignored. Variables exported in the shell for other tools therefore cannot change the stack, and `.env` is not read. A `QUARRY_` variable exported in the shell wins over `.env.local`.
+
+The project name is `quarry-local` in every directory. The stack therefore shares no container, image or volume with `docker-compose.yml`, but two directories share one stack unless one has [a name of its own](#run-a-second-stack).
 
 - `QUARRY_POSTGRES_PASSWORD` and `QUARRY_SERVICE_TOKEN` are required. The stack refuses to start when either is missing or empty.
 - `QUARRY_FAKE_MODE` defaults to `true`, which is [offline mode](development.md#start-in-offline-mode). The README sets it to `false`.
@@ -156,7 +158,7 @@ Settings come from `.env.local`, passed with `--env-file`. The stack passes ever
 When the service does not become healthy, `up --wait` prints only that the container is unhealthy, and Docker keeps restarting it. Read the cause with `docker compose -f docker-compose.local.yml --env-file .env.local logs app`:
 
 - `missing required environment variables: [AWS_REGION]` means offline mode is off and a model name is empty. Set both names.
-- `SQLSTATE 28P01` means the password differs from the one in the database. The database keeps the password that was set last, at first the one the volume was created with. Restore the old value, [change the password in the database](#change-the-database-password), or run `down -v` to delete the volume and every document.
+- `SQLSTATE 28P01` means the password differs from the one in the database. The database keeps the password that was set last, at first the one the volume was created with. The documents are still there. Give the database the password of `.env.local` with the commands of the [README](../README.md#if-something-fails), or put the old value back. If the service then still does not start, see [Old documents and new settings](#old-documents-and-new-settings).
 - `invalid connection URI` or `host name lookup failed` means the password has characters that a connection address does not allow. Use a hexadecimal password.
 - `RERANK_MODEL requires RERANK_BASE_URL`, `RERANK_API_KEY requires RERANK_BASE_URL` or `RERANK_MODEL must name a model` means the rerank settings are incomplete. Set the address and the model together; the key needs both.
 
@@ -182,7 +184,32 @@ docker compose -f docker-compose.local.yml --env-file .env.local exec db psql -U
 
 Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait`. The documents stay in the volume. In offline mode, queries find nothing after this restart.
 
+If `.env.local` already has the new password, the commands for `SQLSTATE 28P01` in the [README](../README.md#if-something-fails) take it from there. They need no old password, because the database trusts a login inside its container.
+
+#### Old documents and new settings
+
+A new `.env.local` can meet a database that an earlier stack left. The documents stay in every case below, also when the service does not start:
+
+| The documents were stored with | What happens at the start | What to do |
+|---|---|---|
+| The same embedding model and size | An older database is migrated, as in an upgrade | Follow the [upgrade](#upgrade-the-local-stack), which begins with a backup |
+| Another size | The service restarts, and the log says `embedding dimension mismatch` with the stored size | Configure the old model and size |
+| Another embedding model of the same size | The service restarts, and the log says `the configured embedding model did not write the stored vectors` | Configure the old model |
+| Offline mode | The service lists the documents, but no question finds them, because their vectors were never stored | Upload them to a [second stack](#run-a-second-stack) |
+
+The settings are `QUARRY_OPENAI_EMBEDDING_MODEL` and `QUARRY_EMBEDDING_DIMENSIONS`. Another chat model needs no change. To move to a new embedding model, start a [second stack](#run-a-second-stack) with it and upload the documents there, or keep the stored texts with a [reindex](#reindex-procedure). A reindex needs the source code and a connection to the database, which the stack does not publish.
+
+#### Run a second stack
+
+A stack takes its name from `COMPOSE_PROJECT_NAME` in `.env.local`. The [README](../README.md#look-for-an-earlier-stack) has the line that adds a name and a port. With the name `quarry-demo` the documents are in the volume `quarry-demo_pgdata`, and the first stack keeps its own. Every command of this guide then works in the directory of the second stack without `-p`.
+
+- **Order of the names:** `-p` wins over an exported `COMPOSE_PROJECT_NAME`, which wins over the one in `.env.local`, and that wins over `name:` in the Compose file. This was tried with Compose 5.7.0 and read in the source of 2.5.0. An exported value counts even when it is empty, and the name is then `quarry-local` again, so run `unset COMPOSE_PROJECT_NAME` first. `docker compose -f docker-compose.local.yml --env-file .env.local config` prints the name in its first line.
+- **Terminal:** An exported `QUARRY_SERVICE_TOKEN` wins over `.env.local` too, so use one terminal for each stack.
+- **Models:** On Linux the second stack downloads the models again (3.0 GB) into its own volume, and two running stacks need the memory for the models twice. To save the memory, stop the first stack with `down`, which keeps its documents and models. On macOS both stacks use the one Ollama on the host.
+
 #### Upgrade the local stack
+
+Run the commands in the directory that holds the `.env.local` of the stack. If that file is lost, take the files and write new settings as the [README](../README.md#get-the-files) does, and correct the [embedding model and size](#old-documents-and-new-settings) if the documents have others. Then give the database the new password with the commands for `SQLSTATE 28P01` in the [README](../README.md#if-something-fails).
 
 1. Read the changelog entries between your version and the new one, as [Upgrade](#upgrade) says. Back up as [Back up the local stack](backup-restore.md#back-up-the-local-stack) describes.
 
@@ -239,13 +266,15 @@ The [README](../README.md#start-on-linux) has the commands. They need Docker Eng
 
 The model server in the stack does not use a graphics processor. To use one, run [Ollama on the host](#ollama-on-the-linux-host). These steps were tried on an x86 machine with Docker running as root. The images exist for ARM too, but ARM, rootless Docker and a network with a proxy were not tried.
 
-`QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` keeps the prompts short. Without a graphics processor, reading the default of 4,000 [excerpt tokens](configuration.md#excerpt-tokens) can take longer than the time limit of an answer.
+`QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` keeps the prompts short. Without a graphics processor, reading the default of 4,000 [excerpt tokens](configuration.md#excerpt-tokens) can take longer than the time limit of an answer. The README writes this line on Linux and on a Mac with an Intel processor.
 
-`--profile models` adds two services. `ollama-pull` downloads the two models into the volume `ollama` and ends; it skips a model that is already there. If a download fails, run the start command again. `ollama` starts after it. Without the option the stack is as before. The model server publishes no port. The service reaches it as `ollama`, and programs on the machine itself can reach the address of its container. Give `--profile models` to every later command that should include it, such as `logs ollama` and `down`. With it, `down -v` deletes the models too.
+`--profile models` adds two services. `ollama-pull` downloads the two models into the volume `ollama` and ends; it skips a model that is already there. If a download fails, run the start command again. `ollama` starts after it. The model server publishes no port. The service reaches it as `ollama`, and programs on the machine itself can reach the address of its container. Give `--profile models` to every later command that should include it, such as `logs ollama` and `down`. `down` keeps the documents and the models; [Stop and clean up](#stop-and-clean-up) says how to delete them.
 
 The stack sets a window of 8,192 tokens, because the default of Ollama is too small; see [Context length](#context-length). The Ollama image takes 8.6 GB of disk and the models 3.0 GB.
 
 With both models loaded, the hosted job measured 5.4 GB for the model server and 7.0 GB for the whole machine, at the peak of its samples.
+
+Its first start took 34 to 46 seconds for the images, 14 to 36 for the models and about 10 for the stack, on a fast network. With 4 processors the first answer came 22 seconds later, and a second one 6 to 11 seconds after that.
 
 **The models stay loaded.** Ollama unloads a model after 5 minutes without a request. The next question then waits for the load and gets 2,400 excerpt tokens, because the window of an unloaded model is not known ([How the service learns the window](#how-the-service-learns-the-window)). The stack sets `OLLAMA_KEEP_ALIVE` to `-1`, unless `QUARRY_OLLAMA_KEEP_ALIVE` names another time.
 
@@ -288,13 +317,9 @@ The first command prints `1024`. `ollama ps` lists `qwen3:4b-instruct` with `819
 
 #### Start the stack
 
-Take the files and write `.env.local` as the [README](../README.md#get-the-files) does. For Ollama on the host, start the stack without `--profile models` and without `QUARRY_OPENAI_BASE_URL`, which keeps its default; `QUARRY_OPENAI_API_KEY` stays empty because Ollama ignores keys. Then [check the setup](#check-the-setup) and [ask a question](#ask-a-question).
+Take the files and write `.env.local` as the [README](../README.md#get-the-files) does. For Ollama on the host, start the stack without `--profile models`; `QUARRY_OPENAI_API_KEY` stays empty because Ollama ignores keys. On Linux also take the lines `QUARRY_OPENAI_BASE_URL` and `QUARRY_SYNTHESIS_CONTEXT_TOKENS` out of `.env.local`, because the README writes them for the models in the stack. Then [check the setup](#check-the-setup) and [ask a question](#ask-a-question).
 
-**Warning:** The stack keeps the password that its database was created with. If a stack ran on this machine before, from any directory, delete its volume and every document in it first, because offline mode keeps data that a model server must not inherit:
-
-```sh
-docker compose -f docker-compose.local.yml --env-file .env.local down -v
-```
+If a stack ran on this machine before, from any directory, its documents are still there. [Upgrade it](#upgrade-the-local-stack) or start a [second stack](#run-a-second-stack) beside it. After offline mode take the second stack, because a model server does not find the [documents of offline mode](#old-documents-and-new-settings).
 
 #### Ask a question
 
@@ -311,7 +336,7 @@ OLLAMA_HOST=${BRIDGE:?is empty}:11434 OLLAMA_CONTEXT_LENGTH=8192 ollama serve
 
 Start Docker first, because the address exists only while it runs. If Ollama runs as a systemd service, change that service instead of starting a second server: put both variables, with the address as a number, in an override file (`sudo systemctl edit ollama`) and order the service after `docker.service`.
 
-Every other `ollama` command needs the address too, or it asks a server on `127.0.0.1`. Run `export OLLAMA_HOST=172.17.0.1:11434` with your address in the second terminal, and use the address in the `curl` commands. The stack needs no other change: `QUARRY_OPENAI_BASE_URL` already points to `host.docker.internal`. Pull the models and add the model settings as in [Start the model server](#start-the-model-server) and [Start the stack](#start-the-stack), then [ask a question](#ask-a-question).
+Every other `ollama` command needs the address too, or it asks a server on `127.0.0.1`. Run `export OLLAMA_HOST=172.17.0.1:11434` with your address in the second terminal, and use the address in the `curl` commands. Without the line `QUARRY_OPENAI_BASE_URL` in `.env.local`, the stack asks `host.docker.internal`. Pull the models and add the model settings as in [Start the model server](#start-the-model-server) and [Start the stack](#start-the-stack), then [ask a question](#ask-a-question).
 
 Check what listens on the port:
 
@@ -433,7 +458,7 @@ After a restart with the correct address, the documents continue without a new u
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A document ends `failed` with `got 3 dimensions, want 1024` (the sizes differ); queries return HTTP 500; or the service restarts with `embedding dimension mismatch` | `QUARRY_EMBEDDING_DIMENSIONS` differs from the size the model returns, and the database keeps the size of its first start | Append `QUARRY_EMBEDDING_DIMENSIONS=1024` to `.env.local`, run `down -v`, then `up -d --wait`, and ingest again |
+| A document ends `failed` with `got 3 dimensions, want 1024` (the sizes differ); queries return HTTP 500; or the service restarts with `embedding dimension mismatch` | `QUARRY_EMBEDDING_DIMENSIONS` differs from the size the model returns, and the database keeps the size of its first start | Configure the model and the size that the [stored documents](#old-documents-and-new-settings) have, run `up -d --wait`, and upload the failed document again. For another model start a [second stack](#run-a-second-stack) |
 | Chunks in `scored_chunks` have no `rerank_score` | The rerank server is stopped or unreachable, or `-c` is below the token count of the longest question and chunk pair | Run `logs app` and find `reranking failed; retaining vector order`; `http_status` is the server's refusal, none means no connection. Start the server or raise `-c` |
 | On Linux, a document stays `processing`, the log repeats `openai: HTTP request failed: connection refused`, and Ollama runs on the host | Ollama listens on `127.0.0.1`, which a container cannot reach on Linux | Use the [models in the stack](#models-in-the-stack-linux), or listen on [the bridge address](#ollama-on-the-linux-host), never `0.0.0.0` |
 | Query returns `model_failed` (HTTP 502); a document stays `processing`, and the log repeats `openai: HTTP request failed: connection refused` | The model server, or the proxy in front of it, is stopped, or the address or port of a model setting is wrong | Start Ollama as in [Start the model server](#start-the-model-server), then run `curl -s 127.0.0.1:11434/api/version` on the host |
@@ -454,7 +479,11 @@ After a restart with the correct address, the documents continue without a new u
 
 #### Stop and clean up
 
-**Warning:** The first command deletes the database volume, every document in it, the downloaded models and the image the stack built. The PostgreSQL image stays, because the tests of this repository use it. Docker keeps the Ollama image too, so the second command removes it and frees 8.6 GB. Skip that command if you did not use the models in the stack, or if you use this Ollama image for something else. It removes only the version that the Compose file names; `docker image ls ollama/ollama` shows older ones.
+To stop the stack and keep the documents and the models, run `docker compose -f docker-compose.local.yml --env-file .env.local --profile models down`. To keep a copy of documents that you delete, [make a backup](backup-restore.md#back-up-the-local-stack) first.
+
+**Warning:** The first command below deletes the database volume, every document in it, the downloaded models and the image the stack built. It deletes them for the stack that `.env.local` names, also if it was started from another directory.
+
+The PostgreSQL image stays, because the tests of this repository use it. Docker keeps the Ollama image too, so the second command removes it and frees 8.6 GB. Skip that command if you did not use the models in the stack, or if you use this Ollama image for something else. It removes only the version that the Compose file names; `docker image ls ollama/ollama` shows older ones.
 
 ```sh
 docker compose -f docker-compose.local.yml --env-file .env.local --profile models down -v --rmi local
@@ -463,7 +492,7 @@ docker image rm "$(docker compose -f docker-compose.local.yml --env-file .env.lo
 
 A published image of the service stays too: remove it with `docker image rm` and the name in `QUARRY_IMAGE`.
 
-For Ollama on the host, remove its models next, while Ollama still runs; on Linux set `OLLAMA_HOST` as before. Then delete the settings file:
+For Ollama on the host, remove its models next, while Ollama still runs; on Linux set `OLLAMA_HOST` as before. Then delete the settings file. It holds the password of the database, so keep it as long as the documents exist:
 
 ```sh
 ollama rm qwen3-embedding:0.6b qwen3:4b-instruct

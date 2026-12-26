@@ -245,7 +245,7 @@ Failing inputs save under the package's `testdata/fuzz/<Target>/` directory. `ma
 | [Release check](../.github/workflows/release-check.yml) | Pull requests | Check [release packaging](#releases) and the release scripts when release inputs may have changed; cancel superseded checks for the same pull request. |
 | [Scorecard](../.github/workflows/scorecard.yml) | Pushes to `main`, weekly, branch protection changes, manual dispatch | Publish Scorecard results, retain the SARIF artifact for five days and upload it to code scanning. |
 
-The `Local stack` check takes its commands from the sections "Models in the stack (Linux)", "Ask a question", "Ollama on the Linux host", "Run a published image" and "Stop and clean up" of the [deployment guide](deployment.md), and its second job from "Tika in the local stack". A pull request that changes other parts of the guide starts the workflow, but it ends after comparing the commands. Start the check by hand with `gh workflow run local-stack.yml --ref <branch>`.
+The `Local stack` check takes its commands from the Quick Start of the [README](../README.md#quick-start) and from the sections "Models in the stack (Linux)", "Ask a question", "Ollama on the Linux host", "Run a published image" and "Stop and clean up" of the [deployment guide](deployment.md), and its second job from "Tika in the local stack". A pull request that changes other parts of the guide starts the workflow, but it ends after comparing the commands. Start the check by hand with `gh workflow run local-stack.yml --ref <branch>`.
 
 In `CI`, the lint job also tests the extraction sandbox without race detection, the only build in which Linux sets each child's hard memory limit. The image job builds the service and the `runtime` image for both published platforms and checks them, as described under [Runtime Image Job](#runtime-image-job), and the `Test Windows fixture ledger` job tests the fixture ledger on Windows and fails if one of its two tests did not run.
 
@@ -1006,15 +1006,15 @@ go run ./cmd/server
 
 Without the source code, replace the last line with `GOBIN="$PWD" go install github.com/Victoroide/quarry-rag/cmd/server@latest` and `./server`. In another terminal, set `QUARRY_SERVICE_TOKEN=dev-token` for the examples of the [README](../README.md#usage), and run `curl localhost:8081/readyz`, which answers `{"status":"ready"}`.
 
-With the local stack, take the files as the [README](../README.md#get-the-files) does and write `.env.local` with the image and the two secrets only. Offline mode is the default of the stack when no model name is set. The first line of [`server check`](deployment.md#check-the-setup) then says that answers and search results mean nothing:
+With the local stack, take the files as the [README](../README.md#get-the-files) does and write `.env.local` with the image and the two secrets only. If the file exists, the commands leave it as it is and start its stack. If [an earlier stack](../README.md#look-for-an-earlier-stack) ran on this computer, start a [second one](deployment.md#run-a-second-stack) beside it. Offline mode is the default of the stack when no model name is set. The first line of [`server check`](deployment.md#check-the-setup) then says that answers and search results mean nothing:
 
 ```sh
 hex() { head -c "$1" /dev/urandom | od -An -vtx1 | tr -d ' \n'; }
-(umask 077; printf 'QUARRY_IMAGE=%s\nQUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$image" "$(hex 24)" "$(hex 32)" > .env.local)
+if [ -e .env.local ]; then echo '.env.local exists and stays as it is.'; else (umask 077; printf 'QUARRY_IMAGE=%s\nQUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "${image:?is empty, name it again}" "$(hex 24)" "$(hex 32)" > .env.local); fi
 docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
 ```
 
-To use a model server after offline mode, delete the volume first with `down -v`: offline mode keeps data that a model server must not inherit.
+To use a model server after offline mode, start a [second stack](deployment.md#run-a-second-stack) and upload the documents there. The stack of offline mode keeps its documents, but it never stored their vectors, so [a model server does not find them](deployment.md#old-documents-and-new-settings).
 
 ### Implementation Architecture
 
