@@ -4,6 +4,19 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-26
+
+### Added
+
+- Searches find rows of `.xlsx` and `.ods` files by the name of their sheet and the titles above their table. In a test with 380 workbooks, questions that name the table found the right row among the first five hits in 53.5% instead of 36.3%, and in 79.4% instead of 54.2% with the word search (mean of two models). With `bge-m3`, other questions lost 2.1 and 0.9 points. New uploads need no setting and no more embedding requests.
+- Hits and citations name the sheet and the titles of their table in `table_heading`, in the API, the Go client and the MCP tools.
+- After the update, `outdated_extraction=true` lists all stored `.xlsx` and `.ods` files. Nothing is wrong with them, and they are found as before. `make recut` with `-outdated` brings the sheet into their vectors without embedding requests, if the chunk size stays the same.
+- Migration 060 adds two columns to `chunks`. An older release can run beside this one, but do not run its `make recut` or `make reindex` on workbooks. A database login with rights on single columns needs a new grant. Until then it stores workbooks as before, and the server logs a warning.
+
+### Fixed
+
+- In both diagrams of the database schema, the line below the name of a table crossed its first column.
+
 ## [0.24.0] - 2026-12-26
 
 ### Added
