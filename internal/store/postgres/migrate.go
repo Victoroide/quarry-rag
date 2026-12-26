@@ -9,11 +9,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -65,7 +67,10 @@ func loadMigrations(files fs.FS) ([]migration, error) {
 	return migrations, nil
 }
 
-// RunMigrations applies missing embedded migrations in one transaction under an advisory lock.
+// RunMigrations applies the missing embedded migrations in ascending order, each in a
+// transaction of its own under an advisory lock. After an error the finished ones stay,
+// and the next run continues with the one that failed. A database without a history gets
+// all of them in one transaction, so an error leaves nothing behind.
 // A database that another release migrated further is not refused, so a WARN line
 // names both versions.
 func (c *Client) RunMigrations(ctx context.Context) error {
@@ -98,25 +103,46 @@ func (c *Client) runMigrations(ctx context.Context, versions *migrationVersions)
 		return fmt.Errorf("acquire migration connection: %w", err)
 	}
 	defer conn.Release()
-	tx, err := conn.Begin(ctx)
+	for {
+		remaining, nextErr := applyNextMigrations(ctx, conn, migrations, versions)
+		if nextErr != nil {
+			return nextErr
+		}
+		if remaining == 0 {
+			return nil
+		}
+	}
+}
+
+// applyNextMigrations applies the first missing migration and returns how many are
+// still missing after it. A migration that waits for a table therefore holds no lock
+// of an earlier one. The advisory lock ends with the transaction, so another server
+// can apply the next migration: each transaction reads the history again, after it
+// has the lock. That needs READ COMMITTED, because a snapshot from before the wait
+// would not show what the other server applied.
+//
+// Without a history it applies all of them. No older replica uses such a database, and
+// a table that another application has there stays as it was when a migration fails.
+func applyNextMigrations(ctx context.Context, conn *pgxpool.Conn, migrations []migration, versions *migrationVersions) (remaining int, err error) {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin migrations: %w", err)
+		return 0, fmt.Errorf("begin migrations: %w", err)
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
 	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0`); err != nil {
-		return fmt.Errorf("disable migration timeouts: %w", err)
+		return 0, fmt.Errorf("disable migration timeouts: %w", err)
 	}
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockID); err != nil {
-		return fmt.Errorf("lock migrations: %w", err)
+		return 0, fmt.Errorf("lock migrations: %w", err)
 	}
 	// DDL and stored function search paths belong to the first metadata schema.
 	// A lower-priority schema may contain another corpus's migration history.
 	if err = bindMetadataSchema(ctx, tx); err != nil {
-		return fmt.Errorf("bind migrations to metadata schema: %w", err)
+		return 0, fmt.Errorf("bind migrations to metadata schema: %w", err)
 	}
 	var hasHistory bool
 	if err = tx.QueryRow(ctx, `SELECT to_regclass(format('%I.schema_migrations', current_schema())) IS NOT NULL`).Scan(&hasHistory); err != nil {
-		return fmt.Errorf("check migration history: %w", err)
+		return 0, fmt.Errorf("check migration history: %w", err)
 	}
 	if !hasHistory {
 		if _, err = tx.Exec(ctx, `CREATE TABLE schema_migrations (
@@ -125,12 +151,12 @@ func (c *Client) runMigrations(ctx context.Context, versions *migrationVersions)
 			checksum TEXT NOT NULL,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)`); err != nil {
-			return fmt.Errorf("create migration history: %w", err)
+			return 0, fmt.Errorf("create migration history: %w", err)
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT version, checksum FROM schema_migrations`)
 	if err != nil {
-		return fmt.Errorf("read migration history: %w", err)
+		return 0, fmt.Errorf("read migration history: %w", err)
 	}
 	applied, err := func() (map[int]string, error) {
 		defer rows.Close()
@@ -147,40 +173,51 @@ func (c *Client) runMigrations(ctx context.Context, versions *migrationVersions)
 		return history, rows.Err()
 	}()
 	if err != nil {
-		return fmt.Errorf("read migration history: %w", err)
+		return 0, fmt.Errorf("read migration history: %w", err)
 	}
 	for _, migration := range migrations {
 		if checksum, ok := applied[migration.version]; ok && checksum != migration.checksum {
-			return fmt.Errorf("migration %03d was modified after it was applied", migration.version)
+			return 0, fmt.Errorf("migration %03d was modified after it was applied", migration.version)
 		}
 	}
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '15s'`); err != nil {
-		return fmt.Errorf("set migration lock timeout: %w", err)
+	pending := slices.DeleteFunc(slices.Clone(migrations), func(m migration) bool {
+		_, ok := applied[m.version]
+		return ok
+	})
+	if len(pending) == 0 {
+		if err = tx.Commit(ctx); err != nil {
+			return 0, fmt.Errorf("commit migrations: %w", err)
+		}
+		return 0, nil
 	}
-	for _, migration := range migrations {
-		if _, ok := applied[migration.version]; ok {
-			continue
+	batch := pending
+	if hasHistory {
+		batch = pending[:1]
+	}
+	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout = '15s'`); err != nil {
+		return 0, fmt.Errorf("set migration lock timeout: %w", err)
+	}
+	for _, next := range batch {
+		if err = prepareLegacyMigration(ctx, tx, next.name); err != nil {
+			return 0, migrationStepError("prepare", next.version, err)
 		}
-		if err := prepareLegacyMigration(ctx, tx, migration.name); err != nil {
-			return migrationStepError("prepare", migration.version, err)
+		if _, err = tx.Exec(ctx, next.sql); err != nil {
+			return 0, migrationStepError("apply", next.version, err)
 		}
-		if _, err := tx.Exec(ctx, migration.sql); err != nil {
-			return migrationStepError("apply", migration.version, err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)`, migration.version, migration.name, migration.checksum); err != nil {
-			return fmt.Errorf("record migration %03d: %w", migration.version, err)
+		if _, err = tx.Exec(ctx, `INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)`, next.version, next.name, next.checksum); err != nil {
+			return 0, fmt.Errorf("record migration %03d: %w", next.version, err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit migrations: %w", err)
+	if err = tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit migration %03d: %w", batch[len(batch)-1].version, err)
 	}
-	return nil
+	return len(pending) - len(batch), nil
 }
 
 // migrationStepError reports a failed migration step. A deadlock or a lock
 // timeout means other metadata activity held a lock the step needed.
-// PostgreSQL rolled the whole migration back, so only the owner can retry it
-// once that activity has stopped. Every other failure keeps the original text.
+// PostgreSQL rolled this migration back, so only the owner can retry it once
+// that activity has stopped. Every other failure keeps the original text.
 func migrationStepError(step string, version int, err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == sqlStateDeadlockDetected || pgErr.Code == sqlStateLockNotAvailable) {
