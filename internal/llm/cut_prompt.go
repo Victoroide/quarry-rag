@@ -37,6 +37,18 @@ func cutPrompt(r Request, usage *Usage) bool {
 	return int(usage.InputTokens) < parts/partsOfToken
 }
 
+// limitSlack is how far below the output limit, in tokens, an answer that met it can end.
+const limitSlack = 16
+
+// endedEarly reports whether a server ended the answer for its length before the limit of
+// the request. Its context window was full then, or it has a lower limit of its own.
+func endedEarly(r Request, out *Response) bool {
+	if out.StopReason != StopMaxTokens || out.Usage == nil || out.Usage.InputTokens <= 0 || out.Usage.OutputTokens <= 0 {
+		return false
+	}
+	return int(max(out.Usage.OutputTokens, out.Usage.total-out.Usage.InputTokens)) < r.MaxTokens-limitSlack
+}
+
 // leastParts counts a run of one character once, because tokenizers have tokens for
 // long runs of spaces, dots and lines.
 func leastParts(text string) int {

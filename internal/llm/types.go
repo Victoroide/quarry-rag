@@ -52,6 +52,7 @@ func (r StopReason) Known() bool {
 type Usage struct {
 	InputTokens  int32
 	OutputTokens int32
+	total        int32 // with the reasoning that some servers leave out of OutputTokens
 }
 
 // Response is the final synthesized text and optional token usage.
@@ -62,6 +63,9 @@ type Response struct {
 	// PromptCut says that the server read only a part of the prompt, as cutPrompt
 	// tells from its count of the input tokens. It reports no error then.
 	PromptCut bool
+	// EndedEarly says that the server ended the answer for its length, but before the
+	// output limit of the request.
+	EndedEarly bool
 }
 
 // Generator supports synchronous and incremental synthesis.

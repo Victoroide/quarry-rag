@@ -229,7 +229,7 @@ func TestQueriesThatAreCutTogetherLogOneLine(t *testing.T) {
 			warned := warnings(t)
 			stage := longPromptStage(longPromptConfig(), &windowModel{})
 			for range 3 {
-				stage.noteCutPrompt(t.Context(), longQuery(), "chat", &llm.Response{PromptCut: true, Usage: &llm.Usage{InputTokens: 2051}}, 4000, shorter)
+				stage.noteMisfit(t.Context(), longQuery(), "chat", promptCut, &llm.Response{PromptCut: true, Usage: &llm.Usage{InputTokens: 2051}}, 4000, shorter)
 			}
 			require.Len(t, warned(), 1)
 		})

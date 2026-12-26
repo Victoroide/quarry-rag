@@ -13,9 +13,12 @@ var ErrSynthesisEmpty = errors.New("synthesis returned no text")
 // emptySynthesis is ErrSynthesisEmpty with the reason that the model or provider
 // gave for stopping without text, when it gave one. The category and the status
 // stay those of ErrSynthesisEmpty.
-func emptySynthesis(reason llm.StopReason, limit int) error {
-	switch reason {
+func emptySynthesis(result *llm.Response, limit int) error {
+	switch result.StopReason {
 	case llm.StopMaxTokens:
+		if result.EndedEarly {
+			return fmt.Errorf("%w: the model server stopped after %d output tokens, before the limit of %d, as with a full context window", ErrSynthesisEmpty, result.Usage.OutputTokens, limit)
+		}
 		return fmt.Errorf("%w: the model stopped at the limit of %d output tokens", ErrSynthesisEmpty, limit)
 	case llm.StopRefused:
 		return fmt.Errorf("%w: the model refused to answer", ErrSynthesisEmpty)

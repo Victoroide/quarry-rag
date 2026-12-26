@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/llm"
@@ -55,28 +56,26 @@ func (s *SynthesisStage) finishWithoutEvidence(ctx context.Context, qc *QueryCon
 	return qc.Stream.Delta(ctx, qc.FinalAnswer)
 }
 
-// converse calls the model once. With repeatable, the caller can answer a refusal of
-// the length, or a prompt that the server cut, with a shorter prompt. The second result
-// reports either of them, for a stream only before any text. The stream then gets its
-// context only when the model has taken the prompt, because the context names the
-// excerpts that the model reads. A model with a proven window hardly ever refuses, so
-// its streams do not wait.
-func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request llm.Request, repeatable bool) (*llm.Response, bool, error) {
+// converse calls the model once and tells whether the prompt and the answer fitted into its
+// window, for which it can ask the server with askWindow. With repeatable, the caller can
+// call the model again with a shorter prompt if repeat is true, for a stream only before
+// any text. The stream then gets its context only when the model has taken the prompt,
+// because the context names the excerpts that the model reads. A model with a proven
+// window hardly ever refuses, so its streams do not wait.
+func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request llm.Request, repeatable, askWindow bool) (result *llm.Response, fit promptFit, repeat bool, err error) {
 	if !repeatable || s.longPrompts.proven(request.Model) {
-		if err := qc.Stream.start(ctx); err != nil {
-			return nil, false, err
+		if startErr := qc.Stream.start(ctx); startErr != nil {
+			return nil, promptFits, false, startErr
 		}
 	}
 	ctx = qc.withProviderEvidenceCheck(ctx)
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, promptFits, false, ctxErr
 	}
-	if err := domain.CheckEvidenceBeforeSend(ctx); err != nil {
-		return nil, false, err
+	if scopeErr := domain.CheckEvidenceBeforeSend(ctx); scopeErr != nil {
+		return nil, promptFits, false, scopeErr
 	}
-	text := false
-	var result *llm.Response
-	var err error
+	text, sent := false, time.Now()
 	if qc.Stream == nil {
 		result, err = s.ambassador.Generate(ctx, request)
 	} else {
@@ -90,22 +89,32 @@ func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request
 		}, request)
 	}
 	if guardErr := domain.RecordedEvidenceCheckError(ctx); guardErr != nil {
-		return nil, false, guardErr
+		return nil, promptFits, false, guardErr
 	}
-	if repeatable && !text && (errors.Is(err, domain.ErrPromptTooLong) || err == nil && result != nil && result.PromptCut) {
-		return result, true, err
+	switch {
+	case errors.Is(err, domain.ErrPromptTooLong):
+		fit = promptRefused
+	case err == nil && result != nil:
+		fit = s.fitOf(ctx, request.Model, result, askWindow)
+	}
+	// An answer without room is better than none, so it stays if a second one, which can be
+	// longer, would come too late.
+	deadline, limited := ctx.Deadline()
+	late := fit == noRoom && limited && time.Until(deadline) < 2*time.Since(sent)
+	if repeatable && !text && fit != promptFits && !late {
+		return result, fit, true, err
 	}
 	// Without text the context comes now, also before a failure.
 	if startErr := qc.Stream.start(ctx); err == nil {
 		err = startErr
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, promptFits, false, err
 	}
 	if result == nil {
-		return nil, false, ErrSynthesisEmpty
+		return nil, promptFits, false, ErrSynthesisEmpty
 	}
-	return result, false, nil
+	return result, fit, false, nil
 }
 
 // streamAnswer returns after the last call of delta, also when the model panics.
