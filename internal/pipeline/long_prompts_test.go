@@ -21,12 +21,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// windowModel refuses prompts above its window, in estimated tokens.
+// windowModel refuses prompts above its window, in estimated tokens. With cuts it
+// answers what is left of them, with silentCut without any text.
 type windowModel struct {
-	window int
-	reply  func(ctx context.Context, delta func(string) error) (*llm.Response, error)
-	events *[]string
-	calls  []llm.Request
+	window          int
+	cuts, silentCut bool
+	reply           func(ctx context.Context, delta func(string) error) (*llm.Response, error)
+	events          *[]string
+	calls           []llm.Request
 }
 
 func promptTokens(r llm.Request) int {
@@ -42,7 +44,15 @@ func (m *windowModel) Stream(ctx context.Context, r llm.Request, delta func(stri
 	if m.events != nil {
 		*m.events = append(*m.events, "call")
 	}
-	if promptTokens(r) > m.window {
+	switch {
+	case promptTokens(r) > m.window && m.cuts:
+		out := &llm.Response{StopReason: llm.StopEndTurn, PromptCut: true, Usage: &llm.Usage{InputTokens: 2051, OutputTokens: 3}}
+		if m.silentCut {
+			return out, nil
+		}
+		out.Text = "Cut answer."
+		return out, delta(out.Text)
+	case promptTokens(r) > m.window:
 		return nil, domain.PromptTooLong(fmt.Errorf("%w: status 400", domain.ErrModelRejected))
 	}
 	if m.reply != nil {
@@ -301,10 +311,10 @@ func TestTheContextComesFirstForAProvenWindow(t *testing.T) {
 
 func TestRefusalsAreKeptForEachModel(t *testing.T) {
 	var prompts longPrompts
-	kept, news := prompts.refuse("small")
+	kept, news := prompts.refuse("small", refusalMemory)
 	require.True(t, news)
 	require.Equal(t, refusalMemory, kept)
-	_, news = prompts.refuse("small")
+	_, news = prompts.refuse("small", refusalMemory)
 	require.False(t, news, "a query that was under way brings no second log line")
 	require.True(t, prompts.refused("small"))
 	require.False(t, prompts.refused("large"))

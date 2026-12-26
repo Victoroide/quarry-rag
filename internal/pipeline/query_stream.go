@@ -56,10 +56,11 @@ func (s *SynthesisStage) finishWithoutEvidence(ctx context.Context, qc *QueryCon
 }
 
 // converse calls the model once. With repeatable, the caller can answer a refusal of
-// the length with a shorter prompt, and the second result reports one that came before
-// any text. The stream then gets its context only when the model has taken the prompt,
-// because the context names the excerpts that the model reads. A model with a proven
-// window hardly ever refuses, so its streams do not wait.
+// the length, or a prompt that the server cut, with a shorter prompt. The second result
+// reports either of them, for a stream only before any text. The stream then gets its
+// context only when the model has taken the prompt, because the context names the
+// excerpts that the model reads. A model with a proven window hardly ever refuses, so
+// its streams do not wait.
 func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request llm.Request, repeatable bool) (*llm.Response, bool, error) {
 	if !repeatable || s.longPrompts.proven(request.Model) {
 		if err := qc.Stream.start(ctx); err != nil {
@@ -91,8 +92,8 @@ func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request
 	if guardErr := domain.RecordedEvidenceCheckError(ctx); guardErr != nil {
 		return nil, false, guardErr
 	}
-	if repeatable && !text && errors.Is(err, domain.ErrPromptTooLong) {
-		return nil, true, err
+	if repeatable && !text && (errors.Is(err, domain.ErrPromptTooLong) || err == nil && result != nil && result.PromptCut) {
+		return result, true, err
 	}
 	// Without text the context comes now, also before a failure.
 	if startErr := qc.Stream.start(ctx); err == nil {
