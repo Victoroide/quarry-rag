@@ -7,7 +7,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
+	"testing"
+	"testing/synctest"
 )
+
+// Exactly runs a test that counts connections exactly. net/http closes a
+// connection when it does not see the end of the write of a request within 50
+// ms of the answer (maxWriteWaitBeforeConnReuse in net/http/transport.go), so
+// a goroutine that stalls on a loaded machine costs connections that no client
+// can keep. In a synctest bubble that wait cannot end early: time stands still
+// while a goroutine can run or waits for the network. f creates the server and
+// the client, and closes the server before it returns. It must not wait for time
+// to pass, as assert.Eventually does: with the server open that never ends.
+func Exactly(t *testing.T, f func(*testing.T)) {
+	t.Helper()
+	synctest.Test(t, f)
+}
 
 // Server is a plain-HTTP test server with connection counters.
 type Server struct {
