@@ -65,6 +65,8 @@ type Profile struct {
 	tokenizer                          *cl100kTokenizer
 	fingerprint                        string
 	chunkingFingerprint                string
+	// prefix is sent in front of each text and counts against the limits.
+	prefix string
 }
 
 // Usage carries an exact token count when a verified tokenizer ran.
@@ -179,8 +181,37 @@ func (p *Profile) Fingerprint() string { return p.fingerprint }
 // ChunkingFingerprint identifies the input limits and tokenizer that affect chunk boundaries.
 func (p *Profile) ChunkingFingerprint() string { return p.chunkingFingerprint }
 
-// SplitLimits supplies necessary byte and character bounds for candidate chunks.
-// Zero means unbounded. Exact token limits also bound bytes by vocabulary width.
+// WithPrefix returns the profile for texts that are sent with prefix in front of them. Its
+// limits are those of the whole input, so a text has only the room that the prefix leaves.
+func (p *Profile) WithPrefix(prefix string) *Profile {
+	if p == nil || prefix == "" {
+		return p
+	}
+	prefixed := *p
+	prefixed.prefix += prefix
+	return &prefixed
+}
+
+// AllowsPrefix refuses a prefix that takes more than a quarter of a limit with ErrInputLimit.
+func (p *Profile) AllowsPrefix(ctx context.Context, prefix string) error {
+	if p == nil {
+		return ctx.Err()
+	}
+	if p.maxBytes > 0 && 4*len(prefix) > p.maxBytes || p.maxCharacters > 0 && 4*utf8.RuneCountInString(prefix) > p.maxCharacters {
+		return ErrInputLimit
+	}
+	if p.tokenizer == nil {
+		return ctx.Err()
+	}
+	count, err := p.tokenizer.count(ctx, prefix, p.maxTokens)
+	if err == nil && 4*count > p.maxTokens {
+		err = ErrInputLimit
+	}
+	return err
+}
+
+// SplitLimits supplies necessary byte and character bounds for candidate chunks, without
+// the prefix. Zero means unbounded. Exact token limits also bound bytes by vocabulary width.
 func (p *Profile) SplitLimits() (byteLimit, characterLimit int) {
 	byteLimit = p.maxBytes
 	if p.tokenizer != nil {
@@ -189,12 +220,22 @@ func (p *Profile) SplitLimits() (byteLimit, characterLimit int) {
 			byteLimit = tokenBytes
 		}
 	}
-	return byteLimit, p.maxCharacters
+	room := func(limit, taken int) int {
+		if limit == 0 {
+			return 0
+		}
+		return max(1, limit-taken) // Zero would mean unbounded.
+	}
+	return room(byteLimit, len(p.prefix)), room(p.maxCharacters, utf8.RuneCountInString(p.prefix))
 }
+
+// TokenLimit returns the exact token limit, or zero without one.
+func (p *Profile) TokenLimit() int { return p.maxTokens }
 
 // Check validates the complete text that would be sent to the embedding endpoint.
 // A nil profile only checks for cancellation.
 func (p *Profile) Check(ctx context.Context, text string) (Usage, error) {
+	text = p.input(text)
 	if err := p.checkText(ctx, text); err != nil || p == nil || p.tokenizer == nil {
 		return Usage{}, err
 	}
@@ -211,6 +252,7 @@ func (p *Profile) Check(ctx context.Context, text string) (Usage, error) {
 
 // Allows checks a candidate without counting tokens after its limit is exceeded.
 func (p *Profile) Allows(ctx context.Context, text string) error {
+	text = p.input(text)
 	if err := p.checkText(ctx, text); err != nil || p == nil || p.tokenizer == nil {
 		return err
 	}
@@ -235,6 +277,13 @@ func (p *Profile) Allows(ctx context.Context, text string) error {
 		return ErrInputLimit
 	}
 	return nil
+}
+
+func (p *Profile) input(text string) string {
+	if p == nil {
+		return text
+	}
+	return p.prefix + text
 }
 
 func (p *Profile) checkText(ctx context.Context, text string) error {

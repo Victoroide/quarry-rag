@@ -222,3 +222,56 @@ func FuzzDecodeProfile(f *testing.F) {
 		}
 	})
 }
+
+func TestPrefixCountsAgainstEveryLimit(t *testing.T) {
+	load := func(limits string) *Profile {
+		profile, err := Load(writeProfile(t, t.TempDir(), `{"provider":"openai","model":"m","revision":"1",`+limits+`}`), Target{Provider: "openai", Model: "m"})
+		require.NoError(t, err)
+		return profile
+	}
+	var none *Profile
+	require.Nil(t, none.WithPrefix("name\n"))
+	require.NoError(t, none.AllowsPrefix(t.Context(), strings.Repeat("a", 1000)))
+
+	for _, tc := range []struct {
+		limits            string
+		bytes, characters int
+	}{{`"max_bytes":20`, 14, 0}, {`"max_characters":20`, 0, 17}, {`"max_bytes":20,"max_characters":12`, 14, 9}} {
+		profile := load(tc.limits)
+		prefixed := profile.WithPrefix("éé\u00e9") // 3 characters, 6 bytes
+		bytes, characters := prefixed.SplitLimits()
+		require.Equal(t, []int{tc.bytes, tc.characters}, []int{bytes, characters}, tc.limits)
+		room := max(bytes, characters)
+		if characters > 0 {
+			room = characters
+		}
+		require.NoError(t, prefixed.Allows(t.Context(), strings.Repeat("a", room)))
+		require.ErrorIs(t, prefixed.Allows(t.Context(), strings.Repeat("a", room+1)), ErrInputLimit)
+		_, err := prefixed.Check(t.Context(), strings.Repeat("a", room+1))
+		require.ErrorIs(t, err, ErrInputLimit)
+		require.NoError(t, profile.Allows(t.Context(), strings.Repeat("a", room+1)), "the profile itself stays as it is")
+		require.Equal(t, profile.Fingerprint(), prefixed.Fingerprint())
+	}
+	bytes, characters := load(`"max_bytes":4,"max_characters":4`).WithPrefix("longer").SplitLimits()
+	require.Equal(t, []int{1, 1}, []int{bytes, characters}, "zero would mean no limit")
+
+	require.NoError(t, load(`"max_bytes":20`).AllowsPrefix(t.Context(), "abcde"))
+	require.ErrorIs(t, load(`"max_bytes":20`).AllowsPrefix(t.Context(), "abcdef"), ErrInputLimit)
+	require.NoError(t, load(`"max_characters":20`).AllowsPrefix(t.Context(), "ééééé"))
+	require.ErrorIs(t, load(`"max_characters":20`).AllowsPrefix(t.Context(), "abcdef"), ErrInputLimit)
+}
+
+func TestPrefixCountsExactTokens(t *testing.T) {
+	path := writeProfile(t, filepath.Dir(openAIVocabulary(t)), exactDefinition("text-embedding-3-small", openAIVocabularyDigest, 8))
+	profile, err := Load(path, Target{Provider: "openai", Model: "text-embedding-3-small", BaseURL: OpenAIEndpoint})
+	require.NoError(t, err)
+	require.NoError(t, profile.Allows(t.Context(), " a a a a a a a a"))
+	require.NoError(t, profile.AllowsPrefix(t.Context(), " a a"))
+	require.ErrorIs(t, profile.AllowsPrefix(t.Context(), " a a a"), ErrInputLimit)
+	prefixed := profile.WithPrefix(" a a")
+	require.NoError(t, prefixed.Allows(t.Context(), " a a a a a a"))
+	require.ErrorIs(t, prefixed.Allows(t.Context(), " a a a a a a a"), ErrInputLimit)
+	usage, err := prefixed.Check(t.Context(), " a")
+	require.NoError(t, err)
+	require.Equal(t, 3, *usage.ExactTokens)
+}
