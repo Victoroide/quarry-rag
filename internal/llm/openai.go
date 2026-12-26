@@ -230,6 +230,7 @@ func (c *OpenAIClient) Generate(ctx context.Context, r Request) (_ *Response, ca
 	}
 	choice := response.Choices[0]
 	out := &Response{Text: withoutInlineReasoning(choice.Message.Content), StopReason: openAIStopReason(choice.FinishReason), Usage: response.usage()}
+	out.PromptCut = cutPrompt(r, out.Usage)
 	if choice.Message.refused() && strings.TrimSpace(out.Text) == "" && out.StopReason == StopEndTurn {
 		out.StopReason = StopRefused
 	}
@@ -348,7 +349,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, r Request, delta func(string)
 				return nil, err
 			}
 			if done {
-				out.Text = text.String()
+				out.Text, out.PromptCut = text.String(), cutPrompt(r, out.Usage)
 				return out, nil
 			}
 		} else if value, ok := strings.CutPrefix(line, "data:"); ok {
