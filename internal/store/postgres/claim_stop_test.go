@@ -204,6 +204,36 @@ func TestDeletionWithoutTheAnswerToItsClaim(t *testing.T) {
 	requireClaimClearedAfterCommit(t, owner, prepare)
 }
 
+func TestHeldReleaseWithoutTheAnswerToItsClaim(t *testing.T) {
+	parallelDatabaseTest(t)
+	owner := jobsDatabase(t)
+	type release func(context.Context, *Client, domain.DocumentID, string, domain.DeleteOperations) error
+	for name, run := range map[string]release{
+		"on a session of its own": guardedHeldRelease,
+		"on the pool": func(ctx context.Context, c *Client, id domain.DocumentID, incarnation string, ops domain.DeleteOperations) error {
+			return c.ReleaseHeldDeletion(ctx, id, incarnation, ops)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prepare := func(t *testing.T, c *Client) pgtest.LostClaim {
+				id, incarnation, _ := pendingHeldSource(t, owner)
+				var keys []string
+				ops := heldSourceOps(t, &keys)
+				return pgtest.LostClaim{
+					Run:    func(ctx context.Context) error { return run(ctx, c, id, incarnation, ops) },
+					Again:  func(ctx context.Context) error { return run(ctx, owner, id, incarnation, ops) },
+					Table:  "document_deletions",
+					Key:    "document_id",
+					Row:    string(id),
+					Column: "claim",
+				}
+			}
+			requireLostClaimCleared(t, owner, isCommit, prepare)
+			requireClaimClearedAfterCommit(t, owner, prepare)
+		})
+	}
+}
+
 func TestVectorCleanupWithoutTheAnswerToItsClaim(t *testing.T) {
 	parallelDatabaseTest(t)
 	owner := manifestDatabase(t)
