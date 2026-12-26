@@ -84,8 +84,12 @@ func startInstallation(t *testing.T, bucket bool) (service *client.Client, comma
 func uploads(t *testing.T) map[string]string {
 	t.Helper()
 	files := map[string]string{
-		"deck.pptx":    string(testutil.PPTXPackage(t, testutil.PPTXTitle("Budget")+testutil.PPTXBox("A box on the first slide."))),
-		"report.pdf":   string(testutil.PDFWithPageStreams("BT /F1 12 Tf 72 700 Td (The report names the numbers of the first quarter.) Tj ET")),
+		"deck.pptx":  string(testutil.PPTXPackage(t, testutil.PPTXTitle("Budget")+testutil.PPTXBox("A box on the first slide."))),
+		"report.pdf": string(testutil.PDFWithPageStreams("BT /F1 12 Tf 72 700 Td (The report names the numbers of the first quarter.) Tj ET")),
+		"book.xlsx": string(testutil.XLSXBook{Names: []string{"Prices", "Notes"}, Sheets: []string{
+			testutil.XLSXRows([]string{"Prices | EUR"}, []string{"Region", "#2023", "#2024"}, []string{"North", "#1.5", "=1+1"}, nil, []string{"Later"}, []string{"Region", "Sales"}, []string{"007", "#8"}),
+			testutil.XLSXRows([]string{"Only"}, []string{"lines"}),
+		}}.Data(t)),
 		"page.html":    "<!doctype html><title>Page</title><p>A page with a paragraph.</p>",
 		"page.htm":     "<meta charset=iso-8859-1><p>Caf\xe9 in another encoding</p>",
 		"notes.md":     "# Notes\r\n\r\nWith line ends of Windows.",
@@ -119,7 +123,7 @@ func kept(t *testing.T, service *client.Client, withFile bool) map[string]string
 		require.Equal(t, statusCompleted, d.Status)
 		text, err := service.DocumentText(t.Context(), d.ID)
 		require.NoError(t, err)
-		if !withFile && (d.FileType == nil || *d.FileType != typeOfTables) {
+		if !withFile && (d.FileType == nil || *d.FileType != typeOfTables && *d.FileType != typeOfWorkbooks) {
 			d.FileName, d.FileType = nil, nil
 		}
 		line, err := json.Marshal([]any{d.FileName, d.FileType, d.DocType, d.Metadata, text.SHA256})

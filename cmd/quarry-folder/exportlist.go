@@ -31,8 +31,9 @@ const (
 	kindFile     = "file"
 	kindText     = "text"
 	// These are file types that the service reports.
-	typeOfTables = "csv"
-	typeOfText   = "text"
+	typeOfTables    = "csv"
+	typeOfText      = "text"
+	typeOfWorkbooks = "xlsx"
 	// checkedVersion is the lowest extraction version that only releases gave which refuse a text
 	// file that is not UTF-8. Earlier ones could store U+FFFD for each wrong byte.
 	checkedVersion = 3

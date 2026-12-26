@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/Victoroide/quarry-rag/client"
+	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -494,4 +496,54 @@ func TestExportOfATableWithoutItsFile(t *testing.T) {
 	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
 	require.Equal(t, "prices.csv", to.documents[0]["file_name"])
 	require.Equal(t, "sep=\t\na,b\tc\n1,5;2\t3", to.documents[0]["text"])
+}
+
+// A workbook without its original file is copied as a workbook under its true name. If the file
+// would not be read as the same tables, the text is copied, and a line says why.
+func TestExportOfAWorkbookWithoutItsFile(t *testing.T) {
+	rows := [][]string{{"Town", "Price"}, {"Aach", "1.5"}}
+	notes := [][]string{{"Town", "Note"}, {"Aach", strings.Repeat("a", 32768)}}
+	stored := domain.FormatSheets([]domain.SheetTable{{Name: "S", Titles: []string{"in EUR"}, Rows: rows}, {Name: "S (2)", Rows: rows}})
+	other := domain.FormatSheets([]domain.SheetTable{{Name: "S", Rows: notes}})
+	from := newArchive(t)
+	id, second := from.put(1, "", stored, nil), from.put(2, "", other, nil)
+	for i, name := range map[string]string{id: "prices.xlsx", second: "notes.xlsx"} {
+		d := from.documents[from.find(i)]
+		d["file_name"], d["file_type"] = name, typeOfWorkbooks
+	}
+	dir := filepath.Join(t.TempDir(), "copy")
+	got := from.run(t, "export", "--collection", "handbook", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	require.Contains(t, got.stdout, "notes.xlsx (copied as text and not as a workbook: a cell has more than 32767 characters, which Excel does not take; "+second+")")
+	require.NotContains(t, got.stdout, "prices.xlsx")
+
+	files := snapshot(t, dir)
+	require.Equal(t, other, files[filesName+"/"+second+".txt"])
+	text, err := extractor.New(extractor.FileTypeXLSX).Extract(t.Context(), strings.NewReader(files[filesName+"/"+id+"-prices.xlsx"]))
+	require.NoError(t, err)
+	require.Equal(t, stored, text)
+}
+
+// A program before 0.17.0 does not know the type of a workbook and copies its text. The first export stands for it.
+func TestExportReplacesTheTextOfAnOlderProgram(t *testing.T) {
+	from := newArchive(t)
+	id := from.put(1, "", domain.FormatSheets([]domain.SheetTable{{Name: "S", Rows: [][]string{{"Town", "Price"}, {"Aach", "1.5"}}}}), nil)
+	stored := from.documents[from.find(id)]
+	stored["file_name"], stored["file_type"] = "prices.xlsx", "a type of a later release"
+	dir := filepath.Join(t.TempDir(), "copy")
+	require.Equal(t, exitInStep, from.run(t, "export", "--collection", "handbook", dir).code)
+
+	stored["file_type"] = typeOfWorkbooks
+	require.Equal(t, exitInStep, from.run(t, "export", "--collection", "handbook", dir).code)
+	var workbooks int
+	for name := range snapshot(t, dir) {
+		if strings.HasSuffix(name, ".xlsx") {
+			workbooks++
+		}
+	}
+	require.Equal(t, 1, workbooks, "the workbook stayed text")
+
+	var to service
+	require.Equal(t, exitInStep, to.run(t, "import", dir).code)
+	require.Equal(t, "prices.xlsx", to.documents[0]["file_name"])
 }
