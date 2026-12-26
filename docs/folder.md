@@ -106,7 +106,7 @@ A run without differences sends no upload and no deletion, and two runs may over
 
 ## Which Files Count
 
-PDF, DOCX, DOC, PPTX, XLSX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`), [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`) and [e-mail messages](api.md#e-mail-messages) (`.eml`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. So do hidden rows and columns of an [Excel workbook](api.md#excel-workbooks); `apply` names their number behind the file, and that of hidden sheets, which are left out of the text. Behind a message, it names the attached files, which are not read.
+PDF, DOCX, DOC, PPTX, XLSX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`), [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`) and [e-mail messages](api.md#e-mail-messages) (`.eml`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. So do hidden rows and columns of an [Excel workbook](api.md#excel-workbooks); `apply` names their number behind the file, and that of hidden sheets, which are left out of the text. Behind a message, it names up to 20 attached files and counts the rest. They are not read.
 
 A folder that was synchronized before its pages, tables, workbooks or messages counted gets them with the next `apply`. Those that somebody uploaded by hand stay beside them, so delete them.
 
