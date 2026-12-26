@@ -27,6 +27,12 @@ var extensionTypes = map[string]FileType{
 	".eml": FileTypeEML, ".odt": FileTypeODT, ".ods": FileTypeODS,
 }
 
+// pictureExtensionTypes holds the type that each extension of domain.PictureExtensions stands for. The server takes
+// these extensions only with text recognition, which the caller of this package knows and it does not.
+var pictureExtensionTypes = map[string]FileType{
+	".png": FileTypePNG, ".jpg": FileTypeJPEG, ".jpeg": FileTypeJPEG, ".tif": FileTypeTIFF, ".tiff": FileTypeTIFF,
+}
+
 // otherOfficeFiles are presentations and workbooks of other kinds than .pptx and .xlsx, which
 // the service refuses by name.
 var otherOfficeFiles = map[string]struct{}{
@@ -133,6 +139,10 @@ var errNULInSample = fmt.Errorf("%w: the file has a NUL character", ErrUnsupport
 func sniff(ctx context.Context, data []byte, docxWork *uint64) (FileType, error) {
 	if bytes.HasPrefix(data, []byte("%PDF-")) {
 		return FileTypePDF, nil
+	}
+	// Before the search for a PDF header in the first kilobyte, which a picture can hold in its metadata.
+	if ft := sniffPicture(data); ft != "" {
+		return ft, nil
 	}
 	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
 		zr, err := openDOCXPackage(data)
@@ -417,6 +427,9 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 		return "", 0, textEncoding{}, ErrUnsupportedType
 	}
 	extension := extensionTypes[ext]
+	if extension == "" {
+		extension = pictureExtensionTypes[ext]
+	}
 	if extension == FileTypeCSV && sniffed == FileTypeText {
 		sniffed = FileTypeCSV // The content of a table is text, so its name decides.
 	}

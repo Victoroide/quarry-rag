@@ -99,7 +99,7 @@ func TestUploadExtractionRefusalsNameTheCause(t *testing.T) {
 	}{
 		{"an empty file", "", "file is empty"},
 		{"a text that is not UTF-8", notUTF8Text, notUTF8Message(3)},
-		{"a binary file", "\x89PNG\r\n\x1a\n\x00\x00", unsupportedTypeMessage},
+		{"a binary file", "GIF89a\x01\x00\x01\x00", unsupportedTypeMessage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ingestInBothModes(t, func(t *testing.T) *http.Request {
