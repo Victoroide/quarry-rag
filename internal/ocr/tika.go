@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/outage"
 )
 
@@ -67,20 +68,30 @@ func NewTika(base string, timeout time.Duration, concurrency int, scans ScanSour
 
 // Check asks the server for its version. Its error tells whether the server is away.
 func (t *Tika) Check(ctx context.Context) error {
-	answer, err := t.ask(ctx, tikaCheckTimeout, http.MethodGet, "/version", nil, maxTikaVersionBytes)
+	answer, err := t.ask(ctx, tikaCheckTimeout, http.MethodGet, "/version", nil, "", maxTikaVersionBytes)
 	if err != nil {
 		return err
 	}
 	return outage.KeepStatus(statusError(answer.status), answer.status)
 }
 
-// Extract returns the text of a scan. A form feed separates its pages, as it does the slides of a presentation.
+// scanType returns the type of a scan, which is a PDF unless the document says that it is a picture.
+func scanType(job domain.Job) extractor.FileType {
+	if job.Document.FileType != nil && extractor.IsPicture(extractor.FileType(*job.Document.FileType)) {
+		return extractor.FileType(*job.Document.FileType)
+	}
+	return extractor.FileTypePDF
+}
+
+// Extract returns the text of a scan. A form feed separates its pages, as it does the slides of a presentation. A picture
+// is one page.
 func (t *Tika) Extract(ctx context.Context, job domain.Job) (string, error) {
 	file, pages, err := t.scans.WaitingScan(ctx, job)
 	if err != nil {
 		return "", err
 	}
-	answer, err := t.ask(ctx, t.timeout, http.MethodPut, "/tika/json/xml", file, maxTikaAnswerBytes+1)
+	kind := scanType(job)
+	answer, err := t.ask(ctx, t.timeout, http.MethodPut, "/tika/json/xml", file, extractor.ContentTypeFromFileType(kind), maxTikaAnswerBytes+1)
 	if err != nil {
 		return "", err
 	}
@@ -90,7 +101,7 @@ func (t *Tika) Extract(ctx context.Context, job domain.Job) (string, error) {
 	if len(answer.body) > maxTikaAnswerBytes {
 		return "", domain.Permanent(ErrTextLimit)
 	}
-	return tikaText(answer.body, pages)
+	return tikaText(answer.body, pages, extractor.IsPicture(kind))
 }
 
 type serverAnswer struct {
@@ -100,7 +111,7 @@ type serverAnswer struct {
 }
 
 // ask makes one request and reads up to most bytes of its answer. Both can take up to limit together.
-func (t *Tika) ask(caller context.Context, limit time.Duration, method, path string, file []byte, most int64) (*serverAnswer, error) {
+func (t *Tika) ask(caller context.Context, limit time.Duration, method, path string, file []byte, contentType string, most int64) (*serverAnswer, error) {
 	ctx, cancel := context.WithTimeout(caller, limit)
 	defer cancel()
 	var body io.Reader
@@ -114,7 +125,7 @@ func (t *Tika) ask(caller context.Context, limit time.Duration, method, path str
 	// An empty User-Agent is not sent.
 	request.Header = http.Header{"Accept-Encoding": {"identity"}, "User-Agent": {""}}
 	if file != nil {
-		request.Header.Set("Content-Type", "application/pdf")
+		request.Header.Set("Content-Type", contentType)
 	}
 	response, err := t.client.Do(request)
 	if err != nil {
@@ -176,15 +187,22 @@ func (a *serverAnswer) refusal() error {
 
 var errTikaAnswer = errors.New("ocr: the answer is not readable")
 
-// tikaText returns the text of an answer that has every page of the scan.
-func tikaText(body []byte, pages int) (string, error) {
+// tikaText returns the text of an answer that has every page of the scan. The answer for a picture has no pages, only the
+// text that was recognized.
+func tikaText(body []byte, pages int, picture bool) (string, error) {
 	var answer map[string]json.RawMessage
 	if json.Unmarshal(body, &answer) != nil {
 		return "", errTikaAnswer
 	}
 	var content string
 	contentErr := json.Unmarshal(answer["tk:content"], &content)
-	texts, err := tikaPageTexts(content)
+	var texts []string
+	var err error
+	if picture {
+		texts, err = tikaPictureTexts(content)
+	} else {
+		texts, err = tikaPageTexts(content)
+	}
 	late, faulty := tikaMarks(answer)
 	switch {
 	case late:
@@ -341,6 +359,70 @@ func startLine(page *bytes.Buffer, element string) {
 	case "p", "div", "br", "li", "tr":
 		if text := page.Bytes(); len(text) > 0 && text[len(text)-1] != '\n' {
 			page.WriteByte('\n')
+		}
+	}
+}
+
+// tikaPictureTexts returns the one text of a picture in Tika's XHTML: what its elements of the class ocr hold, or the
+// text of the body if it has none. The head is left out.
+func tikaPictureTexts(content string) ([]string, error) {
+	decoder := xml.NewDecoder(strings.NewReader(content))
+	var recognized, body bytes.Buffer
+	depth, ocrDepth, headDepth, size := 0, 0, 0, 0
+	seen := false // An element of the class ocr was there.
+	for {
+		token, err := decoder.RawToken()
+		if errors.Is(err, io.EOF) && depth == 0 {
+			if seen {
+				return []string{strings.TrimSpace(recognized.String())}, nil
+			}
+			return []string{strings.TrimSpace(body.String())}, nil
+		}
+		if err != nil {
+			return nil, errTikaAnswer
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			depth++
+			if depth > maxTikaDepth {
+				return nil, errTikaAnswer
+			}
+			switch {
+			case headDepth == 0 && element.Name.Local == "head":
+				headDepth = depth
+			case ocrDepth == 0 && hasClass(element, "ocr"):
+				ocrDepth, seen = depth, true
+			}
+			startLine(&body, element.Name.Local)
+			if ocrDepth > 0 {
+				startLine(&recognized, element.Name.Local)
+			}
+		case xml.EndElement:
+			if depth == 0 {
+				return nil, errTikaAnswer
+			}
+			startLine(&body, element.Name.Local)
+			if ocrDepth > 0 {
+				startLine(&recognized, element.Name.Local)
+			}
+			switch depth {
+			case headDepth:
+				headDepth = 0
+			case ocrDepth:
+				ocrDepth = 0
+			}
+			depth--
+		case xml.CharData:
+			if headDepth > 0 {
+				continue
+			}
+			if size += len(element); size > domain.MaxContentBytes {
+				return nil, domain.Permanent(ErrTextLimit)
+			}
+			body.Write(element)
+			if ocrDepth > 0 {
+				recognized.Write(element)
+			}
 		}
 	}
 }

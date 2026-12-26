@@ -16,6 +16,7 @@ type ingestOptions struct {
 	extractPages          func(context.Context, []byte) (domain.PDFPages, error)
 	pdfLayout             bool
 	ocr                   bool
+	pictureBytes          int64
 	contentDedup          domain.ContentDedup
 	fixturePrefix         string
 	fixtureVectorIdentity string
@@ -69,6 +70,12 @@ func WithPDFLayout(enabled bool) IngestOption {
 // WithOCR enables deferred text detection for image-only PDF uploads.
 func WithOCR(enabled bool) IngestOption {
 	return func(opts *ingestOptions) { opts.ocr = enabled }
+}
+
+// WithPictureByteLimit sets the most bytes of a PNG or JPEG picture that the text recognition takes, or 0 for no limit.
+// Pictures are taken only with WithOCR.
+func WithPictureByteLimit(limit int64) IngestOption {
+	return func(opts *ingestOptions) { opts.pictureBytes = limit }
 }
 
 // IngestOption configures file extraction and upload admission.

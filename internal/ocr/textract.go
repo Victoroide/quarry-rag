@@ -28,6 +28,9 @@ var (
 	ErrDetectionFailed = errors.New("ocr_detection_failed")
 )
 
+// TextractPictureBytes is the most bytes of a PNG or JPEG picture that Amazon Textract reads.
+const TextractPictureBytes = 10 << 20
+
 type textractAPI interface {
 	StartDocumentTextDetection(context.Context, *textract.StartDocumentTextDetectionInput, ...func(*textract.Options)) (*textract.StartDocumentTextDetectionOutput, error)
 	GetDocumentTextDetection(context.Context, *textract.GetDocumentTextDetectionInput, ...func(*textract.Options)) (*textract.GetDocumentTextDetectionOutput, error)

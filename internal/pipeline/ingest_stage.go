@@ -59,7 +59,8 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	slides := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypePPTX
 	if ic.FileType != nil {
 		switch extractor.FileType(*ic.FileType) {
-		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeODT:
+		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeODT,
+			extractor.FileTypePNG, extractor.FileTypeJPEG, extractor.FileTypeTIFF:
 			chunks = chunks.ForExtractedText()
 		case extractor.FileTypeEML:
 			chunks = chunks.ForMessage()

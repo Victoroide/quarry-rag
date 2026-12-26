@@ -3,6 +3,8 @@ package handler
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
@@ -44,6 +46,8 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 	var text string
 	var extractErr error
 	switch {
+	case extractor.IsPicture(ft):
+		return pictureUpload(opts, data)
 	case ft == extractor.FileTypePDF && opts.pdfLayout && opts.extractPages == nil:
 		extractErr = extractor.ErrExtractionUnavailable
 	case ft == extractor.FileTypePDF && opts.extractPages != nil:
@@ -86,5 +90,64 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 		return out, apiErr, nil
 	}
 	out.text = text
+	return out, nil, nil
+}
+
+// errPictureWithoutOCR refuses a picture of a page while no text recognition is on.
+var errPictureWithoutOCR = errors.New("pictures are read only with text recognition")
+
+// pictureBytesError refuses a picture that is larger than text recognition takes.
+type pictureBytesError struct{ limit int64 }
+
+func (e *pictureBytesError) Error() string {
+	return fmt.Sprintf("picture has more than %s", byteSize(e.limit))
+}
+
+// byteSize names a number of bytes, in megabytes when it is a whole number of them.
+func byteSize(n int64) string {
+	if n%(1<<20) == 0 {
+		return fmt.Sprintf("%d MB", n>>20)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// picturesTaken marks the refusal of a file by a server that also takes pictures of pages, so that the answer names them
+// among the accepted formats.
+type picturesTaken struct{ error }
+
+func (e *picturesTaken) Unwrap() error { return e.error }
+
+// acceptedFormats names the formats of an upload, with the pictures if text recognition takes them.
+func acceptedFormats(err error) string {
+	names := domain.UploadFormatNames()
+	if errors.As(err, new(*picturesTaken)) {
+		names = append(names, domain.PictureFormatNames()...)
+	}
+	return strings.Join(names, ", ")
+}
+
+// pictureUpload admits a picture of a page by its header. The picture waits for text recognition like a scanned PDF: it
+// has no text of its own and is never decoded here.
+func pictureUpload(opts ingestOptions, data []byte) (uploadText, *APIError, error) {
+	info, err := extractor.ReadPicture(data)
+	if !opts.ocr {
+		switch {
+		case err == nil:
+			err = errPictureWithoutOCR
+		case !errors.Is(err, extractor.ErrBigTIFF):
+			err = extractor.ErrUnsupportedType // Text recognition would refuse the picture too.
+		}
+		return uploadText{}, nil, err
+	}
+	if err != nil {
+		return uploadText{}, nil, err
+	}
+	if opts.pictureBytes > 0 && info.Type != extractor.FileTypeTIFF && int64(len(data)) > opts.pictureBytes {
+		return uploadText{}, nil, &pictureBytesError{limit: opts.pictureBytes}
+	}
+	out := uploadText{ocrPending: true}
+	if opts.scans != nil {
+		out.scanPages = info.Pages
+	}
 	return out, nil, nil
 }

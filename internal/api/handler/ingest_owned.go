@@ -387,7 +387,7 @@ func (o ownedIngest) file(rw http.ResponseWriter, r *http.Request) {
 		writeJSONError(r.Context(), rw, http.StatusBadRequest, "validation", "failed to read file")
 		return
 	}
-	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData, fields.encoding)
+	ft, extractCtx, err := resolveUploadType(r.Context(), header.Filename, fileData, fields.encoding, o.opts.ocr)
 	if err != nil {
 		if o.expired(rw, r, docID) {
 			return

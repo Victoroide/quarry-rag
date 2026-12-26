@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 )
@@ -29,10 +28,13 @@ func uploadEncoding(form *multipart.Form) (string, *APIError) {
 
 // resolveUploadType identifies the format of an upload. An empty file gets its
 // own error, because the extractor can only call it an unsupported type.
-func resolveUploadType(ctx context.Context, name string, data []byte, encoding string) (extractor.FileType, context.Context, error) {
+func resolveUploadType(ctx context.Context, name string, data []byte, encoding string, pictures bool) (extractor.FileType, context.Context, error) {
 	ft, extractCtx, err := extractor.ResolveEncoded(ctx, name, data, encoding)
 	if err != nil && len(data) == 0 && errors.Is(err, extractor.ErrUnsupportedType) {
 		err = fmt.Errorf("%w: %w", errEmptyUpload, err)
+	}
+	if err != nil && pictures {
+		err = &picturesTaken{err}
 	}
 	return ft, extractCtx, err
 }
@@ -50,6 +52,7 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	var invalidText *extractor.InvalidTextError
 	var table *extractor.TableError
 	var coded *extractor.CodedFileError
+	var pictureBytes *pictureBytesError
 	switch {
 	case extractionErrorIs(err, extractor.ErrTypeMismatch):
 		status, code, message = http.StatusUnsupportedMediaType, "type_mismatch", "file extension does not match its content"
@@ -72,9 +75,21 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &table):
 		code, message = "invalid_table", table.Error()
 	case errors.As(err, &coded):
-		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", codedFileMessage(coded.Format)
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", codedFileMessage(coded.Format, acceptedFormats(err))
+	case errors.Is(err, errPictureWithoutOCR):
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "pictures of pages are read only with text recognition: set OCR_PROVIDER to tika or textract"
+	case errors.Is(err, extractor.ErrBigTIFF):
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type: BigTIFF; save the picture as a TIFF, PNG or JPEG file, or as a PDF"
+	case errors.Is(err, extractor.ErrPictureTooLarge):
+		code, message = "too_large", fmt.Sprintf("picture has more than %d pixels or more than %d pixels on one side", extractor.MaxPicturePixels, extractor.MaxPictureSide)
+	case errors.As(err, &pictureBytes):
+		code, message = "too_large", "with OCR_PROVIDER=textract a PNG or JPEG picture has at most "+byteSize(pictureBytes.limit)
+	case errors.Is(err, extractor.ErrPicturePages):
+		code, message = "ocr_page_limit", "a picture with several pages cannot be read: save the TIFF file as a PDF"
+	case errors.Is(err, extractor.ErrPictureUnreadable):
+		message = "the header of the picture cannot be read or does not say its size"
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):
-		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: "+strings.Join(domain.UploadFormatNames(), ", ")+"; text must be UTF-8 or BOM-marked UTF-16"
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: "+acceptedFormats(err)+"; text must be UTF-8 or BOM-marked UTF-16"
 	case extractionErrorIs(err, extractor.ErrContentTooLarge):
 		code, message = "too_large", "extracted text exceeds the size limit"
 	case extractionErrorIs(err, extractor.ErrExtractionTimeout), extractionErrorIs(err, context.DeadlineExceeded):
@@ -108,7 +123,7 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 
 // codedFileMessage says what to do with a file of a coded format, whose stored text
 // would be mostly control codes, encoded pictures or many messages in one document.
-func codedFileMessage(format extractor.CodedFormat) string {
+func codedFileMessage(format extractor.CodedFormat, accepted string) string {
 	var advice string
 	switch format {
 	case extractor.CodedRTF:
@@ -124,7 +139,7 @@ func codedFileMessage(format extractor.CodedFormat) string {
 	case extractor.CodedFlatODF:
 		advice = "an OpenDocument file in one XML part would be stored with its markup and coded pictures; save it as ODT or ODS"
 	}
-	return "unsupported file type: " + advice + "; accepted formats: " + strings.Join(domain.UploadFormatNames(), ", ")
+	return "unsupported file type: " + advice + "; accepted formats: " + accepted
 }
 
 func extractionErrorIs(err, target error) bool {

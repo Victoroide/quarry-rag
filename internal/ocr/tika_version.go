@@ -16,7 +16,7 @@ const maxVersionRunes = 80
 // answers with anything but a short line of letters, digits and the signs of a version
 // has none to show, and the result is empty. The errors are those of Check.
 func (t *Tika) Version(ctx context.Context) (string, error) {
-	answer, err := t.ask(ctx, tikaCheckTimeout, http.MethodGet, "/version", nil, maxTikaVersionBytes)
+	answer, err := t.ask(ctx, tikaCheckTimeout, http.MethodGet, "/version", nil, "", maxTikaVersionBytes)
 	if err != nil {
 		return "", err
 	}

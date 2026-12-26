@@ -17,6 +17,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
+	"github.com/Victoroide/quarry-rag/internal/ocr"
 	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/retriever"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
@@ -70,6 +71,9 @@ func NewRouter(deps *RouterDeps) http.Handler {
 		handler.WithUploadLimiter(extractor.NewLimiter(deps.Config.ExtractConcurrency, deps.Config.ExtractQueueTimeout)),
 		handler.WithContentDedup(deps.Config.IngestContentDedup),
 		handler.WithOCR(deps.Config.OCRProvider != "none" && deps.Config.OCRProvider != "" && !deps.Config.FakeMode),
+	}
+	if deps.Config.OCRProvider == "textract" && !deps.Config.FakeMode {
+		ingestOpts = append(ingestOpts, handler.WithPictureByteLimit(ocr.TextractPictureBytes))
 	}
 	if deps.Config.OCRProvider == "tika" && !deps.Config.FakeMode {
 		// The place of these files is chosen here and, for the worker, where the server starts it.
