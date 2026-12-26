@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -52,10 +55,18 @@ func (c *Client) EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (ma
 // embeddedNameError names the right that a login with rights on single columns lacks after an
 // update. Without the name nothing can tell what the stored vectors were made from.
 func embeddedNameError(err error) error {
-	if hasSQLState(err, sqlStateInsufficientPrivilege) {
+	if deniedOn(err, "documents") {
 		return fmt.Errorf("%w: %w", ErrEmbeddedNameDenied, err)
 	}
 	return err
+}
+
+// deniedOn reports whether a right on the given table is missing. PostgreSQL names the table only in the
+// message, in every language.
+func deniedOn(err error, table string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == sqlStateInsufficientPrivilege &&
+		slices.Contains(strings.FieldsFunc(pgErr.Message, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }), table)
 }
 
 func hasSQLState(err error, state string) bool {

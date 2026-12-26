@@ -28,6 +28,8 @@ const (
 	otherModel = 0.5
 	// rowNumbersDenied is the reason of a table that a login with rights on single columns cannot cut.
 	rowNumbersDenied = "the login needs SELECT and UPDATE (table_rows) on documents, and SELECT and INSERT (table_row_first, table_row_last) on chunks"
+	// sheetLinesDenied is the same for the line that each chunk of a workbook has beside its rows.
+	sheetLinesDenied = "the login needs SELECT and INSERT (sheet_line, sheet_line_chunk) on chunks, which exist after the first start of a server of this release"
 )
 
 // corpus is the part of the PostgreSQL store that the command uses.
@@ -35,7 +37,7 @@ type corpus interface {
 	RecutDocumentIDs(ctx context.Context, collection *string, outdated bool, after string, limit int) ([]string, error)
 	CountUnfinishedDocuments(ctx context.Context, collection *string) (int, error)
 	LoadStoredDocument(ctx context.Context, id string) (*pgstore.StoredDocument, error)
-	StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[string][]float32, error)
+	StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[int]domain.Chunk, error)
 	ExchangeChunks(ctx context.Context, doc *pgstore.StoredDocument, name string, chunks []domain.Chunk) (bool, error)
 	MarkCurrent(ctx context.Context, doc *pgstore.StoredDocument) (bool, error)
 	WritersOpen(ctx context.Context) error
@@ -242,6 +244,9 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 	if doc.RowNumbersDenied && slices.ContainsFunc(ic.Chunks, func(chunk domain.Chunk) bool { return chunk.TableRows != nil }) {
 		return r.keep(ctx, id, rowNumbersDenied, nil)
 	}
+	if doc.SheetLinesDenied && slices.ContainsFunc(ic.Chunks, func(chunk domain.Chunk) bool { return chunk.SheetLine != nil }) {
+		return r.keep(ctx, id, sheetLinesDenied, nil)
+	}
 	nameChanged := doc.EmbeddedName != ic.EmbeddedName
 	if !nameChanged && doc.SameCut(ic.Chunks) {
 		return r.equal(ctx, doc)
@@ -263,7 +268,7 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 			return r.keep(ctx, id, reason, nil)
 		}
 	}
-	missing, err := r.reuseVectors(ctx, doc, ic)
+	missing, mixed, err := r.reuseVectors(ctx, doc, ic)
 	if err != nil {
 		return err
 	}
@@ -279,6 +284,9 @@ func (r *recutter) document(ctx, work context.Context, id string) error {
 	}
 	if err = r.embedMissing(ctx, doc, ic, missing); err != nil {
 		return r.failed(ctx, ic, err)
+	}
+	if mixErr := domain.MixSheetLines(ic.Chunks, mixed); mixErr != nil {
+		return mixErr
 	}
 	if r.hosted != nil {
 		r.group = append(r.group, &hostedCut{doc: r.hosted.loaded, version: version, chunks: ic.Chunks, counts: counts})
@@ -376,40 +384,78 @@ func (r *recutter) equal(ctx context.Context, doc *pgstore.StoredDocument) error
 	return nil
 }
 
-// reuseVectors gives each chunk whose text the document already has its stored
-// vector, and returns the positions of the others. A vector depends only on the
-// model, the text and the name that it holds, so another name reuses none.
+// vectorSource is all that a stored vector was made from, except the model and the name of the
+// document. head is the text of the chunk with the sheet and the titles, and empty for the vector of
+// a text alone.
+type vectorSource struct{ text, line, head string }
+
+// sourceOf returns the source of the vector that is stored for a chunk.
+func sourceOf(chunk domain.Chunk, byIndex map[int]string) vectorSource {
+	if chunk.SheetLine == nil {
+		return vectorSource{text: chunk.Text}
+	}
+	return vectorSource{chunk.Text, chunk.SheetLine.Text, byIndex[chunk.SheetLine.Chunk]}
+}
+
+func textsByIndex(chunks []domain.Chunk) map[int]string {
+	texts := make(map[int]string, len(chunks))
+	for _, chunk := range chunks {
+		texts[chunk.Index] = chunk.Text
+	}
+	return texts
+}
+
+// reuseVectors gives each chunk that the document already has its stored vector, and returns the
+// positions of the others. A vector depends only on the model, the text, the name of the document and
+// the line of a sheet that it holds, so another name reuses none. A chunk with a line takes the
+// vector of the same text with the same line, which is marked in mixed, or that of the text alone.
+// It never takes one with another line, because nothing takes a line out of a vector again.
 // Without -apply it reads no vector.
-func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument, cut *pipeline.IngestContext) (missing []int, err error) {
+func (r *recutter) reuseVectors(ctx context.Context, doc *pgstore.StoredDocument, cut *pipeline.IngestContext) (missing []int, mixed []bool, err error) {
 	chunks := cut.Chunks
-	stored := make(map[string]int, len(doc.Chunks))
+	stored := make(map[vectorSource]int, len(doc.Chunks))
 	if doc.EmbeddedName == cut.EmbeddedName {
+		texts := textsByIndex(doc.Chunks)
 		for _, ch := range doc.Chunks {
-			stored[ch.Text] = ch.Index
+			stored[sourceOf(ch, texts)] = ch.Index
 		}
 	}
+	from, texts := make([]int, len(chunks)), textsByIndex(chunks)
+	mixed = make([]bool, len(chunks))
 	var positions []int
-	for _, ch := range chunks {
-		if position, ok := stored[ch.Text]; ok {
-			positions = append(positions, position)
+	for i, ch := range chunks {
+		position, ok := stored[sourceOf(ch, texts)]
+		mixed[i] = ok && ch.SheetLine != nil
+		if !ok {
+			position, ok = stored[vectorSource{text: ch.Text}]
 		}
-	}
-	var vectors map[string][]float32
-	if r.opts.Apply && len(positions) > 0 {
-		if vectors, err = r.corpus.StoredVectors(ctx, doc.ID, positions); err != nil {
-			return nil, err
-		}
-	}
-	for i := range chunks {
-		_, known := stored[chunks[i].Text]
-		if r.opts.Apply {
-			chunks[i].Embedding, known = vectors[chunks[i].Text]
-		}
-		if !known {
+		if !ok {
+			from[i] = -1
 			missing = append(missing, i)
+			continue
 		}
+		from[i] = position
+		positions = append(positions, position)
 	}
-	return missing, nil
+	if !r.opts.Apply || len(positions) == 0 {
+		return missing, mixed, nil
+	}
+	slices.Sort(positions)
+	vectors, err := r.corpus.StoredVectors(ctx, doc.ID, slices.Compact(positions))
+	if err != nil {
+		return nil, nil, err
+	}
+	missing = nil
+	for i := range chunks {
+		vector, ok := vectors[from[i]]
+		if !ok || vector.Text != chunks[i].Text {
+			mixed[i] = false
+			missing = append(missing, i)
+			continue
+		}
+		chunks[i].Embedding = vector.Embedding
+	}
+	return missing, mixed, nil
 }
 
 // embedMissing embeds the chunks without a vector. It asks for the limit and for a
@@ -433,7 +479,9 @@ func (r *recutter) embedMissing(ctx context.Context, doc *pgstore.StoredDocument
 	ic := pipeline.NewIngestContext(doc.ID, "", nil)
 	ic.EmbeddedName = cut.EmbeddedName
 	for _, i := range missing {
-		ic.Chunks = append(ic.Chunks, cut.Chunks[i])
+		chunk := cut.Chunks[i]
+		chunk.SheetLine = nil // The line follows when the vectors of all chunks are there.
+		ic.Chunks = append(ic.Chunks, chunk)
 	}
 	if err := r.embed.Run(ctx, ic); err != nil {
 		if errors.Is(err, errCallLimit) {
@@ -472,11 +520,12 @@ func (r *recutter) checkModel(ctx context.Context, doc *pgstore.StoredDocument) 
 	if err != nil {
 		return err
 	}
-	found := slices.IndexFunc(candidates, func(chunk domain.Chunk) bool { return len(stored[chunk.Text]) > 0 })
+	found := slices.IndexFunc(candidates, func(chunk domain.Chunk) bool { return len(stored[chunk.Index].Embedding) > 0 })
 	if found < 0 {
 		return nil
 	}
 	sample := candidates[found]
+	sample.SheetLine = nil // A stored vector with a line is still far above otherModel.
 	ic := pipeline.NewIngestContext(doc.ID, "", nil)
 	ic.Chunks, ic.EmbeddedName = []domain.Chunk{sample}, doc.EmbeddedName
 	if err = r.embed.Run(ctx, ic); err != nil {
@@ -485,7 +534,7 @@ func (r *recutter) checkModel(ctx context.Context, doc *pgstore.StoredDocument) 
 		}
 		return fmt.Errorf("compare the embedding model with a stored vector: %w", err)
 	}
-	similarity, usable := domain.CosineSimilarity(ic.Chunks[0].Embedding, stored[sample.Text])
+	similarity, usable := domain.CosineSimilarity(ic.Chunks[0].Embedding, stored[sample.Index].Embedding)
 	if usable && similarity < otherModel {
 		return fmt.Errorf("another embedding model wrote the stored vectors: a stored text has a similarity of %.2f to its own vector; run the command with the settings of the servers", similarity)
 	}

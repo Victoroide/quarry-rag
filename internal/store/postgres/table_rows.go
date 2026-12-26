@@ -20,7 +20,9 @@ type rowRights struct {
 	documents bool // the number of rows of a document
 	hits      bool // that number and the rows of a chunk
 	writes    bool // may store both
-	until     time.Time
+	// lines and lineWrites tell the same about the line of its sheet that a chunk of a workbook has.
+	lines, lineWrites bool
+	until             time.Time
 }
 
 // warnUnreadableRows names a missing right once, not in every query.
@@ -33,19 +35,23 @@ func (p *Pool) tableRowRights(ctx context.Context, source evidenceQueryer) (rowR
 		return *known, nil
 	}
 	rows, err := source.Query(ctx, `
-SELECT count(*)=3,
-	COALESCE(bool_and(has_column_privilege(attrelid,attnum,'SELECT')) FILTER (WHERE attname='table_rows'),false),
-	COALESCE(bool_and(has_column_privilege(attrelid,attnum,'SELECT')),false),
-	COALESCE(bool_and(has_column_privilege(attrelid,attnum,CASE attname WHEN 'table_rows' THEN 'UPDATE' ELSE 'INSERT' END)),false)
+SELECT count(*) FILTER (WHERE NOT line)=3,count(*) FILTER (WHERE line)=2,
+	COALESCE(bool_and(reads) FILTER (WHERE attname='table_rows'),false),
+	COALESCE(bool_and(reads) FILTER (WHERE NOT line),false),
+	COALESCE(bool_and(writes) FILTER (WHERE NOT line),false),
+	COALESCE(bool_and(reads) FILTER (WHERE line),false),
+	COALESCE(bool_and(reads AND writes) FILTER (WHERE line),false)
+FROM (SELECT attname,attname LIKE 'sheet%' AS line,has_column_privilege(attrelid,attnum,'SELECT') AS reads,
+	has_column_privilege(attrelid,attnum,CASE attname WHEN 'table_rows' THEN 'UPDATE' ELSE 'INSERT' END) AS writes
 FROM pg_attribute WHERE NOT attisdropped AND (attrelid=to_regclass('documents') AND attname='table_rows'
-	OR attrelid=to_regclass('chunks') AND attname IN ('table_row_first','table_row_last'))`)
+	OR attrelid=to_regclass('chunks') AND attname IN ('table_row_first','table_row_last','sheet_line','sheet_line_chunk'))) c`)
 	if err != nil {
 		return rowRights{}, fmt.Errorf("postgres: read the rights on row numbers: %w", err)
 	}
-	var migrated bool
+	var migrated, withLines bool
 	rights := rowRights{until: time.Now().Add(rowRightsAge)}
 	if _, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
-		return struct{}{}, row.Scan(&migrated, &rights.documents, &rights.hits, &rights.writes)
+		return struct{}{}, row.Scan(&migrated, &withLines, &rights.documents, &rights.hits, &rights.writes, &rights.lines, &rights.lineWrites)
 	}); err != nil {
 		return rowRights{}, fmt.Errorf("postgres: read the rights on row numbers: %w", err)
 	}
@@ -56,6 +62,13 @@ FROM pg_attribute WHERE NOT attisdropped AND (attrelid=to_regclass('documents') 
 		warnUnreadableRows.Do(func() {
 			slog.WarnContext(ctx, "answers have no row numbers of tables, because the login lacks SELECT (table_rows) on documents or SELECT (table_row_first, table_row_last) on chunks")
 		})
+	}
+	if !withLines {
+		rights.lines, rights.lineWrites = false, false
+		return rights, nil
+	}
+	if !rights.lines {
+		warnWithoutSheetLines(ctx)
 	}
 	p.rowRights.Store(&rights)
 	return rights, nil

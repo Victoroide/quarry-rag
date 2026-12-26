@@ -150,22 +150,24 @@ func (c *Client) LoadDocumentSnapshotBounded(ctx context.Context, id string, max
 	if snapshot.DocumentRevision.Chunks > maxChunks || snapshot.TextBytes > maxBytes {
 		return nil, fmt.Errorf("%w (%d chunks, %d bytes)", ErrSnapshotLimit, snapshot.DocumentRevision.Chunks, snapshot.TextBytes)
 	}
-	rows, err := tx.Query(ctx, `SELECT replace(id::text, '-', ''), chunk_index, text, token_count FROM chunks WHERE document_id = $1::uuid ORDER BY chunk_index, id`, id)
+	rows, err := tx.Query(ctx, `SELECT replace(id::text, '-', ''), chunk_index, text, token_count, sheet_line, sheet_line_chunk FROM chunks WHERE document_id = $1::uuid ORDER BY chunk_index, id`, id)
 	if err != nil {
-		return nil, fmt.Errorf("postgres: load chunks of document %s: %w", id, err)
+		return nil, fmt.Errorf("postgres: load chunks of document %s: %w", id, sheetLineError(err))
 	}
 	defer rows.Close()
 	for rows.Next() {
 		chunk := domain.Chunk{DocumentID: domain.DocumentID(id)}
 		var key string
-		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount); err != nil {
+		var line *string
+		var head *int
+		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &line, &head); err != nil {
 			return nil, fmt.Errorf("postgres: read chunk of document %s: %w", id, err)
 		}
-		chunk.ID = domain.ChunkID(key)
+		chunk.ID, chunk.SheetLine = domain.ChunkID(key), sheetLine(line, head)
 		snapshot.Chunks = append(snapshot.Chunks, chunk)
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
-		return nil, rowsErr
+		return nil, sheetLineError(rowsErr)
 	}
 	var pdfProfile *string
 	var pageResults []byte

@@ -367,7 +367,7 @@ func render(d diagram, theme string, f *fontSet) ([]byte, error) {
 		fmt.Fprintf(&b, `<g fill="none" stroke="%s" stroke-width="%s">`, p.Border, number(nodeStroke))
 		for _, n := range d.Nodes {
 			if len(n.Columns) > 0 {
-				fmt.Fprintf(&b, `<path d="M%s %sH%s"/>`, number(n.Box.X), number(n.Box.Y+42), number(n.Box.X+n.Box.W))
+				fmt.Fprintf(&b, `<path d="M%s %sH%s"/>`, number(n.Box.X), number(n.Box.Y+schemaDivider), number(n.Box.X+n.Box.W))
 			}
 		}
 		b.WriteString("</g>")

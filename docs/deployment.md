@@ -518,7 +518,7 @@ The first line is for the local stack, the second for a container started with `
 
 ```text
 ok       settings
-ok       database   schema 059
+ok       database   schema 060
 ok       embedding  1024 dimensions (0.4 s)
 FAILED   chat       the server does not know the model qwen3:4b (HTTP status 404); check OPENAI_CHAT_MODEL and OPENAI_BASE_URL
 ok       rerank     orders passages (0.2 s)
@@ -625,7 +625,7 @@ Old and new replicas can share the database and the job queue while you replace 
 
 ### What stays the same
 
-- **Migrations**: releases from 0.3.0 up to 0.5 have the same ones, 001 to 054. An upgrade between them applies nothing, and there is nothing to undo. Release 0.6.0 adds 055, 0.10.0 adds 056, 0.15.0 adds 057, 0.16.0 adds 058, and 0.19.0 adds 059 ([Migration Notes](configuration.md#migration-notes)).
+- **Migrations**: releases from 0.3.0 up to 0.5 have the same ones, 001 to 054. An upgrade between them applies nothing, and there is nothing to undo. Release 0.6.0 adds 055, 0.10.0 adds 056, 0.15.0 adds 057, 0.16.0 adds 058, 0.19.0 adds 059, and 0.25.0 adds 060 ([Migration Notes](configuration.md#migration-notes)).
 - **Start that stops between two migrations**: from 0.16.0 on, each migration is applied alone, so an upgrade from 0.3.0 or later needs no release in between. If the new server stops at one of them, the earlier ones stay, and the database has the schema of the release that added the last one. The old replicas keep running on it, also after a restart, and the next start of the new server applies the rest.
 - **Older release, newer schema**: it starts, because it applies and checks only the migrations it knows, and from 0.7.1 on each start writes one `WARN` line `database schema is newer than this server` with `newest_applied_migration` and `newest_known_migration`. Only a backup restores an older schema. When a release adds a migration, its changelog entry says what an older release cannot do after it.
 - **Settings**: since 0.3.0 none was renamed or removed, and the same ones are required. Only one default changed: that of [`SYNTHESIS_CONTEXT_TOKENS`](configuration.md#excerpt-tokens), from 2,400 to 4,000 in 0.17.0. An older release ignores a setting it does not know, without a message. 0.5.0 added `SERVER_HOST`, `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_API_KEY`, `RERANK_BASE_URL`, `RERANK_MODEL` and `RERANK_API_KEY`.
@@ -647,6 +647,9 @@ Stop clients from sending options that the older release does not know. Then fol
 - **Activated checkpointed deletion**: it stays active. Every release since 0.3.0 respects it and answers a bare `DELETE` of a live document with `428`; see [Rollback after activation](#rollback-after-activation). Going back was not tested on an activated database.
 - **Names in vectors**: searches go on, but the older release gives uploads no names, and its start can warn of another version of the embedding model. If you want to stay on it, first [turn names off](configuration.md#names-in-vectors) with this release.
 - **`make recut` and `make reindex` of the older release**: do not run them on documents with names, because they make vectors without names. After such a reindex, or a recut before 0.19.0, the store still records the names, and only the check at the start can warn. To repair this, run `make recut` of this release with `EMBEDDING_CONTEXT=none` and `-context none`, then both with `name`. Each run embeds the documents again.
+- **Workbooks with their sheets in the vectors**: searches go on, and the older release stores new [workbooks](api.md#excel-workbooks) without them. Do not run its `make recut` or `make reindex`: a recut with other chunk settings can take a vector with the sheet for one without, and a reindex to another model makes vectors without it. Nothing shows this afterwards. The rows are still found, but the sheet counts too much or not at all.
+- **Repair of such workbooks**: with this release, [reindex](#changing-models-or-vector-stores) to a new generation with another `EMBEDDING_MODEL_REVISION`, which embeds every chunk again instead of copying its vector. Then run `make recut` with `-outdated`. A versioned Bedrock model ignores that setting. In this case reindex to another model or another number of dimensions first, and then back to yours in a new generation.
+- **Word search in workbooks**: the older release searches the stored words as they are. If its `make words` stored any, they lack the sheets, and nothing counts them as missing. With this release again, turn the [word search](configuration.md#word-search) off as described there, remove the table, and turn it on again as for the first time.
 - **Switched index**: the older release starts only with the `VECTOR_GENERATION`, embedding settings and, with Pinecone, `PINECONE_INDEX_NAME` of the index in use. The old index lacks everything written since the switch; to use it again, [reindex back](#changing-models-or-vector-stores).
 - **Changed chunk, OCR or Word settings**: with a recorded vector profile, releases before 0.10.0 start only with the values that it names, also for `EMBEDDING_INPUT_PROFILE`. This query prints them in the [profile format](development.md#text-settings). Documents that were cut with other values stay usable.
 
@@ -665,6 +668,25 @@ An upgrade or a way back does not change stored text, chunks or vectors. Changel
 Cut first. After a complete run, the list holds only the documents to upload again.
 
 To replace a document, upload it under a new `document_id` and delete the old one when the new one has completed ([Document identity](api.md#document-identity)). The new upload brings its own metadata, so first read the [stored metadata](api.md#document-metadata) if it was [changed](api.md#patch-documentsdoc_id) after the upload.
+
+#### Workbooks stored before 0.25.0
+
+After the update to 0.25.0, `outdated_extraction=true` lists every `.xlsx` and `.ods` file. Nothing is wrong with them: they are found and answered as before. They only lack the [sheet and the titles in the vectors of their rows](api.md#excel-workbooks), which new uploads have. Searches find both kinds together.
+
+To bring it in, run `make recut` once all servers have the new release:
+
+```sh
+make recut ARGS="-outdated"
+make recut ARGS="-outdated -apply -size 512 -overlap 64"
+```
+
+- **Cost**: no embedding request for a workbook that keeps its chunk size, because both vectors that are combined are stored already. The command writes the vectors of these workbooks again.
+- **Other outdated documents**: `-outdated` cuts them too, and they can need requests. The first command shows how many as `embedding_calls`. Pass at least that number as `-max-embed-calls`, or the second command ends at the first such document, and the workbooks after it stay as they are.
+- **Stop**: each document is wholly old or new, so the run can stop at any time and go on later.
+- **No gain**: a workbook whose tables have neither a sheet name nor titles only gets the current number.
+- **Backup**: with vectors in PostgreSQL, a dump holds the vectors and the columns that describe them. With Pinecone it holds only the columns, as for all vectors there.
+
+#### New chunk settings
 
 A new `CHUNK_TOKEN_SIZE` or `CHUNK_OVERLAP` applies only to new uploads. Stored documents keep their chunks and are found as before, a reindex does not cut them again, and `outdated_extraction` does not list them. [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut) gives them the new size without a new upload. Replace those that it reports as `untagged`:
 

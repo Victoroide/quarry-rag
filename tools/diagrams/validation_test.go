@@ -1154,3 +1154,29 @@ ALTER TABLE alpha ALTER COLUMN label_one SET STORAGE EXTERNAL;`
 		t.Fatalf("updated operations panel rejected: %v", err)
 	}
 }
+
+func TestTheDividerOfATableCrossesNoText(t *testing.T) {
+	ds, err := buildDiagrams("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := 0
+	for _, d := range ds {
+		for _, n := range d.Nodes {
+			if len(n.Columns) == 0 {
+				continue
+			}
+			tables++
+			y := n.Box.Y + schemaDivider
+			for _, l := range sceneLabels(d) {
+				// A letter reaches from its size above the baseline to a quarter of it below.
+				if l.Owner == n.ID && l.Y-l.Size < y && y < l.Y+l.Size/4 {
+					t.Errorf("%s: the divider of %s crosses %q", d.Name, n.ID, l.Text)
+				}
+			}
+		}
+	}
+	if tables == 0 {
+		t.Error("no table was checked")
+	}
+}

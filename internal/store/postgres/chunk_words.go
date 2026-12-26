@@ -22,6 +22,20 @@ import (
 // change of them. Words that were stored under another number count as missing.
 const wordRules = 1
 
+// joinLinesSQL finds the chunk of a vector by the primary key. The cast leaves out a key that no
+// chunk has.
+const joinLinesSQL = ` LEFT JOIN chunks c ON c.id=CASE WHEN v.chunk_id~'^[0-9a-f]{32}$' THEN v.chunk_id::uuid END`
+
+// wordsOf returns the text whose words are stored for a chunk. With a line of its sheet, they are those of the line
+// too. The number of the rules stays, because an earlier release can search such words, and counts a chunk with
+// another number as one without words, which turns off its word search for the whole store.
+func wordsOf(ch domain.Chunk) string {
+	if ch.SheetLine == nil {
+		return ch.Text
+	}
+	return ch.SheetLine.Text + "\n" + ch.Text
+}
+
 // wordNumbers is how many numbers there are for words, the most that pgvector
 // allows. Two words can share a number, and then count as one.
 const wordNumbers = 1_000_000_000
@@ -343,16 +357,27 @@ func (w *ChunkWords) AddMissing(ctx context.Context, after string, limit int) (a
 		return 0, after, err
 	}
 	defer rollbackFencedWriterTx(ctx, tx)
+	rights, err := w.client.Pool.tableRowRights(ctx, tx)
+	if err != nil {
+		return 0, after, err
+	}
+	line, join := `NULL::text,NULL::integer`, ""
+	if rights.lines {
+		line, join = `c.sheet_line,c.sheet_line_chunk`, joinLinesSQL
+	}
 	// OFFSET 0 makes PostgreSQL look up each chunk in the index. As a join it would read
 	// all words stored so far for every batch.
-	rows, err := tx.Query(ctx, w.statement(`SELECT v.chunk_id,v.document_id::text,v.text FROM {vectors} v
+	rows, err := tx.Query(ctx, w.statement(`SELECT v.chunk_id,v.document_id::text,v.text,`+line+` FROM {vectors} v`+join+`
 		WHERE v.chunk_id>$1 AND NOT EXISTS (SELECT FROM {words} w WHERE w.chunk_id=v.chunk_id AND w.rules=$2 OFFSET 0)
 		ORDER BY v.chunk_id LIMIT $3 FOR SHARE OF v SKIP LOCKED`), after, wordRules, limit)
 	if err != nil {
 		return 0, after, fmt.Errorf("postgres: read chunks without words: %w", err)
 	}
 	chunks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ch domain.Chunk, scanErr error) {
-		scanErr = row.Scan(&ch.ID, &ch.DocumentID, &ch.Text)
+		var text *string
+		var head *int
+		scanErr = row.Scan(&ch.ID, &ch.DocumentID, &ch.Text, &text, &head)
+		ch.SheetLine = sheetLine(text, head)
 		return ch, scanErr
 	})
 	if err != nil {
@@ -384,7 +409,7 @@ func (w *ChunkWords) insert(ctx context.Context, tx pgx.Tx, chunks []domain.Chun
 		ON CONFLICT(chunk_id) DO UPDATE SET document_id=EXCLUDED.document_id,rules=EXCLUDED.rules,words=EXCLUDED.words`)
 	batch := &pgx.Batch{}
 	for _, ch := range chunks {
-		batch.Queue(insert, string(ch.ID), string(ch.DocumentID), wordRules, wordVector(ch.Text))
+		batch.Queue(insert, string(ch.ID), string(ch.DocumentID), wordRules, wordVector(wordsOf(ch)))
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("insert words: %w", err)

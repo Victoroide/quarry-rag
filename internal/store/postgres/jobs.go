@@ -10,6 +10,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/logctx"
 	"github.com/Victoroide/quarry-rag/internal/metrics"
 	"github.com/jackc/pgx/v5"
@@ -973,7 +974,11 @@ func (c *Client) CompleteJob(ctx context.Context, j domain.Job, chunks []domain.
 		}
 	}
 	vectorIncarnationRequired := slices.ContainsFunc(chunks, func(ch domain.Chunk) bool { return ch.VectorIncarnation != "" })
-	tableRows, args := setTableRows(chunks, j.Document.ID, len(chunks), observation.Visibility, observation.ObservedAt, j.LeaseToken, vectorIncarnationRequired, c.extractionVersion(j.Document.FileType))
+	version := c.extractionVersion(j.Document.FileType)
+	if j.Document.WithoutSheetLines {
+		version = min(version, extractor.VersionBeforeSheetLines)
+	}
+	tableRows, args := setTableRows(chunks, j.Document.ID, len(chunks), observation.Visibility, observation.ObservedAt, j.LeaseToken, vectorIncarnationRequired, version)
 	embeddedName, args := setEmbeddedName("", j.Document.EmbeddedName, args) // A document completes once.
 	if _, err = tx.Exec(ctx, `UPDATE documents SET status='completed',chunk_count=$2`+tableRows+embeddedName+`,completed_at=statement_timestamp(),updated_at=statement_timestamp(),last_error=NULL,
         index_visibility=NULLIF($3,''),index_visibility_observed_at=CASE WHEN $3='transactional' THEN statement_timestamp() ELSE $4 END,

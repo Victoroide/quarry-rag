@@ -52,11 +52,14 @@ func (c *fakeCorpus) LoadStoredDocument(_ context.Context, id string) (*pgstore.
 	return c.docs[id], nil
 }
 
-func (c *fakeCorpus) StoredVectors(_ context.Context, id domain.DocumentID, positions []int) (map[string][]float32, error) {
-	vectors := map[string][]float32{}
+func (c *fakeCorpus) StoredVectors(_ context.Context, id domain.DocumentID, positions []int) (map[int]domain.Chunk, error) {
+	vectors := map[int]domain.Chunk{}
 	for _, position := range positions {
-		if text := c.docs[string(id)].Chunks[position].Text; text != c.lost {
-			vectors[text] = []float32{9}
+		if chunk := c.docs[string(id)].Chunks[position]; chunk.Text != c.lost {
+			if chunk.Embedding == nil {
+				chunk.Embedding = []float32{9}
+			}
+			vectors[position] = domain.Chunk{Index: position, Text: chunk.Text, Embedding: chunk.Embedding}
 		}
 	}
 	return vectors, nil
