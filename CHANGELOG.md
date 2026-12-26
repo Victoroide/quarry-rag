@@ -4,6 +4,31 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-26
+
+### Documentation
+
+- The guides for the [word search](docs/configuration.md#word-search) and for [tables](docs/api.md#csv-and-tsv-files) name a limit: with automatic routing a question can be answered from one document, and the words are then searched only there. `"mode": "global"` searches all documents.
+
+### Added
+
+- Scanned PDFs can be read with an Apache Tika 4 server, without AWS and without S3: set `OCR_PROVIDER=tika` and `OCR_BASE_URL` ([behavior](docs/api.md#scans-with-tika), [setup](docs/deployment.md#scans-with-tika)). Each hit names its pages. The files wait in PostgreSQL until their text is stored, so [backups, archives of the write-ahead log and replicas](docs/backup-restore.md#scans-that-wait-for-tika) can contain them. `OCR_MAX_PAGES`, `OCR_CONCURRENCY` and `OCR_QUEUE_MAX_BYTES` set the limits. A scan with too many pages returns 422 with the new code `ocr_page_limit`.
+- `docker-compose.tika.yml` adds an Apache Tika server to the local stack, on a network that only the service shares and with fixed limits. The guide describes its [start](docs/deployment.md#tika-in-the-local-stack), [limits and languages](docs/deployment.md#limits-and-languages-of-tika), and the use of a server [on another machine](docs/deployment.md#tika-on-another-machine).
+
+### Changed
+
+- Migration 058 adds two tables and a trigger on `documents`, and writes to `documents` wait for a moment ([Migration Notes](docs/configuration.md#migration-notes)). An older release does not read these scans. Set `OCR_PROVIDER=tika` only after the last old replica has stopped. A database login with restricted rights then needs [new grants](docs/grant-catalog.md#database-roles).
+- With `AUTHZ_MODE=grants`, a permanent error of the text detection with Textract shows `ocr_failed` instead of `processing_failed` in `last_error`.
+- `quarry-folder` sends the other files when one gets 503 with the category `queue`, because with Tika a single scan can lack room. It waits when every file that is left, or 20 files in a row, were refused ([behavior](docs/folder.md#what-apply-does)). An older `quarry-folder` stops at such a scan until `--time-limit`, so install the new one before you set `OCR_PROVIDER=tika`.
+
+### Fixed
+
+- A claim whose answer is lost is cleared at once instead of at its time limit. Before, a document, a deletion, the cleanup of replaced vectors or the uploads of `make reconcile` could wait for up to 45 minutes. A claim can still stay when it cannot be cleared within 3 seconds or, except for vector requests and deletions without a receipt, when PostgreSQL is still running it at that moment.
+- A vector request that was never sent no longer counts as a write without a known result when its claim is cleared. Before, a document whose vectors have no tags could fail with "an earlier vector write has no known result".
+- `make reconcile` with `-apply` releases the uploads that it claimed when it ends with an error.
+- An upgrade over several migrations no longer stops with `apply migration 057` while old replicas search or process documents. Each migration of an upgrade now runs in a transaction of its own, so none keeps a table locked while the next one waits. An upgrade that fails keeps the migrations that finished, and the next start continues with the one that failed. An upgrade from 0.3.0 or later needs no release in between ([Upgrade](docs/deployment.md#upgrade)).
+- The 415 for an HTML page that is not UTF-8 and declares no encoding advises a `meta` element that names windows-1252, which the service reads. Before, it advised the form field `encoding`, which the service refuses for pages. The advice for text and tables is unchanged.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added
