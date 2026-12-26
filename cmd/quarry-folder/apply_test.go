@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1231,4 +1233,70 @@ func TestApplyWaitsForTheStoreOfAnUpload(t *testing.T) {
 	got := s.run(t, "apply", dir)
 	require.Equal(t, exitInStep, got.code, got.stdout)
 	require.Equal(t, []string{"a.md=one"}, s.paths())
+}
+
+// removeThen removes a file of the folder when a request for it arrives, as a person
+// does who sees the refusal, and then lets answer decide the answer.
+func removeThen(t *testing.T, dir, name string, answer func(http.ResponseWriter, *http.Request) bool) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.ParseMultipartForm(1<<20) != nil || r.MultipartForm.File["file"][0].Filename != name {
+			return false
+		}
+		// A request that is sent again finds the file gone.
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Error(err)
+		}
+		return answer(w, r)
+	}
+}
+
+func TestApplyNamesTheReasonOfARefusedFileThatIsThenRemoved(t *testing.T) {
+	const refused = `{"error":"extraction","message":"document has no text","code":"no_text"}`
+	for name, stored := range map[string]bool{"new file": false, "new version of a stored file": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := preparedFolder(t)
+			writeFile(t, dir, "a.md", "text")
+			writeFile(t, dir, "b.pdf", "scan")
+			var s service
+			if stored {
+				s.store(testFolder, "b.pdf", "old scan")
+			}
+			s.before = removeThen(t, dir, "b.pdf", refuse(http.MethodPost, "/", http.StatusUnprocessableEntity, refused))
+			got := s.run(t, "apply", "--json", dir)
+			require.Equal(t, exitDifferent, got.code, got.stdout+got.stderr)
+			var r report
+			require.NoError(t, json.Unmarshal([]byte(got.stdout), &r))
+			wanted := map[string]int{"upload": 1, "error": 1}
+			if stored {
+				wanted["keep"] = 1 // the old version stays
+			}
+			require.Equal(t, wanted, nonZero(r.Counts), "the refused file is not counted as uploaded")
+			var kinds []string
+			for _, act := range r.Actions {
+				if act.Kind != actionKeep {
+					kinds = append(kinds, string(act.Kind)+" "+act.Path)
+				}
+				if act.Kind == actionError {
+					require.Contains(t, act.Error, "422 extraction: document has no text (extraction code no_text)")
+				}
+			}
+			require.Equal(t, []string{"upload a.md", "error b.pdf"}, kinds)
+			documents := []string{"a.md=text"}
+			if stored {
+				documents = append(documents, "b.pdf=old scan")
+			}
+			require.Equal(t, documents, s.paths(), "the refused file was never stored")
+		})
+	}
+}
+
+// nonZero returns the entries of the counts of a report that are not 0, without the counts of unchanged and skipped files.
+func nonZero(counts map[string]int) map[string]int {
+	found := map[string]int{}
+	for kind, n := range counts {
+		if n != 0 && kind != "unchanged" && kind != "skipped" {
+			found[kind] = n
+		}
+	}
+	return found
 }
