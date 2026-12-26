@@ -82,3 +82,36 @@ func TestReservationWithoutTheAnswerToItsCommit(t *testing.T) {
 		claim(connect(t, pgtest.KeepCommits), id).RequireClearedAfterCommit(t, owner.Pool.Pool)
 	})
 }
+
+func TestReleaseHeldWhileTheCommitOfItsClaimRuns(t *testing.T) {
+	dsn := pgtest.Start(t)
+	connect := func(options ...pgstore.Option) *pgstore.Client {
+		c, err := pgstore.NewClient(t.Context(), dsn, options...)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, c.Close(context.Background())) })
+		return c
+	}
+	owner := connect()
+	require.NoError(t, owner.RunMigrations(t.Context()))
+	id, incarnation := uuid.NewString(), uuid.NewString()
+	// Only the source object of this deletion is left to remove.
+	_, err := owner.Pool.Exec(t.Context(), `INSERT INTO document_deletions
+		(document_id,incarnation,kind,vector_mode,vector_index,source_bucket,source_key,step,held)
+		VALUES ($1,$2,'legacy_reservation','legacy','retired-index','originals','document-source',2,TRUE)`, id, incarnation)
+	require.NoError(t, err)
+
+	objects := &recordingObjects{}
+	release := func(c *pgstore.Client) func(context.Context) error {
+		cleaner := &Cleaner{metadata: c, objects: objects, targets: Targets{SourceBucket: "originals", VectorIndex: "retired-index"}}
+		return func(ctx context.Context) error { return cleaner.ReleaseHeld(ctx, id, incarnation) }
+	}
+	pgtest.LostClaim{
+		Run:    release(connect(pgtest.KeepCommits)),
+		Again:  release(owner),
+		Table:  "document_deletions",
+		Key:    "document_id",
+		Row:    id,
+		Column: "claim",
+	}.RequireClearedAfterCommit(t, owner.Pool.Pool)
+	require.Equal(t, []string{"document-source"}, objects.keys, "only the repeated release removes the source")
+}
