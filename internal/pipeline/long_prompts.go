@@ -27,6 +27,9 @@ const (
 	provenPrompts = 10
 	// windowSlack is how far from the end of its window, in tokens, a server can end an answer.
 	windowSlack = 16
+	// windowQuestion is the longest that asking the server for the window takes: a second,
+	// and another one while a query that asks at the same time is answered.
+	windowQuestion = 2 * time.Second
 )
 
 // promptFit tells whether a prompt and its answer fit into the context window of the model.
@@ -49,7 +52,8 @@ type longPrompts struct {
 type longPromptState struct {
 	accepted     int       // longer prompts since the last refusal, at most provenPrompts
 	refusedUntil time.Time // end of the time in which the model gets shorter prompts
-	warnedUntil  time.Time // end of the time in which a cut prompt brings no further log line
+	warnedUntil  time.Time // end of the time in which a cut prompt or an answer without room brings no further log line
+	smallUntil   time.Time // the same for a window that is too small for the default
 }
 
 // refused reports whether model gets a shorter prompt at once.
@@ -90,15 +94,28 @@ func (l *longPrompts) refuse(model string, memory time.Duration) (kept time.Dura
 	return kept, news
 }
 
-// warn reports whether a cut prompt that is not repeated brings a log line, once for
-// each model in refusalMemory.
+// warn reports whether a prompt that did not fit and is not repeated brings a log line,
+// once for each model in refusalMemory.
 func (l *longPrompts) warn(model string) (news bool) {
-	l.update(model, func(state *longPromptState) {
-		if now := time.Now(); !now.Before(state.warnedUntil) {
-			news, state.warnedUntil = true, now.Add(refusalMemory)
-		}
-	})
+	l.update(model, func(state *longPromptState) { news = due(&state.warnedUntil) })
 	return news
+}
+
+// warnSmall is warn for a window that is too small for the default. It has a time of its
+// own, because the shorter prompt that follows can fail to fit as well.
+func (l *longPrompts) warnSmall(model string) (news bool) {
+	l.update(model, func(state *longPromptState) { news = due(&state.smallUntil) })
+	return news
+}
+
+// due reports whether the time until has passed, and then starts refusalMemory again.
+func due(until *time.Time) bool {
+	now := time.Now()
+	if now.Before(*until) {
+		return false
+	}
+	*until = now.Add(refusalMemory)
+	return true
 }
 
 func (l *longPrompts) update(model string, change func(*longPromptState)) {
@@ -123,7 +140,9 @@ func (s *SynthesisStage) answer(ctx context.Context, qc *QueryContext, selection
 	}
 	shorter := s.shorterBudget(qc)
 	if shorter == 0 || !s.tooLong(ctx, qc, request, shorter) {
-		result, fit, repeat, callErr := s.converse(callCtx, qc, request, shorter > 0, shorter > 0)
+		// A prompt that is short anyway can lose its beginning as well.
+		askWindow := s.cfg != nil && s.cfg.SynthesisContextRepeatTokens > 0
+		result, fit, repeat, callErr := s.converse(callCtx, qc, request, shorter > 0, askWindow)
 		switch {
 		case fit == promptRefused && repeat:
 			s.noteRefusedPrompt(ctx, request.Model, shorter)
@@ -179,9 +198,10 @@ func (s *SynthesisStage) tooLong(ctx context.Context, qc *QueryContext, request 
 	if window == 0 || needed <= window {
 		return false
 	}
-	if s.longPrompts.warn(request.Model) {
+	if s.longPrompts.warnSmall(request.Model) {
 		s.warnWindow(ctx, request.Model, "the context window of the model is too small for the default number of excerpt tokens",
-			"context_window", window, "needed", needed, "shortened_to", shorter, "remedy", "raise the context window of the model and restart the service; SYNTHESIS_CONTEXT_TOKENS="+strconv.Itoa(shorter)+" keeps the shorter prompts without this warning")
+			"context_window", window, "needed", needed, "shortened_to", shorter, "answer_tokens", request.MaxTokens,
+			"remedy", "raise the context window of the model and restart the service; the shorter prompt needs room for answer_tokens beside it too, or its beginning can get lost; SYNTHESIS_CONTEXT_TOKENS="+strconv.Itoa(shorter)+" only ends this warning, and the service then does not ask for the window and cannot notice such a loss")
 	}
 	return true
 }
@@ -192,11 +212,14 @@ func (s *SynthesisStage) fitOf(ctx context.Context, model string, result *llm.Re
 	switch {
 	case result.PromptCut:
 		return promptCut
+	case result.StopReason == llm.StopContextExceeded:
+		return noRoom // The provider says so itself.
 	case result.Usage == nil:
 		return promptFits
 	}
 	window, tokens := 0, int(result.Usage.InputTokens)+int(result.Usage.OutputTokens)
-	if ask {
+	// The answer is there, so asking must not use up the time that is left for it.
+	if deadline, limited := ctx.Deadline(); ask && (!limited || time.Until(deadline) > windowQuestion) {
 		window = s.ambassador.ContextWindow(ctx, model, true)
 	}
 	// Ollama drops the beginning of the prompt while it answers, and goes on.
@@ -232,10 +255,14 @@ func (s *SynthesisStage) noteMisfit(ctx context.Context, qc *QueryContext, model
 		remedy += ", or set SYNTHESIS_CONTEXT_TOKENS=" + strconv.Itoa(config.RepeatSynthesisContextTokens)
 	}
 	message, memory := "the model server cut a prompt that is too long, with the instructions in it", cutMemory
-	attrs := []any{"input_tokens", result.Usage.InputTokens, "context_tokens", qc.ContextTokens, "excerpt_tokens", limit}
+	var usage llm.Usage // stays empty if the provider reports none
+	if result.Usage != nil {
+		usage = *result.Usage
+	}
+	attrs := []any{"input_tokens", usage.InputTokens, "context_tokens", qc.ContextTokens, "excerpt_tokens", limit}
 	if fit == noRoom {
 		message, memory = "the context window of the model had no room for the whole answer", refusalMemory
-		attrs = append(attrs, "output_tokens", result.Usage.OutputTokens)
+		attrs = append(attrs, "output_tokens", usage.OutputTokens)
 	}
 	if shorter > 0 {
 		kept, news := s.longPrompts.refuse(model, memory)

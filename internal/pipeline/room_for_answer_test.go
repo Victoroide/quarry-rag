@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -187,7 +188,7 @@ func TestAKnownSmallWindowGetsFewerExcerptsAtOnce(t *testing.T) {
 				continue
 			}
 			require.Len(t, lines, 1, tc.name)
-			for _, part := range []string{"too small for the default", "context_window=", "needed=", "shortened_to=2400", "remedy=", "model_id=chat"} {
+			for _, part := range []string{"too small for the default", "context_window=", "needed=", "shortened_to=2400", fmt.Sprintf("answer_tokens=%d", tc.maxOutput), "remedy=", "model_id=chat"} {
 				require.Contains(t, lines[0], part)
 			}
 		}
@@ -259,4 +260,124 @@ func TestTheReasonOfAnEmptyAnswerNamesTheWindow(t *testing.T) {
 	err := roomStage(model, nil).Run(t.Context(), longQuery())
 	require.ErrorIs(t, err, ErrSynthesisEmpty)
 	require.ErrorContains(t, err, "before the limit of 1024, as with a full context window")
+}
+
+// The shorter prompt can lose its beginning as well. The line about the small window must not
+// hide that for ever, and each of the two comes once an hour.
+func TestASmallWindowDoesNotHideAnAnswerWithoutRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		warned := warnings(t)
+		model := &roomModel{window: 4096, needs: 2000, shifts: true}
+		stage := roomStage(model, toldWindow{4096, 4096})
+		stage.cfg.SynthesisMaxOutputTokens = 4096
+		for range 2 {
+			for range 3 {
+				require.NoError(t, stage.Run(t.Context(), longQuery()))
+			}
+			require.Equal(t, []int{4, 4, 4}, model.sent())
+			lines := warned()
+			require.Len(t, lines, 2)
+			require.Contains(t, lines[0], "too small for the default")
+			require.Contains(t, lines[1], "had no room for the whole answer")
+			require.Contains(t, lines[1], "excerpt_tokens=2400")
+			time.Sleep(refusalMemory)
+		}
+	})
+}
+
+// Few excerpts give a short prompt from the start, which can lose its beginning as well.
+func TestAShortPromptWithoutRoomIsNoticed(t *testing.T) {
+	for repeatTokens, want := range map[int]int{2400: 1, 0: 0} { // 0: the limit is set, and nothing asks for the window
+		warned := warnings(t)
+		model := &roomModel{window: 4096, needs: 2500, shifts: true}
+		stage := roomStage(model, toldWindow{4096, 4096})
+		stage.cfg.SynthesisMaxOutputTokens, stage.cfg.SynthesisContextRepeatTokens = 4096, repeatTokens
+		for range 2 {
+			qc := longQuery()
+			qc.RetrievedChunks = qc.RetrievedChunks[:4]
+			require.NoError(t, stage.Run(t.Context(), qc))
+		}
+		require.Equal(t, []int{4, 4}, model.sent())
+		lines := warned()
+		require.Len(t, lines, want)
+		if want > 0 {
+			require.Contains(t, lines[0], "had no room for the whole answer")
+		}
+	}
+}
+
+func TestAnEmptyAnswerNamesAFullContextWindow(t *testing.T) {
+	err := emptySynthesis(&llm.Response{StopReason: llm.StopContextExceeded}, 1024)
+	require.ErrorIs(t, err, ErrSynthesisEmpty)
+	require.ErrorContains(t, err, "the context window of the model was full")
+}
+
+// Bedrock names a full context window as the reason of a stop, with or without its counts.
+func TestAFullContextWindowIsNoProofAndIsTriedAgain(t *testing.T) {
+	for _, usage := range []*llm.Usage{nil, {InputTokens: 7000, OutputTokens: 1192}} {
+		for _, stream := range []bool{false, true} {
+			warned := warnings(t)
+			model := &windowModel{window: 100_000}
+			model.reply = func(_ context.Context, delta func(string) error) (*llm.Response, error) {
+				if excerptsIn(model.calls[len(model.calls)-1]) == 4 {
+					return &llm.Response{Text: "Answer [1].", StopReason: llm.StopEndTurn}, delta("Answer [1].")
+				}
+				return &llm.Response{Text: "Half", StopReason: llm.StopContextExceeded, Usage: usage}, delta("Half")
+			}
+			stage := longPromptStage(longPromptConfig(), model)
+			var events []string
+			qc := longQuery()
+			want, reason := []int{8, 4}, "stop"
+			if stream {
+				streamEvents(qc, &events)
+				want, reason = []int{8}, "context_exceeded" // The text was sent already.
+			}
+			require.NoError(t, stage.Run(t.Context(), qc))
+			require.Equal(t, want, sentExcerpts(model))
+			require.Equal(t, reason, qc.FinishReason)
+			require.True(t, stage.longPrompts.refused("chat"))
+			lines := warned()
+			require.Len(t, lines, 1)
+			require.Contains(t, lines[0], "had no room for the whole answer")
+			require.Contains(t, lines[0], "kept_for=1h0m0s")
+
+			model.calls = nil
+			require.NoError(t, stage.Run(t.Context(), longQuery()))
+			require.Equal(t, []int{4}, sentExcerpts(model))
+		}
+	}
+}
+
+// slowWindow takes its time to name the window after an answer.
+type slowWindow struct {
+	takes time.Duration
+	asked int
+}
+
+func (w *slowWindow) ContextWindow(ctx context.Context, _ string, answered bool) int {
+	if !answered {
+		return llm.WindowNotLoaded
+	}
+	w.asked++
+	select {
+	case <-time.After(w.takes):
+	case <-ctx.Done():
+	}
+	return 8192
+}
+
+// Asking for the window must not turn an answer that came in time into a timeout.
+func TestTheWindowIsNotAskedForInTheLastSeconds(t *testing.T) {
+	for takes, asked := range map[time.Duration]int{42 * time.Second: 1, 43 * time.Second: 0, 44500 * time.Millisecond: 0} {
+		synctest.Test(t, func(t *testing.T) {
+			windows := &slowWindow{takes: windowQuestion}
+			stage := roomStage(&roomModel{window: 8192, needs: 500, takes: takes}, windows)
+			var events []string
+			qc := longQuery()
+			streamEvents(qc, &events)
+			require.NoError(t, stage.Run(t.Context(), qc), "an answer after %s", takes)
+			require.Equal(t, []string{"context of 4", "text"}, events)
+			require.Equal(t, asked, windows.asked, "an answer after %s", takes)
+		})
+	}
 }
