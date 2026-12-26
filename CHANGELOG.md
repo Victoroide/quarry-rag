@@ -4,6 +4,19 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-26
+
+### Changed
+
+- A document that needs more time than a single attempt can now complete instead of failing after `INGEST_MAX_ATTEMPTS`. When an attempt ends early, the server keeps its finished embeddings in memory, at most 64 MiB for all documents, and the next attempt on the same server sends only the missing chunks. After a restart or on another replica the document starts at its first chunk, as before ([limits](docs/deployment.md#openai-compatible-providers)).
+
+### Fixed
+
+- A `.csv` or `.tsv` file with a NUL character in its first 8 KiB, such as UTF-16 without a byte order mark, returns `422` `invalid_table` with the line. Before, it returned `415` `unsupported_type`, although CSV is accepted.
+- `next_step` of `make recut` agrees with the reasons in `failed`. Before, it advised to upload the documents again, also when a right was missing or only a later release knows the file type.
+- `make cleanup` clears its claim on a held deletion also when the connection is lost while PostgreSQL still commits the claim. Before, the claim could stay until its time limit, and a repeated command for this document was refused as busy. A claim can still stay when it cannot be cleared within 3 seconds.
+- `quarry-folder apply` no longer reports a file that the service refused as uploaded when the file is removed from the folder before the end of the run. The report names the file with the reason of the refusal as an error, the counts agree, and the exit code is not 0. A file whose answer was lost and whose document is stored is still reported as uploaded. `import` already reported such a document as an error.
+
 ## [0.16.0] - 2026-12-26
 
 ### Documentation

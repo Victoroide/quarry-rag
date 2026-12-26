@@ -176,12 +176,12 @@ Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `d
 
 #### Upgrade the local stack
 
-`up --build` builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release. To run a release, check out its tag first. The commands use `v0.16.0` as an example.
+`up --build` builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release. To run a release, check out its tag first. The commands use `v0.16.1` as an example.
 
 1. Read the changelog entries between your version and the new one, as [Upgrade](#upgrade) says. Check out the tag:
 
    ```sh
-   git fetch --tags && git checkout v0.16.0
+   git fetch --tags && git checkout v0.16.1
    ```
 
 2. Back up as [Back up the local stack](backup-restore.md#back-up-the-local-stack) describes.
@@ -444,7 +444,7 @@ Each archive unpacks into one top-level directory matching its filename without 
 Download and verify a release by setting `tag`:
 
 ```sh
-tag=v0.16.0
+tag=v0.16.1
 version=${tag#v}
 dir=$(mktemp -d)
 gh release download "$tag" --repo Victoroide/quarry-rag --dir "$dir"
