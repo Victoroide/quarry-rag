@@ -16,7 +16,7 @@ import (
 const (
 	// maxInspectedVersions bounds the history examined for one key; a longer one stays pending.
 	maxInspectedVersions = 100
-	// uploadClaimLease must outlast a run; rows a stopped runner holds become due again afterwards.
+	// uploadClaimLease must outlast a run; rows that a killed runner holds become due again afterwards.
 	uploadClaimLease = 45 * time.Minute
 	maxRetryDelay    = 24 * time.Hour
 	maxBackoffSteps  = 6
@@ -50,6 +50,7 @@ type uploadJournal interface {
 	ReferencedSourceKeys(context.Context, []string) (map[string]bool, error)
 	DeferSourceUpload(context.Context, string, string, string, time.Duration) (bool, error)
 	SettleSourceUpload(context.Context, string, string) (bool, error)
+	ReleaseSourceUploads(context.Context, string) error
 }
 
 type uploadObjects interface {
@@ -220,22 +221,37 @@ func reconcileSourceUploads(ctx context.Context, journal uploadJournal, objects 
 	if opts.Apply {
 		run.report.Mode = "apply"
 	}
-	sel := pgstore.SourceUploadSelection{Bucket: bucket, MinAge: opts.MinAge}
+	err := run.sweep(ctx, bucket)
+	if err != nil && opts.Apply {
+		err = errors.Join(err, run.release(ctx))
+	}
+	return run.report, err
+}
+
+// release makes the uploads that the run claimed and did not finish due again, also when the answer to a claim is missing.
+func (r *sourceUploadRun) release(ctx context.Context) error {
+	releaseCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	return r.journal.ReleaseSourceUploads(releaseCtx, r.claim)
+}
+
+func (r *sourceUploadRun) sweep(ctx context.Context, bucket string) error {
+	sel := pgstore.SourceUploadSelection{Bucket: bucket, MinAge: r.opts.MinAge}
 	var handled []string
-	for run.report.Examined < opts.Limit {
-		sel.Limit = min(opts.Batch, opts.Limit-run.report.Examined)
+	for r.report.Examined < r.opts.Limit {
+		sel.Limit = min(r.opts.Batch, r.opts.Limit-r.report.Examined)
 		sel.Skip = handled
 		var rows []pgstore.SourceUploadRecord
 		var err error
 		switch {
-		case opts.Apply:
-			rows, err = journal.ClaimSourceUploads(ctx, sel, run.claim, uploadClaimLease)
+		case r.opts.Apply:
+			rows, err = r.journal.ClaimSourceUploads(ctx, sel, r.claim, uploadClaimLease)
 		default:
-			sel.Limit = opts.Limit
-			rows, err = journal.DueSourceUploads(ctx, sel)
+			sel.Limit = r.opts.Limit
+			rows, err = r.journal.DueSourceUploads(ctx, sel)
 		}
 		if err != nil {
-			return run.report, err
+			return err
 		}
 		if len(rows) == 0 {
 			break
@@ -244,36 +260,36 @@ func reconcileSourceUploads(ctx context.Context, journal uploadJournal, objects 
 		for i, row := range rows {
 			keys[i] = row.Key
 		}
-		referenced, err := journal.ReferencedSourceKeys(ctx, keys)
+		referenced, err := r.journal.ReferencedSourceKeys(ctx, keys)
 		if err != nil {
-			return run.report, err
+			return err
 		}
 		for _, row := range rows {
 			handled = append(handled, row.ID)
-			run.report.Examined++
-			if err := run.handle(ctx, row, referenced[row.Key]); err != nil {
-				return run.report, err
+			r.report.Examined++
+			if err := r.handle(ctx, row, referenced[row.Key]); err != nil {
+				return err
 			}
 		}
-		if !opts.Apply {
+		if !r.opts.Apply {
 			break
 		}
 	}
-	if run.report.Examined >= opts.Limit {
-		more, err := journal.DueSourceUploads(ctx, pgstore.SourceUploadSelection{Bucket: bucket, MinAge: opts.MinAge, Limit: 1, Skip: handled})
+	if r.report.Examined >= r.opts.Limit {
+		more, err := r.journal.DueSourceUploads(ctx, pgstore.SourceUploadSelection{Bucket: bucket, MinAge: r.opts.MinAge, Limit: 1, Skip: handled})
 		if err != nil {
-			return run.report, err
+			return err
 		}
-		run.report.Limited = len(more) > 0
+		r.report.Limited = len(more) > 0
 	}
-	summaries, err := journal.SourceUploadSummaries(ctx, bucket)
+	summaries, err := r.journal.SourceUploadSummaries(ctx, bucket)
 	if err != nil {
-		return run.report, err
+		return err
 	}
 	for _, s := range summaries {
-		run.report.Journal = append(run.report.Journal, uploadSummary(s))
+		r.report.Journal = append(r.report.Journal, uploadSummary(s))
 	}
-	return run.report, nil
+	return nil
 }
 
 func (r *sourceUploadRun) handle(ctx context.Context, row pgstore.SourceUploadRecord, referenced bool) error {
