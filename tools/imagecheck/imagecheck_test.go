@@ -29,6 +29,15 @@ var testCABundle string
 //go:embed testdata/UTC
 var testUTC string
 
+// testStack holds the stack files of the repository in the tests.
+var testStack = map[string]string{
+	"docker-compose.local.yml": "name: quarry-local\n",
+	"docker-compose.tika.json": "{}\n",
+	"docker-compose.tika.yml":  "services: {}\n",
+}
+
+const stackDirectory = "usr/share/quarry-rag/"
+
 type testFile struct {
 	header tar.Header
 	text   string
@@ -106,6 +115,10 @@ func newFixture(arch, license string, notices map[string]string) *fixture {
 		"etc/group":                         testRegular("etc/group", 0o644, "app:x:10001:app\n"),
 		"etc/ssl/certs/ca-certificates.crt": testRegular("etc/ssl/certs/ca-certificates.crt", 0o644, testCABundle),
 		"usr/share/zoneinfo/UTC":            testRegular("usr/share/zoneinfo/UTC", 0o644, testUTC),
+	}
+	files["usr/share/quarry-rag"] = testDirectory("usr/share/quarry-rag", 0o755)
+	for name, contents := range testStack {
+		files[stackDirectory+name] = testRegular(stackDirectory+name, 0o644, contents)
 	}
 	project := "usr/share/licenses/quarry-rag/LICENSE"
 	files[project] = testRegular(project, 0o644, license)
@@ -193,6 +206,16 @@ func writeExpectations(t *testing.T, license string, notices map[string]string) 
 	return project, dir
 }
 
+// writeStack writes the stack files of the repository and returns their directory.
+func writeStack(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, contents := range testStack {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600))
+	}
+	return dir
+}
+
 func TestVerifyEffectiveImage(t *testing.T) {
 	const (
 		license     = "project license\n"
@@ -202,6 +225,7 @@ func TestVerifyEffectiveImage(t *testing.T) {
 		utcZone     = "usr/share/zoneinfo/UTC"
 	)
 	notices := map[string]string{stdNotice: "Go license\n", depNotice: "dependency license\n", otherNotice: "other dependency license\n"}
+	stack := writeStack(t)
 	project, expected := writeExpectations(t, license, notices)
 	add := func(f *fixture, name string, mode int64, text string) { f.files[name] = testRegular(name, mode, text) }
 	cases := map[string]struct {
@@ -265,8 +289,27 @@ func TestVerifyEffectiveImage(t *testing.T) {
 		"truncated timezone": {func(f *fixture) {
 			add(f, utcZone, 0o644, testUTC[:5])
 		}, "invalid UTC timezone data"},
-		"missing passwd": {func(f *fixture) { delete(f.files, "etc/passwd") }, "/etc/passwd lacks"},
-		"missing group":  {func(f *fixture) { delete(f.files, "etc/group") }, "/etc/group lacks"},
+		"missing passwd":     {func(f *fixture) { delete(f.files, "etc/passwd") }, "/etc/passwd lacks"},
+		"missing group":      {func(f *fixture) { delete(f.files, "etc/group") }, "/etc/group lacks"},
+		"missing stack file": {func(f *fixture) { delete(f.files, stackDirectory+"docker-compose.tika.json") }, "missing stack files: docker-compose.tika.json"},
+		"changed stack file": {func(f *fixture) { add(f, stackDirectory+"docker-compose.local.yml", 0o644, "name: other\n") }, "stack files differing from the repository: docker-compose.local.yml"},
+		"stack file only for root": {func(f *fixture) {
+			add(f, stackDirectory+"docker-compose.local.yml", 0o600, testStack["docker-compose.local.yml"])
+		}, "stack files that the service cannot read: docker-compose.local.yml"},
+		"stack file open to all": {func(f *fixture) {
+			add(f, stackDirectory+"docker-compose.local.yml", 0o666, testStack["docker-compose.local.yml"])
+		}, "stack files that an account other than root can change: docker-compose.local.yml"},
+		"stack file of the service": {func(f *fixture) {
+			file := testRegular(stackDirectory+"docker-compose.local.yml", 0o644, testStack["docker-compose.local.yml"])
+			file.header.Uid = 10001
+			f.files[stackDirectory+"docker-compose.local.yml"] = file
+		}, "stack files that an account other than root can change: docker-compose.local.yml"},
+		"extra stack file":       {func(f *fixture) { add(f, stackDirectory+".env.local", 0o644, "QUARRY_SERVICE_TOKEN=x\n") }, "unexpected stack files: .env.local"},
+		"extra file in a folder": {func(f *fixture) { add(f, stackDirectory+"old/docker-compose.local.yml", 0o644, "") }, "unexpected stack files: old, old/docker-compose.local.yml"},
+		"stack directory closed": {func(f *fixture) { f.files["usr/share/quarry-rag"] = testDirectory("usr/share/quarry-rag", 0o700) }, "missing stack files"},
+		"stack files removed by a layer": {func(f *fixture) {
+			f.extra = []testFile{testRegular("usr/share/quarry-rag/.wh..wh..opq", 0o644, "")}
+		}, "missing stack files: docker-compose.local.yml, docker-compose.tika.json, docker-compose.tika.yml"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -274,7 +317,7 @@ func TestVerifyEffectiveImage(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(f)
 			}
-			passed, failed, err := verify(makeArchive(t, false, f), []string{"linux/arm64"}, project, expected)
+			passed, failed, err := verify(makeArchive(t, false, f), []string{"linux/arm64"}, project, expected, stack)
 			require.NoError(t, err)
 			if tc.want == "" {
 				require.Empty(t, failed)
@@ -292,6 +335,7 @@ func TestVerifyStaticEntrypoint(t *testing.T) {
 	const license = "project license"
 	const loader = "/lib/ld-linux-aarch64.so.1"
 	notices := map[string]string{stdNotice: "Go license", depNotice: "dependency license"}
+	stack := writeStack(t)
 	project, expected := writeExpectations(t, license, notices)
 	static := testELF("arm64")
 	outside := []byte(static)
@@ -318,7 +362,7 @@ func TestVerifyStaticEntrypoint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture("arm64", license, notices)
 			f.files["app/server"] = testRegular("app/server", 0o755, tc.executable)
-			passed, failed, err := verify(makeArchive(t, false, f), []string{"linux/arm64"}, project, expected)
+			passed, failed, err := verify(makeArchive(t, false, f), []string{"linux/arm64"}, project, expected, stack)
 			require.NoError(t, err)
 			if tc.problem == "" {
 				require.Empty(t, failed)
@@ -335,6 +379,7 @@ func TestVerifyStaticEntrypoint(t *testing.T) {
 func TestVerifyPlatformSet(t *testing.T) {
 	license := "project license"
 	notices := map[string]string{stdNotice: "Go license", depNotice: "dependency license"}
+	stack := writeStack(t)
 	project, expected := writeExpectations(t, license, notices)
 	amd64, arm64 := newFixture("amd64", license, notices), newFixture("arm64", license, notices)
 	armOnly := "example.test/arm-only@v1.0.0/LICENSE"
@@ -346,30 +391,31 @@ func TestVerifyPlatformSet(t *testing.T) {
 	arm64.files[armNoticePath] = testRegular(armNoticePath, 0o644, armContent)
 	platforms := []string{"linux/amd64", "linux/arm64"}
 	valid := makeArchive(t, true, arm64, amd64)
-	passed, failed, err := verify(valid, platforms, project, expected)
+	passed, failed, err := verify(valid, platforms, project, expected, stack)
 	require.NoError(t, err)
 	require.Empty(t, failed)
 	require.Len(t, passed, 2)
 
-	_, failed, err = verify(makeArchive(t, false, amd64, amd64), platforms, project, expected)
+	_, failed, err = verify(makeArchive(t, false, amd64, amd64), platforms, project, expected, stack)
 	require.NoError(t, err)
 	require.Equal(t, []string{"duplicate platform linux/amd64", "missing platform linux/arm64"}, failed)
-	_, failed, err = verify(valid, platforms[:1], project, expected)
+	_, failed, err = verify(valid, platforms[:1], project, expected, stack)
 	require.NoError(t, err)
 	require.Equal(t, []string{"unexpected platform linux/arm64"}, failed)
-	_, _, err = verify(valid, []string{"linux/386"}, project, expected)
+	_, _, err = verify(valid, []string{"linux/386"}, project, expected, stack)
 	require.ErrorContains(t, err, "unsupported platform")
 
 	arm64.config.Variant = "v8"
-	_, failed, err = verify(makeArchive(t, false, arm64), platforms[1:], project, expected)
+	_, failed, err = verify(makeArchive(t, false, arm64), platforms[1:], project, expected, stack)
 	require.NoError(t, err)
 	require.Equal(t, []string{"linux/arm64: configuration describes linux/arm64/v8"}, failed)
 }
 
 func TestVerifyRequiresOCIArchive(t *testing.T) {
+	stack := writeStack(t)
 	project, expected := writeExpectations(t, "project license", map[string]string{stdNotice: "Go license"})
 	verifyArchive := func(name string) error {
-		_, _, err := verify(name, []string{"linux/amd64"}, project, expected)
+		_, _, err := verify(name, []string{"linux/amd64"}, project, expected, stack)
 		return err
 	}
 	dir := t.TempDir()
@@ -380,4 +426,21 @@ func TestVerifyRequiresOCIArchive(t *testing.T) {
 	empty := filepath.Join(dir, "empty.tar")
 	require.NoError(t, os.WriteFile(empty, writeTestTar(t, nil), 0o600))
 	require.ErrorContains(t, verifyArchive(empty), "not an image layout")
+}
+
+func TestRunNeedsTheStackFiles(t *testing.T) {
+	const license = "project license"
+	notices := map[string]string{stdNotice: "Go license", depNotice: "dependency license"}
+	stack := writeStack(t)
+	project, expected := writeExpectations(t, license, notices)
+	archive := makeArchive(t, false, newFixture("amd64", license, notices))
+	var out, errOut bytes.Buffer
+	require.Equal(t, 2, run([]string{"-license", project, "-notices", expected, archive, "linux/amd64"}, &out, &errOut))
+	require.Contains(t, errOut.String(), "-stack <dir>")
+	errOut.Reset()
+	require.Equal(t, 0, run([]string{"-license", project, "-notices", expected, "-stack", stack, archive, "linux/amd64"}, &out, &errOut), errOut.String())
+	require.Contains(t, out.String(), "the stack files")
+	require.NoError(t, os.Remove(filepath.Join(stack, "docker-compose.tika.json")))
+	require.Equal(t, 1, run([]string{"-license", project, "-notices", expected, "-stack", stack, archive, "linux/amd64"}, &out, &errOut))
+	require.Contains(t, errOut.String(), "cannot read the stack files")
 }
