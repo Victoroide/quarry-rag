@@ -277,27 +277,37 @@ func TestServerFatalStageCoverage(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	require.NoError(t, err)
 
-	var serverBody *ast.BlockStmt
+	bodies := map[string]*ast.BlockStmt{}
 	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "runServer" {
-			serverBody = fn.Body
-			break
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+			bodies[fn.Name.Name] = fn.Body
 		}
 	}
-	require.NotNil(t, serverBody)
-	var stages []string
-	ast.Inspect(serverBody, func(node ast.Node) bool {
-		switch stmt := node.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			require.Len(t, stmt.Results, 2, "runServer must return a stage separately from its error")
-			stage, ok := stmt.Results[0].(*ast.Ident)
-			require.True(t, ok)
-			stages = append(stages, stage.Name)
-		}
-		return true
-	})
+	// returned lists the stages of a function in order: the result before the error.
+	returned := func(name string, results int) (stages []string) {
+		require.NotNil(t, bodies[name], name)
+		ast.Inspect(bodies[name], func(node ast.Node) bool {
+			switch stmt := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				require.Len(t, stmt.Results, results, "%s must return a stage separately from its error", name)
+				if value, success := stmt.Results[results-2].(*ast.BasicLit); success && name == "loadSettings" {
+					require.Equal(t, "0", value.Value)
+					return true
+				}
+				stage, ok := stmt.Results[results-2].(*ast.Ident)
+				require.True(t, ok)
+				stages = append(stages, stage.Name)
+			}
+			return true
+		})
+		return stages
+	}
+	// runServer first passes on the stage of loadSettings.
+	stages := returned("runServer", 2)
+	require.Equal(t, "stage", stages[0])
+	stages = append(returned("loadSettings", 3), stages[1:]...)
 	require.Equal(t, []string{
 		"fatalConfiguration", "fatalConfiguration", "fatalConfiguration", "fatalSynthesisProfile", "fatalNoEvidenceCatalog", "fatalCitationVerifier", "fatalTracing",
 		"fatalPostgres", "fatalMigrations", "fatalSubjectVerifier", "fatalSubjectTrust",

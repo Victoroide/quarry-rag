@@ -304,21 +304,46 @@ func (r *embeddingResult) add(similarity float64) {
 	}
 }
 
-// report logs the result, or returns an error when no sample fits the model. Both
-// are safe in grants mode: they name no document, no text and no model.
-func (r embeddingResult) report(ctx context.Context) error {
-	attrs := []any{"checked", r.checked, "different", r.different, "lowest_similarity", hundredths(r.lowest)}
+// verdict is what the samples say about the embedding model.
+type verdict uint8
+
+const (
+	// verdictMatches: every sample is as similar as the same model would give.
+	verdictMatches verdict = iota
+	// verdictVersion: the samples are close, but not as close as the same model gives.
+	verdictVersion
+	// verdictMixed: some samples differ and some do not.
+	verdictMixed
+	// verdictOther: no sample fits the configured model.
+	verdictOther
+)
+
+// assess tells the verdict and the sentence that goes with it. The sentences name no
+// document, no text and no model, so they are safe in grants mode.
+func (r embeddingResult) assess() (kind verdict, text string) {
 	switch {
 	case r.different == r.checked:
-		text := fmt.Sprintf("the configured embedding model did not write the stored vectors: %d of %d sampled chunks differ (highest similarity %.2f, the same model gives about 1). Configure the model that wrote them, or change the model with a reindex",
+		return verdictOther, fmt.Sprintf("the configured embedding model did not write the stored vectors: %d of %d sampled chunks differ (highest similarity %.2f, the same model gives about 1). Configure the model that wrote them, or change the model with a reindex",
 			r.different, r.checked, hundredths(r.highest))
-		return fmt.Errorf("startup: embedding model: %w", &config.Error{Safe: text, Full: text})
 	case r.different > 0:
-		slog.WarnContext(ctx, "vectors of two embedding models are mixed in the vector store; a reindex with one model corrects the search", attrs...)
+		return verdictMixed, "vectors of two embedding models are mixed in the vector store; a reindex with one model corrects the search"
 	case r.lowest < domain.SameModelSimilarity:
-		slog.WarnContext(ctx, "the stored vectors come from another version of the embedding model or from a strong quantization", attrs...)
+		return verdictVersion, "the stored vectors come from another version of the embedding model or from a strong quantization"
+	}
+	return verdictMatches, "the embedding model matches the stored vectors"
+}
+
+// report logs the result, or returns an error when no sample fits the model.
+func (r embeddingResult) report(ctx context.Context) error {
+	attrs := []any{"checked", r.checked, "different", r.different, "lowest_similarity", hundredths(r.lowest)}
+	kind, text := r.assess()
+	switch kind {
+	case verdictOther:
+		return fmt.Errorf("startup: embedding model: %w", &config.Error{Safe: text, Full: text})
+	case verdictMixed, verdictVersion:
+		slog.WarnContext(ctx, text, attrs...)
 	default:
-		slog.InfoContext(ctx, "the embedding model matches the stored vectors", attrs...)
+		slog.InfoContext(ctx, text, attrs...)
 	}
 	return nil
 }
