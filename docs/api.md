@@ -469,7 +469,20 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 
 An `.xlsx` file is one document. Every visible sheet is read as tables, whose rows are cut like those of [CSV files](#csv-and-tsv-files). What is said there about totals and the word search holds here too. The name of the sheet and the lines above a table are a chunk of their own in front of its rows, as in `Prices: Spring 2024`.
 
-The chunks with rows do not name their sheet. If the same key stands in several tables, a question that names one of them often finds the row of another: in a test with 90 such questions and without the word search, the right row was among the first five chunks for 37 percent.
+A question can name the sheet or the title, as in "What is the turnover of Bern in 2023?". The text of a chunk with rows does not have them, but its vector and its words in the [word search](configuration.md#word-search) do. This needs no setting and no more embedding requests. It was measured with 380 public workbooks, two embedding models and 1,384 questions that a program made. The numbers are the mean of both models:
+
+| Questions with the right row among the first five hits | Word search | Before | Now |
+|---|---|---:|---:|
+| 395 that name the table | off | 36.3% | 53.5% |
+| 395 that name the table | on | 54.2% | 79.4% |
+| 989 that do not | off | 52.0% | 53.3% |
+| 989 that do not | on | 83.8% | 83.9% |
+
+For questions that do not name the table, one model gained 4.7 points without the word search, and the other, `bge-m3`, lost 2.1. The questions that name it began with the name as it stands in the workbook. With only a part of that name, 9.9 points were gained without the word search and 20.5 with it. The search was exact, without the approximate index. Not measured: answers of a model, `.ods` files and [names in vectors](configuration.md#names-in-vectors), which are added first if they are on.
+
+The `score` of a row changes with its vector, so check `MIN_RELEVANCE_SCORE` and `LOCAL_RETRIEVAL_THRESHOLD` with some of your questions.
+
+Workbooks that an earlier release stored are found as before until a [new cut](deployment.md#workbooks-stored-before-0250).
 
 - **Values**: A formula counts with the result that is stored in the file. A formula without one refuses the file; open and save it in a spreadsheet program once. Dates become `2024-03-01`, durations `36:00:00`, and percentages keep their sign. Other numbers stand as stored, with at most 15 digits, so currency signs, units and rounding of the display are missing.
 - **Stale results**: Some programs store 0 for each formula and mark the file to be calculated when it is opened. A file with this mark and a formula is refused too, even if its results are right. Opening and saving it once helps here as well.
@@ -485,8 +498,9 @@ The chunks with rows do not name their sheet. If the same key stands in several 
   - Directly below merged names, marks such as `x` or `n/a`, numbers stored as text, and a first row of values that are all between 1900 and 2100 become part of the names.
   - A single name above the second column becomes a title. So can the names of a table with many columns without a name.
 - **Zeros**: Leading zeros of a format are kept only if it consists of zeros, as `00000`. `000-00-0000` loses them.
-- **Row numbers** count through all tables of the workbook, in their order, so they are not those of a sheet. A hit has them and its document, but not the name of the sheet. If each hit has to show its table, give each table a file of its own.
-- **The sheet of a hit** can be found in the [stored text](#get-documentsdoc_idtext), if the operator allows its download. Read it as CSV with tabs. A record whose first cell starts with a form feed has the name of the sheet and the titles, or `Prices (2)` for a second table. The next record has the names of the columns, and each one after it counts as a row, up to the next form feed.
+- **Row numbers** count through all tables of the workbook, in their order, so they are not those of a sheet. A hit has them and its document.
+- **The sheet of a hit** and the titles of its table are in `table_heading`, as in `2023: Shops`. The field is absent if the table has neither, for the chunk that holds only them, and for workbooks from before 0.25.0 until a [new cut](deployment.md#workbooks-stored-before-0250). The answering model does not get it.
+- **All tables of a workbook** can be found in the [stored text](#get-documentsdoc_idtext), if the operator allows its download. Read it as CSV with tabs. A record whose first cell starts with a form feed has the name of the sheet and the titles, or `Prices (2)` for a second table. The next record has the names of the columns, and each one after it counts as a row, up to the next form feed.
 - **Not read**: charts, pictures, comments and links. Macro workbooks (`.xlsm`) and files in the formats of `.xls` and `.xlsb` return 415, so save them as `.xlsx`. A workbook of OpenDocument (`.ods`) needs no conversion: see [OpenDocument files](#opendocument-files).
 
 A file is refused if it has more than 1,000,000 bytes of text, 1,000 sheets or 5,000 tables, two sheets with the same name, no value on a visible sheet, or a password. Unpacked, a sheet can have 16 MiB and the workbook 50 MiB. Formats of empty cells count there, so clear them if a sheet with little text is too large. The ingestion of a file that becomes more than 25,000 chunks fails, as for CSV files.
@@ -722,6 +736,7 @@ Each `citations` entry contains:
 | `excerpt` | int | One-based index of the excerpt sent to synthesis |
 | `offset` | int | Zero-based Unicode code point index of the marker's `[` in the cleaned JSON answer or unchanged streamed answer; references in one list marker share the offset |
 | `overlap` | number | Fraction of distinct sentence tokens also in the excerpt, to two decimal places; zero without tokens. [Forms of a number](#citations-and-code-preservation) are equal |
+| `table_heading` | string | Optional sheet and titles of the cited table, as in the [scored chunk](#scored-chunks) |
 | `support` | object | Optional [semantic assessment](#citation-support) of the sentence against its cited excerpts |
 | `unmatched_numbers` | array | Optional [numbers that the cited excerpt does not contain](#unmatched-numbers), as the answer writes them |
 | `verified` | bool | Whether the rounded lexical overlap is at least 0.30; this is not an entailment check |
@@ -934,6 +949,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
 | `matched_by` | []string | The searches that found the chunk: `vector`, `words` or both. Only if a [word search](configuration.md#word-search) took part; the chunks then follow both searches, not `score` (optional) |
 | `table_rows` | object | For [CSV and TSV files](#csv-and-tsv-files) and [workbooks](#excel-workbooks): `first` and `last` row of the stored chunk, of which `text` can show fewer, and the `total` of the table (optional) |
+| `table_heading` | string | Name of the sheet and titles of the table that a chunk of a [workbook](#excel-workbooks) has rows of, cut at a word to at most 1,024 bytes (optional) |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |

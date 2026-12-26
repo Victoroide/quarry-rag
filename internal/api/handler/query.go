@@ -79,6 +79,8 @@ type ScoredChunkResponse struct {
 	MatchedBy   []string `json:"matched_by,omitempty"`
 	// TableRows tells which rows of its table the chunk holds.
 	TableRows *domain.TableRows `json:"table_rows,omitempty"`
+	// TableHeading holds the sheet and the titles of the table that a chunk of a workbook has rows of.
+	TableHeading string `json:"table_heading,omitempty"`
 }
 
 // CitationResponse links an answer marker to an excerpt and its lexical check.
@@ -93,6 +95,8 @@ type CitationResponse struct {
 	// excerpt cited there contains. The field is absent when there are none.
 	UnmatchedNumbers []string         `json:"unmatched_numbers,omitempty"`
 	Support          *CitationSupport `json:"support,omitempty"`
+	// TableHeading is that of the cited chunk.
+	TableHeading string `json:"table_heading,omitempty"`
 }
 
 // CitationSupport is the semantic assessment of a claim against its evidence.
@@ -123,7 +127,7 @@ type QueryResponse struct {
 func citationResponses(citations []pipeline.Citation) []CitationResponse {
 	out := make([]CitationResponse, 0, len(citations))
 	for _, c := range citations {
-		out = append(out, CitationResponse{Excerpt: c.Excerpt, DocID: string(c.DocumentID), ChunkIndex: c.ChunkIndex, Offset: c.Offset, Verified: c.Verified, Overlap: c.Overlap, UnmatchedNumbers: c.UnmatchedNumbers, Support: (*CitationSupport)(c.Support)})
+		out = append(out, CitationResponse{Excerpt: c.Excerpt, DocID: string(c.DocumentID), ChunkIndex: c.ChunkIndex, Offset: c.Offset, Verified: c.Verified, Overlap: c.Overlap, UnmatchedNumbers: c.UnmatchedNumbers, Support: (*CitationSupport)(c.Support), TableHeading: c.TableHeading})
 	}
 	return out
 }

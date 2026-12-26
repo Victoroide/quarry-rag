@@ -29,7 +29,9 @@ type Citation struct {
 	// excerpt cited there contains. It is nil when there are none.
 	UnmatchedNumbers []string
 	Support          *citationsupport.Assessment
-	markerByte       int
+	// TableHeading is the sheet and the titles of the table that the cited chunk has rows of.
+	TableHeading string
+	markerByte   int
 }
 
 // VerifyCitations cleans excerpt markers and checks their lexical overlap.
@@ -138,7 +140,7 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, trunca
 				rewritten[len(citations)] = max(overlap, tokenOverlap(stored, excerptTokens[number], plain))
 			}
 			excerpt := excerpts[number-1].Chunk
-			citations = append(citations, Citation{Excerpt: number, DocumentID: excerpt.DocumentID, ChunkIndex: excerpt.Index, Offset: runeOffset, Verified: overlap >= minVerifiedOverlap, Overlap: overlap, markerByte: match[0]})
+			citations = append(citations, Citation{Excerpt: number, DocumentID: excerpt.DocumentID, ChunkIndex: excerpt.Index, Offset: runeOffset, Verified: overlap >= minVerifiedOverlap, Overlap: overlap, TableHeading: excerpt.TableHeading(), markerByte: match[0]})
 		}
 		previous = match[1]
 	}

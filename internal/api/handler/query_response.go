@@ -56,6 +56,8 @@ func scoredChunkResponse(sc domain.ScoredChunk, text string, excerpt int, trunca
 		Excerpt:     excerpt,
 		Truncated:   truncated,
 		TableRows:   sc.Chunk.TableRows,
+
+		TableHeading: sc.Chunk.TableHeading(),
 	}
 }
 
