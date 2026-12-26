@@ -54,15 +54,13 @@ func TestChunkStageReadsTablesAndPagesOnlyInText(t *testing.T) {
 	const text = "Article\tAmount\tPrice\nScrew\t\t15\nNut\t1\t2\n\n<ol>\n<li>Step</li>\n</ol>"
 	const shown, extracted = "Article Amount Price Screw | 15 Nut 1 2\n\n1. Step", "Article Amount Price Screw 15 Nut 1 2\n\nStep"
 	for fileType, want := range map[string]string{"": shown, "text": shown, "pdf": extracted, "docx": extracted, "doc": extracted, "pptx": extracted} {
-		for _, boundaries := range []bool{false, true} {
-			ic := NewIngestContext("doc", text, nil)
-			if fileType != "" {
-				ic.FileType = &fileType
-			}
-			require.NoError(t, NewChunkStage(chunker.NewChunker(512, 0)).WithSourceLineBoundaries(boundaries).Run(t.Context(), ic))
-			require.Len(t, ic.Chunks, 1)
-			require.Equal(t, want, ic.Chunks[0].Text, fileType)
+		ic := NewIngestContext("doc", text, nil)
+		if fileType != "" {
+			ic.FileType = &fileType
 		}
+		require.NoError(t, NewChunkStage(chunker.NewChunker(512, 0)).Run(t.Context(), ic))
+		require.Len(t, ic.Chunks, 1)
+		require.Equal(t, want, ic.Chunks[0].Text, fileType)
 	}
 	const code = "<!DOCTYPE html><p>This example hides a word</p><div hidden>Hello</div>"
 	ic := NewIngestContext("doc", code, nil)
@@ -170,16 +168,13 @@ func TestLabelVectorsLabelsLikeAnUpload(t *testing.T) {
 // The second slide is hidden, so its place in the text is empty.
 func TestChunkStageNamesTheSlides(t *testing.T) {
 	kind, text := "pptx", strings.Join([]string{"First slide", "", "Third\nslide", strings.Repeat("Fourth slide. ", 120)}, domain.SlideBreak)
-	for _, boundaries := range []bool{false, true} {
-		ic := NewIngestContext("deck", text, nil)
-		ic.FileType = &kind
-		require.NoError(t, NewChunkStage(chunker.NewChunker(512, 64)).WithSourceLineBoundaries(boundaries).Run(t.Context(), ic))
-		require.Len(t, ic.Chunks, 2)
-		require.Equal(t, "First slide\n\nThird slide", ic.Chunks[0].Text)
-		require.Equal(t, []int{1, 3}, ic.Chunks[0].Metadata["pages"])
-		require.Equal(t, []int{4}, ic.Chunks[1].Metadata["pages"])
-		require.Equal(t, boundaries, ic.Chunks[0].SourceLineBoundaries != nil)
-	}
+	ic := NewIngestContext("deck", text, nil)
+	ic.FileType = &kind
+	require.NoError(t, NewChunkStage(chunker.NewChunker(512, 64)).Run(t.Context(), ic))
+	require.Len(t, ic.Chunks, 2)
+	require.Equal(t, "First slide\n\nThird slide", ic.Chunks[0].Text)
+	require.Equal(t, []int{1, 3}, ic.Chunks[0].Metadata["pages"])
+	require.Equal(t, []int{4}, ic.Chunks[1].Metadata["pages"])
 }
 
 func TestChunkStageUsesLayoutSectionsWhenPresent(t *testing.T) {
@@ -204,7 +199,7 @@ func TestChunkStageCutsTablesBetweenRows(t *testing.T) {
 	}
 	ic := NewIngestContext("table", domain.FormatTable(rows), nil)
 	ic.FileType = new("csv")
-	require.NoError(t, NewChunkStage(chunker.NewChunker(64, 8)).WithSourceLineBoundaries(true).Run(t.Context(), ic))
+	require.NoError(t, NewChunkStage(chunker.NewChunker(64, 8)).Run(t.Context(), ic))
 	require.Greater(t, len(ic.Chunks), 2)
 	found := 0
 	for _, chunk := range ic.Chunks {
@@ -225,11 +220,9 @@ func TestChunkStageCutsTablesBetweenRows(t *testing.T) {
 
 func TestChunkStageKeepsTheMarkupInAMessage(t *testing.T) {
 	const text = "Subject: Use of <b> and <div>\n\n<script>\nvar price = 5;\n</script>"
-	for _, boundaries := range []bool{false, true} {
-		stage := NewChunkStage(chunker.NewChunker(512, 0)).WithSourceLineBoundaries(boundaries)
-		ic := &IngestContext{DocumentID: "message", RawText: text, FileType: new("eml")}
-		require.NoError(t, stage.Run(t.Context(), ic))
-		require.Len(t, ic.Chunks, 1)
-		require.Equal(t, strings.Fields(text), strings.Fields(ic.Chunks[0].Text))
-	}
+	stage := NewChunkStage(chunker.NewChunker(512, 0))
+	ic := &IngestContext{DocumentID: "message", RawText: text, FileType: new("eml")}
+	require.NoError(t, stage.Run(t.Context(), ic))
+	require.Len(t, ic.Chunks, 1)
+	require.Equal(t, strings.Fields(text), strings.Fields(ic.Chunks[0].Text))
 }

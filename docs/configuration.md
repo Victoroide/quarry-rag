@@ -579,7 +579,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 | `043_grant_catalog_stable_source_version.sql` | Replaces the grant source view without scanning or rewriting documents or ownership rows. First follow [Upgrade the source version](grant-catalog.md#upgrade-the-source-version). |
 | `044_hosted_backfill_snapshot.sql` | Adds operator entry points for hosted scoped backfill. See [Upgrade hosted scoped backfill](grant-catalog.md#upgrade-hosted-scoped-backfill). |
 | `045_vector_writer_operations.sql` | Adds the maintenance writer journal and per-database `vector_state.writer_operations_enabled` switch, which defaults to false. See [activation and recovery](deployment.md#durable-maintenance-writer-barrier). |
-| `046_chunk_source_line_boundaries.sql` | Adds nullable array `chunks.source_line_boundaries` and a trigger that clears it when a chunk's text is replaced. See [ingestion stages](architecture.md#ingestion-stages). |
+| `046_chunk_source_line_boundaries.sql` | Adds nullable array `chunks.source_line_boundaries`, which this release does not write, and a trigger that clears it on a new text. See [ingestion stages](architecture.md#ingestion-stages). |
 | `047_hosted_manifest_cutover_guard.sql` | Adds guards requiring drained hosted manifests before activating a PostgreSQL generation. |
 | `048_hosted_manifest_legacy_binding_guard.sql` | Extends hosted manifest drain guards to unbound legacy generations routing to PostgreSQL. |
 | `049_active_vector_binding_guard.sql` | Replaces the 048 registry triggers with guards that make the active vector route immutable in place. |

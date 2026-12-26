@@ -45,7 +45,17 @@ func NormalizeForIngest(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	s := normalizeIngestPrefix(raw)
+	// 1. Preserve line structure before filtering controls.
+	s := ingestLineEndings.Replace(raw)
+	s = width.Fold.String(s)
+	// 2. Fold selected compatibility characters and filter controls.
+	s = ingestCharacterFolds.Replace(s)
+	s = stripControlExceptStructure(s)
+	// 3. Fix hyphenation across line breaks.
+	s = joinDividedWords(s)
+	// 4. Collapse decorative runs, then compose.
+	s = decorationRunRe.ReplaceAllString(s, " ")
+	s = norm.NFC.String(bulletRunRe.ReplaceAllString(s, " "))
 	// 5. Re-flow paragraphs:
 	//    - collapse 2+ newlines to a single placeholder so we don't
 	//      eat real paragraph boundaries when we join soft lines
@@ -69,20 +79,6 @@ func NormalizeCell(raw string) string {
 	s := width.Fold.String(ingestLineEndings.Replace(raw))
 	s = stripControlExceptStructure(ingestCharacterFolds.Replace(s))
 	return norm.NFC.String(strings.Join(strings.Fields(s), " "))
-}
-
-func normalizeIngestPrefix(raw string) string {
-	// 1. Preserve line structure before filtering controls.
-	s := ingestLineEndings.Replace(raw)
-	s = width.Fold.String(s)
-	// 2. Fold selected compatibility characters and filter controls.
-	s = ingestCharacterFolds.Replace(s)
-	s = stripControlExceptStructure(s)
-	// 3. Fix hyphenation across line breaks.
-	s = joinDividedWords(s)
-	// 4. Collapse decorative runs, then compose.
-	s = decorationRunRe.ReplaceAllString(s, " ")
-	return norm.NFC.String(bulletRunRe.ReplaceAllString(s, " "))
 }
 
 // joinDividedWords removes the hyphen and the white space of a word divided

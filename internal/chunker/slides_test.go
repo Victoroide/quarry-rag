@@ -122,17 +122,6 @@ func TestChunkSlidesWithAnEmbeddingProfile(t *testing.T) {
 	require.Equal(t, want, slideChunks(t, chunks))
 }
 
-func TestChunkSlidesRecordsLineBoundaries(t *testing.T) {
-	text := deck("First\nline", "Second slide")
-	c := NewChunker(512, 64)
-	with, err := c.ChunkSlidesWithLineBoundaries(t.Context(), "deck", text, nil)
-	require.NoError(t, err)
-	without, err := c.ChunkSlides(t.Context(), "deck", text, nil)
-	require.NoError(t, err)
-	require.Equal(t, slideChunks(t, without), slideChunks(t, with))
-	require.Equal(t, []domain.SourceLineBoundary{{Offset: 5, Kind: domain.SourceLineBreak}, {Offset: 10, Kind: domain.SourceParagraphBreak}}, with[0].SourceLineBoundaries)
-}
-
 // Slides of few different words, of which many repeat, get back the pages of their chunks.
 func TestAttachSlidePagesOfRandomDecks(t *testing.T) {
 	vocabulary := []string{"agenda", "gate.", "x", "seven", "North\t7", "costs", "\n\n", "\n"}

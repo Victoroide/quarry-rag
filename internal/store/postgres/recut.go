@@ -12,7 +12,6 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const sqlStateInsufficientPrivilege = "42501"
@@ -161,7 +160,7 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	if rights.hits {
 		rowColumns = `table_row_first,table_row_last`
 	}
-	rows, err := tx.Query(ctx, `SELECT replace(id::text,'-',''),chunk_index,text,token_count,source_line_boundaries,`+rowColumns+` FROM chunks WHERE document_id=$1::uuid ORDER BY chunk_index,id`, id)
+	rows, err := tx.Query(ctx, `SELECT replace(id::text,'-',''),chunk_index,text,token_count,`+rowColumns+` FROM chunks WHERE document_id=$1::uuid ORDER BY chunk_index,id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load chunks of document %s: %w", id, err)
 	}
@@ -169,13 +168,11 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	for rows.Next() {
 		chunk := domain.Chunk{DocumentID: doc.ID}
 		var key string
-		var boundaries pgtype.Array[pgtype.Int4]
 		var first, last *int
-		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &boundaries, &first, &last); err != nil {
+		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &first, &last); err != nil {
 			return nil, fmt.Errorf("postgres: read chunk of document %s: %w", id, err)
 		}
 		chunk.ID = domain.ChunkID(key)
-		chunk.SourceLineBoundaries = decodeSourceLineBoundaries(chunk.Text, boundaries)
 		if first != nil && last != nil {
 			chunk.TableRows = &domain.TableRows{First: *first, Last: *last}
 		}
@@ -185,15 +182,13 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 }
 
 // SameCut reports whether a new cut gives the chunks that are stored. Chunk IDs do
-// not count, because an embedding input profile changes them without the text. A
-// cut that records no line boundaries does not count as a change either, so that
-// stored boundaries are not lost. Row numbers that are missing in the store are one.
+// not count, because an embedding input profile changes them without the text. Stored
+// line boundaries do not count either: no cut records them any more, and they stay as
+// they are. Row numbers that are missing in the store are a change.
 func (d *StoredDocument) SameCut(chunks []domain.Chunk) bool {
 	return slices.EqualFunc(d.Chunks, chunks, func(stored, cut domain.Chunk) bool {
-		marks := encodeSourceLineBoundaries(cut.Text, cut.SourceLineBoundaries)
 		return stored.Index == cut.Index && stored.Text == cut.Text && stored.TokenCount == cut.TokenCount &&
-			(cut.TableRows == nil || stored.TableRows != nil && *stored.TableRows == *cut.TableRows) &&
-			(marks == nil || stored.SourceLineBoundaries != nil && slices.Equal(marks, encodeSourceLineBoundaries(stored.Text, stored.SourceLineBoundaries)))
+			(cut.TableRows == nil || stored.TableRows != nil && *stored.TableRows == *cut.TableRows)
 	})
 }
 

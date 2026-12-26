@@ -764,7 +764,7 @@ The report is one JSON object:
 - **Two commands at once**: They leave each document whole, but both pay for the same documents. Run one at a time, or give each its own collection.
 - **Queries**: A query that found or used a document at the moment of its exchange can end with [`evidence_changed`](api.md#query-status-codes), in grants mode also with [`forbidden`](grant-catalog.md#disclosure-checks), and can be sent again.
 - **Other changes**: A `PATCH` and an upload do not wait for the vectors of an exchange. A deletion and a freeze wait for the document in work, which takes seconds with some thousand chunks.
-- **Line boundaries**: Without `PRESERVE_SOURCE_LINE_BOUNDARIES`, a document that is `equal` keeps the line boundaries it has, and one that is cut loses them.
+- **Line boundaries**: No cut records them. A document that is `equal` keeps the line boundaries it has, and one that is cut loses them.
 - **Way back**: Nothing keeps the earlier chunks. A run with the earlier settings makes them again and costs their requests again.
 - **Other releases**: Each command records the number of its own release. An older server shows a document with a higher number as current, also after a way back. An upload that an older replica completes keeps the lower number, and the next run finds it.
 - **Earlier vector index**: A retired index no longer fits the documents that were cut again. Before you go back to it, its catch-up has to stage them. A new embedding model and a new chunk size together cost two passes, one of `make reindex` and one of this command.

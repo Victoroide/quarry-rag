@@ -18,15 +18,11 @@ func replaceChunkRows(ctx context.Context, tx pgx.Tx, id domain.DocumentID, chun
 	}
 	batch := &pgx.Batch{}
 	for _, ch := range chunks {
-		marks := encodeSourceLineBoundaries(ch.Text, ch.SourceLineBoundaries)
-		switch {
-		case ch.TableRows != nil: // A table has no source line boundaries.
+		if ch.TableRows != nil {
 			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,table_row_first,table_row_last) VALUES($1,$2,$3,$4,$5,$6,$7)`,
 				string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount, ch.TableRows.First, ch.TableRows.Last)
-		case marks == nil:
+		} else {
 			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count) VALUES($1,$2,$3,$4,$5)`, string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount)
-		default:
-			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,source_line_boundaries) VALUES($1,$2,$3,$4,$5,$6)`, string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount, marks)
 		}
 	}
 	return tx.SendBatch(ctx, batch).Close()

@@ -34,8 +34,6 @@ type Chunk struct {
 	TokenCount int            `json:"token_count"`
 	Embedding  []float32      `json:"embedding,omitempty"`
 	Metadata   map[string]any `json:"metadata,omitempty"`
-	// SourceLineBoundaries describes Text. Nil means the sidecar is unknown.
-	SourceLineBoundaries []SourceLineBoundary `json:"-"`
 	// TableRows is set for a chunk of a table. The total is known only to a chunk that was
 	// read with its document.
 	TableRows *TableRows `json:"-"`
