@@ -222,7 +222,7 @@ quarry-folder export --collection handbook ./copy
 QUARRY_URL=quarry.example.internal:8081 QUARRY_SERVICE_TOKEN=other-token quarry-folder import ./copy
 ```
 
-The second line names the other installation for this command only. An export that reads from the wrong address replaces the list of the copy with what is stored there.
+The second line names the other installation for this command only. An export that reads from the wrong address [stops](#export).
 
 Use a new folder, not a synchronized one. `--collection ""` stands for the documents without a collection. For a whole installation with its vectors and grants, use a [backup](backup-restore.md).
 
@@ -244,7 +244,9 @@ The folder holds everything that the documents say, so protect it like the servi
 - **Tables that could not be told apart** below each other get a sheet each, such as `Prices (2)`. Such a name can have more than the 31 characters that Excel allows. Excel then offers to repair the file, and `import` reads it as it is.
 - **Workbooks that stay text**: The program reads each new workbook again before it keeps it. If that would give other tables, it copies the text as `.txt` and says why. This happens if a cell has more than 32,767 characters, which Excel does not take, if a sheet has more than about 230,000 cells with text, or if the tables would need more than 1,000 sheets.
 - **Run it again** with the address of the source to copy what is new, but not twice at the same time. A file that is there with the right digest is not downloaded again, and metadata is always current. After a stop, the next run continues. A run that finds no document ends with an error and leaves an earlier copy as it is.
-- **No file is deleted.** A deletion in Quarry does not reach the copies. The output names each file whose document is gone as `left`, and you delete it by hand. The new list has no line for it, so its true name, type and metadata are gone, and `import` ignores it. To keep a copy as it is, use another folder for the next one.
+- **Another source is refused.** If the collection has documents, but none is stored as the copy has it, the run stops with exit status 2 and changes nothing. Then `QUARRY_URL` probably names another installation, such as the one that imported the copy. After you stored all documents again, go on with `--new-source`. A database that was restored from a backup counts as the same source.
+- **No file is deleted.** A deletion in Quarry does not reach the copies. The output names each file whose document is gone as `left`. The new list has no line for it, and `import` ignores it. To keep a copy as it is, use another folder for the next one.
+- **The last list is kept** as `quarry-export.jsonl.old` when the new one lacks a document of it, or the file of one. It has the true name, the type and the metadata. The next run that lacks something replaces it. To go back, rename it to `quarry-export.jsonl`. Delete a file that is `left` only when neither list names it; the output says so.
 - **Documents that are still being processed** or that failed have a line without a file. The next run copies them once they are completed.
 
 While the service is busy, the program waits and says so.

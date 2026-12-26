@@ -43,9 +43,11 @@ var usage = `quarry-folder keeps the documents that Quarry stores for a folder i
       Documents of removed files stay, unless --delete-up-to allows as many
       deletions as are needed. With a lower number none of them is deleted.
 
-  quarry-folder export --collection NAME DIR
+  quarry-folder export --collection NAME [--new-source] DIR
       Copy every document of a collection into a folder of its own, with its
-      name, metadata and ID. The next run copies only what is new.
+      name, metadata and ID. The next run copies only what is new, and stops
+      if the service has none of the documents as they were copied.
+      --new-source goes on then, after all documents were stored again.
       An empty NAME stands for the documents without a collection.
 
   quarry-folder import [--collection NAME] [--time-limit DURATION] DIR
