@@ -49,6 +49,7 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, message := http.StatusUnprocessableEntity, "unparseable", "document could not be parsed"
 	var invalidText *extractor.InvalidTextError
 	var table *extractor.TableError
+	var coded *extractor.CodedFileError
 	switch {
 	case extractionErrorIs(err, extractor.ErrTypeMismatch):
 		status, code, message = http.StatusUnsupportedMediaType, "type_mismatch", "file extension does not match its content"
@@ -70,6 +71,8 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "the byte order mark of the file contradicts the named encoding; leave out the form field encoding"
 	case errors.As(err, &table):
 		code, message = "invalid_table", table.Error()
+	case errors.As(err, &coded):
+		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", codedFileMessage(coded.Format)
 	case extractionErrorIs(err, extractor.ErrUnsupportedType):
 		status, code, message = http.StatusUnsupportedMediaType, "unsupported_type", "unsupported file type; accepted formats: "+strings.Join(domain.UploadFormatNames(), ", ")+"; text must be UTF-8 or BOM-marked UTF-16"
 	case extractionErrorIs(err, extractor.ErrContentTooLarge):
@@ -101,6 +104,27 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	}{"extraction", message, code}); err != nil {
 		slog.ErrorContext(r.Context(), "encode extraction error", "error", tracing.ErrorForTelemetry(r.Context(), err))
 	}
+}
+
+// codedFileMessage says what to do with a file of a coded format, whose stored text
+// would be mostly control codes, encoded pictures or many messages in one document.
+func codedFileMessage(format extractor.CodedFormat) string {
+	var advice string
+	switch format {
+	case extractor.CodedRTF:
+		advice = "an RTF file would be stored with its control codes; save it as DOCX or as plain text and upload that"
+	case extractor.CodedPostScript:
+		advice = "a PostScript file holds drawing commands, not text; upload the document it was made from, or a PDF"
+	case extractor.CodedWebArchive:
+		advice = "a web archive holds its pictures as coded text; save the page as HTML without its pictures and upload that"
+	case extractor.CodedMailbox:
+		advice = "a mailbox holds many messages and their attached files as one document; upload each attached document on its own"
+	case extractor.CodedOldWorkbook:
+		advice = "an XLS file is not read, and a table saved with that name loses the names of its columns; save it as XLSX, or as CSV or TSV"
+	case extractor.CodedOpenSheet:
+		advice = "an ODS file is not read; save it as XLSX, or as CSV or TSV"
+	}
+	return "unsupported file type: " + advice + "; accepted formats: " + strings.Join(domain.UploadFormatNames(), ", ")
 }
 
 func extractionErrorIs(err, target error) bool {
