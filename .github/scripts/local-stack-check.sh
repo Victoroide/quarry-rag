@@ -8,7 +8,8 @@
 # README costs an earlier stack no document, and a published image, with commands of
 # docs/deployment.md. It prints the times, the
 # memory and the disk used, and stops at the first step that fails. Everything it
-# starts is removed at its end.
+# starts is removed at its end. It does not run on a machine that has a local stack
+# already, and never deletes a stack that it did not start.
 #
 # Usage: .github/scripts/local-stack-check.sh [--list | --commands [GUIDE [README]]]
 #   --list      print the commands of the README up to the first answer and run nothing
@@ -74,7 +75,15 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
+# The check deletes the stack at its end, and the name of the stack is the same in every
+# directory. So it stops before it does anything when the machine has one already.
+unset COMPOSE_PROJECT_NAME
+earlier=$(docker volume ls -q -f name=quarry-local -f name=quarry-demo)
+[ -z "$earlier" ] || { echo "the machine has an earlier stack, and this check would delete it: $earlier" >&2; exit 1; }
+
 env_file=.env.local
+# started is set directly before the first command that can start the stack.
+started=
 work=
 stack_dir=
 log_dir=$(mktemp -d)
@@ -138,17 +147,22 @@ cleanup() {
     docker compose -f "$compose" --env-file "$env_file" --profile models logs --no-color --tail 80 2>&1 || true
     [ -f "$second_dir/$env_file" ] && docker compose -f "$second_dir/$compose" --env-file "$second_dir/$env_file" --profile models logs --no-color --tail 80 2>&1 || true
   fi
-  docker rm -f hostollama imageuser >/dev/null 2>&1 || true
   sudo ip netns del outside 2>/dev/null || true
-  [ -f "$second_dir/$env_file" ] && docker compose -f "$second_dir/$compose" --env-file "$second_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
-  [ -n "$image_dir" ] && docker compose -f "$image_dir/$compose" --env-file "$image_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
-  docker compose -f "$compose" --env-file "$env_file" --profile models down -v >/dev/null 2>&1 || true
+  if [ -n "$started" ]; then remove_stacks; fi
   docker rmi "$built_image" >/dev/null 2>&1 || true
   cd "$root"
   rm -rf "$log_dir" "$out_dir" "$image_dir" "$work"
   exit "$status"
 }
 trap cleanup EXIT
+
+# remove_stacks deletes the containers and the volumes of the stacks that the check started.
+remove_stacks() {
+  docker rm -f hostollama imageuser >/dev/null 2>&1 || true
+  [ -f "$second_dir/$env_file" ] && docker compose -f "$second_dir/$compose" --env-file "$second_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
+  [ -n "$image_dir" ] && docker compose -f "$image_dir/$compose" --env-file "$image_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
+  docker compose -f "$compose" --env-file "$env_file" --profile models down -v >/dev/null 2>&1 || true
+}
 
 # Memory of every container and of the machine, in MiB, every few seconds.
 sample() {
@@ -235,6 +249,7 @@ for command in "${guide_commands[@]}"; do
       named_image=${command#image=}
       eval "image=$built_image" ;;
     *' up '*)
+      started=1
       start=$SECONDS
       eval "$command" 2>&1 | tee -a "$all_output" || {
         echo '::error::The stack did not start. If the log of ollama-pull shows a failed download, run the job again.'
