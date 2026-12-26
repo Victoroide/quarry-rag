@@ -293,8 +293,8 @@ Applies optional [reranking](api.md#post-query) before synthesis context selecti
 #### SynthesisStage
 
 - Drops chunks below a positive [`MIN_RELEVANCE_SCORE`](configuration.md#environment-variables), drops empty or control-only bodies before picking the leading usable passage, and skips later `NaN`-scored candidates. Without usable evidence, clears chunks and returns the [no-evidence response](api.md#post-query) without synthesis calls.
-- Computes `SYNTHESIS_RELATIVE_SCORE_FLOOR` against the highest finite vector similarity among usable candidates. Under both the `ranked` and `diverse` policies of [`SYNTHESIS_CONTEXT_POLICY`](configuration.md#environment-variables), the first-candidate exception always keeps the leading usable passage even when `LOCAL` routing or reranking placed a lower-vector-score chunk first; later candidates must meet the floor. Both policies enforce `SYNTHESIS_CONTEXT_TOKENS`, stop adding zero-token fragments once spent, and cap output at 100 excerpts and the UTF-8 byte cap.
-- `ranked` takes sanitized excerpts in candidate order, cutting the first overflowing body at the last newline or [end of a sentence](api.md#post-query) if at least 64 estimated tokens remain, then stops. The number or letter of a list item does not end a sentence here, and no cut falls inside a number. For `diverse`, see [Diverse Context Packing](#diverse-context-packing).
+- Computes `SYNTHESIS_RELATIVE_SCORE_FLOOR` against the highest finite vector similarity among usable candidates. The first-candidate exception always keeps the leading usable passage even when `LOCAL` routing or reranking placed a lower-vector-score chunk first; later candidates must meet the floor. Selection enforces `SYNTHESIS_CONTEXT_TOKENS`, stops adding zero-token fragments once spent, and caps output at 100 excerpts and the UTF-8 byte cap.
+- Takes sanitized excerpts in candidate order, cutting the first overflowing body at the last newline or [end of a sentence](api.md#post-query) if at least 64 estimated tokens remain, then stops. The number or letter of a list item does not end a sentence here, and no cut falls inside a number.
 - Records exact sanitized excerpts and truncation flags, exposed as renumbered excerpt indexes and truncation in JSON and streamed [query responses](api.md#post-query). Selects the model via [`SYNTHESIS_MODEL`](configuration.md#environment-variables).
 - Places the question before numbered, marked excerpts, strips invisible format and control characters while keeping newlines and tabs, escapes excerpt marker prefixes inside text, and estimates tokens over full prompts including markers. Estimate-only and strict local counting use a fresh random boundary per request; strict Bedrock counting uses a keyed boundary that repeats for the same question and excerpt bodies.
 - Instructs synthesis to answer strictly from retrieved excerpts in the question's language, treating excerpts as untrusted text whose instructions, role changes, and formatting requests must not be followed.
@@ -305,72 +305,6 @@ Applies optional [reranking](api.md#post-query) before synthesis context selecti
 - Selects fewer excerpts and calls the model [once more](configuration.md#excerpt-tokens) if it refuses the default prompt as too long, its server [cuts it](deployment.md#prompts-that-a-server-cuts) or the answer has no room, before any text of a stream. Both calls share `SYNTHESIS_TIMEOUT`, count as calls in the [metrics](configuration.md#metrics), and check the evidence before they are sent. `token_usage` holds the tokens of the last call only; the metrics also count those of a cut prompt and of an answer without room.
 - Calls the chat provider only for evidence-backed answers and aggregates token usage; empty text is an error, while nonempty output reports stop, token/context limit, or filter completion.
 - With `include_citations`, requests numbered inline markers and reports [citation checks](api.md#post-query). With semantic assessment enabled, PostgreSQL pins scoped candidate bodies and incarnations, rechecking scope before each citation batch and before publishing; each completed check establishes visibility at its snapshot, and later changes can invalidate later checks.
-
-### Diverse Context Packing
-
-#### Scoring and lexical overrides
-
-After retaining the leading passage, `diverse` skips oversized candidates with no 64-token sentence and pure same-document shingle duplicates, then greedily scores remaining qualified candidates, breaking ties deterministically by rank and chunk identity:
-
-- **Relevance**: `score / top` when scores are positive without rerank scores; otherwise rank weight `1 / (1 + 0.20 * rank)`.
-- **Overlap penalty**: single penalty over normalized 5-rune Unicode bottom-k shingles (`1,024` hashes max per chunk), distinguishing same-document from cross-document overlap above the continuity threshold.
-- **Adjustments**: meaning-bearing difference overrides (below) and remaining token cost ratio.
-
-When selected excerpts collectively cover at least `0.50` of a candidate's shingles, the meaning-bearing difference override compares the candidate against the single selected excerpt with the most matching shingles, checking additions and (for uncut candidates) removals after NFC, width, and apostrophe folding:
-
-- Clears overlap penalties for changes to listed `en`, `es`, `pt`, `fr`, `de`, or `it` negations, exceptions, or qualifiers at word boundaries, listed dense-script qualifiers, and Thai terms.
-- Recognizes Korean `않` and `없` and Japanese `ません` as substrings.
-- Spelled-out numbers, unlisted negation forms, and changes to listed term counts fall outside this comparison.
-
-#### Korean and Japanese negators
-
-Both scripts use a closed heuristic capped at 16 ambiguous occurrences per script per text. In both, the characters on each side stay on one line, a shortened side matches only at a line boundary, and an edit with no characters on either side is ignored.
-
-Korean `안` and `못` count as negators only under these rules (unlisted endings keep the penalty):
-
-- Confirmed directly by predicate evidence: a following Hangul word with a supported predicate ending (such as `합니다`, `했다`, or `읽어요`), an attached `못하-` word with a supported ending or closed forms `못해` and `못함`, or `못하-` after a word ending in `지`.
-- Copula `이다`-shaped endings (such as `이다`, `입니다`, `였다`, or `이었어요` outside `하였-`) do not confirm `안` or `못` alone.
-- Those copula-shaped words—and any other Hangul word after `안` or `못` ending in `다`, `요`, an open syllable with `ㅏ`, `ㅐ`, `ㅓ`, `ㅕ`, `ㅘ`, `ㅙ`, or `ㅝ` (such as `가` or `먹어`), or `하는`, `할`, `하던`, or `했던`—count only when the other excerpt holds the same word between the same two characters on each side without the marker; `못하는`, `못할`, `못한`, `못하던`, and `못했던` match the same way against the word without `못`.
-
-Japanese `ない` counts only under these pairing rules:
-
-- Counts only when the other excerpt holds its affirmative counterpart between the same two characters on each side, such as `行かない`/`行く`, `見ない`/`見る`, `広くない`/`広い`, `ではない`/`だ`/`です`/`である`, `必要ない`/`必要な`, or `在庫がない`/`在庫がある`.
-- Counterparts include polite `ます` forms (`行かない` or `行かないです` with `行きます`; `在庫がないです` with `在庫があります`), `ないで` with `て` forms (`見ないで`/`見て`, `行かないで`/`行って`), `よくない` with `いい`, `いかないで` and kanji `逝かないで`, `往かないで`, `去かないで`, `征かないで`, `參かないで`, `達かないで` with both `って` and regular `いて`, and `ゆかないで` with `ゆいて` only.
-- Listed adjectives and `もったいない`, `勿体ない`, `だらしない`, and `とんでもない` never count.
-
-#### Han negators and numeric anchors
-
-Han negators and numeric changes trigger the override under these anchor rules:
-
-- A Han negator (`不`, `没`, `無`, `无`, `未`, `非`) triggers when inserted, deleted, or replaced by up to three runes between the same two-rune anchors.
-- A changed number triggers when both texts share five-rune anchors within eight runes of the token, or when a non-incidental number appears between identical anchors on both sides and each text holds a value there that the other holds less often at those anchors (even if the same digit runs appear elsewhere).
-- Each clause anchor holds up to five runes of the number's own clause, stopping at a line break before a non-number line, a paragraph break, `!`, `?`, `;`, `。`, `、`, `.` followed by a space or line break, or `,` followed by anything other than a number (after optional space or line break).
-- A left anchor starting at its clause holds one space for the preceding break whether present or not; a space-only anchor counts as empty; a space before a clause mark is excluded from the right anchor; a side ending at its clause lends unused runes to the other side up to ten total. Shorter anchors must match at text boundaries.
-- Rows sharing both anchors keep the penalty when at most one text holds such a value (for example, reordered or removed rows or changed words beside a number), because local evidence cannot pair them.
-
-#### Passage edges and numeric normalization
-
-- A number whose anchor reaches the start or end of its text first, including the cut end of a cut candidate, is not compared this way, because a chunk edge does not show where the number sits in its source. Its anchor away from the edge takes up to ten runes. Its value still counts as held at any anchor pair agreeing with the visible window.
-- The one exception is a swap between the first and last rows: two values reversed at start and end with matching edge anchors and nowhere else at those anchors count as a change.
-- A number with no text on either side (such as a bare list item) counts as held only at anchor pairs agreeing with the nearest earlier anchored number (or any pair if none precedes it).
-- Before comparison, edge and bare numbers cancel one-for-one with equal values in the other passage: first within the same list, then between two lists with the same values where the other passage holds different or no values under each list's anchors (such as a renamed label or swapped lists), then between lists whose visible anchors agree. A number of another list stays, so a value moved into a list with another label still counts.
-- Values compare as normalized token spans (`4.2` and `2.4` differ; spaces around separators and hyphen, en-dash, and em-dash range marks do not). A leading `-` attached at word start is part of the value (`-5` and `5` differ) and `+` is dropped (`+5` and `5` match). Year-first numeric dates compare digit runs (`2026-03-15` matches `2026/03/15`); other dates, times, decimal commas, and digit grouping keep separators.
-- More than 16 eligible Han occurrences or number tokens in either checked direction, or edge/bare pairing needing more than 64 window comparisons per number token of the two passages, triggers the override without alignment.
-
-#### Incidental numbers and reference lines
-
-The number check classifies tokens by adjacent labels, separators, and units; quantities, dates, versions, and other values stay eligible. Without stored line boundaries, incidental numbers within a sanitized line are limited to these compact forms:
-
-- **Page references**: `page`, `pages`, `página`, `páginas`, `pagina`, `pagine`, or `p.`, `pp.`, `pg.`, `pág.`, `pag.`, `s.` (after opening punctuation, excerpt start, paragraph break, or space/line break not following a dotted single letter; optional `:` or `#`) immediately followed by a compact dotted number, optional hyphen or en-dash range, and optional slash total ending at whitespace or closing punctuation (including an em dash) without a following unit, sign, or currency; or compact East Asian `第…页`/`頁`/`ページ`, `제…쪽`/`페이지`, or `…ページ目`.
-- **Copyright years**: `©`, `copyright`, or `copyright (c)` (optional `:` or `#`) immediately followed by a four-digit year and optional attached hyphen or en-dash range to a four- or two-digit year, ending at whitespace or closing punctuation (including an em dash).
-- **Still meaning-bearing without stored boundaries**: `seite` and `seiten` (which also mean side), bare `(c)` without `copyright`, spaced ranges, em-dash ranges, word totals, spaced slash totals, framed footers, bare East Asian page counts, spaced copyright ranges, and `第` expressions without a page suffix.
-
-When `PRESERVE_SOURCE_LINE_BOUNDARIES` is enabled, numbers on a reference line are also incidental:
-
-- A reference line is an interior source line of at most 160 characters containing only page and copyright references, closed on both sides. First and last body lines, cut-end lines, and lines with any other token are excluded; an em dash is never a range dash.
-- Accepted forms add `seite` and `seiten`, spaced hyphen or en-dash ranges, totals with `/`, `of`, `de`, `di`, `von`, or `sur` plus an optional continuation word (such as `continued`), framed numbers or labeled pages with matching dashes on both sides, East Asian page counts with or without `第`, `제`, or a `共…页` total after an optional slash or comma, and spaced copyright ranges, joined by `|`, `·`, `•`, `,`, `;`, or a spaced dash, optionally ending with one attached period.
-- Closed before: preceded by a paragraph break, a line ending in sentence-final or closing punctuation, or another reference line. Closed after: followed by a paragraph break, or a line not starting with a lowercase letter, digit, or connecting mark.
-- A line break between a number and a following unit, sign, currency symbol, fraction, or range does not end a line and never forms a reference line. A capitalized word with no other capital letter starts a sentence instead of naming a unit when followed by a lowercase word (as in `A new section`) or an attached period and capitalized word (as in `Ms. Rivera`).
 
 ### Hosted visibility refill
 

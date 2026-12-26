@@ -25,7 +25,6 @@ type contextCoverageEvalQuery struct {
 	Collection         string            `json:"collection"`
 	AllowedDocumentIDs []string          `json:"allowed_document_ids"`
 	RerankOrder        []string          `json:"rerank_order,omitempty"`
-	RequiredDocs       []string          `json:"required_docs"`
 	RequiredFacts      []routingEvalFact `json:"required_facts"`
 }
 
@@ -64,7 +63,6 @@ func loadContextCoverageFixture(t *testing.T) contextCoverageEvalFixture {
 
 type contextEvalRunResult struct {
 	qc             *QueryContext
-	allFactsFound  float64
 	outOfScopeHits int
 }
 
@@ -107,29 +105,13 @@ func evalReranker(order []string) rerankerFunc {
 	}
 }
 
-func runContextCoverageQuery(
-	t *testing.T,
-	cs *evalCorpusStore,
-	fix contextCoverageEvalFixture,
-	policy string,
-	answerMode domain.AnswerMode,
-	query, collection string,
-	allowed []string,
-	facts []routingEvalFact,
-) contextEvalRunResult {
-	t.Helper()
-	return runContextCoverageQueryWithRerank(t, cs, fix, policy, answerMode, query, collection, allowed, nil, facts)
-}
-
 func runContextCoverageQueryWithRerank(
 	t *testing.T,
 	cs *evalCorpusStore,
 	fix contextCoverageEvalFixture,
-	policy string,
 	answerMode domain.AnswerMode,
 	query, collection string,
 	allowed, rerankOrder []string,
-	facts []routingEvalFact,
 ) contextEvalRunResult {
 	t.Helper()
 	ret := retriever.NewRetriever(cs.vs, cs.emb, fix.LocalThreshold, fix.MaxChunks)
@@ -142,7 +124,6 @@ func runContextCoverageQueryWithRerank(
 		BedrockFallbackModel:        "fallback",
 		SynthesisContextTokens:      fix.ContextTokens,
 		SynthesisRelativeScoreFloor: fix.RelativeFloor,
-		SynthesisContextPolicy:      policy,
 		SynthesisTimeout:            5 * time.Second,
 	}
 	amb := llm.NewAmbassador(cfg)
@@ -186,26 +167,10 @@ func runContextCoverageQueryWithRerank(
 		}
 	}
 
-	var combined strings.Builder
-	for _, ex := range qc.Excerpts {
-		combined.WriteString(ex.Chunk.Text)
-		combined.WriteByte('\n')
-	}
-	excerptText := combined.String()
-	found := 0
-	for _, fact := range facts {
-		if strings.Contains(excerptText, fact.Excerpt) {
-			found++
-		}
-	}
-	allFound := 0.0
-	if len(facts) > 0 && found == len(facts) {
-		allFound = 1.0
-	}
-	return contextEvalRunResult{qc: qc, allFactsFound: allFound, outOfScopeHits: outOfScope}
+	return contextEvalRunResult{qc: qc, outOfScopeHits: outOfScope}
 }
 
-func TestContextCoverageHeldOutPairedEvaluation(t *testing.T) {
+func TestContextCoverageScope(t *testing.T) {
 	fix := loadContextCoverageFixture(t)
 	docByID := make(map[string]routingCorpusDoc, len(fix.Documents))
 	for _, d := range fix.Documents {
@@ -223,54 +188,30 @@ func TestContextCoverageHeldOutPairedEvaluation(t *testing.T) {
 
 	cs := buildEvalCorpusStore(t, fix.Documents, fix.ChunkTokens, fix.ChunkOverlap, 1024)
 
-	// Equal budget and candidate count for both policies across overlap-heavy queries.
-	var rankedOverlapSum, diverseOverlapSum float64
-	overlapDiffs := make([]float64, 0, len(fix.OverlapQueries))
-	overlapDocs := make([][]string, 0, len(fix.OverlapQueries))
 	for _, q := range fix.OverlapQueries {
-		rRes := runContextCoverageQueryWithRerank(t, cs, fix, config.SynthesisContextPolicyRanked, domain.AnswerModeGenerated, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder, q.RequiredFacts)
-		dRes := runContextCoverageQueryWithRerank(t, cs, fix, config.SynthesisContextPolicyDiverse, domain.AnswerModeGenerated, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder, q.RequiredFacts)
-		eRes := runContextCoverageQueryWithRerank(t, cs, fix, config.SynthesisContextPolicyDiverse, domain.AnswerModeEvidence, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder, q.RequiredFacts)
+		generated := runContextCoverageQueryWithRerank(t, cs, fix, domain.AnswerModeGenerated, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder)
+		evidence := runContextCoverageQueryWithRerank(t, cs, fix, domain.AnswerModeEvidence, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder)
 
-		require.Zero(t, rRes.outOfScopeHits, q.ID)
-		require.Zero(t, dRes.outOfScopeHits, q.ID)
-		require.Zero(t, eRes.outOfScopeHits, q.ID)
-		require.Equal(t, candidateChunkIDs(rRes.qc.RetrievedChunks), candidateChunkIDs(dRes.qc.RetrievedChunks), q.ID)
+		require.Zero(t, generated.outOfScopeHits, q.ID)
+		require.Zero(t, evidence.outOfScopeHits, q.ID)
 		// Evidence mode skips reranking, so compare excerpts under equal ordering.
 		if len(q.RerankOrder) == 0 {
-			require.Equal(t, dRes.qc.Excerpts, eRes.qc.Excerpts, q.ID)
-			require.Equal(t, dRes.qc.Truncated, eRes.qc.Truncated, q.ID)
+			require.Equal(t, generated.qc.Excerpts, evidence.qc.Excerpts, q.ID)
+			require.Equal(t, generated.qc.Truncated, evidence.qc.Truncated, q.ID)
 		}
 		if strings.HasPrefix(q.ID, "ov-precision-") {
-			require.Len(t, rRes.qc.RetrievedChunks, len(q.RerankOrder), q.ID)
-			for i, chunk := range rRes.qc.RetrievedChunks {
+			require.Len(t, generated.qc.RetrievedChunks, len(q.RerankOrder), q.ID)
+			for i, chunk := range generated.qc.RetrievedChunks {
 				require.Equal(t, q.RerankOrder[i], fmt.Sprintf("%s#%d", chunk.Chunk.DocumentID, chunk.Chunk.Index), q.ID)
 			}
-			if dRes.allFactsFound != 1 {
-				t.Errorf("%s: diverse selection missed required facts", q.ID)
-			}
 		}
-
-		rankedOverlapSum += rRes.allFactsFound
-		diverseOverlapSum += dRes.allFactsFound
-		overlapDiffs = append(overlapDiffs, dRes.allFactsFound-rRes.allFactsFound)
-		overlapDocs = append(overlapDocs, q.RequiredDocs)
 	}
 
-	rankedOverlapRate := rankedOverlapSum / float64(len(fix.OverlapQueries))
-	diverseOverlapRate := diverseOverlapSum / float64(len(fix.OverlapQueries))
-	gainMean, gainLCL, gainUCL := pairedInterval95(overlapDiffs, overlapDocs)
-
-	// Single-fact control queries under identical budget and candidate count.
-	var rankedSingleSum, diverseSingleSum float64
-	singleLossDiffs := make([]float64, 0, len(fix.SingleFactQueries))
-	singleLossDocs := make([][]string, 0, len(fix.SingleFactQueries))
 	for _, q := range fix.SingleFactQueries {
-		rRes := runContextCoverageQueryWithRerank(t, cs, fix, config.SynthesisContextPolicyRanked, domain.AnswerModeGenerated, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder, q.RequiredFacts)
-		dRes := runContextCoverageQueryWithRerank(t, cs, fix, config.SynthesisContextPolicyDiverse, domain.AnswerModeGenerated, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder, q.RequiredFacts)
+		res := runContextCoverageQueryWithRerank(t, cs, fix, domain.AnswerModeGenerated, q.Query, q.Collection, q.AllowedDocumentIDs, q.RerankOrder)
 		if strings.HasPrefix(q.ID, "sq-ext-") {
 			factRank := -1
-			for idx, sc := range rRes.qc.RetrievedChunks {
+			for idx, sc := range res.qc.RetrievedChunks {
 				if strings.Contains(sc.Chunk.Text, q.RequiredFacts[0].Excerpt) {
 					factRank = idx
 					break
@@ -278,35 +219,15 @@ func TestContextCoverageHeldOutPairedEvaluation(t *testing.T) {
 			}
 			require.Greater(t, factRank, 0, "%s must place its required fact after rank 0", q.ID)
 		}
-		require.Zero(t, rRes.outOfScopeHits, q.ID)
-		require.Zero(t, dRes.outOfScopeHits, q.ID)
-		require.Equal(t, candidateChunkIDs(rRes.qc.RetrievedChunks), candidateChunkIDs(dRes.qc.RetrievedChunks), q.ID)
-		rankedSingleSum += rRes.allFactsFound
-		diverseSingleSum += dRes.allFactsFound
-		singleLossDiffs = append(singleLossDiffs, rRes.allFactsFound-dRes.allFactsFound)
-		singleLossDocs = append(singleLossDocs, q.RequiredDocs)
+		require.Zero(t, res.outOfScopeHits, q.ID)
 	}
-	rankedSingleRate := rankedSingleSum / float64(len(fix.SingleFactQueries))
-	diverseSingleRate := diverseSingleSum / float64(len(fix.SingleFactQueries))
-	lossMean, lossLCL, lossUCL := pairedInterval95(singleLossDiffs, singleLossDocs)
 
 	// Explicit out-of-scope checks for hidden documents, other collections and allowlists.
 	for _, oos := range fix.OutOfScopeChecks {
-		for _, policy := range []string{config.SynthesisContextPolicyRanked, config.SynthesisContextPolicyDiverse} {
-			res := runContextCoverageQuery(t, cs, fix, policy, domain.AnswerModeGenerated, oos.Query, oos.Collection, oos.AllowedDocumentIDs, nil)
-			require.Zero(t, res.outOfScopeHits, oos.ID)
-			for _, sc := range append(append([]domain.ScoredChunk(nil), res.qc.RetrievedChunks...), res.qc.Excerpts...) {
-				require.NotContains(t, oos.ForbiddenDocs, string(sc.Chunk.DocumentID), oos.ID)
-			}
+		res := runContextCoverageQueryWithRerank(t, cs, fix, domain.AnswerModeGenerated, oos.Query, oos.Collection, oos.AllowedDocumentIDs, nil)
+		require.Zero(t, res.outOfScopeHits, oos.ID)
+		for _, sc := range append(append([]domain.ScoredChunk(nil), res.qc.RetrievedChunks...), res.qc.Excerpts...) {
+			require.NotContains(t, oos.ForbiddenDocs, string(sc.Chunk.DocumentID), oos.ID)
 		}
 	}
-
-	t.Logf("overlap-heavy (n=%d, budget=%d, max_chunks=%d): ranked=%.3f diverse=%.3f gain=%.3f 95%%CI=[%.3f, %.3f]",
-		len(fix.OverlapQueries), fix.ContextTokens, fix.MaxChunks, rankedOverlapRate, diverseOverlapRate, gainMean, gainLCL, gainUCL)
-	t.Logf("single-fact controls (n=%d): ranked=%.3f diverse=%.3f loss=%.3f 95%%CI=[%.3f, %.3f]",
-		len(fix.SingleFactQueries), rankedSingleRate, diverseSingleRate, lossMean, lossLCL, lossUCL)
-
-	require.Greater(t, diverseOverlapRate, rankedOverlapRate, "diverse policy must improve all-required-facts coverage on overlap-heavy queries")
-	require.Greater(t, gainLCL, 0.0, "lower bound of 95%% paired CI on coverage gain must be positive")
-	require.LessOrEqual(t, lossMean, 0.02, "single-fact recall loss exceeded 2pp tolerance")
 }

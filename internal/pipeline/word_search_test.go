@@ -130,27 +130,3 @@ func TestWordsFillUpAShortRoutedDocument(t *testing.T) {
 		}
 	}
 }
-
-// TestDiverseContextFollowsJoinedPlaces has a chunk that its words bring to the second place,
-// although its similarity is the lowest.
-func TestDiverseContextFollowsJoinedPlaces(t *testing.T) {
-	hit := func(id, text string, score, joined float64) domain.ScoredChunk {
-		return domain.ScoredChunk{Chunk: domain.Chunk{ID: domain.ChunkID(id), DocumentID: domain.DocumentID(id), Text: text}, Score: score, Joined: joined}
-	}
-	first, code, far := "The pump runs at night.", "Part KX-200 seals the valve.", "Orders arrive on Monday."
-	for _, test := range []struct {
-		joined bool
-		want   domain.ChunkID
-	}{{true, "code"}, {false, "far"}} {
-		usable := []domain.ScoredChunk{hit("first", first, 0.9, 0), hit("code", code, 0.6, 0), hit("far", far, 0.8, 0)}
-		if test.joined {
-			for i := range usable {
-				usable[i].Joined = 1 / float64(61+i)
-			}
-		}
-		out, _, err := selectDiverseChunks(t.Context(), usable, []string{first, code, far}, 100, 0.9, 0.5, 2, 1<<20)
-		require.NoError(t, err)
-		require.Len(t, out, 2)
-		require.Equal(t, test.want, out[1].Chunk.ID, "joined %v", test.joined)
-	}
-}

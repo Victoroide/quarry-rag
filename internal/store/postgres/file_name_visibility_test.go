@@ -197,33 +197,3 @@ func TestFileNameFollowsRevocationAndDeletion(t *testing.T) {
 	}
 	require.NotContains(t, verifiedNames(t, service, hits), f.own)
 }
-
-func TestFileNameAndLineBoundariesShareOneRow(t *testing.T) {
-	f := newRetrievalFixture(t)
-	f.nameFile(t, f.own, "own.pdf")
-	grantExec(t, f.c, `UPDATE chunks SET source_line_boundaries=ARRAY[5] WHERE document_id=$1`, f.own)
-	hits := f.candidates(t)
-	for name, checks := range map[string]domain.EvidenceVisibility{
-		"service": Visibility{Pool: f.c.Pool},
-		"grants":  f.reader.Evidence(f.owner, "", "").Visibility,
-	} {
-		t.Run(name, func(t *testing.T) {
-			named := namedChecks(t, checks)
-			require.Implements(t, (*domain.EvidenceSnapshotObserver)(nil), named)
-			reader, ok := named.(domain.SourceLineBoundaryVisibility)
-			require.True(t, ok)
-			visible, err := reader.VisibleEvidenceWithLineBoundaries(t.Context(), hits)
-			require.NoError(t, err)
-			require.Contains(t, documentIDs(visible), f.own)
-			for _, hit := range visible {
-				if string(hit.Chunk.DocumentID) == f.own {
-					require.Equal(t, "own.pdf", hit.FileName)
-					require.Equal(t, []domain.SourceLineBoundary{{Offset: 5, Kind: domain.SourceLineBreak}}, hit.Chunk.SourceLineBoundaries)
-					continue
-				}
-				require.Empty(t, hit.FileName)
-				require.Nil(t, hit.Chunk.SourceLineBoundaries)
-			}
-		})
-	}
-}

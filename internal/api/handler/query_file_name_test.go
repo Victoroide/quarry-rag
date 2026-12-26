@@ -170,6 +170,21 @@ func TestFileNamesStayInsideTheRequestedScope(t *testing.T) {
 	}
 }
 
+// nameBlindAuthority hands out evidence checks that cannot read file names.
+type nameBlindAuthority struct{ *grantWorld }
+
+func (a nameBlindAuthority) Evidence(p domain.Principal, collection, docType string) domain.SubjectEvidence {
+	checks := a.grantWorld.Evidence(p, collection, docType)
+	checks.Visibility = nameBlindEvidence{checks.Visibility}
+	return checks
+}
+
+type nameBlindEvidence struct{ domain.EvidenceVisibility }
+
+func (nameBlindEvidence) ObserveEvidenceSnapshot(context.Context) (string, error) {
+	return "presearch snapshot", nil
+}
+
 func TestFileNameRequestNeedsACapableAuthority(t *testing.T) {
 	audit := &auditMock{}
 	rig := newGrantRig(t, domain.GrantScopeRelation, nil)
@@ -178,7 +193,7 @@ func TestFileNameRequestNeedsACapableAuthority(t *testing.T) {
 	amb.SetClient(rig.converser)
 	// The wrapped visibility checks evidence but cannot read names.
 	rig.handler = QueryHandler(retriever.NewRetriever(rig.store, rig.embedder, .7, 10), amb, rig.cfg, nil,
-		WithAuthorizedRetrieval(&lineBoundaryAuthority{grantWorld: rig.w}), WithQueryAudit(audit))
+		WithAuthorizedRetrieval(nameBlindAuthority{rig.w}), WithQueryAudit(audit))
 	for _, accept := range []string{acceptJSON, acceptSSE} {
 		audit.events = nil
 		calls := rig.providerCalls()

@@ -127,7 +127,7 @@ func execute(ctx context.Context, cfg *config.Config, pg *pgstore.Client, opts o
 	}
 	r.report = report{
 		Applied: opts.Apply, Generation: generation, Staged: staged, Retired: retired,
-		Settings: settings{Size: cfg.ChunkTokenSize, Overlap: cfg.ChunkOverlap, InputProfile: cfg.EmbeddingInputProfile != nil, LineBoundaries: cfg.PreserveSourceLineBoundaries},
+		Settings: settings{Size: cfg.ChunkTokenSize, Overlap: cfg.ChunkOverlap, InputProfile: cfg.EmbeddingInputProfile != nil},
 	}
 	if opts.Apply && opts.MaxEmbedCalls > 0 {
 		provider, connectErr := connect.embedder(ctx, cfg)

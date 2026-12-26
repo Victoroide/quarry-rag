@@ -44,23 +44,21 @@ func TestLoadRejectsInvalidSynthesisBudget(t *testing.T) {
 
 func TestLoadSynthesisBudgetDefaultsAndBounds(t *testing.T) {
 	for _, tc := range []struct {
-		name, tokens, floor, policy string
-		wantTokens, wantRepeat      int
-		wantFloor                   float64
-		wantPolicy                  string
+		name, tokens, floor    string
+		wantTokens, wantRepeat int
+		wantFloor              float64
 	}{
-		{"defaults", "", "", "", 4000, 2400, .55, SynthesisContextPolicyRanked},
-		{"lower bounds", "256", "0", "ranked", 256, 0, 0, SynthesisContextPolicyRanked},
-		{"upper bounds", "100000", "1", "diverse", 100000, 0, 1, SynthesisContextPolicyDiverse},
-		{"overrides", "4096", "0.8", "diverse", 4096, 0, .8, SynthesisContextPolicyDiverse},
-		{"the default is set", "4000", "", "", 4000, 0, .55, SynthesisContextPolicyRanked},
-		{"the earlier default is set", "2400", "", "", 2400, 0, .55, SynthesisContextPolicyRanked},
+		{"defaults", "", "", 4000, 2400, .55},
+		{"lower bounds", "256", "0", 256, 0, 0},
+		{"upper bounds", "100000", "1", 100000, 0, 1},
+		{"overrides", "4096", "0.8", 4096, 0, .8},
+		{"the default is set", "4000", "", 4000, 0, .55},
+		{"the earlier default is set", "2400", "", 2400, 0, .55},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			awsConfigEnvironment(t)
 			t.Setenv("SYNTHESIS_CONTEXT_TOKENS", tc.tokens)
 			t.Setenv("SYNTHESIS_RELATIVE_SCORE_FLOOR", tc.floor)
-			t.Setenv("SYNTHESIS_CONTEXT_POLICY", tc.policy)
 			cfg, err := Load()
 			if err != nil {
 				t.Fatal(err)
@@ -68,8 +66,8 @@ func TestLoadSynthesisBudgetDefaultsAndBounds(t *testing.T) {
 			if cfg.SynthesisContextRepeatTokens != tc.wantRepeat {
 				t.Fatalf("a refused prompt is repeated with %d tokens, want %d", cfg.SynthesisContextRepeatTokens, tc.wantRepeat)
 			}
-			if cfg.SynthesisContextTokens != tc.wantTokens || cfg.SynthesisRelativeScoreFloor != tc.wantFloor || cfg.SynthesisContextPolicy != tc.wantPolicy {
-				t.Fatalf("unexpected synthesis budget: tokens=%d floor=%g policy=%q", cfg.SynthesisContextTokens, cfg.SynthesisRelativeScoreFloor, cfg.SynthesisContextPolicy)
+			if cfg.SynthesisContextTokens != tc.wantTokens || cfg.SynthesisRelativeScoreFloor != tc.wantFloor {
+				t.Fatalf("unexpected synthesis budget: tokens=%d floor=%g", cfg.SynthesisContextTokens, cfg.SynthesisRelativeScoreFloor)
 			}
 		})
 	}
@@ -573,27 +571,72 @@ func TestLoadPGVectorExactScopeMax(t *testing.T) {
 	}
 }
 
-func TestLoadPreserveSourceLineBoundaries(t *testing.T) {
-	awsConfigEnvironment(t)
+func TestLoadWarnsOfRetiredSettings(t *testing.T) {
+	policy := "SYNTHESIS_CONTEXT_POLICY is set but not used: excerpts always follow their rank; delete the line"
+	lines := "PRESERVE_SOURCE_LINE_BOUNDARIES is set but not used: no line boundaries are stored; delete the line"
 	for _, tc := range []struct {
-		value string
-		want  bool
+		name, policy, lines string
+		want                []string
 	}{
-		{"", false}, {"false", false}, {"true", true}, {" YES ", true},
+		{"neither", "", "", nil},
+		{"blank", "", "  ", nil},
+		{"ranked", "ranked", "", []string{policy}},
+		{"diverse", "diverse", "", []string{policy}},
+		{"boundaries on", "", "true", []string{lines}},
+		{"boundaries off", "", "false", []string{lines}},
+		{"boundaries padded", "", " YES ", []string{lines}},
+		{"both", "diverse", "1", []string{policy, lines}},
 	} {
-		t.Setenv("PRESERVE_SOURCE_LINE_BOUNDARIES", tc.value)
+		t.Run(tc.name, func(t *testing.T) {
+			awsConfigEnvironment(t)
+			t.Setenv("SYNTHESIS_CONTEXT_POLICY", tc.policy)
+			t.Setenv("PRESERVE_SOURCE_LINE_BOUNDARIES", tc.lines)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.Warnings, tc.want) {
+				t.Fatalf("warnings = %q, want %q", cfg.Warnings, tc.want)
+			}
+		})
+	}
+}
+
+func TestRetiredSettingsLeaveTheTextProfileAlone(t *testing.T) {
+	profile := func(policy, lines string) string {
+		awsConfigEnvironment(t)
+		t.Setenv("EXTRACTION_CHUNK_VERSION", "v1")
+		t.Setenv("SYNTHESIS_CONTEXT_POLICY", policy)
+		t.Setenv("PRESERVE_SOURCE_LINE_BOUNDARIES", lines)
 		cfg, err := Load()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.PreserveSourceLineBoundaries != tc.want {
-			t.Errorf("PRESERVE_SOURCE_LINE_BOUNDARIES=%q parsed as %t, want %t", tc.value, cfg.PreserveSourceLineBoundaries, tc.want)
+		return cfg.EmbeddingSettings().ExtractionChunkVersion
+	}
+	want := profile("", "")
+	if want == "" {
+		t.Fatal("the text profile is empty")
+	}
+	for _, tc := range []struct{ policy, lines string }{{"ranked", ""}, {"diverse", ""}, {"", "true"}, {"diverse", "true"}} {
+		if got := profile(tc.policy, tc.lines); got != want {
+			t.Errorf("policy %q and boundaries %q change the text profile to %q, want %q", tc.policy, tc.lines, got, want)
 		}
 	}
-	t.Setenv("PRESERVE_SOURCE_LINE_BOUNDARIES", "sometimes")
-	_, err := Load()
-	if err == nil || !strings.Contains(err.Error(), "PRESERVE_SOURCE_LINE_BOUNDARIES must be true or false") {
-		t.Fatalf("expected PRESERVE_SOURCE_LINE_BOUNDARIES error, got %v", err)
+}
+
+func TestLoadRefusesWrongRetiredSettings(t *testing.T) {
+	for _, tc := range []struct{ key, value, want string }{
+		{"PRESERVE_SOURCE_LINE_BOUNDARIES", "sometimes", "PRESERVE_SOURCE_LINE_BOUNDARIES must be true or false"},
+		{"SYNTHESIS_CONTEXT_POLICY", "auto", "SYNTHESIS_CONTEXT_POLICY must be ranked or diverse"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			awsConfigEnvironment(t)
+			t.Setenv(tc.key, tc.value)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
 	}
 }
 

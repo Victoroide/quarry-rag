@@ -131,49 +131,40 @@ func TestARefusedLongPromptIsRepeatedOnceWithFewerExcerpts(t *testing.T) {
 			}
 		}, []int{8}, []string{"call", "context of 8", "text"}, true},
 	} {
-		for _, policy := range []string{config.SynthesisContextPolicyRanked, config.SynthesisContextPolicyDiverse} {
-			for _, stream := range []bool{false, true} {
-				if !stream && tc.name == "refusal after text" {
-					continue
-				}
-				t.Run(fmt.Sprintf("%s/%s/stream=%t", tc.name, policy, stream), func(t *testing.T) {
-					cfg, qc, events := longPromptConfig(), longQuery(), []string(nil)
-					cfg.SynthesisContextPolicy = policy
-					model := &windowModel{window: small, events: &events}
-					tc.change(cfg, qc, model)
-					if policy == config.SynthesisContextPolicyDiverse {
-						for i := range qc.RetrievedChunks { // Equal passages are left out.
-							text := qc.RetrievedChunks[i].Chunk.Text
-							qc.RetrievedChunks[i].Chunk.Text = text[:10] + strings.Repeat(string(rune('a'+i)), len(text)-10)
-						}
-					}
-					if stream {
-						streamEvents(qc, &events)
-					}
-					err := longPromptStage(cfg, model).Run(t.Context(), qc)
-					require.Equal(t, tc.failed, err != nil, "%v", err)
-					sent := make([]int, 0, len(model.calls))
-					for _, call := range model.calls {
-						sent = append(sent, excerptsIn(call))
-					}
-					require.Equal(t, tc.calls, sent)
-					if stream {
-						require.Equal(t, tc.events, events)
-					}
-					if tc.failed {
-						require.ErrorIs(t, err, domain.ErrModelRejected)
-						return
-					}
-					last := model.calls[len(model.calls)-1]
-					require.Len(t, qc.Excerpts, excerptsIn(last))
-					require.Len(t, qc.Truncated, excerptsIn(last))
-					require.Equal(t, excerptsIn(last), qc.ContextChunks)
-					require.Equal(t, promptTokens(last), qc.ContextTokens, "the counts describe the prompt that was answered")
-					require.Equal(t, domain.TokenUsage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}, qc.TokenUsage)
-					require.Len(t, qc.RetrievedChunks, 10)
-					require.Len(t, qc.Citations, 1)
-				})
+		for _, stream := range []bool{false, true} {
+			if !stream && tc.name == "refusal after text" {
+				continue
 			}
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				cfg, qc, events := longPromptConfig(), longQuery(), []string(nil)
+				model := &windowModel{window: small, events: &events}
+				tc.change(cfg, qc, model)
+				if stream {
+					streamEvents(qc, &events)
+				}
+				err := longPromptStage(cfg, model).Run(t.Context(), qc)
+				require.Equal(t, tc.failed, err != nil, "%v", err)
+				sent := make([]int, 0, len(model.calls))
+				for _, call := range model.calls {
+					sent = append(sent, excerptsIn(call))
+				}
+				require.Equal(t, tc.calls, sent)
+				if stream {
+					require.Equal(t, tc.events, events)
+				}
+				if tc.failed {
+					require.ErrorIs(t, err, domain.ErrModelRejected)
+					return
+				}
+				last := model.calls[len(model.calls)-1]
+				require.Len(t, qc.Excerpts, excerptsIn(last))
+				require.Len(t, qc.Truncated, excerptsIn(last))
+				require.Equal(t, excerptsIn(last), qc.ContextChunks)
+				require.Equal(t, promptTokens(last), qc.ContextTokens, "the counts describe the prompt that was answered")
+				require.Equal(t, domain.TokenUsage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}, qc.TokenUsage)
+				require.Len(t, qc.RetrievedChunks, 10)
+				require.Len(t, qc.Citations, 1)
+			})
 		}
 	}
 }
@@ -259,54 +250,49 @@ func TestASingleRefusalOfAProvenWindowIsNotRemembered(t *testing.T) {
 // A client shows the sources before the answer. Only a model whose window is not known
 // yet holds them back.
 func TestTheContextComesFirstForAProvenWindow(t *testing.T) {
-	for _, policy := range []string{config.SynthesisContextPolicyRanked, config.SynthesisContextPolicyDiverse} {
-		t.Run(policy, func(t *testing.T) {
-			cfg := longPromptConfig()
-			cfg.SynthesisContextPolicy = policy
-			model := &windowModel{window: 8192}
-			stage := longPromptStage(cfg, model)
-			var named []domain.ScoredChunk
-			run := func(window int) (*QueryContext, []string) {
-				var events []string
-				model.window, model.events, model.calls = window, &events, nil
-				qc := longQuery()
-				for i := range qc.RetrievedChunks { // With fewer tokens the diverse policy alone would take another order.
-					text := fmt.Sprintf("Passage %d ", i)
-					for len(text) < 1000+i*1100%2700 {
-						text += fmt.Sprintf("w%d ", (i*17+len(text)*13)%20)
-					}
-					qc.RetrievedChunks[i].Chunk.Text = text
-				}
-				streamEvents(qc, &events)
-				send := qc.Stream.Context
-				qc.Stream.Context = func(ctx context.Context) error {
-					named = qc.Excerpts
-					return send(ctx)
-				}
-				require.NoError(t, stage.Run(t.Context(), qc))
-				return qc, events
+	cfg := longPromptConfig()
+	model := &windowModel{window: 8192}
+	stage := longPromptStage(cfg, model)
+	var named []domain.ScoredChunk
+	run := func(window int) (*QueryContext, []string) {
+		var events []string
+		model.window, model.events, model.calls = window, &events, nil
+		qc := longQuery()
+		for i := range qc.RetrievedChunks {
+			text := fmt.Sprintf("Passage %d ", i)
+			for len(text) < 1000+i*1100%2700 {
+				text += fmt.Sprintf("w%d ", (i*17+len(text)*13)%20)
 			}
-			for range provenPrompts {
-				_, events := run(8192)
-				require.Equal(t, "call", events[0])
-			}
-			_, events := run(8192)
-			require.Equal(t, []string{fmt.Sprintf("context of %d", len(named)), "call", "text"}, events)
-
-			// The numbers of the excerpts are known to the client, so they stay.
-			qc, events := run(3500)
-			require.Equal(t, []string{fmt.Sprintf("context of %d", len(named)), "call", "call", "text"}, events)
-			require.Less(t, len(qc.Excerpts), len(named))
-			require.Equal(t, excerptsIn(model.calls[1]), len(qc.Excerpts))
-			for i, excerpt := range qc.Excerpts {
-				require.Equal(t, named[i].Chunk.Index, excerpt.Chunk.Index)
-			}
-			require.Equal(t, promptTokens(model.calls[1]), qc.ContextTokens)
-
-			_, events = run(8192)
-			require.Equal(t, "call", events[0], "a refusal ends the proof")
-		})
+			qc.RetrievedChunks[i].Chunk.Text = text
+		}
+		streamEvents(qc, &events)
+		send := qc.Stream.Context
+		qc.Stream.Context = func(ctx context.Context) error {
+			named = qc.Excerpts
+			return send(ctx)
+		}
+		require.NoError(t, stage.Run(t.Context(), qc))
+		return qc, events
 	}
+	for range provenPrompts {
+		_, events := run(8192)
+		require.Equal(t, "call", events[0])
+	}
+	_, events := run(8192)
+	require.Equal(t, []string{fmt.Sprintf("context of %d", len(named)), "call", "text"}, events)
+
+	// The numbers of the excerpts are known to the client, so they stay.
+	qc, events := run(3500)
+	require.Equal(t, []string{fmt.Sprintf("context of %d", len(named)), "call", "call", "text"}, events)
+	require.Less(t, len(qc.Excerpts), len(named))
+	require.Equal(t, excerptsIn(model.calls[1]), len(qc.Excerpts))
+	for i, excerpt := range qc.Excerpts {
+		require.Equal(t, named[i].Chunk.Index, excerpt.Chunk.Index)
+	}
+	require.Equal(t, promptTokens(model.calls[1]), qc.ContextTokens)
+
+	_, events = run(8192)
+	require.Equal(t, "call", events[0], "a refusal ends the proof")
 }
 
 func TestRefusalsAreKeptForEachModel(t *testing.T) {

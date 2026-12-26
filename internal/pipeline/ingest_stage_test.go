@@ -42,10 +42,9 @@ func TestConfiguredChunkStageFollowsEachSetting(t *testing.T) {
 	base := cut(func(*config.Config) {})
 	profile := testutil.OpenAIProfile(t, "../embeddinginput/testdata/cl100k_base.tiktoken.gz", 5)
 	for name, change := range map[string]func(*config.Config){
-		"CHUNK_TOKEN_SIZE":                func(c *config.Config) { c.ChunkTokenSize = 10 },
-		"CHUNK_OVERLAP":                   func(c *config.Config) { c.ChunkOverlap = 10 },
-		"EMBEDDING_INPUT_PROFILE":         func(c *config.Config) { c.EmbeddingInputProfile = profile },
-		"PRESERVE_SOURCE_LINE_BOUNDARIES": func(c *config.Config) { c.PreserveSourceLineBoundaries = true },
+		"CHUNK_TOKEN_SIZE":        func(c *config.Config) { c.ChunkTokenSize = 10 },
+		"CHUNK_OVERLAP":           func(c *config.Config) { c.ChunkOverlap = 10 },
+		"EMBEDDING_INPUT_PROFILE": func(c *config.Config) { c.EmbeddingInputProfile = profile },
 	} {
 		require.NotEqual(t, base, cut(change), name)
 	}

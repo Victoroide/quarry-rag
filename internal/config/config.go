@@ -73,12 +73,6 @@ const (
 	RepeatSynthesisContextTokens = 2400
 )
 
-// Synthesis context policies control how retrieved chunks fill the synthesis budget.
-const (
-	SynthesisContextPolicyRanked  = "ranked"
-	SynthesisContextPolicyDiverse = "diverse"
-)
-
 // Config holds all operational parameters for the service.
 // Every field is populated from environment variables at startup.
 type Config struct {
@@ -145,9 +139,8 @@ type Config struct {
 	LocalRetrievalThreshold float64
 	MaxChunksPerQuery       int
 
-	ChunkTokenSize               int
-	ChunkOverlap                 int
-	PreserveSourceLineBoundaries bool
+	ChunkTokenSize int
+	ChunkOverlap   int
 
 	EmbeddingDimensions   int
 	EmbeddingInputProfile *embeddinginput.Profile
@@ -183,8 +176,6 @@ type Config struct {
 	SynthesisMaxOutputTokens int
 	// SynthesisRelativeScoreFloor sets the minimum score relative to the best match.
 	SynthesisRelativeScoreFloor float64
-	// SynthesisContextPolicy selects ranked or diverse synthesis excerpt packing.
-	SynthesisContextPolicy string
 
 	// FakeMode (GO_RAG_FAKE_MODE) runs the service fully offline: deterministic
 	// in-memory vector store, embedder, and LLM. No AWS/Pinecone credentials
@@ -351,7 +342,6 @@ func Load() (*Config, error) {
 		SynthesisModel:            envOrDefault("SYNTHESIS_MODEL", "fallback"),
 		SynthesisInputProfile:     os.Getenv("SYNTHESIS_INPUT_PROFILE"),
 		SynthesisOpenAIDeployment: os.Getenv("SYNTHESIS_OPENAI_DEPLOYMENT"),
-		SynthesisContextPolicy:    envOrDefault("SYNTHESIS_CONTEXT_POLICY", SynthesisContextPolicyRanked),
 		QueryAnswerPolicy:         envOrDefault("QUERY_ANSWER_POLICY", QueryAnswerPolicyBoth),
 		NoEvidenceCatalogFile:     os.Getenv("NO_EVIDENCE_CATALOG_FILE"),
 		ServiceToken:              os.Getenv("SERVICE_TOKEN"),
@@ -444,8 +434,8 @@ func Load() (*Config, error) {
 	if cfg.PineconeTimeout, err = envDurationOrDefault("PINECONE_TIMEOUT", 10*time.Second); err != nil {
 		return nil, err
 	}
-	if cfg.PreserveSourceLineBoundaries, err = envBoolOrDefault("PRESERVE_SOURCE_LINE_BOUNDARIES", false); err != nil {
-		return nil, err
+	if retiredErr := cfg.warnRetiredSettings(); retiredErr != nil {
+		return nil, retiredErr
 	}
 	if cfg.HostedVisibilityRefill, err = envBoolOrDefault("HOSTED_VISIBILITY_REFILL", false); err != nil {
 		return nil, err
@@ -777,12 +767,6 @@ func (c *Config) validate() error {
 	if math.IsNaN(c.SynthesisRelativeScoreFloor) || math.IsInf(c.SynthesisRelativeScoreFloor, 0) || c.SynthesisRelativeScoreFloor < 0 || c.SynthesisRelativeScoreFloor > 1 {
 		return ruleError("SYNTHESIS_RELATIVE_SCORE_FLOOR must be between 0 and 1 and finite")
 	}
-	switch c.SynthesisContextPolicy {
-	case "", SynthesisContextPolicyRanked, SynthesisContextPolicyDiverse:
-	default:
-		return ruleError("SYNTHESIS_CONTEXT_POLICY must be %s or %s", SynthesisContextPolicyRanked, SynthesisContextPolicyDiverse)
-	}
-
 	if err := c.validateServiceTokens(); err != nil {
 		return err
 	}

@@ -4,10 +4,9 @@ import "fmt"
 
 // settings are those that decide the chunks, as the command read them.
 type settings struct {
-	Size           int  `json:"size"`
-	Overlap        int  `json:"overlap"`
-	InputProfile   bool `json:"embedding_input_profile"`
-	LineBoundaries bool `json:"source_line_boundaries"`
+	Size         int  `json:"size"`
+	Overlap      int  `json:"overlap"`
+	InputProfile bool `json:"embedding_input_profile"`
 }
 
 type failedDocument struct {

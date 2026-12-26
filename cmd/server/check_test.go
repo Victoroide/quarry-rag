@@ -629,6 +629,19 @@ func TestCheckReadsTheSettingsLikeTheServer(t *testing.T) {
 	}
 }
 
+// A setting that no longer has an effect gives one warning line, as it gives one log line at the
+// start of the server.
+func TestCheckWarnsOfRetiredSettings(t *testing.T) {
+	s := newStandIn(t)
+	checkSettings(t, s, map[string]string{"SYNTHESIS_CONTEXT_POLICY": "diverse", "PRESERVE_SOURCE_LINE_BOUNDARIES": "true"})
+	status, lines := report(t, testDeps(healthyDatabase()))
+	require.Zero(t, status)
+	require.Equal(t, "ok       settings", lines[0])
+	require.Regexp(t, `^warning  settings +SYNTHESIS_CONTEXT_POLICY is set but not used: .*delete the line$`, lines[1])
+	require.Regexp(t, `^warning  settings +PRESERVE_SOURCE_LINE_BOUNDARIES is set but not used: .*delete the line$`, lines[2])
+	require.NotContains(t, lines[1]+lines[2], "diverse")
+}
+
 func TestThousands(t *testing.T) {
 	for in, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 4000: "4,000", 1234567: "1,234,567", -1500: "-1,500"} {
 		require.Equal(t, want, thousands(in))

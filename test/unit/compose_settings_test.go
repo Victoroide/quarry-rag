@@ -291,6 +291,10 @@ func serviceSettings(t *testing.T) []string {
 			return nil
 		}))
 	}
+	// These settings have no effect. A start names them only to warn, or to refuse a wrong value.
+	for _, retired := range []string{"PINECONE_ENVIRONMENT", "PRESERVE_SOURCE_LINE_BOUNDARIES", "SYNTHESIS_CONTEXT_POLICY"} {
+		delete(names, retired)
+	}
 	sorted := make([]string, 0, len(names))
 	for name := range names {
 		sorted = append(sorted, name)
