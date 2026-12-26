@@ -4,6 +4,24 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-26
+
+### Added
+
+- The image holds `docker-compose.local.yml` and the two files for Tika under `/usr/share/quarry-rag`, equal to the repository, so a person with Docker starts the local stack from an empty directory, without Git, Go or a build. The README begins with this start: files, two random secrets, models, `server check` and a first question. `docker run --rm --entrypoint cat <image> /usr/share/quarry-rag/docker-compose.local.yml` prints the file.
+
+### Changed
+
+- The model server of the local stack keeps its models loaded, about 5.4 GB until the stack stops. A question after a pause no longer waits for a load or gets 2,400 excerpt tokens. `QUARRY_OLLAMA_KEEP_ALIVE=5m` in `.env.local` brings back the default of Ollama.
+- Offline mode moves from the README to the development guide.
+
+### Removed
+
+- `SYNTHESIS_CONTEXT_POLICY` and `PRESERVE_SOURCE_LINE_BOUNDARIES`. Excerpts always follow their rank, which was the default, so prompts stay as they were. A server that still sets either one starts and logs one warning that names the setting; delete the line to end it. A value that was refused before is still refused. `docker-compose.local.yml` no longer passes them, so a local stack with `QUARRY_SYNTHESIS_CONTEXT_POLICY=diverse` changes to rank order without a warning.
+- New chunks no longer record source line boundaries. The column `chunks.source_line_boundaries` and the values in it stay, and there is no migration. A document that a new cut leaves equal keeps its values, and one that is cut or processed again loses them.
+- The key `source_line_boundaries` in the `settings` of the `make recut` report.
+- `PINECONE_ENVIRONMENT` in the table of settings and in `docker-compose.local.yml`. A server that sets it still logs the warning that it is ignored.
+
 ## [0.20.0] - 2026-12-26
 
 ### Added
