@@ -445,7 +445,7 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 - **Chunks**: Rows do not overlap. Only a row that exceeds `CHUNK_TOKEN_SIZE` is divided, between two cells, and each part starts with the first cell of the row. A name that takes more than a quarter of a chunk is shortened there.
 - **Stored text**: The rows with tabs between the cells, whatever the separator of the file was. The same rows in another file therefore count as the same content.
 - **Refused with 422** (`invalid_table`): no separator fits or several do, a row has more or fewer cells than there are names, a quote does not end or stands inside a cell without quotes, no row below the names has text, or the file has a NUL character. The message says which line or what to change, and never repeats text of the file.
-- **Limits**: A table above the text limit is refused as a whole (`too_large`). With a name in front of every cell it may reach eight times that limit; longer names give `invalid_table`.
+- **Limits**: A table above the text limit is refused as a whole (`too_large`). The ingestion of one that becomes more than 25,000 chunks fails, so divide the file or raise `CHUNK_TOKEN_SIZE`. With a name in front of every cell it may reach eight times that limit; longer names give `invalid_table`.
 
 #### Image-only PDF OCR
 

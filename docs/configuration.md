@@ -322,7 +322,7 @@ Exact mode rejects other endpoints and model IDs. For a compatible server with d
 }
 ```
 
-Ingestion applies the profile before embedding or persisting chunks. It splits normalized text at Unicode 17 grapheme boundaries, preferring nearby word boundaries and omitting overlap when splitting to meet the profile. It can revisit earlier boundaries when the first split leaves text that cannot fit. Ingestion fails if no valid partition fits the limits and the 10,000-chunk cap. It also fails if the provider rejects an input for its model window. A model-window rejection ends the attempt without rechunking from the provider response. See [query errors](api.md#post-query) for the query response.
+Ingestion applies the profile before embedding or persisting chunks. It splits normalized text at Unicode 17 grapheme boundaries, preferring nearby word boundaries and omitting overlap when splitting to meet the profile. It can revisit earlier boundaries when the first split leaves text that cannot fit. Ingestion fails if no valid partition fits the limits and the 10,000-chunk cap, which is 25,000 chunks for a [table](api.md#csv-and-tsv-files). It also fails if the provider rejects an input for its model window. A model-window rejection ends the attempt without rechunking from the provider response. See [query errors](api.md#post-query) for the query response.
 
 Profiled chunk IDs incorporate the chunking algorithm version, profile fingerprint and chunk settings. Activate one profile across all replicas that share an ingestion queue. Drain pending and in-flight work before changing profile or rolling back so attempts use consistent settings. Existing completed documents retain their stored chunks and IDs.
 
