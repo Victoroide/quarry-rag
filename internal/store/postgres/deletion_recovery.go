@@ -410,8 +410,11 @@ func (h heldRelease) releaseClaim(ctx context.Context, id domain.DocumentID, inc
 }
 
 func clearHeldDeletionClaim(ctx context.Context, db deletionExecer, id domain.DocumentID, incarnation, claim string) error {
-	_, err := execWriterSQL(ctx, db, `UPDATE document_deletions SET claim=NULL,claim_until=NULL
-		WHERE document_id=$1 AND incarnation=$2 AND claim=$3`, string(id), incarnation, claim)
+	// The token is compared after the lock, so that a claim that is still being committed is not skipped.
+	_, err := execWriterSQL(ctx, db, `WITH locked AS MATERIALIZED (
+		SELECT document_id,claim FROM document_deletions WHERE document_id=$1 AND incarnation=$2 FOR UPDATE
+	) UPDATE document_deletions r SET claim=NULL,claim_until=NULL
+		FROM locked WHERE r.document_id=locked.document_id AND locked.claim=$3`, string(id), incarnation, claim)
 	return err
 }
 

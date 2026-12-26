@@ -609,7 +609,6 @@ func TestHeldReleaseClaimRetryEndsLostSession(t *testing.T) {
 	id, incarnation, key := pendingHeldSource(t, owner)
 
 	const finalizePrefix = "UPDATE document_deletions\n\t\tSET finalized=TRUE"
-	const clearClaimPrefix = "UPDATE document_deletions SET claim=NULL,claim_until=NULL"
 	socket, trace := activationFaultFixture(t, finalizePrefix, activationLoseRead)
 	trace.faultPrefix = true
 	client := activationFaultClient(t, dsn, trace, nil, func(cfg *pgxpool.Config) {
@@ -628,7 +627,7 @@ func TestHeldReleaseClaimRetryEndsLostSession(t *testing.T) {
 		retrySawOldPIDGone atomic.Bool
 	)
 	trace.onQueryStart = func(queryCtx context.Context, queryConn *pgx.Conn, sql string) {
-		if strings.HasPrefix(sql, clearClaimPrefix) && queryConn.PgConn().PID() != oldPID {
+		if strings.Contains(sql, clearHeldClaimText) && queryConn.PgConn().PID() != oldPID {
 			retryStarted.Store(time.Now().UnixNano())
 			select {
 			case <-socket.closed:
