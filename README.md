@@ -44,7 +44,7 @@ The image holds the Compose file that fits its version, so name a version and no
 
 ```sh
 mkdir -p quarry && cd quarry
-image=ghcr.io/victoroide/quarry-rag:0.23.0
+image=ghcr.io/victoroide/quarry-rag:0.23.1
 docker run --rm --entrypoint cat "$image" /usr/share/quarry-rag/docker-compose.local.yml > docker-compose.local.yml
 ```
 
@@ -159,7 +159,7 @@ To stop the stack and keep the documents, run the start command with `down` in p
 
 ## Installation
 
-- **Container image:** `docker pull ghcr.io/victoroide/quarry-rag:<version>`, where `<version>` is a release number such as `0.23.0`, for `linux/amd64` and `linux/arm64`. It also holds the files of the [local stack](#quick-start).
+- **Container image:** `docker pull ghcr.io/victoroide/quarry-rag:<version>`, where `<version>` is a release number such as `0.23.1`, for `linux/amd64` and `linux/arm64`. It also holds the files of the [local stack](#quick-start).
 - **Release archives:** `quarry-server` for Linux and macOS, and `quarry-mcp` and `quarry-folder` for Linux, macOS and Windows, each for `amd64` and `arm64`. [Releases](docs/deployment.md#releases) describes checksum and provenance verification.
 - **MCP server:** install `quarry-mcp` with `go install` or from a release archive; see [MCP Server](docs/mcp.md#build-and-install).
 - **Folder program:** install `quarry-folder` with `go install` or from a release archive; see [Folder Synchronization](docs/folder.md#install).

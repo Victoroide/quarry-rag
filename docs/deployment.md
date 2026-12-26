@@ -222,7 +222,7 @@ Run the commands in the directory that holds the `.env.local` of the stack. If t
 3. Name the new version, take the Compose file of that image, and write the name into `.env.local`. If the image cannot be read, both files stay as they are:
 
    ```sh
-   image=ghcr.io/victoroide/quarry-rag:0.23.0
+   image=ghcr.io/victoroide/quarry-rag:0.23.1
    docker run --rm --entrypoint cat "$image" /usr/share/quarry-rag/docker-compose.local.yml > compose.new &&
      mv compose.new docker-compose.local.yml &&
      (umask 077; { grep -v '^QUARRY_IMAGE=' .env.local; printf 'QUARRY_IMAGE=%s\n' "$image"; } > .env.new && mv .env.new .env.local)
@@ -240,7 +240,7 @@ To go back, first check the points of [Going back](#going-back). Then name the p
 
 A stack that was started from a checkout can change to the image: do steps 1 and 2 in the checkout, copy `.env.local` into an empty directory and go on there with step 3. The volumes belong to the project `quarry-local`, so the documents stay.
 
-Developers who run a checkout leave `QUARRY_IMAGE` empty and use `up --build` in step 4, which builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release; check out a tag first, with `git fetch --tags && git checkout v0.23.0`.
+Developers who run a checkout leave `QUARRY_IMAGE` empty and use `up --build` in step 4, which builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release; check out a tag first, with `git fetch --tags && git checkout v0.23.1`.
 
 ### Local Model Server
 
@@ -575,7 +575,7 @@ Each archive unpacks into one top-level directory matching its filename without 
 Download and verify a release by setting `tag`:
 
 ```sh
-tag=v0.23.0
+tag=v0.23.1
 version=${tag#v}
 dir=$(mktemp -d)
 gh release download "$tag" --repo Victoroide/quarry-rag --dir "$dir"

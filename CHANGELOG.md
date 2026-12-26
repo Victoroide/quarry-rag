@@ -4,6 +4,15 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-26
+
+### Fixed
+
+- `quarry-folder export` stops with exit status 2 and changes nothing when none of the documents in the collection is stored as the copy has it. Then the address is probably that of another installation. Before, the run replaced the list of the copy and ended with 0. After all documents were stored again, `--new-source` goes on.
+- When a new list of `quarry-folder export` lacks a document of the last one, or the file of one, the last list stays as `quarry-export.jsonl.old`. It has the true names, the types and the metadata. The output advises to delete a file only when neither list names it.
+- The server logs a warning before it makes a new, empty store while another schema of the same database holds documents, for example after a change of `DATABASE_SCHEMA`. The warning names that schema, and `server check` says it before the first start. `make cleanup` and `scripts/grant-catalog -migrate` log the same warning.
+- `make reconcile ARGS="-apply"` deletes nothing when more than half of at least 100 scanned vectors have no document in this database. Then another installation uses the same Pinecone index, or `DATABASE_URL` or `DATABASE_SCHEMA` names the wrong database. If the index belongs to this database alone, for example after the restore of an old backup, `-confirm-index-owned` goes on. The report of a dry run has the same warning.
+
 ## [0.23.0] - 2026-12-26
 
 ### Documentation
