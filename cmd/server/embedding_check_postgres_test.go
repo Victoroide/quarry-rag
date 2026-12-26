@@ -209,6 +209,25 @@ func TestServerComparesTheModelWithPostgresVectors(t *testing.T) {
 		require.EqualValues(t, 5, model.calls.Load())
 	})
 
+	t.Run("the vectors hold a name", func(t *testing.T) {
+		store := func(name string) {
+			t.Helper()
+			for i := range chunks {
+				chunks[i].Embedding = modelVector("old", domain.EmbeddingInput(name, chunks[i].Text), 0)
+			}
+			require.NoError(t, vectors.Upsert(t.Context(), "", chunks))
+			_, storeErr := pg.Pool.Exec(t.Context(), `UPDATE documents SET embedded_name=NULLIF($2,'') WHERE id=$1`, document, name)
+			require.NoError(t, storeErr)
+		}
+		store("pump-7\nManual")
+		defer store("")
+		model.model.Store("old")
+		p := startServerProcess(t)
+		ready(t)
+		stop(t, p)
+		require.Equal(t, []string{"INFO"}, p.checkLines())
+	})
+
 	t.Run("the check is off", func(t *testing.T) {
 		t.Setenv("EMBEDDING_MODEL_CHECK", "false")
 		model.model.Store("new")

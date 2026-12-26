@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	pcstore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
 	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
@@ -18,6 +20,8 @@ func isTagged(rev pgstore.DocumentRevision) bool {
 // manifested documents under their own keys.
 func taggedRefusal(tagged bool, rev pgstore.DocumentRevision) string {
 	switch {
+	case tagged && rev.EmbeddedName != "":
+		return "a Pinecone target does not store which name its vectors hold"
 	case rev.ActiveRevisionID != "":
 		if !tagged {
 			return "a PostgreSQL target does not store hosted vector revisions"
@@ -27,6 +31,11 @@ func taggedRefusal(tagged bool, rev pgstore.DocumentRevision) string {
 		return "its published vector attempt cannot be determined"
 	}
 	return ""
+}
+
+// namedRefusal explains why documents with names in their vectors cannot move to Pinecone.
+func namedRefusal(documents int) string {
+	return fmt.Sprintf("the vectors of %d documents hold their names, which needs the search for words and so vectors in PostgreSQL; before a move to Pinecone, set EMBEDDING_CONTEXT=none and run make recut with -context none", documents)
 }
 
 // vectorKey is the key under which a store holds a chunk of the document. A

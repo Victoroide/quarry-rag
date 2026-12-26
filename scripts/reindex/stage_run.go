@@ -20,7 +20,7 @@ func stageOutcome(rep stageReport, runErr error) error {
 		return fmt.Errorf("%d documents declare a chunk count that differs from their stored chunks", len(rep.Inconsistent))
 	}
 	if len(rep.Unsupported) > 0 {
-		return fmt.Errorf("%d documents require a hosted vector target or have no determinable published vector attempt", len(rep.Unsupported))
+		return fmt.Errorf("%d documents require a hosted vector target, have no determinable published vector attempt, or have names in their vectors, which Pinecone does not take", len(rep.Unsupported))
 	}
 	if len(rep.Oversized) > 0 {
 		return fmt.Errorf("%d documents have a vector record that the target cannot store; split or delete them, then run the command again", len(rep.Oversized))

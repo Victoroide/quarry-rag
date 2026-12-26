@@ -53,7 +53,7 @@ func TestReportWriteErrorFormatting(t *testing.T) {
 		require.EqualError(t, incErr, "1 documents declare a chunk count that differs from their stored chunks")
 
 		unsupErr := stageOutcome(stageReport{Unsupported: []string{"d2", "d3"}}, nil)
-		require.EqualError(t, unsupErr, "2 documents require a hosted vector target or have no determinable published vector attempt")
+		require.EqualError(t, unsupErr, "2 documents require a hosted vector target, have no determinable published vector attempt, or have names in their vectors, which Pinecone does not take")
 
 		require.NoError(t, stageOutcome(stageReport{}, nil))
 	})
@@ -312,7 +312,7 @@ func TestStageReportWriteErrorKeepsOutcome(t *testing.T) {
 
 		err := h.runTo(opts, out)
 		requireReportWriteError(t, err, out, failure)
-		require.ErrorContains(t, err, "1 documents require a hosted vector target or have no determinable published vector attempt")
+		require.ErrorContains(t, err, "1 documents require a hosted vector target, have no determinable published vector attempt")
 		require.ErrorContains(t, err, `generation "g2" staged 1 documents and 1 chunks and pruned 0 documents`)
 		require.NotContains(t, err.Error(), "staging is complete")
 	})
