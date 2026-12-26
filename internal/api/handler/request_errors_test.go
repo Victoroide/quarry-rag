@@ -174,6 +174,24 @@ func TestUploadOfAPageReadsItsDeclaredEncoding(t *testing.T) {
 	}
 }
 
+func TestUploadOfAPageWithoutADeclarationNamesTheMetaElement(t *testing.T) {
+	page := "<!doctype html><title>Preise</title><p>Gr\xf6\xdfe 5 \x80</p>"
+	for name, want := range map[string]string{
+		"page.html": "text is not valid UTF-8: the first byte that is not valid is at offset 41, counted from 0; convert the page to UTF-8, or declare windows-1252 in a meta element that ends within the first 1,024 bytes",
+		"page.txt":  notUTF8Message(41),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ingestInBothModes(t, func(t *testing.T) *http.Request {
+				return ownedUploadFile(t, true, name, []byte(page))
+			}, func(t *testing.T, rec *httptest.ResponseRecorder, accepted []domain.AcceptRequest, _ int) {
+				require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, rec.Body.String())
+				require.JSONEq(t, `{"error":"extraction","message":"`+want+`","code":"unsupported_type"}`, rec.Body.String())
+				require.Empty(t, accepted)
+			})
+		})
+	}
+}
+
 func TestRequestFieldErrorsNameTheField(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, message string

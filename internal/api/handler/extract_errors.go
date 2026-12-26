@@ -60,6 +60,9 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 		if invalidText.Named != "" {
 			message = fmt.Sprintf("the byte at offset %d, counted from 0, has no meaning in the named encoding %s", invalidText.Offset, invalidText.Named)
 		}
+		if invalidText.Page {
+			message = fmt.Sprintf("text is not valid UTF-8: the first byte that is not valid is at offset %d, counted from 0; convert the page to UTF-8, or declare windows-1252 in a meta element that ends within the first 1,024 bytes", invalidText.Offset)
+		}
 		if invalidText.Declared != "" {
 			message = fmt.Sprintf("the page declares the encoding %s, and its byte at offset %d, counted from 0, cannot be read; pages are read as UTF-8, windows-1252 or ISO 8859-1; convert the page to UTF-8", invalidText.Declared, invalidText.Offset)
 		}

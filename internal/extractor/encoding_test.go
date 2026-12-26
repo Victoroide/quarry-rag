@@ -97,6 +97,21 @@ func TestPageWithBytesThatItsEncodingDoesNotDefineIsRefused(t *testing.T) {
 	}
 }
 
+func TestPageWithoutADeclarationIsMarkedAsAPage(t *testing.T) {
+	data := []byte("<!doctype html><title>Preise</title><p>Gr\xf6\xdfe 5 \x80</p>")
+	var invalid *InvalidTextError
+	if _, err := extractPage(t, "page.HTML", data); !errors.As(err, &invalid) || !invalid.Page || invalid.Declared != "" {
+		t.Fatalf("a page without a declaration: %v", err)
+	}
+	// A byte order mark decides before a declaration, so a declaration would not help. Other files have no declaration.
+	for name, file := range map[string][]byte{"page.html": append([]byte("\xef\xbb\xbf"), data...), "notes.txt": data, "table.csv": data} {
+		invalid = nil
+		if _, err := extractPage(t, name, file); err == nil || errors.As(err, &invalid) && invalid.Page {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestPageDeclarationDoesNotChangeOtherFiles(t *testing.T) {
 	data := []byte(`<meta charset="windows-1252"> caf` + "\xe9")
 	for _, name := range []string{"notes.txt", "notes.md", "notes.markdown", "notes"} {
