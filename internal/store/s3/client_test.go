@@ -231,6 +231,40 @@ func TestPresignForcesAttachment(t *testing.T) {
 	}
 }
 
+// The download has the type that the upload stored, also where the tables of the system have another one or
+// none. The test puts a wrong type into the table of Go for each of these extensions, so no system can pass it
+// by chance. Only extensions that the extractor reads are changed, and for these the extractor decides.
+func TestPresignTypeComesFromTheExtractorNotFromTheSystem(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	client := s3EndpointClient(t, server.URL, "123456789012")
+	extensions := map[string]extractor.FileType{
+		".pdf": extractor.FileTypePDF, ".docx": extractor.FileTypeDOCX, ".doc": extractor.FileTypeDOC, ".pptx": extractor.FileTypePPTX,
+		".xlsx": extractor.FileTypeXLSX, ".csv": extractor.FileTypeCSV, ".tsv": extractor.FileTypeCSV, ".eml": extractor.FileTypeEML,
+		".odt": extractor.FileTypeODT, ".ods": extractor.FileTypeODS,
+	}
+	for extension := range extensions {
+		if err := mime.AddExtensionType(extension, "application/x-system-table"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for extension, ft := range extensions {
+		for _, name := range []string{"a" + extension, "A" + strings.ToUpper(extension)} {
+			raw, err := client.PresignGet(t.Context(), "documents/document/id/"+name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := url.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := parsed.Query().Get("response-content-type"), extractor.ContentTypeFromFileType(ft); got != want {
+				t.Errorf("%s: content type = %q, want %q", name, got, want)
+			}
+		}
+	}
+}
+
 func TestPresignRequestsFullLifetimeWithTemporaryCredentials(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("presigning contacted the S3 endpoint")

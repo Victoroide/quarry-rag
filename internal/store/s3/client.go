@@ -167,6 +167,10 @@ func (c *Client) PresignGetWithTTL(ctx context.Context, s3Key string, ttl time.D
 	}
 	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(s3Key)})
 	contentType := mime.TypeByExtension(strings.ToLower(path.Ext(s3Key)))
+	if ft, err := extractor.DetectFileType(s3Key); err == nil {
+		// The formats that the service reads have the type that the upload stored. The tables of a system lack some of them.
+		contentType = extractor.ContentTypeFromFileType(ft)
+	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}

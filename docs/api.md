@@ -1314,7 +1314,7 @@ Use the same `INGEST_MAX_ATTEMPTS` on all servers. A server with a lower value s
 
 ### GET /documents/{doc_id}/file
 
-Generates a presigned S3 URL for downloading the original uploaded file. Downloads are served as attachments using the stored filename and a content type derived from its extension.
+Generates a presigned S3 URL for downloading the original uploaded file. Downloads are served as attachments using the stored filename and a content type derived from its extension. A file that the service reads has the type that its upload stored, and a `.tsv` file has `text/csv`.
 
 - **Auth**: Required (`X-Service-Token`)
 - **Parameters**: `doc_id` (path parameter, must be a valid UUID)
