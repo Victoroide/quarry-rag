@@ -113,7 +113,7 @@ func TestScopedExtractionNeedsNoNewPrivilege(t *testing.T) {
 
 // A table that an earlier release stored as plain text is listed, and stays so after a new cut
 // of its text, which only its file can turn into rows.
-func TestTableStoredAsTextStaysOutdated(t *testing.T) {
+func TestTableAndMessageStoredAsTextStayOutdated(t *testing.T) {
 	c, _, _ := recutDatabase(t)
 	ctx := t.Context()
 	text := extractor.CurrentRules(extractor.FileTypeText).Version
@@ -122,11 +122,12 @@ func TestTableStoredAsTextStaysOutdated(t *testing.T) {
 		grantExec(t, c, `UPDATE documents SET file_name=$2 WHERE id=$1`, string(id), name)
 		return id
 	}
-	table, note, sent := stored("Prices.CSV", "text"), stored("prices.txt", "text"), stored("sent.csv", "")
+	table, message := stored("Prices.CSV", "text"), stored("Note.EML", "text")
+	note, sent := stored("prices.txt", "text"), stored("sent.csv", "")
 	outdated, err := c.RecutDocumentIDs(ctx, nil, true, "", 10)
 	require.NoError(t, err)
-	require.Equal(t, []string{string(table)}, outdated)
-	for id, want := range map[domain.DocumentID]bool{table: true, note: false, sent: false} {
+	require.ElementsMatch(t, []string{string(table), string(message)}, outdated)
+	for id, want := range map[domain.DocumentID]bool{table: true, message: true, note: false, sent: false} {
 		listed, listErr := c.WithDocumentExtraction().GetDocumentSummary(ctx, id)
 		require.NoError(t, listErr)
 		require.Equal(t, want, listed.Extraction.Outdated, *listed.FileName)

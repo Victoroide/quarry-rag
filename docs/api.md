@@ -246,7 +246,7 @@ Form fields:
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
 | `encoding` | string | no | `utf-8` or `windows-1252`, in any case of the letters. See [text encoding](#text-encoding) |
-| `file` | file binary | yes | File to ingest: PDF, DOCX, DOC, PPTX, XLSX, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
+| `file` | file binary | yes | PDF, DOCX, DOC, PPTX, XLSX or `.eml`, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -264,12 +264,13 @@ Uploads are identified by content:
 - **HTML pages**: A file with the extension `.html` or `.htm` is text, so the checks for plain text apply and `file_type` is `text`. [HTML pages](#html-pages) says how the text of a page is read.
 - **Tables**: A file with the extension `.csv` or `.tsv` is checked like plain text and then read as a [table](#csv-and-tsv-files). Its `file_type` is `csv`.
 - **Workbooks**: The tables of an `.xlsx` file are [read from its sheets](#excel-workbooks). Its `file_type` is `xlsx`, and the answer has `hidden` next to `document_id` and `status`.
+- **Messages**: A file with the extension `.eml` whose content is no other known format is read as an [e-mail message](#e-mail-messages). Its `file_type` is `eml`, and the answer has `attachments` next to `document_id` and `status`.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 - **Coded files**: A file that starts with `{\rtf` (RTF) or `%!PS` (PostScript) returns 415 (`unsupported_type`) under any name, also as `.doc`, and not `type_mismatch`. A byte order mark, blank lines and the first lines of a print job before the signature do not hide it; a text that mentions it later is text. The message names the format and what to do, and nothing is stored.
 - **Refused names**: A file named `.mht`, `.mhtml`, `.mbox`, `.xls` or `.ods` returns the same 415 when its content is text or not known. A PDF or Office file with such a name, such as an Excel workbook exported as `.xls`, is read as what it is.
 - **Other unknown extensions**: Such a file is stored as text, character by character, with everything that is coded in it, such as the pictures of a notebook (`.ipynb`).
 
-Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX, DOC, PPTX and XLSX extraction uses an isolated process.
+Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX, DOC, PPTX, XLSX and EML extraction uses an isolated process.
 
 A text file with a byte that is not valid UTF-8, at any position and also when the file ends inside a letter, returns 415 `unsupported_type` before anything is stored. The message gives the offset of the first such byte, counted from 0 at the start of the file with a byte order mark included, and never repeats text of the file.
 
@@ -480,6 +481,65 @@ The chunks with rows do not name their sheet. If the same key stands in several 
 A file is refused if it has more than 1,000,000 bytes of text, 1,000 sheets or 5,000 tables, two sheets with the same name, no value on a visible sheet, or a password. Unpacked, a sheet can have 16 MiB and the workbook 50 MiB. Formats of empty cells count there, so clear them if a sheet with little text is too large. The ingestion of a file that becomes more than 25,000 chunks fails, as for CSV files.
 
 A refusal because of one sheet names it, counted among the visible ones, and mostly the row. It never repeats a value.
+
+#### E-mail messages
+
+An `.eml` file is one document. Its text has the lines `Subject`, `From`, `To`, `Cc` and `Date`, then the text of the message, and at the end the names of the attached files. Only the name of the file tells a message from other text: without `.eml` it is stored as plain text, with all of its headers and coded files.
+
+- **Addresses can be found**: The names and addresses of the sender and of all recipients are in the text and its embeddings, so a search or an answer can show them. Bcc and all other headers are left out of the text.
+- **Text**: The plain text of the message, or its HTML page if there is no plain one, read like [other pages](#html-pages). Quoted answers stay, without the `>` in front; before a number, as in `>10 pieces`, the sign stays. If the plain text only says that the message needs a program for HTML, only that sentence is stored.
+- **Attached files are not read.** The answer names each one, for example `"attachments": [{"name": "prices.pdf", "type": "application/pdf", "size": 48213}]`, and has an empty list if there is none. The list is not stored: if you need it again, upload the same message again, which returns the stored document. The sender chooses name and type, so use a name only after a check of your own.
+- **Attached messages** count as files. One without a file name is named by its subject. The digest of a mailing list consists of them, so only their subjects are stored.
+- **Encrypted messages** return 422 (`encrypted`). If a readable text comes first, it is stored, and the encrypted part is listed as a file. A message that S/MIME signs as one block (`smime.p7m`) is stored without its text.
+- **Damaged messages**: A missing end is accepted. A message whose parts cannot be told apart, or that exceeds the [limits](architecture.md#extraction-boundaries), returns 422 (`unparseable`, or `too_large` for its text).
+- **Wrong letters**: UTF-7 and ISO-2022-KR are not read, and a text that names no character set and is not UTF-8 is read as Windows-1252. Files in uuencode inside a text stay there as code.
+- **Not read**: Outlook files (`.msg`) and mailboxes.
+
+This script uploads a message, and then each file with a name that it carries as a document of its own. Set `QUARRY_SERVICE_TOKEN`, and `QUARRY_ADDRESS` if the service is not at `localhost:8081`; the script uses HTTP without encryption. The service refuses formats that it does not read, such as pictures, and the script prints why. It leaves out attached messages and the files in them.
+
+The metadata of the files has the ID of the message, so a [metadata filter](#metadata-filters) finds them. A file that is already stored [keeps its document and metadata](#document-identity). One that several messages carry is therefore found only under the first.
+
+```python
+# upload_message.py: python3 upload_message.py message.eml
+import http.client, json, os, sys, uuid
+from email import message_from_bytes, policy
+
+
+def upload(name, data, metadata):
+    mark = uuid.uuid4().hex
+    name = "".join(c if c.isprintable() and c not in '"\\/' else "_" for c in name)
+    head = (
+        f'--{mark}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{json.dumps(metadata)}\r\n'
+        f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n\r\n'
+    )
+    body = head.encode() + data + f"\r\n--{mark}--\r\n".encode()
+    service = http.client.HTTPConnection(os.environ.get("QUARRY_ADDRESS", "localhost:8081"))
+    service.request("POST", "/ingest", body, {
+        "Content-Type": f"multipart/form-data; boundary={mark}",
+        "X-Service-Token": os.environ["QUARRY_SERVICE_TOKEN"],
+    })
+    answer = service.getresponse()
+    result = json.loads(answer.read())
+    print(answer.status, name, result.get("document_id") or result.get("message"))
+    return result.get("document_id")
+
+
+def files(part):
+    if part.get_content_maintype() == "multipart":
+        for inner in part.iter_parts():
+            yield from files(inner)
+    elif part.get_filename() and not part.is_multipart():
+        yield part
+
+
+with open(sys.argv[1], "rb") as file:
+    message = file.read()
+document_id = upload(os.path.basename(sys.argv[1]), message, {})
+if not document_id:
+    sys.exit(1)
+for part in files(message_from_bytes(message, policy=policy.default)):
+    upload(part.get_filename(), part.get_payload(decode=True), {"message_document_id": document_id})
+```
 
 #### Image-only PDF OCR
 
@@ -1061,7 +1121,9 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. A `.csv` or `.tsv` file that an earlier release stored as `text` is measured against the number of `csv` and is therefore outdated. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`, `eml`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+
+A `.csv`, `.tsv` or `.eml` file that an earlier release stored as `text` is measured against the number of `csv` or `eml` and is therefore outdated. Upload it again and delete the old document.
 
 `include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
 

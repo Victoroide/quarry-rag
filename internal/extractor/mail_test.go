@@ -44,12 +44,12 @@ func TestExtractMail(t *testing.T) {
 	const head = "Subject: Prices\nFrom: Jane <jane@example.org>"
 	const mixed = top + "Content-Type: multipart/mixed; boundary=b\n\n--b\n"
 	const alternative = top + "Content-Type: multipart/alternative; boundary=b\n\n--b\n"
-	pdf := MailAttachment{Name: "list.pdf", Type: "application/pdf", Size: 500}
+	pdf := domain.Attachment{Name: "list.pdf", Type: "application/pdf", Size: 500}
 	pdfPart := "Content-Type: application/pdf; name=list.pdf\nContent-Transfer-Encoding: base64\n\n" + codedFile(500)
 	for name, tt := range map[string]struct {
 		mail  string
 		want  string // after the subject and the sender, if head is not set
-		files []MailAttachment
+		files []domain.Attachment
 		all   bool // want is the whole text
 	}{
 		"fields in a fixed order": {
@@ -88,7 +88,7 @@ func TestExtractMail(t *testing.T) {
 		"plain text before a page": {
 			mail:  alternative + "Content-Type: text/html\n\n<p>Page</p>\n--b\n\nPlain\n--b\n" + pdfPart + "\n--b--",
 			want:  "Plain\n\nAttached files: list.pdf",
-			files: []MailAttachment{pdf},
+			files: []domain.Attachment{pdf},
 		},
 		"page if the plain text is empty": {
 			mail: alternative + "\n \n--b\nContent-Type: text/html\n\n<style>p{}</style><p>M&auml;rz<br>is<b> here</b></p><img src=\"data:image/png;base64,AAAA\">\n--b--",
@@ -102,21 +102,21 @@ func TestExtractMail(t *testing.T) {
 			mail: alternative + "\nPlain\n--b\nContent-Type: multipart/mixed; boundary=\"b 1\"\n\n--b 1\nContent-Type: text/html\n\nPage\n--b 1\n" +
 				pdfPart + "\n--b 1--\n--b--",
 			want:  "Plain\n\nAttached files: list.pdf",
-			files: []MailAttachment{pdf},
+			files: []domain.Attachment{pdf},
 		},
 		"text files": {
 			mail: mixed + "Content-Type: text/plain; name=shown.txt\nContent-Disposition: inline; filename=shown.txt\n\nShown\n" +
 				"--b\nContent-Type: text/plain\nContent-Disposition: attachment; filename=notes.txt\n\nNotes\n" +
 				"--b\nContent-Type: text/calendar\n\nBEGIN:VCALENDAR\n--b--",
 			want: "Shown\n\nAttached files: notes.txt",
-			files: []MailAttachment{
+			files: []domain.Attachment{
 				{Name: "notes.txt", Type: "text/plain", Size: 5}, {Type: "text/calendar", Size: 15},
 			},
 		},
 		"attached messages": {
 			mail: top + "Content-Type: multipart/digest; boundary=b\n\n--b\n\nSubject: =?utf-8?Q?M=C3=A4rz?=\n\nInner text\n--b\nContent-Type: message/rfc822; name=a.eml\n\nInner\n--b--",
 			want: "Attached files: März, a.eml",
-			files: []MailAttachment{
+			files: []domain.Attachment{
 				{Name: "März", Type: "message/rfc822", Size: 44}, {Name: "a.eml", Type: "message/rfc822", Size: 5},
 			},
 		},
@@ -134,12 +134,12 @@ func TestExtractMail(t *testing.T) {
 		"file cut off": {
 			mail:  mixed + "\nText\n--b\n" + pdfPart[:len(pdfPart)-101],
 			want:  "Text\n\nAttached files: list.pdf",
-			files: []MailAttachment{{Name: "list.pdf", Type: "application/pdf", Size: 426}},
+			files: []domain.Attachment{{Name: "list.pdf", Type: "application/pdf", Size: 426}},
 		},
 		"file named as text": {
 			mail:  mixed + "Content-Type: text/plain; name=a.bin\nContent-Transfer-Encoding: base64\n\n" + codedFile(500) + "\n--b--",
 			want:  "Attached files: a.bin",
-			files: []MailAttachment{{Name: "a.bin", Type: "application/octet-stream", Size: 500}},
+			files: []domain.Attachment{{Name: "a.bin", Type: "application/octet-stream", Size: 500}},
 		},
 		"broken line between text and file": {
 			mail: mixed + "\nText\n-b\n" + strings.ReplaceAll(pdfPart, codedFile(500), codedFile(700)) + "\n--b--",
@@ -152,20 +152,28 @@ func TestExtractMail(t *testing.T) {
 		"file behind a header that is cut": {
 			mail: top + "goes on without a space\nContent-Type: multipart/mixed; boundary=b\n\n--b\n\nText\n--b\n" + strings.ReplaceAll(pdfPart, codedFile(500), codedFile(700)) + "\n--b--",
 			want: "goes on without a space\nContent-Type: multipart/mixed; boundary=b\n\n--b\n\nText\n--b\nContent-Type: application/pdf; name=list.pdf\n" +
-				"Content-Transfer-Encoding: base64\n--b--",
+				"Content-Transfer-Encoding: base64\n\n\n--b--",
 		},
 		"page that is not chosen and too large": {
 			mail: alternative + "\nPlain\n--b\nContent-Type: text/html\n\n<img src=\"data:image/png;base64," + strings.Repeat("A", maxMailTextBytes) + "\">\n--b--",
 			want: "Plain",
 		},
 		"encrypted text behind a readable one": {
-			mail: mixed + "\nThe password follows.\n--b\n\n-----BEGIN PGP MESSAGE-----\n\nAAAA\n-----END PGP MESSAGE-----\n--b--",
-			want: "The password follows.\n\n-----BEGIN PGP MESSAGE-----\n\nAAAA\n-----END PGP MESSAGE-----",
+			mail:  mixed + "\nThe password follows.\n--b\n\n-----BEGIN PGP MESSAGE-----\n\nAAAA\n-----END PGP MESSAGE-----\n--b--",
+			want:  "The password follows.",
+			files: []domain.Attachment{{Type: "text/plain", Size: 62}},
 		},
 		"Japanese without a character set": {mail: top + "\n\x1b$BF|K\\\x1b(B", want: "日本"},
-		"control characters":               {mail: top + "\nOne\x00\x07\n\tTwo\n", want: "One\n\tTwo"},
-		"message without line feeds":       {mail: strings.ReplaceAll(mixed+"\nText\n--b\n"+pdfPart+"\n--b--", "\n", "\r"), want: "Text\n\nAttached files: list.pdf", files: []MailAttachment{pdf}},
-		"only a header":                    {mail: "Subject: Prices\nFrom: Jane <jane@example.org>", want: ""},
+		"control characters":               {mail: top + "\nOne\x00 a\x07b\n\tTwo\vThree\n", want: "One a b\n\tTwo\nThree"},
+		"signs that are no quotes":         {mail: top + "\nRebate:\n>10 pieces\n>= 5 boxes\n>>3\n> 7\n>text", want: "Rebate:\n>10 pieces\n>= 5 boxes\n>3\n7\ntext"},
+		"digests and sequences": {
+			mail: top + "\nDigests:\n" + strings.Repeat(strings.Repeat("0a1b", 16)+"\n", 12) + "Gene:\n" + strings.Repeat(strings.Repeat("ACGT", 15)+"\n", 12) + "end",
+			want: "Digests:\n" + strings.Repeat(strings.Repeat("0a1b", 16)+"\n", 12) + "Gene:\n" + strings.Repeat(strings.Repeat("ACGT", 15)+"\n", 12) + "end",
+		},
+		"words around the code of a file":        {mail: top + "\nSee file\n" + codedFile(700) + "\nRegards, Jane", want: "See file\n\nRegards, Jane"},
+		"word behind the full lines of its code": {mail: top + "\nSee file\n" + codedFile(684) + "\nRegards", want: "See file\n\nRegards"},
+		"message without line feeds":             {mail: strings.ReplaceAll(mixed+"\nText\n--b\n"+pdfPart+"\n--b--", "\n", "\r"), want: "Text\n\nAttached files: list.pdf", files: []domain.Attachment{pdf}},
+		"only a header":                          {mail: "Subject: Prices\nFrom: Jane <jane@example.org>", want: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text, files, err := ExtractMail(t.Context(), mailOf(tt.mail))
@@ -208,7 +216,7 @@ func TestExtractMailHeaderInTheSetOfTheText(t *testing.T) {
 		"--b", "Content-Type: text/plain; charset=gb2312", "", "\xd6\xd0\xce\xc4", "--b", "Content-Type: image/png; name=\"\xbc\xdb.png\"", "", "x", "--b--"))
 	require.NoError(t, err)
 	require.Equal(t, "Subject: 价格\n\n中文\n\nAttached files: 价.png", text)
-	require.Equal(t, []MailAttachment{{Name: "价.png", Type: "image/png", Size: 1}}, files)
+	require.Equal(t, []domain.Attachment{{Name: "价.png", Type: "image/png", Size: 1}}, files)
 }
 
 func TestExtractMailNamesInTheSetOfALaterText(t *testing.T) {
@@ -231,7 +239,7 @@ func TestExtractMailDataTypes(t *testing.T) {
 			require.NoError(t, err)
 			if isFile || attached {
 				require.Equal(t, "Subject: a", text, "%s, %s", kind, disposition)
-				require.Equal(t, []MailAttachment{{Type: kind, Size: 5}}, files)
+				require.Equal(t, []domain.Attachment{{Type: kind, Size: 5}}, files)
 				continue
 			}
 			require.Equal(t, "Subject: a\n\nWords", text, "%s, %s", kind, disposition)
@@ -271,24 +279,24 @@ func TestExtractMailEncryptedParts(t *testing.T) {
 	const pgp = "Content-Type: multipart/encrypted; boundary=c\n\n--c\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n--c\nContent-Type: application/octet-stream; name=encrypted.asc\n\nAAAA\n--c--"
 	for name, tt := range map[string]struct {
 		text, part string
-		file       MailAttachment // none if the message is refused
+		file       domain.Attachment // none if the message is refused
 	}{
-		"PGP behind a text":           {"Words", pgp, MailAttachment{"encrypted.asc", "application/octet-stream", 4}},
-		"PGP behind an empty text":    {" ", pgp, MailAttachment{}},
-		"S/MIME behind a text":        {"Words", "Content-Type: application/pkcs7-mime; name=a.p7m\n\nAAAA", MailAttachment{"a.p7m", "application/pkcs7-mime", 4}},
-		"S/MIME behind an empty text": {" ", "Content-Type: application/x-pkcs7-mime; smime-type=\"enveloped-data\"\n\nAAAA", MailAttachment{}},
-		"S/MIME with a newer method":  {" ", "Content-Type: application/pkcs7-mime; smime-type=authEnveloped-data\n\nAAAA", MailAttachment{}},
-		"S/MIME that is only signed":  {" ", "Content-Type: application/x-pkcs7-mime; smime-type=signed-data; name=a.p7m\n\nAAAA", MailAttachment{"a.p7m", "application/x-pkcs7-mime", 4}},
+		"PGP behind a text":           {"Words", pgp, domain.Attachment{Name: "encrypted.asc", Type: "application/octet-stream", Size: 4}},
+		"PGP behind an empty text":    {" ", pgp, domain.Attachment{}},
+		"S/MIME behind a text":        {"Words", "Content-Type: application/pkcs7-mime; name=a.p7m\n\nAAAA", domain.Attachment{Name: "a.p7m", Type: "application/pkcs7-mime", Size: 4}},
+		"S/MIME behind an empty text": {" ", "Content-Type: application/x-pkcs7-mime; smime-type=\"enveloped-data\"\n\nAAAA", domain.Attachment{}},
+		"S/MIME with a newer method":  {" ", "Content-Type: application/pkcs7-mime; smime-type=authEnveloped-data\n\nAAAA", domain.Attachment{}},
+		"S/MIME that is only signed":  {" ", "Content-Type: application/x-pkcs7-mime; smime-type=signed-data; name=a.p7m\n\nAAAA", domain.Attachment{Name: "a.p7m", Type: "application/x-pkcs7-mime", Size: 4}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text, files, err := ExtractMail(t.Context(), mailOf("Subject: a\nContent-Type: multipart/mixed; boundary=b\n\n--b\n\n"+tt.text+"\n--b\n"+tt.part+"\n--b--"))
-			if tt.file == (MailAttachment{}) {
+			if tt.file == (domain.Attachment{}) {
 				require.ErrorIs(t, err, ErrEncryptedDocument)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, strings.TrimSpace("Subject: a\n\n"+strings.TrimSpace(tt.text))+"\n\nAttached files: "+tt.file.Name, text)
-			require.Equal(t, []MailAttachment{tt.file}, files)
+			require.Equal(t, []domain.Attachment{tt.file}, files)
 		})
 	}
 }
@@ -313,12 +321,20 @@ func TestExtractMailFileNames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, files, err := ExtractMail(t.Context(), mailOf("Subject: a", "Content-Type: application/pdf", "Content-Disposition: "+tt.field, "", ""))
 			require.NoError(t, err)
-			require.Equal(t, []MailAttachment{{Name: tt.want, Type: "application/pdf"}}, files)
+			require.Equal(t, []domain.Attachment{{Name: tt.want, Type: "application/pdf"}}, files)
 		})
 	}
 	_, files, err := ExtractMail(t.Context(), mailOf("Subject: a", "Content-Type: a/<b>; name=a.pdf", "", "x"))
 	require.NoError(t, err)
-	require.Equal(t, []MailAttachment{{Name: "a.pdf", Type: "application/octet-stream", Size: 1}}, files)
+	require.Equal(t, []domain.Attachment{{Name: "a.pdf", Type: "application/octet-stream", Size: 1}}, files)
+}
+
+func TestExtractMailNamesOfMessagesHoldNoPath(t *testing.T) {
+	for subject, want := range map[string]string{"../../notes/list": ".._.._notes_list", `=?utf-8?Q?a=5Cb?=`: "a_b", "Offer 1/2": "Offer 1_2", "..": "", "": ""} {
+		_, files, err := ExtractMail(t.Context(), mailOf("Subject: a", "Content-Type: message/rfc822", "", "Subject: "+subject, "", "x"))
+		require.NoError(t, err)
+		require.Equal(t, want, files[0].Name, subject)
+	}
 }
 
 func nestedMail(depth int) string {
@@ -340,6 +356,7 @@ func TestExtractMailRefuses(t *testing.T) {
 		"other fields only":                {"Name: a\n\nText", errNotMail},
 		"nothing in it":                    {"Received: a\n\n \n", ErrNoText},
 		"no boundary named":                {"Subject: a\nContent-Type: multipart/mixed\n\nText", errMailBoundary},
+		"long boundary":                    {"Subject: a\nContent-Type: multipart/mixed; boundary=" + strings.Repeat("b", maxMailBoundary+1) + "\n\n--" + strings.Repeat("b", maxMailBoundary+1) + "\n\nText", errMailBoundary},
 		"boundary never used":              {"Subject: a\nContent-Type: multipart/mixed; boundary=b\n\nText\n--c", errMailBoundary},
 		"too many parts":                   {"Subject: a\nContent-Type: multipart/mixed; boundary=b\n" + strings.Repeat("\n--b\n", maxMailParts), errMailParts},
 		"too many levels":                  {nestedMail(maxMailDepth + 1), errMailDepth},

@@ -78,7 +78,7 @@ func (c *Chunker) slideGroups(ctx context.Context, slides []domain.LayoutSection
 	var groups [][]domain.LayoutSection
 	var size tokenEstimate
 	for i, slide := range slides {
-		cleaned, _, err := normalizeSource(ctx, slide.Text, false, true)
+		cleaned, _, err := normalizeSource(ctx, readMarkup(slide.Text, true), false)
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +101,7 @@ func (c *Chunker) slideGroups(ctx context.Context, slides []domain.LayoutSection
 func AttachSlidePages(ctx context.Context, chunks []domain.Chunk, text string) error {
 	var slides []domain.LayoutSection
 	for _, slide := range domain.SlideSections(text) {
-		cleaned, _, err := normalizeSource(ctx, slide.Text, false, true)
+		cleaned, _, err := normalizeSource(ctx, readMarkup(slide.Text, true), false)
 		if err != nil {
 			return err
 		}

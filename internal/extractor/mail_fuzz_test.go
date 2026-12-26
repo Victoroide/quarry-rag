@@ -50,7 +50,7 @@ func FuzzExtractMail(f *testing.F) {
 	})
 }
 
-func checkMail(t *testing.T, text string, files []MailAttachment) {
+func checkMail(t *testing.T, text string, files []domain.Attachment) {
 	t.Helper()
 	if text == "" || !utf8.ValidString(text) || strings.ContainsAny(text, "\x00\r") || len(text) > domain.MaxContentBytes {
 		t.Fatalf("empty, invalid or excessive text of %d bytes", len(text))

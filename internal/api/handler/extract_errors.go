@@ -118,7 +118,7 @@ func codedFileMessage(format extractor.CodedFormat) string {
 	case extractor.CodedWebArchive:
 		advice = "a web archive holds its pictures as coded text; save the page as HTML without its pictures and upload that"
 	case extractor.CodedMailbox:
-		advice = "a mailbox holds many messages and their attached files as one document; upload each attached document on its own"
+		advice = "a mailbox holds many messages and their attached files as one document; upload each message as an EML file, and each attached document on its own"
 	case extractor.CodedOldWorkbook:
 		advice = "an XLS file is not read, and a table saved with that name loses the names of its columns; save it as XLSX, or as CSV or TSV"
 	case extractor.CodedOpenSheet:

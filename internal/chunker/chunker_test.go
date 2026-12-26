@@ -302,3 +302,21 @@ func testShown(t *testing.T, before string, cases []shownCase) {
 		})
 	}
 }
+
+// The extractor has read the page of a message, so what still looks like markup is its text.
+func TestForMessageKeepsMarkup(t *testing.T) {
+	for _, text := range []string{
+		"Subject: Use of <b> and <div>\n\nWrite <b>bold</b>.",
+		"<!DOCTYPE html>\n<script>\nvar price = 5;\n</script>\n\nA page shows &lt;b&gt;.",
+	} {
+		c := NewChunker(512, 0)
+		var got []string
+		for _, chunk := range c.ForMessage().Chunk("doc", text) {
+			got = append(got, chunk.Text)
+		}
+		assert.Equal(t, strings.Fields(text), strings.Fields(strings.Join(got, " ")))
+		assert.NotEqual(t, strings.Join(got, " "), c.Chunk("doc", text)[0].Text, "the first chunker stays as it was")
+	}
+	table := NewChunker(512, 0).ForMessage().Chunk("doc", "Subject: a\n\nA\tB\tC\n1\t\t3")
+	assert.Equal(t, "Subject: a\n\nA B C 1 | 3", table[0].Text)
+}

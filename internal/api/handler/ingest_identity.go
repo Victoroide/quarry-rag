@@ -177,7 +177,7 @@ func acceptIngestWith(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(code)
-	if err = json.NewEncoder(rw).Encode(IngestResponse{DocumentID: string(result.DocumentID), Status: state, Hidden: req.Hidden}); err != nil {
+	if err = json.NewEncoder(rw).Encode(IngestResponse{DocumentID: string(result.DocumentID), Status: state, Hidden: req.Hidden, Attachments: req.Attachments}); err != nil {
 		slog.ErrorContext(r.Context(), "encode ingestion response", "error", tracing.ErrorForTelemetry(r.Context(), err))
 	}
 	return result.Outcome, nil

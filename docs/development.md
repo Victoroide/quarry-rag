@@ -1000,7 +1000,7 @@ Start the service with the [offline quick start](../README.md#offline-fake-mode)
 - `memory.FakeVectorStore` keeps vectors in a thread-safe Go map and computes cosine similarity in memory.
 - `embedder.FakeEmbedder` hashes input text to produce deterministic embeddings at the configured `EMBEDDING_DIMENSIONS` (constructor falls back to 1,024 for nonpositive arguments; server startup validates the dimension first).
 - `llm.FakeConverser` returns local responses.
-- Multipart ingestion decodes recognized plain text in process; PDF, DOCX, DOC, PPTX and XLSX use the [isolated parser](architecture.md#extraction-boundaries) by default. Offline ingestion skips OCR and retains no original files.
+- Multipart ingestion decodes recognized plain text in process; PDF, DOCX, DOC, PPTX, XLSX and EML use the [isolated parser](architecture.md#extraction-boundaries) by default. Offline ingestion skips OCR and retains no original files.
 - The service applies its normal migrations to the [metadata database](deployment.md#postgresql-metadata-and-chunk-store).
 
 Durable ingestion tests use disposable PostgreSQL databases and the offline vector store to cover restart recovery, terminal failures, deletion during processing, NUL handling and source upload failures; lease and atomic acceptance tests live in `internal/store/postgres/jobs_test.go`.

@@ -97,12 +97,12 @@ func TestOutdatedTextOfATableInAnOlderService(t *testing.T) {
 	require.Len(t, s.documents, 1)
 }
 
-// A service that did not read tables stored them as plain text. After its update, the next apply
+// A service that did not read tables and messages stored them as plain text. After its update, the next apply
 // sends the files again, and an older service does not get them with every run.
-func TestTablesThatWereStoredAsTextAreSentAgain(t *testing.T) {
+func TestTablesAndMessagesThatWereStoredAsTextAreSentAgain(t *testing.T) {
 	dir := preparedFolder(t)
 	var s service
-	for _, name := range []string{"notes.txt", "prices.csv", "UNITS.TSV"} {
+	for _, name := range []string{"notes.txt", "prices.csv", "UNITS.TSV", "Note.EML"} {
 		writeFile(t, dir, name, "a;b\n1;2\n")
 		id := s.store(testFolder, name, "a;b\n1;2\n")
 		d := s.documents[s.find(id)]
@@ -115,11 +115,11 @@ func TestTablesThatWereStoredAsTextAreSentAgain(t *testing.T) {
 		d["extraction"] = map[string]any{"version": 2, "outdated": true}
 		s.reserved[d["document_id"].(string)] = true
 	}
-	require.Contains(t, s.run(t, "plan", dir).stdout, "replace  UNITS.TSV\nreplace  prices.csv\n1 unchanged, 2 replace, ")
+	require.Contains(t, s.run(t, "plan", dir).stdout, "replace  Note.EML\nreplace  UNITS.TSV\nreplace  prices.csv\n1 unchanged, 3 replace, ")
 	got := s.run(t, "apply", dir)
 	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
-	require.Contains(t, got.stdout, "2 replace, 2 delete")
-	require.Len(t, s.documents, 3)
+	require.Contains(t, got.stdout, "3 replace, 3 delete")
+	require.Len(t, s.documents, 4)
 	s.requests = nil
 	require.Equal(t, exitInStep, s.run(t, "apply", dir).code)
 	require.Empty(t, s.writes())

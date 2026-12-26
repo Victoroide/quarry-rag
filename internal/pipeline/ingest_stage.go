@@ -69,6 +69,8 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 		switch extractor.FileType(*ic.FileType) {
 		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX:
 			chunks = chunks.ForExtractedText()
+		case extractor.FileTypeEML:
+			chunks = chunks.ForMessage()
 		}
 	}
 	table := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypeCSV

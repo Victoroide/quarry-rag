@@ -52,7 +52,11 @@ func Output(t testing.TB, ft extractor.FileType, text string, sections []domain.
 	result := Result{Text: text, Sections: sections}
 	for _, size := range []int{512, 48} {
 		c := chunker.NewChunker(size, size/8)
-		if ft != extractor.FileTypeText {
+		switch ft {
+		case extractor.FileTypeText:
+		case extractor.FileTypeEML:
+			c = c.ForMessage()
+		default:
 			c = c.ForExtractedText()
 		}
 		chunks := c.Chunk("document", text)

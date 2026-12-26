@@ -30,6 +30,10 @@ func FuzzResolveContext(f *testing.F) {
 			f.Add(name, []byte(seed))
 		}
 	}
+	for _, name := range []string{"note.eml", "prices.csv", "prices.tsv"} {
+		f.Add(name, []byte("Subject: a\n\nM\u00e4rz"))
+		f.Add(name, []byte("Subject: a\n\nM\xe4rz\x00"))
+	}
 	f.Fuzz(func(t *testing.T, name string, data []byte) {
 		if len(data) > 1<<20 || len(name) > 64<<10 {
 			t.Skip()
@@ -42,7 +46,7 @@ func FuzzResolveContext(f *testing.F) {
 		got, err := resolve()
 		if err == nil {
 			switch got {
-			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeCSV:
+			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeCSV, FileTypeEML:
 			default:
 				t.Fatalf("unsupported successful type %q", got)
 			}
@@ -71,7 +75,8 @@ func FuzzResolveContext(f *testing.F) {
 		if _, byName := codedFileNames[strings.ToLower(filepath.Ext(name))]; byName && got == FileTypeText {
 			t.Fatal("a text with a coded name resolves as text")
 		}
-		if err == nil && got != sniffed {
+		byName := got == FileTypeCSV || got == FileTypeEML // Their content is text, or for a message anything unknown.
+		if err == nil && got != sniffed && !byName {
 			t.Fatalf("resolved %q but the content sniffs as %q", got, sniffed)
 		}
 	})

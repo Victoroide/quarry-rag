@@ -27,6 +27,16 @@ type IngestResponse struct {
 	Status     string `json:"status"`
 	// Hidden is set for an Excel workbook.
 	Hidden *HiddenParts `json:"hidden,omitempty"`
+	// Attachments is set for an e-mail message, and empty if it carries no file.
+	Attachments []Attachment `json:"attachments,omitzero"`
+}
+
+// Attachment is a file that a message carries. The service has not read it: upload it as a document
+// of its own. The sender chose its name, which can be empty and never holds a path, and its type.
+type Attachment struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int    `json:"size"`
 }
 
 // HiddenParts counts what a workbook hides. Its hidden sheets were left out of the text. The rows and
@@ -39,8 +49,8 @@ type HiddenParts struct {
 
 // FileUpload supplies an original file and its ingestion attributes, including collection.
 // The service accepts PDF, DOCX, DOC, PPTX and XLSX files, text with the extensions txt, md and
-// markdown, HTML pages with the extensions html and htm, and tables with the extensions csv
-// and tsv. The name decides which
+// markdown, HTML pages with the extensions html and htm, tables with the extensions csv
+// and tsv, and e-mail messages with the extension eml. The name decides which
 // extension the service checks, and the bytes are sent unchanged, so a page keeps the
 // encoding that it declares. Reader is streamed and remains owned by the caller, who must close it when needed.
 // IngestFile can return while Reader is still in use, for example after a

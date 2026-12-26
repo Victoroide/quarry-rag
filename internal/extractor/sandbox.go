@@ -112,6 +112,8 @@ type childResponse struct {
 	ScanPages int `json:"scan_pages,omitempty"`
 	// Hidden is set for a workbook.
 	Hidden *domain.HiddenParts `json:"hidden,omitempty"`
+	// Attachments are the files of a message.
+	Attachments []domain.Attachment `json:"attachments,omitempty"`
 }
 
 type childErrorKind string
@@ -154,6 +156,18 @@ func (s *Sandbox) ExtractWorkbook(ctx context.Context, data []byte) (string, dom
 		return "", domain.HiddenParts{}, ErrExtractionFailed
 	}
 	return *response.Text, *response.Hidden, nil
+}
+
+// ExtractMail is Extract for a message, with its attached files.
+func (s *Sandbox) ExtractMail(ctx context.Context, data []byte) (string, []domain.Attachment, error) {
+	response, err := s.extract(ctx, FileTypeEML, data, false)
+	if err != nil {
+		return "", nil, err
+	}
+	if response.Text == nil {
+		return "", nil, ErrExtractionFailed
+	}
+	return *response.Text, response.Attachments, nil
 }
 
 // ExtractPDFPages runs page inspection in the same parser sandbox as Extract.
@@ -299,7 +313,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	// Prefer terminating the parser if the kernel must reclaim memory.
 	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0o600)
 	hook := childHooks[header.Type]
-	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC && header.Type != FileTypePPTX && header.Type != FileTypeXLSX {
+	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC && header.Type != FileTypePPTX && header.Type != FileTypeXLSX && header.Type != FileTypeEML {
 		return writeChildResponse(stdout, "", errors.New("extractor: unsupported file type"))
 	}
 	if header.PageAware && header.Type != FileTypePDF {
@@ -316,6 +330,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	}
 	var text string
 	var hidden *domain.HiddenParts
+	var attachments []domain.Attachment
 	undecodable := 0
 	switch {
 	case hook != nil:
@@ -326,6 +341,8 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		var parts domain.HiddenParts
 		text, parts, err = ExtractWorkbook(withDOCXDetectionWork(ctx, header.DOCXDetectionWork), bytes.NewReader(data))
 		hidden = &parts
+	case header.Type == FileTypeEML:
+		text, attachments, err = ExtractMail(ctx, data)
 	default:
 		extractCtx := ctx
 		if header.Type == FileTypeDOCX || header.Type == FileTypePPTX {
@@ -336,7 +353,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 1
 	}
-	return writeTextResponse(stdout, childResponse{Text: &text, UndecodablePages: undecodable, Hidden: hidden}, err)
+	return writeTextResponse(stdout, childResponse{Text: &text, UndecodablePages: undecodable, Hidden: hidden, Attachments: attachments}, err)
 }
 
 func runPDFPages(ctx context.Context, stdout io.Writer, data []byte) int {

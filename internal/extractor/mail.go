@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/internal/chunker"
@@ -16,6 +17,7 @@ const (
 	maxMailDepth       = 10
 	maxMailHeaderBytes = 1 << 20 // of the message, and of each part
 	maxMailHeaders     = 4 << 20 // of all headers together
+	maxMailBoundary    = 1000    // The standard allows 70. Searching for a long one can take minutes.
 	// maxMailTextBytes limits the chosen texts before their markup is removed. A page of this
 	// size can need about 240 MB of memory.
 	maxMailTextBytes = 4 * domain.MaxContentBytes
@@ -30,17 +32,24 @@ var (
 	errMailEncryption = fmt.Errorf("extractor: mail: %w", ErrEncryptedDocument)
 )
 
-// MailAttachment is a file that a message carries. Its content is not read.
-type MailAttachment struct {
-	Name string // without a path, or empty if the sender gave none
-	Type string
-	Size int // in bytes, without the coding of the message
-}
-
 // mailDataTypes are text types that hold data for programs. Readers of mail show them as files.
 var mailDataTypes = map[string]bool{
 	"text/calendar": true, "text/css": true, "text/csv": true, "text/directory": true, "text/javascript": true,
 	"text/rfc822-headers": true, "text/rtf": true, "text/vcard": true, "text/x-vcard": true, "text/xml": true,
+}
+
+type mailExtractor struct{}
+
+func (e *mailExtractor) Type() FileType { return FileTypeEML }
+
+// Extract is ExtractMail without the list of files.
+func (e *mailExtractor) Extract(ctx context.Context, r io.Reader) (string, error) {
+	data, err := readSource(ctx, r)
+	if err != nil {
+		return "", fmt.Errorf("extractor: mail: %w", err)
+	}
+	text, _, err := ExtractMail(ctx, data)
+	return text, err
 }
 
 // mailPart is a message or one of its parts.
@@ -65,7 +74,7 @@ type mailReader struct {
 // ExtractMail returns the text of a message and names its attached files. The text holds the
 // subject, the sender, the recipients and the date, then the plain text or else the text of
 // the HTML page, and then the names of the files. Its errors never repeat any content.
-func ExtractMail(ctx context.Context, data []byte) (string, []MailAttachment, error) {
+func ExtractMail(ctx context.Context, data []byte) (string, []domain.Attachment, error) {
 	if bytes.IndexByte(data, '\n') < 0 {
 		// Without lines, all of an old Macintosh file would be one field, with its coded files.
 		data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
@@ -106,10 +115,10 @@ func ExtractMail(ctx context.Context, data []byte) (string, []MailAttachment, er
 			b.WriteString("\n" + words + "\n")
 		}
 	}
-	var files []MailAttachment
+	var files []domain.Attachment
 	var names []string
 	for _, part := range r.files {
-		file := MailAttachment{Name: r.fileName(part), Type: "application/octet-stream", Size: part.size()}
+		file := domain.Attachment{Name: r.fileName(part), Type: "application/octet-stream", Size: part.size()}
 		if mailTypeRe.MatchString(part.kind) {
 			file.Type = part.kind
 		}
@@ -160,8 +169,11 @@ func (r *mailReader) read(p mailPart, depth int) ([]mailPart, error) {
 			break
 		}
 		start := bytes.TrimSpace(text.body)
-		if !r.hasText && bytes.HasPrefix(start, []byte("-----BEGIN PGP MESSAGE-----")) {
-			return nil, errMailEncryption
+		if bytes.HasPrefix(start, []byte("-----BEGIN PGP MESSAGE-----")) {
+			if !r.hasText {
+				return nil, errMailEncryption
+			}
+			break // Its code is no text.
 		}
 		r.hasText = r.hasText || len(start) > 0
 		if r.charset == "" {
@@ -249,6 +261,9 @@ func splitMail(body []byte, boundary string, limit int) ([][]byte, error) {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, nil
 	}
+	if len(boundary) > maxMailBoundary {
+		return nil, errMailBoundary
+	}
 	mark := []byte("--" + strings.TrimRight(boundary, " \t"))
 	var parts [][]byte
 	start, closing := -1, len(mark) == len("--")
@@ -296,7 +311,7 @@ func lineEnd(s []byte, at int) int {
 // words returns a text of the message as it is stored.
 func (p mailPart) words() string {
 	if p.kind != "text/html" {
-		return cleanMailText(mailQuoteRe.ReplaceAllString(decodeMailText(p.body, p.charset), ""))
+		return cleanMailText(mailQuoteRe.ReplaceAllString(decodeMailText(p.body, p.charset), "$1"))
 	}
 	if p.charset == "" {
 		p.charset = declaredCharset(p.body[:min(len(p.body), pageHeadBytes)])

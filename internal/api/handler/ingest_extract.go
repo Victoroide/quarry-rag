@@ -19,16 +19,20 @@ type uploadText struct {
 	// scanPages is the number of pages of a scan whose file the store keeps.
 	scanPages int
 	hidden    *domain.HiddenParts // Of a workbook.
+	// attachments are the files of a message, and nil for all else.
+	attachments []domain.Attachment
 }
 
-// uploadFingerprint identifies the text of an uploaded file. The stored text of a table can be
-// that of a plain text file, which is cut in another way, so the two never count as equal.
+// uploadFingerprint identifies the text of an uploaded file. The stored text of a table or a
+// message can be that of a plain text file, which is cut in another way, so the two never count as equal.
 func uploadFingerprint(collection string, ft extractor.FileType, text string) string {
 	switch ft {
 	case extractor.FileTypeCSV:
 		text = "quarry.table.v1\x00" + text
 	case extractor.FileTypeXLSX:
 		text = "quarry.workbook.v1\x00" + text
+	case extractor.FileTypeEML:
+		text = "quarry.message.v1\x00" + text
 	}
 	return chunker.ScopedFingerprint(collection, text)
 }
@@ -56,6 +60,13 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 			return text, err
 		})(ctx, ft, data)
 		out.hidden = &hidden
+	case ft == extractor.FileTypeEML:
+		out.attachments = []domain.Attachment{}
+		text, extractErr = tracing.WrapExtract(func(ctx context.Context, _ extractor.FileType, data []byte) (string, error) {
+			message, files, err := opts.extractMail(ctx, data)
+			out.attachments = append(out.attachments, files...)
+			return message, err
+		})(ctx, ft, data)
 	default:
 		text, extractErr = opts.extract(ctx, ft, data)
 	}

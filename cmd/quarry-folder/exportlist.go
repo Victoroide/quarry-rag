@@ -80,7 +80,8 @@ func (e *listEntry) name() string {
 	return "text"
 }
 
-// check refuses a line that could name anything but the file of its document.
+// check refuses a line that could name anything but the file of its document, and drops an
+// encoding that the service does not take any more.
 func (e *listEntry) check() error {
 	if !isDocumentID(e.DocumentID) {
 		return errors.New("document_id is not a UUID in lowercase letters")
@@ -97,6 +98,9 @@ func (e *listEntry) check() error {
 	}
 	if e.Kind != kindText && (e.Kind != kindFile || e.FileName == nil || *e.FileName == "") {
 		return errors.New("kind must be text, or file with a file_name")
+	}
+	if e.FileName != nil && strings.EqualFold(path.Ext(*e.FileName), ".eml") {
+		e.Encoding = "" // A program that did not know messages names one. They name their own sets.
 	}
 	if e.Encoding != "" && (e.Encoding != windows1252 || e.Kind != kindFile || !canNameEncoding(*e.FileName)) {
 		return errors.New("encoding must be windows-1252, and only for a text file")

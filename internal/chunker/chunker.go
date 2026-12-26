@@ -24,6 +24,7 @@ type Chunker struct {
 	chunkSize int
 	overlap   int
 	extracted bool
+	message   bool
 }
 
 // NewChunker creates a Chunker with estimated token budgets. Sizes below two
@@ -73,14 +74,28 @@ func (c *Chunker) ChunkForEmbeddingWithLineBoundaries(ctx context.Context, docID
 	return c.chunkForEmbedding(ctx, docID, text, profile, true)
 }
 
-func normalizeSource(ctx context.Context, text string, capture, extracted bool) (string, []domain.SourceLineBoundary, error) {
-	if err := ctx.Err(); err != nil {
-		return "", nil, err
-	}
+// ForMessage returns a Chunker for the text of an e-mail message. The extractor has read its
+// page, and a tag that is still there is what the writer means, so all of the text stays. As in
+// other texts, a table between tabs keeps its empty cells.
+func (c *Chunker) ForMessage() *Chunker {
+	message := *c
+	message.message = true
+	return &message
+}
+
+// readMarkup returns the text without its markup, which means something else in extracted text.
+func readMarkup(text string, extracted bool) string {
 	if !extracted {
 		text = markEmptyColumns(text)
 	}
-	text = stripMarkup(text, extracted)
+	return stripMarkup(text, extracted)
+}
+
+// normalizeSource normalizes a text without markup.
+func normalizeSource(ctx context.Context, text string, capture bool) (string, []domain.SourceLineBoundary, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	if capture {
 		return textutil.NormalizeForIngestWithLineBoundaries(ctx, text)
 	}
@@ -88,7 +103,12 @@ func normalizeSource(ctx context.Context, text string, capture, extracted bool) 
 }
 
 func (c *Chunker) chunkForEmbedding(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile, capture bool) ([]domain.Chunk, error) {
-	cleaned, marks, err := normalizeSource(ctx, text, capture, c.extracted)
+	if c.message {
+		text = markEmptyColumns(text)
+	} else {
+		text = readMarkup(text, c.extracted)
+	}
+	cleaned, marks, err := normalizeSource(ctx, text, capture)
 	if err != nil {
 		return nil, err
 	}

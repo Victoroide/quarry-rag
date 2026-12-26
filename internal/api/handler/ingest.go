@@ -92,6 +92,8 @@ type IngestResponse struct {
 	Status     string `json:"status"`
 	// Hidden is set for a workbook.
 	Hidden *domain.HiddenParts `json:"hidden,omitempty"`
+	// Attachments is set for a message, also if it carries no file.
+	Attachments []domain.Attachment `json:"attachments,omitzero"`
 }
 
 func validateIngestRequest(req *IngestRequest) *APIError {
@@ -133,7 +135,7 @@ func IngestHandler(wk *worker.Worker, cs domain.ChunkStore, s3Client ObjectStore
 		return extractor.New(ft).Extract(ctx, bytes.NewReader(data))
 	}), extractWorkbook: func(ctx context.Context, data []byte) (string, domain.HiddenParts, error) {
 		return extractor.ExtractWorkbook(ctx, bytes.NewReader(data))
-	}}
+	}, extractMail: extractor.ExtractMail}
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -325,7 +327,7 @@ func handleFileIngest(rw http.ResponseWriter, r *http.Request, wk *worker.Worker
 		return
 	}
 	text, ocrPending, pdfExtraction := upload.text, upload.ocrPending, upload.pdf
-	acceptReq.Document.Content, acceptReq.Hidden = text, upload.hidden
+	acceptReq.Document.Content, acceptReq.Hidden, acceptReq.Attachments = text, upload.hidden, upload.attachments
 	keepsScan := ocrPending && opts.scans != nil
 	acceptReq.RequireSource = s3Client != nil || ocrPending && !keepsScan || pdfExtraction != nil
 	if ocrPending {

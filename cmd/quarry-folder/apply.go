@@ -201,7 +201,7 @@ func (a *applier) uploadAll(ctx context.Context, folder contents, actions []acti
 		}
 	}
 	err := inTurns(ctx, &a.caller, due, func(act action) error {
-		m, hidden, err := a.upload(ctx, folder, act)
+		m, answer, err := a.upload(ctx, folder, act)
 		if errors.Is(err, errNotSent) {
 			return errNotSent
 		}
@@ -210,7 +210,7 @@ func (a *applier) uploadAll(ctx context.Context, folder contents, actions []acti
 			// The run ended during a request. The reason that matters is the refusal before it.
 			err, ended = fmt.Errorf("no answer before the end of the run: %w", earlier), true
 		}
-		act.DocumentID, act.Error, act.Hidden = "", "", hidden
+		act.DocumentID, act.Error, act.Hidden, act.Attachments = "", "", answer.Hidden, answer.Attachments
 		if m.Path != "" {
 			act.DocumentID = a.idOf(m)
 		}
@@ -250,12 +250,12 @@ func (a *applier) metadataWith(m mark) map[string]any {
 	return metadata
 }
 
-// upload sends one file and returns the mark of the document that has it, and what the file
-// hides if it is a workbook that hides something.
-func (a *applier) upload(ctx context.Context, folder contents, act action) (mark, *client.HiddenParts, error) {
+// upload sends one file and returns the mark of the document that has it, and what the service
+// answered about parts of the file that it left out or that the file hides.
+func (a *applier) upload(ctx context.Context, folder contents, act action) (mark, client.IngestResponse, error) {
 	data, err := folder.bytesOf(a.root, act.Path)
 	if err != nil {
-		return mark{}, nil, err
+		return mark{}, client.IngestResponse{}, err
 	}
 	// A retry starts with the number that failed. That ID can hold a document of
 	// somebody else, so the lower numbers are tried as well.
@@ -269,23 +269,26 @@ func (a *applier) upload(ctx context.Context, folder contents, act action) (mark
 		if folder.encoded[act.Path] {
 			file.Encoding = a.settings.TextEncoding
 		}
-		var hidden *client.HiddenParts
+		var answer client.IngestResponse
 		err := a.repeat(ctx, func() error {
 			// A canceled request may still read, so every try has its own reader.
 			attempt := file
 			attempt.Reader = bytes.NewReader(data)
 			response, uploadErr := a.api.IngestFile(ctx, attempt)
-			if uploadErr == nil && response.Hidden != nil && *response.Hidden != (client.HiddenParts{}) {
-				hidden = response.Hidden
+			if uploadErr == nil {
+				answer = *response
+				if answer.Hidden != nil && *answer.Hidden == (client.HiddenParts{}) {
+					answer.Hidden = nil // Nothing to report.
+				}
 			}
 			return forUpload(uploadErr)
 		})
 		// The ID can stay reserved by a deletion, or hold the text of older extraction rules.
 		if statusOf(err) != http.StatusConflict {
-			return m, hidden, err
+			return m, answer, err
 		}
 	}
-	return mark{}, nil, fmt.Errorf("the service refused %d document IDs for this content", maxCopies)
+	return mark{}, client.IngestResponse{}, fmt.Errorf("the service refused %d document IDs for this content", maxCopies)
 }
 
 // adoptAll writes the mark again for documents that took an upload and are not
@@ -296,7 +299,7 @@ func (a *applier) adoptAll(ctx context.Context, results map[string]sending, stor
 		d := &stored.documents[i]
 		listed[d.ID] = true
 		if result := results[d.Path]; result.err == nil && result.action.DocumentID == d.ID {
-			// The service took the file for this text, so it does not read tables.
+			// The service took the file for this text, so it does not read files of this type.
 			d.asText = false
 		}
 	}

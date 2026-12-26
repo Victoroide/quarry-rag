@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,7 +109,7 @@ func TestCopyKeepsTheEncodingOfOriginalFiles(t *testing.T) {
 // a known extension. A page declares its own, and a file of another type has none.
 func TestExportNamesTheEncodingOfEveryText(t *testing.T) {
 	from := newArchive(t)
-	for i, file := range [][2]string{{"a.csv", typeOfTables}, {"README", typeOfText}, {"server.log", typeOfText}, {"page.html", typeOfText}, {"scan", "pdf"}} {
+	for i, file := range [][2]string{{"a.csv", typeOfTables}, {"README", typeOfText}, {"server.log", typeOfText}, {"page.html", typeOfText}, {"scan", "pdf"}, {"note.eml", "eml"}} {
 		d := from.documents[from.find(from.put(i+1, file[0], "Gr\xf6\xdfe;b\n1;2\n", nil))]
 		d["file_type"], d["extraction"] = file[1], map[string]any{"version": checkedVersion, "outdated": false}
 	}
@@ -124,7 +126,13 @@ func TestExportNamesTheEncodingOfEveryText(t *testing.T) {
 		}
 		return false
 	}
+	// A program from before messages were read names the encoding of a message too.
+	list, err := fs.ReadFile(os.DirFS(dir), listName)
+	require.NoError(t, err)
+	older := strings.Replace(string(list), `"file_name":"note.eml"`, `"encoding":"windows-1252","file_name":"note.eml"`, 1)
+	require.NotEqual(t, string(list), older)
+	writeFile(t, dir, listName, older)
 	got = to.run(t, "import", dir)
 	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
-	require.Equal(t, map[string]string{"a.csv": windows1252, "README": windows1252, "server.log": windows1252, "page.html": "", "scan": ""}, named)
+	require.Equal(t, map[string]string{"a.csv": windows1252, "README": windows1252, "server.log": windows1252, "page.html": "", "scan": "", "note.eml": ""}, named)
 }

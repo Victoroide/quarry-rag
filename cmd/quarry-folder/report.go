@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,6 +82,24 @@ func hiddenText(hidden *client.HiddenParts) string {
 	return strings.Join(parts, ", ")
 }
 
+// maxNamedFiles is the number of attached files in a line. A stranger chooses how many there are.
+const maxNamedFiles = 20
+
+// attachedText names the files of a message, which are documents only if somebody uploads them.
+func attachedText(files []client.Attachment) string {
+	if len(files) == 0 {
+		return ""
+	}
+	names := make([]string, 0, maxNamedFiles+1)
+	for _, file := range files[:min(len(files), maxNamedFiles)] {
+		names = append(names, cmp.Or(file.Name, file.Type))
+	}
+	if more := len(files) - maxNamedFiles; more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	return "attached files not read: " + strings.Join(names, ", ")
+}
+
 func (r report) writeText(w io.Writer) error {
 	var text strings.Builder
 	for _, a := range r.Actions {
@@ -89,7 +108,7 @@ func (r report) writeText(w io.Writer) error {
 		if a.From != "" {
 			details = append(details, "from "+printable(a.From))
 		}
-		for _, detail := range []string{a.Reason, a.Error, hiddenText(a.Hidden), a.DocumentID} {
+		for _, detail := range []string{a.Reason, a.Error, hiddenText(a.Hidden), attachedText(a.Attachments), a.DocumentID} {
 			if detail != "" {
 				details = append(details, printable(detail))
 			}

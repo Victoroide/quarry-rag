@@ -28,8 +28,8 @@ type document struct {
 	DocType     string
 	Status      string
 	LastError   string
-	// asText marks a table that a service stored as plain text before it could read tables, so its
-	// file is sent again.
+	// asText marks a table or a message that a service stored as plain text before it could read
+	// such files, so its file is sent again.
 	asText bool
 	// change is what the metadata needs to follow the settings file, or nil.
 	change *metadataChange
@@ -85,8 +85,9 @@ func (i *inventory) add(d *client.DocumentIncarnationSummary, s settings) {
 	}
 	doc := document{mark: m, ID: d.ID, Incarnation: d.Incarnation, DocType: d.DocType, Status: d.Status}
 	doc.change = changeOf(s.Metadata, m, d.Metadata)
-	// A service that does not read tables calls such a text outdated only by its rules for text.
-	doc.asText = domain.IsTableExtension(path.Ext(m.Path)) && d.FileType != nil && *d.FileType == typeOfText && d.Extraction != nil && d.Extraction.Outdated
+	// A service that does not read such files calls the text outdated only by its rules for text.
+	extension := path.Ext(m.Path)
+	doc.asText = (domain.IsTableExtension(extension) || strings.EqualFold(extension, ".eml")) && d.FileType != nil && *d.FileType == typeOfText && d.Extraction != nil && d.Extraction.Outdated
 	if d.LastError != nil {
 		doc.LastError = *d.LastError
 	}
