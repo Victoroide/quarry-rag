@@ -834,7 +834,7 @@ The first text is sent at once. Text that arrives less than 50 ms after the last
 
 Optional fields in `done`: `count_method`, `model_input_tokens`, `early_exit`, `citations` when requested, and `citation_coverage`.
 
-The context event uses the scored chunk fields above, including `excerpt` and `truncated`, to identify the chunks selected for context. Zero context counts are included. With `include_citations`, the `done` event always contains a citation array, including `[]` when no valid references remain. Citation checks run on the complete generated answer. Streaming preserves all text and markers as generated; checks omit out-of-range excerpt numbers and report each valid number in a marker once. The lexical check and offset definition above apply. With `preserve_code`, checks also skip bracketed numbers inside code.
+The context event uses the scored chunk fields above, including `excerpt` and `truncated`, to identify the chunks selected for context. Zero context counts are included. With `include_citations`, the `done` event always contains a citation array, including `[]` when no valid references remain. Citation checks run on the complete generated answer. Streaming preserves all text and markers as generated, except for [reasoning that begins the answer](deployment.md#openai-chat-request-parameters); checks omit out-of-range excerpt numbers and report each valid number in a marker once. The lexical check and offset definition above apply. With `preserve_code`, checks also skip bracketed numbers inside code.
 
 A no-evidence response sends `context`, one localized `delta`, and `done`, with zero context counts and the fields and `Content-Language` header of [no-evidence answers](#allowlists-and-no-evidence-answers).
 
