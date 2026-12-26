@@ -577,11 +577,14 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 			}
 		}
 	}
-	needed, err := w.run(ctx, held, job, ic)
+	var steady map[*service]bool
+	needed, err := w.run(ctx, held, job, ic, func() { steady = w.steadyFor(job, claimed) })
 	tracing.RecordError(ctx, span, err)
 	if err == nil {
-		w.resume(parent, &w.storage)
+		w.resume(parent, &w.storage, firstTry(job))
 	}
+	// The search for the cause can outlast the lease, and the next attempt then needs the embeddings already.
+	embeddings, further := w.settleEmbeddings(ic, err)
 	// What follows can outlast the time of the job, so the cause is taken before it.
 	away, cause := w.serverAway(ctx, err), error(nil)
 	if err != nil {
@@ -589,13 +592,16 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	}
 	var found verdict
 	if away {
-		found = w.missed(parent, needed, job, claimed, err)
+		found = w.missed(parent, needed, steady[needed], err)
+		if further && needed == &w.embedding {
+			// The server took a part of this document, so it does not fail for one of its texts.
+			found.there, found.blamed = false, false
+		}
 		away = !found.there
 	}
 	// A busy recognition server is there, but it did not try the scan.
 	busy := w.places != nil && needed == &w.detection && errors.Is(err, domain.ErrUpstreamThrottled) && ctx.Err() == nil
 	waits := (away || busy) && job.Age+time.Since(claimed) < w.opts.OutageLimit
-	embeddings := w.settleEmbeddings(ic, err)
 	if held.over() {
 		// Without an error the attempt was completed before its lease ended.
 		if err != nil {
@@ -892,8 +898,9 @@ func (w *Worker) reasonAfterCleanup(ctx context.Context, job domain.Job, cause e
 	return cause
 }
 
-// run makes one attempt. After an error, needed is the service that the failed step needs.
-func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext) (needed *service, err error) {
+// run makes one attempt. It calls begin before the first step that sends the document to a service. After an error,
+// needed is the service that the failed step needs.
+func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipeline.IngestContext, begin func()) (needed *service, err error) {
 	needed = &w.storage
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -914,6 +921,7 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 	} else if checkErr := w.askBefore(ctx, job, &w.embedding); checkErr != nil {
 		return &w.embedding, fmt.Errorf("embedding: %w", checkErr)
 	}
+	begin()
 	switch {
 	case job.PDF != nil && detects:
 		if extractErr := w.extractPDFText(ctx, job, ic); extractErr != nil {
@@ -935,7 +943,7 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		return needed, contextErr
 	}
 	if detects {
-		w.resume(ctx, &w.detection)
+		w.resume(ctx, &w.detection, firstTry(job))
 	}
 	if w.vectors != nil {
 		var delErr error

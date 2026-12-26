@@ -73,7 +73,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `INGEST_JOB_TIMEOUT` | `15m` | Duration, 1m to 2h and greater than `INGEST_LEASE`. Max processing time per attempt, including embedding rate-limit waits. |
 | `INGEST_LEASE` | `2m` | Duration, 30s to 30m. Renewed every third of it. A failed renewal is repeated every twelfth; work stops shortly before the lease ends. |
 | `INGEST_MAX_ATTEMPTS` | `5` | Integer, 1 to 20. Maximum processing attempts before recording terminal failure. Attempts that found a server away [normally do not count](architecture.md#documents-that-wait-for-a-server). |
-| `INGEST_OUTAGE_LIMIT` | `24h` | Duration, 0s to 168h. Time from acceptance in which attempts that found a server away do not count; `0` counts every attempt. |
+| `INGEST_OUTAGE_LIMIT` | `24h` | Duration, 0s to 168h. Time from acceptance in which attempts that found a server away normally do not count; `0` counts every attempt. |
 | `INGEST_POLL_INTERVAL` | `1s` | Duration, 100ms to 1m. Polling interval for ready jobs across replicas. |
 | `INGEST_WORKERS` | `2` | Integer, 1 to 32. Parallel document claim loops per replica. |
 | `KEYWORD_SEARCH` | `off` | `on` or `off`. PostgreSQL vectors only, not with grants. Also searches for the words of a question. See [Word search](#word-search). |

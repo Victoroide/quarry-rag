@@ -19,6 +19,9 @@ const (
 	maxRetryDelay   = 5 * time.Minute
 	// maxTrialDelay bounds the wait between two trials of a service that is away.
 	maxTrialDelay = time.Minute
+	// steadyAnswers is the number of answers in a row after which a miss is one of the document. A server that refuses
+	// a part of the requests seldom gives so many and then misses the next one, and rarely does so for every attempt.
+	steadyAnswers = 3
 	// outageLogInterval is the time between two lines about services that are away.
 	outageLogInterval = 10 * time.Second
 )
@@ -41,6 +44,10 @@ type service struct {
 	missed bool
 	// answered is when the service was last known to be there.
 	answered time.Time
+	// row counts answers in a row: requests of a check, or documents that succeeded in their first attempt. One that
+	// succeeded later ends the row, because it had a miss although nothing was wrong with it. The miss itself does not,
+	// because several documents that stop the service would then keep each other from failing.
+	row int
 	// announced is set when a line said that the documents wait.
 	announced bool
 }
@@ -64,10 +71,11 @@ func (s *service) forget() bool {
 	return true
 }
 
-func (s *service) answeredSince(moment time.Time) bool {
+// steady reports whether the service answered since the moment and gave at least row answers in a row.
+func (s *service) steady(moment time.Time, row int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.answered.After(moment)
+	return s.answered.After(moment) && s.row >= row
 }
 
 // beginCheck waits until no other worker checks the service, and returns false when ctx ends first.
@@ -82,27 +90,25 @@ func (s *service) beginCheck(ctx context.Context) bool {
 
 func (s *service) endCheck() { <-s.checking }
 
-// ask sends small requests until two of three had the same result. One is not enough: a service that is there
-// can lose a request, and one that is away can answer now and then.
-func (s *service) ask(ctx context.Context) error {
+// ask sends up to three small requests. The service is away when two of them had no answer, because one that is there
+// can lose a request, and one that is away can answer now and then. It is steady when all three had one.
+func (s *service) ask(ctx context.Context) (steady bool, err error) {
 	answers, misses := 0, 0
-	for {
+	for answers+misses < steadyAnswers {
 		err := s.check(ctx)
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
-		if outage.Away(err) {
-			misses++
-		} else {
+		if !outage.Away(err) {
 			answers++
+			continue
 		}
-		switch {
-		case answers == 2:
-			return nil
-		case misses == 2:
-			return err
+		misses++
+		if misses == 2 {
+			return false, err
 		}
 	}
+	return misses == 0, nil
 }
 
 // pause starts a pause, or doubles the wait after a trial. asked is the wait that the server asked for. Without a
@@ -111,6 +117,9 @@ func (s *service) pause(asked time.Duration) (paused, started bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	if s.check != nil {
+		s.row = 0
+	}
 	switch {
 	case s.paused && now.Before(s.next):
 		// The attempt began before the pause, or beside the trial that was counted.
@@ -127,13 +136,17 @@ func (s *service) pause(asked time.Duration) (paused, started bool) {
 	return true, started
 }
 
-// resume notes an answer and ends the pause. It returns how long that was.
-func (s *service) resume() (length time.Duration, ended, announced bool) {
+// resume notes an answer and ends the pause. It returns how long that was. row is what the answer adds to the row, and
+// zero ends the row.
+func (s *service) resume(row int) (length time.Duration, ended, announced bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	ended = s.paused
 	s.paused, s.missed, s.answered = false, false, now
+	if s.row += row; row == 0 {
+		s.row = 0
+	}
 	return now.Sub(s.since), ended, ended && s.announced
 }
 
@@ -240,24 +253,28 @@ func (w *Worker) admits(ctx context.Context, s *service) bool {
 	if paused, due := s.state(); !paused || !due {
 		return due
 	}
-	return w.ask(ctx, s) == nil
+	_, err := w.ask(ctx, s)
+	return err == nil
 }
 
 // ask checks s and starts, prolongs or ends its pause. The caller began the check.
-func (w *Worker) ask(ctx context.Context, s *service) error {
+func (w *Worker) ask(ctx context.Context, s *service) (steady bool, err error) {
 	// The check counts as a call of the model server, also for the alert that looks at these calls.
 	ctx, cancel := w.untilStop(metrics.WithService(ctx, w.opts.Metrics))
 	defer cancel()
-	err := s.ask(ctx)
+	steady, err = s.ask(ctx)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
 	case err != nil:
 		w.pause(ctx, s, err)
-		return err
+	case steady:
+		w.resume(ctx, s, steadyAnswers)
+	default:
+		w.resume(ctx, s, 0)
 	}
-	w.resume(ctx, s)
-	return nil
+	return steady, err
 }
 
 // untilStop returns a context that also ends when the worker stops.
@@ -274,36 +291,61 @@ func (w *Worker) untilStop(ctx context.Context) (context.Context, context.Cancel
 }
 
 // askBefore checks the server that a document needs next before the document is tried again. If the attempt then finds it
-// away, the server was there a moment before, so the attempt counts: see missed.
+// away, the server was steady a moment before, so the attempt counts: see missed.
 func (w *Worker) askBefore(ctx context.Context, job domain.Job, s *service) error {
 	if w.opts.OutageLimit <= 0 || s.check == nil || job.LastWait < firstRetryDelay || !s.beginCheck(ctx) {
 		return nil
 	}
 	defer s.endCheck()
-	if paused, _ := s.state(); paused || s.answeredSince(time.Now().Add(-firstRetryDelay)) {
+	if paused, _ := s.state(); paused || s.steady(time.Now().Add(-firstRetryDelay), steadyAnswers) {
 		return nil
 	}
-	if err := w.ask(ctx, s); outage.Away(err) {
+	if _, err := w.ask(ctx, s); outage.Away(err) {
 		return err
 	}
 	return nil
 }
 
+// firstTry returns what a document that succeeded adds to the row of a service: nothing when it waited before.
+func firstTry(job domain.Job) int {
+	if job.LastWait >= firstRetryDelay {
+		return 0
+	}
+	return 1
+}
+
 // verdict is what an attempt that found a service away says about it.
 type verdict struct {
-	// there means that the service answers other requests, so the error is one of the attempt.
+	// there means that the service is steady for other requests, so the error is one of the attempt.
 	there bool
 	// paused means that the documents of the service wait.
 	paused bool
-	// blamed means that the service was there after the attempt before this one of the same document. The document is
-	// then the likely cause: it can make the service stop, or be too large for it.
+	// blamed means that the service was steady before this attempt, and has answered since the one before it of the same
+	// document. The document is then the likely cause: it can make the service stop, or be too large for it.
 	blamed bool
 }
 
-// missed finds out what the error of an attempt that was claimed at claimed says about s.
-func (w *Worker) missed(ctx context.Context, s *service, job domain.Job, claimed time.Time, cause error) verdict {
+// steadyFor returns the services that are steady at the start of an attempt after an earlier one of the same document.
+// Later answers do not matter: when a document stops a service, the others that it was working on fail as well.
+func (w *Worker) steadyFor(job domain.Job, claimed time.Time) map[*service]bool {
+	steady := make(map[*service]bool)
+	if job.LastWait >= firstRetryDelay {
+		for _, s := range []*service{&w.detection, &w.embedding, &w.storage} {
+			row := steadyAnswers
+			if s.check == nil && job.Attempts > 1 {
+				// An attempt counted before. The documents that suffer from this one end many a row, so one answer is enough.
+				row = 1
+			}
+			steady[s] = s.steady(claimed.Add(-job.LastWait), row)
+		}
+	}
+	return steady
+}
+
+// missed finds out what the error of an attempt says about s. steady tells whether s was steady before the attempt.
+func (w *Worker) missed(ctx context.Context, s *service, steady bool, cause error) verdict {
 	failed := time.Now()
-	result := verdict{blamed: job.LastWait >= firstRetryDelay && s.answeredSince(claimed.Add(-job.LastWait))}
+	result := verdict{blamed: steady}
 	if s.check == nil {
 		result.paused = w.pause(ctx, s, cause)
 		return result
@@ -313,7 +355,13 @@ func (w *Worker) missed(ctx context.Context, s *service, job domain.Job, claimed
 	}
 	defer s.endCheck()
 	if paused, _ := s.state(); !paused {
-		result.there = s.answeredSince(failed) || w.ask(ctx, s) == nil
+		result.there = s.steady(failed, steadyAnswers)
+		if !result.there {
+			var err error
+			result.there, err = w.ask(ctx, s)
+			// A server that answers only some of the requests says nothing about the document.
+			result.blamed = result.blamed && err != nil
+		}
 	}
 	result.paused, _ = s.state()
 	return result
@@ -330,8 +378,8 @@ func (w *Worker) pause(ctx context.Context, s *service, cause error) bool {
 	return paused
 }
 
-func (w *Worker) resume(ctx context.Context, s *service) {
-	length, ended, announced := s.resume()
+func (w *Worker) resume(ctx context.Context, s *service, row int) {
+	length, ended, announced := s.resume(row)
 	if ended {
 		w.opts.Metrics.IngestPaused.Add(-1)
 	}

@@ -118,6 +118,26 @@ func TestTheNextAttemptSendsOnlyTheMissingChunks(t *testing.T) {
 	})
 }
 
+func TestChunksLeftOutInBetweenGoLast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &scriptedEmbedder{answer: func(string, int) (time.Duration, error) { return time.Millisecond, nil }}
+		s := NewEmbedStage(provider, 1)
+		first := attemptOf("a", 9)
+		for _, i := range []int{0, 2, 3, 5} {
+			first.Chunks[i].Embedding = vectorOf(first.Chunks[i].Text)
+		}
+		require.Equal(t, 4, s.Keep(first))
+		second := attemptOf("a", 9)
+		require.NoError(t, s.Run(t.Context(), second))
+		var order []string
+		for _, request := range provider.all() {
+			order = append(order, request.text)
+		}
+		require.Equal(t, []string{"text 6", "text 7", "text 8", "text 1", "text 4"}, order)
+		requireVectors(t, second)
+	})
+}
+
 func TestAFailedRequestKeepsTheFinishedEmbeddings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := &slowEmbedder{limit: 9, err: errors.New("the server refused the request")}
