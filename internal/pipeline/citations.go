@@ -35,17 +35,17 @@ type Citation struct {
 // VerifyCitations cleans excerpt markers and checks their lexical overlap.
 func VerifyCitations(answer string, excerpts []domain.ScoredChunk) (string, []Citation) {
 	cleaned := cleanCitationMarkers(answer, len(excerpts))
-	return cleaned, verifyCitationMarkers(cleaned, excerpts, nil)
+	return cleaned, verifyCitationMarkers(cleaned, excerpts, nil, nil)
 }
 
 // VerifyStreamCitations checks valid references without rewriting streamed text.
 func VerifyStreamCitations(answer string, excerpts []domain.ScoredChunk) []Citation {
-	return verifyCitationMarkers(answer, excerpts, nil)
+	return verifyCitationMarkers(answer, excerpts, nil, nil)
 }
 
 // verifyCitationMarkers checks every in-range marker except those that touch a
 // literal byte range; skipped markers stay in the sentence text.
-func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, literal [][2]int) []Citation {
+func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, truncated []bool, literal [][2]int) []Citation {
 	citations := make([]Citation, 0)
 	excerptForms := make(map[int]map[string]bool)
 	// The overlaps of a run if another form of a number or day counts. They hold only for a
@@ -57,8 +57,9 @@ func verifyCitationMarkers(cleaned string, excerpts []domain.ScoredChunk, litera
 	previous, byteOffset, runeOffset := 0, 0, 0
 	sentenceStart, endedStart, citedEnd := 0, 0, 0
 	excerptValues := make(map[int]*excerptNumbers)
-	cited := &citedNumbers{}
+	cited, tables := &citedNumbers{}, partialTables(excerpts, truncated)
 	closeRun := func() {
+		cited.dropRows(tables)
 		if missing := cited.missing(excerpts, excerptValues); missing != nil {
 			for _, i := range cited.citations {
 				citations[i].UnmatchedNumbers = missing

@@ -71,6 +71,32 @@ func newCitedNumbers(text string, lineStart bool) *citedNumbers {
 	return cited
 }
 
+// dropRows leaves out the numbers of a sentence such as "47 of the 137 rows", which the
+// prompt gives for a table of a cited excerpt. Some languages name all rows first. Neither
+// number counts alone, because it would also prove an amount. If the prompt names the
+// excerpts of the table, their numbers can stand in front, as in "Excerpts 3 and 4 show".
+func (c *citedNumbers) dropRows(tables []partialTable) {
+	for _, table := range tables {
+		// If only cells of a row are missing, the prompt gives one number.
+		if table.rows >= table.total || !slices.ContainsFunc(c.excerpts, func(number int) bool { return slices.Contains(table.excerpts, number) }) {
+			continue
+		}
+		rows, total := newExcerptNumbers(strconv.Itoa(table.rows)), newExcerptNumbers(strconv.Itoa(table.total))
+		for i := 0; i+1 < len(c.numbers); i++ {
+			a, b := c.numbers[i], c.numbers[i+1]
+			if (!rows.contains(a, "") || !total.contains(b, "")) && (!total.contains(a, "") || !rows.contains(b, "")) {
+				continue
+			}
+			from := i - len(table.excerpts)
+			if table.alone || from < 0 || !slices.EqualFunc(c.numbers[from:i], table.excerpts, func(n textNumber, excerpt int) bool { return n.text == strconv.Itoa(excerpt) }) {
+				from = i
+			}
+			c.numbers, c.compact = slices.Delete(c.numbers, from, i+2), slices.Delete(c.compact, from, i+2)
+			break
+		}
+	}
+}
+
 // missing lists the first numbers that no excerpt of the run contains, as written.
 func (c *citedNumbers) missing(excerpts []domain.ScoredChunk, seen map[int]*excerptNumbers) []string {
 	var missing []string

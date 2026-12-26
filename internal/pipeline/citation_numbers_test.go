@@ -296,3 +296,43 @@ func questionSetTexts(t *testing.T) []string {
 	}
 	return texts
 }
+
+func TestNumbersOfAPartialTable(t *testing.T) {
+	excerpts := numberExcerpts("Article: A17 | Price: 16.50", "Article: A18 | Price: 17", "The lease runs for three years")
+	excerpts[2].Chunk.DocumentID = "lease"
+	excerpts[0].Chunk.TableRows = &domain.TableRows{First: 1, Last: 47, Total: 1137}
+	excerpts[1].Chunk.TableRows = &domain.TableRows{First: 48, Last: 60, Total: 1137}
+	for _, tc := range []struct{ answer, want string }{
+		{"The excerpts show only 60 of the 1137 rows of this file [1].", ""},
+		{"Die Auszüge zeigen nur 60 der 1.137 Zeilen [2].", ""},
+		{"Only 60 of the 1,137 rows are shown, and A17 costs 16.50 [1].", ""},
+		{"Only 60 of the 1137 rows are shown, and A17 costs 60 [1].", "60"},
+		{"The article costs 60 euros [1].", "60"},
+		{"The article costs 1137 euros [1].", "1137"},
+		{"Only 47 of the 1137 rows are shown [1].", "47|1137"},
+		{"Only 60 of the 1137 rows are shown [3].", "60|1137"},
+		{"De las 1137 filas solo se muestran 60 [1].", ""},
+		{"このファイルの1137行のうち60行のみが表示されています [2]。", ""},
+		{"Excerpts 1 and 2 show only 60 of the 1137 rows of their file [1].", ""},
+		{"Excerpts 1 and 3 show only 60 of the 1137 rows of their file [1].", "1|3"},
+		{"The 2 articles cost 5 euros, and only 60 of the 1137 rows are shown [1].", "2|5"},
+	} {
+		_, citations := VerifyCitations(tc.answer, excerpts)
+		require.NotEmpty(t, citations)
+		require.Equal(t, tc.want, strings.Join(citations[0].UnmatchedNumbers, "|"), tc.answer)
+	}
+	// All rows are there, so the prompt gives no numbers.
+	excerpts[1].Chunk.TableRows.Last = 1137
+	_, citations := VerifyCitations("The file has 1137 of 1137 rows [1].", excerpts)
+	require.Equal(t, []string{"1137"}, citations[0].UnmatchedNumbers)
+	// Only cells of a row are missing, so the prompt gives one number.
+	parts := []domain.ScoredChunk{tableExcerpt("prices", 0, 1, 4, 9), tableExcerpt("prices", 1, 5, 5, 9), tableExcerpt("prices", 3, 6, 9, 9)}
+	require.Contains(t, partialTableStatement(parts, nil), "only a part of the 9 rows")
+	_, citations = VerifyCitations("There are 9 pieces for 9 euros [1].", parts)
+	require.Equal(t, []string{"9"}, citations[0].UnmatchedNumbers)
+	// With one file the prompt does not name the excerpts.
+	_, citations = VerifyCitations("Excerpts 1 and 2 show only 60 of the 1137 rows [1].", []domain.ScoredChunk{tableExcerpt("prices", 0, 1, 47, 1137), tableExcerpt("prices", 1, 48, 60, 1137)})
+	require.Equal(t, []string{"2"}, citations[0].UnmatchedNumbers)
+	// A cut excerpt counts its lines, as in the prompt.
+	require.Nil(t, verifyCitationMarkers("Only 48 of the 1137 rows are shown [1].", excerpts, []bool{false, true, false}, nil)[0].UnmatchedNumbers)
+}

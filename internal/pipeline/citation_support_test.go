@@ -752,7 +752,7 @@ func FuzzCitationClaims(f *testing.F) {
 	f.Fuzz(func(t *testing.T, answer string) {
 		chunks := citationEvidence("first", "second")
 		cleaned, cleanup := cleanCitationMarkersForAssessment(answer, len(chunks))
-		jsonCitations, streamCitations := verifyCitationMarkers(cleaned, chunks, nil), VerifyStreamCitations(answer, chunks)
+		jsonCitations, streamCitations := verifyCitationMarkers(cleaned, chunks, nil, nil), VerifyStreamCitations(answer, chunks)
 		jsonClaims, streamClaims := citationClaims(answer, jsonCitations, cleanup), citationClaims(answer, streamCitations, nil)
 		require.Len(t, jsonClaims, len(streamClaims))
 		excerpts := func(claim citedSentence, citations []Citation) []int {
