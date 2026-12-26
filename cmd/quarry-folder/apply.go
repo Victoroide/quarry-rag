@@ -629,16 +629,18 @@ func outcome(planned, actions []action, results map[string]sending, stored []doc
 		}
 		done = append(done, act)
 	}
-	// A failed document, or a table that is stored as plain text, still needs its file. So it does
-	// not show that the service took this upload.
-	taken := map[string]bool{}
+	byID := map[string]document{}
 	for _, d := range stored {
-		taken[d.ID] = d.Status != statusFailed && !d.asText
+		byID[d.ID] = d
 	}
 	for _, result := range results {
+		d, listed := byID[result.action.DocumentID]
+		// A failed document, or a table that is stored as plain text, still needs its file. So it does
+		// not show that the service took this upload.
+		needsFile := d.Status == statusFailed || d.asText
 		switch {
 		case left[result.action.Path]:
-		case result.err != nil && !taken[result.action.DocumentID]:
+		case result.err != nil && (!listed || needsFile):
 			// The file is gone or no longer differs from what is stored, but this upload failed.
 			act := result.action
 			act.Kind, act.From, act.Error = actionError, "", result.err.Error()
