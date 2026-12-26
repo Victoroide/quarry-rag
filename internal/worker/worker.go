@@ -255,6 +255,7 @@ type Worker struct {
 	started, stopped bool
 	claims           claimLog
 	outages          outageLog
+	keptChecked      atomic.Int64 // when tidyEmbeddings last looked, in nanoseconds
 	// Text detection is the next step of a scan. Embedding and then storage, which is the vector store with
 	// PostgreSQL, are those of every other document.
 	detection, embedding, storage service
@@ -387,6 +388,7 @@ func (w *Worker) loop(ctx context.Context) {
 				return
 			default:
 			}
+			w.tidyEmbeddings(ctx)
 			job, claimed, seat, err := w.claimNext(ctx)
 			if err != nil {
 				w.claims.failed(ctx, err)
@@ -548,6 +550,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	ctx, stop := context.WithTimeout(leaseCtx, w.opts.JobTimeout)
 	defer stop()
 	ic := pipeline.NewIngestContext(job.Document.ID, job.Document.Content, job.Document.Metadata)
+	ic.Incarnation = job.Incarnation
 	ic.FileName = job.Document.FileName
 	ic.FileType = job.Document.FileType
 	ic.S3Key = job.Document.S3Key
@@ -592,6 +595,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	// A busy recognition server is there, but it did not try the scan.
 	busy := w.places != nil && needed == &w.detection && errors.Is(err, domain.ErrUpstreamThrottled) && ctx.Err() == nil
 	waits := (away || busy) && job.Age+time.Since(claimed) < w.opts.OutageLimit
+	embeddings := w.settleEmbeddings(ic, err)
 	if held.over() {
 		// Without an error the attempt was completed before its lease ended.
 		if err != nil {
@@ -665,6 +669,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 			message = domain.ErrPDFOCRExpired.Error()
 		}
 		failErr := w.store.FailJob(stateCtx, job, message)
+		w.forgetEmbeddings(job.Incarnation)
 		w.recordOutcome(stateCtx, job, "failed", failErr, cause)
 		if failErr == nil {
 			w.logAttemptEnd(stateCtx, job, slog.LevelError, "ingestion failed", cause)
@@ -703,7 +708,7 @@ func (w *Worker) processClaimed(parent context.Context, job domain.Job, claimed 
 	saveErr := save(stateCtx, job, delay, cause.Error())
 	w.recordOutcome(stateCtx, job, outcome, saveErr, cause)
 	if saveErr == nil {
-		attrs := []any{"delay_ms", delay.Milliseconds()}
+		attrs := append([]any{"delay_ms", delay.Milliseconds()}, embeddings...)
 		if wait > 0 {
 			attrs = append(attrs, "provider_wait_ms", wait.Milliseconds())
 		}
