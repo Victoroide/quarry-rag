@@ -204,13 +204,10 @@ func TestChunksKeepCellsAndScriptsApart(t *testing.T) {
 	const input = "# Plans\n\n<table>\n<tr><td>Basic</td><td>10</td><td>20 EUR</td></tr>\n" +
 		"<tr><td>Pro</td><td></td><td>90 EUR<sup>1</sup></td></tr>\n</table>\n\n10<sup>6</sup> units\nper year"
 	const want = "# Plans\n\nBasic 10 20 EUR\n\nPro | 90 EUR^1\n\n10^6 units per year"
-	chunks, err := NewChunker(512, 64).ChunkForEmbeddingWithLineBoundaries(t.Context(), domain.DocumentID("cells"), input, nil)
+	chunks, err := NewChunker(512, 64).ChunkForEmbedding(t.Context(), domain.DocumentID("cells"), input, nil)
 	require.NoError(t, err)
 	require.Len(t, chunks, 1)
 	assert.Equal(t, want, chunks[0].Text)
-	lineBreak := strings.Index(want, " per year")
-	assert.Contains(t, chunks[0].SourceLineBoundaries, domain.SourceLineBoundary{Offset: lineBreak, Kind: domain.SourceLineBreak})
-	assert.True(t, domain.ValidateSourceLineBoundaries(chunks[0].Text, chunks[0].SourceLineBoundaries))
 }
 
 // A tag in the text makes stripHTML run, and the blank line ends its paragraph.

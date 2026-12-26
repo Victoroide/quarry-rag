@@ -27,9 +27,8 @@ var ErrNoChunks = errors.New("no chunks produced")
 
 // ChunkStage splits a raw document into chunks using the sliding window chunker.
 type ChunkStage struct {
-	chunker                      *chunker.Chunker
-	profile                      *embeddinginput.Profile
-	preserveSourceLineBoundaries bool
+	chunker *chunker.Chunker
+	profile *embeddinginput.Profile
 }
 
 // NewChunkStage creates a ChunkStage.
@@ -47,12 +46,6 @@ func NewChunkStageWithEmbeddingProfile(c *chunker.Chunker, p *embeddinginput.Pro
 // chunks reaches all of them.
 func NewConfiguredChunkStage(cfg *config.Config) *ChunkStage {
 	return NewChunkStageWithEmbeddingProfile(chunker.NewChunker(cfg.ChunkTokenSize, cfg.ChunkOverlap), cfg.EmbeddingInputProfile)
-}
-
-// WithSourceLineBoundaries enables capture of retained source separators.
-func (s *ChunkStage) WithSourceLineBoundaries(enabled bool) *ChunkStage {
-	s.preserveSourceLineBoundaries = enabled
-	return s
 }
 
 // ID returns the stage identifier.
@@ -79,16 +72,10 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 		ic.Chunks, err = chunks.ChunkTable(ctx, ic.DocumentID, ic.RawText, s.profile)
 	case workbook:
 		ic.Chunks, err = chunks.ChunkSheets(ctx, ic.DocumentID, ic.RawText, s.profile)
-	case slides && s.preserveSourceLineBoundaries:
-		ic.Chunks, err = chunks.ChunkSlidesWithLineBoundaries(ctx, ic.DocumentID, ic.RawText, s.profile)
 	case slides:
 		ic.Chunks, err = chunks.ChunkSlides(ctx, ic.DocumentID, ic.RawText, s.profile)
-	case len(ic.LayoutSections) > 0 && s.preserveSourceLineBoundaries:
-		ic.Chunks, err = chunks.ChunkLayoutWithLineBoundaries(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
 	case len(ic.LayoutSections) > 0:
 		ic.Chunks, err = chunks.ChunkLayout(ctx, ic.DocumentID, ic.LayoutSections, s.profile)
-	case s.preserveSourceLineBoundaries:
-		ic.Chunks, err = chunks.ChunkForEmbeddingWithLineBoundaries(ctx, ic.DocumentID, ic.RawText, s.profile)
 	default:
 		ic.Chunks, err = chunks.ChunkForEmbedding(ctx, ic.DocumentID, ic.RawText, s.profile)
 	}

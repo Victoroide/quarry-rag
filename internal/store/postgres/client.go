@@ -286,24 +286,8 @@ func (c *Client) InsertChunks(ctx context.Context, chunks []domain.Chunk) error 
 
 func upsertChunk(ctx context.Context, tx pgx.Tx, ch domain.Chunk) error {
 	const update = ` ON CONFLICT (id) DO UPDATE SET text=EXCLUDED.text, token_count=EXCLUDED.token_count, chunk_index=EXCLUDED.chunk_index`
-	args := []any{string(ch.ID), string(ch.DocumentID), ch.Index, ch.Text, ch.TokenCount}
-	marks := encodeSourceLineBoundaries(ch.Text, ch.SourceLineBoundaries)
-	if marks == nil {
-		_, err := tx.Exec(ctx, `INSERT INTO chunks (id, document_id, chunk_index, text, token_count)
-			VALUES ($1, $2, $3, $4, $5)`+update, args...)
-		return err
-	}
-	var stored bool
-	err := tx.QueryRow(ctx, `INSERT INTO chunks (id, document_id, chunk_index, text, token_count, source_line_boundaries)
-		VALUES ($1, $2, $3, $4, $5, $6)`+update+`, source_line_boundaries=EXCLUDED.source_line_boundaries
-		RETURNING source_line_boundaries IS NOT NULL`, append(args, marks)...).Scan(&stored)
-	if err != nil || stored {
-		return err
-	}
-	// A body replacement can legitimately have the same offsets. The trigger
-	// clears identical offsets on replacement, so restore them while holding
-	// the row lock acquired by the upsert.
-	_, err = tx.Exec(ctx, `UPDATE chunks SET source_line_boundaries=$2 WHERE id=$1`, string(ch.ID), marks)
+	_, err := tx.Exec(ctx, `INSERT INTO chunks (id, document_id, chunk_index, text, token_count)
+		VALUES ($1, $2, $3, $4, $5)`+update, string(ch.ID), string(ch.DocumentID), ch.Index, ch.Text, ch.TokenCount)
 	return err
 }
 

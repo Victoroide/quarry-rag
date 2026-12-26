@@ -1113,7 +1113,6 @@ func trimChunksForSynthesis(ctx context.Context, in []domain.ScoredChunk, budget
 	usable := make([]domain.ScoredChunk, 0, len(in))
 	for _, sc := range in {
 		sc.Chunk.Text = sanitizeExcerpt(sc.Chunk.Text)
-		sc.Chunk.SourceLineBoundaries = nil
 		if strings.TrimSpace(sc.Chunk.Text) != "" {
 			usable = append(usable, sc)
 		}

@@ -208,7 +208,7 @@ func (t *tableCut) columnsFor(tokens int) ([]string, error) {
 // startOf returns the start of a name that is too long, or nothing if there is no room for it.
 func (t *tableCut) startOf(name string, tokens int) (string, error) {
 	for ; tokens >= 2; tokens /= 2 {
-		chunks, _, err := (&Chunker{chunkSize: tokens}).chunkNormalized(t.ctx, "", name, nil, "", nil)
+		chunks, _, err := (&Chunker{chunkSize: tokens}).chunkNormalized(t.ctx, "", name, nil, "")
 		if err != nil {
 			return "", err
 		}
@@ -384,7 +384,7 @@ func (t *tableCut) cutCell(columns []string, row numberedRow, first, cell int, r
 func (t *tableCut) pieces(text string, tokens, bytes, chars int) ([]string, error) {
 	for ; tokens >= 2; tokens /= 2 {
 		cutter := &Chunker{chunkSize: tokens, overlap: min(t.chunker.overlap, tokens/2)}
-		chunks, _, err := cutter.chunkNormalized(t.ctx, "", text, nil, "", nil)
+		chunks, _, err := cutter.chunkNormalized(t.ctx, "", text, nil, "")
 		if err != nil {
 			return nil, err
 		}

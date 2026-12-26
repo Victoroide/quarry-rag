@@ -21,18 +21,9 @@ const (
 // ChunkSlides cuts the stored text of a presentation between its slides and records the
 // slides of each chunk as its pages. Only a slide that does not fit into one chunk is cut.
 func (c *Chunker) ChunkSlides(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
-	return c.chunkSlides(ctx, docID, text, profile, false)
-}
-
-// ChunkSlidesWithLineBoundaries also records retained source separators.
-func (c *Chunker) ChunkSlidesWithLineBoundaries(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
-	return c.chunkSlides(ctx, docID, text, profile, true)
-}
-
-func (c *Chunker) chunkSlides(ctx context.Context, docID domain.DocumentID, text string, profile *embeddinginput.Profile, capture bool) ([]domain.Chunk, error) {
 	var chunks []domain.Chunk
 	add := func(slides []domain.LayoutSection) error {
-		cut, err := c.chunkSections(ctx, docID, slides, profile, slideChunkVersion+strconv.Itoa(len(chunks))+"\x00", capture)
+		cut, err := c.chunkSections(ctx, docID, slides, profile, slideChunkVersion+strconv.Itoa(len(chunks))+"\x00")
 		if err != nil {
 			return err
 		}
@@ -78,7 +69,7 @@ func (c *Chunker) slideGroups(ctx context.Context, slides []domain.LayoutSection
 	var groups [][]domain.LayoutSection
 	var size tokenEstimate
 	for i, slide := range slides {
-		cleaned, _, err := normalizeSource(ctx, readMarkup(slide.Text, true), false)
+		cleaned, err := normalizeSource(ctx, readMarkup(slide.Text, true))
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +92,7 @@ func (c *Chunker) slideGroups(ctx context.Context, slides []domain.LayoutSection
 func AttachSlidePages(ctx context.Context, chunks []domain.Chunk, text string) error {
 	var slides []domain.LayoutSection
 	for _, slide := range domain.SlideSections(text) {
-		cleaned, _, err := normalizeSource(ctx, readMarkup(slide.Text, true), false)
+		cleaned, err := normalizeSource(ctx, readMarkup(slide.Text, true))
 		if err != nil {
 			return err
 		}

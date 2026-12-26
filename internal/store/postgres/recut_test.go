@@ -695,13 +695,9 @@ func TestLoadStoredDocument(t *testing.T) {
 	require.True(t, doc.SameCut(recutChunks(ctx, id, recutText, 12)))
 	require.False(t, doc.SameCut(recutChunks(ctx, id, recutText, 40)))
 
-	marked, err := chunker.NewChunker(12, 0).ChunkForEmbeddingWithLineBoundaries(ctx, id, recutText, nil)
-	require.NoError(t, err)
-	require.False(t, doc.SameCut(marked), "stored chunks without line boundaries get them")
 	grantExec(t, c, `UPDATE chunks SET source_line_boundaries='{}' WHERE document_id=$1`, string(id))
 	doc = loadStored(ctx, t, c, id)
-	require.True(t, doc.SameCut(marked))
-	require.True(t, doc.SameCut(recutChunks(ctx, id, recutText, 12)), "a cut that records no boundaries does not remove them")
+	require.True(t, doc.SameCut(recutChunks(ctx, id, recutText, 12)), "stored line boundaries do not make a cut differ")
 
 	positions := []int{0, len(doc.Chunks) - 1}
 	vectors, err := c.StoredVectors(ctx, id, positions)

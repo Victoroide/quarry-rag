@@ -164,12 +164,7 @@ Each chunk carries a `kind` and `quality` label returned without filtering or ra
 
 #### Source line boundaries
 
-With `PRESERVE_SOURCE_LINE_BOUNDARIES` enabled, PostgreSQL stores an optional sidecar of zero-based UTF-8 byte offsets into the canonical chunk body. Each entry marks a space from a source line break or the first newline of a retained paragraph separator (trimmed and dehyphenated separators are omitted). HTML and layout joins reflect the extracted stream; PDF and OCR supply breaks only when extraction retains them.
-
-The sidecar shares the chunk's publication and deletion lifetime across vector backends and generations. `null` means unknown and an empty array means no retained separators. Older writers in a mixed rollout publish unknown boundaries; disabling capture stops new capture and lookup while keeping existing sidecars if re-enabled; historical rows stay unknown until fresh publication.
-
-Retrieval looks up sidecars in the current evidence scope: for selected chunks under `ranked`, or once before selection for the first 100 candidates under `diverse` (applied to original bodies). The optional lookup uses a small share of the synthesis budget and is skipped when little time remains; on timeout or unavailable rows, boundaries stay unknown and the query continues within its deadline.
-
+Earlier releases could store an optional sidecar of line boundaries for each chunk in `chunks.source_line_boundaries`. This release neither writes nor reads it, and new chunks leave it empty. A stored value stays until the chunks of its document are written again, when the document is processed again or cut by [`make recut`](development.md#new-cut-of-stored-documents-scriptsrecut). The column stays so that an older release can run again.
 
 ---
 

@@ -234,20 +234,14 @@ func TestMixedPDFWorkerCheckpointsBeforePipeline(t *testing.T) {
 			job.PDF = &domain.PDFExtraction{Profile: domain.MixedPDFProfile, Coverage: tc.coverage, Pages: domain.PDFPages{{Number: 1, Evidence: domain.PDFImage}, {Number: 2, Evidence: domain.PDFBlank}}}
 			calls, stages := 0, 0
 			chunk := chunker.NewChunker(64, 8)
-			capture := pipeline.NewChunkStage(chunk).WithSourceLineBoundaries(true)
-			wk := New(s, []pipeline.Stage{capture, ocrStage{func(ic *pipeline.IngestContext) error {
+			wk := New(s, []pipeline.Stage{pipeline.NewChunkStage(chunk), ocrStage{func(ic *pipeline.IngestContext) error {
 				stages++
 				require.Len(t, ic.Chunks, 1)
 				if tc.coverage == domain.PDFPending {
 					require.NotNil(t, s.saved)
 					require.Equal(t, s.saved.Text, ic.RawText)
-					require.Equal(t, []domain.SourceLineBoundary{{Offset: 10, Kind: domain.SourceLineBreak}}, ic.Chunks[0].SourceLineBoundaries)
-				} else {
-					require.Equal(t, []domain.SourceLineBoundary{}, ic.Chunks[0].SourceLineBoundaries)
 				}
-				plain := ic.Chunks[0]
-				plain.SourceLineBoundaries = nil
-				require.Equal(t, []domain.Chunk{plain}, chunk.Chunk(ic.DocumentID, ic.RawText))
+				require.Equal(t, []domain.Chunk{ic.Chunks[0]}, chunk.Chunk(ic.DocumentID, ic.RawText))
 				return nil
 			}}}, nil, Options{OCR: pdfTestDetector(func(_ context.Context, key, profile string, count int) (ocr.PageResults, error) {
 				calls++
@@ -300,12 +294,10 @@ func TestLayoutPDFWorkerUsesAnalyzePagesOnlyAndCarriesSections(t *testing.T) {
 	calls := 0
 	var gotSections []domain.LayoutSection
 	var gotText string
-	capture := pipeline.NewChunkStage(chunker.NewChunker(64, 8)).WithSourceLineBoundaries(true)
-	wk := New(s, []pipeline.Stage{capture, ocrStage{func(ic *pipeline.IngestContext) error {
+	wk := New(s, []pipeline.Stage{pipeline.NewChunkStage(chunker.NewChunker(64, 8)), ocrStage{func(ic *pipeline.IngestContext) error {
 		gotSections = ic.LayoutSections
 		gotText = ic.RawText
 		require.Len(t, ic.Chunks, 1)
-		require.Equal(t, []domain.SourceLineBoundary{}, ic.Chunks[0].SourceLineBoundaries)
 		require.Equal(t, []string{"p1-t1"}, ic.Chunks[0].Metadata["table_ids"])
 		require.Equal(t, []string{"p1-t1-r1"}, ic.Chunks[0].Metadata["row_ids"])
 		return nil

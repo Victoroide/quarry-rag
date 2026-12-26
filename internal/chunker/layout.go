@@ -19,33 +19,22 @@ type layoutSectionSpan struct {
 	rowID   string
 }
 
-func buildLayoutSectionSpans(ctx context.Context, sections []domain.LayoutSection, capture bool) (string, []layoutSectionSpan, []domain.SourceLineBoundary, error) {
+func buildLayoutSectionSpans(ctx context.Context, sections []domain.LayoutSection) (string, []layoutSectionSpan, error) {
 	var joined strings.Builder
-	var marks []domain.SourceLineBoundary
-	if capture {
-		marks = []domain.SourceLineBoundary{}
-	}
 	sectionSpans := make([]layoutSectionSpan, 0, len(sections))
 	for _, sec := range sections {
-		cleaned, sectionMarks, err := normalizeSource(ctx, readMarkup(sec.Text, true), capture)
+		cleaned, err := normalizeSource(ctx, readMarkup(sec.Text, true))
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, err
 		}
 		if cleaned == "" {
 			continue
 		}
 		if joined.Len() > 0 {
-			if capture {
-				marks = append(marks, domain.SourceLineBoundary{Offset: joined.Len(), Kind: domain.SourceParagraphBreak})
-			}
 			joined.WriteString("\n\n")
 		}
 		start := joined.Len()
 		joined.WriteString(cleaned)
-		for _, mark := range sectionMarks {
-			mark.Offset += start
-			marks = append(marks, mark)
-		}
 		sectionSpans = append(sectionSpans, layoutSectionSpan{
 			start:   start,
 			end:     joined.Len(),
@@ -54,32 +43,27 @@ func buildLayoutSectionSpans(ctx context.Context, sections []domain.LayoutSectio
 			rowID:   sec.RowID,
 		})
 	}
-	return joined.String(), sectionSpans, marks, ctx.Err()
+	return joined.String(), sectionSpans, ctx.Err()
 }
 
 // ChunkLayout splits ordered layout sections into chunks and records the
 // document-scoped page, table, and logical row provenance covered by each chunk.
 func (c *Chunker) ChunkLayout(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
-	return c.chunkSections(ctx, docID, sections, profile, layoutChunkVersion, false)
+	return c.chunkSections(ctx, docID, sections, profile, layoutChunkVersion)
 }
 
-// ChunkLayoutWithLineBoundaries also records retained source separators.
-func (c *Chunker) ChunkLayoutWithLineBoundaries(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile) ([]domain.Chunk, error) {
-	return c.chunkSections(ctx, docID, sections, profile, layoutChunkVersion, true)
-}
-
-func (c *Chunker) chunkSections(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile, version string, capture bool) ([]domain.Chunk, error) {
+func (c *Chunker) chunkSections(ctx context.Context, docID domain.DocumentID, sections []domain.LayoutSection, profile *embeddinginput.Profile, version string) ([]domain.Chunk, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	joined, sectionSpans, marks, err := buildLayoutSectionSpans(ctx, sections, capture)
+	joined, sectionSpans, err := buildLayoutSectionSpans(ctx, sections)
 	if err != nil {
 		return nil, err
 	}
 	if joined == "" {
 		return nil, nil
 	}
-	chunks, spans, err := c.chunkNormalized(ctx, docID, joined, profile, version, marks)
+	chunks, spans, err := c.chunkNormalized(ctx, docID, joined, profile, version)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +80,7 @@ func AttachLayoutProvenanceToChunks(ctx context.Context, chunks []domain.Chunk, 
 	if len(chunks) == 0 || len(sections) == 0 {
 		return ctx.Err()
 	}
-	joined, sectionSpans, _, err := buildLayoutSectionSpans(ctx, sections, false)
+	joined, sectionSpans, err := buildLayoutSectionSpans(ctx, sections)
 	if err != nil || joined == "" {
 		return err
 	}

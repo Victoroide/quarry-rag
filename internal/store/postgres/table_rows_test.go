@@ -168,7 +168,6 @@ func TestTableRowsFollowAHostedExchange(t *testing.T) {
 					total = new(len(cut.chunks))
 					for i := range cut.chunks {
 						cut.chunks[i].TableRows = &domain.TableRows{First: i + 1, Last: i + 1}
-						cut.chunks[i].SourceLineBoundaries = nil // A table has none.
 					}
 				}
 				published, err := c.PublishHostedExchange(ctx, cut.exchange, cut.chunks, domain.IndexObservation{})

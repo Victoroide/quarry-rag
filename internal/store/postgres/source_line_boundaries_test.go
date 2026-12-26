@@ -2,8 +2,6 @@ package postgres
 
 import (
 	"context"
-	"math"
-	"slices"
 	"testing"
 	"time"
 
@@ -14,65 +12,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDecodeSourceLineBoundaries(t *testing.T) {
-	const body = "é a\n\nb"
-	valid := []domain.SourceLineBoundary{{Offset: 2, Kind: domain.SourceLineBreak}, {Offset: 4, Kind: domain.SourceParagraphBreak}}
-	arr := func(offsets ...int32) pgtype.Array[pgtype.Int4] {
-		v := pgtype.Array[pgtype.Int4]{Valid: true}
-		length := len(offsets)
-		if length > math.MaxInt32 {
-			t.Fatal("fixture array dimension exceeds int32")
-			return v
-		}
-		if length > 0 {
-			v.Dims = []pgtype.ArrayDimension{{Length: int32(length), LowerBound: 1}}
-		}
-		for _, off := range offsets {
-			v.Elements = append(v.Elements, pgtype.Int4{Int32: off, Valid: true})
-		}
-		return v
-	}
-	require.Nil(t, decodeSourceLineBoundaries(body, pgtype.Array[pgtype.Int4]{}))
-	require.Equal(t, []domain.SourceLineBoundary{}, decodeSourceLineBoundaries(body, arr()))
-	require.Equal(t, valid, decodeSourceLineBoundaries(body, arr(2, -4)))
-	require.Equal(t, []int32{2, -4}, encodeSourceLineBoundaries(body, valid))
-	require.Equal(t, []int32{}, encodeSourceLineBoundaries(body, []domain.SourceLineBoundary{}))
-	require.Nil(t, encodeSourceLineBoundaries(body, []domain.SourceLineBoundary{{Offset: -1, Kind: domain.SourceLineBreak}}))
-	wrongLower := arr(2)
-	wrongLower.Dims[0].LowerBound = 0
-	wrongDim := arr(2)
-	wrongDim.Dims = append(wrongDim.Dims, wrongDim.Dims[0])
-	wrongCardinality := arr(2)
-	wrongCardinality.Dims[0].Length = 2
-	nullElement := arr(2)
-	nullElement.Elements[0].Valid = false
-	for _, bad := range []pgtype.Array[pgtype.Int4]{
-		wrongLower, wrongDim, wrongCardinality, nullElement, arr(0), arr(math.MinInt32), arr(2, 2), arr(-4, 2), arr(-2), arr(4), arr(1), arr(99), arr(-5), arr(2, -4, -5), arr(2, 2, 2, 2, 2, 2, 2, 2),
-	} {
-		require.Nil(t, decodeSourceLineBoundaries(body, bad), "%+v", bad)
-	}
-	for _, tc := range []struct {
-		text   string
-		offset int32
-	}{
-		{"a\n\n\n", -1}, {"a \u2001", 1}, {"\t a", 1},
-	} {
-		require.Nil(t, decodeSourceLineBoundaries(tc.text, arr(tc.offset)), "%q", tc.text)
-		require.Equal(t, []domain.SourceLineBoundary{}, decodeSourceLineBoundaries(tc.text, arr()))
-	}
-}
-
-func TestCompleteJobSourceLineBoundaries(t *testing.T) {
+// Chunks are written without line boundaries. A chunk that is written again in place keeps the
+// boundaries of an earlier release while its text stays, and a replaced text clears them.
+func TestChunkWritesLeaveStoredLineBoundaries(t *testing.T) {
 	c, _ := vectorDatabase(t)
 	ctx := t.Context()
 	jobsAccept(t, c, "Synthetic source line boundary completion.")
 	job, err := c.ClaimJob(ctx, "boundaries", time.Minute, 3)
 	require.NoError(t, err)
 	require.NotNil(t, job)
-	marked := []domain.SourceLineBoundary{{Offset: 2, Kind: domain.SourceLineBreak}, {Offset: 4, Kind: domain.SourceParagraphBreak}}
+	marked := []int32{2, 4}
 	chunks := make([]domain.Chunk, 3)
-	for i, sidecar := range [][]domain.SourceLineBoundary{nil, {}, marked} {
-		chunks[i] = domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: job.Document.ID, Index: i, Text: "é a\n\nb", Embedding: []float32{1, 0, 0}, SourceLineBoundaries: sidecar}
+	for i := range chunks {
+		chunks[i] = domain.Chunk{ID: domain.ChunkID(uuid.NewString()), DocumentID: job.Document.ID, Index: i, Text: "é a\n\nb", Embedding: []float32{1, 0, 0}}
 	}
 	// A later vector failure rolls back the earlier chunk inserts.
 	chunks[2].Embedding = []float32{1, 0}
@@ -86,37 +38,28 @@ func TestCompleteJobSourceLineBoundaries(t *testing.T) {
 	ok, err = c.CompleteJob(ctx, *job, chunks, domain.IndexObservation{})
 	require.NoError(t, err)
 	require.True(t, ok)
-	check := func(ch domain.Chunk, want []domain.SourceLineBoundary) {
+	check := func(ch domain.Chunk, want []int32) {
 		t.Helper()
-		var stored pgtype.Array[pgtype.Int4]
+		var stored []int32
 		require.NoError(t, c.Pool.QueryRow(ctx, `SELECT source_line_boundaries FROM chunks WHERE id=$1`, ch.ID).Scan(&stored))
-		require.Equal(t, want, decodeSourceLineBoundaries(ch.Text, stored))
+		require.Equal(t, want, stored)
 	}
 	for _, ch := range chunks {
-		check(ch, ch.SourceLineBoundaries)
+		check(ch, nil)
 	}
-	stale := slices.Clone(chunks)
-	stale[2].SourceLineBoundaries = []domain.SourceLineBoundary{}
-	ok, err = c.CompleteJob(ctx, *job, stale, domain.IndexObservation{})
+	_, err = c.Pool.Exec(ctx, `UPDATE chunks SET source_line_boundaries=$2 WHERE id=$1`, chunks[2].ID, marked)
+	require.NoError(t, err)
+	ok, err = c.CompleteJob(ctx, *job, chunks, domain.IndexObservation{})
 	require.NoError(t, err)
 	require.False(t, ok)
 	check(chunks[2], marked)
 	serving, _ := publishedServingClient(t, c)
-	// A pre-upgrade upsert preserves same-body provenance and clears stale
-	// coordinates when its replacement text has the same separator bytes.
 	ch := chunks[2]
-	ch.SourceLineBoundaries = nil
 	require.NoError(t, serving.InsertChunks(ctx, []domain.Chunk{ch}))
 	check(ch, marked)
 	ch.Text = "è z\n\nc"
 	require.NoError(t, serving.InsertChunks(ctx, []domain.Chunk{ch}))
 	check(ch, nil)
-	ch.SourceLineBoundaries = marked
-	require.NoError(t, serving.InsertChunks(ctx, []domain.Chunk{ch}))
-	check(ch, marked)
-	ch.Text = "ê x\n\ny"
-	require.NoError(t, serving.InsertChunks(ctx, []domain.Chunk{ch}))
-	check(ch, marked)
 	_, err = c.Pool.Exec(ctx, `DELETE FROM documents WHERE id=$1`, job.Document.ID)
 	require.NoError(t, err)
 	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT count(*) FROM chunks WHERE document_id=$1`, job.Document.ID).Scan(&count))
@@ -232,7 +175,7 @@ func TestSourceLineBoundaryMigrationKeepsLegacyReadersAndRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	require.NoError(t, c.Pool.QueryRow(ctx, `SELECT source_line_boundaries FROM chunks WHERE id=$1`, chunk.ID).Scan(&raw))
-	require.Nil(t, decodeSourceLineBoundaries(chunk.Text, raw))
+	require.False(t, raw.Valid)
 	_, err = c.Pool.Exec(ctx, `UPDATE chunks SET source_line_boundaries=array_fill(1, ARRAY[100]) WHERE id=$1`, chunk.ID)
 	requireSQLState(t, err, "23514")
 	_, err = c.Pool.Exec(ctx, `INSERT INTO chunks (id,document_id,chunk_index,text,token_count,source_line_boundaries)
