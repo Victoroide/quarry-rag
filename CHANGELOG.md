@@ -4,6 +4,26 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-26
+
+### Added
+
+- `quarry-folder` can leave files and folders out: the settings field `leave_out` takes up to 100 patterns. A name without `/` fits at every level, a path with `/` fits from the top, and `a/**` leaves out what is in `a`. A folder that fits is not entered. `plan` and `apply` list what is left out and name patterns that fit nothing. A malformed pattern ends the command with 2. Documents of left-out files are deleted only within `--delete-up-to`.
+- `server check` asks every server that the settings name one small question and prints one line for each: database with its schema and vector index, embedding, chat, rerank, Tika, bucket, stored vectors, words and failed documents. It reads the settings as the service does, changes nothing and ends with `1` if a line says `FAILED`. Each question has the time limit of its setting, and no line shows a key, a password, an address or a text.
+
+### Removed
+
+- `scripts/validate` and `make validate` are removed. `server check` asks the servers of a new setup, and `scripts/simulate` still sends documents and questions through a running service. An argument that the server does not know, such as `server serve`, now ends it with status `2` and a list. Before, it was ignored and the service started.
+
+### Fixed
+
+- With a small context window, the log now also says when an answer had no room beside the shorter prompt. Ollama then drops the beginning of the prompt, with the instructions. Before, the warning that the window is too small hid this for good. With a value for `SYNTHESIS_CONTEXT_TOKENS` the loss [cannot be noticed](docs/deployment.md#how-the-service-learns-the-window).
+- An answer that Bedrock ends because the context window is full is made once more with 2,400 excerpt tokens while `SYNTHESIS_CONTEXT_TOKENS` is empty. A stream keeps its text, and the next queries mostly use the shorter prompt for an hour.
+- An answer that arrived in the last second of `SYNTHESIS_TIMEOUT` no longer fails with `timeout` because the service then asks Ollama for its window.
+- A right answer is no longer `verified: false` only because it writes `1,234,567` or `March 1, 2024` where the excerpt has `1234567` or `2024-03-01`, as text from workbooks does. `overlap` counts [both forms](docs/api.md#citations-and-code-preservation) of a number with groups of three digits, and of a day with one meaning, as the same. A citation with `unmatched_numbers` keeps the values that it had.
+- The [word search](docs/configuration.md#word-search) finds the number or day of a workbook when the question writes it as the sheet shows it: `1,234,567` for the stored `1234567`, `16.50` for `16.5`, and `March 1, 2024` or `01.03.2024` for `2024-03-01`. A day with two readings, such as `01/03/2024`, is searched as written. Stored words stay as they are, so nothing has to be built again.
+- A caller that leaves while an answer is streamed is always logged as `query canceled by the caller` with the level `INFO`. In a rare moment the line was `query processing failed` with the level `ERROR`.
+
 ## [0.19.1] - 2026-12-26
 
 ### Fixed
