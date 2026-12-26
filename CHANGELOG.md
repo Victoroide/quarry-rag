@@ -4,6 +4,13 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-26
+
+### Changed
+
+- A CSV or TSV table may become up to 25,000 chunks. Above that its ingestion fails, and the reason names the limit. Before, the limit was 10,000 with `EMBEDDING_INPUT_PROFILE`, and there was none without it. At a `CHUNK_TOKEN_SIZE` of 128 or less, a table near the text limit can exceed it: divide the file or raise the setting. Stored tables keep their chunks, also with `make recut`.
+- The log keeps at most 1,024 bytes of an extraction error, its start and its end. So does a trace with content capture.
+
 ## [0.16.2] - 2026-12-26
 
 ### Fixed
