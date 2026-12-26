@@ -28,6 +28,9 @@ const (
 	// maxChanges is the number of requests for the metadata of one document. It
 	// is enough to remove as many fields as the metadata of a document can hold.
 	maxChanges = 200
+	// maxRefusals is the number of uploads in a row that may find no room in the queue before
+	// the program waits. It is small, because a full queue refuses every file that is left.
+	maxRefusals = 20
 )
 
 // errEndsRun marks an error that every further request would meet too.
@@ -45,6 +48,22 @@ const endedEarly = "not done, because the run ended early"
 
 // errNoWaiting marks a refusal that lasts until somebody changes the service.
 var errNoWaiting = errors.New("waiting does not help")
+
+// noRoom is the refusal of an upload because the queue of the service has no room for it. A scan can
+// get it while the service takes every other file, so the file goes behind the others; see inTurns.
+type noRoom struct{ refusal *client.APIError }
+
+func (e *noRoom) Error() string { return e.refusal.Error() }
+func (e *noRoom) Unwrap() error { return e.refusal }
+
+// forUpload marks the answer to an upload that has no room, and passes every other answer on.
+func forUpload(err error) error {
+	var refused *client.APIError
+	if errors.As(err, &refused) && refused.StatusCode == http.StatusServiceUnavailable && refused.Code == "queue" {
+		return &noRoom{refused}
+	}
+	return err
+}
 
 // errNoChanges is the answer of a service that cannot change metadata.
 var errNoChanges = errors.New("the service cannot change metadata; it needs version 0.9.0")
@@ -170,26 +189,43 @@ func sends(kind actionKind) bool {
 	return kind == actionUpload || kind == actionReplace || kind == actionMove || kind == actionRetry
 }
 
-// uploadAll sends the files one after the other. An error about one file is
-// kept with it; only an error that ends the run is returned.
+// uploadAll sends the files in the order of their paths; a file without room in the
+// queue goes behind the others (see inTurns). An error about one file is kept with
+// it; only an error that ends the run is returned.
 func (a *applier) uploadAll(ctx context.Context, folder contents, actions []action) (map[string]sending, error) {
 	results := map[string]sending{}
+	var due []action
 	for _, act := range actions {
-		if !sends(act.Kind) {
-			continue
+		if sends(act.Kind) {
+			due = append(due, act)
 		}
+	}
+	err := inTurns(ctx, &a.caller, due, func(act action) error {
 		m, err := a.upload(ctx, folder, act)
 		if errors.Is(err, errNotSent) {
-			return results, interruption(ctx)
+			return errNotSent
+		}
+		ended := false
+		if earlier := results[act.Path].err; err != nil && ctx.Err() != nil && errors.As(earlier, new(*noRoom)) {
+			// The run ended during a request. The reason that matters is the refusal before it.
+			err, ended = fmt.Errorf("no answer before the end of the run: %w", earlier), true
 		}
 		act.DocumentID, act.Error = "", ""
 		if m.Path != "" {
 			act.DocumentID = a.idOf(m)
 		}
 		results[act.Path] = sending{act, m, err}
-		if errors.Is(err, errEndsRun) {
-			return results, err
+		if errors.Is(err, errEndsRun) || !ended && errors.As(err, new(*noRoom)) {
+			return err
 		}
+		return nil
+	}, func(act action, err error) {
+		result := results[act.Path]
+		result.err = err
+		results[act.Path] = result
+	})
+	if errors.Is(err, errEndsRun) {
+		return results, err
 	}
 	return results, interruption(ctx)
 }
@@ -237,7 +273,7 @@ func (a *applier) upload(ctx context.Context, folder contents, act action) (mark
 			attempt := file
 			attempt.Reader = bytes.NewReader(data)
 			_, uploadErr := a.api.IngestFile(ctx, attempt)
-			return uploadErr
+			return forUpload(uploadErr)
 		})
 		// The ID can stay reserved by a deletion, or hold the text of older extraction rules.
 		if statusOf(err) != http.StatusConflict {
@@ -622,7 +658,7 @@ func (c *caller) repeat(ctx context.Context, call func() error) error {
 		var refused *client.APIError
 		wait := time.Second << silences
 		switch {
-		case errors.Is(err, errNoWaiting):
+		case errors.Is(err, errNoWaiting), errors.As(err, new(*noRoom)):
 			return err
 		case errors.As(err, &refused) && refused.StatusCode == http.StatusServiceUnavailable && slices.Contains([]string{"busy", "queue", "storage", "unavailable"}, refused.Code):
 			silences, wait = 0, max(refused.RetryAfter, time.Second)
@@ -648,6 +684,85 @@ func (c *caller) repeat(ctx context.Context, call func() error) error {
 			return fmt.Errorf("no answer before the end of the run: %w", err)
 		}
 	}
+}
+
+// turns decides when to wait for room in the queue. The answer does not say whether only scans
+// have no room or the whole queue is full, and the service reads each file before it refuses it.
+type turns struct {
+	*caller
+	// refused counts the refusals in a row, and delay is the longest wait that they asked for.
+	refused int
+	delay   time.Duration
+	said    string
+}
+
+func (t *turns) taken() { t.refused, t.delay = 0, 0 }
+
+// refuse counts a refusal. It waits, as long as the service asks, when all items that are
+// left were refused in a row, or maxRefusals of them.
+func (t *turns) refuse(ctx context.Context, full *noRoom, left int) error {
+	t.refused++
+	t.delay = max(t.delay, full.refusal.RetryAfter)
+	if t.refused < min(left, maxRefusals) {
+		return nil
+	}
+	if text := full.Error(); text != t.said {
+		t.said = text
+		t.say("trying again: %s", text)
+	}
+	delay := max(t.delay, time.Second)
+	t.taken()
+	return t.pause(ctx, delay)
+}
+
+// inTurns calls send for each item in order. An item that the service has no room for is not
+// repeated at once: the others come first, and the refused ones follow in the same order; see
+// turns for the waiting. send keeps the result of an item. It returns noRoom to put the item
+// behind the others, and nil when the item is done, also with an error that only concerns the
+// item. Any other error ends the run, and inTurns returns it. At that end, and at the end of the
+// context, keep is called with the last refusal for each item that was refused and is not done.
+func inTurns[T any](ctx context.Context, c *caller, items []T, send func(T) error, keep func(T, error)) error {
+	type entry struct {
+		item    T
+		refusal error
+	}
+	left := make([]entry, len(items))
+	for i, item := range items {
+		left[i].item = item
+	}
+	end := func(rest []entry, err error) error {
+		for _, e := range rest {
+			if e.refusal != nil {
+				keep(e.item, fmt.Errorf("no answer before the end of the run: %w", e.refusal))
+			}
+		}
+		return err
+	}
+	waiting := turns{caller: c}
+	for len(left) > 0 && ctx.Err() == nil {
+		var next []entry
+		for i, e := range left {
+			err := send(e.item)
+			var full *noRoom
+			switch {
+			case err == nil:
+				waiting.taken()
+			case errors.As(err, &full):
+				next = append(next, entry{e.item, err})
+				if waiting.refuse(ctx, full, len(next)+len(left)-i-1) != nil {
+					return end(append(next, left[i+1:]...), nil)
+				}
+			default:
+				if !errors.Is(err, errEndsRun) {
+					// The run ended before or during this request, so the refusal before it counts.
+					next = append(next, e)
+				}
+				return end(append(next, left[i+1:]...), err)
+			}
+		}
+		left = next
+	}
+	return end(left, nil)
 }
 
 func endsRun(err error) bool {
