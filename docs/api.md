@@ -443,6 +443,13 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 
 **Totals are not reliable.** A search returns some rows of a table, not all. Do not trust an answer that adds up, counts or compares over a whole table; use a spreadsheet or a database for that. Each chunk names its rows in `table_rows`, for example `{"first": 41, "last": 80, "total": 300}`, so a program can tell that rows are missing. It cannot tell that all are there: the numbers describe the stored chunk, and the `text` of an answer is [often shorter](#scored-chunks).
 
+**The answer says that rows are missing.** While the model sees only a part of a table, the prompt ends with the numbers, such as `The excerpts show only 47 of the 137 rows of this file.`, and asks the model to begin its answer with a sentence that says so.
+
+- A total behind that sentence covers only the rows shown, and a model can leave the sentence out. In a test with 100 questions about totals, averages, counts and largest values, 1 answer of a small model gave a number without the sentence, instead of 78 before this change of the prompt. In 9 of 250 answers the model also repeated the request for the sentence. So the advice above stays.
+- The sentence can also stand in front of an answer about a single value.
+- If the sentence has a marker, its citation mostly has `verified: false`, because the numbers come from the prompt and not from the excerpt.
+- A table that is shown whole, or that was stored without row numbers, brings no such sentence.
+
 **Turn on the word search** ([`KEYWORD_SEARCH=on`](configuration.md#word-search)) if you store tables. In a test with 330 questions that named a row and a column, the right row was among the first five chunks for 72 to 73 percent instead of 32 to 43 percent. The questions named the key of the row and the column as written in the file. A question that automatic routing sends to one document is searched there only; see the [limits of the word search](configuration.md#word-search).
 
 - **Separator**: A first line such as `sep=;` names it. Otherwise a `.tsv` file has tabs, and in a `.csv` file it is the comma, semicolon, tab or vertical bar that gives the first 50 records the same number of cells, at least two. A file with none of these characters has one column.
@@ -724,7 +731,7 @@ Each `citations` entry contains:
 A wrong number changes one word of many, so a sentence with a wrong dose or amount can still have `verified: true`. `unmatched_numbers` lists such numbers and does not change `verified` or `overlap`. The field is present only when it lists at least one number, and it lists at most 32.
 
 - **Which numbers belong to a marker:** those between it and the previous marker of the sentence. Adjacent markers and the numbers of one list marker share them, and a number is listed only when none of these excerpts contains it. When adjacent markers repeat an excerpt, only its first citation has the list.
-- **Which text is searched:** the excerpt as the model received it. A number after the cut of a `truncated` excerpt is not contained.
+- **Which text is searched:** the excerpt as the model received it. A number after the cut of a `truncated` excerpt is not contained. The two numbers of a sentence such as `47 of the 137 rows` are not listed, in either order, if the prompt gave them for a [table](#csv-and-tsv-files) of a cited excerpt. The same holds for the excerpt numbers in front of them if the prompt named these. Alone, each of them is a number like any other.
 - **Same number:** `1,250`, `1.250` and `1250`; `4.70` and `4.7`; `5%` and `5 percent`; `2024-05-03` and `May 3, 2024`; `14:30` and `2:30 pm`; `10⁶` and `1,000,000`; a phone number with other spacing.
 - **Number words:** English and Spanish cardinal numbers of the excerpt from two on, and zero, count as digits: `seven years` contains 7, `treinta y cinco días` 35, `four point five` 4.5, `two and a half` 2.5, and `two million` both `2,000,000` and `2 million`. All words of a number belong together, so `seven hundred` contains neither 7 nor 100. Number words of the answer are not compared.
 - **Words that do not count:** `one`, `un` and `una` alone, which are mostly articles or pronouns, ordinals (`third`, `twenty-first`), fractions (`two thirds`), `dozen`, `half a million` and `a couple`.

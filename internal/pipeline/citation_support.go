@@ -514,7 +514,7 @@ func (s *SynthesisStage) finalizeCitations(ctx context.Context, qc *QueryContext
 	} else {
 		literal = code
 	}
-	qc.Citations = verifyCitationMarkers(qc.FinalAnswer, qc.Excerpts, literal)
+	qc.Citations = verifyCitationMarkers(qc.FinalAnswer, qc.Excerpts, qc.Truncated, literal)
 	if s.citationVerifier == nil {
 		return nil
 	}
