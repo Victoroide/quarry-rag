@@ -25,8 +25,11 @@ func WrapExtract(inner func(context.Context, extractor.FileType, []byte) (string
 // extractionError names the kind of a failed extraction. The text of a parser
 // error can quote the document, so only content capture lets it onto a span.
 func extractionError(ctx context.Context, err error) error {
-	if err == nil || ContentCapture(ctx) || RedactIdentifiers(ctx) {
+	if err == nil || RedactIdentifiers(ctx) {
 		return err
+	}
+	if ContentCapture(ctx) {
+		return ShortError(err)
 	}
 	for _, kind := range []error{
 		extractor.ErrTypeMismatch, extractor.ErrUnsupportedType, extractor.ErrNoText, extractor.ErrContentTooLarge,
@@ -39,4 +42,18 @@ func extractionError(ctx context.Context, err error) error {
 		}
 	}
 	return extractor.ErrExtractionFailed
+}
+
+// maxErrorBytes bounds the text of a failed extraction in the log and on a span.
+const maxErrorBytes = 1 << 10
+
+// ShortError keeps the start of a longer error, which names the format, and its end, which names the cause.
+func ShortError(err error) error {
+	text := err.Error()
+	if len(text) <= maxErrorBytes {
+		return err
+	}
+	const end = maxErrorBytes / 4
+	start := strings.ToValidUTF8(text[:maxErrorBytes-end-len(" … ")], "")
+	return errors.New(start + " … " + strings.ToValidUTF8(text[len(text)-end:], ""))
 }

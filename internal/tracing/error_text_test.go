@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/llm"
@@ -135,6 +137,27 @@ func TestSpanNamesTheKindOfAFailedExtraction(t *testing.T) {
 		}
 	}
 	require.NoError(t, extractionError(t.Context(), nil))
+}
+
+func TestSpanShortensTheErrorOfAnExtraction(t *testing.T) {
+	recorder := recordSpans(t)
+	long := errors.New("extractor: pdf: " + strings.Repeat("detail ", 300) + "cause")
+	_, err := WrapExtract(func(context.Context, extractor.FileType, []byte) (string, error) { return "", long })(WithContentCapture(t.Context(), true), extractor.FileTypePDF, nil)
+	require.Equal(t, long, err)
+	span := recorder.Ended()[0]
+	require.Equal(t, ShortError(long).Error(), span.Status().Description)
+	require.Less(t, len(spanText(span)), 3*maxErrorBytes)
+}
+
+func TestShortErrorKeepsBothEnds(t *testing.T) {
+	short := errors.New(strings.Repeat("a", maxErrorBytes))
+	require.Equal(t, short, ShortError(short))
+	for shift := range 3 {
+		got := ShortError(errors.New("start" + strings.Repeat("a", shift) + strings.Repeat("世", 400) + "end")).Error()
+		require.LessOrEqual(t, len(got), maxErrorBytes)
+		require.True(t, utf8.ValidString(got) && !strings.ContainsRune(got, utf8.RuneError), got)
+		require.True(t, strings.HasPrefix(got, "start") && strings.Contains(got, "世 … 世") && strings.HasSuffix(got, "end"), got)
+	}
 }
 
 func TestSpanErrorOmitsEveryProviderMessage(t *testing.T) {
