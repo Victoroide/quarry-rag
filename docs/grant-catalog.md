@@ -653,14 +653,14 @@ Migration `029_authz_corpus_mode.sql` records corpus authorization mode in `gran
 
 Serving replicas compare their configured mode with `grant_catalog_corpus_authz_mode()` and fail readiness and admissions on mismatch. Readiness reuses a passed check for `HEALTH_CACHE_TTL` and a failed one for at most 1 second; data routes and writer preflight read the marker independently. Acceptance, claim, and publication transactions hold a shared lock on the marker until completion, while cutover takes an exclusive lock so admitted transactions finish first. Later writes from mismatched replicas fail with `ErrAuthzModeMismatch`.
 
-Follow the [grants cutover deployment sequence](deployment.md#grants-cutover) before previewing or activating grants. Migration 038 requires checkpointed deletion to be active for both operations, including replays. Run as the [operator login](#database-roles):
+Follow the [grants cutover deployment sequence](deployment.md#grants-cutover) before previewing or activating grants. Migration 038 requires checkpointed deletion to be active for both operations, including replays. The switch hides every document that is not [assigned and verified](#assign-historical-documents), and no command takes it back. Run as the [operator login](#database-roles):
 
 ```sh
 go run ./scripts/grant-catalog -activate-grants -dry-run
 go run ./scripts/grant-catalog -activate-grants
 ```
 
-The read-only preview can run while a writer holds the marker lock. Activation locks the catalog, advances `grant_catalog_policy_revision`, and records a `corpus_cutover` row in `grant_catalog_security_audit` in one transaction; failure leaves mode, revision, and audit unchanged. On a 5-second lock timeout or uncertain result, inspect the marker and drain blocked writers before retrying; replays report `already_active: true`. Unverified historical documents remain quarantined and invisible in grants mode until reconciled via [Assign historical documents](#assign-historical-documents).
+The read-only preview can run while a writer holds the marker lock. Activation locks the catalog, advances `grant_catalog_policy_revision`, and records a `corpus_cutover` row in `grant_catalog_security_audit` in one transaction; failure leaves mode, revision, and audit unchanged. On a 5-second lock timeout or uncertain result, inspect the marker and drain blocked writers before retrying; replays report `already_active: true`.
 
 ### Recovery and retention
 
