@@ -91,7 +91,7 @@ func writeExtractionError(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		level = slog.LevelError
 	}
-	slog.Log(r.Context(), level, "extract uploaded text", "error", tracing.ErrorForTelemetry(r.Context(), err))
+	slog.Log(r.Context(), level, "extract uploaded text", "error", tracing.ShortError(tracing.ErrorForTelemetry(r.Context(), err)))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(struct {

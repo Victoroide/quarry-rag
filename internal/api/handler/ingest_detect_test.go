@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 	"github.com/Victoroide/quarry-rag/internal/extractor"
+	"github.com/Victoroide/quarry-rag/internal/testutil"
 )
 
 func detectionUpload(t *testing.T, filename string, data []byte) *http.Request {
@@ -113,6 +115,23 @@ func TestTextUploadsWithoutKnownExtension(t *testing.T) {
 		if rec.Code != 202 || store.accepted.Document.Content != "Text upload contents" {
 			t.Fatalf("status=%d body=%s document=%+v", rec.Code, rec.Body, store.accepted.Document)
 		}
+	}
+}
+
+func TestExtractionErrorInTheLog(t *testing.T) {
+	var logs bytes.Buffer
+	testutil.SetDefaultLogger(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+	rec := httptest.NewRecorder()
+	IngestHandler(nil, nil, nil, 20<<20, WithExtractor(func(context.Context, extractor.FileType, []byte) (string, error) {
+		return "", errors.New("extractor: pdf: " + strings.Repeat("detail ", 300) + "cause")
+	}))(rec, detectionUpload(t, "report.pdf", []byte("%PDF-1.4\n")))
+	detectionError(t, rec, http.StatusUnprocessableEntity, "unparseable")
+	var line struct{ Error string }
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(line.Error); n < 1000 || n > 1024 || !strings.HasPrefix(line.Error, "extractor: pdf: detail") || !strings.HasSuffix(line.Error, " cause") {
+		t.Errorf("the log has %d bytes: %q", n, line.Error)
 	}
 }
 
