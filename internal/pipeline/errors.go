@@ -20,6 +20,8 @@ func emptySynthesis(result *llm.Response, limit int) error {
 			return fmt.Errorf("%w: the model server stopped after %d output tokens, before the limit of %d, as with a full context window", ErrSynthesisEmpty, result.Usage.OutputTokens, limit)
 		}
 		return fmt.Errorf("%w: the model stopped at the limit of %d output tokens", ErrSynthesisEmpty, limit)
+	case llm.StopContextExceeded:
+		return fmt.Errorf("%w: the context window of the model was full", ErrSynthesisEmpty)
 	case llm.StopRefused:
 		return fmt.Errorf("%w: the model refused to answer", ErrSynthesisEmpty)
 	case llm.StopFiltered:
