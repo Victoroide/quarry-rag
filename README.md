@@ -10,6 +10,107 @@
 
 Quarry (`quarry-rag`) is a domain-agnostic retrieval-augmented generation (RAG) microservice written in Go. It provides HTTP endpoints for backend applications and distributed services to ingest textual documents (raw JSON or multipart files), generate vector embeddings, persist document metadata, and answer natural-language queries grounded in the indexed corpus.
 
+## Quick Start
+
+This starts Quarry with PostgreSQL and a model server of its own on one machine, so documents and questions stay there. It needs no Git, no Go and no build. Linux and macOS with bash or zsh are covered. Windows is not: inside WSL 2 the Linux steps may work, but nobody tried them.
+
+You need:
+
+- Docker with the Compose plugin: `docker compose version` must print a version, and your user must be allowed to run `docker`.
+- `curl`, 6 GB of free memory, 15 GB of free disk and port 8081 free. On Linux the first start downloads about 6.5 GB: the Ollama image (3.5 GB, 8.6 GB on the disk) and two models (3.0 GB). On macOS it is only the models.
+
+### Get the files
+
+An empty directory is enough. The image holds the Compose file that fits its version, so name a version and not `latest`, which moves with each release.
+
+```sh
+mkdir quarry && cd quarry
+image=ghcr.io/victoroide/quarry-rag:0.20.0
+docker run --rm --entrypoint cat "$image" /usr/share/quarry-rag/docker-compose.local.yml > docker-compose.local.yml
+```
+
+This downloads the image (36 MB) and prints nothing. After an error the file is empty: the version does not exist or is too old to hold the file.
+
+### Write the settings
+
+**Warning:** This replaces `.env.local` and the database password in it. The stack has the same name in every directory, so an earlier one on this computer, also from a checkout, left a database with the old password. `docker volume ls -q -f name=quarry-local` prints nothing if there was none. Otherwise [delete the old stack](docs/deployment.md#stop-and-clean-up) and its documents first.
+
+Stay in the same terminal. The commands write a random database password and service token, the image and the models into `.env.local`, which only you can read. They print no secret and leave none in the history of the shell:
+
+```sh
+hex() { head -c "$1" /dev/urandom | od -An -vtx1 | tr -d ' \n'; }
+(umask 077; rm -f .env.local; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$(hex 24)" "$(hex 32)" > .env.local)
+printf 'QUARRY_IMAGE=%s\nQUARRY_FAKE_MODE=false\n' "${image:?is empty, name it again}" >> .env.local
+printf 'QUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' >> .env.local
+export QUARRY_SERVICE_TOKEN="$(sed -n 's/^QUARRY_SERVICE_TOKEN=//p' .env.local)"
+```
+
+The last line sets the token for the `curl` commands. Run it before the start, because an exported value wins over `.env.local`.
+
+### Start on Linux
+
+The models run in a container, on the processor. The first line shortens the prompts, because reading the default of 4,000 excerpt tokens can take longer than the time limit of an answer without a graphics processor. The second starts the stack and waits until it is healthy:
+
+```sh
+printf 'QUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n' >> .env.local
+docker compose -f docker-compose.local.yml --env-file .env.local --profile models up -d --wait
+```
+
+Compose prints each download, then one line for each container that ends with `Healthy`. The first start took 1 to 2 minutes on a hosted runner with a fast network (the images 34 to 46 seconds, the models 14 to 36, the start about 10), and a later start takes about 10 seconds. The models stay loaded, which takes about 5.4 GB of memory until you stop the stack.
+
+### Start on macOS
+
+A container on macOS cannot use the graphics processor, so Ollama runs on the host. Install Ollama 0.40.25 or later and quit its app if it runs. In a second terminal, start it with the window that the service needs, and leave it running:
+
+```sh
+OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_KEEP_ALIVE=-1 ollama serve
+```
+
+In the first terminal, download the models and start the stack. Docker Desktop lets the stack reach Ollama on the host through its default address:
+
+```sh
+ollama pull qwen3-embedding:0.6b
+ollama pull qwen3:4b-instruct
+docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
+```
+
+On a Mac with an Intel processor Ollama uses no graphics processor. Run `printf 'QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n' >> .env.local` before the start there, for the reason given for Linux.
+
+### Check the setup
+
+The service answers `/readyz` even when a model address is wrong, so ask every server one question. Each line says `ok`, `warning`, `FAILED` or `off`, and the command ends with `1` if one says `FAILED`:
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local exec app /app/server check
+```
+
+A healthy stack has no `FAILED` line. [Check the Setup](docs/deployment.md#check-the-setup) explains each line.
+
+### Send a document and ask
+
+The document stays `processing` while the service reads it; repeat the second command until `status` is `completed`. A working setup answers with a marker such as `[1]`, the chunk in `scored_chunks` and an entry in `citations`. On a runner with 4 processors the first answer came 22 seconds after the start returned, and a second one 6 to 11 seconds after that:
+
+```sh
+curl -X POST localhost:8081/ingest -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" -H "Content-Type: application/json" -d '{"content": "The storage engine distributes records across replicated partitions for fault tolerance.", "doc_type": "technical_spec"}'
+curl -s localhost:8081/documents -H "X-Service-Token: $QUARRY_SERVICE_TOKEN"
+curl -X POST localhost:8081/query -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" -H "Content-Type: application/json" -d '{"query": "How does the storage engine achieve fault tolerance?", "mode": "auto", "include_citations": true}'
+```
+
+### If something fails
+
+- `up --wait` ends with `unhealthy` or `dependency failed to start`: run the same command with `logs app ollama-pull` in place of `up -d --wait` and read its end. Run the start command again after a failed download; a finished model is kept. [Troubleshooting](docs/deployment.md#troubleshooting) lists the causes.
+- The line `chat` says `FAILED` with `does not know the model`: the model is not downloaded; see the same list.
+- `port is already allocated` or `address already in use`: another container or program holds port 8081. Stop it, or add `QUARRY_SERVER_PORT=8082` to `.env.local` and use that port in the `curl` commands.
+- `Cannot connect to the Docker daemon`: start Docker first. `permission denied` with the Docker socket: your user may not run `docker`.
+- `logs app` shows `SQLSTATE 28P01`: the database is older than the password in `.env.local`. Run the Compose command with `down -v`, which deletes its documents, and start again.
+- `curl` gets 401: the terminal holds another token. Run the `export` line of [Write the settings](#write-the-settings) again, then the start command.
+
+### Later
+
+After a restart of the computer the stack starts with Docker; on macOS also run `ollama serve` again as above. In a new terminal, go to the directory `quarry` and run the `export` line again before you use `curl`.
+
+To stop the stack and keep the documents, run the start command with `down` in place of `up -d --wait`. With `down -v` it deletes every document and the models ([Stop and clean up](docs/deployment.md#stop-and-clean-up)). To upgrade, follow [Upgrade the local stack](docs/deployment.md#upgrade-the-local-stack); do not repeat the steps above, which make a new password. To try the API without a model server, see [Start in offline mode](docs/development.md#start-in-offline-mode).
+
 ## Features
 
 - **Durable document ingestion**: Accepts text or PDF, DOCX, DOC, PPTX, XLSX, ODT, ODS, CSV, HTML pages, e-mail messages and UTF-8 or UTF-16 plain text uploads into PostgreSQL before responding, with content verification, atomic deduplication, parallel processing, leased retries and restart recovery.
@@ -37,108 +138,15 @@ Quarry (`quarry-rag`) is a domain-agnostic retrieval-augmented generation (RAG) 
 
 ## Installation
 
-- **Container image:** `docker pull ghcr.io/victoroide/quarry-rag:<version>`, where `<version>` is a release number such as `0.20.0`, for `linux/amd64` and `linux/arm64`.
+- **Container image:** `docker pull ghcr.io/victoroide/quarry-rag:<version>`, where `<version>` is a release number such as `0.20.0`, for `linux/amd64` and `linux/arm64`. It also holds the files of the [local stack](#quick-start).
 - **Release archives:** `quarry-server` for Linux and macOS, and `quarry-mcp` and `quarry-folder` for Linux, macOS and Windows, each for `amd64` and `arm64`. [Releases](docs/deployment.md#releases) describes checksum and provenance verification.
 - **MCP server:** install `quarry-mcp` with `go install` or from a release archive; see [MCP Server](docs/mcp.md#build-and-install).
 - **Folder program:** install `quarry-folder` with `go install` or from a release archive; see [Folder Synchronization](docs/folder.md#install).
 - **From source:** `go build -o bin/server ./cmd/server` with the Go version in [go.mod](go.mod).
 
-## Quick Start
-
-### Offline Fake Mode
-
-Follow the offline entry in the [deployment prerequisites](docs/deployment.md#required-external-services). See [offline mode internals](docs/development.md#offline-fake-mode-internals) for the local components.
-
-1. Start a local PostgreSQL instance:
-
-```sh
-docker run --detach --name rag-dev-db \
-  --env POSTGRES_DB=rag \
-  --env POSTGRES_USER=rag \
-  --env POSTGRES_PASSWORD=rag \
-  --publish 127.0.0.1:5432:5432 \
-  postgres:16.13-alpine3.23
-```
-
-2. Run the service from the root of the source code:
-
-```sh
-export GO_RAG_FAKE_MODE=true
-export DATABASE_URL="host=127.0.0.1 port=5432 user=rag password=rag dbname=rag sslmode=disable"
-export SERVICE_TOKEN="dev-token"
-export SERVER_HOST=127.0.0.1
-go run ./cmd/server
-```
-
-Without the source code, replace the last line with these two:
-
-```sh
-GOBIN="$PWD" go install github.com/Victoroide/quarry-rag/cmd/server@latest
-./server
-```
-
-3. In another terminal, set the token that the examples below send, and check readiness:
-
-```sh
-export QUARRY_SERVICE_TOKEN=dev-token
-curl localhost:8081/readyz
-```
-
-The response is `{"status":"ready"}`.
-
-### Docker Execution
-
-To run the service with PostgreSQL and pgvector on your machine, create `.env.local` with two generated secrets. Use hexadecimal values because the password becomes part of the database connection address. The `umask` keeps the file readable only by you:
-
-```sh
-(umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
-```
-
-The examples below send the token from `QUARRY_SERVICE_TOKEN` in your shell. A value exported in the shell wins over `.env.local`, so set it from the file before you start the stack:
-
-```sh
-export QUARRY_SERVICE_TOKEN="$(sed -n 's/^QUARRY_SERVICE_TOKEN=//p' .env.local)"
-```
-
-Start the stack and wait until it is ready. The service listens only on `127.0.0.1:8081` and the database publishes no port:
-
-```sh
-docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
-```
-
-Then check the setup. The command asks every server that the settings name one small question and prints one line for each; it ends with `1` if a line says `FAILED`. In offline mode its first line says that answers and search results mean nothing:
-
-```sh
-docker compose -f docker-compose.local.yml --env-file .env.local exec app /app/server check
-```
-
-If the service does not start, replace `exec app /app/server check` with `run --rm app check`. See [Check the Setup](docs/deployment.md#check-the-setup) for what each line asks.
-
-Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect. Every [setting of the service](docs/configuration.md#environment-variables) is read under its name with that prefix, for example `QUARRY_QUERY_TIMEOUT` for `QUERY_TIMEOUT`; see [Local Compose stack](docs/deployment.md#local-compose-stack).
-
-Offline mode is the default. It checks the installation and gives sample answers, but it keeps vectors in memory, so after a restart documents still show as completed while queries find nothing.
-
-To use an OpenAI-compatible model server on the host, first remove the volume with `docker compose -f docker-compose.local.yml --env-file .env.local down -v`. This deletes every document in the stack. Then set `QUARRY_FAKE_MODE=false`, `QUARRY_OPENAI_CHAT_MODEL`, `QUARRY_OPENAI_EMBEDDING_MODEL` and `QUARRY_EMBEDDING_DIMENSIONS` in `.env.local`, and optionally `QUARRY_OPENAI_BASE_URL` and `QUARRY_OPENAI_API_KEY`. Both model names are required when offline mode is off.
-
-If the service does not become healthy, or you change the database password later, see [Local Compose stack](docs/deployment.md#local-compose-stack).
-
-For a complete setup with chat and embeddings on this machine, see [Local Model Server](docs/deployment.md#local-model-server). On Linux the stack can start the model server too, and `QUARRY_IMAGE` runs a published image without compiling; see [Run a published image](docs/deployment.md#run-a-published-image).
-
-To run only the application container against an existing database and external services, copy `.env.example` to `.env`, set the required variables from the [deployment prerequisite matrix](docs/deployment.md#required-external-services) and a [service token](docs/configuration.md#environment-variables), and run `docker compose up --build -d`. The container publishes the port that `SERVER_PORT` names, 8081 when it is empty. For a file that a setting names, such as a routing profile, see [Files that Settings Name](docs/deployment.md#files-that-settings-name).
-
 ## Usage
 
-### Ingest a Document
-
-```sh
-curl -X POST localhost:8081/ingest \
-  -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "content": "The storage engine distributes records across replicated partitions for fault tolerance.",
-    "doc_type": "technical_spec"
-  }'
-```
+The examples send the token of the Quick Start in `QUARRY_SERVICE_TOKEN`. [Send a document and ask](#send-a-document-and-ask) ingests a text and asks about it.
 
 ### Ingest a File or a Folder
 
@@ -167,15 +175,7 @@ Ingestion is asynchronous: query after `status` changes from `processing` to `co
 
 ### Query the Corpus
 
-```sh
-curl -X POST localhost:8081/query \
-  -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "query": "How does the storage engine achieve fault tolerance?",
-    "mode": "auto"
-  }'
-```
+The question of the Quick Start sets `mode` to `auto`, which lets the service choose the search, and `include_citations` for the sources.
 
 In offline mode the vectors are a hash of the text, so the order of the results means nothing unless the query repeats a passage exactly. Relevant results need a model server.
 

@@ -3,6 +3,8 @@ name: Local stack
 on:
   pull_request:
     paths:
+      - Dockerfile
+      - README.md
       - docker-compose.local.yml
       - docker-compose.tika.json
       - docker-compose.tika.yml
@@ -30,16 +32,17 @@ jobs:
           persist-credentials: false
           # The merge commit and its first parent, the base branch.
           fetch-depth: 2
-      # The guide changes with every release. The check runs only when one of its
-      # commands changed, or one of the other files.
+      # The README and the guide change with every release. The check runs only when one
+      # of their commands changed, or one of the other files.
       - name: Compare the commands of the guide
         id: commands
         run: |
           run=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git show HEAD^1:docs/deployment.md > "$RUNNER_TEMP/base-guide.md"
-            if git diff --quiet HEAD^1 HEAD -- docker-compose.local.yml .github/scripts/local-stack-check.sh .github/workflows/local-stack.yml &&
-              [ "$(.github/scripts/local-stack-check.sh --commands "$RUNNER_TEMP/base-guide.md")" = "$(.github/scripts/local-stack-check.sh --commands)" ]; then
+            git show HEAD^1:README.md > "$RUNNER_TEMP/base-readme.md"
+            if git diff --quiet HEAD^1 HEAD -- Dockerfile docker-compose.local.yml .github/scripts/local-stack-check.sh .github/workflows/local-stack.yml &&
+              [ "$(.github/scripts/local-stack-check.sh --commands "$RUNNER_TEMP/base-guide.md" "$RUNNER_TEMP/base-readme.md")" = "$(.github/scripts/local-stack-check.sh --commands)" ]; then
               run=false
               echo 'No command of the check changed, nothing to run.' >> "$GITHUB_STEP_SUMMARY"
             fi
