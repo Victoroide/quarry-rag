@@ -140,7 +140,7 @@ Boolean settings in this table and under [Tracing](#tracing) accept `1`, `true`,
 | `SHUTDOWN_DRAIN_DELAY` | `5s` | Duration, 0s to 60s. Delay after readiness starts returning draining, before HTTP shutdown; a second termination signal skips the rest. |
 | `SOURCE_UPLOAD_JOURNAL` | `false` | Boolean; `true` requires `S3_BUCKET`. Records original-file ownership in PostgreSQL before S3 write. See [Storage](#storage-vectors-and-visibility). |
 | `SYNTHESIS_CONTEXT_POLICY` | `"ranked"` | `"ranked"` or `"diverse"`. Controls how retrieved candidates fill `SYNTHESIS_CONTEXT_TOKENS`. See [Providers](#providers-embeddings-and-synthesis). |
-| `SYNTHESIS_CONTEXT_TOKENS` | `2400` | Integer, 256 to 100000. Estimated tokens of all excerpts in a prompt, without instructions, question and markers. See [Excerpt Tokens](#excerpt-tokens). |
+| `SYNTHESIS_CONTEXT_TOKENS` | `4000` | Integer, 256 to 100000. Estimated tokens of all excerpts in a prompt, without instructions, question and markers. See [Excerpt Tokens](#excerpt-tokens). |
 | `SYNTHESIS_INPUT_PROFILE` | `""` | `""` or `"strict"`. Enables [strict synthesis budgets](#strict-synthesis-budgets); incompatible with `GO_RAG_FAKE_MODE=true`. |
 | `SYNTHESIS_MAX_OUTPUT_TOKENS` | `1024` | Integer, 1024 to 128000. Output token limit per answer, including reasoning tokens; see [synthesis output limit](deployment.md#synthesis-output-limit). |
 | `SYNTHESIS_MODEL` | `"fallback"` | `"primary"`, `"fallback"` or `"hybrid"`. Bedrock synthesis routing policy; not used with `LLM_PROVIDER=openai` outside offline mode. See [Providers](#providers-embeddings-and-synthesis). |
@@ -216,23 +216,27 @@ Every other setting is checked whether or not its feature is on.
 
 ### Excerpt Tokens
 
-`SYNTHESIS_CONTEXT_TOKENS` limits how much of the found passages the model reads. Try 4,000 when answers miss facts that stand in a returned chunk without an `excerpt`: that chunk was found, but did not fit.
+`SYNTHESIS_CONTEXT_TOKENS` limits how much of the found passages the model reads. A returned chunk without an `excerpt` was found, but did not fit.
 
-| Measured | 2,400 (default) | 4,000 |
+| Measured | 2,400 | 4,000 (default) |
 |---|---:|---:|
-| Right answers, needed passage only in the larger prompt (11% of the questions) | 15 of 120 | 94 of 120 |
-| Right answers, needed passage in both prompts (54%) | 174 of 200 | 167 of 200 |
-| Right answers, needed passage in neither prompt (34%) | 5 of 80 | 5 of 80 |
-| Right answers about encyclopedia articles | 139 of 200 | 138 of 200 |
-| Input tokens, median and highest | 3,100 and 4,400 | 5,000 and 6,650 |
-| Seconds for an answer, median and 95th percentile | 5.9 and 9.0 | 8.8 and 12.8 |
+| Right answers, needed passage only in the larger prompt (10% of the questions) | 11 of 129 | 107 of 129 |
+| Right answers, needed passage in both prompts (58%) | 255 of 300 | 250 of 300 |
+| Right answers, needed passage in neither prompt (32%) | 17 of 300 | 16 of 300 |
+| Right answers about encyclopedia articles | 321 of 400 | 320 of 400 |
+| Input tokens, median and highest | 3,080 and 4,233 | 4,940 and 6,604 |
+| Seconds for an answer, median and 95th percentile | 5 and 9 | 8 and 12 |
 | Context window that the model needs | 4,096, with little to spare | 8,192 |
 
-The first three rows are questions about annual reports. Weighted by their shares, right answers rose from 51 to 56 percent and wrong ones from 14 to 16; the others said that the information is missing. All values come from one small local model, `qwen3:4b-instruct` with Ollama on one computer, so other models and documents can give other results. Whether 4,000 is the better default is not decided: the program that graded the answers was wrong too often, in about 13 percent.
+The first three rows are questions about annual reports. Weighted by their shares, right answers rose from 52 to 58 percent and wrong ones fell from 16 to 14; the others said that the information is missing. Two readers judged every answer without knowing its limit. All values come from one small local model, `qwen3:4b-instruct` with Ollama on one computer, so other models and documents can give other results.
 
-- **Window:** With 4,000, 94 percent of the longer prompts did not fit in 4,096 tokens, the window that Ollama takes on many computers. Such a query fails with `model_rejected`, so [raise the window](deployment.md#context-length) first. [Strict budgets](#strict-synthesis-budgets) shorten the prompt instead, but support only the models listed there.
-- **Cost:** An answer reads about 1,900 more input tokens. [Evidence-only queries](api.md#evidence-only-queries) return the larger excerpts too, so the model that receives them also reads more.
-- **Slow servers:** A server needs about 150 input tokens per second to read the longest of these prompts within `SYNTHESIS_TIMEOUT` (45 seconds).
+- **Small windows:** 86 percent of the prompts with 4,000 did not fit in 4,096 tokens, the window that Ollama takes on many computers. While the setting is empty and the model refuses a prompt as too long, the query is tried once more with 2,400. This needs a server whose refusal [the service recognizes](deployment.md#openai-compatible-providers). With another one, raise the window or set 2,400.
+- **Memory of a refusal:** The service then uses 2,400 for this model for an hour before it tries 4,000 again, and logs `the model refused a prompt as too long` once. A restart ends the hour. A single refusal after ten accepted prompts is taken as an exception and not remembered.
+- **A value that you set** is never changed or tried again. `SYNTHESIS_CONTEXT_TOKENS=2400` gives the behavior before 0.17.0. With 4,000 or more, a model with a small window fails with `model_rejected`, so [raise the window](deployment.md#context-length) first.
+- **Streams:** The [`context` event](api.md#streamed-query-answers) comes before the model starts. Only while the setting is empty and the model has not yet taken ten long prompts in a row, it waits for the first text of the answer. The count starts again after a refusal and a restart.
+- **Servers that cut:** Some servers shorten a long prompt without an error, and the service cannot see it. See [how to notice it](deployment.md#prompts-that-a-server-cuts).
+- **Cost:** An answer reads about 1,900 more input tokens than with 2,400. [Evidence-only queries](api.md#evidence-only-queries) return the larger excerpts too, so the model that receives them also reads more.
+- **Slow servers:** `SYNTHESIS_TIMEOUT` (45 seconds) covers reading the prompt and writing the answer. Reading alone needs about 150 input tokens per second for the longest of these prompts, and about 95 with 2,400. A timeout is not tried again. Without a graphics processor, start with 2,400.
 
 ### Storage, Vectors and Visibility
 

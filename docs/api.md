@@ -815,7 +815,7 @@ With selected evidence, `scored_chunks` lists only the selected excerpts using t
 
 Before sending JSON or each successful SSE frame, the service rechecks the retrieval and routing candidates, their document categories and requested file names. It recomputes routes that used document previews from the same PostgreSQL snapshot as the release check. A scope change detected before the response starts returns a pipeline error. After streaming starts, the service terminates the stream with an error. Previously delivered evidence remains with the recipient. With no evidence after filtering, both modes use the same localized response above.
 
-The same response-time checks apply to generated answers when [hosted visibility refill](architecture.md#hosted-visibility-refill) is enabled. The service rechecks current evidence before sending it to reranking or generation, including later Bedrock rerank pages and SDK retries. For streamed generation, it checks again after flushing the context frame and before dispatch. A failed check stops the query. A partial hosted search uses the ordinary response fields with the verified chunks it could recover.
+The same response-time checks apply to generated answers when [hosted visibility refill](architecture.md#hosted-visibility-refill) is enabled. The service rechecks current evidence before sending it to reranking or generation, including later Bedrock rerank pages and SDK retries. For streamed generation, it checks again before dispatch, after the context frame if that is sent first. A failed check stops the query. A partial hosted search uses the ordinary response fields with the verified chunks it could recover.
 
 #### Streamed query answers
 
@@ -827,7 +827,7 @@ The first text is sent at once. Text that arrives less than 50 ms after the last
 
 | Event | Payload | When |
 |---|---|---|
-| `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks`, and `filter_matched` with `filter_metadata` | Once, after evidence filtering and excerpt selection |
+| `context` | `mode`, `chunks_used`, `context_chunks`, `scored_chunks`, and `filter_matched` with `filter_metadata` | Once, after evidence filtering and excerpt selection, and at the latest before the first `delta` |
 | `delta` | `{"text":"..."}` | Incremental answer text, one or more pieces from the model; concatenate `text` values in order |
 | `done` | `finish_reason`, `token_usage`, `context_tokens`, `stage_timings_ms`, plus optional fields listed below | Successful completion with timings for the completed stages |
 | `error` | `{"error":"...","message":"..."}` | Failure after the first frame; categories and messages follow the table below, without `Retry-After` |
@@ -835,6 +835,8 @@ The first text is sent at once. Text that arrives less than 50 ms after the last
 Optional fields in `done`: `count_method`, `model_input_tokens`, `early_exit`, `citations` when requested, and `citation_coverage`.
 
 The context event uses the scored chunk fields above, including `excerpt` and `truncated`, to identify the chunks selected for context. Zero context counts are included. With `include_citations`, the `done` event always contains a citation array, including `[]` when no valid references remain. Citation checks run on the complete generated answer. Streaming preserves all text and markers as generated, except for [reasoning that begins the answer](deployment.md#openai-chat-request-parameters); checks omit out-of-range excerpt numbers and report each valid number in a marker once. The lexical check and offset definition above apply. With `preserve_code`, checks also skip bracketed numbers inside code.
+
+While `SYNTHESIS_CONTEXT_TOKENS` is not set, `context` waits for the first text until the model has taken ten long prompts in a row, because a refused prompt is [tried again with fewer excerpts](configuration.md#excerpt-tokens). If the time runs out before that text, the answer is a JSON error. After the ten prompts `context` comes before the model starts. If the model refuses a prompt even then, it reads only the first of the named excerpts, and the last one can be shorter. The numbers do not change, and `context_tokens` and `citations` in `done` belong to the prompt that was answered.
 
 A no-evidence response sends `context`, one localized `delta`, and `done`, with zero context counts and the fields and `Content-Language` header of [no-evidence answers](#allowlists-and-no-evidence-answers).
 
@@ -895,7 +897,7 @@ Exact messages, `Retry-After` headers and additional status details:
 - `500` `pipeline`: Returns `query processing failed`; internal error details are recorded only in server logs. Causes include an unsupported strict input capability, AWS credentials that cannot be obtained (for example because the instance metadata service has no role, or because STS or a container credential endpoint refuses), or another pipeline failure.
 - `502` `embedding_model_limit`: Returns `embedding model rejected the input length`.
 - `502` `model_failed`: Returns `request to the model provider failed` on an error answer such as HTTP 424, 500 or 502, no connection, an unreadable answer, or an answer or response stream that reports an error other than a rate limit or overload, or ends early. If the failure persists, check the provider and its configured address.
-- `502` `model_rejected`: Returns `model provider rejected the synthesis request` or `model provider rejected the embedding request`. Usual causes are a model identifier, request parameter, output limit, credential or permission the provider does not accept. Without an [embedding input profile](configuration.md#embedding-input-profiles), a query that is too long for the embedding model also gets this answer.
+- `502` `model_rejected`: Returns `model provider rejected the synthesis request` or `model provider rejected the embedding request`. Usual causes are a model identifier, request parameter, output limit, credential or permission the provider does not accept, or a prompt that does not fit the [context window](configuration.md#excerpt-tokens). Without an [embedding input profile](configuration.md#embedding-input-profiles), a query that is too long for the embedding model also gets this answer.
 - `502` `synthesis`: Returns `answer synthesis returned no text`, when the model stopped at its output limit, refused, or was filtered (see [Synthesis Output Limit](deployment.md#synthesis-output-limit)) or `synthesis input counting failed` when strict counting failed or exhausted its attempts before confirming a fit.
 - `503` `evidence_changed`: Returns `documents changed during the query`. A document that the query used was replaced, edited, renamed, cut again or removed meanwhile, or one that it only found was replaced or cut again. A stream can have sent text already; discard it. A retry uses the current documents, but constant changes can end each one, so wait longer each time and stop after a few. In grants mode most of these changes answer `403` `forbidden`; see [disclosure checks](grant-catalog.md#disclosure-checks).
 - `503` `overloaded`: Returns `too many concurrent queries`.
