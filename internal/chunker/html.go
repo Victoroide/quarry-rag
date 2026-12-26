@@ -96,8 +96,7 @@ func stripMarkup(s string, extracted bool) string {
 		return s
 	}
 	if page {
-		text := removeHidden(s, page, extracted)
-		return html.UnescapeString(replaceElements(text, readContents(text, true, extracted), nil))
+		return stripPage(s, extracted)
 	}
 	masked := maskCode(s)
 	text := removeHidden(masked, page, extracted)
@@ -110,6 +109,15 @@ func stripMarkup(s string, extracted bool) string {
 		return !strings.Contains(tag, codeLess) && isMarkup(tag, contents.closing)
 	})
 	return unescapeAroundCode(text)
+}
+
+// PageText returns the text of an HTML page. The caller knows that s is one, so s need not
+// declare itself as HTML.
+func PageText(s string) string { return stripPage(s, false) }
+
+func stripPage(s string, extracted bool) string {
+	text := removeHidden(s, true, extracted)
+	return html.UnescapeString(replaceElements(text, readContents(text, true, extracted), nil))
 }
 
 // replaceElements replaces what is seen in another way than as the text of its element,
