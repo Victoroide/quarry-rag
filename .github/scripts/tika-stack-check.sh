@@ -4,7 +4,9 @@
 # It runs the commands of the guide as they stand in docs/deployment.md, reads one
 # scan, and checks what the guide says about the network and the endpoints of Tika.
 # A small program on the machine stands in for the embedding model. The script stops
-# at the first step that fails. Everything it starts is removed at its end.
+# at the first step that fails. Everything it starts is removed at its end. It does not
+# run on a machine that has a local stack already, and never deletes a stack that it did
+# not start.
 #
 # Usage: .github/scripts/tika-stack-check.sh [--commands [GUIDE]]
 #   --commands  print the commands that the check takes from the guide and run nothing
@@ -37,7 +39,15 @@ start_command=${commands[0]}
 version_command=${commands[1]}
 expected_version=$(section prose | grep -o 'Apache Tika [0-9][0-9.]*[0-9]' | head -1)
 
+# The check deletes the stack at its end, and the name of the stack is the same in every
+# directory. So it stops before it does anything when the machine has one already.
+unset COMPOSE_PROJECT_NAME
+earlier=$(docker volume ls -q -f name=quarry-local)
+[ -z "$earlier" ] || { echo "the machine has an earlier stack, and this check would delete it: $earlier" >&2; exit 1; }
+
 env_file=.env.local
+# started is set directly before the first command that can start the stack.
+started=
 [ ! -e "$env_file" ] || { echo "$env_file exists, and this check would replace it" >&2; exit 1; }
 work=$(mktemp -d)
 stack=(docker compose -f docker-compose.local.yml -f docker-compose.tika.yml --env-file "$env_file")
@@ -49,8 +59,8 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ]; then "${stack[@]}" logs --no-color --tail 60 2>&1 || true; fi
-  for server in "${servers[@]}"; do kill "$server" 2>/dev/null || true; done
-  "${stack[@]}" down -v >/dev/null 2>&1 || true
+  for server in ${servers[@]+"${servers[@]}"}; do kill "$server" 2>/dev/null || true; done
+  if [ -n "$started" ]; then "${stack[@]}" down -v >/dev/null 2>&1 || true; fi
   rm -rf "$work" "$env_file"
   exit "$status"
 }
@@ -148,6 +158,7 @@ token=$(openssl rand -hex 32)
 download 'download of the images' "${stack[@]}" pull db tika
 download 'build of the service' "${stack[@]}" build app
 echo "$start_command"
+started=1
 eval "$start_command"
 note 'stack started'
 version() { eval "$version_command" 2>/dev/null; }
