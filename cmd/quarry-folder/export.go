@@ -20,6 +20,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/client"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/Victoroide/quarry-rag/internal/textutil"
 	"github.com/google/uuid"
 )
@@ -342,6 +343,9 @@ func (e *exporter) has(d *client.DocumentIncarnationSummary) bool {
 	if !ok || d.Incarnation == "" || known.Incarnation != d.Incarnation {
 		return false
 	}
+	if known.Kind == kindText && d.FileType != nil && *d.FileType == typeOfWorkbooks && d.FileName != nil && *d.FileName != "" {
+		return false // A program before 0.17.0 copied it as text.
+	}
 	_, err := loadFile(e.root, &known)
 	return err == nil
 }
@@ -352,14 +356,24 @@ func digestOf(data []byte) string {
 }
 
 // fetch returns the original file of a document, or its text if it has none. The text of a table
-// becomes a file again, because an import could not tell it from plain text.
+// or a workbook becomes a file again, because an import could not tell it from plain text.
 func (e *exporter) fetch(ctx context.Context, d *client.DocumentIncarnationSummary) (data []byte, kind string, err error) {
 	if d.S3Key == nil || d.FileName == nil || *d.FileName == "" {
 		data, err = e.text(ctx, d)
-		if err == nil && d.FileType != nil && *d.FileType == typeOfTables && d.FileName != nil && *d.FileName != "" {
-			return domain.TableFile(string(data)), kindFile, nil
+		if err != nil || d.FileType == nil || d.FileName == nil || *d.FileName == "" {
+			return data, kindText, err
 		}
-		return data, kindText, err
+		switch *d.FileType {
+		case typeOfTables:
+			return domain.TableFile(string(data)), kindFile, nil
+		case typeOfWorkbooks:
+			book, reason := extractor.WorkbookFile(ctx, string(data))
+			if reason == nil {
+				return book, kindFile, nil
+			}
+			writeOutcome(e.out, "text", *d.FileName, d.ID, "copied as text and not as a workbook: "+reason.Error())
+		}
+		return data, kindText, ctx.Err()
 	}
 	data, err = e.original(ctx, d.ID)
 	if err != nil && !isGone(err) {

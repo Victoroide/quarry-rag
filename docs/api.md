@@ -461,7 +461,7 @@ The chunks with rows do not name their sheet. If the same key stands in several 
 - **Several tables on a sheet**: An empty row ends a table only if a row of names and a row with a number follow. The next one is called `Prices (2)`. Two tables next to each other become one.
 - **Hidden parts**: Hidden sheets are left out of the text. Hidden rows and columns are read, so delete those that nobody may find before the upload. An original file that the service keeps still has all hidden sheets. The answer to the upload counts all three, for example `"hidden": {"sheets": 1, "rows": 0, "columns": 2}`.
 - **What counts as hidden**: rows and columns that the file marks as hidden, or whose height or width is 0. A value that cannot be seen for another reason, such as its color, is read and not counted.
-- **Values under a wrong name**: No value gets lost, but some layouts are not recognized. Look at the stored text if a sheet has one of them:
+- **Values under a wrong name**: Some layouts are not recognized. Every value stays in the stored text, but one that becomes the name of an otherwise empty column is in no chunk, so no search finds it. Look at the stored text if a sheet has one of them:
   - A list without names gets its first row as names.
   - A later table on a sheet stays part of the one above it if its names are numbers other than years, or if a line of two cells or a row of units stands directly around them.
   - A line of two texts or of sums directly above the names, such as `Author: | Anna`, becomes part of them.

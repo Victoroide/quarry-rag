@@ -194,6 +194,7 @@ Use a new folder, not a synchronized one. `--collection ""` stands for the docum
 |---|---|
 | `files/<document_id>-<name>` | The original file. The name is only a label: characters that a file system may refuse become `_`, and a long name is cut |
 | `files/<document_id>-<name>` of a table without its original file | The stored rows, with a first line that names the tab as separator |
+| `files/<document_id>-<name>` of an [Excel workbook](api.md#excel-workbooks) without its original file | A new workbook with the [stored tables](#export) |
 | `files/<document_id>.txt` | The stored text of any other document without an original file |
 | `quarry-export.jsonl` | The version, the collection and whether the copy is complete, then a line for each document with its ID, true name, labels, encoding, digest and state |
 
@@ -203,6 +204,9 @@ The folder holds everything that the documents say, so protect it like the servi
 
 - **Text needs a setting.** Text that was sent as JSON has no original file, and without `S3_BUCKET` no upload has one. The service returns such text only with [`DOCUMENT_TEXT_DOWNLOAD=true`](configuration.md#authorization-and-tokens). Without it, each of these documents is an error. Turn it off again after the export, because until then every service token can read all text.
 - **Original files come from the bucket.** The program must reach its address. It never sends the service token there and follows no redirect. [`QUARRY_TIMEOUT`](configuration.md#mcp-server-environment) limits each download too.
+- **Workbooks without their original file** are written from the stored tables: each sheet under its name, with its tables below each other. Formats, formulas, hidden sheets and merged cells are gone. Whole and decimal numbers of up to 15 digits are numbers, and everything else is text, also dates and percentages. No text becomes a formula.
+- **Tables that could not be told apart** below each other get a sheet each, such as `Prices (2)`. Such a name can have more than the 31 characters that Excel allows. Excel then offers to repair the file, and `import` reads it as it is.
+- **Workbooks that stay text**: The program reads each new workbook again before it keeps it. If that would give other tables, it copies the text as `.txt` and says why. This happens if a cell has more than 32,767 characters, which Excel does not take, if a sheet has more than about 230,000 cells with text, or if the tables would need more than 1,000 sheets.
 - **Run it again** with the address of the source to copy what is new, but not twice at the same time. A file that is there with the right digest is not downloaded again, and metadata is always current. After a stop, the next run continues. A run that finds no document ends with an error and leaves an earlier copy as it is.
 - **No file is deleted.** A deletion in Quarry does not reach the copies. The output names each file whose document is gone as `left`, and you delete it by hand. The new list has no line for it, so its true name, type and metadata are gone, and `import` ignores it. To keep a copy as it is, use another folder for the next one.
 - **Documents that are still being processed** or that failed have a line without a file. The next run copies them once they are completed.
