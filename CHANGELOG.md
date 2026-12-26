@@ -4,6 +4,13 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-26
+
+### Fixed
+
+- `quarry-folder` sends a table, workbook or message again when a copy that was imported without original files holds it only as text. The next `apply` replaces the document and embeds the file once more, and the run after it finds no difference. Text files and documents that were uploaded by hand stay.
+- The download of an original file has the content type of its format also on a system whose tables lack `.odt`, `.ods`, `.docx`, `.xlsx`, `.eml` or `.tsv`. Before, the answer was `application/octet-stream` there.
+
 ## [0.19.0] - 2026-12-26
 
 ### Documentation
