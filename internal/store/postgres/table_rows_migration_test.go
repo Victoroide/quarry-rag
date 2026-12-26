@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -25,11 +24,7 @@ func TestMigrationOfTableRowsLetsOthersFinish(t *testing.T) {
 			require.NoError(t, err)
 			migrated := make(chan error, 1)
 			go func() { migrated <- c.RunMigrations(ctx) }()
-			require.Eventually(t, func() bool {
-				var waits bool
-				scanErr := c.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waits)
-				return scanErr == nil && waits
-			}, 10*time.Second, 5*time.Millisecond)
+			waitUntilBlocking(ctx, t, c, tx)
 			_, err = tx.Exec(ctx, `SELECT count(*) FROM `+tables[1])
 			require.NoError(t, err)
 			require.NoError(t, tx.Commit(ctx))
