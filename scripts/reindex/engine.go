@@ -482,7 +482,7 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 	// A document that the run does not finish is staged again from its first chunk.
 	inputs := make([]embedInput, len(missing))
 	for k, i := range missing {
-		inputs[k] = embedInput{documentID: snap.ID, chunkID: chunks[i].ID, text: chunks[i].Text}
+		inputs[k] = embedInput{documentID: snap.ID, chunkID: chunks[i].ID, name: snap.EmbeddedName, text: chunks[i].Text}
 	}
 	vectors, err := embedInputs(ctx, s.embed, s.profile.Dimensions, inputs, s.opts.MaxEmbedCalls, &s.calls)
 	if err != nil {
@@ -494,11 +494,12 @@ func (s *stager) vectors(ctx context.Context, snap *pgstore.DocumentSnapshot) (c
 	return chunks, copied, len(missing), nil
 }
 
-// embedInput is the stored text of a chunk that needs a vector.
+// embedInput is the stored text of a chunk that needs a vector, and the name that the vectors
+// of its document hold.
 type embedInput struct {
 	documentID string
 	chunkID    domain.ChunkID
-	text       string
+	name, text string
 }
 
 // embedInputs returns the vector of every input or an error, and errStop when the
@@ -509,7 +510,7 @@ func embedInputs(ctx context.Context, embed domain.EmbeddingProvider, dimensions
 	vectors := make([][]float32, 0, len(inputs))
 	for idle := 0; len(vectors) < len(inputs); {
 		in, left := inputs[len(vectors)], len(inputs)-len(vectors)
-		vector, err := embed.Embed(ctx, in.text)
+		vector, err := embed.Embed(ctx, domain.EmbeddingInput(in.name, in.text))
 		*calls++
 		if err != nil {
 			err = fmt.Errorf("embed chunk %s: %w", in.chunkID, err)

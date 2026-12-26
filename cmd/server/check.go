@@ -102,6 +102,7 @@ type setupDatabase interface {
 	WordState(ctx context.Context, generation string) (pgstore.WordState, error)
 	// Vectors opens the stored vectors of a generation for reading.
 	Vectors(ctx context.Context, dimensions int, generation string) (storedVectors, error)
+	embeddedNames
 	Close(ctx context.Context) error
 }
 
@@ -675,6 +676,7 @@ func (c *checker) vectors(ctx context.Context) {
 		return
 	}
 	var stored storedVectors
+	var names embeddedNames
 	q := asked{limit: embeddingCheckTimeout}
 	if cfg.VectorStore == "postgres" {
 		if !ready(ctx, c.dbReady) || c.db == nil || c.applied == 0 {
@@ -689,7 +691,7 @@ func (c *checker) vectors(ctx context.Context) {
 		if !ok {
 			return
 		}
-		stored = opened
+		stored, names = opened, c.db
 	} else {
 		client, closer, err := c.deps.openPinecone(ctx, cfg)
 		if err != nil {
@@ -699,7 +701,7 @@ func (c *checker) vectors(ctx context.Context) {
 		defer func() { _ = closer.Close() }()
 		stored = client
 	}
-	result, err := newEmbeddingCheck(cfg, stored, c.emb).attempt(ctx)
+	result, err := newEmbeddingCheck(cfg, stored, names, c.emb).attempt(ctx)
 	switch {
 	case err == nil:
 		c.describeVectors(result)
@@ -748,7 +750,7 @@ func (c *checker) describeVectors(result embeddingResult) {
 	switch kind {
 	case verdictOther:
 		c.set(askVectors, lineFailed, text)
-	case verdictMixed, verdictVersion:
+	case verdictMixed, verdictVersion, verdictUnknown:
 		c.set(askVectors, lineWarning, text)
 	default:
 		c.set(askVectors, lineOK, fmt.Sprintf("%d stored chunks give the vectors that are stored", result.checked))

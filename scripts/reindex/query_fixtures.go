@@ -78,7 +78,7 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 			}
 			queries[c.id] = queryVectors{TextHash: fmt.Sprintf("%x", c.textHash), Source: chunk.Embedding, Target: chunk.Embedding}
 			computed = append(computed, c.id)
-			inputs = append(inputs, embedInput{documentID: string(c.sourceIdentity.documentID), chunkID: c.sourceIdentity.chunkID, text: chunk.Text})
+			inputs = append(inputs, embedInput{documentID: string(c.sourceIdentity.documentID), chunkID: c.sourceIdentity.chunkID, name: c.name, text: chunk.Text})
 		}
 		if rep.Sample.QueryVectors == queriesComputed {
 			return queries, v.computeTargetQueries(ctx, queries, computed, inputs, rep)

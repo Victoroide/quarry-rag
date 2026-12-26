@@ -272,7 +272,7 @@ func TestEmbeddingCheckMakesNoCalls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lines := captureLog(t)
 			model := &fakeModel{model: "new"}
-			check := newEmbeddingCheck(tc.cfg, tc.store, model)
+			check := newEmbeddingCheck(tc.cfg, tc.store, nil, model)
 			require.NoError(t, check.start(t.Context()))
 			check.repeat(t.Context(), func(error) { t.Error("nothing to refuse") })()
 			require.Zero(t, model.calls.Load())

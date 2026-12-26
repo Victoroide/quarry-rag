@@ -328,7 +328,7 @@ func runServer(ctx context.Context) (fatalStage, error) {
 	}
 	// The last step before the worker, because it can cost requests to the model
 	// and no vector may be written before its result.
-	modelCheck := newEmbeddingCheck(cfg, stored, emb)
+	modelCheck := newEmbeddingCheck(cfg, stored, pgClient, emb)
 	if modelErr := modelCheck.start(ctx); modelErr != nil {
 		return fatalEmbeddingModel, modelErr
 	}

@@ -55,6 +55,7 @@ type coverageReport struct {
 	Inconsistent      int     `json:"inconsistent_documents"`
 	TaggedVectors     int     `json:"documents_with_tagged_vectors"`
 	ManifestedVectors int     `json:"documents_with_manifested_vectors,omitempty"`
+	NamedVectors      int     `json:"documents_with_names_in_vectors,omitempty"`
 	NotReembedded     int     `json:"documents_without_full_reembedding,omitempty"`
 }
 
@@ -126,6 +127,8 @@ type sampleChunk struct {
 	id, sourceKey, collection string
 	sourceIdentity            sourceChunkIdentity
 	textHash                  [sha256.Size]byte
+	// name is what the vector holds beside the text.
+	name string
 }
 
 // verifier compares a staged target with PostgreSQL, the authority, and with the
@@ -193,6 +196,10 @@ scan:
 			}
 			if !v.taggedTarget && rev.ActiveRevisionID != "" {
 				rep.Coverage.ManifestedVectors++
+				continue
+			}
+			if v.taggedTarget && rev.EmbeddedName != "" {
+				rep.Coverage.NamedVectors++
 				continue
 			}
 			if taggedRefusal(v.taggedTarget, rev) != "" {
@@ -290,7 +297,7 @@ func (v *verifier) compareDocument(ctx context.Context, snap *pgstore.DocumentSn
 		*sample = append(*sample, sampleChunk{
 			id: targetKey, sourceKey: sourceKey, collection: snap.Collection,
 			sourceIdentity: newSourceChunkIdentity(snap.DocumentRevision, c),
-			textHash:       sha256.Sum256([]byte(c.Text)),
+			textHash:       sha256.Sum256([]byte(c.Text)), name: snap.EmbeddedName,
 		})
 	}
 	got := make(map[string]domain.Chunk, len(ids))
@@ -676,6 +683,9 @@ func (v *verifier) judge(rep *verifyReport) {
 	}
 	if c.ManifestedVectors > 0 {
 		v.fail(rep, "%d documents own hosted vector revisions, which this target does not store", c.ManifestedVectors)
+	}
+	if c.NamedVectors > 0 {
+		v.fail(rep, "%s", namedRefusal(c.NamedVectors))
 	}
 	if c.DocumentsMissing > 0 || c.DocumentsStale > 0 {
 		v.fail(rep, "%d documents lack a current checkpoint and %d have a stale one", c.DocumentsMissing, c.DocumentsStale)

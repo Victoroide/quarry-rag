@@ -85,6 +85,7 @@ type documentCounts struct {
 	Inconsistent      int `json:"inconsistent"`
 	TaggedVectors     int `json:"tagged_vectors"`
 	ManifestedVectors int `json:"manifested_vectors,omitempty"`
+	NamedVectors      int `json:"names_in_vectors,omitempty"`
 	WithoutOriginal   int `json:"completed_without_original"`
 }
 
@@ -182,6 +183,15 @@ func (d deps) blockers(ctx context.Context, p targetPlan, row *pgstore.Generatio
 	}
 	if p.store == "pinecone" && p.target == "" {
 		out = append(out, "a Pinecone target needs an index name")
+	}
+	if p.store == "pinecone" {
+		named, err := d.pg.CountNamedDocuments(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if named > 0 {
+			out = append(out, namedRefusal(named))
+		}
 	}
 	if reason, err := d.protectedReason(ctx, p); err != nil {
 		return nil, err
@@ -348,6 +358,8 @@ func scanPlan(ctx context.Context, src inventorySource, opts options, p targetPl
 				rep.Documents.Inconsistent++
 			case p.store != "pinecone" && rev.ActiveRevisionID != "":
 				rep.Documents.ManifestedVectors++
+			case p.store == "pinecone" && rev.EmbeddedName != "":
+				rep.Documents.NamedVectors++
 			case taggedRefusal(p.store == "pinecone", rev) != "":
 				rep.Documents.TaggedVectors++
 			case seen && cp.Complete && cp.SourceRevision == rev.Revision && cp.Incarnation == rev.Incarnation:

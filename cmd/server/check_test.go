@@ -139,6 +139,7 @@ type fakeDatabase struct {
 	vectorsExist   bool
 	vectors        storedVectors
 	vectorsErr     error
+	names          nameTable
 	servedErr      error
 	others         []string
 	othersErr      error
@@ -195,6 +196,11 @@ func (d *fakeDatabase) ServedIndex(context.Context, string, string, string, doma
 func (d *fakeDatabase) Vectors(context.Context, int, string) (storedVectors, error) {
 	d.note("Vectors")
 	return d.vectors, d.vectorsErr
+}
+
+func (d *fakeDatabase) EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (map[domain.DocumentID]string, error) {
+	d.note("EmbeddedNames")
+	return d.names.EmbeddedNames(ctx, ids)
 }
 
 func (d *fakeDatabase) Close(context.Context) error {
@@ -470,6 +476,16 @@ func TestCheckComparesStoredVectors(t *testing.T) {
 			require.Equal(t, tc.want, find(t, lines, "vectors"))
 		})
 	}
+	t.Run("the login may not read the names", func(t *testing.T) {
+		s := newStandIn(t)
+		checkSettings(t, s, nil)
+		db := healthyDatabase()
+		db.vectors, db.names.err = stored(4, -3, 2, -1), pgstore.ErrEmbeddedNameDenied
+		status, lines := report(t, testDeps(db))
+		require.Equal(t, 1, status, "the server does not start either")
+		require.Regexp(t, `^FAILED   vectors    the configured embedding model did not write the stored vectors: .*GRANT SELECT \(embedded_name\) ON documents$`, find(t, lines, "vectors"))
+		require.Contains(t, db.calls, "EmbeddedNames")
+	})
 	t.Run("no vector table yet", func(t *testing.T) {
 		s := newStandIn(t)
 		checkSettings(t, s, nil)

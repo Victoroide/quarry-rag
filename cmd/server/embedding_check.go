@@ -15,6 +15,7 @@ import (
 	"github.com/Victoroide/quarry-rag/internal/embedder"
 	"github.com/Victoroide/quarry-rag/internal/llm"
 	pcstore "github.com/Victoroide/quarry-rag/internal/store/pinecone"
+	pgstore "github.com/Victoroide/quarry-rag/internal/store/postgres"
 	"github.com/Victoroide/quarry-rag/internal/tracing"
 	"github.com/aws/smithy-go"
 )
@@ -44,10 +45,17 @@ type storedVectors interface {
 	Fetch(ctx context.Context, ids []string) (map[string]domain.Chunk, error)
 }
 
+// embeddedNames reads the names that the vectors of documents hold beside the text of their chunks.
+type embeddedNames interface {
+	EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (map[domain.DocumentID]string, error)
+}
+
 // embeddingCheck embeds a few stored chunks again. The similarity to the stored
 // vectors tells whether the configured model wrote them, whatever its name is.
 type embeddingCheck struct {
-	store    storedVectors
+	store storedVectors
+	// names is nil where no vector can hold a name.
+	names    embeddedNames
 	embedder domain.EmbeddingProvider
 	timeout  time.Duration
 	interval time.Duration
@@ -59,12 +67,16 @@ type embeddingCheck struct {
 }
 
 // newEmbeddingCheck returns nil when there is nothing to check: the setting turns
-// the check off, or offline mode keeps the vectors in memory.
-func newEmbeddingCheck(cfg *config.Config, store storedVectors, emb domain.EmbeddingProvider) *embeddingCheck {
+// the check off, or offline mode keeps the vectors in memory. Names need vectors in
+// PostgreSQL and do not go with grants, so names is only asked there.
+func newEmbeddingCheck(cfg *config.Config, store storedVectors, names embeddedNames, emb domain.EmbeddingProvider) *embeddingCheck {
 	if !cfg.EmbeddingModelCheck || cfg.FakeMode {
 		return nil
 	}
-	return &embeddingCheck{store: store, embedder: emb, timeout: embeddingCheckTimeout, interval: embeddingCheckInterval}
+	if cfg.VectorStore != "postgres" || cfg.AuthzMode == config.AuthzModeGrants {
+		names = nil
+	}
+	return &embeddingCheck{store: store, names: names, embedder: emb, timeout: embeddingCheckTimeout, interval: embeddingCheckInterval}
 }
 
 // start makes the first attempt. An error means that another model wrote the
@@ -146,7 +158,29 @@ func (c *embeddingCheck) attempt(ctx context.Context) (embeddingResult, error) {
 	if err != nil {
 		return embeddingResult{}, err
 	}
-	return c.compare(ctx, chunks)
+	names, err := c.namesOf(ctx, chunks)
+	denied := errors.Is(err, pgstore.ErrEmbeddedNameDenied)
+	if err != nil && !denied {
+		return embeddingResult{}, err
+	}
+	for i := range chunks {
+		chunks[i].Text = domain.EmbeddingInput(names[chunks[i].DocumentID], chunks[i].Text)
+	}
+	result, err := c.compare(ctx, chunks)
+	result.namesUnknown = denied
+	return result, err
+}
+
+// namesOf returns the names in the vectors of chunks.
+func (c *embeddingCheck) namesOf(ctx context.Context, chunks []domain.Chunk) (map[domain.DocumentID]string, error) {
+	if c.names == nil {
+		return nil, nil
+	}
+	ids := make([]domain.DocumentID, len(chunks))
+	for i, chunk := range chunks {
+		ids[i] = chunk.DocumentID
+	}
+	return c.names.EmbeddedNames(ctx, ids)
 }
 
 // samples returns the chunks of the first attempt that still exist, or new ones.
@@ -202,7 +236,7 @@ func (c *embeddingCheck) fetch(ctx context.Context, keys []string) ([]domain.Chu
 	return chunks, nil
 }
 
-// compare embeds the chunks again. One that the model refuses is left out. Without
+// compare embeds the texts of the chunks again. One that the model refuses is left out. Without
 // any vector the error is that of the first request. A sample that got no answer,
 // for example at a rate limit, could still fit, so only another attempt can tell
 // that all of them differ.
@@ -291,6 +325,8 @@ func refusesText(err error) bool {
 type embeddingResult struct {
 	checked, different int
 	lowest, highest    float64
+	// namesUnknown is set when the login may not read which names the vectors hold.
+	namesUnknown bool
 }
 
 func (r *embeddingResult) add(similarity float64) {
@@ -316,6 +352,8 @@ const (
 	verdictMixed
 	// verdictOther: no sample fits the configured model.
 	verdictOther
+	// verdictUnknown: some samples differ or all a little, perhaps only because of names that the login may not read.
+	verdictUnknown
 )
 
 // assess tells the verdict and the sentence that goes with it. The sentences name no
@@ -323,8 +361,15 @@ const (
 func (r embeddingResult) assess() (kind verdict, text string) {
 	switch {
 	case r.different == r.checked:
-		return verdictOther, fmt.Sprintf("the configured embedding model did not write the stored vectors: %d of %d sampled chunks differ (highest similarity %.2f, the same model gives about 1). Configure the model that wrote them, or change the model with a reindex",
+		text = fmt.Sprintf("the configured embedding model did not write the stored vectors: %d of %d sampled chunks differ (highest similarity %.2f, the same model gives about 1). Configure the model that wrote them, or change the model with a reindex",
 			r.different, r.checked, hundredths(r.highest))
+		if r.namesUnknown {
+			// Names alone hardly make every sample differ, so a wrong model stays refused.
+			text += ". Less likely, the vectors hold the names of their documents, which the login may not read; allow it with GRANT SELECT (embedded_name) ON documents"
+		}
+		return verdictOther, text
+	case r.namesUnknown && r.lowest < domain.SameModelSimilarity:
+		return verdictUnknown, "the embedding model cannot be compared well with the stored vectors: some differ from the text alone. They hold the names of their documents, or another model or version wrote them; the login may not read which. Allow it with GRANT SELECT (embedded_name) ON documents"
 	case r.different > 0:
 		return verdictMixed, "vectors of two embedding models are mixed in the vector store; a reindex with one model corrects the search"
 	case r.lowest < domain.SameModelSimilarity:
@@ -340,7 +385,7 @@ func (r embeddingResult) report(ctx context.Context) error {
 	switch kind {
 	case verdictOther:
 		return fmt.Errorf("startup: embedding model: %w", &config.Error{Safe: text, Full: text})
-	case verdictMixed, verdictVersion:
+	case verdictMixed, verdictVersion, verdictUnknown:
 		slog.WarnContext(ctx, text, attrs...)
 	default:
 		slog.InfoContext(ctx, text, attrs...)

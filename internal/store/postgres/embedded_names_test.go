@@ -69,6 +69,9 @@ func TestCompletionStoresTheEmbeddedName(t *testing.T) {
 	require.Empty(t, names)
 	_, err = c.EmbeddedNames(ctx, []domain.DocumentID{"no-uuid"})
 	require.Error(t, err)
+	count, err := c.CountNamedDocuments(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
 }
 
 func TestExchangeChangesTheEmbeddedName(t *testing.T) {
@@ -125,6 +128,7 @@ func TestLoginWithoutTheEmbeddedName(t *testing.T) {
 	require.ErrorContains(t, err, missing)
 	_, err = serving.EmbeddedNames(ctx, []domain.DocumentID{plain})
 	requireSQLState(t, err, "42501")
+	require.ErrorIs(t, err, ErrEmbeddedNameDenied)
 	require.ErrorContains(t, err, missing)
 	_, err = serving.DocumentRevisions(ctx, "", 10)
 	requireSQLState(t, err, "42501")
@@ -156,6 +160,9 @@ func TestEmbeddedNameMigrationKeepsRowsAndOlderWriters(t *testing.T) {
 	const older = `INSERT INTO documents(id,content,status) VALUES($1,'stored text','completed')`
 	first, second, third := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	grantExec(t, c, older, first)
+	names, err := c.EmbeddedNames(ctx, []domain.DocumentID{domain.DocumentID(first)})
+	require.NoError(t, err, "server check can run before the migration")
+	require.Empty(t, names)
 	const storage = `SELECT relfilenode::bigint FROM pg_class WHERE oid='documents'::regclass`
 	before := scanOne[int64](ctx, t, c, storage)
 

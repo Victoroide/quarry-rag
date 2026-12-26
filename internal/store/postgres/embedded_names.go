@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const sqlStateUndefinedColumn = "42703"
+
 // setEmbeddedName adds the name that new vectors hold to an update of their document: the assignment
 // and its argument. If the name stays the same, the update does not name the column, so that a login with
 // rights on single columns needs none on it as long as no document has a name.
@@ -21,23 +23,27 @@ func setEmbeddedName(stored, name string, args []any) (assignment string, all []
 	return fmt.Sprintf(",embedded_name=NULLIF($%d,'')", len(args)), args
 }
 
+// ErrEmbeddedNameDenied means that the login may not read which name the vectors of a document hold.
+var ErrEmbeddedNameDenied = errors.New("the login may need SELECT (embedded_name) on documents")
+
 // EmbeddedNames returns the names that the vectors of the given documents hold. A document
-// whose vectors come from the text of its chunks alone has no entry.
+// whose vectors come from the text of its chunks alone has no entry. Before migration 059 no
+// document has one.
 func (c *Client) EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (map[domain.DocumentID]string, error) {
 	keys := make([]string, len(ids))
 	for i, id := range ids {
 		keys[i] = string(id)
 	}
-	rows, err := c.Pool.Query(ctx, `SELECT id::text,embedded_name FROM documents WHERE id=ANY($1::uuid[]) AND embedded_name IS NOT NULL`, keys)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: read embedded names: %w", embeddedNameError(err))
-	}
 	names := make(map[domain.DocumentID]string)
-	var id, name string
-	if _, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error {
-		names[domain.DocumentID(id)] = name
-		return nil
-	}); err != nil {
+	rows, err := c.Pool.Query(ctx, `SELECT id::text,embedded_name FROM documents WHERE id=ANY($1::uuid[]) AND embedded_name IS NOT NULL`, keys)
+	if err == nil {
+		var id, name string
+		_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+			names[domain.DocumentID(id)] = name
+			return nil
+		})
+	}
+	if err != nil && !hasSQLState(err, sqlStateUndefinedColumn) {
 		return nil, fmt.Errorf("postgres: read embedded names: %w", embeddedNameError(err))
 	}
 	return names, nil
@@ -46,9 +52,22 @@ func (c *Client) EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (ma
 // embeddedNameError names the right that a login with rights on single columns lacks after an
 // update. Without the name nothing can tell what the stored vectors were made from.
 func embeddedNameError(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == sqlStateInsufficientPrivilege {
-		return fmt.Errorf("the login may need SELECT (embedded_name) on documents: %w", err)
+	if hasSQLState(err, sqlStateInsufficientPrivilege) {
+		return fmt.Errorf("%w: %w", ErrEmbeddedNameDenied, err)
 	}
 	return err
+}
+
+func hasSQLState(err error, state string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == state
+}
+
+// CountNamedDocuments counts the completed documents whose vectors hold a name.
+func (c *Client) CountNamedDocuments(ctx context.Context) (count int, err error) {
+	err = c.Pool.QueryRow(ctx, `SELECT count(*) FROM documents d WHERE `+eligibleDocument+` AND d.embedded_name IS NOT NULL`).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: count documents with names in their vectors: %w", embeddedNameError(err))
+	}
+	return count, nil
 }
