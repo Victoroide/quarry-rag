@@ -4,6 +4,24 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-26
+
+### Documentation
+
+- The guides say before each step what it deletes, replaces or hides. The restore of a local stack shows how to keep or remove the copy without touching the original. The clean-up commands need the same `-p` as the stack. To replace a document, upload it with a new ID first and delete the old one when the new one has completed; five places had the other order.
+- In the example that copies a collection, the address of the other installation now belongs to the import only. Before, an export repeated in the same terminal read the other installation and replaced the list of names, types and metadata.
+- Corrected: a server that starts with another `DATABASE_SCHEMA` creates an empty store there and is not refused. The documents stay in the earlier schema. The guides also say that offline mode completes waiting uploads without vectors, that each installation needs a Pinecone index of its own, and that the switch to grants mode hides documents until they are assigned.
+
+### Added
+
+- An answer now says when it saw only a part of a table, for example "The excerpts show only 47 of the 137 rows of this file". This holds for CSV, TSV, Excel and OpenDocument tables. The prompt asks for this sentence, so a model can leave it out, and it can also stand in front of a single value. With a small model, 1 of 100 totals came without it, instead of 78. Use a spreadsheet for totals.
+- `unmatched_numbers` does not list the two numbers of such a sentence.
+
+### Fixed
+
+- The Quick Start keeps the documents of an earlier local stack. It looks for one first, leaves an existing `.env.local` as it is, and shows how to upgrade or to start a second stack with its own name and port. After `SQLSTATE 28P01`, two commands give the database the password of `.env.local`; before, the README named only `down -v`, which deletes every document.
+- The deployment guide says what happens when stored documents meet another embedding model or size, and how to keep them.
+
 ## [0.22.0] - 2026-12-26
 
 ### Added
