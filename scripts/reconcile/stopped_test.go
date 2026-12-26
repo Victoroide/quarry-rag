@@ -50,7 +50,8 @@ func TestReconcileCommandReportsAStoppedRun(t *testing.T) {
 	for i := range ids {
 		ids[i] = fmt.Sprintf("orphan-%04d", i)
 	}
-	opts := options{Apply: true, Limit: 2000, Page: 1000}
+	// No vector of this index has a document, so only a confirmed run deletes here.
+	opts := options{Apply: true, ConfirmIndexOwned: true, Limit: 2000, Page: 1000}
 	metadata := supersededWireMetadata(t, 0)
 	deletes := 0
 	conn := supersededWireIndex(t, opts, func(method string, fields map[protowire.Number][]string) ([]byte, error) {
@@ -88,18 +89,19 @@ func TestStoppedRunKeepsTheCountsOfTheSweep(t *testing.T) {
 	failure := errors.New("read failed")
 	for _, tc := range []struct {
 		name     string
-		statsErr error
 		claimErr error
+		pauseErr error
 	}{
-		{"the scan fails", failure, nil},
-		{"the next claim fails", nil, failure},
+		{"the next claim fails", failure, nil},
+		{"the deletion of the orphans fails", nil, failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &secondClaimStore{retiredStore: retiredStore{task: domain.VectorCleanupTask{
 				RevisionID: "revision", DocumentID: storedID, VectorIDs: []string{"a", "b"}, State: "pending",
 			}}, err: tc.claimErr}
-			idx := &reconcileFakeIndex{statsErr: tc.statsErr}
-			result, err := reconcileRevisions(t.Context(), store, &stubbornVectors{}, idx, nil, idx.deleteNamespace, noDocuments, withoutPause,
+			idx := &reconcileFakeIndex{refs: []vectorRef{{ID: "orphan", DocID: missingID}}}
+			pause := func(context.Context, func(context.Context) error) error { return tc.pauseErr }
+			result, err := reconcileRevisions(t.Context(), store, &stubbornVectors{}, idx, nil, idx.deleteNamespace, noDocuments, pause,
 				options{Apply: true, Limit: 10, Page: 5}, sweepSettings{}, &bytes.Buffer{})
 			require.ErrorIs(t, err, failure)
 			require.Equal(t, 1, result.SweptRevisions)

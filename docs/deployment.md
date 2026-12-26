@@ -1766,7 +1766,7 @@ For PostgreSQL, [scoped metadata backfill](development.md#scoped-metadata-backfi
 
 For Pinecone, run `make reconcile` during a maintenance window to inspect orphaned vectors and legacy document namespaces. Configure the same PostgreSQL database and Pinecone index as the deployment, apply the ingestion job migrations, and pause ingestion and other index writers until reconciliation finishes. Always inspect a dry run before applying deletions.
 
-**Warning:** `-apply` deletes every vector whose document this database does not have. If `orphan_vectors` in the dry run is close to the size of the index, stop: `DATABASE_URL` or `DATABASE_SCHEMA` names the wrong database, or another installation uses the same index.
+**Warning:** `-apply` deletes every vector whose document this database does not have. If the dry run prints a `warning`, stop: `DATABASE_URL` or `DATABASE_SCHEMA` names the wrong database, or another installation uses the same index. `-apply` then [refuses to delete](development.md#orphan-reconciliation-scriptsreconcile), but it cannot recognize a small foreign part of an index.
 
 ```sh
 make reconcile ARGS="-limit=10000 -page=100"

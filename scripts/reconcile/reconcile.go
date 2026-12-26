@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"time"
@@ -78,8 +80,11 @@ type vectorIndex interface {
 }
 
 type report struct {
-	OrphanVectors    int `json:"orphan_vectors"`
-	OrphanNamespaces int `json:"orphan_namespaces"`
+	vectorShare
+	// Warning says why an applied run refuses this index.
+	Warning          string `json:"warning,omitempty"`
+	OrphanVectors    int    `json:"orphan_vectors"`
+	OrphanNamespaces int    `json:"orphan_namespaces"`
 	// The deleted counts are the entries whose delete request was acknowledged.
 	DeletedVectors    int `json:"deleted_vectors"`
 	DeletedNamespaces int `json:"deleted_namespaces"`
@@ -96,10 +101,50 @@ type report struct {
 	Sample              []string `json:"sample"`
 }
 
+// minForeignScan is the number of scanned vectors from which their share counts. Below it
+// a few deleted documents can already be the larger part of an index.
+const minForeignScan = 100
+
+// vectorShare counts the vectors that a run has read, and those of them whose document
+// this database does not know.
+type vectorShare struct {
+	Scanned         int `json:"scanned_vectors"`
+	WithoutDocument int `json:"vectors_without_document"`
+}
+
+// foreign returns why the index does not look like the index of this database, or nothing.
+func (s vectorShare) foreign() string {
+	if s.Scanned < minForeignScan || s.WithoutDocument <= s.Scanned/2 {
+		return ""
+	}
+	return fmt.Sprintf("%d of %d scanned vectors have no document in this database: another installation uses the same index, or DATABASE_URL or DATABASE_SCHEMA names the wrong database; -apply deletes nothing then, unless -confirm-index-owned says that the index belongs to this database alone",
+		s.WithoutDocument, s.Scanned)
+}
+
 func (r *report) addSweep(swept worker.SweepReport) {
 	r.SweptRevisions = swept.TasksCompleted
 	r.SweptVectors = swept.VectorsDeleted
 	r.SweepError = swept.LastError
+}
+
+// knows reports whether the document of ref exists, or a record of its revision.
+func (s documentState) knows(ref vectorRef) bool {
+	return s.Status != "" || ref.RevisionID != "" && s.keepsRevision(ref.RevisionID)
+}
+
+func (s documentState) keepsRevision(revision string) bool {
+	return s.ActiveRevision == revision || s.PendingRevisions[revision] || s.TrackedRevisions[revision]
+}
+
+func countUnknown(refs []vectorRef, states map[string]documentState) (unknown int) {
+	for _, ref := range refs {
+		// An ID that is not valid has no state.
+		id, err := uuid.Parse(ref.DocID)
+		if err != nil || !states[id.String()].knows(ref) {
+			unknown++
+		}
+	}
+	return unknown
 }
 
 func selectOrphanVectors(refs []vectorRef, states map[string]documentState, limit int) []string {
@@ -116,7 +161,7 @@ func selectOrphanVectors(refs []vectorRef, states map[string]documentState, limi
 		state, hasState := states[id.String()]
 		exists := hasState && state.Status != ""
 		if ref.RevisionID != "" {
-			if hasState && (state.ActiveRevision == ref.RevisionID || state.PendingRevisions[ref.RevisionID] || state.TrackedRevisions[ref.RevisionID]) {
+			if hasState && state.keepsRevision(ref.RevisionID) {
 				continue
 			}
 			if !exists || (state.Status == "failed" && !state.HasJob) || state.ActiveRevision != "" {
@@ -147,15 +192,19 @@ func readReferences(ctx context.Context, idx vectorIndex, ids []string, page int
 // currentOrphans reads the state of the documents and returns the IDs of the vectors
 // that are orphaned now. The tags in refs must be older than this state.
 func currentOrphans(ctx context.Context, lookup documentLookup, refs []vectorRef, limit int) ([]string, error) {
-	docIDs := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		docIDs = append(docIDs, ref.DocID)
-	}
-	states, err := lookup(ctx, docIDs)
+	states, err := documentStates(ctx, lookup, refs)
 	if err != nil {
 		return nil, err
 	}
 	return selectOrphanVectors(refs, states, limit), nil
+}
+
+func documentStates(ctx context.Context, lookup documentLookup, refs []vectorRef) (map[string]documentState, error) {
+	docIDs := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		docIDs = append(docIDs, ref.DocID)
+	}
+	return lookup(ctx, docIDs)
 }
 
 // deleteOrphans deletes the vectors that are still orphaned. It returns the number that
@@ -217,60 +266,81 @@ func selectOrphanNamespaces(counts map[string]uint32, states map[string]document
 	return selected
 }
 
-// reconcile returns with an error the report of what it did until then.
-func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, opts options, warnings io.Writer) (report, error) {
-	result := report{Sample: []string{}}
-	if opts.Limit <= 0 {
-		return result, nil
+// selection is what a scan found, before anything is deleted.
+type selection struct {
+	share      vectorShare
+	vectors    []string
+	counts     map[string]uint32 // vectors of each namespace that is named after a document
+	states     map[string]documentState
+	namespaces []string
+}
+
+// limitTo keeps the first entries that cost at most limit vectors.
+func (s *selection) limitTo(limit int) {
+	s.vectors = s.vectors[:min(len(s.vectors), limit)]
+	s.namespaces = selectOrphanNamespaces(s.counts, s.states, limit-len(s.vectors))
+}
+
+func (s *selection) report() report {
+	result := report{
+		vectorShare: s.share, Warning: s.share.foreign(),
+		OrphanVectors: len(s.vectors), OrphanNamespaces: len(s.namespaces), Sample: []string{},
 	}
-	stats, err := idx.DescribeIndexStats(ctx)
-	if err != nil {
-		return result, fmt.Errorf("describe index statistics: %w", err)
-	}
-	ids, err := scanVectors(ctx, idx, lookup, opts, warnings)
-	result.OrphanVectors = len(ids)
-	for _, id := range ids[:min(len(ids), 20)] {
+	for _, id := range s.vectors[:min(len(s.vectors), 20)] {
 		result.Sample = append(result.Sample, "vector:"+id)
 	}
-	if err != nil {
-		return result, err
+	for _, name := range s.namespaces[:min(len(s.namespaces), 20-len(result.Sample))] {
+		result.Sample = append(result.Sample, "namespace:"+name)
 	}
-	counts := make(map[string]uint32)
+	return result
+}
+
+// selectOrphans only reads. It returns with an error what it selected until then.
+func selectOrphans(ctx context.Context, idx vectorIndex, lookup documentLookup, opts options, warnings io.Writer) (selection, error) {
+	found := selection{counts: make(map[string]uint32), states: make(map[string]documentState)}
+	stats, err := idx.DescribeIndexStats(ctx)
+	if err != nil {
+		return found, fmt.Errorf("describe index statistics: %w", err)
+	}
+	found.vectors, found.share, err = scanVectors(ctx, idx, lookup, opts, warnings)
+	if err != nil {
+		return found, err
+	}
 	var names []string
 	for name, summary := range stats.Namespaces {
 		if _, parseErr := uuid.Parse(name); parseErr == nil && summary != nil {
-			counts[name] = summary.VectorCount
+			found.counts[name] = summary.VectorCount
 			names = append(names, name)
 		}
 	}
-	states := make(map[string]documentState)
-	for start := 0; start < len(names); start += 1000 {
-		batch, lookupErr := lookup(ctx, names[start:min(start+1000, len(names))])
+	for batch := range slices.Chunk(names, 1000) {
+		states, lookupErr := lookup(ctx, batch)
 		if lookupErr != nil {
-			return result, lookupErr
+			return found, lookupErr
 		}
-		for id, state := range batch {
-			states[id] = state
-		}
+		maps.Copy(found.states, states)
 	}
-	namespaces := selectOrphanNamespaces(counts, states, opts.Limit-len(ids))
-	result.OrphanNamespaces = len(namespaces)
-	for _, name := range namespaces[:min(len(namespaces), 20-len(result.Sample))] {
-		result.Sample = append(result.Sample, "namespace:"+name)
+	for name, count := range found.counts {
+		found.share.Scanned += int(count)
+		found.share.WithoutDocument += int(count) * countUnknown([]vectorRef{{DocID: name}}, found.states)
 	}
-	if !opts.Apply {
-		return result, nil
-	}
+	found.limitTo(opts.Limit)
+	return found, nil
+}
+
+// deleteSelected returns with an error the report of what it did until then.
+func deleteSelected(ctx context.Context, idx vectorIndex, writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, found selection, page int) (report, error) {
+	result := found.report()
 	// The scan can take long, so its own check does not count here.
-	for batch := range slices.Chunk(ids, 1000) {
-		deleted, kept, err := deleteOrphans(ctx, idx, writers, lookup, pause, batch, opts.Page)
+	for batch := range slices.Chunk(found.vectors, 1000) {
+		deleted, kept, err := deleteOrphans(ctx, idx, writers, lookup, pause, batch, page)
 		result.DeletedVectors += deleted
 		result.SkippedVectors += kept
 		if err != nil {
 			return result, err
 		}
 	}
-	for _, name := range namespaces {
+	for _, name := range found.namespaces {
 		states, err := lookup(ctx, []string{name})
 		if err != nil {
 			return result, fmt.Errorf("check the document before deleting namespace %q: %w", name, err)
@@ -311,26 +381,33 @@ func namespaceDeleter(writers writerDeletes, sdkDelete func(context.Context, str
 	}
 }
 
-// scanVectors returns with an error the vectors that it selected until then.
-func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, opts options, warnings io.Writer) ([]string, error) {
+// scanVectors selects at most opts.Limit vectors. It returns with an error the vectors that it selected until then.
+func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, opts options, warnings io.Writer) ([]string, vectorShare, error) {
 	var selected []string
+	var share vectorShare
 	var token *string
 	seen := make(map[string]bool)
-	for len(selected) < opts.Limit {
-		pageSize := min(opts.Page, opts.Limit-len(selected))
+	for {
+		// A full limit does not end the scan before the share of unknown vectors counts.
+		// Otherwise runs with a small limit could empty the index of another installation.
+		wanted := max(opts.Limit-len(selected), minForeignScan-share.Scanned)
+		if wanted <= 0 {
+			break
+		}
+		pageSize := min(opts.Page, wanted)
 		if pageSize < 1 || pageSize > 1000 {
-			return selected, fmt.Errorf("vector listing page size must be between 1 and 1000")
+			return selected, share, fmt.Errorf("vector listing page size must be between 1 and 1000")
 		}
 		page := uint32(pageSize)
 		res, err := idx.ListVectors(ctx, &pinecone.ListVectorsRequest{Limit: &page, PaginationToken: token})
 		if err != nil {
 			if listUnsupported(err) {
 				if _, writeErr := fmt.Fprintln(warnings, "vector listing is unsupported; reconciling namespaces only"); writeErr != nil {
-					return nil, writeErr
+					return nil, share, writeErr
 				}
-				return nil, nil
+				return nil, share, nil
 			}
-			return selected, fmt.Errorf("list vectors: %w", err)
+			return selected, share, fmt.Errorf("list vectors: %w", err)
 		}
 		var ids []string
 		for _, id := range res.VectorIds {
@@ -341,24 +418,26 @@ func scanVectors(ctx context.Context, idx vectorIndex, lookup documentLookup, op
 		if len(ids) > 0 {
 			refs, fetchErr := fetchReferences(ctx, idx, ids)
 			if fetchErr != nil {
-				return selected, fetchErr
+				return selected, share, fetchErr
 			}
-			orphans, orphanErr := currentOrphans(ctx, lookup, refs, opts.Limit-len(selected))
-			if orphanErr != nil {
-				return selected, orphanErr
+			states, lookupErr := documentStates(ctx, lookup, refs)
+			if lookupErr != nil {
+				return selected, share, lookupErr
 			}
-			selected = append(selected, orphans...)
+			share.Scanned += len(refs)
+			share.WithoutDocument += countUnknown(refs, states)
+			selected = append(selected, selectOrphanVectors(refs, states, opts.Limit-len(selected))...)
 		}
 		token = res.NextPaginationToken
 		if token == nil || *token == "" {
 			break
 		}
 		if seen[*token] {
-			return selected, fmt.Errorf("vector listing repeated a pagination token")
+			return selected, share, fmt.Errorf("vector listing repeated a pagination token")
 		}
 		seen[*token] = true
 	}
-	return selected, nil
+	return selected, share, nil
 }
 
 // fetchReferences reads the listed page by exact ID, in smaller requests when a
@@ -416,17 +495,27 @@ type sweepSettings struct {
 	WriteFence bool
 }
 
-// reconcileRevisions sweeps retired revisions when applying, then scans for
-// legacy orphans and reports both. Residue and a deferred provider failure are
+var errForeignIndex = errors.New("nothing was deleted, because most vectors of the index have no document in this database; read \"warning\" in the report")
+
+// reconcileRevisions scans for legacy orphans, sweeps retired revisions and deletes the
+// orphans when applying, and reports both. An index that looks like the index of another
+// installation stops an applied run before anything is deleted. Residue and a deferred provider failure are
 // outcomes of the sweep and appear in the report. Only a failure that aborts the
 // sweep, such as a claim or database error, stops the run, and the report then has what
 // was done until then.
 func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker domain.VectorPresenceChecker, idx vectorIndex,
 	writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, opts options, settings sweepSettings, warnings io.Writer) (report, error) {
-	var swept worker.SweepReport
+	found, err := selectOrphans(ctx, idx, lookup, opts, warnings)
+	result := found.report()
+	if err != nil {
+		return result, err
+	}
 	if opts.Apply {
-		if _, err := store.RetireAbandonedManifests(ctx, abandonedAge); err != nil && !isUndefinedTable(err) {
-			return report{Sample: []string{}}, err
+		if result.Warning != "" && !opts.ConfirmIndexOwned {
+			return result, errForeignIndex
+		}
+		if _, retireErr := store.RetireAbandonedManifests(ctx, abandonedAge); retireErr != nil && !isUndefinedTable(retireErr) {
+			return result, retireErr
 		}
 		sweeper := worker.NewSweeper(store, checker, worker.SweepOptions{
 			Owner:            "reconcile-cli",
@@ -437,22 +526,17 @@ func reconcileRevisions(ctx context.Context, store retiredRevisionStore, checker
 			DrainDelay:       settings.DrainDelay,
 			HasWriteFence:    settings.WriteFence,
 		})
-		var sweepErr error
-		swept, sweepErr = sweeper.SweepOnce(ctx)
+		swept, sweepErr := sweeper.SweepOnce(ctx)
 		if sweepErr != nil && !isUndefinedTable(sweepErr) {
-			stopped := report{Sample: []string{}}
-			stopped.addSweep(swept)
-			return stopped, sweepErr
+			result.addSweep(swept)
+			return result, sweepErr
 		}
-	}
-	scanOpts := opts
-	if opts.Apply {
-		scanOpts.Limit = max(opts.Limit-swept.VectorsDeleted, 0)
-	}
-	result, err := reconcile(ctx, idx, writers, deleteNamespace, lookup, pause, scanOpts, warnings)
-	result.addSweep(swept)
-	if err != nil {
-		return result, err
+		found.limitTo(max(opts.Limit-swept.VectorsDeleted, 0))
+		result, err = deleteSelected(ctx, idx, writers, deleteNamespace, lookup, pause, found, opts.Page)
+		result.addSweep(swept)
+		if err != nil {
+			return result, err
+		}
 	}
 	cleanups, listErr := store.ListPendingVectorCleanups(ctx, opts.Limit)
 	if listErr != nil {

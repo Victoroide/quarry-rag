@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,15 @@ func (f *reconcileFakeIndex) DeleteVectorsById(_ context.Context, ids []string) 
 func (f *reconcileFakeIndex) deleteNamespace(_ context.Context, name string) error {
 	f.namespaces = append(f.namespaces, name)
 	return f.deleteErr
+}
+
+// reconcile scans and deletes as an applied run does, without the sweep and its checks.
+func reconcile(ctx context.Context, idx vectorIndex, writers writerDeletes, deleteNamespace func(context.Context, string) error, lookup documentLookup, pause admissionPauser, opts options, warnings io.Writer) (report, error) {
+	found, err := selectOrphans(ctx, idx, lookup, opts, warnings)
+	if err != nil || !opts.Apply {
+		return found.report(), err
+	}
+	return deleteSelected(ctx, idx, writers, deleteNamespace, lookup, pause, found, opts.Page)
 }
 
 func noDocuments(context.Context, []string) (map[string]documentState, error) { return nil, nil }
@@ -302,7 +312,16 @@ func TestReconcileFlags(t *testing.T) {
 	require.True(t, opts.Apply)
 	require.Equal(t, 2, opts.Limit)
 	require.Equal(t, 1, opts.Page)
-	for _, args := range [][]string{{"-limit=0"}, {"-limit=-1"}, {"-page=0"}, {"-page=1001"}, {"unexpected"}} {
+	opts, err = parseOptions([]string{"-apply", "-confirm-index-owned"}, &bytes.Buffer{})
+	require.NoError(t, err)
+	require.True(t, opts.ConfirmIndexOwned)
+	for _, args := range [][]string{
+		{"-limit=0"}, {"-limit=-1"}, {"-page=0"}, {"-page=1001"}, {"unexpected"},
+		{"-confirm-index-owned"},
+		{"-confirm-index-owned", "-apply", "-backfill-collections"},
+		{"-confirm-index-owned", "-apply", "-superseded-unrevisioned"},
+		{"-confirm-index-owned", "-apply", "-source-uploads"},
+	} {
 		_, err = parseOptions(args, &bytes.Buffer{})
 		require.Error(t, err)
 	}
