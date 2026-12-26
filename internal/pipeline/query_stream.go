@@ -15,15 +15,21 @@ import (
 type QueryStream struct {
 	Context func(context.Context) error
 	Delta   func(context.Context, string) error
+	started bool
 }
 
+// start sends the context, unless it was sent or the answer is not streamed.
 func (q *QueryStream) start(ctx context.Context) error {
+	if q == nil || q.started {
+		return nil
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if q.Context == nil || q.Delta == nil {
 		return errors.New("pipeline: stream callbacks are required")
 	}
+	q.started = true
 	return q.Context(ctx)
 }
 
@@ -49,36 +55,56 @@ func (s *SynthesisStage) finishWithoutEvidence(ctx context.Context, qc *QueryCon
 	return qc.Stream.Delta(ctx, qc.FinalAnswer)
 }
 
-func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request llm.Request) (*llm.Response, error) {
-	if qc.Stream != nil {
+// converse calls the model once. With repeatable, the caller can answer a refusal of
+// the length with a shorter prompt, and the second result reports one that came before
+// any text. The stream then gets its context only when the model has taken the prompt,
+// because the context names the excerpts that the model reads. A model with a proven
+// window hardly ever refuses, so its streams do not wait.
+func (s *SynthesisStage) converse(ctx context.Context, qc *QueryContext, request llm.Request, repeatable bool) (*llm.Response, bool, error) {
+	if !repeatable || s.longPrompts.proven(request.Model) {
 		if err := qc.Stream.start(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	ctx = qc.withProviderEvidenceCheck(ctx)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := domain.CheckEvidenceBeforeSend(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	text := false
 	var result *llm.Response
 	var err error
 	if qc.Stream == nil {
 		result, err = s.ambassador.Generate(ctx, request)
 	} else {
-		result, err = s.streamAnswer(ctx, qc.Stream.Delta, request)
+		// The first text is sent on this goroutine, before any timer runs.
+		result, err = s.streamAnswer(ctx, func(ctx context.Context, delta string) error {
+			text = true
+			if startErr := qc.Stream.start(ctx); startErr != nil {
+				return startErr
+			}
+			return qc.Stream.Delta(ctx, delta)
+		}, request)
 	}
 	if guardErr := domain.RecordedEvidenceCheckError(ctx); guardErr != nil {
-		return nil, guardErr
+		return nil, false, guardErr
+	}
+	if repeatable && !text && errors.Is(err, domain.ErrPromptTooLong) {
+		return nil, true, err
+	}
+	// Without text the context comes now, also before a failure.
+	if startErr := qc.Stream.start(ctx); err == nil {
+		err = startErr
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if result == nil {
-		return nil, ErrSynthesisEmpty
+		return nil, false, ErrSynthesisEmpty
 	}
-	return result, nil
+	return result, false, nil
 }
 
 // streamAnswer returns after the last call of delta, also when the model panics.

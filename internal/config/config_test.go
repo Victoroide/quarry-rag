@@ -45,14 +45,16 @@ func TestLoadRejectsInvalidSynthesisBudget(t *testing.T) {
 func TestLoadSynthesisBudgetDefaultsAndBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name, tokens, floor, policy string
-		wantTokens                  int
+		wantTokens, wantRepeat      int
 		wantFloor                   float64
 		wantPolicy                  string
 	}{
-		{"defaults", "", "", "", 2400, .55, SynthesisContextPolicyRanked},
-		{"lower bounds", "256", "0", "ranked", 256, 0, SynthesisContextPolicyRanked},
-		{"upper bounds", "100000", "1", "diverse", 100000, 1, SynthesisContextPolicyDiverse},
-		{"overrides", "4096", "0.8", "diverse", 4096, .8, SynthesisContextPolicyDiverse},
+		{"defaults", "", "", "", 4000, 2400, .55, SynthesisContextPolicyRanked},
+		{"lower bounds", "256", "0", "ranked", 256, 0, 0, SynthesisContextPolicyRanked},
+		{"upper bounds", "100000", "1", "diverse", 100000, 0, 1, SynthesisContextPolicyDiverse},
+		{"overrides", "4096", "0.8", "diverse", 4096, 0, .8, SynthesisContextPolicyDiverse},
+		{"the default is set", "4000", "", "", 4000, 0, .55, SynthesisContextPolicyRanked},
+		{"the earlier default is set", "2400", "", "", 2400, 0, .55, SynthesisContextPolicyRanked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			awsConfigEnvironment(t)
@@ -62,6 +64,9 @@ func TestLoadSynthesisBudgetDefaultsAndBounds(t *testing.T) {
 			cfg, err := Load()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if cfg.SynthesisContextRepeatTokens != tc.wantRepeat {
+				t.Fatalf("a refused prompt is repeated with %d tokens, want %d", cfg.SynthesisContextRepeatTokens, tc.wantRepeat)
 			}
 			if cfg.SynthesisContextTokens != tc.wantTokens || cfg.SynthesisRelativeScoreFloor != tc.wantFloor || cfg.SynthesisContextPolicy != tc.wantPolicy {
 				t.Fatalf("unexpected synthesis budget: tokens=%d floor=%g policy=%q", cfg.SynthesisContextTokens, cfg.SynthesisRelativeScoreFloor, cfg.SynthesisContextPolicy)
