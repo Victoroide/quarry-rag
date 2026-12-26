@@ -106,6 +106,14 @@ Start the stack and wait until it is ready. The service listens only on `127.0.0
 docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
 ```
 
+Then check the setup. The command asks every server that the settings name one small question and prints one line for each; it ends with `1` if a line says `FAILED`. In offline mode its first line says that answers and search results mean nothing:
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local exec app /app/server check
+```
+
+If the service does not start, replace `exec app /app/server check` with `run --rm app check`. See [Check the Setup](docs/deployment.md#check-the-setup) for what each line asks.
+
 Only variables that start with `QUARRY_` configure this stack, so variables exported in your shell for other tools have no effect. Every [setting of the service](docs/configuration.md#environment-variables) is read under its name with that prefix, for example `QUARRY_QUERY_TIMEOUT` for `QUERY_TIMEOUT`; see [Local Compose stack](docs/deployment.md#local-compose-stack).
 
 Offline mode is the default. It checks the installation and gives sample answers, but it keeps vectors in memory, so after a restart documents still show as completed while queries find nothing.
