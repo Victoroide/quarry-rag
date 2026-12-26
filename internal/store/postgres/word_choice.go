@@ -69,8 +69,11 @@ func weightVector(words []questionWord) string {
 }
 
 // wordChoice selects the chunks that hold one of the words in one, or two of the words
-// in one and two together.
-type wordChoice struct{ one, two []int32 }
+// in one and two together, or every word of one entry of all.
+type wordChoice struct {
+	one, two []int32
+	all      [][]int32
+}
 
 // choiceSteps are the widths that chooseWords tries. The shares of the words that select
 // a chunk in pairs add up to such a number, those of the words that do it alone to
@@ -155,6 +158,13 @@ func (c wordChoice) condition(args []any) (sql string, next []any) {
 	parts := []string{holds(c.one)}
 	for i := range c.two[:max(0, len(c.two)-1)] {
 		parts = append(parts, holds(c.two[i:i+1])+" AND "+holds(c.two[i+1:]))
+	}
+	for _, words := range c.all {
+		every := make([]string, len(words))
+		for i := range words {
+			every[i] = holds(words[i : i+1])
+		}
+		parts = append(parts, strings.Join(every, " AND "))
 	}
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }

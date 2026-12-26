@@ -103,6 +103,8 @@ func (s *VectorStore) queryWords(ctx context.Context, q domain.WordQuery) ([]dom
 	if len(numbers) == 0 || q.Filter.MatchesNothing() {
 		return nil, domain.WordSearchOK, nil
 	}
+	forms, days := otherForms(q.Question, numbers)
+	scored := slices.Concat(numbers, forms)
 	literal, err := vectorLiteral(q.Embedding, s.dimensions)
 	if err != nil {
 		return nil, domain.WordSearchError, err
@@ -138,27 +140,28 @@ func (s *VectorStore) queryWords(ctx context.Context, q domain.WordQuery) ([]dom
 	defer rollbackFencedWriterTx(ctx, tx)
 
 	if hasConditions(q.Filter) {
-		sample, matching, countErr := scope.count(ctx, tx, numbers)
+		sample, matching, countErr := scope.count(ctx, tx, scored)
 		if countErr != nil {
 			return nil, domain.WordSearchError, countErr
 		}
 		if q.Document == "" && (matching.chunks > wordScopeMax || matching.documents > wordDocumentsMax) {
 			return nil, domain.WordSearchTooBroad, nil
 		}
-		hits, rankErr := scope.rank(ctx, tx, deadline, literal, weighWords(numbers, sample), nil)
+		hits, rankErr := scope.rank(ctx, tx, deadline, literal, weighWords(scored, sample), nil)
 		return hits, domain.WordSearchOK, rankErr
 	}
-	words := weighWords(numbers, known.sample(numbers))
 	var chosen *wordChoice
 	if q.Document == "" && known.chunks > allScoredMax {
 		wide, most := sampledLimits(known.read, known.chunks)
-		choice, selected := chooseWords(words, known.read, wide)
+		choice, selected := chooseWords(weighWords(numbers, known.sample(numbers)), known.read, wide)
 		if float64(selected) > most {
 			return nil, domain.WordSearchTooBroad, nil
 		}
+		selected = choice.addRare(weighWords(forms, known.sample(forms)), selected, wide)
+		choice.addDays(days, known, selected, wide)
 		chosen = &choice
 	}
-	hits, err := scope.rank(ctx, tx, deadline, literal, words, chosen)
+	hits, err := scope.rank(ctx, tx, deadline, literal, weighWords(scored, known.sample(scored)), chosen)
 	return hits, domain.WordSearchOK, err
 }
 
@@ -182,6 +185,65 @@ func questionNumbers(question string) (numbers []int32, unspaced bool) {
 		}
 	}
 	return numbers, unspaced
+}
+
+// otherForms returns the numbers of the words that the question does not have, but would have
+// if it wrote its numbers and days as a workbook stores them: 1234567 for 1,234,567, 16.5 for
+// 16.50, and 2024-03-01 for March 1, 2024. The words of the question come first in its limit.
+// days has the numbers of the three words of each day.
+func otherForms(question string, numbers []int32) (forms []int32, days [][]int32) {
+	for _, value := range textutil.WrittenValues(textutil.NormalizeForIngest(question)) {
+		words, _ := textutil.Words(value.Plain)
+		var all []int32
+		for _, word := range words {
+			number := indexedNumber(word)
+			if !slices.Contains(numbers, number) && !slices.Contains(forms, number) {
+				if len(numbers)+len(forms) == maxQuestionWords {
+					return forms, days
+				}
+				forms = append(forms, number)
+			}
+			all = append(all, number)
+		}
+		if value.Day {
+			days = append(days, all)
+		}
+	}
+	return forms, days
+}
+
+// addRare lets each rare form of a number select chunks alone, as long as they select at
+// most limit of the sampled chunks together with the choice so far. The forms come after the
+// choice, because one that no chunk holds would narrow it.
+func (c *wordChoice) addRare(forms []questionWord, selected int, limit float64) int {
+	for _, form := range forms {
+		if form.share <= rarestShare && float64(selected+len(form.holders)) <= limit {
+			selected += len(form.holders)
+			c.one = append(c.one, form.number)
+		}
+	}
+	return selected
+}
+
+// addDays lets each day select the chunks that hold all its words, within the same limit.
+// Alone, the words of a day are too common to select a chunk.
+func (c *wordChoice) addDays(days [][]int32, known *wordKnowledge, selected int, limit float64) {
+	for _, day := range days {
+		holders := known.sample(day).holders
+		held := 0
+		for _, position := range holders[0] {
+			if !slices.ContainsFunc(holders[1:], func(other []int32) bool {
+				_, found := slices.BinarySearch(other, position)
+				return !found
+			}) {
+				held++
+			}
+		}
+		if float64(selected+held) <= limit {
+			selected += held
+			c.all = append(c.all, day)
+		}
+	}
 }
 
 // indexedNumber is wordNumber in the type of the index.

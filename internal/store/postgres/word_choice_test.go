@@ -1,12 +1,15 @@
 package postgres
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWeighWords(t *testing.T) {
@@ -124,4 +127,45 @@ func TestWordChoiceCondition(t *testing.T) {
 	sql, args = wordChoice{one: []int32{1}, two: []int32{2}}.condition(nil)
 	assert.Equal(t, "("+n+" && $1::int4[])", sql, "one word makes no pair")
 	assert.Equal(t, []any{[]int32{1}}, args)
+}
+
+func TestAddRare(t *testing.T) {
+	const read = 1000
+	words := weighWords([]int32{1, 2}, storeSampleOf(read, positions(0, 20), positions(10, 40)))
+	choice, selected := chooseWords(words, read, 40)
+	before := wordChoice{one: slices.Clone(choice.one), two: slices.Clone(choice.two)}
+	// The rare forms select alone, also one that the sample misses. A common one does not.
+	forms := weighWords([]int32{7, 8, 9}, storeSampleOf(read, positions(0, 100), []int32{5, 6}, nil))
+	choice.addRare(forms, selected, 60)
+	assert.Equal(t, append(before.one, 8, 9), choice.one)
+	assert.Equal(t, before.two, choice.two)
+	// They never select more than the limit.
+	choice = wordChoice{one: []int32{1}}
+	choice.addRare(forms, 39, 40)
+	assert.Equal(t, []int32{1, 9}, choice.one)
+}
+
+// The words of a day are common in a store with many days, but few chunks hold all three.
+func TestADaySelectsTheChunksWithAllItsWords(t *testing.T) {
+	const read = 1000
+	year, month, day := indexedNumber("2024"), indexedNumber("03"), indexedNumber("01")
+	known := &wordKnowledge{read: read, holders: map[int32][]int32{year: positions(0, 300), month: positions(100, 200), day: positions(195, 260)}}
+	for _, question := range []string{"ends 01.03.2024", "ends March 1, 2024"} {
+		numbers, _ := questionNumbers(question)
+		forms, days := otherForms(question, numbers)
+		require.Equal(t, [][]int32{{year, month, day}}, days)
+		choice, selected := chooseWords(weighWords(numbers, known.sample(numbers)), read, 40)
+		selected = choice.addRare(weighWords(forms, known.sample(forms)), selected, 40)
+		assert.Zero(t, selected)
+		without, args := choice.condition(nil)
+		choice.addDays(days, known, selected, 40)
+		assert.Equal(t, days, choice.all)
+		sql, _ := choice.condition(nil)
+		n := func(i int) string { return fmt.Sprintf("%s && $%d::int4[]", wordNumbersSQL, len(args)+i) }
+		assert.Equal(t, strings.TrimSuffix(without, ")")+" OR "+n(1)+" AND "+n(2)+" AND "+n(3)+")", sql)
+		// Five chunks hold the day, which is too many for this limit.
+		choice.all = nil
+		choice.addDays(days, known, selected, 4)
+		assert.Empty(t, choice.all)
+	}
 }
