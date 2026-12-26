@@ -47,14 +47,16 @@ func getDocuments(t *testing.T, c *client.Client, callers, requests int) {
 }
 
 func TestCallersAtOnceReuseConnections(t *testing.T) {
-	for _, callers := range []int{1, 4, 32} {
-		server := conncount.New(conncount.Together(callers, documentHandler(t)))
-		c, err := client.New(server.URL)
-		require.NoError(t, err)
-		getDocuments(t, c, callers, 1000)
-		assert.Equal(t, callers, server.Opened(), "callers=%d", callers)
-		server.Close()
-	}
+	conncount.Exactly(t, func(t *testing.T) {
+		for _, callers := range []int{1, 4, 32} {
+			server := conncount.New(conncount.Together(callers, documentHandler(t)))
+			c, err := client.New(server.URL)
+			require.NoError(t, err)
+			getDocuments(t, c, callers, 1000)
+			assert.Equal(t, callers, server.Opened(), "callers=%d", callers)
+			server.Close()
+		}
+	})
 }
 
 type countingTransport struct {

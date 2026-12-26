@@ -39,12 +39,14 @@ func postAtOnce(t *testing.T, c *OpenAIHTTPClient, callers, requests int) {
 }
 
 func TestOpenAIHTTPClientReusesConnectionsAtItsConcurrency(t *testing.T) {
-	for _, concurrency := range []int{10, 32} {
-		server := conncount.New(conncount.Together(concurrency, answerJSON()))
-		c, err := NewOpenAIHTTPClient(server.URL, "", concurrency)
-		require.NoError(t, err)
-		postAtOnce(t, c, concurrency, 500)
-		assert.Equal(t, concurrency, server.Opened())
-		server.Close()
-	}
+	conncount.Exactly(t, func(t *testing.T) {
+		for _, concurrency := range []int{10, 32} {
+			server := conncount.New(conncount.Together(concurrency, answerJSON()))
+			c, err := NewOpenAIHTTPClient(server.URL, "", concurrency)
+			require.NoError(t, err)
+			postAtOnce(t, c, concurrency, 500)
+			assert.Equal(t, concurrency, server.Opened())
+			server.Close()
+		}
+	})
 }

@@ -33,19 +33,21 @@ func runVerifier(t *testing.T, v *Verifier, callers, requests int) {
 }
 
 func TestVerifierReusesConnectionsAtItsConcurrency(t *testing.T) {
-	const callers, requests = 16, 2000
-	c := testCalibration()
-	server := conncount.New(conncount.Together(callers, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(verifierResponse{Model: testModel, Results: []Prediction{
-			{ClaimLanguage: "ja", EvidenceLanguages: []string{"en"}, Scores: &Scores{Supported: .98, Contradicted: .01, Insufficient: .01}},
-		}})
-	})))
-	defer server.Close()
-	v, err := newVerifier(testModel, server.URL, "", &c, callers, nil)
-	require.NoError(t, err)
+	conncount.Exactly(t, func(t *testing.T) {
+		const callers, requests = 16, 2000
+		c := testCalibration()
+		server := conncount.New(conncount.Together(callers, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(verifierResponse{Model: testModel, Results: []Prediction{
+				{ClaimLanguage: "ja", EvidenceLanguages: []string{"en"}, Scores: &Scores{Supported: .98, Contradicted: .01, Insufficient: .01}},
+			}})
+		})))
+		defer server.Close()
+		v, err := newVerifier(testModel, server.URL, "", &c, callers, nil)
+		require.NoError(t, err)
 
-	runVerifier(t, v, callers, requests)
-	assert.Equal(t, callers, server.Opened())
+		runVerifier(t, v, callers, requests)
+		assert.Equal(t, callers, server.Opened())
+	})
 }
 
 // Claims and evidence go to the endpoint directly, whatever the environment says.
