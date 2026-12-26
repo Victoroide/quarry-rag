@@ -69,34 +69,44 @@ func (c *Client) mutateJobVectors(ctx context.Context, job domain.Job, deletes b
 	}
 
 	callErr := ctx.Err()
+	sent := callErr == nil
 	unknown := false
-	if callErr == nil {
+	if sent {
 		callErr = mutate(domain.TrackVectorMutation(ctx))
 		unknown = domain.VectorMutationUncertain(callErr)
 	}
-	checkpointCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer stop()
-	var expired bool
-	err := c.Pool.QueryRow(checkpointCtx, `WITH owned AS MATERIALIZED (
-		SELECT id,vector_mutation_until FROM documents
-		WHERE id=$1 AND COALESCE(incarnation,id)=$2 AND vector_mutation_claim=$3 FOR UPDATE
-	), outcome AS MATERIALIZED (
-		SELECT id,vector_mutation_until<=clock_timestamp() AS expired FROM owned
-	) UPDATE documents d SET vector_mutation_pending=FALSE,vector_mutation_claim=NULL,vector_mutation_until=NULL,
-		vector_mutation_uncertain=d.vector_mutation_uncertain OR $4 OR outcome.expired,
-		vector_delete_uncertain=d.vector_delete_uncertain OR (d.vector_mutation_deletes AND ($4 OR outcome.expired)),
-		vector_mutation_deletes=FALSE
-		FROM outcome WHERE d.id=outcome.id RETURNING outcome.expired`, job.Document.ID, job.Incarnation, claim, unknown).Scan(&expired)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		err = domain.ErrJobNotOwned
-	case expired && callErr == nil:
+	expired, err := c.endJobVectorMutation(ctx, job, claim, sent, unknown)
+	if expired && callErr == nil {
 		// Another request for the document may have started since the claim expired, also one that left the claim
 		// in the row. So the confirmation does not count, and the attempt ends like one whose request timed out.
 		err = errLateVectorOutcome
 	}
 	// An expired claim does not show that the job is lost. The next state change of the job checks the lease.
 	return errors.Join(callErr, err)
+}
+
+// endJobVectorMutation stores the outcome of a claim and clears it, also after the end of ctx. It reports whether the claim
+// of a request had expired. Without a request, sent is false and nothing becomes unknown. A claim of another request
+// stays, and the error is then ErrJobNotOwned.
+func (c *Client) endJobVectorMutation(ctx context.Context, job domain.Job, claim string, sent, unknown bool) (expired bool, err error) {
+	checkpointCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	// The token is compared after the lock. In the condition of the locking read, it would skip a row whose claim is
+	// still being committed, instead of waiting for it.
+	err = c.Pool.QueryRow(checkpointCtx, `WITH owned AS MATERIALIZED (
+		SELECT id,vector_mutation_claim,vector_mutation_until FROM documents
+		WHERE id=$1 AND COALESCE(incarnation,id)=$2 FOR UPDATE
+	), outcome AS MATERIALIZED (
+		SELECT id,$5 AND vector_mutation_until<=clock_timestamp() AS expired FROM owned WHERE vector_mutation_claim=$3
+	) UPDATE documents d SET vector_mutation_pending=FALSE,vector_mutation_claim=NULL,vector_mutation_until=NULL,
+		vector_mutation_uncertain=d.vector_mutation_uncertain OR $4 OR outcome.expired,
+		vector_delete_uncertain=d.vector_delete_uncertain OR (d.vector_mutation_deletes AND ($4 OR outcome.expired)),
+		vector_mutation_deletes=FALSE
+		FROM outcome WHERE d.id=outcome.id RETURNING outcome.expired`, job.Document.ID, job.Incarnation, claim, unknown, sent).Scan(&expired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = domain.ErrJobNotOwned
+	}
+	return expired, err
 }
 
 func (c *Client) claimJobVectorMutation(ctx context.Context, job domain.Job, claim string, deadline time.Time, deletes bool) error {
@@ -127,7 +137,12 @@ func (c *Client) claimJobVectorMutation(ctx context.Context, job domain.Job, cla
 	if tag.RowsAffected() != 1 {
 		return domain.ErrJobNotOwned
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if sqlMutationUnconfirmed(err) {
+		// The commit can still take effect. It holds the document until it ends, so clearing the claim waits for it.
+		_, _ = c.endJobVectorMutation(ctx, job, claim, false, false)
+	}
+	return err
 }
 
 // settleExpiredVectorMutation retires an abandoned claim while the caller holds the document lock.
