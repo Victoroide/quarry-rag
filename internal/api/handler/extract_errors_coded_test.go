@@ -23,7 +23,7 @@ func TestUploadOfACodedFileSaysWhatToDo(t *testing.T) {
 		{"a web archive", "page.mhtml", "MIME-Version: 1.0\nContent-Type: multipart/related\n", "a web archive holds its pictures as coded text"},
 		{"a mailbox", "mail.mbox", "From a@b.c Mon Jan  1 00:00:00 2024\nSubject: hi\n\nbody\n", "a mailbox holds many messages"},
 		{"a text named .xls", "table.xls", "Name\tPrice\nA\t5\n", "an XLS file is not read, and a table saved with that name loses the names of its columns; save it as XLSX, or as CSV or TSV"},
-		{"a sheet named .ods", "table.ods", "Name\tPrice\nA\t5\n", "an ODS file is not read; save it as XLSX, or as CSV or TSV"},
+		{"a flat letter", "letter.fodt", "<?xml version=\"1.0\"?><office:document/>\n", "an OpenDocument file in one XML part would be stored with its markup and coded pictures; save it as ODT or ODS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ingestInBothModes(t, func(t *testing.T) *http.Request {

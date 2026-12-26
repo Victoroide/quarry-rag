@@ -25,7 +25,7 @@ type IngestRequest struct {
 type IngestResponse struct {
 	DocumentID string `json:"document_id"`
 	Status     string `json:"status"`
-	// Hidden is set for an Excel workbook.
+	// Hidden is set for an Excel or OpenDocument workbook.
 	Hidden *HiddenParts `json:"hidden,omitempty"`
 	// Attachments is set for an e-mail message, and empty if it carries no file.
 	Attachments []Attachment `json:"attachments,omitzero"`
@@ -48,7 +48,7 @@ type HiddenParts struct {
 }
 
 // FileUpload supplies an original file and its ingestion attributes, including collection.
-// The service accepts PDF, DOCX, DOC, PPTX and XLSX files, text with the extensions txt, md and
+// The service accepts PDF, DOCX, DOC, PPTX, XLSX, ODT and ODS files, text with the extensions txt, md and
 // markdown, HTML pages with the extensions html and htm, tables with the extensions csv
 // and tsv, and e-mail messages with the extension eml. The name decides which
 // extension the service checks, and the bytes are sent unchanged, so a page keeps the

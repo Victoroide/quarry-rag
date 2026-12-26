@@ -67,14 +67,14 @@ func (s *ChunkStage) Run(ctx context.Context, ic *IngestContext) error {
 	slides := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypePPTX
 	if ic.FileType != nil {
 		switch extractor.FileType(*ic.FileType) {
-		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX:
+		case extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeODT:
 			chunks = chunks.ForExtractedText()
 		case extractor.FileTypeEML:
 			chunks = chunks.ForMessage()
 		}
 	}
 	table := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypeCSV
-	workbook := ic.FileType != nil && extractor.FileType(*ic.FileType) == extractor.FileTypeXLSX
+	workbook := ic.FileType != nil && (extractor.FileType(*ic.FileType) == extractor.FileTypeXLSX || extractor.FileType(*ic.FileType) == extractor.FileTypeODS)
 	switch {
 	case table: // A row is a line of its own in every chunk, so no separator gets lost.
 		ic.Chunks, err = chunks.ChunkTable(ctx, ic.DocumentID, ic.RawText, s.profile)

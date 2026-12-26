@@ -1,6 +1,8 @@
 package extractor
 
 import (
+	"archive/zip"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/xml"
@@ -17,14 +19,13 @@ import (
 // The names of the XML namespaces of OpenDocument. A file of an older program that uses
 // other names is not read.
 const (
-	odfNSOffice   = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
-	odfNSText     = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
-	odfNSTable    = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-	odfNSStyle    = "urn:oasis:names:tc:opendocument:xmlns:style:1.0"
-	odfNSDraw     = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
-	odfNSManifest = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"
-	odfNSCalcExt  = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
-	odfNSExt      = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"
+	odfNSOffice  = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+	odfNSText    = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+	odfNSTable   = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+	odfNSStyle   = "urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+	odfNSDraw    = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+	odfNSCalcExt = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
+	odfNSExt     = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"
 
 	odfMimetypePart = "mimetype"
 	odfManifestPart = "meta-inf/manifest.xml"
@@ -50,52 +51,59 @@ type odfPackage struct {
 }
 
 // openODF opens the package and checks the type of the file and that it is not encrypted.
-func openODF(ctx context.Context, data []byte, mimetype string) (*odfPackage, error) {
+func openODF(ctx context.Context, data []byte, want FileType) (*odfPackage, error) {
 	zr, err := openDOCXPackage(data)
 	if err != nil {
 		return nil, fmt.Errorf("open zip: %w", err)
 	}
+	if odfFileType(zr) != want {
+		return nil, fmt.Errorf("the file is no %s file", want)
+	}
 	p := &odfPackage{pkg: newDOCXPackage(zr), styles: newODFStyles()}
 	p.pkg.work = docxDetectionWork(ctx)
-	if err := p.checkMimetype(mimetype); err != nil {
-		return nil, err
-	}
-	if err := p.checkEncryption(ctx); err != nil {
+	if err := p.checkEncryption(); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-func (p *odfPackage) checkMimetype(want string) error {
-	part, err := p.pkg.part(odfMimetypePart)
-	if part == nil {
-		return cmp.Or(err, errors.New("missing mimetype part"))
+// odfFileType returns the type of an OpenDocument package, from its mimetype part, or "". A
+// template has the type of what it makes: programs also open one under the name of a text or a
+// workbook.
+func odfFileType(zr *zip.Reader) FileType {
+	part := docxPart(zr, odfMimetypePart)
+	if part == nil || part.UncompressedSize64 > maxODFMimetypeBytes {
+		return ""
 	}
-	var got []byte
-	err = readDOCXPart(part, &p.pkg.work, maxODFMimetypeBytes, func(in io.Reader) (err error) {
-		got, err = io.ReadAll(in)
-		return err
-	})
+	in, err := part.Open()
 	if err != nil {
-		return err
+		return ""
 	}
-	if strings.TrimSuffix(strings.TrimSpace(string(got)), "-template") != want { // Programs also open a template under the name of a text.
-		return fmt.Errorf("the type of the file is not %q", want)
+	defer func() { _ = in.Close() }()
+	got, _ := io.ReadAll(io.LimitReader(in, maxODFMimetypeBytes))
+	switch strings.TrimSuffix(strings.TrimSpace(string(got)), "-template") {
+	case odfTextMimetype:
+		return FileTypeODT
+	case odfSpreadsheetMimetype:
+		return FileTypeODS
 	}
-	return nil
+	return ""
 }
 
 // checkEncryption returns ErrEncryptedDocument for a file with a password: the manifest
-// then names the encryption of its parts. A file without a manifest has none.
-func (p *odfPackage) checkEncryption(ctx context.Context) error {
-	if part, err := p.pkg.part(odfManifestPart); part == nil {
+// then names the encryption of its parts. A file without a manifest has none. The manifest is not
+// read as XML, because that of OpenOffice.org 2.0 has a directive.
+func (p *odfPackage) checkEncryption() error {
+	part, err := p.pkg.part(odfManifestPart)
+	if part == nil {
 		return err
 	}
-	return p.readPart(ctx, odfManifestPart, odfNSManifest, "manifest", maxDOCXRelationshipsBytes, func(token xml.Token, _ int) error {
-		if element, ok := token.(xml.StartElement); ok && element.Name.Space == odfNSManifest && element.Name.Local == "encryption-data" {
+	return readDOCXPart(part, &p.pkg.work, maxDOCXRelationshipsBytes, func(in io.Reader) error {
+		manifest, err := io.ReadAll(in)
+		if bytes.Contains(manifest, []byte(":encryption-data")) {
 			return ErrEncryptedDocument
 		}
-		return nil
+		return err
 	})
 }
 

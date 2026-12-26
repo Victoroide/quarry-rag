@@ -106,9 +106,9 @@ A run without differences sends no upload and no deletion, and two runs may over
 
 ## Which Files Count
 
-PDF, DOCX, DOC, PPTX, XLSX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`), [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`) and [e-mail messages](api.md#e-mail-messages) (`.eml`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. So do hidden rows and columns of an [Excel workbook](api.md#excel-workbooks); `apply` names their number behind the file, and that of hidden sheets, which are left out of the text. Behind a message, it names up to 20 attached files and counts the rest. They are not read.
+PDF, DOCX, DOC, PPTX, XLSX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`), [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`), [e-mail messages](api.md#e-mail-messages) (`.eml`) and [OpenDocument files](api.md#opendocument-files) (`.odt`, `.ods`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. So do hidden rows and columns of an [Excel or OpenDocument workbook](api.md#excel-workbooks); `apply` names their number behind the file, and that of hidden sheets, which are left out of the text. Behind a message, it names up to 20 attached files and counts the rest. They are not read.
 
-A folder that was synchronized before its pages, tables, workbooks or messages counted gets them with the next `apply`. Those that somebody uploaded by hand stay beside them, so delete them.
+A folder that was synchronized before its pages, tables, workbooks, messages or OpenDocument files counted gets them with the next `apply`. Those that somebody uploaded by hand stay beside them, so delete them.
 
 **Update the service before the program.** A service that does not read tables or messages yet stores them as plain text. The first `apply` after its update sends these files again and then deletes the old documents.
 
@@ -197,7 +197,7 @@ Use a new folder, not a synchronized one. `--collection ""` stands for the docum
 | `files/<document_id>-<name>` | The original file. The name is only a label: characters that a file system may refuse become `_`, and a long name is cut |
 | `files/<document_id>-<name>` of a table without its original file | The stored rows, with a first line that names the tab as separator |
 | `files/<document_id>-<name>` of an [Excel workbook](api.md#excel-workbooks) without its original file | A new workbook with the [stored tables](#export) |
-| `files/<document_id>.txt` | The stored text of any other document without an original file |
+| `files/<document_id>.txt` | The stored text of any other document without an original file, also of an `.odt` or `.ods` document |
 | `quarry-export.jsonl` | The version, the collection and whether the copy is complete, then a line for each document with its ID, true name, labels, encoding, digest and state |
 
 The folder holds everything that the documents say, so protect it like the service. A new folder and its files can be read only by the user who runs the program.

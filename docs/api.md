@@ -246,7 +246,7 @@ Form fields:
 | `doc_type` | string | no | Document category label. Defaults to `"document"` if omitted |
 | `document_id` | string | no | Optional document UUID. Malformed non-empty values return 400. See [document identity](#document-identity). |
 | `encoding` | string | no | `utf-8` or `windows-1252`, in any case of the letters. See [text encoding](#text-encoding) |
-| `file` | file binary | yes | PDF, DOCX, DOC, PPTX, XLSX or `.eml`, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
+| `file` | file binary | yes | PDF, DOCX, DOC, PPTX, XLSX, `.eml`, `.odt` or `.ods`, or in UTF-8 or BOM-marked UTF-16 an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or table (`.csv`, `.tsv`) |
 | `metadata` | JSON object string | no | JSON ingestion limits and [text rules](#json-body-rules); duplicate top-level keys and trailing data return 400. Stored with `source_file` set to the uploaded filename |
 
 In `metadata`, `source_file` overrides any caller-supplied value, and the resulting object must still fit the 65,536-byte limit. A file name longer than 1,024 bytes, or that is not valid UTF-8, returns 400.
@@ -259,18 +259,19 @@ Uploads are identified by content:
 
 - **PDF**: A file starting with a PDF header is a PDF. A PDF header later in the first 1,024 bytes identifies a PDF only when the file is not plain text or ends with the PDF end-of-file marker, so text can quote one; a PDF whose header is not at the first byte is identified but cannot be read and returns 422.
 - **DOCX, PPTX and DOC**: DOCX packages must contain a main document part or an officeDocument relationship. In a PPTX package, that relationship must lead to a presentation. DOC files must contain a WordDocument entry.
-- **Protected files**: A DOCX, XLSX or PPTX file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
+- **Protected files**: A DOCX, XLSX, PPTX, ODT or ODS file that needs a password to open returns 422 (`encrypted`), whatever its extension is. A protected DOC file with a matching or unknown extension returns the same code.
 - **Plain text**: Requires valid UTF-8 without NUL in an 8 KiB sample, or a UTF-16 BOM. Decoding then checks the rest of the file.
 - **HTML pages**: A file with the extension `.html` or `.htm` is text, so the checks for plain text apply and `file_type` is `text`. [HTML pages](#html-pages) says how the text of a page is read.
 - **Tables**: A file with the extension `.csv` or `.tsv` is checked like plain text and then read as a [table](#csv-and-tsv-files). Its `file_type` is `csv`.
-- **Workbooks**: The tables of an `.xlsx` file are [read from its sheets](#excel-workbooks). Its `file_type` is `xlsx`, and the answer has `hidden` next to `document_id` and `status`.
+- **Workbooks**: The tables of an `.xlsx` file are [read from its sheets](#excel-workbooks). Its `file_type` is `xlsx`, and the answer has `hidden` next to `document_id` and `status`. An `.ods` file is read the same way, as [OpenDocument](#opendocument-files), and has `file_type` `ods` and the same answer.
+- **OpenDocument texts**: A package whose `mimetype` part names a text of OpenDocument, or a template of one, is an `.odt` file. Its `file_type` is `odt`.
 - **Messages**: A file with the extension `.eml` whose content is no other known format is read as an [e-mail message](#e-mail-messages). Its `file_type` is `eml`, and the answer has `attachments` next to `document_id` and `status`.
 - **Extensions**: Known extensions must match the detected format; mismatches return 415. Files with no extension or an unknown extension use the detected format. Unidentifiable content returns 415.
 - **Coded files**: A file that starts with `{\rtf` (RTF) or `%!PS` (PostScript) returns 415 (`unsupported_type`) under any name, also as `.doc`, and not `type_mismatch`. A byte order mark, blank lines and the first lines of a print job before the signature do not hide it; a text that mentions it later is text. The message names the format and what to do, and nothing is stored.
-- **Refused names**: A file named `.mht`, `.mhtml`, `.mbox`, `.xls` or `.ods` returns the same 415 when its content is text or not known. A PDF or Office file with such a name, such as an Excel workbook exported as `.xls`, is read as what it is.
+- **Refused names**: A file named `.mht`, `.mhtml`, `.mbox`, `.xls`, `.fodt` or `.fods` returns the same 415 when its content is text or not known. A PDF or Office file with such a name, such as an Excel workbook exported as `.xls`, is read as what it is.
 - **Other unknown extensions**: Such a file is stored as text, character by character, with everything that is coded in it, such as the pictures of a notebook (`.ipynb`).
 
-Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX, DOC, PPTX, XLSX and EML extraction uses an isolated process.
+Every upload format enforces the 1,000,000-byte decoded-text limit. Plain text is decoded in process: extraction strips a UTF-8 BOM, decodes BOM-marked UTF-16, refuses UTF-8 that is invalid, removes NUL and trims surrounding whitespace in a single pass that keeps at most 1,000,000 bytes regardless of upload size; longer text is refused with `too_large`, and a file with only white space with `no_text`. A DOCX or ODT file, and a PDF read without OCR, needs at least 10 bytes of text. PDF, DOCX, DOC, PPTX, XLSX, EML, ODT and ODS extraction uses an isolated process.
 
 A text file with a byte that is not valid UTF-8, at any position and also when the file ends inside a letter, returns 415 `unsupported_type` before anything is stored. The message gives the offset of the first such byte, counted from 0 at the start of the file with a byte order mark included, and never repeats text of the file.
 
@@ -476,11 +477,28 @@ The chunks with rows do not name their sheet. If the same key stands in several 
 - **Zeros**: Leading zeros of a format are kept only if it consists of zeros, as `00000`. `000-00-0000` loses them.
 - **Row numbers** count through all tables of the workbook, in their order, so they are not those of a sheet. A hit has them and its document, but not the name of the sheet. If each hit has to show its table, give each table a file of its own.
 - **The sheet of a hit** can be found in the [stored text](#get-documentsdoc_idtext), if the operator allows its download. Read it as CSV with tabs. A record whose first cell starts with a form feed has the name of the sheet and the titles, or `Prices (2)` for a second table. The next record has the names of the columns, and each one after it counts as a row, up to the next form feed.
-- **Not read**: charts, pictures, comments and links. Macro workbooks (`.xlsm`) and files in the formats of `.xls`, `.xlsb` and `.ods` return 415, so save them as `.xlsx`.
+- **Not read**: charts, pictures, comments and links. Macro workbooks (`.xlsm`) and files in the formats of `.xls` and `.xlsb` return 415, so save them as `.xlsx`. A workbook of OpenDocument (`.ods`) needs no conversion: see [OpenDocument files](#opendocument-files).
 
 A file is refused if it has more than 1,000,000 bytes of text, 1,000 sheets or 5,000 tables, two sheets with the same name, no value on a visible sheet, or a password. Unpacked, a sheet can have 16 MiB and the workbook 50 MiB. Formats of empty cells count there, so clear them if a sheet with little text is too large. The ingestion of a file that becomes more than 25,000 chunks fails, as for CSV files.
 
 A refusal because of one sheet names it, counted among the visible ones, and mostly the row. It never repeats a value.
+
+#### OpenDocument files
+
+An `.odt` file is read as a text and an `.ods` file as a workbook, one document each. The stored text and the cut are those of a Word file and of an Excel workbook, so what is said about [rows, totals and the word search](#excel-workbooks) holds for `.ods` too. A template is read like the file that it makes, over HTTP also with the name `.ott` or `.ots`. Single-file XML (`.fodt`, `.fods`), presentations, drawings and the files of OpenOffice 1 return 415.
+
+- **Texts**: Paragraphs, headings, lists and tables, with a tab between the cells of a row, as in a [Word file](#docx-story-selection). Footnotes and endnotes follow the body. Text in frames and shapes comes before the paragraph that holds it. A row or a cell that the file repeats is stored once.
+- **Raised and lowered text** of an `.odt` file is marked as in a [Word file](#docx-story-selection), as in `10^2`.
+- **Numbers of headings and lists** come from the list styles and the numbering of the headings in the file, as `1.`, `1.2`, `a)` or `iv.`. A bullet, an unknown format or a level without a number has none. After z the letters go on with aa, bb, where LibreOffice shows aa, ab.
+- **Numbers that differ**: A list that goes on after another of its style continues the newest one. A number that a file builds from its own text, such as `1-1`, appears as `1.1`.
+- **Left out of texts**: Headers and footers, comments, the deleted text of tracked changes, pictures, formulas, charts, embedded objects and the phonetic guide of a word. Text that a style or the file marks as hidden is left out, also a section that its condition hides. A condition that the file does not mark is not evaluated.
+- **Values of workbooks**: A cell keeps its value in the form of an `.xlsx` file: a number with at most 15 digits, a currency without its sign, a share with its percent sign, a day as `2026-03-24`, a time as `13:45:00` and a truth as `TRUE` or `FALSE`. Signs that only the format of a text adds are missing. Formulas are never calculated.
+- **Shown text of workbooks**: A cell without a usable value keeps the text that the program shows, or else what the file stores. The error of a formula stays, also where the file saves it as 0, and so do zeros in front of a whole number, as in `01067`.
+- **Names, merged cells and tables** follow the rules of [Excel workbooks](#excel-workbooks). The values that a merged area covers are left out.
+- **Hidden parts** of a workbook are counted in `hidden` as for Excel. A sheet that the file does not show is left out. Rows and columns that the file marks as hidden or filtered, or whose height or width is 0, are read. The saved values of another file that a sheet has are no sheet.
+- **Left out of workbooks**: Charts, pictures, shapes, comments, named ranges, lists of valid values and links.
+- **Limits**: As for [Excel workbooks](#excel-workbooks), with all sheets in one part: unpacked, a workbook can have 48 MiB and a text 16 MiB. A cell, a row or a space that the file repeats counts with every repetition toward the text limit, and an empty repetition costs nothing.
+- **Protected files** return 422 (`encrypted`). A file whose content is another known format, such as a text named `.ods`, returns 415 (`type_mismatch`), as for `.docx` and `.xlsx`, and a damaged package 415 (`unsupported_type`).
 
 #### E-mail messages
 
@@ -885,7 +903,7 @@ A citation-shaped number inside a quotation can be literal text. When a quoted n
 | `score` | float64 | Cosine similarity score |
 | `rerank_score` | float64 | Relevance score from the reranker, including zero, on a scale specific to its model; omitted when reranking is disabled or fails. Does not replace `score` |
 | `matched_by` | []string | The searches that found the chunk: `vector`, `words` or both. Only if a [word search](configuration.md#word-search) took part; the chunks then follow both searches, not `score` (optional) |
-| `table_rows` | object | For [CSV and TSV files](#csv-and-tsv-files) and [Excel workbooks](#excel-workbooks): `first` and `last` row of the stored chunk, of which `text` can show fewer, and the `total` of the table (optional) |
+| `table_rows` | object | For [CSV and TSV files](#csv-and-tsv-files) and [workbooks](#excel-workbooks): `first` and `last` row of the stored chunk, of which `text` can show fewer, and the `total` of the table (optional) |
 | `text` | string | Generated mode: preview up to 600 runes. Evidence mode: selected sanitized excerpt body within the [`SYNTHESIS_CONTEXT_TOKENS` context budget](configuration.md#excerpt-tokens) |
 | `kind` | string | Chunk category: `body`, `header` or `contact`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
 | `quality` | string | `high` or `low`, described in the [ingestion stages](architecture.md#ingestion-stages) (optional) |
@@ -1072,7 +1090,7 @@ Document summary fields:
 | `last_error` | string | Last ingestion error, included only for failed documents when recorded |
 | `metadata` | object | Opt-in [stored metadata](#document-metadata) |
 | `pdf_coverage` | string | Opt-in coverage (`pending`, `complete`, `partial`, or `failed`) from [mixed PDF OCR](#mixed-pdf-ocr) or [PDF layout analysis](#pdf-layout-analysis) |
-| `table_rows` | int | Number of rows of a completed [CSV or TSV file](#csv-and-tsv-files) or [Excel workbook](#excel-workbooks), without the names of its columns (optional) |
+| `table_rows` | int | Number of rows of a completed [CSV or TSV file](#csv-and-tsv-files) or [workbook](#excel-workbooks), without the names of its columns (optional) |
 | `s3_key` | string | S3 object key for the original upload, omitted when no original was stored |
 | `status` | string | Ingestion state: `processing`, `completed` or `failed` |
 | `updated_at` | string | Time of the latest ingestion transition or new cut, in RFC 3339 format |
@@ -1123,9 +1141,9 @@ In grants mode, both routes answer 400 `include_metadata is unavailable with AUT
 
 With `outdated_extraction=true`, `limit` counts the documents that are examined, so an empty page is not the end: the list ends when `next_after` is null. The filter selects completed documents whose text or chunks were made by older rules than the current ones. Use it after an upgrade to find the documents to [bring up to date](deployment.md#documents-stored-before).
 
-Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`, `eml`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
+Every file type (`text`, `pdf`, `docx`, `doc`, `pptx`, `xlsx`, `csv`, `eml`, `odt`, `ods`) has a number for the rules that extract, clean and split its text. A release that changes the text of the chunks of a type raises its number and names the type in the changelog. HTML, Markdown and text sent as JSON count as `text`. Settings such as the chunk size do not change the number.
 
-A `.csv`, `.tsv` or `.eml` file that an earlier release stored as `text` is measured against the number of `csv` or `eml` and is therefore outdated. Upload it again and delete the old document.
+A `.csv`, `.tsv` or `.eml` file that an earlier release stored as `text` is measured against the number of `csv` or `eml` and is therefore outdated. Upload it again and delete the old document. A text with the name `.odt` or `.ods` is not listed: an earlier release could not store a file of OpenDocument, so such a document is only a text with an unusual name.
 
 `include_extraction=true` adds an `extraction` object to each summary, in the listing and in the document status:
 

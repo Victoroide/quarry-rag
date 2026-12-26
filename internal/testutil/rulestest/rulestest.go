@@ -72,7 +72,7 @@ func Output(t testing.TB, ft extractor.FileType, text string, sections []domain.
 				t.Fatal(err)
 			}
 		}
-		if ft == extractor.FileTypeXLSX {
+		if ft == extractor.FileTypeXLSX || ft == extractor.FileTypeODS {
 			var err error
 			if chunks, err = c.ChunkSheets(t.Context(), "document", text, nil); err != nil {
 				t.Fatal(err)

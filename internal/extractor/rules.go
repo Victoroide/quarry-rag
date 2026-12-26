@@ -36,6 +36,8 @@ var currentRules = map[FileType]Rules{
 	FileTypeCSV:  {Version: 4, Text: 4},
 	FileTypeXLSX: {Version: 4, Text: 4},
 	FileTypeEML:  {Version: 4, Text: 4},
+	FileTypeODT:  {Version: 4, Text: 4},
+	FileTypeODS:  {Version: 4, Text: 4},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type

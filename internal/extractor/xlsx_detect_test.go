@@ -57,17 +57,17 @@ func TestSandboxReadsWorkbooks(t *testing.T) {
 	require.Positive(t, docxDetectionWork(ctx))
 	sandbox, err := NewSandbox(SandboxConfig{})
 	require.NoError(t, err)
-	text, hidden, err := sandbox.ExtractWorkbook(ctx, data)
+	text, hidden, err := sandbox.ExtractSheets(ctx, FileTypeXLSX, data)
 	require.NoError(t, err)
 	require.Equal(t, "\"\fPrices\"\nArticle\tPrice\nA17\t5", text)
 	require.Equal(t, domain.HiddenParts{Sheets: 1}, hidden)
 
 	broken := testutil.XLSXBook{Sheets: []string{`<sheetData><row r="3"><c r="A3"><f>1+1</f></c></row></sheetData>`}}
-	_, _, err = sandbox.ExtractWorkbook(t.Context(), broken.Data(t))
+	_, _, err = sandbox.ExtractSheets(t.Context(), FileTypeXLSX, broken.Data(t))
 	var refused *TableError
 	require.ErrorAs(t, err, &refused)
 	require.True(t, strings.HasPrefix(refused.Error(), "sheet 1, near row 3, has a formula without its result"), refused.Error())
 
-	_, _, err = sandbox.ExtractWorkbook(t.Context(), testutil.XLSXBook{Sheets: []string{""}}.Data(t))
+	_, _, err = sandbox.ExtractSheets(t.Context(), FileTypeXLSX, testutil.XLSXBook{Sheets: []string{""}}.Data(t))
 	require.ErrorContains(t, err, ErrNoText.Error())
 }

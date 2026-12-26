@@ -49,6 +49,10 @@ func DetectFileType(filename string) (FileType, error) {
 		return FileTypeCSV, nil
 	case ".eml":
 		return FileTypeEML, nil
+	case ".odt":
+		return FileTypeODT, nil
+	case ".ods":
+		return FileTypeODS, nil
 	default:
 		return "", fmt.Errorf("extractor: unsupported file extension %q", ext)
 	}
@@ -82,6 +86,10 @@ func NewWithStories(ft FileType, doc DOCStories, docx DOCXStories) Extractor {
 		return &csvExtractor{}
 	case FileTypeEML:
 		return &mailExtractor{}
+	case FileTypeODT:
+		return &odtExtractor{}
+	case FileTypeODS:
+		return &odsExtractor{}
 	case FileTypeText:
 		return &textExtractor{}
 	default:
@@ -98,6 +106,10 @@ func ContentTypeFromFileType(ft FileType) string {
 		return "text/csv; charset=utf-8"
 	case FileTypeEML:
 		return "message/rfc822"
+	case FileTypeODT:
+		return odfTextMimetype
+	case FileTypeODS:
+		return odfSpreadsheetMimetype
 	case FileTypePDF:
 		return "application/pdf"
 	case FileTypeDOCX:

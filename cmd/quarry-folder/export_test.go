@@ -524,6 +524,23 @@ func TestExportOfAWorkbookWithoutItsFile(t *testing.T) {
 	require.Equal(t, stored, text)
 }
 
+// A text or a workbook of OpenDocument without its original file is copied as text, whatever its name.
+func TestExportOfOpenDocumentWithoutItsFileIsText(t *testing.T) {
+	book := domain.FormatSheets([]domain.SheetTable{{Name: "S", Rows: [][]string{{"Town", "Price"}, {"Aach", "1.5"}}}})
+	from := newArchive(t)
+	sheet, letter := from.put(1, "", book, nil), from.put(2, "", "A letter about the prices.", nil)
+	for id, named := range map[string][2]string{sheet: {"prices.ods", "ods"}, letter: {"letter.odt", "odt"}} {
+		d := from.documents[from.find(id)]
+		d["file_name"], d["file_type"] = named[0], named[1]
+	}
+	dir := filepath.Join(t.TempDir(), "copy")
+	got := from.run(t, "export", "--collection", "handbook", dir)
+	require.Equal(t, exitInStep, got.code, got.stdout+got.stderr)
+	files := snapshot(t, dir)
+	require.Equal(t, book, files[filesName+"/"+sheet+".txt"])
+	require.Equal(t, "A letter about the prices.", files[filesName+"/"+letter+".txt"])
+}
+
 // A program before 0.17.0 does not know the type of a workbook and copies its text. The first export stands for it.
 func TestExportReplacesTheTextOfAnOlderProgram(t *testing.T) {
 	from := newArchive(t)

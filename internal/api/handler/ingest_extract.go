@@ -29,7 +29,7 @@ func uploadFingerprint(collection string, ft extractor.FileType, text string) st
 	switch ft {
 	case extractor.FileTypeCSV:
 		text = "quarry.table.v1\x00" + text
-	case extractor.FileTypeXLSX:
+	case extractor.FileTypeXLSX, extractor.FileTypeODS:
 		text = "quarry.workbook.v1\x00" + text
 	case extractor.FileTypeEML:
 		text = "quarry.message.v1\x00" + text
@@ -53,10 +53,10 @@ func extractUploadText(ctx context.Context, opts ingestOptions, ft extractor.Fil
 			return extractor.New(ft).Extract(ctx, bytes.NewReader(data))
 		})
 		text, extractErr = extract(ctx, ft, data)
-	case ft == extractor.FileTypeXLSX:
+	case ft == extractor.FileTypeXLSX, ft == extractor.FileTypeODS:
 		var hidden domain.HiddenParts
-		text, extractErr = tracing.WrapExtract(func(ctx context.Context, _ extractor.FileType, data []byte) (text string, err error) {
-			text, hidden, err = opts.extractWorkbook(ctx, data)
+		text, extractErr = tracing.WrapExtract(func(ctx context.Context, ft extractor.FileType, data []byte) (text string, err error) {
+			text, hidden, err = opts.extractWorkbook(ctx, ft, data)
 			return text, err
 		})(ctx, ft, data)
 		out.hidden = &hidden

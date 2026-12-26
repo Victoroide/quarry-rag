@@ -124,6 +124,7 @@ const (
 	childErrorUnavailable childErrorKind = "unavailable"
 	childErrorNoText      childErrorKind = "no_text"
 	childErrorTable       childErrorKind = "table"
+	childErrorEncrypted   childErrorKind = "encrypted"
 )
 
 type childExtractionError struct {
@@ -146,9 +147,9 @@ func (s *Sandbox) Extract(ctx context.Context, ft FileType, data []byte) (string
 	return *response.Text, nil
 }
 
-// ExtractWorkbook is Extract for a workbook, with the count of what it hides.
-func (s *Sandbox) ExtractWorkbook(ctx context.Context, data []byte) (string, domain.HiddenParts, error) {
-	response, err := s.extract(ctx, FileTypeXLSX, data, false)
+// ExtractSheets is Extract for a workbook of the type xlsx or ods, with the count of what it hides.
+func (s *Sandbox) ExtractSheets(ctx context.Context, ft FileType, data []byte) (string, domain.HiddenParts, error) {
+	response, err := s.extract(ctx, ft, data, false)
 	if err != nil {
 		return "", domain.HiddenParts{}, err
 	}
@@ -156,6 +157,15 @@ func (s *Sandbox) ExtractWorkbook(ctx context.Context, data []byte) (string, dom
 		return "", domain.HiddenParts{}, ErrExtractionFailed
 	}
 	return *response.Text, *response.Hidden, nil
+}
+
+// runsInChild reports whether the separate process reads files of a type.
+func runsInChild(ft FileType) bool {
+	switch ft {
+	case FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeEML, FileTypeODT, FileTypeODS:
+		return true
+	}
+	return false
 }
 
 // ExtractMail is Extract for a message, with its attached files.
@@ -246,6 +256,8 @@ func (s *Sandbox) extract(ctx context.Context, ft FileType, data []byte, pageAwa
 			return childResponse{}, childExtractionError{response.Error, ErrContentTooLarge}
 		case childErrorTable:
 			return childResponse{}, &TableError{response.Error}
+		case childErrorEncrypted:
+			return childResponse{}, childExtractionError{response.Error, ErrEncryptedDocument}
 		case childErrorUnavailable:
 			return childResponse{}, childExtractionError{response.Error, ErrExtractionUnavailable}
 		case childErrorNoText:
@@ -313,7 +325,7 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 	// Prefer terminating the parser if the kernel must reclaim memory.
 	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0o600)
 	hook := childHooks[header.Type]
-	if hook == nil && header.Type != FileTypePDF && header.Type != FileTypeDOCX && header.Type != FileTypeDOC && header.Type != FileTypePPTX && header.Type != FileTypeXLSX && header.Type != FileTypeEML {
+	if hook == nil && !runsInChild(header.Type) {
 		return writeChildResponse(stdout, "", errors.New("extractor: unsupported file type"))
 	}
 	if header.PageAware && header.Type != FileTypePDF {
@@ -337,9 +349,9 @@ func RunChild(stdin io.Reader, stdout io.Writer) int {
 		text, err = hook()
 	case header.Type == FileTypePDF:
 		text, undecodable, err = extractPDFText(ctx, bytes.NewReader(data))
-	case header.Type == FileTypeXLSX:
+	case header.Type == FileTypeXLSX, header.Type == FileTypeODS:
 		var parts domain.HiddenParts
-		text, parts, err = ExtractWorkbook(withDOCXDetectionWork(ctx, header.DOCXDetectionWork), bytes.NewReader(data))
+		text, parts, err = ExtractSheets(withDOCXDetectionWork(ctx, header.DOCXDetectionWork), header.Type, bytes.NewReader(data))
 		hidden = &parts
 	case header.Type == FileTypeEML:
 		text, attachments, err = ExtractMail(ctx, data)
@@ -387,6 +399,8 @@ func writeTextResponse(stdout io.Writer, response childResponse, err error) int 
 		switch {
 		case errors.As(err, &table): // Its reason is the whole answer to the caller.
 			response.Error, response.ErrorKind = table.Error(), childErrorTable
+		case errors.Is(err, ErrEncryptedDocument):
+			response.ErrorKind = childErrorEncrypted
 		case errors.Is(err, io.ErrUnexpectedEOF):
 			response.ErrorKind = childErrorEOF
 		case errors.Is(err, ErrContentTooLarge):

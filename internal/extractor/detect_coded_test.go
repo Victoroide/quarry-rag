@@ -92,7 +92,7 @@ func TestResolveRefusesTextWithACodedName(t *testing.T) {
 		"page.mht": CodedWebArchive, "page.mhtml": CodedWebArchive, "PAGE.MHTML": CodedWebArchive,
 		"mail.mbox": CodedMailbox, "Mail.MBOX": CodedMailbox,
 		"table.xls": CodedOldWorkbook, "TABLE.XLS": CodedOldWorkbook,
-		"table.ods": CodedOpenSheet,
+		"letter.fodt": CodedFlatODF, "table.FODS": CodedFlatODF,
 	} {
 		for label, data := range map[string]string{
 			"text":      "From a@b.c Mon Jan  1 00:00:00 2024\nSubject: hi\n\nbody\n",

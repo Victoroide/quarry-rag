@@ -999,14 +999,14 @@ components:
         - required: [document_id, collection]
     MultipartIngestRequest:
       type: object
-      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks) and [e-mail messages](api.md#e-mail-messages).'
+      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks), [OpenDocument files](api.md#opendocument-files) and [e-mail messages](api.md#e-mail-messages).'
       additionalProperties: true
       required: [file]
       properties:
         file:
           type: string
           format: binary
-          description: 'A PDF, DOCX, DOC, PPTX or XLSX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark, or an e-mail message (`.eml`). See [HTML pages](api.md#html-pages), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks) and [e-mail messages](api.md#e-mail-messages).'
+          description: 'A PDF, DOCX, DOC, PPTX or XLSX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark, an e-mail message (`.eml`), or an OpenDocument text or workbook (`.odt`, `.ods`). See [HTML pages](api.md#html-pages), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks), [OpenDocument files](api.md#opendocument-files) and [e-mail messages](api.md#e-mail-messages).'
         encoding:
           type: string
           enum: [utf-8, windows-1252]
@@ -1053,7 +1053,7 @@ components:
           description: Number of bytes without the coding of the message.
     HiddenParts:
       type: object
-      description: 'What an Excel workbook hides: sheets that were left out of the text, and rows and columns that were read. Absent for other files. See [Excel workbooks](api.md#excel-workbooks).'
+      description: 'What an Excel or OpenDocument workbook hides: sheets that were left out of the text, and rows and columns that were read. Absent for other files. See [Excel workbooks](api.md#excel-workbooks).'
       additionalProperties: false
       required: [sheets, rows, columns]
       properties:
@@ -1553,7 +1553,7 @@ components:
         table_rows:
           type: integer
           minimum: 1
-          description: Number of rows of a completed CSV, TSV or XLSX file, without the names of its columns.
+          description: Number of rows of a completed CSV, TSV, XLSX or ODS file, without the names of its columns.
         incarnation:
           type: string
           format: uuid
@@ -1584,7 +1584,7 @@ components:
           description: Time from which the next attempt may start. Absent while an attempt runs; a time in the past means that no worker has taken the attempt yet.
     TableRows:
       type: object
-      description: 'Rows of its table that the stored chunk of a CSV, TSV or XLSX file holds, counted from 1 without the names of the columns. The text in the answer can show fewer. See [CSV and TSV files](api.md#csv-and-tsv-files) and [Excel workbooks](api.md#excel-workbooks).'
+      description: 'Rows of its table that the stored chunk of a CSV, TSV, XLSX or ODS file holds, counted from 1 without the names of the columns. The text in the answer can show fewer. See [CSV and TSV files](api.md#csv-and-tsv-files) and [Excel workbooks](api.md#excel-workbooks).'
       additionalProperties: false
       required: [first, last, total]
       properties:

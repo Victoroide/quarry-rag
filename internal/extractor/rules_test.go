@@ -55,6 +55,8 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 		extractor.FileTypePPTX: {"deck": rulesDeck(t), "slides": rulesSlides(t)},
 		extractor.FileTypeEML:  {"message": []byte(rulesMail)},
 		extractor.FileTypeXLSX: {"book": rulesBook(t)},
+		extractor.FileTypeODT:  {"letter": rulesLetter(t)},
+		extractor.FileTypeODS:  {"book": rulesSheets(t)},
 		extractor.FileTypeCSV: {
 			"semicolons": []byte("Article;;Net price;Net price;\r\nA17;\"brass | \"\"DN 50\"\"\r\nlong\";16,50;19,64;\r\n;;;;\r\nA18;---;;;\r\n"),
 			"wide":       []byte("sep=|\n" + strings.Repeat("Name of a column|", 80) + "last\n" + strings.Repeat("value|", 80) + strings.Repeat("a long cell ", 90)),
@@ -162,7 +164,7 @@ func rulesSlides(t *testing.T) []byte {
 
 func TestRulesVersionOfOtherTypesIsThatOfText(t *testing.T) {
 	require.Equal(t, extractor.RulesVersion(extractor.FileTypeText), extractor.RulesVersion(""))
-	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeCSV, extractor.FileTypeEML} {
+	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeCSV, extractor.FileTypeEML, extractor.FileTypeODT, extractor.FileTypeODS} {
 		rules := extractor.CurrentRules(ft)
 		require.Equal(t, rules.Version, extractor.RulesVersion(ft), ft)
 		require.Positive(t, rules.Text, ft)
@@ -183,8 +185,9 @@ func utf16File(text string) []byte {
 }
 
 // Tables and messages were stored as plain text once. Such a file counts as one of the rules of today.
+// A text with the name of a file of OpenDocument was never one: that format could not be stored.
 func TestStoredTextWithTheNameOfATableOrMessage(t *testing.T) {
-	for name, want := range map[string]extractor.FileType{"prices.csv": extractor.FileTypeCSV, "a.b.TSV": extractor.FileTypeCSV, "Note.EML": extractor.FileTypeEML, "csv": extractor.FileTypeText, "a.txt": extractor.FileTypeText, "": extractor.FileTypeText} {
+	for name, want := range map[string]extractor.FileType{"prices.csv": extractor.FileTypeCSV, "a.b.TSV": extractor.FileTypeCSV, "Note.EML": extractor.FileTypeEML, "letter.ODT": extractor.FileTypeText, "Sheet.ods": extractor.FileTypeText, "csv": extractor.FileTypeText, "a.txt": extractor.FileTypeText, "": extractor.FileTypeText} {
 		require.Equal(t, want, extractor.ReadAs(extractor.FileTypeText, name), name)
 	}
 	require.Equal(t, extractor.FileTypePDF, extractor.ReadAs(extractor.FileTypePDF, "a.csv"))

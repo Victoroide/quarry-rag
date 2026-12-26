@@ -133,8 +133,8 @@ func validateIngestFields(req *IngestRequest) *APIError {
 func IngestHandler(wk *worker.Worker, cs domain.ChunkStore, s3Client ObjectStore, maxUploadBytes int64, opts ...IngestOption) http.HandlerFunc {
 	options := ingestOptions{maxPending: 1000, contentDedup: domain.ContentDedupCollection, extract: tracing.WrapExtract(func(ctx context.Context, ft extractor.FileType, data []byte) (string, error) {
 		return extractor.New(ft).Extract(ctx, bytes.NewReader(data))
-	}), extractWorkbook: func(ctx context.Context, data []byte) (string, domain.HiddenParts, error) {
-		return extractor.ExtractWorkbook(ctx, bytes.NewReader(data))
+	}), extractWorkbook: func(ctx context.Context, ft extractor.FileType, data []byte) (string, domain.HiddenParts, error) {
+		return extractor.ExtractSheets(ctx, ft, bytes.NewReader(data))
 	}, extractMail: extractor.ExtractMail}
 	for _, opt := range opts {
 		opt(&options)

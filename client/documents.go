@@ -65,7 +65,7 @@ type DocumentSummary struct {
 	IndexVisibility           string     `json:"index_visibility,omitempty"`
 	IndexVisibilityObservedAt *time.Time `json:"index_visibility_observed_at,omitempty"`
 	PDFCoverage               string     `json:"pdf_coverage,omitempty"`
-	// TableRows is the number of rows of a CSV or TSV file or an Excel workbook, without the names
+	// TableRows is the number of rows of a CSV or TSV file or a workbook, without the names
 	// of its columns. It is nil for other documents, before completion, and when an older server omits it.
 	TableRows *int `json:"table_rows,omitempty"`
 	// Metadata holds stored caller metadata when requested. Numbers arrive as
