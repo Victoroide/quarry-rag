@@ -61,6 +61,7 @@ type AcceptRequest struct {
 	PDFProfile               string
 	PDF                      *PDFExtraction
 	Hidden                   *HiddenParts // Of a workbook, for the answer to the upload. It is not stored.
+	Attachments              []Attachment // Of a message, for the same answer. They are not stored either.
 	LegacyParserFingerprint  string
 	LegacyOCRFingerprint     string
 	TryLegacyPDFText         bool

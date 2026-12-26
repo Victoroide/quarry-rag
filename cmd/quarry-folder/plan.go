@@ -37,6 +37,8 @@ type action struct {
 	Error      string `json:"error,omitempty"`
 	// Hidden is set if the service named something that an uploaded workbook hides.
 	Hidden *client.HiddenParts `json:"hidden,omitempty"`
+	// Attachments are the files that an uploaded message carries. The service has not read them.
+	Attachments []client.Attachment `json:"attachments,omitempty"`
 
 	// incarnation is the lifetime of the document that a deletion may remove.
 	incarnation string
@@ -130,8 +132,8 @@ func deletion(d document, reason string) action {
 }
 
 // newest returns the document with the present content and type of a file. There
-// can be several copies, and everybody who may upload can add one. A table that is
-// stored as plain text does not count, so its file is sent again as another copy.
+// can be several copies, and everybody who may upload can add one. A table or a message that
+// is stored as plain text does not count, so its file is sent again as another copy.
 func (c comparison) newest(documents []document, digest string) *document {
 	var found *document
 	for i := range documents {

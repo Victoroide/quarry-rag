@@ -999,14 +999,14 @@ components:
         - required: [document_id, collection]
     MultipartIngestRequest:
       type: object
-      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files), [CSV and TSV files](api.md#csv-and-tsv-files) and [Excel workbooks](api.md#excel-workbooks).'
+      description: 'See [multipart ingestion](api.md#variant-b-multipart-form-upload), [DOCX story selection](api.md#docx-story-selection), [Word binary extraction](api.md#word-binary-extraction), [PowerPoint files](api.md#powerpoint-files), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks) and [e-mail messages](api.md#e-mail-messages).'
       additionalProperties: true
       required: [file]
       properties:
         file:
           type: string
           format: binary
-          description: 'A PDF, DOCX, DOC, PPTX or XLSX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark. See [HTML pages](api.md#html-pages), [CSV and TSV files](api.md#csv-and-tsv-files) and [Excel workbooks](api.md#excel-workbooks).'
+          description: 'A PDF, DOCX, DOC, PPTX or XLSX file, an HTML page (`.html`, `.htm`), text (`.txt`, `.md`, `.markdown`) or a table (`.csv`, `.tsv`) in UTF-8 or UTF-16 with a byte order mark, or an e-mail message (`.eml`). See [HTML pages](api.md#html-pages), [CSV and TSV files](api.md#csv-and-tsv-files), [Excel workbooks](api.md#excel-workbooks) and [e-mail messages](api.md#e-mail-messages).'
         encoding:
           type: string
           enum: [utf-8, windows-1252]
@@ -1032,6 +1032,25 @@ components:
           type: string
         hidden:
           $ref: '#/components/schemas/HiddenParts'
+        attachments:
+          type: array
+          description: 'Files that an e-mail message carries, which were not read. Absent for other files. See [e-mail messages](api.md#e-mail-messages).'
+          items:
+            $ref: '#/components/schemas/Attachment'
+    Attachment:
+      type: object
+      additionalProperties: false
+      required: [name, type, size]
+      properties:
+        name:
+          type: string
+          description: Name that the sender gave, or the subject of an attached message, without a path and with at most 200 characters. It can be empty.
+        type:
+          type: string
+          description: Media type that the sender gave.
+        size:
+          type: integer
+          description: Number of bytes without the coding of the message.
     HiddenParts:
       type: object
       description: 'What an Excel workbook hides: sheets that were left out of the text, and rows and columns that were read. Absent for other files. See [Excel workbooks](api.md#excel-workbooks).'

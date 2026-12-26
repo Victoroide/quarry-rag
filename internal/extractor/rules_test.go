@@ -53,6 +53,7 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 		})},
 		extractor.FileTypeDOC:  {},
 		extractor.FileTypePPTX: {"deck": rulesDeck(t), "slides": rulesSlides(t)},
+		extractor.FileTypeEML:  {"message": []byte(rulesMail)},
 		extractor.FileTypeXLSX: {"book": rulesBook(t)},
 		extractor.FileTypeCSV: {
 			"semicolons": []byte("Article;;Net price;Net price;\r\nA17;\"brass | \"\"DN 50\"\"\r\nlong\";16,50;19,64;\r\n;;;;\r\nA18;---;;;\r\n"),
@@ -104,6 +105,10 @@ func TestChangedTextNeedsANewRulesVersion(t *testing.T) {
 }
 
 // rulesBook has titles, names in two rows, merged cells, several tables and a long row.
+const rulesMail = "Subject: =?utf-8?Q?Preise_f=C3=BCr_M=C3=A4rz?=\nFrom: Jane <jane@example.org>\nTo: a@example.org\nDate: Tue, 3 Mar 2026 10:22:33 +0100\n" +
+	"Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain; charset=utf-8\n\nUse <b> and <div>.\n> The old price\n>> was 5.\n" +
+	"--b\nContent-Type: text/html; charset=utf-8\n\n<p>A page shows &lt;b&gt;<br>in bold.</p>\n--b\nContent-Type: application/pdf; name=list.pdf\n\nx\n--b--\n"
+
 func rulesBook(t *testing.T) []byte {
 	return testutil.XLSXBook{
 		Names: []string{"Info", "Schools"}, States: []string{"visible", "visible", "hidden"},
@@ -157,7 +162,7 @@ func rulesSlides(t *testing.T) []byte {
 
 func TestRulesVersionOfOtherTypesIsThatOfText(t *testing.T) {
 	require.Equal(t, extractor.RulesVersion(extractor.FileTypeText), extractor.RulesVersion(""))
-	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeCSV} {
+	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeCSV, extractor.FileTypeEML} {
 		rules := extractor.CurrentRules(ft)
 		require.Equal(t, rules.Version, extractor.RulesVersion(ft), ft)
 		require.Positive(t, rules.Text, ft)
@@ -177,12 +182,13 @@ func utf16File(text string) []byte {
 	return data
 }
 
-// Tables were stored as plain text once. Such a file counts as one of the rules of today.
-func TestStoredTextWithTheNameOfATable(t *testing.T) {
-	for name, want := range map[string]extractor.FileType{"prices.csv": extractor.FileTypeCSV, "a.b.TSV": extractor.FileTypeCSV, "csv": extractor.FileTypeText, "a.txt": extractor.FileTypeText, "": extractor.FileTypeText} {
+// Tables and messages were stored as plain text once. Such a file counts as one of the rules of today.
+func TestStoredTextWithTheNameOfATableOrMessage(t *testing.T) {
+	for name, want := range map[string]extractor.FileType{"prices.csv": extractor.FileTypeCSV, "a.b.TSV": extractor.FileTypeCSV, "Note.EML": extractor.FileTypeEML, "csv": extractor.FileTypeText, "a.txt": extractor.FileTypeText, "": extractor.FileTypeText} {
 		require.Equal(t, want, extractor.ReadAs(extractor.FileTypeText, name), name)
 	}
 	require.Equal(t, extractor.FileTypePDF, extractor.ReadAs(extractor.FileTypePDF, "a.csv"))
-	table, text := extractor.CurrentRules(extractor.FileTypeCSV), extractor.CurrentRules(extractor.FileTypeText)
-	require.Greater(t, table.Text, text.Version, "a new cut of the plain text does not make it a table")
+	for _, ft := range []extractor.FileType{extractor.FileTypeCSV, extractor.FileTypeEML} {
+		require.Greater(t, extractor.CurrentRules(ft).Text, extractor.CurrentRules(extractor.FileTypeText).Version, "a new cut of the plain text does not make it a file of type %s", ft)
+	}
 }

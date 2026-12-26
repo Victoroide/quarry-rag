@@ -144,3 +144,22 @@ func TestFileToolSendsAFileUnchanged(t *testing.T) {
 		assert.Equal(t, file, <-received)
 	}
 }
+
+// A stranger decides how many files a message carries, and every name costs the reader of the answer.
+func TestFileToolNamesTheFirstFilesOfAMessage(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.eml")
+	require.NoError(t, os.WriteFile(path, []byte("Subject: a\n\nText"), 0o600))
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		assert.NoError(t, json.NewEncoder(w).Encode(client.IngestResponse{DocumentID: "00000000-0000-4000-8000-000000000001", Status: "processing", Attachments: make([]client.Attachment, 999)}))
+	}))
+	defer s.Close()
+	cs := connectServer(t, config{baseURL: s.URL, timeout: time.Second, fileRoots: []string{root}})
+	result, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "quarry_ingest_file", Arguments: map[string]any{"path": path}})
+	require.NoError(t, err)
+	require.False(t, result.IsError, toolResultText(result))
+	var answer client.IngestResponse
+	require.NoError(t, json.Unmarshal([]byte(toolResultText(result)), &answer))
+	require.Len(t, answer.Attachments, maxNamedFiles)
+}

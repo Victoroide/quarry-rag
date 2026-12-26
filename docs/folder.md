@@ -106,9 +106,11 @@ A run without differences sends no upload and no deletion, and two runs may over
 
 ## Which Files Count
 
-PDF, DOCX, DOC, PPTX, XLSX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`) and [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. So do hidden rows and columns of an [Excel workbook](api.md#excel-workbooks); `apply` names their number behind the file, and that of hidden sheets, which are left out of the text. A folder that was synchronized before its pages, tables or workbooks counted gets them with the next `apply`. Those that somebody uploaded by hand stay beside them, so delete them.
+PDF, DOCX, DOC, PPTX, XLSX, TXT, Markdown (`.md`, `.markdown`), [HTML pages](api.md#html-pages) (`.html`, `.htm`), [tables](api.md#csv-and-tsv-files) (`.csv`, `.tsv`) and [e-mail messages](api.md#e-mail-messages) (`.eml`) count, in all subfolders and whatever the case of the extension. The speaker notes of a [PowerPoint file](api.md#powerpoint-files) become searchable too. So do hidden rows and columns of an [Excel workbook](api.md#excel-workbooks); `apply` names their number behind the file, and that of hidden sheets, which are left out of the text. Behind a message, it names the attached files, which are not read.
 
-**Update the service before the program.** A service that does not read tables yet stores them as plain text. The first `apply` after its update sends these files again and then deletes the old documents.
+A folder that was synchronized before its pages, tables, workbooks or messages counted gets them with the next `apply`. Those that somebody uploaded by hand stay beside them, so delete them.
+
+**Update the service before the program.** A service that does not read tables or messages yet stores them as plain text. The first `apply` after its update sends these files again and then deletes the old documents.
 
 These are skipped:
 

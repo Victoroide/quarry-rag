@@ -18,7 +18,7 @@ Quarry organizes core functionality into distinct packages under `internal/`, wi
 - **`internal/api/handler`**: Translates HTTP requests and responses into domain operations.
 - **`internal/api/middleware`**: Provides request logging with latency tracking, panic recovery returning JSON envelopes, and service token enforcement.
 - **`internal/chunker`**: Normalizes text, strips HTML from documents with recognizable markup, splits text into token-bounded chunks at paragraph and sentence boundaries, and generates content fingerprints.
-- **`internal/extractor`**: Extracts text from PDF, DOCX, DOC, PPTX, XLSX, HTML page, CSV and plain text uploads with context cancellation and XML safety bounds.
+- **`internal/extractor`**: Extracts text from PDF, DOCX, DOC, PPTX, XLSX, HTML page, CSV, e-mail message and plain text uploads with context cancellation and XML safety bounds.
 - **`internal/embedder`**: Generates embeddings via AWS Bedrock Titan Embed V2 or an [OpenAI-compatible endpoint](deployment.md#openai-compatible-providers), throttled by weighted semaphores, plus a deterministic fake embedder for offline mode.
 - **`internal/llm`**: Routes plain-text synthesis through AWS Bedrock Converse (where the AWS SDK owns transport retries) or an [OpenAI-compatible chat model](deployment.md#openai-compatible-providers), plus a fake converser for offline mode.
 - **`internal/retriever`**: Runs scoped similarity searches in the default vector namespace, joins them with a search for words when [`KEYWORD_SEARCH`](configuration.md#word-search) is on, and scores visible candidates to select `LOCAL` or `GLOBAL` mode.
@@ -577,7 +577,7 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 
 #### Child process isolation
 
-- By default, PDF, DOCX, DOC, PPTX and XLSX extraction runs in a child process of the service binary receiving only the extraction flag, `GOMAXPROCS=1`, and a soft Go memory limit. `EXTRACT_ISOLATION=false` runs extraction in process without the process boundary.
+- By default, PDF, DOCX, DOC, PPTX, XLSX and EML extraction runs in a child process of the service binary receiving only the extraction flag, `GOMAXPROCS=1`, and a soft Go memory limit. `EXTRACT_ISOLATION=false` runs extraction in process without the process boundary.
 - On Linux, the child caps its address space at startup size plus its memory limit and 128 MiB (covering the Go runtime's 64 MiB heap arenas and structures), or keeps a lower inherited limit, and attempts to set `oom_score_adj=1000` so that memory pressure ends the parser first. Non-Linux platforms and race-detector builds have no hard address-space limit.
 - Each child enforces a 64 MiB max stack, [`EXTRACT_TIMEOUT`](configuration.md#environment-variables) wall-clock timeout, 100 MiB max source data, 8 MiB stdout cap, and 64 KiB stderr cap.
 - A parser crash, the memory limit, or an exceeded output cap returns the code `unparseable`; a timeout returns `timeout` ([codes](api.md#post-ingest)).
@@ -591,6 +591,7 @@ See [POST /ingest](api.md#post-ingest) for JSON and multipart body caps, upload 
 - **Slide borders**: In the stored text of a presentation, a blank line and a form feed separate two slides, so the number of form feeds before a text gives its slide. XML 1.0 does not allow that character, so a slide cannot contain it.
 - **XLSX**: The XML limits of DOCX hold for the workbook, its styles, its texts and each sheet. A workbook has at most 5,000 tables on 1,000 sheets with the rows and columns that Excel allows. Values that merged cells repeat count against the text limit. The stored text holds the tables one below the other in the form of CSV, each behind a line with a form feed, the name of the sheet and its titles.
 - **CSV**: Tables are read in process, like plain text. The stored text has a tab between two cells and a line feed between two rows, with quotes where a cell needs them. The names of the columns come first, so a new cut needs nothing else.
+- **EML**: A message has at most 1,000 parts in 10 levels. A header has at most 1 MiB, all together 4 MiB, and the mark between two parts 1,000 bytes. The source of the text that is read has at most 4,000,000 bytes. The chunks are cut without removing markup, because the page of a message is already a text.
 - **DOC**: Legacy DOC streams must declare a positive size no larger than the source file; reads respect cancellation and stop at the declared size.
 - **PDF stream budgets**: Checks relevant decoded streams against a cumulative 8 MiB budget before text parsing (JPEG images validate without decoding and skip that budget), caps source reads at 64 MiB per document (including JPEG image data cached per stream offset), and bounds page count, font count, Unicode font-map size and declarations, and stream nesting.
 - **PDF map and filter limits**: Unicode maps allow at most 8 bytes of UTF-16 per character code (hexadecimal or literal) and at most 16 resources; content streams and Unicode maps allow at most 8 filters. Exceeding these or the stream budgets fails with HTTP 422 `unparseable`.

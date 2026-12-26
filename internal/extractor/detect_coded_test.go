@@ -131,7 +131,7 @@ func TestCodedNamesStillGiveWayToOtherCauses(t *testing.T) {
 		t.Fatalf("a binary workbook: %v", err)
 	}
 	// Names that stay as they are.
-	for _, name := range []string{"mail.eml", "run.log", "data.json", "conf.yaml", "doc.rst", "main.go", "book.ipynb", "page.ps", "letter.rtf"} {
+	for _, name := range []string{"mail.txt", "run.log", "data.json", "conf.yaml", "doc.rst", "main.go", "book.ipynb", "page.ps", "letter.rtf"} {
 		if ft, err := Resolve(name, []byte("plain words\n")); err != nil || ft != FileTypeText {
 			t.Fatalf("%s: type %q, error %v; want text", name, ft, err)
 		}

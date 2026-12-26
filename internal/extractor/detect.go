@@ -24,6 +24,7 @@ var extensionTypes = map[string]FileType{
 	".pdf": FileTypePDF, ".docx": FileTypeDOCX, ".doc": FileTypeDOC, ".pptx": FileTypePPTX, ".xlsx": FileTypeXLSX,
 	".txt": FileTypeText, ".md": FileTypeText, ".markdown": FileTypeText, ".html": FileTypeText, ".htm": FileTypeText,
 	".csv": FileTypeCSV, ".tsv": FileTypeCSV,
+	".eml": FileTypeEML,
 }
 
 // otherOfficeFiles are presentations and workbooks of other kinds than .pptx and .xlsx, which
@@ -402,6 +403,10 @@ func resolve(ctx context.Context, filename string, data []byte) (FileType, uint6
 	if format, coded := codedFileNames[ext]; coded && len(data) > 0 && !errors.As(sniffErr, new(*CodedFileError)) &&
 		(sniffed == FileTypeText || errors.Is(sniffErr, ErrUnsupportedType)) {
 		return "", 0, textEncoding{}, &CodedFileError{Format: format} // The name tells more than a byte that is not text.
+	}
+	if extensionTypes[ext] == FileTypeEML && (sniffed == FileTypeText || invalid != nil || errors.Is(sniffErr, errNULInSample)) {
+		// Only its name tells a message from a text, and its parts can have any character set.
+		sniffed, sniffErr = FileTypeEML, nil
 	}
 	if sniffErr != nil {
 		return "", 0, textEncoding{}, sniffErr

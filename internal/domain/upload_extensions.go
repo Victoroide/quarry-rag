@@ -9,7 +9,7 @@ import (
 // case with the dot. The server, the folder program and the MCP server share
 // this list. The extractor also needs the type of a new extension, and the MCP
 // tool names each one in its description; their tests fail without that.
-var UploadExtensions = []string{".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv"}
+var UploadExtensions = []string{".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".eml"}
 
 // encodedExtensions are those of the files for which a caller can name an encoding.
 var encodedExtensions = []string{".txt", ".md", ".markdown", ".csv", ".tsv"}

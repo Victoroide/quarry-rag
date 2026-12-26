@@ -101,6 +101,8 @@ func NewRouter(deps *RouterDeps) http.Handler {
 				return "", extractor.ErrExtractionUnavailable
 			}), handler.WithWorkbookExtractor(func(context.Context, []byte) (string, domain.HiddenParts, error) {
 				return "", domain.HiddenParts{}, extractor.ErrExtractionUnavailable
+			}), handler.WithMailExtractor(func(context.Context, []byte) (string, []domain.Attachment, error) {
+				return "", nil, extractor.ErrExtractionUnavailable
 			}))
 			if needsPDFPages {
 				ingestOpts = append(ingestOpts, handler.WithMixedPDFOCR(func(context.Context, []byte) (domain.PDFPages, error) {
@@ -108,7 +110,7 @@ func NewRouter(deps *RouterDeps) http.Handler {
 				}))
 			}
 		} else {
-			ingestOpts = append(ingestOpts, handler.WithExtractor(tracing.WrapExtract(sb.Extract)), handler.WithWorkbookExtractor(sb.ExtractWorkbook))
+			ingestOpts = append(ingestOpts, handler.WithExtractor(tracing.WrapExtract(sb.Extract)), handler.WithWorkbookExtractor(sb.ExtractWorkbook), handler.WithMailExtractor(sb.ExtractMail))
 			if needsPDFPages {
 				ingestOpts = append(ingestOpts, handler.WithMixedPDFOCR(sb.ExtractPDFPages))
 			}

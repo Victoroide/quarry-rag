@@ -12,6 +12,7 @@ type ingestOptions struct {
 	extract               func(context.Context, extractor.FileType, []byte) (string, error)
 	limiter               *extractor.Limiter
 	extractWorkbook       func(context.Context, []byte) (string, domain.HiddenParts, error)
+	extractMail           func(context.Context, []byte) (string, []domain.Attachment, error)
 	extractPages          func(context.Context, []byte) (domain.PDFPages, error)
 	pdfLayout             bool
 	ocr                   bool
@@ -90,6 +91,11 @@ func WithExtractor(extract func(context.Context, extractor.FileType, []byte) (st
 // WithWorkbookExtractor selects the function used to extract uploaded workbooks.
 func WithWorkbookExtractor(extract func(context.Context, []byte) (string, domain.HiddenParts, error)) IngestOption {
 	return func(opts *ingestOptions) { opts.extractWorkbook = extract }
+}
+
+// WithMailExtractor selects the function used to extract uploaded messages.
+func WithMailExtractor(extract func(context.Context, []byte) (string, []domain.Attachment, error)) IngestOption {
+	return func(opts *ingestOptions) { opts.extractMail = extract }
 }
 
 // WithUploadLimiter reserves an upload slot before reading multipart data.

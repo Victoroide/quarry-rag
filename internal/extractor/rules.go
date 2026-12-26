@@ -35,6 +35,7 @@ var currentRules = map[FileType]Rules{
 	// Tables start above the number of text for the same reason.
 	FileTypeCSV:  {Version: 4, Text: 4},
 	FileTypeXLSX: {Version: 4, Text: 4},
+	FileTypeEML:  {Version: 4, Text: 4},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type
@@ -59,10 +60,11 @@ func KnownType(ft FileType) bool {
 }
 
 // ReadAs returns the type whose rules hold today for a stored file. Earlier releases stored
-// tables as plain text, so a file of type text with the name of a table is behind the rules of tables.
+// tables and messages as plain text, so a file of type text with such a name is behind their rules.
 func ReadAs(ft FileType, fileName string) FileType {
-	if ft == FileTypeText && extensionTypes[strings.ToLower(filepath.Ext(fileName))] == FileTypeCSV {
-		return FileTypeCSV
+	named := extensionTypes[strings.ToLower(filepath.Ext(fileName))]
+	if ft == FileTypeText && (named == FileTypeCSV || named == FileTypeEML) {
+		return named
 	}
 	return ft
 }

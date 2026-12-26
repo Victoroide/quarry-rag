@@ -223,3 +223,14 @@ func TestChunkStageCutsTablesBetweenRows(t *testing.T) {
 	require.NoError(t, NewChunkStage(chunker.NewChunker(64, 8)).Run(t.Context(), ic))
 	require.NotEqual(t, tables[0].Text, ic.Chunks[0].Text)
 }
+
+func TestChunkStageKeepsTheMarkupInAMessage(t *testing.T) {
+	const text = "Subject: Use of <b> and <div>\n\n<script>\nvar price = 5;\n</script>"
+	for _, boundaries := range []bool{false, true} {
+		stage := NewChunkStage(chunker.NewChunker(512, 0)).WithSourceLineBoundaries(boundaries)
+		ic := &IngestContext{DocumentID: "message", RawText: text, FileType: new("eml")}
+		require.NoError(t, stage.Run(t.Context(), ic))
+		require.Len(t, ic.Chunks, 1)
+		require.Equal(t, strings.Fields(text), strings.Fields(ic.Chunks[0].Text))
+	}
+}
