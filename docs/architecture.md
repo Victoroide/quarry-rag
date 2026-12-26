@@ -545,7 +545,7 @@ The document stays `processing` and holds no lease, so it blocks neither a freez
 
 A document can also stop a server. Its attempts count only while the server answers the others reliably. Otherwise healthy documents would fail when a server refuses a part of the requests.
 
-- **Embedding server and Tika:** an attempt counts when all three short requests after it get an answer. It also counts when all three did just before it and the server is away after it. An attempt that embedded further chunks does not count. The next one sends the chunks last that this one left out in between, so a chunk that stops the server is soon the only one left.
+- **Embedding server and Tika:** an attempt counts when all three short requests after it get an answer. It also counts when all three did just before it and the server is away after it. An attempt that finished more chunks than each earlier one the worker knows of does not count. The next one sends the chunks last that this one left out in between, so a chunk that stops the server is soon the only one left.
 - **Vector store and Textract:** an attempt counts from the second one on, when another document succeeded in between and the last three that succeeded needed one attempt each. After the first counted attempt, the last one is enough. Each replica looks only at the documents that it processed itself.
 
 Such a document fails after `INGEST_MAX_ATTEMPTS`, mostly within an hour. It takes longer while few other documents arrive, and at the latest until the limit below when many documents stop the vector store by turns.

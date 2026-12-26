@@ -38,8 +38,9 @@ func (w *Worker) embeddingKeeper() embeddingKeeper {
 }
 
 // settleEmbeddings keeps the finished embeddings of an attempt that ended with err when another attempt can use
-// them, and drops them otherwise. It returns the attributes for the log line of the attempt, and whether the next
-// attempt has fewer chunks to send than this one had.
+// them, and drops them otherwise. It returns the attributes for the log line of the attempt, and whether this
+// attempt finished more chunks than the earlier ones. A document above the memory limit embeds the same rest in every
+// attempt, which alone brings it no further.
 func (w *Worker) settleEmbeddings(ic *pipeline.IngestContext, err error) (attrs []any, further bool) {
 	keeper := w.embeddingKeeper()
 	if keeper == nil {
@@ -53,13 +54,7 @@ func (w *Worker) settleEmbeddings(ic *pipeline.IngestContext, err error) (attrs 
 	if kept == 0 && ic.ReusedEmbeddings == 0 {
 		return nil, false
 	}
-	embedded := 0
-	for i := range ic.Chunks {
-		if len(ic.Chunks[i].Embedding) > 0 {
-			embedded++
-		}
-	}
-	return []any{"embeddings_kept", kept, "embeddings_reused", ic.ReusedEmbeddings}, kept > 0 && embedded > ic.ReusedEmbeddings
+	return []any{"embeddings_kept", kept, "embeddings_reused", ic.ReusedEmbeddings}, kept > 0 && ic.Further
 }
 
 func (w *Worker) forgetEmbeddings(incarnation string) {

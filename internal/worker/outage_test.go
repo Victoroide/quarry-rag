@@ -1102,3 +1102,62 @@ func TestAttemptsThatEmbedFurtherChunksDoNotCount(t *testing.T) {
 		})
 	})
 }
+
+// largeVectors gives 100 embeddings a size of 80 MiB, which is more than the server keeps between two attempts.
+type largeVectors struct{ *servers }
+
+func (l largeVectors) Embed(ctx context.Context, text string) ([]float32, error) {
+	vector, err := l.servers.Embed(ctx, text)
+	if err != nil {
+		return nil, err
+	}
+	return append(make([]float32, 0, 200<<10), vector...), nil
+}
+
+// Each attempt of such a document embeds the same rest again, so this must not keep it from failing.
+func TestADocumentAboveTheMemoryLimitThatStopsAServerEnds(t *testing.T) {
+	for name, server := range map[string]func(*crashes, context.Context) error{
+		"the server is away after it": func(c *crashes, ctx context.Context) error { return c.embed(ctx, "bad") },
+		"another replica answers at once": func(c *crashes, ctx context.Context) error {
+			c.count++
+			return refusedConnection(ctx, "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, s, stops := &incarnationStore{queueStore: &queueStore{}}, &servers{}, new(crashes)
+				s.set(func(ctx context.Context, text string) error {
+					if text == "doc 99" {
+						return server(stops, ctx)
+					}
+					return stops.embed(ctx, text)
+				}, nil)
+				store.accept("doc")
+				begin(t, New(store, []pipeline.Stage{manyChunks(100), pipeline.NewEmbedStage(largeVectors{s}, 4), storeVectors{s}}, nil,
+					Options{Owner: "w", Workers: 2, MaxAttempts: 5, OutageLimit: 24 * time.Hour, Metrics: metrics.NewService(nil)}))
+				time.Sleep(time.Hour)
+				require.Equal(t, "failed", store.job("doc").state)
+				require.LessOrEqual(t, stops.count, 10)
+			})
+		})
+	}
+}
+
+func TestADocumentAboveTheMemoryLimitCompletesInItsSecondAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, s, server := &incarnationStore{queueStore: &queueStore{}}, &servers{}, &limitedServer{left: 90}
+		s.set(server.embed, nil)
+		store.accept("doc")
+		begin(t, New(store, []pipeline.Stage{manyChunks(100), pipeline.NewEmbedStage(largeVectors{s}, 4), storeVectors{s}}, nil,
+			Options{Owner: "w", Workers: 2, MaxAttempts: 5, JobTimeout: time.Minute, OutageLimit: 24 * time.Hour, Metrics: metrics.NewService(nil)}))
+		time.Sleep(time.Minute)
+		server.asked()
+		server.allow(100)
+		time.Sleep(10 * time.Second)
+		require.Equal(t, "completed", store.job("doc").state)
+		require.Equal(t, 2, store.job("doc").tries)
+		sent := len(server.asked())
+		require.Greater(t, sent, 10, "a part of the 90 was not kept")
+		require.Less(t, sent, 30)
+	})
+}
