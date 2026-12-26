@@ -143,7 +143,7 @@ func TestOrphanScanFetchSplitsByReceiveSize(t *testing.T) {
 			index := supersededWireIndex(t, options{}, wire.handle)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			selected, err := scanVectors(ctx, index, orphanLookup, options{Page: tc.page, Limit: tc.limit}, t.Output())
+			selected, _, err := scanVectors(ctx, index, orphanLookup, options{Page: tc.page, Limit: tc.limit}, t.Output())
 			require.NoError(t, err)
 			var missing []string
 			for i, id := range ids {
@@ -178,7 +178,7 @@ func TestOrphanScanFetchSplitsByReceiveSize(t *testing.T) {
 		index := supersededWireIndex(t, options{}, wire.handle)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		selected, err := scanVectors(ctx, index, orphanLookup, options{Page: 1000, Limit: 100000}, t.Output())
+		selected, _, err := scanVectors(ctx, index, orphanLookup, options{Page: 1000, Limit: 100000}, t.Output())
 		require.NoError(t, err)
 		var want []string
 		for _, ids := range [][]string{first, second} {
@@ -203,7 +203,7 @@ func TestOrphanScanFetchSplitsByReceiveSize(t *testing.T) {
 		index := supersededWireIndex(t, options{}, wire.handle)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		selected, err := scanVectors(ctx, index, orphanLookup, options{Page: 100, Limit: 100000}, t.Output())
+		selected, _, err := scanVectors(ctx, index, orphanLookup, options{Page: 100, Limit: 100000}, t.Output())
 		require.Nil(t, selected)
 		require.ErrorIs(t, err, pcstore.ErrFetchRecordTooLarge)
 		require.ErrorContains(t, err, "reducing -page cannot help this record")
@@ -226,7 +226,7 @@ func TestOrphanScanFetchSplitsByReceiveSize(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		var lookups int
-		selected, err := scanVectors(ctx, index, func(ctx context.Context, docs []string) (map[string]documentState, error) {
+		selected, _, err := scanVectors(ctx, index, func(ctx context.Context, docs []string) (map[string]documentState, error) {
 			lookups++
 			return orphanLookup(ctx, docs)
 		}, options{Page: 1000, Limit: 100000}, t.Output())

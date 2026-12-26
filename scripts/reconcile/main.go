@@ -32,6 +32,8 @@ type options struct {
 	Apply bool
 	Limit int
 	Page  int
+	// ConfirmIndexOwned lets -apply go on although most vectors have no document.
+	ConfirmIndexOwned bool
 
 	BackfillCollections  bool
 	BackfillScoped       bool
@@ -62,6 +64,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags := flag.NewFlagSet("reconcile", flag.ContinueOnError)
 	flags.SetOutput(output)
 	flags.BoolVar(&opts.Apply, "apply", false, "apply the selected deletions or collection updates")
+	flags.BoolVar(&opts.ConfirmIndexOwned, "confirm-index-owned", false, "with -apply, delete orphans although most vectors have no document, because the index belongs to this database alone")
 	flags.BoolVar(&opts.BackfillCollections, "backfill-collections", false, "label existing vectors with their document collection instead of deleting orphans")
 	flags.BoolVar(&opts.BackfillScoped, "backfill-scoped", false, "verify assigned historical documents and label their current vectors with tenant and incarnation")
 	flags.BoolVar(&opts.CanonicalDocumentIDs, "canonical-document-ids", false, "rewrite hosted vector document IDs spelled other than the canonical UUID")
@@ -137,6 +140,9 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	}
 	if opts.CanonicalDocumentIDs && set["page"] {
 		return opts, errors.New("-page cannot be used with -canonical-document-ids")
+	}
+	if opts.ConfirmIndexOwned && (!opts.Apply || modes > 0 || opts.SupersededUnrevisioned || opts.SourceUploads) {
+		return opts, errors.New("-confirm-index-owned requires -apply and no other reconciliation mode")
 	}
 	if opts.After != "" {
 		id, err := uuid.Parse(opts.After)

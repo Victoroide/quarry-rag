@@ -286,7 +286,7 @@ The index is not part of the dump. If it survived, it is newer than the restored
    make reconcile
    ```
 
-   `orphan_vectors` is about the number of chunks that were uploaded after the backup. If it is close to the size of the index, stop: `DATABASE_URL` names the wrong database.
+   `orphan_vectors` is about the number of chunks that were uploaded after the backup. If the command prints a `warning`, more than half of the vectors have no document. Continue only if you know that so many were uploaded after the backup; otherwise `DATABASE_URL` or `DATABASE_SCHEMA` names the wrong database, or another installation uses the index.
 
 2. **Warning:** This command deletes the vectors of all documents that were uploaded after the backup. Replace `<orphan_vectors>` with the number from step 1; the command never deletes more than that, and it stops if the database has no completed document.
 
@@ -294,6 +294,8 @@ The index is not part of the dump. If it survived, it is newer than the restored
    test "$(psql "${DATABASE_URL:?}" -Atc "SELECT count(*) > 0 FROM documents WHERE status = 'completed'")" = t &&
      make reconcile ARGS="-apply -limit=<orphan_vectors>"
    ```
+
+   After a `warning` in step 1 that you can explain, add `-confirm-index-owned` to `ARGS`; without it, the command deletes nothing.
 
    Repeat steps 1 and 2 until step 1 ends without an error and prints `"orphan_vectors":0`.
 

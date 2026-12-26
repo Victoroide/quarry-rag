@@ -391,11 +391,13 @@ Output JSON reports `orphan_vectors`, `orphan_namespaces`, the `deleted_vectors`
 - **Interrupted changes**: A vector change runs until its claim in the document row ends. After that, vectors that it wrote and did not publish are selected. With `-apply`, the command first waits for a change that is being published. A revision of a completed document without an `ingest_jobs` row that is still `writing` after one hour is retired first with `-apply`, and then removed like every retired one.
 - **Retired revisions**: Reported as `retired_revisions` and `retired_vectors` (`retired:` samples). Revisions with post-delete verification residue count in `unresolved_revisions` and `unresolved_vectors` (recorded IDs). With `-apply`, `swept_revisions` and `swept_vectors` report completed cleanups and `sweep_error` carries the last deferred residue or provider failure without stopping the orphan scan or hiding the report; claim or database failures exit nonzero.
 
+**Index of another installation:** `scanned_vectors` counts the vectors that the run read and those in UUID-named namespaces, and `vectors_without_document` those that this database does not know. If these are more than half of at least 100 scanned vectors, the report has a `warning`, and `-apply` stops with an error before it deletes anything: another installation uses the same index, or `DATABASE_URL` or `DATABASE_SCHEMA` names the wrong database. Add `-confirm-index-owned` only if the index belongs to this database alone, for example after the [restore of an old backup](backup-restore.md#check-a-pinecone-index).
+
 Bounds and fetch behavior:
 
 - `-limit` (default `100000`) bounds selected default-namespace vectors, drained retired vectors under `-apply`, and vector counts of selected namespaces (namespaces exceeding remaining budget are skipped; an empty namespace consumes one entry).
-- `-page` (default `100`, range `1–1000`) sets listing page size. Listing stops at namespace end or full budget; healthy vectors do not consume budget. Pod-based indexes unable to list vectors report the limitation on stderr and reconcile namespaces only.
-- Oversized metadata or presence fetch replies split into smaller exact-ID fetches (which can add billed requests). A single scanned record exceeding the receive limit, or any other scan read error, stops before deleting orphans; a retired vector exceeding the limit defers its revision into `sweep_error`.
+- `-page` (default `100`, range `1–1000`) sets listing page size. Listing stops at namespace end or full budget, but reads at least 100 vectors to recognize the index of another installation; healthy vectors do not consume budget. Pod-based indexes unable to list vectors report the limitation on stderr and reconcile namespaces only.
+- Oversized metadata or presence fetch replies split into smaller exact-ID fetches (which can add billed requests). A single scanned record exceeding the receive limit, or any other scan read error, stops before deleting anything; a retired vector exceeding the limit defers its revision into `sweep_error`.
 
 After reviewing the dry run, apply deletions with the same bounds:
 
