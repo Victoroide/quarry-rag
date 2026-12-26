@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,6 +310,43 @@ func TestEmbedStageKeepsRequestsInFlight(t *testing.T) {
 		require.Len(t, waits, 1)
 		require.Equal(t, start.Add(100*time.Millisecond), waits[0].at, "the wait starts when the requests in flight have finished")
 		provider.requireQuietWaits(t, waits)
+	})
+}
+
+// The next attempt uses the answers, so one refused connection does not cost the requests beside it.
+func TestEmbedStageKeepsRequestsInFlightWhenTheServerIsAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		away := outage.KeepStatus(errors.New("connection refused"), http.StatusServiceUnavailable)
+		provider := &scriptedEmbedder{answer: func(text string, _ int) (time.Duration, error) {
+			if text == "text 0" {
+				return 5 * time.Millisecond, away
+			}
+			return 100 * time.Millisecond, nil
+		}}
+		ic := documentOf("doc", 8)
+		require.ErrorIs(t, NewEmbedStage(provider, 4).Run(t.Context(), ic), away)
+		require.Len(t, provider.all(), 4, "no request starts after the refusal")
+		for i, chunk := range ic.Chunks {
+			require.Equal(t, i >= 1 && i <= 3, len(chunk.Embedding) > 0, "chunk %d", i)
+		}
+	})
+}
+
+// Without a cancellation, each of the others could need the whole time limit of a request too.
+func TestEmbedStageCancelsTheOthersWhenNoAnswerCame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unanswered := outage.Unanswered(t.Context(), context.DeadlineExceeded)
+		provider := &scriptedEmbedder{answer: func(text string, _ int) (time.Duration, error) {
+			if text == "text 0" {
+				return 15 * time.Second, unanswered
+			}
+			return time.Minute, nil
+		}}
+		start := time.Now()
+		err := NewEmbedStage(provider, 4).Run(t.Context(), documentOf("doc", 8))
+		require.ErrorIs(t, err, unanswered)
+		require.True(t, outage.Away(err))
+		require.Equal(t, 15*time.Second, time.Since(start))
 	})
 }
 
