@@ -68,9 +68,9 @@ const (
 const (
 	// DefaultSynthesisContextTokens is the default of SYNTHESIS_CONTEXT_TOKENS.
 	DefaultSynthesisContextTokens = 4000
-	// repeatSynthesisContextTokens leaves a prompt that a context window of 4,096
+	// RepeatSynthesisContextTokens leaves a prompt that a context window of 4,096
 	// tokens usually holds.
-	repeatSynthesisContextTokens = 2400
+	RepeatSynthesisContextTokens = 2400
 )
 
 // Synthesis context policies control how retrieved chunks fill the synthesis budget.
@@ -423,7 +423,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if os.Getenv("SYNTHESIS_CONTEXT_TOKENS") == "" {
-		cfg.SynthesisContextRepeatTokens = repeatSynthesisContextTokens
+		cfg.SynthesisContextRepeatTokens = RepeatSynthesisContextTokens
 	}
 	if cfg.SynthesisMaxOutputTokens, err = envIntOrDefault("SYNTHESIS_MAX_OUTPUT_TOKENS", 1024); err != nil {
 		return nil, err
