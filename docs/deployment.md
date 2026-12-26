@@ -231,8 +231,10 @@ The model server in the stack does not use a graphics processor. To use one, run
 Create `.env.local` with the two secrets and the model settings. The name `ollama` is the model server of the stack:
 
 ```sh
-(umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\nQUARRY_FAKE_MODE=false\nQUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
+(umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\nQUARRY_FAKE_MODE=false\nQUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\nQUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
 ```
+
+The last setting keeps the prompts short. Without a graphics processor, reading the default of 4,000 [excerpt tokens](configuration.md#excerpt-tokens) can take longer than the time limit of an answer.
 
 Start the stack with `--profile models`, which adds the model server. The first start builds the service, downloads the Ollama image and the two models, and takes about 3 minutes on a fast network: the images took 34 to 46 seconds, the models 14 to 36, the build 70 to 77 and the start about 10. To follow the models, run the command in a second terminal with `logs -f ollama-pull` in place of `up --build -d --wait`:
 
@@ -340,11 +342,26 @@ The bridge address is not a lock. Every container and every program on the machi
 
 #### Context length
 
-Ollama picks its default context window from the memory available to the GPU: 4,096 tokens below 24 GiB, 32k from 24 to 48 GiB and 256k above. A query that fills the default excerpt budget sends about 2,500 to 3,700 input tokens, with dense tables up to 4,400, and the answer comes on top. So 4,096 tokens are tight. They are too few for a [raised excerpt budget](configuration.md#excerpt-tokens), and can be too few for a longer question or text in [some other languages](configuration.md#strict-synthesis-budgets).
+Ollama picks its default context window from the memory available to the GPU: 4,096 tokens below 24 GiB, 32k from 24 to 48 GiB and 256k above. The window must hold the prompt and the answer:
 
-A prompt that does not fit is rejected with HTTP 400, not truncated, and the service maps a 400 from the chat server to `model_rejected`.
+| Part | Tokens |
+|---|---|
+| Excerpts | `SYNTHESIS_CONTEXT_TOKENS`, by default 4,000, times 0.8 for English articles to 1.1 for Spanish, German and tables |
+| Instructions, question and markers | About 600, and more for a long question |
+| Answer | `SYNTHESIS_MAX_OUTPUT_TOKENS`, by default 1,024 |
 
-The stack uses the defaults of `SYNTHESIS_CONTEXT_TOKENS` and `SYNTHESIS_MAX_OUTPUT_TOKENS` unless `.env.local` sets them with the prefix `QUARRY_`. The window must grow with them.
+With the defaults, prompts had up to 6,600 tokens in a measurement, so set at least 8,192. Text in [some other languages](configuration.md#strict-synthesis-budgets) needs up to four times the tokens of the excerpts with some models. The window must grow with both settings. The stack leaves them empty unless `.env.local` sets them with the prefix `QUARRY_`.
+
+With a window of 4,096 tokens and a server that refuses longer prompts, the service still answers, but with [fewer excerpts](configuration.md#excerpt-tokens). vLLM counts the output limit too, so there even these prompts can be refused. A prompt that is refused with HTTP 400 and not tried again returns `model_rejected`.
+
+#### Prompts that a server cuts
+
+Ollama refuses a prompt that is too long when it uses the chat template inside the model file, as with `qwen3:4b-instruct`. For a model with a template of Ollama's own it can drop the beginning of the prompt instead, with the instructions, the question and the first excerpts. The answer then looks normal to the service, but is off the subject or names no sources.
+
+- The Ollama log shows `truncating input prompt`.
+- `input_tokens` in [`token_usage`](api.md#post-query) is far below `context_tokens`, for example half of it. The two counts differ a little for every model.
+
+Raise the window, or set `SYNTHESIS_CONTEXT_TOKENS=2400`. vLLM, llama.cpp, OpenAI and Bedrock refuse such a prompt.
 
 #### What listens where
 
@@ -405,7 +422,9 @@ After a restart with the correct address, the documents continue without a new u
 | The same text ends with `connection closed by the server` | The model server ended the connection before it answered, for example because it crashed or a proxy cut it | Read the log of the model server for a crash or an out-of-memory stop, restart it, and check any proxy between |
 | The same text has no cause after it | The failure has no known kind, for example a proxy refused the connection or the answer is not HTTP | Check the port of the address and the settings of the proxy, and run `curl` with the same address from the host |
 | The text is `openai: response read failed` or `openai: stream read failed` | The connection ended in the middle of the answer | Read the log of the model server for a crash or an out-of-memory stop, and check the time limit of any proxy between |
-| Query returns `model_rejected`; the Ollama log shows `exceeds the available context size` | The prompt does not fit the context window, for example after raising `SYNTHESIS_CONTEXT_TOKENS` | Raise `OLLAMA_CONTEXT_LENGTH` and restart Ollama |
+| Query returns `model_rejected`; the Ollama log shows `exceeds the available context size` | The prompt does not fit the context window, and `SYNTHESIS_CONTEXT_TOKENS` is set or the second try did not fit either | Raise `OLLAMA_CONTEXT_LENGTH` and restart Ollama |
+| The log of the service shows `the model refused a prompt as too long` | The context window is too small for the default, so answers use fewer excerpts | Raise `OLLAMA_CONTEXT_LENGTH`, restart Ollama, then the service |
+| Query returns `timeout` when many passages are found, often without a graphics processor | The model server reads the prompt too slowly | Set `QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` in `.env.local` and run `up -d --wait` |
 | Query returns `model_rejected`; the Ollama log shows `404` for `/v1/chat/completions` | A model name in `.env.local` is mistyped or not pulled | Run `ollama list`, set both model names to match it and run `up -d --wait` |
 | The first request after a pause is slow or times out | Ollama unloads idle models after 5 minutes and loads them again on the next request | Set `OLLAMA_KEEP_ALIVE`. Without the stack, raise `EMBED_TIMEOUT` and keep `SYNTHESIS_TIMEOUT` below `QUERY_TIMEOUT`; see [Environment Variables](configuration.md#environment-variables) |
 
@@ -610,7 +629,7 @@ With hosted manifests disabled, admission to a hosted or offline backend support
 
 Admitted queries follow the [query time budget](architecture.md#query-time-budget). Proxy and load balancer timeouts must cover the request body, the work before the response, and [`HTTP_WRITE_TIMEOUT`](configuration.md#environment-variables), which starts with the response.
 
-A [streamed answer](api.md#streamed-query-answers) sends nothing between `context` and the first `delta`, also while a model reasons. The time limit of a proxy for a connection without data must therefore be longer than [`SYNTHESIS_TIMEOUT`](configuration.md#environment-variables).
+A [streamed answer](api.md#streamed-query-answers) sends nothing between `context` and the first `delta`, or before `context` [while the window is not known](configuration.md#excerpt-tokens), also while a model reasons. The time limit of a proxy for a connection without data must therefore be longer than [`SYNTHESIS_TIMEOUT`](configuration.md#environment-variables).
 
 ## MCP Endpoint behind a Proxy
 
@@ -1193,7 +1212,7 @@ Bedrock and S3 use SDK standard retries up to [`AWS_MAX_ATTEMPTS`](configuration
 
 When Bedrock limits an embedding call, its next request waits at least for `Retry-After`, in seconds or as a date. An embedding call does not start a retry whose wait does not fit or that has too little time left, up to one second, and ends with the error of Bedrock instead. Its first retry starts earlier when that leaves enough time.
 
-When attempts are exhausted, throttled, unavailable or unready models return `upstream_throttled`, model timeouts return `timeout`, and other failures return `model_failed` (see [POST /query](api.md#post-query)). A synthesis or query embedding request that Bedrock refuses, for example with `ValidationException`, `AccessDeniedException` or `ResourceNotFoundException`, is not retried and returns [`model_rejected`](api.md#post-query); a refused synthesis request is not sent to the other synthesis model. Ingestion waits for throttled, unavailable or unready embedding models as described in [ingestion rate limits](#openai-compatible-providers).
+When attempts are exhausted, throttled, unavailable or unready models return `upstream_throttled`, model timeouts return `timeout`, and other failures return `model_failed` (see [POST /query](api.md#post-query)). A synthesis or query embedding request that Bedrock refuses, for example with `ValidationException`, `AccessDeniedException` or `ResourceNotFoundException`, is not retried and returns [`model_rejected`](api.md#post-query), except for [one more try with fewer excerpts](configuration.md#excerpt-tokens) when the prompt is too long; a refused synthesis request is not sent to the other synthesis model. Ingestion waits for throttled, unavailable or unready embedding models as described in [ingestion rate limits](#openai-compatible-providers).
 
 ### AWS Bedrock Models
 
@@ -1227,8 +1246,9 @@ Optional [reranking](api.md#post-query) requires `bedrock:Rerank` on `Resource: 
 
 Both clients share `OPENAI_BASE_URL` (including any required API version prefix) and optional `OPENAI_API_KEY` unless embeddings have their own [address and key](configuration.md#providers-embeddings-and-synthesis); set the model name per provider. Chat posts JSON to `/chat/completions` (see [OpenAI chat request parameters](#openai-chat-request-parameters) and [strict synthesis budgets](configuration.md#strict-synthesis-budgets)). Embeddings post JSON to `/embeddings` requesting float encoding; set `EMBEDDING_DIMENSIONS` to the model's output size.
 
-- **Queries and streaming**: Synchronous queries send one chat completion request. Streamed queries request usage, send text as [streamed query answers](api.md#streamed-query-answers) describe, and require a finish reason followed by `[DONE]`; omitted usage leaves query token counts at zero. Malformed events, premature EOF, upstream error events, more than 4 MiB of answer text or callback failures end the stream without a successful final response; caller cancellation closes the upstream body.
-- **HTTP status mapping**: HTTP `429` and `503` map to `upstream_throttled`; `408` and `504` map to `timeout`; every other 4xx except `409` and `424` maps to [`model_rejected`](api.md#post-query); other errors, failed connections and unusable responses/streams map to `model_failed`. Clients do not retry or follow redirects and discard upstream error bodies. Caller deadlines bound requests; embedding concurrency and call deadlines match Bedrock.
+- **Queries and streaming**: Synchronous queries send one chat completion request for each try. Streamed queries request usage, send text as [streamed query answers](api.md#streamed-query-answers) describe, and require a finish reason followed by `[DONE]`; omitted usage leaves query token counts at zero. Malformed events, premature EOF, upstream error events, more than 4 MiB of answer text or callback failures end the stream without a successful final response; caller cancellation closes the upstream body.
+- **HTTP status mapping**: HTTP `429` and `503` map to `upstream_throttled`; `408` and `504` map to `timeout`; every other 4xx except `409` and `424` maps to [`model_rejected`](api.md#post-query); other errors, failed connections and unusable responses/streams map to `model_failed`. Clients do not retry or follow redirects and discard the text of upstream errors. Caller deadlines bound requests; embedding concurrency and call deadlines match Bedrock.
+- **Prompts that are too long**: In a `400` of a chat request the service recognizes the reports of OpenAI, vLLM, llama.cpp and Ollama, and can [try once more with fewer excerpts](configuration.md#excerpt-tokens). A server or gateway with other texts gets no second try.
 - **Errors inside a `200` answer**: An error object in a chat answer or stream maps to `upstream_throttled` when its code, or its type if it has no code, names a rate limit or overload, and to `model_failed` otherwise.
 - **Ingestion refusals**: HTTP `400`, `413` or `422` fails the document on the first attempt (like Bedrock `ValidationException`) unless `Retry-After` is present. Some servers return `400` for a bad model name or key; resend failed documents after fixing it. Other provider errors retry up to [`INGEST_MAX_ATTEMPTS`](configuration.md#environment-variables); attempts that found the server away [normally do not count](architecture.md#documents-that-wait-for-a-server).
 - **Ingestion rate limits (429/503)**: With both embedding providers, the document keeps its embeddings and waits for the longer of `Retry-After` or backoff starting at 1 second and doubling up to 32 seconds per consecutive wait, plus up to 1 second jitter; one probe request tests the limit before others resume. The attempt ends for retry if the server asks for over 2 minutes, accepts nothing after 6 consecutive waits, or waiting would exceed [`INGEST_JOB_TIMEOUT`](configuration.md#environment-variables).
@@ -1268,7 +1288,7 @@ Run a compatible rerank server and set `RERANK_BASE_URL` and `RERANK_MODEL`. It 
 
 `SYNTHESIS_MAX_OUTPUT_TOKENS` caps output tokens per answer on Bedrock and OpenAI-compatible servers. Reasoning models spend part — or all — of this budget on reasoning; if no text is emitted, the query fails (outside grants mode, the log names the limit, or the refusal or content filter of the provider that ended the answer). Answers truncated by the limit end with `finish_reason` `max_tokens` (see [POST /query](api.md#post-query)). Raise the limit for reasoning models after checking:
 
-- **Model maximums**: Every model [`SYNTHESIS_MODEL`](configuration.md#environment-variables) can route to must accept the value. A provider can refuse a limit above the model's maximum, or an input and limit that together exceed its context window; the query then returns [`model_rejected`](api.md#post-query). [Strict synthesis budgets](configuration.md#strict-synthesis-budgets) validate the maximum at startup.
+- **Model maximums**: Every model [`SYNTHESIS_MODEL`](configuration.md#environment-variables) can route to must accept the value. A provider can refuse a limit above the model's maximum, or an input and limit that together exceed its context window. The query then returns [`model_rejected`](api.md#post-query), if [one more try with fewer excerpts](configuration.md#excerpt-tokens) does not help. [Strict synthesis budgets](configuration.md#strict-synthesis-budgets) validate the maximum at startup.
 - **Timeouts**: Raise `SYNTHESIS_TIMEOUT` and `QUERY_TIMEOUT` for longer generations or queries fail with `timeout`. The Go client and `quarry-mcp` stop after 90 seconds by default, so [raise their limit](configuration.md#mcp-server-environment) as well.
 - **Cost and quota**: Providers bill generated tokens including reasoning; Bedrock reserves the whole limit against token quota at request start, reducing parallel query capacity.
 
