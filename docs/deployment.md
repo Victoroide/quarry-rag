@@ -356,12 +356,28 @@ With a window of 4,096 tokens and a server that refuses longer prompts, the serv
 
 #### Prompts that a server cuts
 
-Ollama refuses a prompt that is too long when it uses the chat template inside the model file, as with `qwen3:4b-instruct`. For a model with a template of Ollama's own it can drop the beginning of the prompt instead, with the instructions, the question and the first excerpts. The answer then looks normal to the service, but is off the subject or names no sources.
+Ollama refuses a prompt that is too long when it uses the chat template inside the model file, as with `qwen3:4b-instruct`. For a model with a template of Ollama's own it can drop the beginning of the prompt instead, with the instructions, the question and the first excerpts, and reports no error. vLLM, llama.cpp, OpenAI and Bedrock refuse such a prompt.
 
-- The Ollama log shows `truncating input prompt`.
-- `input_tokens` in [`token_usage`](api.md#post-query) is far below `context_tokens`, for example half of it. The two counts differ a little for every model.
+**Raise the window:** set `OLLAMA_CONTEXT_LENGTH` to [at least 8,192](#context-length), then restart Ollama and the service. If the memory is too small for that, set `SYNTHESIS_CONTEXT_TOKENS=2400`, which mostly fits in 4,096 tokens.
 
-Raise the window, or set `SYNTHESIS_CONTEXT_TOKENS=2400`. vLLM, llama.cpp, OpenAI and Bedrock refuse such a prompt.
+Until then the service notices most cuts. It compares the input tokens that an OpenAI-compatible server reports with the fewest that the prompt can have, and takes the prompt for cut if the server reports less:
+
+- **While `SYNTHESIS_CONTEXT_TOKENS` is empty**, the answer is made once more with 2,400, and the next queries use 2,400 for a day or until a restart. Both answers must fit in `SYNTHESIS_TIMEOUT`. A stream has already sent its text, so only the next queries change, and the first long prompt after that day is cut again. A single cut after ten accepted prompts is not remembered.
+- **With a value that is set**, and when 2,400 is too much as well, the answer stays as it is.
+- **The log** shows `the model server cut a prompt` with the reported `input_tokens`, the estimated `context_tokens` and what to change. The line is not repeated for every query.
+
+The limit comes from ten tokenizers and 20 languages. In a calculation for a window of 4,096 tokens, with 250 measured prompts in each tokenizer, it found 1,758 of 1,773 cuts. It took no whole prompt for a cut one. These cuts are not noticed:
+
+| Cut that is not noticed | Reason |
+|---|---|
+| Ollama before 0.30.11 | It keeps a whole window of the prompt instead of half of one |
+| Most cuts with a window of 6,144 tokens or more | Half a window can be a whole prompt in another tokenizer |
+| Thai, Lao, Khmer, Burmese and Tibetan excerpts with a window of 4,096 | Some models need only a third of a token for a character |
+| A server or proxy that reports no input tokens | There is nothing to compare |
+
+To look for them, search the Ollama log for `truncating input prompt`.
+
+A server that leaves reused tokens out of `prompt_tokens` can look as if it cut the prompt, for example when a question is repeated. The answer is then made twice, and the excerpts stay shorter for a day. Set `SYNTHESIS_CONTEXT_TOKENS` to stop this; `4000` keeps the default limit.
 
 #### What listens where
 
@@ -424,6 +440,7 @@ After a restart with the correct address, the documents continue without a new u
 | The text is `openai: response read failed` or `openai: stream read failed` | The connection ended in the middle of the answer | Read the log of the model server for a crash or an out-of-memory stop, and check the time limit of any proxy between |
 | Query returns `model_rejected`; the Ollama log shows `exceeds the available context size` | The prompt does not fit the context window, and `SYNTHESIS_CONTEXT_TOKENS` is set or the second try did not fit either | Raise `OLLAMA_CONTEXT_LENGTH` and restart Ollama |
 | The log of the service shows `the model refused a prompt as too long` | The context window is too small for the default, so answers use fewer excerpts | Raise `OLLAMA_CONTEXT_LENGTH`, restart Ollama, then the service |
+| The log of the service shows `the model server cut a prompt` | The context window is too small, and Ollama [cuts the prompt](#prompts-that-a-server-cuts) | Raise `OLLAMA_CONTEXT_LENGTH`, restart Ollama, then the service |
 | Query returns `timeout` when many passages are found, often without a graphics processor | The model server reads the prompt too slowly | Set `QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` in `.env.local` and run `up -d --wait` |
 | Query returns `model_rejected`; the Ollama log shows `404` for `/v1/chat/completions` | A model name in `.env.local` is mistyped or not pulled | Run `ollama list`, set both model names to match it and run `up -d --wait` |
 | The first request after a pause is slow or times out | Ollama unloads idle models after 5 minutes and loads them again on the next request | Set `OLLAMA_KEEP_ALIVE`. Without the stack, raise `EMBED_TIMEOUT` and keep `SYNTHESIS_TIMEOUT` below `QUERY_TIMEOUT`; see [Environment Variables](configuration.md#environment-variables) |
