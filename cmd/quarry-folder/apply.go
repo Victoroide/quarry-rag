@@ -165,7 +165,7 @@ func (a *applier) apply(ctx context.Context, stored inventory, limit time.Durati
 			}
 		}
 	}
-	r = newReport(a.settings, second, after.foreign, outcome(planned, actions, results))
+	r = newReport(a.settings, second, after.foreign, outcome(planned, actions, results, after.documents))
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -599,7 +599,7 @@ func interrupted(planned []action, results map[string]sending) []action {
 
 // outcome joins the uploads with the last comparison: what was done, and every
 // difference that is left, as an error or as a document that stays.
-func outcome(planned, actions []action, results map[string]sending) []action {
+func outcome(planned, actions []action, results map[string]sending, stored []document) []action {
 	due := map[string]bool{}
 	for _, act := range planned {
 		due[act.Path] = due[act.Path] || sends(act.Kind)
@@ -629,9 +629,22 @@ func outcome(planned, actions []action, results map[string]sending) []action {
 		}
 		done = append(done, act)
 	}
+	// A failed document, or a table that is stored as plain text, still needs its file. So it does
+	// not show that the service took this upload.
+	taken := map[string]bool{}
+	for _, d := range stored {
+		taken[d.ID] = d.Status != statusFailed && !d.asText
+	}
 	for _, result := range results {
-		// After a lost answer the last comparison shows that the document was stored.
-		if !left[result.action.Path] {
+		switch {
+		case left[result.action.Path]:
+		case result.err != nil && !taken[result.action.DocumentID]:
+			// The file is gone or no longer differs from what is stored, but this upload failed.
+			act := result.action
+			act.Kind, act.From, act.Error = actionError, "", result.err.Error()
+			done = append(done, act)
+		default:
+			// After a lost answer the last comparison shows that the document was stored.
 			done = append(done, result.action)
 		}
 	}
