@@ -194,6 +194,51 @@ func TestAnAttemptWithoutEmbeddingsKeepsTheEarlierOnes(t *testing.T) {
 	requireCounted(t, &s.kept)
 }
 
+func TestKeepTellsWhetherAnAttemptGotFurther(t *testing.T) {
+	// The limit has room for 5 of the 10 chunks.
+	k := &keptEmbeddings{limit: 1100}
+	begin := func() *IngestContext {
+		ic := embedded("a", 10, 25)
+		for i := range ic.Chunks {
+			ic.Chunks[i].Embedding = nil
+		}
+		k.use(ic, make([]bool, len(ic.Chunks)))
+		return ic
+	}
+	end := func(ic *IngestContext, finished int) bool {
+		copy(ic.Chunks[:finished], embedded("a", 10, 25).Chunks)
+		k.keep(ic)
+		return ic.Further
+	}
+	for _, step := range []struct {
+		name     string
+		finished int
+		further  bool
+	}{
+		{"nothing yet", 0, false},
+		{"the first ones", 3, true},
+		{"the same ones", 3, false},
+		{"an attempt that ended before its first embedding", 0, false},
+		{"more than there is room for", 7, true},
+		{"the same rest", 7, false},
+		{"a smaller rest", 6, false},
+		{"the same rest after a smaller one", 7, false},
+		{"a larger rest", 8, true},
+	} {
+		require.Equal(t, step.further, end(begin(), step.finished), step.name)
+	}
+	require.Len(t, k.documents[0].embeddings, 5)
+
+	dropped := begin()
+	k.forget("a")
+	require.False(t, end(dropped, 8), "the embeddings were dropped during an attempt that finished no other chunk")
+
+	k.forget("a")
+	first, second := begin(), begin()
+	require.True(t, end(first, 4))
+	require.True(t, end(second, 3), "an attempt that began before the other one ended knows nothing of it")
+}
+
 func TestAVectorOfZerosIsNotKept(t *testing.T) {
 	ic := embedded("a", 3, 2)
 	ic.Chunks[1].Embedding = make([]float32, 2)
@@ -223,6 +268,8 @@ func TestADocumentAboveTheLimitKeepsAPart(t *testing.T) {
 
 	ic := embedded("a", 1000, 64)
 	require.Equal(t, kept, k.use(ic, make([]bool, 1000)))
+	require.Equal(t, kept, k.keep(ic))
+	require.False(t, ic.Further, "the rest was embedded again, and the next attempt needs it again")
 
 	require.Zero(t, (&keptEmbeddings{limit: 100}).keep(embedded("a", 1, 64)))
 }

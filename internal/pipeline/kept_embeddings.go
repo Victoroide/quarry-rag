@@ -34,6 +34,8 @@ type keptDocument struct {
 	since       time.Time
 	embeddings  []keptEmbedding
 	bytes       int
+	// finished is the highest number of different chunks that one attempt had, also of those without room here.
+	finished int
 }
 
 // keptEmbeddings holds finished embeddings between the attempts of a document, in the memory of this process.
@@ -57,6 +59,7 @@ func newKeptDocument(ic *IngestContext, limit int) *keptDocument {
 	}
 	seen := make(map[[sha256.Size]byte]bool)
 	var found []keptEmbedding
+	full := false
 	for i := range ic.Chunks {
 		vector := ic.Chunks[i].Embedding
 		// A vector store refuses a vector of zeros, so only another request can help its document.
@@ -67,11 +70,11 @@ func newKeptDocument(ic *IngestContext, limit int) *keptDocument {
 		if seen[digest] {
 			continue
 		}
-		size := keptEmbeddingBytes + numberBytes*cap(vector)
-		if d.bytes+size > limit {
-			break
-		}
 		seen[digest] = true
+		size := keptEmbeddingBytes + numberBytes*cap(vector)
+		if full = full || d.bytes+size > limit; full {
+			continue
+		}
 		found = append(found, keptEmbedding{digest, vector})
 		d.bytes += size
 	}
@@ -81,11 +84,13 @@ func newKeptDocument(ic *IngestContext, limit int) *keptDocument {
 	// The list grew in steps. Its copy has no unused room.
 	d.embeddings = make([]keptEmbedding, len(found))
 	copy(d.embeddings, found)
+	d.finished = max(len(seen), ic.finishedBefore)
 	return d
 }
 
 // keep stores the finished embeddings of an attempt in place of those of the attempt before, which it used. The
-// documents kept first make room. It returns how many embeddings the document has now.
+// documents kept first make room. It returns how many embeddings the document has now, and notes in ic whether the
+// attempt got further than the earlier ones.
 func (k *keptEmbeddings) keep(ic *IngestContext) int {
 	if ic.Incarnation == "" {
 		return 0
@@ -94,6 +99,7 @@ func (k *keptEmbeddings) keep(ic *IngestContext) int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	i := k.index(ic.Incarnation)
+	ic.Further = d != nil && d.finished > ic.finishedBefore
 	switch {
 	case d == nil && i < 0:
 		return 0
@@ -126,6 +132,7 @@ func (k *keptEmbeddings) use(ic *IngestContext, done []bool) (used int) {
 	}
 	d := k.documents[i]
 	k.mu.Unlock()
+	ic.finishedBefore = d.finished
 	vectors := make(map[[sha256.Size]byte][]float32, len(d.embeddings))
 	for _, e := range d.embeddings {
 		vectors[e.digest] = e.vector
