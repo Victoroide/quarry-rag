@@ -198,7 +198,7 @@ Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `d
    docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
    ```
 
-5. [Check the local stack](backup-restore.md#check-a-local-stack).
+5. Run [`server check`](#check-the-setup). No line may say `FAILED`. After a restore, also [check the local stack](backup-restore.md#check-a-local-stack).
 
 To go back, check out the previous tag and repeat step 4. The database keeps the schema of the newer release, and an older release starts on it ([What stays the same](#what-stays-the-same)). If the changelog entry says that the older release cannot work with the new schema, [restore the backup into a new stack](backup-restore.md#restore-into-a-new-local-stack).
 
@@ -300,7 +300,7 @@ printf 'QUARRY_FAKE_MODE=false\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUAR
 docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
 ```
 
-Then [ask a question](#ask-a-question).
+Then [check the setup](#check-the-setup) and [ask a question](#ask-a-question).
 
 #### Ask a question
 
@@ -437,7 +437,7 @@ Every chunk in `scored_chunks` carries a `rerank_score`. If the rerank server fa
 
 #### Troubleshooting
 
-With a wrong address of the embedding server, the service still starts, and `/readyz` returns 200. Uploads are accepted and stay `processing`, and the caller sees no reason. The operator sees it in two places:
+With a wrong address of the embedding server, the service still starts, and `/readyz` returns 200. Uploads are accepted and stay `processing`, and the caller sees no reason. [`server check`](#check-the-setup) names the faulty server at once. Without it, the operator sees the fault in two places:
 
 - **Log:** `ingestion waits for a server that is away` with `server` and the error, after the first attempt and then about every minute. In grants mode, `operation failed` or `operation timed out` stands for the error.
 - **Alerts:** [`QuarryIngestionPaused` and `QuarryModelServerAway`](configuration.md#metrics), after about 5 minutes.
@@ -482,6 +482,61 @@ rm .env.local
 ```
 
 Press Ctrl-C in the terminals of the rerank server and of Ollama, and quit the Ollama app if you use it. Delete the directory with the rerank model file by hand. This frees about 3 GB for the Ollama models and 639 MB for the rerank file.
+---
+
+## Check the Setup
+
+`server check` asks every server that the settings name one small question and prints one line for each. Run it after the first start and after every upgrade. It needs the settings of the service and nothing else, and it runs beside a running service or alone.
+
+```sh
+docker compose -f docker-compose.local.yml --env-file .env.local exec app /app/server check
+docker exec quarry-rag /app/server check
+./server check
+```
+
+The first line is for the local stack, the second for a container started with `docker run`, and the third for a binary that you started with the same environment as the service. From the source code, use `go run ./cmd/server check`.
+
+`exec` needs a container that runs. If the service does not start, use `run --rm app check` in place of `exec app /app/server check`. For the second line, repeat your `docker run` command with `--rm`, without `-d`, `--name` and `-p`, and with `check` after the name of the image.
+
+```text
+ok       settings
+ok       database   schema 059
+ok       embedding  1024 dimensions (0.4 s)
+FAILED   chat       the server does not know the model qwen3:4b (HTTP status 404); check OPENAI_CHAT_MODEL and OPENAI_BASE_URL
+ok       rerank     orders passages (0.2 s)
+off      ocr        OCR_PROVIDER is none, so scans are not read
+warning  words      120 of 4,000 chunks without words, run make words ARGS="-apply"
+warning  documents  3 failed, 1 waits or runs
+```
+
+Each line starts with `ok`, `FAILED`, `warning` or `off`. `warning` means that the service works, but something needs your attention, and `off` that the setting turns the question off. The command ends with `1` if a line says `FAILED`, and with `0` otherwise. It reads the settings in the same way as the service, so a wrong setting ends the check with the sentence that the service would stop with. Nothing else runs then.
+
+| Line | Question | A failure means |
+|---|---|---|
+| `database` | Connects and reads the number of the newest migration. It applies none | The address, the login or the schema is wrong, or the settings name another vector index than the served one. An older schema is a warning |
+| `embedding` | Embeds one sentence and shows the number of dimensions | The server, the key or the model name is wrong, or the model returns another size than `EMBEDDING_DIMENSIONS` |
+| `chat` | Asks for one short answer (up to 1,024 tokens) and shows the context window. With `SYNTHESIS_MODEL=hybrid`, both models | The server, the key or the model name is wrong, or the model answers with no text. A model that thinks for all 1,024 tokens is a warning |
+| `rerank` | Has two passages put in order. Only with a rerank server or model | The server or its model does not work, or it does not put the right passage first |
+| `ocr` | Asks Tika for its version. Textract is not asked | Nothing answers at `OCR_BASE_URL`. Another server than Tika is a warning |
+| `bucket` | Asks for the head of the bucket. Only with `S3_BUCKET` | The bucket is missing, or the login may not read it |
+| `vectors` | Embeds a few stored chunks again and compares them with the stored vectors, as every start does | Another model wrote the vectors, or `EMBEDDING_DIMENSIONS` differs from the stored size. Mixed vectors, or a comparison that did not end, are a warning |
+| `words` | Counts the chunks without words. Only with `KEYWORD_SEARCH` | Never a failure. `make words ARGS="-apply"` stores the missing words |
+| `documents` | Counts the failed documents and the jobs that wait or run | Never a failure. A failed document needs a new upload |
+
+With offline mode on, the first line says that answers and search results mean nothing, and the model servers are not asked.
+
+A login that may only read passes the `database` line, although the service must also write, and refuses to start with such a login. A local model server that has just started can need longer than `EMBED_TIMEOUT` to load a model, so the first run can say `FAILED`; run the check once more.
+
+**It changes nothing.** It stores no document, applies no migration, writes no row, starts no worker and opens no port. It takes no lock that a running service waits for. The model servers get one short request each, and the comparison of vectors costs up to five more embeddings.
+
+**What it prints.** One sentence for each failure, and the setting to look at. It prints no key, no password, no address and no text of a document, also not from the error of a library: the sentence is chosen by the kind of failure, and the text of the error is never copied.
+
+**How long it takes.** The questions run side by side. Each has the time limit of its setting: `EMBED_TIMEOUT`, `SYNTHESIS_TIMEOUT` and `RERANK_TIMEOUT` for the models, 30 seconds for the database, 5 seconds for Tika, and 10 seconds for the bucket and each count or comparison that follows the database or the embedding server. A server that hangs ends its own question at its limit and delays no other.
+
+The command ends after the longest chain of questions that wait for each other, plus 3 seconds in which a library that ignores its limit can still answer. With Pinecone, `PINECONE_TIMEOUT` is a part of the chain of the vectors. With the defaults it takes 48 seconds at most, and with offline mode on 43 seconds. A healthy setup answers in a few seconds.
+
+An argument that the server does not know, such as `server serve`, ends it with `2` and a list of what it accepts. The service itself starts without arguments, and `server help` prints the list.
+
 ---
 
 ## Releases
@@ -529,7 +584,7 @@ This section covers releases from 0.3.0 on. To come from 0.2.1 or older, follow 
 
 1. Read the changelog entries between your version and the new one. Look for a migration, a new setting and a stated order, such as "upgrade the servers first". Back up as [Backup and Restore](backup-restore.md) describes.
 2. Start one replica of the new version next to the running ones. If it refuses a setting, it stops before it opens the database. Then it applies new migrations, which can make the running replicas wait: when an entry names one, read the [Migration Notes](configuration.md#migration-notes) first.
-3. Check it: `GET /readyz` returns 200, and a query sent to this replica returns an answer.
+3. Check it: `GET /readyz` returns 200, [`server check`](#check-the-setup) shows no `FAILED` line, and a query sent to this replica returns an answer.
 4. Replace the other replicas one after the other, and check `GET /readyz` on each.
 5. Ingest a short text, wait for `completed` and query for it ([API Reference](api.md)). Any replica can take the job, so this checks the new version only when no old replica runs.
 
