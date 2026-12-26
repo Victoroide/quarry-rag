@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Victoroide/quarry-rag/client"
@@ -192,24 +193,30 @@ func forFile(name string, now *document, known bool, from string) (action, bool)
 
 // forRemoved decides about documents whose files are gone, with their content.
 // Nobody but the user can know whether they were removed or cannot be seen.
+// A file that a pattern leaves out counts as removed, so a pattern alone deletes nothing.
 func (c comparison) forRemoved(removed []document) []action {
-	reason := ""
+	// blocked is the sentence about a document that stays, with %s for what became of its file.
+	blocked, lost := "", "removed"
 	switch {
 	case c.folder.incomplete() || c.earlier.incomplete():
-		reason = "not found, but a part of the folder could not be read"
+		blocked, lost = "%s, but a part of the folder could not be read", "not found"
 	case slices.ContainsFunc(removed, c.earlier.holder()):
 		// A disk that goes away during the run looks like many removed files.
-		reason = "removed, but files disappeared during this run; the next run decides"
+		blocked = "%s, but files disappeared during this run; the next run decides"
 	case len(removed) > c.deleteUpTo:
 		// Deleting the first ones would remove more with every scheduled run.
-		reason = fmt.Sprintf("removed; needs --delete-up-to %d", len(removed))
+		blocked = "%s; needs --delete-up-to " + strconv.Itoa(len(removed))
 	}
 	actions := make([]action, 0, len(removed))
 	for _, d := range removed {
-		if reason == "" {
-			actions = append(actions, deletion(d, "removed"))
+		what := lost
+		if pattern := c.folder.leftOutBy(d.Path); pattern != "" {
+			what = "left out by " + shown(pattern)
+		}
+		if blocked == "" {
+			actions = append(actions, deletion(d, what))
 		} else {
-			actions = append(actions, action{Kind: actionKeep, Path: d.Path, DocumentID: d.ID, Reason: reason})
+			actions = append(actions, action{Kind: actionKeep, Path: d.Path, DocumentID: d.ID, Reason: fmt.Sprintf(blocked, what)})
 		}
 	}
 	return actions

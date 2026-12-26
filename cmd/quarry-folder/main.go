@@ -270,7 +270,7 @@ func runPlan(ctx context.Context, args []string, env environment) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	folder, err := readFolder(ctx, root, *maxFileBytes, contents{})
+	folder, err := readFolder(ctx, root, *maxFileBytes, contents{}, s.leaveOut...)
 	if err != nil {
 		return 0, err
 	}

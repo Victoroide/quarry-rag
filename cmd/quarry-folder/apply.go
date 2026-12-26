@@ -113,7 +113,7 @@ func (a *applier) apply(ctx context.Context, stored inventory, limit time.Durati
 	limited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	first, err := readFolder(ctx, a.root, a.maxFileBytes, contents{})
+	first, err := readFolder(ctx, a.root, a.maxFileBytes, contents{}, a.settings.leaveOut...)
 	if err != nil {
 		return report{}, false, err
 	}
@@ -147,7 +147,7 @@ func (a *applier) apply(ctx context.Context, stored inventory, limit time.Durati
 	if err != nil {
 		return early(err)
 	}
-	second, err := readFolder(finishing, a.root, a.maxFileBytes, first)
+	second, err := readFolder(finishing, a.root, a.maxFileBytes, first, a.settings.leaveOut...)
 	if err != nil {
 		return early(err)
 	}
