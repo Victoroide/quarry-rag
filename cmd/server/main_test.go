@@ -359,7 +359,7 @@ func TestRunBoundsEarlyFatalErrors(t *testing.T) {
 func TestRunBoundsPostgresOpenFailure(t *testing.T) {
 	const child = "QUARRY_TEST_POSTGRES_FATAL_CHILD"
 	if os.Getenv(child) == "1" {
-		main()
+		startWithoutArguments()
 		return
 	}
 	configureFatalStartupTest(t)
