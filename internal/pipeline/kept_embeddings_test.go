@@ -335,3 +335,27 @@ func TestTheLimitHoldsWithSeveralWorkers(t *testing.T) {
 	require.Zero(t, k.bytes)
 	require.Empty(t, k.documents)
 }
+
+// Another attempt can run after a change of EMBEDDING_CONTEXT, and a kept vector holds the name that was sent.
+func TestKeptEmbeddingsBelongToTheNameThatWasSent(t *testing.T) {
+	attempt := func(name string) *IngestContext {
+		ic := attemptOf("a", 3)
+		ic.EmbeddedName = name
+		return ic
+	}
+	sent := &requestRecorder{}
+	s := NewEmbedStage(sent, 1)
+	first := attempt("pump-7")
+	require.NoError(t, s.Run(t.Context(), first))
+	require.Equal(t, 3, s.Keep(first))
+	for _, tc := range []struct {
+		name     string
+		requests int
+	}{{"pump-7", 0}, {"pump-8", 3}, {"", 3}} {
+		sent.texts = nil
+		again := attempt(tc.name)
+		require.NoError(t, s.Run(t.Context(), again))
+		require.Len(t, sent.texts, tc.requests, tc.name)
+		require.Equal(t, 3-tc.requests, again.ReusedEmbeddings)
+	}
+}

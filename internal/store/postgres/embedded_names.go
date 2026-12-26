@@ -63,6 +63,22 @@ func hasSQLState(err error, state string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == state
 }
 
+// ErrNamesNotWritable means that the login may not store which name the vectors of a document hold.
+var ErrNamesNotWritable = errors.New("the login may not store the names of documents, so each upload would fail; the owner of the metadata schema allows it with GRANT SELECT (embedded_name), UPDATE (embedded_name) ON documents, or set EMBEDDING_CONTEXT=none")
+
+// CheckNameWriter refuses a login that cannot store names. Its uploads would fail after their
+// embeddings are paid.
+func (c *Client) CheckNameWriter(ctx context.Context) error {
+	var allowed bool
+	if err := c.Pool.QueryRow(ctx, `SELECT has_column_privilege('documents','embedded_name','UPDATE')`).Scan(&allowed); err != nil {
+		return fmt.Errorf("postgres: read the right to store names: %w", err)
+	}
+	if !allowed {
+		return fmt.Errorf("postgres: %w", ErrNamesNotWritable)
+	}
+	return nil
+}
+
 // CountNamedDocuments counts the completed documents whose vectors hold a name.
 func (c *Client) CountNamedDocuments(ctx context.Context) (count int, err error) {
 	err = c.Pool.QueryRow(ctx, `SELECT count(*) FROM documents d WHERE `+eligibleDocument+` AND d.embedded_name IS NOT NULL`).Scan(&count)

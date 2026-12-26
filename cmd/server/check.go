@@ -103,6 +103,7 @@ type setupDatabase interface {
 	// Vectors opens the stored vectors of a generation for reading.
 	Vectors(ctx context.Context, dimensions int, generation string) (storedVectors, error)
 	embeddedNames
+	nameWriter
 	Close(ctx context.Context) error
 }
 
@@ -334,6 +335,16 @@ func (c *checker) database(ctx context.Context) {
 	if applied >= known && !c.cfg.FakeMode {
 		if refusal := c.servedIndex(ctx, q.limit); refusal != "" {
 			c.set(askDatabase, lineFailed, refusal)
+			return
+		}
+	}
+	if applied >= known {
+		_, nameErr := timed(ctx, q.limit, func(ctx context.Context) error { return checkNameWriter(ctx, c.cfg, db) })
+		if errors.Is(nameErr, pgstore.ErrNamesNotWritable) {
+			c.set(askDatabase, lineFailed, pgstore.ErrNamesNotWritable.Error())
+			return
+		} else if nameErr != nil {
+			c.set(askDatabase, lineFailed, c.databaseFailure(nameErr, q))
 			return
 		}
 	}

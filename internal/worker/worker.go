@@ -963,6 +963,7 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		}
 		return needed, err
 	}
+	job.Document.EmbeddedName = ic.EmbeddedName
 	ok, err := w.store.CompleteJob(ctx, job, ic.Chunks, ic.IndexObservation)
 	if err != nil {
 		return needed, err

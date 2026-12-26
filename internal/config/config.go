@@ -73,6 +73,17 @@ const (
 	RepeatSynthesisContextTokens = 2400
 )
 
+// Embedding contexts name what the vectors of a chunk hold beside its text.
+const (
+	EmbeddingContextNone = "none"
+	EmbeddingContextName = "name"
+
+	// An embedding input profile below these limits leaves too little room beside a name.
+	// The last one holds for bytes and for characters.
+	minNamedInputTokens = 256
+	minNamedInputBytes  = 1024
+)
+
 // Config holds all operational parameters for the service.
 // Every field is populated from environment variables at startup.
 type Config struct {
@@ -144,6 +155,9 @@ type Config struct {
 
 	EmbeddingDimensions   int
 	EmbeddingInputProfile *embeddinginput.Profile
+	// EmbeddingContext chooses what the vectors of a chunk hold beside its text. It is
+	// one of the EmbeddingContext constants.
+	EmbeddingContext string
 
 	S3Bucket       string
 	MaxUploadBytes int64
@@ -335,6 +349,7 @@ func Load() (*Config, error) {
 		PineconeAPIKey:            os.Getenv("PINECONE_API_KEY"),
 		PineconeIndexName:         os.Getenv("PINECONE_INDEX_NAME"),
 		VectorStore:               envOrDefault("VECTOR_STORE", "pinecone"),
+		EmbeddingContext:          envOrDefault("EMBEDDING_CONTEXT", EmbeddingContextNone),
 		VectorGeneration:          os.Getenv("VECTOR_GENERATION"),
 		EmbeddingModelRevision:    os.Getenv("EMBEDDING_MODEL_REVISION"),
 		ExtractionChunkVersion:    os.Getenv("EXTRACTION_CHUNK_VERSION"),
@@ -540,10 +555,36 @@ func Load() (*Config, error) {
 	if err := cfg.loadEmbeddingInputProfile(os.Getenv("EMBEDDING_INPUT_PROFILE")); err != nil {
 		return nil, err
 	}
+	if err := cfg.checkEmbeddingContext(); err != nil {
+		return nil, err
+	}
 	if err := cfg.loadCitationSupport(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// checkEmbeddingContext refuses a value or a combination that the vectors with names cannot work with.
+func (c *Config) checkEmbeddingContext() error {
+	switch c.EmbeddingContext {
+	case EmbeddingContextNone:
+		return nil
+	case EmbeddingContextName:
+	default:
+		return ruleError("EMBEDDING_CONTEXT must be none or name")
+	}
+	if !c.KeywordSearch {
+		return ruleError("EMBEDDING_CONTEXT=name requires KEYWORD_SEARCH=on, because questions about several documents find less without the search for words")
+	}
+	if p := c.EmbeddingInputProfile; p != nil {
+		bytes, characters := p.SplitLimits()
+		below := func(limit, least int) bool { return limit > 0 && limit < least }
+		if below(p.TokenLimit(), minNamedInputTokens) || below(bytes, minNamedInputBytes) || below(characters, minNamedInputBytes) {
+			return ruleError("EMBEDDING_CONTEXT=name requires an EMBEDDING_INPUT_PROFILE that allows %d tokens, %d bytes and %d characters or more, because the name takes a part of each input",
+				minNamedInputTokens, minNamedInputBytes, minNamedInputBytes)
+		}
+	}
+	return nil
 }
 
 func (c *Config) loadEmbeddingInputProfile(path string) error {

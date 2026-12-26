@@ -96,3 +96,32 @@ func TestClaimCountsInTheMetricsOfTheWorker(t *testing.T) {
 	require.NoError(t, m.Registry.WriteText(&b))
 	require.Contains(t, b.String(), "\nquarry_ingest_leases_expired_total 1\n")
 }
+
+type nameRecorder struct {
+	metricJobStore
+	name *string
+}
+
+func (s nameRecorder) CompleteJob(_ context.Context, job domain.Job, _ []domain.Chunk, _ domain.IndexObservation) (bool, error) {
+	*s.name = job.Document.EmbeddedName
+	return true, nil
+}
+
+type namingStage struct{ name string }
+
+func (namingStage) ID() pipeline.StageID { return pipeline.StageChunk }
+func (s namingStage) Run(_ context.Context, ic *pipeline.IngestContext) error {
+	ic.EmbeddedName = s.name
+	return nil
+}
+
+// The store writes the name together with the vectors, so the completion must carry it.
+func TestCompletionCarriesTheNameOfTheVectors(t *testing.T) {
+	for _, name := range []string{"pump-7", ""} {
+		got := "not completed"
+		store := nameRecorder{metricJobStore{leaseTestStore: leaseStore(0), complete: true}, &got}
+		w := New(store, []pipeline.Stage{namingStage{name}}, nil, Options{Metrics: metrics.NewService(nil)})
+		w.process(t.Context(), domain.Job{Document: domain.Document{ID: "doc"}})
+		require.Equal(t, name, got)
+	}
+}

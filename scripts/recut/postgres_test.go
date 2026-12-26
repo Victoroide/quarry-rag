@@ -72,6 +72,7 @@ func openStore(t *testing.T) *pgstore.Client {
 type upload struct {
 	id       string
 	text     string
+	fileName string
 	fileType string
 	pages    []domain.PDFPageResult
 	owner    *domain.OwnerBinding
@@ -98,12 +99,16 @@ func ingest(ctx context.Context, t *testing.T, pg *pgstore.Client, cfg *config.C
 	if u.fileType != "" {
 		ic.FileType = &u.fileType
 	}
+	if u.fileName != "" {
+		ic.FileName = &u.fileName
+	}
 	_, err = pipeline.RunIngestionPipeline(ctx, ic, []pipeline.Stage{pipeline.NewConfiguredChunkStage(cfg), pipeline.NewEmbedStage(textEmbedder, 4)})
 	require.NoError(t, err)
+	job.Document.EmbeddedName = ic.EmbeddedName
 	done, err := pg.CompleteJob(ctx, *job, ic.Chunks, domain.IndexObservation{})
 	require.NoError(t, err)
 	require.True(t, done)
-	_, err = pg.Pool.Exec(ctx, `UPDATE documents SET file_type=NULLIF($2,'') WHERE id=$1`, u.id, u.fileType)
+	_, err = pg.Pool.Exec(ctx, `UPDATE documents SET file_type=NULLIF($2,''),file_name=NULLIF($3,'') WHERE id=$1`, u.id, u.fileType, u.fileName)
 	require.NoError(t, err)
 	if u.pages != nil {
 		pages, marshalErr := json.Marshal(u.pages)
@@ -265,6 +270,93 @@ func TestCommandBringsOutdatedDocumentsUpToDate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int{2, 2, 0, 0, 2}, []int{again.Scanned, again.Equal, again.Cut, again.Renumbered, again.TextOutdated})
 	require.True(t, again.Complete)
+}
+
+// TestCommandPutsTheNamesIn gives stored documents the vectors, IDs and names of new uploads.
+func TestCommandPutsTheNamesIn(t *testing.T) {
+	pg, ctx := openStore(t), t.Context()
+	uploads := []upload{
+		{text: article("a text sent as JSON", 20)},
+		{fileType: "docx", fileName: "Pump KX-200.docx", text: "Operating manual\n\n" + article("a Word file", 20)},
+		{fileType: "pdf", fileName: "layout.pdf", text: article("a layout PDF", 10), pages: layoutPages()},
+		{fileType: "csv", fileName: "prices.csv", text: "Article\tNet price\n" + strings.Repeat("A17\t16,50\n", 40)},
+		{fileType: "text", fileName: "old prices.csv", text: "Article;Net price\n" + strings.Repeat("A17;16,50\n", 40)},
+	}
+	before, named := serverConfig(40, 5), serverConfig(40, 5)
+	named.EmbeddingContext = config.EmbeddingContextName
+	for i := range uploads {
+		uploads[i].id = uuid.NewString()
+		ingest(ctx, t, pg, before, uploads[i])
+	}
+	opts := recutOptions(named)
+	opts.Context = config.EmbeddingContextName
+	rep, err := runCommand(ctx, t, named, pg, opts)
+	require.NoError(t, err)
+	require.True(t, rep.Complete, "%+v", rep)
+	require.Equal(t, []int{len(uploads), len(uploads), 0}, []int{rep.Cut, rep.NamesChanged, rep.Reused})
+	require.EqualValues(t, rep.ChunksAfter, rep.EmbeddingCalls)
+	again, err := runCommand(ctx, t, named, pg, recutOptions(named))
+	require.NoError(t, err)
+	require.Equal(t, len(uploads), again.Equal)
+	require.Zero(t, again.EmbeddingCalls)
+
+	for _, u := range uploads {
+		_, rows := storedRows(ctx, t, pg, u.id)
+		stored, loadErr := pg.LoadStoredDocument(ctx, u.id)
+		require.NoError(t, loadErr)
+		require.NoError(t, pg.DeleteDocument(ctx, domain.DocumentID(u.id)))
+		ingest(ctx, t, pg, named, u)
+		_, fresh := storedRows(ctx, t, pg, u.id)
+		require.Equal(t, fresh, rows, u.fileName)
+		uploaded, loadErr := pg.LoadStoredDocument(ctx, u.id)
+		require.NoError(t, loadErr)
+		require.NotEmpty(t, stored.EmbeddedName)
+		require.Equal(t, uploaded.EmbeddedName, stored.EmbeddedName)
+	}
+}
+
+// TestCommandTakesTheNamesOut leaves what an upload without names stores.
+func TestCommandTakesTheNamesOut(t *testing.T) {
+	pg, ctx := openStore(t), t.Context()
+	cfg := serverConfig(40, 0)
+	id := uuid.NewString()
+	ingest(ctx, t, pg, cfg, upload{id: id, text: article("a", 20)})
+	count, plain := storedRows(ctx, t, pg, id)
+	doc, err := pg.LoadStoredDocument(ctx, id)
+	require.NoError(t, err)
+	chunker.NameChunks(doc.Chunks, "pump-7")
+	for i := range doc.Chunks {
+		doc.Chunks[i].Embedding, err = textEmbedder.Embed(ctx, domain.EmbeddingInput("pump-7", doc.Chunks[i].Text))
+		require.NoError(t, err)
+	}
+	exchanged, err := pg.ExchangeChunks(ctx, doc, "pump-7", doc.Chunks)
+	require.NoError(t, err)
+	require.True(t, exchanged)
+	_, named := storedRows(ctx, t, pg, id)
+	require.NotEqual(t, plain, named)
+
+	stopped, err := runCommand(ctx, t, cfg, pg, recutOptions(cfg))
+	require.ErrorIs(t, err, errNameChange)
+	require.Equal(t, stoppedName, stopped.Stopped)
+	require.Equal(t, config.EmbeddingContextNone, stopped.Settings.Context)
+	_, unchanged := storedRows(ctx, t, pg, id)
+	require.Equal(t, named, unchanged)
+
+	opts := recutOptions(cfg)
+	opts.Context = config.EmbeddingContextNone
+	rep, err := runCommand(ctx, t, cfg, pg, opts)
+	require.NoError(t, err)
+	require.Equal(t, []int{1, 1, 0}, []int{rep.Cut, rep.NamesChanged, rep.Reused})
+	require.EqualValues(t, count, rep.EmbeddingCalls)
+	require.True(t, rep.Complete)
+	doc, err = pg.LoadStoredDocument(ctx, id)
+	require.NoError(t, err)
+	require.Empty(t, doc.EmbeddedName)
+	_, rows := storedRows(ctx, t, pg, id)
+	require.Equal(t, plain, rows)
+	again, err := runCommand(ctx, t, cfg, pg, recutOptions(cfg))
+	require.NoError(t, err)
+	require.Equal(t, 1, again.Equal)
 }
 
 func TestCommandRefusesAnUnfitStore(t *testing.T) {

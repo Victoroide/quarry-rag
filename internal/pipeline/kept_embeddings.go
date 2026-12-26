@@ -66,7 +66,7 @@ func newKeptDocument(ic *IngestContext, limit int) *keptDocument {
 		if !slices.ContainsFunc(vector, func(value float32) bool { return value != 0 }) {
 			continue
 		}
-		digest := sha256.Sum256([]byte(ic.Chunks[i].Text))
+		digest := inputDigest(ic, i)
 		if seen[digest] {
 			continue
 		}
@@ -138,12 +138,17 @@ func (k *keptEmbeddings) use(ic *IngestContext, done []bool) (used int) {
 		vectors[e.digest] = e.vector
 	}
 	for i := range ic.Chunks {
-		if vector, ok := vectors[sha256.Sum256([]byte(ic.Chunks[i].Text))]; ok {
+		if vector, ok := vectors[inputDigest(ic, i)]; ok {
 			ic.Chunks[i].Embedding, done[i] = vector, true
 			used++
 		}
 	}
 	return used
+}
+
+// inputDigest identifies what is sent for a chunk, so that another name of the document needs another request.
+func inputDigest(ic *IngestContext, i int) [sha256.Size]byte {
+	return sha256.Sum256([]byte(domain.EmbeddingInput(ic.EmbeddedName, ic.Chunks[i].Text)))
 }
 
 func (k *keptEmbeddings) forget(incarnation string) {

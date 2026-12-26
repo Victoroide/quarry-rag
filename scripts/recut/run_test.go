@@ -288,7 +288,9 @@ func TestVectorsWithANameAreNotKept(t *testing.T) {
 	doc.EmbeddedName = "pump-7"
 	doc.Chunks[2].Text = "made by an older rule"
 	calls := len(doc.Chunks)
-	for _, opts := range []options{{MaxDocuments: 1000}, applied(calls)} {
+	unnamed := applied(calls)
+	unnamed.Context = config.EmbeddingContextNone
+	for _, opts := range []options{{MaxDocuments: 1000}, unnamed} {
 		r := newRecutter(c, 40, opts, nil)
 		require.NoError(t, r.run(t.Context()))
 		require.EqualValues(t, calls, r.report.EmbeddingCalls)
@@ -481,6 +483,10 @@ func TestOptions(t *testing.T) {
 	for _, tc := range []struct{ args, want string }{
 		{"", ""},
 		{"-apply -size 256 -overlap 0", ""},
+		{"-apply -size 256 -overlap 0 -context name", ""},
+		{"-context none", ""},
+		{"-context title", "-context must be none or name"},
+		{"-context=", "-context must be none or name"},
 		{"-apply", "-apply needs -size and -overlap"},
 		{"-apply -size 256", "-apply needs -size and -overlap"},
 		{"-after 7", "canonical document UUID"},
@@ -503,11 +509,16 @@ func TestSettingsThatDifferFromTheServersAreRefused(t *testing.T) {
 	apply := options{Apply: true, Size: 512, Overlap: 64}
 	require.NoError(t, validateSettings(apply, &cfg))
 	require.NoError(t, validateSettings(options{}, &cfg))
+	require.NoError(t, validateSettings(options{Context: "none"}, &cfg))
 	for want, change := range map[string]func(*options, *config.Config){
-		"differ from CHUNK_TOKEN_SIZE=512": func(o *options, _ *config.Config) { o.Size = 256 },
-		"CHUNK_OVERLAP=64":                 func(o *options, _ *config.Config) { o.Overlap = 0 },
-		"INDEX_VISIBILITY_TIMEOUT":         func(_ *options, c *config.Config) { c.VectorStore = "pinecone" },
-		"offline fake mode":                func(_ *options, c *config.Config) { c.FakeMode = true },
+		"differ from CHUNK_TOKEN_SIZE=512":                  func(o *options, _ *config.Config) { o.Size = 256 },
+		"CHUNK_OVERLAP=64":                                  func(o *options, _ *config.Config) { o.Overlap = 0 },
+		"-context name differs from EMBEDDING_CONTEXT=none": func(o *options, _ *config.Config) { o.Context = "name" },
+		"-context none differs from EMBEDDING_CONTEXT=name": func(o *options, c *config.Config) {
+			o.Context, c.EmbeddingContext = "none", "name"
+		},
+		"INDEX_VISIBILITY_TIMEOUT": func(_ *options, c *config.Config) { c.VectorStore = "pinecone" },
+		"offline fake mode":        func(_ *options, c *config.Config) { c.FakeMode = true },
 	} {
 		opts, changed := apply, cfg
 		change(&opts, &changed)

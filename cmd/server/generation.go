@@ -131,6 +131,20 @@ func newPostgresVectors(ctx context.Context, cfg *config.Config, pg *pgstore.Cli
 	return store, nil
 }
 
+// nameWriter tells whether the login may store the names of documents.
+type nameWriter interface {
+	CheckNameWriter(ctx context.Context) error
+}
+
+// checkNameWriter ends the start of a server that is to put names into vectors with a login that
+// cannot store them. Otherwise each of its uploads would fail.
+func checkNameWriter(ctx context.Context, cfg *config.Config, store nameWriter) error {
+	if cfg.EmbeddingContext != config.EmbeddingContextName {
+		return nil
+	}
+	return store.CheckNameWriter(ctx)
+}
+
 // nameDimensionSetting adds the setting to a mismatch between the configured
 // size and the stored vectors. Both sizes are safe to show in grants mode.
 func nameDimensionSetting(err error) error {
