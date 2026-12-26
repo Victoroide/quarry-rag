@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/Victoroide/quarry-rag/internal/domain"
 )
@@ -78,7 +79,7 @@ func (v *verifier) queryVectors(ctx context.Context, sample []sampleChunk, rep *
 			}
 			queries[c.id] = queryVectors{TextHash: fmt.Sprintf("%x", c.textHash), Source: chunk.Embedding, Target: chunk.Embedding}
 			computed = append(computed, c.id)
-			inputs = append(inputs, embedInput{documentID: string(c.sourceIdentity.documentID), chunkID: c.sourceIdentity.chunkID, name: c.name, text: chunk.Text})
+			inputs = append(inputs, embedInput{documentID: string(c.sourceIdentity.documentID), chunkID: c.sourceIdentity.chunkID, name: c.name, text: chunk.Text, lineKey: c.lineKey})
 		}
 		if rep.Sample.QueryVectors == queriesComputed {
 			return queries, v.computeTargetQueries(ctx, queries, computed, inputs, rep)
@@ -116,6 +117,9 @@ func (v *verifier) computeTargetQueries(ctx context.Context, queries map[string]
 	if err != nil {
 		return err
 	}
+	if mixErr := v.mixStagedLines(ctx, inputs, vectors); mixErr != nil {
+		return mixErr
+	}
 	foreign, err := v.foreignVectors(ctx, ids, inputs, vectors)
 	if err != nil {
 		return err
@@ -127,6 +131,34 @@ func (v *verifier) computeTargetQueries(ctx context.Context, queries map[string]
 	}
 	if foreign > 0 {
 		v.fail(rep, "%d of %d sampled chunks were staged with another model", foreign, len(ids))
+	}
+	return nil
+}
+
+// mixStagedLines gives the computed vectors of rows the line of their sheet, as staging does. The
+// line comes from the staged vector of its own chunk, so it needs no call. One that is missing
+// there counts in the coverage, and a vector without its line stays above SameModelSimilarity.
+func (v *verifier) mixStagedLines(ctx context.Context, inputs []embedInput, vectors [][]float32) error {
+	var keys []string
+	for _, in := range inputs {
+		if in.lineKey != "" {
+			keys = append(keys, in.lineKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	staged, err := fetchAll(ctx, v.target, slices.Compact(keys))
+	if err != nil {
+		return fmt.Errorf("read the staged vectors of sheets: %w", err)
+	}
+	for i, in := range inputs {
+		if line, ok := staged[in.lineKey]; ok {
+			if mixed, mixErr := domain.MixSheetLine(vectors[i], line.Embedding); mixErr == nil {
+				vectors[i] = mixed
+			}
+		}
 	}
 	return nil
 }

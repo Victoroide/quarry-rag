@@ -129,6 +129,8 @@ type sampleChunk struct {
 	textHash                  [sha256.Size]byte
 	// name is what the vector holds beside the text.
 	name string
+	// lineKey is the target key of the chunk whose vector is mixed in, and empty for none.
+	lineKey string
 }
 
 // verifier compares a staged target with PostgreSQL, the authority, and with the
@@ -291,13 +293,19 @@ func (v *verifier) compareDocument(ctx context.Context, snap *pgstore.DocumentSn
 		if keyErr != nil {
 			return 0, 0, keyErr
 		}
+		var lineKey string
+		if line := c.SheetLine; line != nil && line.Chunk >= 0 && line.Chunk < len(snap.Chunks) {
+			if lineKey, keyErr = vectorKey(v.taggedTarget, snap.DocumentRevision, snap.Chunks[line.Chunk]); keyErr != nil {
+				return 0, 0, keyErr
+			}
+		}
 		ids[i] = targetKey
 		sourceKeys[i] = sourceKey
 		expected[targetKey] = scopeDoc{id: snap.ID, chunkID: string(c.ID), revisionID: snap.ActiveRevisionID, collection: snap.Collection}
 		*sample = append(*sample, sampleChunk{
 			id: targetKey, sourceKey: sourceKey, collection: snap.Collection,
 			sourceIdentity: newSourceChunkIdentity(snap.DocumentRevision, c),
-			textHash:       sha256.Sum256([]byte(c.Text)), name: snap.EmbeddedName,
+			textHash:       sha256.Sum256([]byte(c.Text)), name: snap.EmbeddedName, lineKey: lineKey,
 		})
 	}
 	got := make(map[string]domain.Chunk, len(ids))

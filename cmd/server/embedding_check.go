@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -48,6 +49,12 @@ type storedVectors interface {
 // embeddedNames reads the names that the vectors of documents hold beside the text of their chunks.
 type embeddedNames interface {
 	EmbeddedNames(ctx context.Context, ids []domain.DocumentID) (map[domain.DocumentID]string, error)
+}
+
+// sheetLineChunks finds the chunk with the sheet and the titles for each chunk with rows whose
+// vector holds them too.
+type sheetLineChunks interface {
+	SheetLineChunks(ctx context.Context, ids []string) (map[string]string, error)
 }
 
 // embeddingCheck embeds a few stored chunks again. The similarity to the stored
@@ -208,11 +215,34 @@ func (c *embeddingCheck) samples(ctx context.Context) ([]domain.Chunk, error) {
 	for i := range c.sampled {
 		c.sampled[i] = keys[i*len(keys)/count]
 	}
+	if err := c.leaveOutLines(ctx); err != nil {
+		return nil, err
+	}
 	chunks, err := c.fetch(ctx, c.sampled)
 	if err == nil && len(chunks) == 0 {
 		err = errNoUsableSample
 	}
 	return chunks, err
+}
+
+// leaveOutLines samples the sheet and the titles of a workbook in place of its rows, because the
+// vector of the rows also holds their line. Where the store does not tell, the rows are compared
+// as they are: the line alone leaves a similarity of at least 0.95.
+func (c *embeddingCheck) leaveOutLines(ctx context.Context) error {
+	store, ok := c.names.(sheetLineChunks)
+	if !ok {
+		return nil
+	}
+	lines, err := store.SheetLineChunks(ctx, c.sampled)
+	if err != nil {
+		return err
+	}
+	for i, key := range c.sampled {
+		c.sampled[i] = cmp.Or(lines[key], key)
+	}
+	slices.Sort(c.sampled)
+	c.sampled = slices.Compact(c.sampled)
+	return nil
 }
 
 // fetch returns the chunks of keys that have a text and a vector to compare. A
