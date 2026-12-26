@@ -139,6 +139,11 @@ func TestBedrockRejectionKeepsTheSDKError(t *testing.T) {
 
 func exceptionStream(t *testing.T, textBefore bool, exceptionType string) http.HandlerFunc {
 	t.Helper()
+	return exceptionStreamWith(t, textBefore, exceptionType, `{"message":"stream detail"}`)
+}
+
+func exceptionStreamWith(t *testing.T, textBefore bool, exceptionType, detail string) http.HandlerFunc {
+	t.Helper()
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
 		encoder := eventstream.NewEncoder()
@@ -158,7 +163,7 @@ func exceptionStream(t *testing.T, textBefore bool, exceptionType string) http.H
 		if textBefore {
 			send("event", "contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"partial"}}`)
 		}
-		send("exception", exceptionType, `{"message":"stream detail"}`)
+		send("exception", exceptionType, detail)
 	}
 }
 

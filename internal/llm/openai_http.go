@@ -104,7 +104,12 @@ func (c *OpenAIHTTPClient) post(ctx context.Context, path string, payload any, e
 		err := outage.KeepStatus(openAIStatusError(ctx, response, embeddingErrors), response.StatusCode)
 		if domain.StatusRejected(response.StatusCode) {
 			switch path {
-			case "/chat/completions", RerankPath:
+			case "/chat/completions":
+				err = markRejected(err)
+				if openAIPromptTooLong(response) {
+					err = domain.PromptTooLong(err)
+				}
+			case RerankPath:
 				err = markRejected(err)
 			case "/embeddings":
 				if refusedInput(response) {

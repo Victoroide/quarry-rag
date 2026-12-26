@@ -54,6 +54,13 @@ func StatusRejected(code int) bool {
 	return true
 }
 
+// ErrPromptTooLong marks an ErrModelRejected whose prompt does not fit the context
+// window of the model, so a shorter prompt can pass.
+var ErrPromptTooLong = errors.New("prompt does not fit the context window of the model")
+
+// PromptTooLong marks err with ErrPromptTooLong without changing its text.
+func PromptTooLong(err error) error { return classified{err, ErrPromptTooLong} }
+
 // ErrEmbeddingRejected is the ErrModelRejected of an embedding request.
 var ErrEmbeddingRejected = fmt.Errorf("embedding: %w", ErrModelRejected)
 
