@@ -15,6 +15,7 @@ import (
 
 	"github.com/Victoroide/quarry-rag/internal/api/middleware"
 	"github.com/Victoroide/quarry-rag/internal/domain"
+	"github.com/Victoroide/quarry-rag/internal/pipeline"
 	"github.com/Victoroide/quarry-rag/internal/testutil"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/google/uuid"
@@ -106,6 +107,33 @@ func TestAStreamThatCannotBeWritten(t *testing.T) {
 				require.Contains(t, logs.String(), tc.level)
 				require.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
 			}
+		})
+	}
+}
+
+// TestAStreamAsksTheRequestWhetherTheCallerLeft holds the moment in which the request
+// has ended and the context of the query, which comes from it, has not yet.
+func TestAStreamAsksTheRequestWhetherTheCallerLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		line  string
+	}{
+		{"the caller left", nil, `"level":"INFO","msg":"query canceled by the caller"`},
+		{"the service stopped", errServiceStopping, `"level":"ERROR","msg":"query processing failed"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLeveledLogs(t)
+			ended, end := context.WithCancelCause(t.Context())
+			end(tc.cause)
+			req := httptest.NewRequestWithContext(ended, http.MethodPost, "/query", http.NoBody)
+			stream := newQueryStream(t.Context(), httptest.NewRecorder(), req, &pipeline.QueryContext{})
+			stream.started = true
+			err := stream.event(t.Context(), "delta", QueryStreamDelta{Text: "a"})
+			require.ErrorIs(t, err, context.Canceled)
+			stream.finish(t.Context(), fmt.Errorf("synthesis_stage: %w", err))
+			require.Contains(t, logs.String(), tc.line)
+			require.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
 		})
 	}
 }

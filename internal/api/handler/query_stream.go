@@ -144,6 +144,13 @@ func (s *queryStream) event(ctx context.Context, name string, value any) error {
 	return err
 }
 
+// callerLeft reports whether the stream ended because its caller went away. It asks
+// the context of the request, which ends a moment before the one of the query.
+func (s *queryStream) callerLeft(code int, err error) bool {
+	request := s.r.Context()
+	return code == 0 && callerLeft(request, err) || errors.Is(err, s.writeErr) && answerLost(request, s.writeErr)
+}
+
 func (s *queryStream) finish(ctx context.Context, err error) {
 	if err == nil {
 		err = boundedFailure(s.done(), s.qc.Authorization)
@@ -158,7 +165,7 @@ func (s *queryStream) finish(ctx context.Context, err error) {
 		}
 		code, _, body := queryErrorResponse(err)
 		noteQueryFailure(s.r, code, body.Error, s.writeErr)
-		if errors.Is(err, s.writeErr) && answerLost(ctx, s.writeErr) {
+		if s.callerLeft(code, err) { //nolint:contextcheck // It has to ask the request, not ctx.
 			logQueryLeft(ctx, err)
 			return
 		}
