@@ -1381,7 +1381,7 @@ func (s *SynthesisStage) composeRequest(ctx context.Context, qc *QueryContext) (
 		boundary: boundary, guardrail: guardrailID != "",
 		maxTokens: maxOutput,
 	}
-	request, system, prompt := builder.build(qc.Excerpts)
+	request, system, prompt := builder.build(qc.Excerpts, qc.Truncated)
 
 	tokenEst := llm.EstimateTokens(prompt) + llm.EstimateTokens(system)
 	qc.ContextTokens = tokenEst

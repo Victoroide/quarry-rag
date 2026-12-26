@@ -25,7 +25,7 @@ func FuzzBuildSynthesisPrompt(f *testing.F) {
 			{Chunk: domain.Chunk{Text: sanitizeExcerpt(b)}},
 			{Chunk: domain.Chunk{Text: sanitizeExcerpt(c)}},
 		}
-		system, parts := buildSynthesisPrompt(question, chunks, boundary)
+		system, parts := buildSynthesisPrompt(question, chunks, nil, boundary)
 		user := strings.Join(parts[:], "")
 		if strings.Count(system, boundary) != 2 {
 			t.Fatal("system prompt boundary count changed")

@@ -105,7 +105,7 @@ func TestStrictLocalNonmonotoneExactFit(t *testing.T) {
 		text string
 		want int
 	}{{"删", 7169}, {"删除", 7168}, {"删除x", 7169}, {"删除xyz", 7169}} {
-		req, _, _ := builder.build([]domain.ScoredChunk{{Chunk: domain.Chunk{Text: tc.text}}})
+		req, _, _ := builder.build([]domain.ScoredChunk{{Chunk: domain.Chunk{Text: tc.text}}}, nil)
 		got, _, countErr := llm.CountOpenAIChatTokens(model, req)
 		require.NoError(t, countErr)
 		require.Equal(t, tc.want, got, tc.text)
