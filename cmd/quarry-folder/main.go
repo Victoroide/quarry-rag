@@ -57,7 +57,7 @@ The address and the token of the service come from QUARRY_URL and
 QUARRY_SERVICE_TOKEN, the limit for one request from QUARRY_TIMEOUT (90s).
 
 Files with these extensions count, in any case and in all subfolders: ` + domain.UploadExtensionsText() + `.
-Other files are skipped.
+Other files are skipped. Files and folders that leave_out in the settings file names are left out.
 
 Exit status: 0 no difference is left, 1 differences or errors are left, 2 the command could not run.
 `
