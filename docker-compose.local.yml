@@ -1,3 +1,8 @@
+# The local stack: the service, PostgreSQL with pgvector and, with --profile models,
+# a model server. The image of every release holds this file, so that it fits the
+# version: docker run --rm --entrypoint cat <image> /usr/share/quarry-rag/docker-compose.local.yml
+# It needs no file beside it. The build of the checkout is for developers, and
+# docker-compose.tika.yml needs docker-compose.tika.json.
 name: quarry-local
 
 services:
@@ -241,6 +246,11 @@ services:
     environment:
       # The default window is 4,096 tokens when no graphics processor is present.
       OLLAMA_CONTEXT_LENGTH: "8192"
+      # A negative value keeps a model loaded until the server stops. By default
+      # Ollama unloads a model after 5 minutes without a request, and the next
+      # question then waits for the load and gets fewer excerpt tokens, because the
+      # window of an unloaded model is not known.
+      OLLAMA_KEEP_ALIVE: "${QUARRY_OLLAMA_KEEP_ALIVE:--1}"
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
