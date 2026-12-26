@@ -178,6 +178,14 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 			attrs = append(attrs, "document_id", ic.DocumentID)
 		}
 		slog.InfoContext(ctx, "embeddings of an earlier attempt are used again", attrs...)
+		// A chunk that stops the server is one of those that the earlier attempt left out in between. They go last, so
+		// that the server first answers the others and does not stop again for every few of them.
+		last := len(done) - 1
+		for !done[last] {
+			last--
+		}
+		next, _ := slices.BinarySearch(pending, last)
+		pending = slices.Concat(pending[next:], pending[:next])
 	}
 	accepted := s.accepted.Load()
 	for batch, idle := pending, 0; len(pending) > 0; {
@@ -222,18 +230,19 @@ func (s *EmbedStage) Run(ctx context.Context, ic *IngestContext) error {
 }
 
 // embed sends one request for each chunk of batch and marks the embedded ones in
-// done. A failure cancels the other requests. A throttled one only keeps new ones
-// from starting, so that the answers of those in flight are kept, and is returned
-// with the longest wait when no other request failed.
+// done. A failure cancels the other requests, also when no answer came in time. A
+// throttled request, or one whose connection was refused or lost, only keeps new ones
+// from starting, so that the answers of those in flight are kept. It is returned with
+// the longest wait when no other request failed.
 func (s *EmbedStage) embed(ctx context.Context, ic *IngestContext, batch []int, done []bool, redact bool) error {
 	var mu sync.Mutex
-	var throttled error
+	var refused error
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(s.concurrency)
 	stopped := func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return throttled != nil || groupCtx.Err() != nil
+		return refused != nil || groupCtx.Err() != nil
 	}
 	for _, i := range batch {
 		if stopped() {
@@ -254,13 +263,15 @@ func (s *EmbedStage) embed(ctx context.Context, ic *IngestContext, batch []int, 
 			} else {
 				err = fmt.Errorf("embed_stage: chunk %s: %w", ic.Chunks[i].ID, err)
 			}
-			if !errors.Is(err, domain.ErrUpstreamThrottled) {
+			// The others of a server that gave no answer in time would each need that time too, one after the other when
+			// many documents share the connections.
+			if !errors.Is(err, domain.ErrUpstreamThrottled) && (!outage.Away(err) || errors.Is(err, context.DeadlineExceeded)) {
 				return err
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if throttled == nil || domain.ThrottledWait(err) > domain.ThrottledWait(throttled) {
-				throttled = err
+			if refused == nil || domain.ThrottledWait(err) > domain.ThrottledWait(refused) {
+				refused = err
 			}
 			return nil
 		})
@@ -268,7 +279,7 @@ func (s *EmbedStage) embed(ctx context.Context, ic *IngestContext, batch []int, 
 	if err := group.Wait(); err != nil {
 		return err
 	}
-	return throttled
+	return refused
 }
 
 // sleep waits for d or until ctx ends.
