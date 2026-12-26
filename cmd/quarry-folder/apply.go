@@ -645,6 +645,11 @@ func outcome(planned, actions []action, results map[string]sending, stored []doc
 			act := result.action
 			act.Kind, act.From, act.Error = actionError, "", result.err.Error()
 			done = append(done, act)
+		case listed && d.Status == statusFailed:
+			// The service took the file but could not process it, and the file is gone or no longer differs.
+			act := result.action
+			act.Kind, act.From, act.Error = actionError, "", "the service could not process it: "+d.LastError
+			done = append(done, act)
 		default:
 			// After a lost answer the last comparison shows that the document was stored.
 			done = append(done, result.action)
