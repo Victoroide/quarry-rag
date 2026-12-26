@@ -51,6 +51,48 @@ func TestQuestionNumbers(t *testing.T) {
 	assert.Len(t, numbers, maxQuestionWords)
 }
 
+func TestOtherForms(t *testing.T) {
+	for question, want := range map[string][]string{
+		"Which city has 1,234,567?":            {"1234567"},
+		"Which city has 1.234.567,50 €?":       {"1234567.5"},
+		"Which city has 1 234 567?":            {"1234567"},
+		"Which article costs 16.50 or 16,50?":  {"16.5"},
+		"Who ends on March 1, 2024?":           {"03", "01"},
+		"Who ends on 01.03.2024?":              {"2024", "03", "01"},
+		"Who ends on 2024-03-01?":              nil,
+		"Who ends on 01/03/2024?":              nil,
+		"What is new in version 1.10 of 2024?": {"1.1"},
+		"What is new in version 1.2.3?":        nil,
+		"1,234 or 1234, and 1.234 again":       nil,
+		"KX-200, 1.5 and 007":                  nil,
+	} {
+		numbers, _ := questionNumbers(question)
+		var expected []int32
+		for _, word := range want {
+			expected = append(expected, indexedNumber(word))
+		}
+		forms, _ := otherForms(question, numbers)
+		assert.Equal(t, expected, forms, question)
+		// pgvector refuses a vector that names a number twice.
+		all := slices.Sorted(slices.Values(slices.Concat(numbers, forms)))
+		assert.Len(t, slices.Compact(all), len(numbers)+len(forms), question)
+	}
+
+	// The words of the question keep their places.
+	var long strings.Builder
+	for i := range maxQuestionWords - 1 {
+		fmt.Fprintf(&long, "%d,%03d ", i+1, i)
+	}
+	numbers, _ := questionNumbers(long.String())
+	require.Len(t, numbers, maxQuestionWords-1)
+	forms, _ := otherForms(long.String(), numbers)
+	assert.Equal(t, []int32{indexedNumber("1000")}, forms)
+	numbers, _ = questionNumbers(long.String() + "last")
+	forms, days := otherForms(long.String()+"last March 1, 2024", numbers)
+	assert.Empty(t, forms)
+	assert.Empty(t, days, "a day without all its words selects nothing")
+}
+
 // wordCorpus is a store with words whose documents a test describes.
 type wordCorpus struct {
 	*VectorStore
@@ -138,6 +180,29 @@ func TestWordsFindACodeThatItsVectorMisses(t *testing.T) {
 	}
 	require.Empty(t, w.find("Nothing fits: zebra", domain.VectorFilter{}))
 	require.Empty(t, w.find("?!", domain.VectorFilter{}))
+}
+
+// A workbook stores its numbers and days without the form in which it shows them.
+func TestWordsFindTheStoredFormOfANumberOrDay(t *testing.T) {
+	parallelDatabaseTest(t)
+	w := newWordCorpus(t)
+	w.add(wordDoc{collection: "cities", texts: []string{
+		"City: Berlin | Total: 1234567 | End: 2024-03-01", "City: Rome | Total: 7654321 | End: 2024-04-02", "City: Oslo | Total: 16.5 | End: 2025-05-03",
+	}})
+	w.refresh()
+	for _, filter := range []domain.VectorFilter{{}, {Collection: "cities"}} {
+		for question, want := range map[string]string{
+			"Who has 1,234,567?": "000001", "Who has 1,234,567 or 1234567?": "000001", "Who has 7.654.321?": "000002",
+			"Who has 16.50?": "000003", "Who stops on March 1, 2024?": "000001", "Who stops on 02.04.2024?": "000002",
+		} {
+			found := w.find(question, filter)
+			require.NotEmpty(t, found, question)
+			require.Equal(t, want, found[0], question)
+		}
+		// A form that no chunk holds changes nothing.
+		require.Empty(t, w.find("Who has 9,999,999?", filter))
+		require.Equal(t, w.find("City Berlin total", filter), w.find("City Berlin total 9,999,999.50", filter))
+	}
 }
 
 // TestWordsRankLikeBM25 compares the order with one computed here from the texts.
@@ -549,8 +614,9 @@ func TestALargeStoreScoresTheChosenChunksThroughTheIndex(t *testing.T) {
 		`INSERT INTO chunk_vectors(chunk_id,document_id,chunk_index,doc_type,collection,text,token_count,embedding)
 		SELECT md5(i::text),('00000000-0000-4000-8000-'||lpad((1+i%220)::text,12,'0'))::uuid,i/220,'text',CASE WHEN 1+i%220<=205 THEN 'large' ELSE 'rest' END,'chunk '||i,1,'[1,0,0]' FROM generate_series(0,21999) i`,
 		`INSERT INTO chunk_words(chunk_id,document_id,rules,words) SELECT chunk_id,document_id,1,CASE
-			WHEN text='chunk 5000' THEN `+entry("the", "of", "rare")+` WHEN text IN ('chunk 5001','chunk 5219') THEN `+entry("the", "of", "seldom", "less")+`
-			WHEN right(text,1)='7' THEN `+entry("the", "of", "less")+` ELSE `+entry("the", "of")+` END FROM chunk_vectors`)
+			WHEN text='chunk 5000' THEN `+entry("the", "of", "rare", "1234567")+` WHEN text IN ('chunk 5001','chunk 5219') THEN `+entry("the", "of", "seldom", "less")+`
+			WHEN text='chunk 5002' THEN `+entry("the", "of", "2024", "03", "01")+` WHEN right(text,1)='8' THEN `+entry("the", "of", "2024", "01")+`
+			WHEN right(text,1)='7' THEN `+entry("the", "of", "less", "2024", "03")+` ELSE `+entry("the", "of")+` END FROM chunk_vectors`)
 	require.NoError(t, words.Refresh(ctx))
 	// PostgreSQL has no statistics yet, as after a restore. The search reads the vectors of the
 	// hits all the same, and not those of the whole collection.
@@ -608,6 +674,24 @@ func TestALargeStoreScoresTheChosenChunksThroughTheIndex(t *testing.T) {
 		_, found, findErr := v.QueryWords(ctx, domain.WordQuery{Question: question, Embedding: []float32{1, 0, 0}, Limit: 5})
 		require.NoError(t, findErr)
 		require.Equal(t, want, found, question)
+	}
+
+	// The stored form of a number selects its chunk alone, and one that no chunk holds changes nothing.
+	hits, _, err = v.QueryWords(ctx, domain.WordQuery{Question: "the 1,234,567", Embedding: []float32{1, 0, 0}, Limit: 5})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "chunk 5000", hits[0].Chunk.Text)
+	hits, _, err = v.QueryWords(ctx, domain.WordQuery{Question: "the rare 7,654,321", Embedding: []float32{1, 0, 0}, Limit: 5})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "chunk 5000", hits[0].Chunk.Text)
+
+	// Each word of the day is in thousands of chunks, and only one chunk has all three.
+	for _, question := range []string{"the 01.03.2024", "the March 1, 2024"} {
+		hits, _, err = v.QueryWords(ctx, domain.WordQuery{Question: question, Embedding: []float32{1, 0, 0}, Limit: 5})
+		require.NoError(t, err)
+		require.Len(t, hits, 1, question)
+		require.Equal(t, "chunk 5002", hits[0].Chunk.Text, question)
 	}
 
 	// In a larger store, the word that every chunk holds would select more than the limit.
