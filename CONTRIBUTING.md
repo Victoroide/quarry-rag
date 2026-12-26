@@ -15,7 +15,7 @@ Work from a local checkout and download dependencies:
 
 ```sh
 go mod download
-cp .env.example .env
+[ -e .env ] || cp .env.example .env
 ```
 
 The server reads process environment variables and does not load `.env` itself. Offline mode still needs a metadata database, so start a disposable local one:

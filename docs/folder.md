@@ -219,9 +219,10 @@ Each line names one action, the path and the details. The last line has the coun
 
 ```sh
 quarry-folder export --collection handbook ./copy
-export QUARRY_URL=quarry.example.internal:8081 QUARRY_SERVICE_TOKEN=other-token
-quarry-folder import ./copy
+QUARRY_URL=quarry.example.internal:8081 QUARRY_SERVICE_TOKEN=other-token quarry-folder import ./copy
 ```
+
+The second line names the other installation for this command only. An export that reads from the wrong address replaces the list of the copy with what is stored there.
 
 Use a new folder, not a synchronized one. `--collection ""` stands for the documents without a collection. For a whole installation with its vectors and grants, use a [backup](backup-restore.md).
 
