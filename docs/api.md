@@ -439,7 +439,7 @@ A `.csv` or `.tsv` file is read row by row. Every chunk holds whole rows with th
 
 **Totals are not reliable.** A search returns some rows of a table, not all. Do not trust an answer that adds up, counts or compares over a whole table; use a spreadsheet or a database for that. Each chunk names its rows in `table_rows`, for example `{"first": 41, "last": 80, "total": 300}`, so a program can tell that rows are missing. It cannot tell that all are there: the numbers describe the stored chunk, and the `text` of an answer is [often shorter](#scored-chunks).
 
-**Turn on the word search** ([`KEYWORD_SEARCH=on`](configuration.md#word-search)) if you store tables. In a test with 330 questions that named a row and a column, the right row was among the first five chunks for 72 to 73 percent instead of 32 to 43 percent. The questions named the key of the row and the column as written in the file. With automatic routing a question can be answered from one document, and the words are then searched only there; `"mode": "global"` searches all documents.
+**Turn on the word search** ([`KEYWORD_SEARCH=on`](configuration.md#word-search)) if you store tables. In a test with 330 questions that named a row and a column, the right row was among the first five chunks for 72 to 73 percent instead of 32 to 43 percent. The questions named the key of the row and the column as written in the file. A question that automatic routing sends to one document is searched there only; see the [limits of the word search](configuration.md#word-search).
 
 - **Separator**: A first line such as `sep=;` names it. Otherwise a `.tsv` file has tabs, and in a `.csv` file it is the comma, semicolon, tab or vertical bar that gives the first 50 records the same number of cells, at least two. A file with none of these characters has one column.
 - **Names**: The first record that is not blank holds the names of the columns, also when the file has a title there or no names at all. So remove title and comment lines above the names before the upload; mostly the file is refused because of them. A column without a name is called `column 7`, and a repeated name gets its position, as in `Price (column 5)`.
@@ -561,7 +561,7 @@ With [`OCR_PROVIDER=tika`](configuration.md#environment-variables), an Apache Ti
 - **Pages**: Each hit names its pages in `pages`, for example `[7, 8]`. A page without text keeps its number. A scan of one page has no `pages`.
 - **Chunks**: Whole pages share a chunk by the rules for [slides](#powerpoint-files).
 - **Incomplete answers**: Quarry stores no text when Tika reports an error in the file, returns another number of pages or runs out of time.
-- **Attempts**: After an error in the file, the document fails at once. When time ran out, or when the file ended a process of Tika, the second counted attempt is the last. If Tika names pages, `last_error` lists those without text.
+- **Attempts**: After an error in the file, the document fails at once. [Other failures](architecture.md#scans-that-tika-cannot-read-now) allow two counted attempts. If Tika names pages, `last_error` lists those without text.
 - **Another try**: Upload the same file again, with the `document_id` if there is one. This stores the file again and requeues the failed document.
 
 #### Mixed PDF OCR
@@ -930,7 +930,9 @@ Optional fields in `done`: `count_method`, `model_input_tokens`, `early_exit`, `
 
 The context event uses the scored chunk fields above, including `excerpt` and `truncated`, to identify the chunks selected for context. Zero context counts are included. With `include_citations`, the `done` event always contains a citation array, including `[]` when no valid references remain. Citation checks run on the complete generated answer. Streaming preserves all text and markers as generated, except for [reasoning that begins the answer](deployment.md#openai-chat-request-parameters); checks omit out-of-range excerpt numbers and report each valid number in a marker once. The lexical check and offset definition above apply. With `preserve_code`, checks also skip bracketed numbers inside code.
 
-While `SYNTHESIS_CONTEXT_TOKENS` is not set, `context` waits for the first text until the model has taken ten long prompts in a row, because a refused prompt is [tried again with fewer excerpts](configuration.md#excerpt-tokens). If the time runs out before that text, the answer is a JSON error. After the ten prompts `context` comes before the model starts. If the model refuses a prompt even then, it reads only the first of the named excerpts, and the last one can be shorter. The numbers do not change, and `context_tokens` and `citations` in `done` belong to the prompt that was answered.
+While `SYNTHESIS_CONTEXT_TOKENS` is not set, `context` waits for the first text until the model has taken ten long prompts in a row, because a refused prompt is [tried again with fewer excerpts](configuration.md#excerpt-tokens). If the time runs out before that text, the answer is a JSON error.
+
+After the ten prompts `context` comes before the model starts. The count starts again after a refusal and after a restart. If the model refuses a prompt even then, it reads only the first of the named excerpts, and the last one can be shorter. The numbers do not change, and `context_tokens` and `citations` in `done` belong to the prompt that was answered.
 
 A no-evidence response sends `context`, one localized `delta`, and `done`, with zero context counts and the fields and `Content-Language` header of [no-evidence answers](#allowlists-and-no-evidence-answers).
 
