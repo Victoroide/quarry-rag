@@ -984,7 +984,37 @@ When `.env` in the working directory defines `DATABASE_URL`, the simulation also
 
 ## Offline Fake Mode Internals
 
-Start the service with the [offline quick start](../README.md#offline-fake-mode).
+### Start in offline mode
+
+Offline mode tries the API without a model server. The embedder and the answer generator are deterministic stand-ins, and the vectors are a hash of the text, so the order of the results means nothing unless a query repeats a passage exactly. The vectors stay in memory: after a restart documents still show as completed while queries find nothing. Only PostgreSQL has to exist; see the offline entry of the [deployment prerequisites](deployment.md#required-external-services).
+
+From the source code, start PostgreSQL, then the service:
+
+```sh
+docker run --detach --name rag-dev-db \
+  --env POSTGRES_DB=rag \
+  --env POSTGRES_USER=rag \
+  --env POSTGRES_PASSWORD=rag \
+  --publish 127.0.0.1:5432:5432 \
+  postgres:16.13-alpine3.23
+export GO_RAG_FAKE_MODE=true
+export DATABASE_URL="host=127.0.0.1 port=5432 user=rag password=rag dbname=rag sslmode=disable"
+export SERVICE_TOKEN="dev-token"
+export SERVER_HOST=127.0.0.1
+go run ./cmd/server
+```
+
+Without the source code, replace the last line with `GOBIN="$PWD" go install github.com/Victoroide/quarry-rag/cmd/server@latest` and `./server`. In another terminal, set `QUARRY_SERVICE_TOKEN=dev-token` for the examples of the [README](../README.md#usage), and run `curl localhost:8081/readyz`, which answers `{"status":"ready"}`.
+
+With the local stack, take the files as the [README](../README.md#get-the-files) does and write `.env.local` with the image and the two secrets only. Offline mode is the default of the stack when no model name is set. The first line of [`server check`](deployment.md#check-the-setup) then says that answers and search results mean nothing:
+
+```sh
+hex() { head -c "$1" /dev/urandom | od -An -vtx1 | tr -d ' \n'; }
+(umask 077; printf 'QUARRY_IMAGE=%s\nQUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\n' "$image" "$(hex 24)" "$(hex 32)" > .env.local)
+docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
+```
+
+To use a model server after offline mode, delete the volume first with `down -v`: offline mode keeps data that a model server must not inherit.
 
 ### Implementation Architecture
 

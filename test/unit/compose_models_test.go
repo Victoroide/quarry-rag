@@ -106,16 +106,16 @@ func TestLocalComposeModelsAreDownloadedBeforeTheServerStarts(t *testing.T) {
 	require.NotEqual(t, "unless-stopped", pull.Restart)
 }
 
-// The job downloads the two models of the guide, and each only when it is not in
+// The job downloads the two models of the README, and each only when it is not in
 // the volume, so a second start needs no network.
 func TestLocalComposeDownloadsTheModelsOfTheGuide(t *testing.T) {
 	pull := readLocalServices(t)["ollama-pull"]
 	script := strings.Join(pull.Command, "\n")
-	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "deployment.md"))
+	guide, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
 	require.NoError(t, err)
 	for _, setting := range []string{"QUARRY_OPENAI_CHAT_MODEL", "QUARRY_OPENAI_EMBEDDING_MODEL"} {
 		match := regexp.MustCompile(setting + `=([^\\ ]+)`).FindStringSubmatch(string(guide))
-		require.NotNil(t, match, "the guide sets %s", setting)
+		require.NotNil(t, match, "the README sets %s", setting)
 		require.Contains(t, script, match[1], "the job does not download %s", match[1])
 	}
 	require.Contains(t, script, `ollama show "$$model"`, "a model that is in the volume is not downloaded again")

@@ -30,6 +30,8 @@ func TestLocalStackWorkflowRunsOnlyForTheFilesOfTheStack(t *testing.T) {
 	pull, ok := on["pull_request"].(map[string]any)
 	require.True(t, ok)
 	require.ElementsMatch(t, []any{
+		"Dockerfile",
+		"README.md",
 		"docker-compose.local.yml",
 		"docker-compose.tika.json",
 		"docker-compose.tika.yml",
@@ -94,9 +96,9 @@ func TestTikaStackScriptTakesItsCommandsFromTheGuide(t *testing.T) {
 	require.Contains(t, lines[1], "/version")
 }
 
-// The script takes its commands from the guide, so the guide is the test and
-// the script holds no copy that can differ from it.
-func TestLocalStackScriptTakesItsCommandsFromTheGuide(t *testing.T) {
+// The script takes its commands from the README, so the README is the test and the
+// script holds no copy that can differ from it.
+func TestLocalStackScriptTakesItsCommandsFromTheReadme(t *testing.T) {
 	path := filepath.Join("..", "..", filepath.FromSlash(localStackScript))
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -105,8 +107,8 @@ func TestLocalStackScriptTakesItsCommandsFromTheGuide(t *testing.T) {
 	require.NoError(t, err)
 	script := string(data)
 	require.Contains(t, script, "set -euo pipefail")
-	for _, copied := range []string{"include_citations", `"doc_type"`, "qwen3", "X-Service-Token"} {
-		require.NotContains(t, script, copied, "the script must read this from the guide")
+	for _, copied := range []string{"include_citations", `"doc_type"`, "qwen3", "X-Service-Token", "/usr/share/quarry-rag/docker-compose.local.yml"} {
+		require.NotContains(t, script, copied, "the script must read this from the README")
 	}
 
 	if _, err = exec.LookPath("bash"); err != nil {
@@ -115,12 +117,37 @@ func TestLocalStackScriptTakesItsCommandsFromTheGuide(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "bash", path, "--list").CombinedOutput() // #nosec G204 -- script of the repository
 	require.NoError(t, err, string(out))
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	require.GreaterOrEqual(t, len(lines), 5)
-	require.LessOrEqual(t, len(lines), 6, "the guide promises at most 6 commands to the first answer")
+	require.GreaterOrEqual(t, len(lines), 8)
+	require.LessOrEqual(t, len(lines), 16, "the README is a short start, not a manual")
 	joined := strings.Join(lines, "\n")
-	for _, want := range []string{".env.local", "--profile models up", "/ingest", "/documents", "/query", "include_citations"} {
+	for _, want := range []string{
+		"mkdir quarry && cd quarry", "image=ghcr.io/victoroide/quarry-rag:", "/usr/share/quarry-rag/docker-compose.local.yml",
+		"umask 077", "/dev/urandom", ".env.local", "--profile models up", "/app/server check", "/ingest", "/documents", "/query", "include_citations",
+	} {
 		require.Contains(t, joined, want)
 	}
+	require.Len(t, regexp.MustCompile(`(?m)^image=ghcr\.io/victoroide/quarry-rag:\d+\.\d+\.\d+$`).FindAllString(joined, -1), 1, "the README names the image once, in a line that a release script can replace")
+
+	// The version of a release is not published yet when its pull request runs, so
+	// the version alone must not start the job.
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	require.NoError(t, err)
+	guide, err := filepath.Abs(filepath.Join("..", "..", "docs", "deployment.md"))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	next, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, next.Close()) }()
+	commands := func(text string) string {
+		require.NoError(t, next.WriteFile("README.md", []byte(text), 0o600))
+		out, err := exec.CommandContext(t.Context(), "bash", path, "--commands", guide, filepath.Join(dir, "README.md")).CombinedOutput() // #nosec G204 -- script of the repository
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+	released := regexp.MustCompile(`quarry-rag:\d+\.\d+\.\d+`).ReplaceAllString(string(readme), "quarry-rag:99.0.0")
+	require.NotEqual(t, string(readme), released)
+	require.Equal(t, commands(string(readme)), commands(released))
+	require.NotEqual(t, commands(string(readme)), commands(strings.Replace(string(readme), "mkdir quarry", "mkdir other", 1)))
 }
 
 // Ollama listens on every address when OLLAMA_HOST names only a port, so the

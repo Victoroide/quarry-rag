@@ -1,59 +1,65 @@
 #!/bin/bash
 # Checks the local stack with its model server on a Linux machine.
 #
-# It runs the commands of the guide as they stand in docs/deployment.md, from the
-# checkout to an answer that cites the text. It then checks what the network
-# outside can reach, a model server on the same host and a published image.
-# It prints the times, the memory and the disk used, and stops at the first step
-# that fails. Everything it starts is removed at its end.
+# It builds the image and runs the commands of the Quick Start in README.md as they
+# stand, in an empty directory, with that image in place of the published one, from
+# the Compose file of the image to an answer that cites the text. It then checks
+# what the network outside can reach, a model server on the same host and a
+# published image, with commands of docs/deployment.md. It prints the times, the
+# memory and the disk used, and stops at the first step that fails. Everything it
+# starts is removed at its end.
 #
-# Usage: .github/scripts/local-stack-check.sh [--list | --commands [GUIDE]]
-#   --list      print the commands up to the first answer and run nothing
-#   --commands  print everything the check takes from the guide and run nothing
+# Usage: .github/scripts/local-stack-check.sh [--list | --commands [GUIDE [README]]]
+#   --list      print the commands of the README up to the first answer and run nothing
+#   --commands  print everything the check takes from the README and the guide and run nothing
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-guide=docs/deployment.md
+root=$PWD
+guide=$root/docs/deployment.md
+readme=$root/README.md
 compose=docker-compose.local.yml
-stack_section='Models in the stack (Linux)'
-question_section='Ask a question'
-host_section='Ollama on the Linux host'
-image_section='Run a published image'
-clean_section='Stop and clean up'
-max_commands=6
+# The sections of the README that make the start, in the order of the commands.
+readme_sections=('### Get the files' '### Write the settings' '### Start on Linux' '### Check the setup' '### Send a document and ask')
+host_section='#### Ollama on the Linux host'
+clean_section='#### Stop and clean up'
+min_commands=8
+max_commands=16
+# The tag that the image gets in the job, in place of the published one.
+built_image=quarry-rag:ci
 
-# section HEADING prints the lines of the sh blocks under a heading of level 4.
+# section FILE HEADING prints the lines of the sh blocks under a heading, as it is
+# written with its hashes, up to the next heading.
 section() {
-  awk -v heading="#### $1" '
+  awk -v heading="$2" '
     $0 == heading { on = 1; next }
     !code && /^#+ / { on = 0 }
     on && /^```sh$/ { code = 1; next }
     on && /^```$/ { code = 0; next }
     on && code { print }
-  ' "$guide"
+  ' "$1"
 }
 
-# prose HEADING prints the text under a heading of level 4, code blocks left out.
-prose() {
-  awk -v heading="#### $1" '
-    $0 == heading { on = 1; next }
-    !code && /^#+ / { on = 0 }
-    /^```/ { code = !code; next }
-    on && !code { print }
-  ' "$guide"
+# The commands of the README from the empty directory to the first answer.
+readme_commands() {
+  local heading
+  for heading in "${readme_sections[@]}"; do section "$readme" "$heading"; done
 }
 
 if [ "${1:-}" = "--commands" ]; then
   guide=${2:-$guide}
-  for name in "$stack_section" "$question_section" "$host_section" "$image_section" "$clean_section"; do section "$name"; done
-  prose "$image_section" | grep -o 'ghcr\.io/[A-Za-z0-9._/-]*:[0-9][0-9.]*' || true
+  readme=${3:-$readme}
+  # A release changes the version in the README before the image of that version is
+  # published, so the version alone is no reason to run the check.
+  readme_commands | sed -E 's/^(image=[^:]+:)[0-9]+\.[0-9]+\.[0-9]+$/\1<version>/'
+  for name in "$host_section" "$clean_section"; do section "$guide" "$name"; done
   exit 0
 fi
 
 guide_commands=()
-while IFS= read -r line; do guide_commands+=("$line"); done < <(section "$stack_section"; section "$question_section")
-if [ "${#guide_commands[@]}" -lt 5 ] || [ "${#guide_commands[@]}" -gt "$max_commands" ]; then
-  echo "the guide has ${#guide_commands[@]} commands from the checkout to an answer, expected 5 to $max_commands" >&2
+while IFS= read -r line; do guide_commands+=("$line"); done < <(readme_commands)
+if [ "${#guide_commands[@]}" -lt "$min_commands" ] || [ "${#guide_commands[@]}" -gt "$max_commands" ]; then
+  echo "the README has ${#guide_commands[@]} commands from the empty directory to an answer, expected $min_commands to $max_commands" >&2
   exit 1
 fi
 if [ "${1:-}" = "--list" ]; then
@@ -62,7 +68,11 @@ if [ "${1:-}" = "--list" ]; then
 fi
 
 env_file=.env.local
+work=
+stack_dir=
 log_dir=$(mktemp -d)
+# What the commands print is kept apart from log_dir, which a server of the job lists.
+out_dir=$(mktemp -d)
 samples=$log_dir/samples
 sampler=
 image_dir=
@@ -114,6 +124,7 @@ address_of() { docker inspect "$1" --format '{{range .NetworkSettings.Networks}}
 cleanup() {
   local status=$?
   [ -n "$sampler" ] && kill "$sampler" 2>/dev/null || true
+  cd "${stack_dir:-$root}"
   if [ "$status" -ne 0 ]; then
     tail -20 "$log_dir/curl.err" 2>/dev/null || true
     docker compose -f "$compose" --env-file "$env_file" --profile models logs --no-color --tail 80 2>&1 || true
@@ -122,7 +133,9 @@ cleanup() {
   sudo ip netns del outside 2>/dev/null || true
   [ -n "$image_dir" ] && docker compose -f "$image_dir/$compose" --env-file "$image_dir/$env_file" --profile models down -v >/dev/null 2>&1 || true
   docker compose -f "$compose" --env-file "$env_file" --profile models down -v >/dev/null 2>&1 || true
-  rm -rf "$log_dir" "$image_dir" "$env_file"
+  docker rmi "$built_image" >/dev/null 2>&1 || true
+  cd "$root"
+  rm -rf "$log_dir" "$out_dir" "$image_dir" "$work"
   exit "$status"
 }
 trap cleanup EXIT
@@ -184,22 +197,33 @@ printf 'QUARRY_POSTGRES_PASSWORD=x\nQUARRY_SERVICE_TOKEN=x\n' > "$warm_env"
 warm=(docker compose -f "$compose" --env-file "$warm_env" --profile models)
 disk_before=$(disk_used)
 download 'download of the images' "${warm[@]}" pull db ollama
-download 'build of the service' "${warm[@]}" build app
+# The image that the README names is the one of this checkout, built as the guide builds it.
+download 'build of the service' docker build --target runtime -t "$built_image" "$root"
 rm -f "$warm_env"
 
 : > "$samples"
 sample &
 sampler=$!
 
-# --- The commands of the guide, as they stand there --------------------------
-note "guide: ${#guide_commands[@]} commands"
+# --- The commands of the README, as they stand there, in an empty directory ------
+work=$(mktemp -d)
+cd "$work"
+[ -z "$(find . -mindepth 1 -maxdepth 1)" ] || fail 'the directory is not empty'
+note "README: ${#guide_commands[@]} commands"
+all_output=$out_dir/all
+: > "$all_output"
+named_image=
 answer=
 for command in "${guide_commands[@]}"; do
   note "$command" | cut -c1-120
   case $command in
+    image=ghcr.io/victoroide/quarry-rag:[0-9]*)
+      # The job runs the image that it built, in place of the published one.
+      named_image=${command#image=}
+      eval "image=$built_image" ;;
     *' up '*)
       start=$SECONDS
-      eval "$command" || {
+      eval "$command" 2>&1 | tee -a "$all_output" || {
         echo '::error::The stack did not start. If the log of ollama-pull shows a failed download, run the job again.'
         exit 1
       }
@@ -209,6 +233,12 @@ for command in "${guide_commands[@]}"; do
       seconds['download of the models']=$download_seconds
       seconds['start of the stack']=$((SECONDS - start - download_seconds))
       note "download of the models: $download_seconds s, start of the stack: ${seconds['start of the stack']} s" ;;
+    *'/app/server check')
+      status=0
+      out=$(eval "$command" 2>&1) || status=$?
+      printf '%s\n' "$out" | tee -a "$all_output"
+      [ "$status" -eq 0 ] || fail "the check of a healthy stack ended with $status"
+      ! grep -q '^FAILED' <<< "$out" || fail 'the check of a healthy stack has a FAILED line' ;;
     curl*'/documents'*)
       wait_for_document "$command" ;;
     curl*'/query'*)
@@ -220,13 +250,44 @@ for command in "${guide_commands[@]}"; do
     curl*)
       eval "$command" > /dev/null 2>> "$log_dir/curl.err" ;;
     *)
-      eval "$command" ;;
+      eval "$command" >> "$all_output" 2>&1 || { cat "$all_output"; fail "the command failed: $command"; } ;;
   esac
+  # The first commands make the two files that the README promises, and nothing else.
+  if [ "$command" = "${guide_commands[0]}" ]; then
+    stack_dir=$PWD
+  fi
 done
-[ -n "$answer" ] || fail 'the guide has no command that asks a question'
+[ -n "$named_image" ] || fail 'the README names no published image'
+[ -n "$answer" ] || fail 'the README has no command that asks a question'
 printf '%s\n' "$answer" | jq -r '"answer: \(.answer)"'
 note "first answer: ${seconds['first answer']} s"
-docker compose -f "$compose" --env-file "$env_file" --profile models exec -T ollama ollama ps
+
+# --- What the commands left behind ----------------------------------------------
+note 'files and secrets'
+stack_dir=$PWD
+held=$(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
+[ "$held" = '.env.local docker-compose.local.yml ' ] || fail "the directory holds $held, not the Compose file and .env.local"
+[ "$(stat -c %a "$env_file")" = 600 ] || fail '.env.local is readable by others'
+cmp "$root/$compose" "$compose" || fail 'the Compose file of the image differs from the repository'
+for file in docker-compose.tika.yml docker-compose.tika.json; do
+  docker run --rm --entrypoint cat "$built_image" "/usr/share/quarry-rag/$file" | cmp - "$root/$file" || fail "$file of the image differs from the repository"
+done
+for name in QUARRY_POSTGRES_PASSWORD QUARRY_SERVICE_TOKEN; do
+  value=$(sed -n "s/^$name=//p" "$env_file")
+  [ "${#value}" -ge 48 ] || fail "$name is too short"
+  [[ $value =~ ^[0-9a-f]+$ ]] || fail "$name is not made of hexadecimal digits"
+  if grep -rqF "$value" "$out_dir" "$log_dir"; then fail "what the commands printed holds $name"; fi
+done
+[ "$(sed -n 's/^QUARRY_POSTGRES_PASSWORD=//p' "$env_file")" != "$(sed -n 's/^QUARRY_SERVICE_TOKEN=//p' "$env_file")" ] || fail 'the two secrets are equal'
+
+# --- The model server keeps its models loaded ------------------------------------
+chat_model=$(sed -n 's/^QUARRY_OPENAI_CHAT_MODEL=//p' "$env_file")
+embedding_model=$(sed -n 's/^QUARRY_OPENAI_EMBEDDING_MODEL=//p' "$env_file")
+loaded=$(docker compose -f "$compose" --env-file "$env_file" --profile models exec -T ollama ollama ps)
+printf '%s\n' "$loaded"
+for model in "$chat_model" "$embedding_model"; do
+  grep -q "^$model .*Forever[[:space:]]*$" <<< "$loaded" || fail "ollama does not list $model as loaded without an end time"
+done
 
 start=$SECONDS
 answer=$(eval "$question" 2>> "$log_dir/curl.err")
@@ -234,14 +295,9 @@ seconds['second answer']=$((SECONDS - start))
 check_answer "$answer"
 note "second answer, models loaded: ${seconds['second answer']} s"
 
-# --- The check of the setup, with the right and with a wrong chat model --------
-note 'server check'
+# --- The check of the setup with a wrong chat model -------------------------------
+note 'server check with a wrong chat model'
 stack=(docker compose -f "$compose" --env-file "$env_file" --profile models exec -T)
-status=0
-out=$("${stack[@]}" app /app/server check 2>&1) || status=$?
-printf '%s\n' "$out"
-[ "$status" -eq 0 ] || fail "the check of a healthy stack ended with $status"
-! grep -q '^FAILED' <<< "$out" || fail 'the check of a healthy stack has a FAILED line'
 # -e sets the name only for this run of the check. The service keeps its own.
 status=0
 out=$("${stack[@]}" -e OPENAI_CHAT_MODEL=absent:1b app /app/server check 2>&1) || status=$?
@@ -306,7 +362,7 @@ if [ "$status" -eq 0 ] || [ "$status" -eq 124 ]; then fail "a failed download mu
 # --- Ollama on the same host --------------------------------------------------
 note 'ollama on the host'
 host_commands=()
-while IFS= read -r line; do host_commands+=("$line"); done < <(section "$host_section")
+while IFS= read -r line; do host_commands+=("$line"); done < <(section "$guide" "$host_section")
 bridge_command=$(printf '%s\n' "${host_commands[@]}" | grep -m1 '^BRIDGE=')
 serve_command=$(printf '%s\n' "${host_commands[@]}" | grep -m1 'ollama serve')
 check_command=$(printf '%s\n' "${host_commands[@]}" | grep -m1 '^ss ')
@@ -341,7 +397,7 @@ for bind in bridge loopback all; do
       from_container | grep -q version || fail 'the service cannot reach ollama on the bridge address'
       if reaches "$host_ip" 11434; then fail 'ollama on the bridge address is reachable at the address of the machine'; fi
       echo "ollama on the bridge address: reached from the container, not at $host_ip"
-      docker run --rm --entrypoint wget quarry-local-app -T 5 -qO- "http://$docker_gateway:11434/api/version" ||
+      docker run --rm --entrypoint wget "$built_image" -T 5 -qO- "http://$docker_gateway:11434/api/version" ||
         fail 'the guide says that every container reaches ollama on the bridge address'
       if outside_reaches "$docker_gateway" 11434; then echo 'a computer with a route to the bridge address reaches it'; else echo 'a computer with a route to the bridge address does not reach it'; fi
       sudo iptables -I INPUT -p tcp --dport 11434 -j DROP
@@ -366,18 +422,17 @@ note 'published image'
 # A new database, because the image can be older than the checkout. The models stay.
 docker compose -f "$compose" --env-file "$env_file" --profile models down
 docker volume rm quarry-local_pgdata > /dev/null
-image=$(prose "$image_section" | grep -o 'ghcr\.io/[A-Za-z0-9._/-]*:[0-9][0-9.]*' | head -1)
-[ -n "$image" ] || fail 'the guide names no image'
+# The published image is the one that the README names. Its release can be older than the checkout.
+image=$named_image
 image_dir=$(mktemp -d)
 cp "$compose" "$image_dir/"
 { grep -v '^QUARRY_IMAGE=' "$env_file" || true; echo "QUARRY_IMAGE=$image"; } > "$image_dir/$env_file"
 [ "$(find "$image_dir" -type f | wc -l)" -eq 2 ] || fail 'the folder must hold two files'
 image_run() { (cd "$image_dir" && eval "$1"); }
 timed 'start with a published image' image_run "$later_command"
-image_run "TOKEN=\$(grep '^QUARRY_SERVICE_TOKEN=' $env_file | cut -d= -f2); $(printf '%s\n' "${guide_commands[@]}" | grep -m1 '/ingest')" > /dev/null
-# TOKEN is read by the evaluated command of the guide.
-# shellcheck disable=SC2034
-(cd "$image_dir" && TOKEN=$(grep '^QUARRY_SERVICE_TOKEN=' "$env_file" | cut -d= -f2) && wait_for_document "$(printf '%s\n' "${guide_commands[@]}" | grep -m1 '/documents')")
+# The token is the one of the README, which the new database takes from the same file.
+image_run "$(printf '%s\n' "${guide_commands[@]}" | grep -m1 '/ingest')" > /dev/null
+wait_for_document "$(printf '%s\n' "${guide_commands[@]}" | grep -m1 '/documents')"
 [ "$(docker compose -f "$image_dir/$compose" --env-file "$image_dir/$env_file" ps app --format '{{.Image}}')" = "$image" ] || fail 'the service does not run the published image'
 image_info=$(docker image inspect "$image" --format '{{.Config.User}} {{.Size}}')
 note "published image: user and size $image_info"
@@ -386,7 +441,7 @@ note "published image: user and size $image_info"
 # --- The clean-up of the guide, last, because it removes the Ollama image --------
 note 'clean-up of the guide'
 clean_commands=()
-while IFS= read -r line; do clean_commands+=("$line"); done < <(section "$clean_section" | grep '^docker ')
+while IFS= read -r line; do clean_commands+=("$line"); done < <(section "$guide" "$clean_section" | grep '^docker ')
 [ "${#clean_commands[@]}" -ge 2 ] || fail 'the guide lacks the clean-up commands'
 for command in "${clean_commands[@]}"; do
   note "$command" | cut -c1-120

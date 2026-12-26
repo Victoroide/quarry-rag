@@ -71,7 +71,7 @@ Every `FROM` line pins its base image by multi-platform index digest so scanners
 2. **`test`**: Runs `go vet ./... ./.github/scripts/testreport` and `go test -short ./... ./.github/scripts/testreport -count=1 -race`; Docker-backed tests run on the host or CI runner.
 3. **`lint`**: Compiles and runs `golangci-lint` (v2.15.0) against `.golangci.yml`.
 4. **`builder`**: Uses a native build-host stage with a cached module layer to cross-compile the statically linked binary for the target platform and collect Go standard library and linked module license and notice files.
-5. **`runtime`**: Uses the pinned Alpine Linux image for the target platform, installs CA certificates and timezone data, creates system user and group `app` (UID/GID `10001:10001`), copies the server binary with embedded migrations and sets the non-root user.
+5. **`runtime`**: Uses the pinned Alpine Linux image for the target platform, installs CA certificates and timezone data, creates system user and group `app` (UID/GID `10001:10001`), copies the server binary with embedded migrations, copies the three Compose files of the [local stack](#local-compose-stack) into `/usr/share/quarry-rag`, and sets the non-root user.
 
 Multi-platform builds compile each architecture natively; only `runtime` runs on the target platform and needs emulation when it differs from the build host.
 
@@ -94,6 +94,8 @@ docker run -d \
   -p 8081:8081 \
   quarry-rag:local
 ```
+
+Compose runs the application container alone against a database and services that you provide: copy `.env.example` to `.env`, set the required variables from the [prerequisite matrix](#required-external-services) and a [service token](configuration.md#environment-variables), and run `docker compose up --build -d`. The container publishes the port that `SERVER_PORT` names, 8081 when it is empty.
 
 By default Docker kills a container ten seconds after `docker stop`, which can interrupt a job. `--stop-timeout 75` and the `stop_grace_period: 75s` of both Compose files give the [shutdown](#graceful-shutdown) its time with the default drain delay, plus 10 seconds of room. Raise them by the same amount when you raise `SHUTDOWN_DRAIN_DELAY`.
 
@@ -136,18 +138,18 @@ The server reads `AUTHZ_JWKS_FILE` again while it runs and refuses it when group
 
 ### Local Compose Stack
 
-[docker-compose.local.yml](../docker-compose.local.yml) runs the service with a digest-pinned PostgreSQL and pgvector image. The [README](../README.md#docker-execution) shows how to start it.
+[docker-compose.local.yml](../docker-compose.local.yml) runs the service with a digest-pinned PostgreSQL and pgvector image. The [README](../README.md#quick-start) takes it from the image and starts it. The image of every release holds the file of its own version.
 
-Settings come from `.env.local`, passed with `--env-file`. The stack passes every setting of [Configuration](configuration.md#environment-variables) under its name with the prefix `QUARRY_`: `QUARRY_QUERY_TIMEOUT` sets `QUERY_TIMEOUT`. `QUARRY_FAKE_MODE` is the one shorter name; it sets `GO_RAG_FAKE_MODE`. A name that does not match a setting, or has no prefix, is ignored. Variables exported in the shell for other tools therefore cannot change the stack, and `.env` is not read. The project name is `quarry-local`, so the stack shares no container, image or volume with `docker-compose.yml`.
+Settings come from `.env.local`, passed with `--env-file`. The stack passes every setting of [Configuration](configuration.md#environment-variables) under its name with the prefix `QUARRY_`: `QUARRY_QUERY_TIMEOUT` sets `QUERY_TIMEOUT`. `QUARRY_FAKE_MODE` is the one shorter name; it sets `GO_RAG_FAKE_MODE`. A name that does not match a setting, or has no prefix, is ignored. Variables exported in the shell for other tools therefore cannot change the stack, and `.env` is not read. A `QUARRY_` variable exported in the shell wins over `.env.local`. The project name is `quarry-local`, so the stack shares no container, image or volume with `docker-compose.yml`.
 
 - `QUARRY_POSTGRES_PASSWORD` and `QUARRY_SERVICE_TOKEN` are required. The stack refuses to start when either is missing or empty.
-- `QUARRY_FAKE_MODE` defaults to `true`, which is offline mode.
-- `QUARRY_IMAGE` is empty by default, which builds the checkout. [Set it to a published image](#run-a-published-image) to compile nothing.
+- `QUARRY_FAKE_MODE` defaults to `true`, which is [offline mode](development.md#start-in-offline-mode). The README sets it to `false`.
+- `QUARRY_IMAGE` is empty by default, which builds the checkout; that is for developers. The README sets it to a published image, which compiles nothing; see [Run a published image](#run-a-published-image).
 - `QUARRY_OPENAI_CHAT_MODEL` and `QUARRY_OPENAI_EMBEDDING_MODEL` are empty by default. A provider is `openai` when its model name is set, so offline mode needs neither. `QUARRY_LLM_PROVIDER` and `QUARRY_EMBEDDING_PROVIDER` name another provider.
 - `QUARRY_OPENAI_BASE_URL` defaults to port 11434 on the host, and `QUARRY_OPENAI_API_KEY` is empty by default.
 - `QUARRY_RERANK_BASE_URL`, `QUARRY_RERANK_MODEL` and `QUARRY_RERANK_API_KEY` are empty by default, which leaves [HTTP reranking](configuration.md#http-reranking) off. Set the address and the model together; the key is optional.
 - `QUARRY_EMBEDDING_DIMENSIONS` defaults to `1024`.
-- `QUARRY_SERVER_PORT` defaults to `8081`. The stack publishes that port on `127.0.0.1` and asks it for the health check.
+- `QUARRY_SERVER_PORT` defaults to `8081`. The stack publishes that port on `127.0.0.1` and asks it for the health check. The database publishes no port.
 - `QUARRY_VECTOR_STORE` and `QUARRY_DATABASE_URL` default to PostgreSQL and the `db` service of the stack.
 - `QUARRY_OPENAI_EMBEDDING_BASE_URL` and `QUARRY_OPENAI_EMBEDDING_API_KEY` are empty by default, which sends embeddings to `QUARRY_OPENAI_BASE_URL`. An address needs `QUARRY_OPENAI_EMBEDDING_MODEL`, because the `openai` provider needs a model; without it the service does not start.
 
@@ -160,9 +162,15 @@ When the service does not become healthy, `up --wait` prints only that the conta
 
 #### Run a published image
 
-Set `QUARRY_IMAGE` in `.env.local` to a release image, for example `ghcr.io/victoroide/quarry-rag:0.12.1`, and leave `--build` out of the commands. Compose pulls an image that is not on the machine, so the first start downloads 36 MB and compiles nothing. Check the tag: in a checkout, Compose builds the source under that name when the pull fails.
+The [README](../README.md#get-the-files) prints the Compose file from the image and names the image in `.env.local` as `QUARRY_IMAGE`. Compose pulls an image that is not on the machine, so the first start downloads 36 MB and compiles nothing. Check the tag: where a checkout is present, Compose builds the source under that name when the pull fails, and in an empty directory the start fails because no `Dockerfile` is there.
 
-The image runs as user `10001:10001` and mounts nothing from the checkout. The stack needs two files: `docker-compose.local.yml` and `.env.local`. With [Tika](#tika-in-the-local-stack) it also needs `docker-compose.tika.yml` and `docker-compose.tika.json`. To upgrade, name the new tag and run the same command again.
+The image holds three files under `/usr/share/quarry-rag`: `docker-compose.local.yml` and, for [Tika](#tika-in-the-local-stack), `docker-compose.tika.yml` and `docker-compose.tika.json`. The check of the image compares them with the repository. No file needs another one beside it except the Tika file, which reads the JSON file. Print the two for Tika the same way, with `image` as in the README:
+
+```sh
+for file in docker-compose.tika.yml docker-compose.tika.json; do docker run --rm --entrypoint cat "$image" "/usr/share/quarry-rag/$file" > "$file"; done
+```
+
+Name a version, not `latest`. The `latest` tag moves to each new release, so the file that you took from it once would no longer fit a later pull. The image runs as user `10001:10001` and mounts nothing from a checkout. To upgrade, name the new version and take the files again ([Upgrade the local stack](#upgrade-the-local-stack)).
 
 #### Change the database password
 
@@ -176,31 +184,36 @@ Then set `QUARRY_POSTGRES_PASSWORD` in `.env.local` to the same value and run `d
 
 #### Upgrade the local stack
 
-`up --build` builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release. To run a release, check out its tag first. The commands use `v0.20.0` as an example.
+1. Read the changelog entries between your version and the new one, as [Upgrade](#upgrade) says. Back up as [Back up the local stack](backup-restore.md#back-up-the-local-stack) describes.
 
-1. Read the changelog entries between your version and the new one, as [Upgrade](#upgrade) says. Check out the tag:
-
-   ```sh
-   git fetch --tags && git checkout v0.20.0
-   ```
-
-2. Back up as [Back up the local stack](backup-restore.md#back-up-the-local-stack) describes.
-
-3. Stop the app container, so that no old version runs against the database while the new one migrates it:
+2. Stop the app container, so that no old version runs against the database while the new one migrates it:
 
    ```sh
    docker compose -f docker-compose.local.yml --env-file .env.local stop app
    ```
 
-4. Build and start the release. With the [models in the stack](#models-in-the-stack-linux), add `--profile models`, or the old model server keeps running. The command exits with `0` when the app is healthy, which includes its migrations:
+3. Name the new version, take the Compose file of that image, and write the name into `.env.local`. If the image cannot be read, both files stay as they are:
 
    ```sh
-   docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
+   image=ghcr.io/victoroide/quarry-rag:0.20.0
+   docker run --rm --entrypoint cat "$image" /usr/share/quarry-rag/docker-compose.local.yml > compose.new &&
+     mv compose.new docker-compose.local.yml &&
+     (umask 077; { grep -v '^QUARRY_IMAGE=' .env.local; printf 'QUARRY_IMAGE=%s\n' "$image"; } > .env.new && mv .env.new .env.local)
+   ```
+
+4. Start the release. On Linux with the [models in the stack](#models-in-the-stack-linux), add `--profile models`, or the old model server keeps running. The command exits with `0` when the app is healthy, which includes its migrations:
+
+   ```sh
+   docker compose -f docker-compose.local.yml --env-file .env.local up -d --wait
    ```
 
 5. Run [`server check`](#check-the-setup). No line may say `FAILED`. After a restore, also [check the local stack](backup-restore.md#check-a-local-stack).
 
-To go back, check out the previous tag and repeat step 4. The database keeps the schema of the newer release, and an older release starts on it ([What stays the same](#what-stays-the-same)). If the changelog entry says that the older release cannot work with the new schema, [restore the backup into a new stack](backup-restore.md#restore-into-a-new-local-stack).
+To go back, name the previous version and repeat steps 3 and 4. The images up to 0.20.0 hold no Compose file: for those keep the newer file, change only `QUARRY_IMAGE` in `.env.local`, and repeat step 4. The database keeps the schema of the newer release, and an older release starts on it ([What stays the same](#what-stays-the-same)). If the changelog entry says that the older release cannot work with the new schema, [restore the backup into a new stack](backup-restore.md#restore-into-a-new-local-stack).
+
+A stack that was started from a checkout can change to the image: do steps 1 and 2 in the checkout, copy `.env.local` into an empty directory and go on there with step 3. The volumes belong to the project `quarry-local`, so the documents stay.
+
+Developers who run a checkout leave `QUARRY_IMAGE` empty and use `up --build` in step 4, which builds the checkout as it is. After `git pull` on `main` that is the unreleased branch, not a release; check out a tag first, with `git fetch --tags && git checkout v0.20.0`.
 
 ### Local Model Server
 
@@ -222,33 +235,23 @@ Choose where the models run:
 
 #### Models in the stack (Linux)
 
-Docker Engine with the Compose plugin is enough: `docker compose version` must print a version, and your user must be allowed to run `docker`. The machine needs no Docker Desktop, Go or Ollama. It needs 6 GB of free memory, 15 GB of disk, and port 8081 free. The commands use `curl` and `openssl`.
+The [README](../README.md#start-on-linux) has the commands. They need Docker Engine with the Compose plugin: `docker compose version` must print a version, and your user must be allowed to run `docker`. The machine needs no Docker Desktop, Go or Ollama. It needs 6 GB of free memory, 15 GB of disk, and port 8081 free. The commands use `curl`.
 
 The model server in the stack does not use a graphics processor. To use one, run [Ollama on the host](#ollama-on-the-linux-host). These steps were tried on an x86 machine with Docker running as root. The images exist for ARM too, but ARM, rootless Docker and a network with a proxy were not tried.
 
-**Warning:** The next command replaces `.env.local` and the database password in it. If you have started the stack before, first run the `down -v` command of [Start the stack](#start-the-stack), which deletes the database and every document in it.
+`QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` keeps the prompts short. Without a graphics processor, reading the default of 4,000 [excerpt tokens](configuration.md#excerpt-tokens) can take longer than the time limit of an answer.
 
-Create `.env.local` with the two secrets and the model settings. The name `ollama` is the model server of the stack:
+`--profile models` adds two services. `ollama-pull` downloads the two models into the volume `ollama` and ends; it skips a model that is already there. If a download fails, run the start command again. `ollama` starts after it. Without the option the stack is as before. The model server publishes no port. The service reaches it as `ollama`, and programs on the machine itself can reach the address of its container. Give `--profile models` to every later command that should include it, such as `logs ollama` and `down`. With it, `down -v` deletes the models too.
 
-```sh
-(umask 077; printf 'QUARRY_POSTGRES_PASSWORD=%s\nQUARRY_SERVICE_TOKEN=%s\nQUARRY_FAKE_MODE=false\nQUARRY_OPENAI_BASE_URL=http://ollama:11434/v1\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\nQUARRY_SYNTHESIS_CONTEXT_TOKENS=2400\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env.local)
-```
+The stack sets a window of 8,192 tokens, because the default of Ollama is too small; see [Context length](#context-length). The Ollama image takes 8.6 GB of disk and the models 3.0 GB.
 
-The last setting keeps the prompts short. Without a graphics processor, reading the default of 4,000 [excerpt tokens](configuration.md#excerpt-tokens) can take longer than the time limit of an answer.
+With both models loaded, the hosted job measured 5.4 GB for the model server and 7.0 GB for the whole machine, at the peak of its samples.
 
-Start the stack with `--profile models`, which adds the model server. The first start builds the service, downloads the Ollama image and the two models, and takes about 3 minutes on a fast network: the images took 34 to 46 seconds, the models 14 to 36, the build 70 to 77 and the start about 10. To follow the models, run the command in a second terminal with `logs -f ollama-pull` in place of `up --build -d --wait`:
+**The models stay loaded.** Ollama unloads a model after 5 minutes without a request. The next question then waits for the load and gets 2,400 excerpt tokens, because the window of an unloaded model is not known ([How the service learns the window](#how-the-service-learns-the-window)). The stack sets `OLLAMA_KEEP_ALIVE` to `-1`, unless `QUARRY_OLLAMA_KEEP_ALIVE` names another time.
 
-```sh
-docker compose -f docker-compose.local.yml --env-file .env.local --profile models up --build -d --wait
-```
+The Ollama FAQ says that the variable takes the values of the `keep_alive` parameter of its API: a duration such as `10m`, a number of seconds, `0` to unload at once, and any negative number to keep the model loaded. `ollama ps` shows `Forever` under `UNTIL` for each model, and the memory stays in use until the stack stops.
 
-If a download fails, run the command again; it keeps a model that is complete. For a later start leave out `--build`: it takes about 10 seconds and downloads nothing.
-
-Then [ask a question](#ask-a-question). On a runner with 4 CPUs, the first answer came 22 seconds after the start returned, and a second one, with the models loaded, after 6 to 11.
-
-`--profile models` adds two services. `ollama-pull` downloads the two models into the volume `ollama` and ends; it skips a model that is already there. `ollama` starts after it. Without the option the stack is as before. The model server publishes no port. The service reaches it as `ollama`, and programs on the machine itself can reach the address of its container. Give `--profile models` to every later command that should include it, such as `logs ollama` and `down`. With it, `down -v` deletes the models too.
-
-The stack sets a window of 8,192 tokens, because the default of Ollama is too small; see [Context length](#context-length). With both models loaded, the model server used 5.4 GB at its peak and the whole machine 7.0 GB. The Ollama image takes 8.6 GB of disk and the models 3.0 GB.
+When another model does not fit, Ollama unloads one that answers no request, also one with an unlimited time; this is read in the source of the pinned version and was not tried. It frees nothing for other programs. On a machine that needs the memory for other work, set `QUARRY_OLLAMA_KEEP_ALIVE=5m` in `.env.local`, the default of Ollama, and run the start command again. To free the memory once, run `docker compose -f docker-compose.local.yml --env-file .env.local --profile models exec ollama ollama stop qwen3:4b-instruct`; the next question loads the model again.
 
 #### Before you start
 
@@ -256,14 +259,14 @@ These steps run Ollama on the host.
 
 - Install Ollama 0.40.25 or later. `ollama --version` must print a version.
 - Docker must be running, and ports 8081 and 11434 must be free.
-- Open two terminals at the repository root, one for Ollama and one for every other command. The commands use `curl`, `openssl` and `python3`.
+- Open two terminals in the directory of the Compose file, one for Ollama and one for every other command. The commands use `curl` and `python3`.
 
 #### Start the model server
 
-Stop any Ollama server that is already running, such as the Ollama app, because a second server cannot use port 11434 and the first keeps the default context window. In the first terminal, start Ollama with an 8,192-token context window and leave it running. It listens on `127.0.0.1:11434`:
+Stop any Ollama server that is already running, such as the Ollama app, because a second server cannot use port 11434 and the first keeps the default context window. In the first terminal, start Ollama with an 8,192-token context window and models that stay loaded, and leave it running. It listens on `127.0.0.1:11434`:
 
 ```sh
-OLLAMA_CONTEXT_LENGTH=8192 ollama serve
+OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_KEEP_ALIVE=-1 ollama serve
 ```
 
 In the second terminal, pull both models once. `ollama pull` needs the running server:
@@ -285,35 +288,17 @@ The first command prints `1024`. `ollama ps` lists `qwen3:4b-instruct` with `819
 
 #### Start the stack
 
-Create `.env.local` as described in the [README](../README.md#docker-execution).
+Take the files and write `.env.local` as the [README](../README.md#get-the-files) does. For Ollama on the host, start the stack without `--profile models` and without `QUARRY_OPENAI_BASE_URL`, which keeps its default; `QUARRY_OPENAI_API_KEY` stays empty because Ollama ignores keys. Then [check the setup](#check-the-setup) and [ask a question](#ask-a-question).
 
-**Warning:** The next command deletes the database volume and every document in it. Skip it if you have not started the stack before; run it otherwise, because offline mode keeps data that a model server must not inherit.
+**Warning:** The stack keeps the password that its database was created with. If a stack ran on this machine before, from any directory, delete its volume and every document in it first, because offline mode keeps data that a model server must not inherit:
 
 ```sh
 docker compose -f docker-compose.local.yml --env-file .env.local down -v
 ```
 
-Add the model settings. `QUARRY_OPENAI_BASE_URL` keeps its default, and `QUARRY_OPENAI_API_KEY` stays empty because Ollama ignores keys:
-
-```sh
-printf 'QUARRY_FAKE_MODE=false\nQUARRY_OPENAI_CHAT_MODEL=qwen3:4b-instruct\nQUARRY_OPENAI_EMBEDDING_MODEL=qwen3-embedding:0.6b\nQUARRY_EMBEDDING_DIMENSIONS=1024\n' >> .env.local
-docker compose -f docker-compose.local.yml --env-file .env.local up --build -d --wait
-```
-
-Then [check the setup](#check-the-setup) and [ask a question](#ask-a-question).
-
 #### Ask a question
 
-Ingest a document, wait until it is `completed`, and ask a question. The first command reads the token from `.env.local`; repeat the list command until `status` is no longer `processing`:
-
-```sh
-TOKEN=$(grep '^QUARRY_SERVICE_TOKEN=' .env.local | cut -d= -f2)
-curl -X POST localhost:8081/ingest -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"content": "The storage engine distributes records across replicated partitions for fault tolerance.", "doc_type": "technical_spec"}'
-curl -s localhost:8081/documents -H "X-Service-Token: $TOKEN"
-curl -X POST localhost:8081/query -H "X-Service-Token: $TOKEN" -H "Content-Type: application/json" -d '{"query": "How does the storage engine achieve fault tolerance?", "mode": "auto", "include_citations": true}'
-```
-
-A working setup returns an answer with a marker such as `[1]`, the ingested chunk in `scored_chunks`, and an entry in `citations` for that chunk. Changing the embedding model, or only its output size, needs new vectors; see [Changing Models or Vector Stores](#changing-models-or-vector-stores). If a step fails, see [Troubleshooting](#troubleshooting). When you are done, see [Stop and clean up](#stop-and-clean-up).
+The [README](../README.md#send-a-document-and-ask) sends a document, waits until it is `completed` and asks a question. A working setup returns an answer with a marker such as `[1]`, the ingested chunk in `scored_chunks`, and an entry in `citations` for that chunk. Changing the embedding model, or only its output size, needs new vectors; see [Changing Models or Vector Stores](#changing-models-or-vector-stores). If a step fails, see [Troubleshooting](#troubleshooting). When you are done, see [Stop and clean up](#stop-and-clean-up).
 
 #### Ollama on the Linux host
 
@@ -367,7 +352,7 @@ While `SYNTHESIS_CONTEXT_TOKENS` is empty, the service asks an OpenAI-compatible
 
 If the window is smaller than one and a half times the estimated prompt plus `SYNTHESIS_MAX_OUTPUT_TOKENS`, the prompt gets 2,400 excerpt tokens. The log says once an hour `the context window of the model is too small` with both numbers and the most that the answer can take (`answer_tokens`). The shorter prompt needs that room as well. After you raise the window, restart the service, or wait an hour. If several servers stand behind one address, give them the same window, because the service sees only one of them.
 
-**While Ollama has not loaded the model**, as before the first question after a start, a question gets 2,400 excerpt tokens, whatever the window is. The window is read after the answer, and the next question uses it. With `OLLAMA_KEEP_ALIVE=0` the model is never loaded at that time, so every question gets 2,400. If the window is large enough, set `SYNTHESIS_CONTEXT_TOKENS=4000`.
+**While Ollama has not loaded the model**, as before the first question after a start, a question gets 2,400 excerpt tokens, whatever the window is. The window is read after the answer, and the next question uses it. With `OLLAMA_KEEP_ALIVE=0` the model is never loaded at that time, so every question gets 2,400. The stack sets `OLLAMA_KEEP_ALIVE=-1`, so after its first question the model stays loaded. Set it the same way for your own Ollama. If the window is large enough, set `SYNTHESIS_CONTEXT_TOKENS=4000`.
 
 If a window becomes known only after an answer, and the prompt and the answer had more tokens, Ollama has dropped the beginning of the prompt while it answered. A whole answer is then made once more if the first one took less than half of the time that is left. A stream keeps its text. If the prompt was already the shorter one, the log says once an hour `had no room for the whole answer`.
 
@@ -465,7 +450,7 @@ After a restart with the correct address, the documents continue without a new u
 | The log of the service shows `the model server cut a prompt` | The context window is too small, and Ollama [cuts the prompt](#prompts-that-a-server-cuts) | Raise `OLLAMA_CONTEXT_LENGTH`, restart Ollama, then the service |
 | Query returns `timeout` when many passages are found, often without a graphics processor | The model server reads the prompt too slowly | Set `QUARRY_SYNTHESIS_CONTEXT_TOKENS=2400` in `.env.local` and run `up -d --wait` |
 | Query returns `model_rejected`; the Ollama log shows `404` for `/v1/chat/completions` | A model name in `.env.local` is mistyped or not pulled | Run `ollama list`, set both model names to match it and run `up -d --wait` |
-| The first request after a pause is slow or times out | Ollama unloads idle models after 5 minutes and loads them again on the next request | Set `OLLAMA_KEEP_ALIVE`. Without the stack, raise `EMBED_TIMEOUT` and keep `SYNTHESIS_TIMEOUT` below `QUERY_TIMEOUT`; see [Environment Variables](configuration.md#environment-variables) |
+| The first request after a pause is slow or times out | Ollama unloads idle models after 5 minutes and loads them again on the next request | The stack keeps its models loaded. For your own Ollama set `OLLAMA_KEEP_ALIVE=-1`, or raise `EMBED_TIMEOUT` and keep `SYNTHESIS_TIMEOUT` below `QUERY_TIMEOUT` |
 
 #### Stop and clean up
 
@@ -475,6 +460,8 @@ After a restart with the correct address, the documents continue without a new u
 docker compose -f docker-compose.local.yml --env-file .env.local --profile models down -v --rmi local
 docker image rm "$(docker compose -f docker-compose.local.yml --env-file .env.local --profile models config --images | grep '^ollama/' | sort -u)"
 ```
+
+A published image of the service stays too: remove it with `docker image rm` and the name in `QUARRY_IMAGE`.
 
 For Ollama on the host, remove its models next, while Ollama still runs; on Linux set `OLLAMA_HOST` as before. Then delete the settings file:
 
@@ -790,7 +777,7 @@ Optional features add these prerequisites:
 - **Reranking**: [AWS access to the reranking model](#bedrock-reranking), even when chat and embeddings use compatible providers, or a [compatible rerank server](#http-reranking), which needs no AWS access.
 - **Guardrails**: [Bedrock chat and guardrail permissions](#bedrock-guardrails); pairing a guardrail with `LLM_PROVIDER=openai` fails configuration validation even if embeddings use Bedrock.
 
-For `GO_RAG_FAKE_MODE=true`, provision only PostgreSQL; see the [offline setup](../README.md#offline-fake-mode).
+For `GO_RAG_FAKE_MODE=true`, provision only PostgreSQL; see the [offline setup](development.md#start-in-offline-mode).
 
 ### PostgreSQL Metadata and Chunk Store
 
@@ -1497,7 +1484,7 @@ Upgrade servers up to 0.5.0 before you switch OCR off. Without OCR they claim no
 
 #### Tika in the local stack
 
-[docker-compose.tika.yml](../docker-compose.tika.yml) adds a Tika server to the [local stack](#local-compose-stack) and sets `OCR_PROVIDER` and `OCR_BASE_URL`. The stack needs [models](#local-model-server), because offline mode reads no scans. The image takes 2.1 GB of disk, and the server up to 2 GB of memory and 2 processors.
+[docker-compose.tika.yml](../docker-compose.tika.yml) adds a Tika server to the [local stack](#local-compose-stack) and sets `OCR_PROVIDER` and `OCR_BASE_URL`. The stack needs [models](#local-model-server), because offline mode reads no scans. The image takes 2.1 GB of disk, and the server up to 2 GB of memory and 2 processors. Without a checkout, take both files from the image as [Run a published image](#run-a-published-image) shows, and leave `--build` out of step 1.
 
 1. Name both files, here and in every later command. With the [models in the stack](#models-in-the-stack-linux), also keep `--profile models`:
 
@@ -1856,6 +1843,20 @@ Set the termination grace period to at least `SHUTDOWN_DRAIN_DELAY + 60s`, which
 Two kinds of work can need longer: a document deletion, which may run for 60 seconds, and the removal of vectors when a document was deleted during its ingestion. Repeat a deletion that got no answer; the sweeper removes the vectors that are left.
 
 A server that is killed instead of stopped cannot release its lease. Its document stays `processing` until the lease ends, up to [`INGEST_LEASE`](configuration.md#environment-variables) (two minutes by default). Then a server claims the job again and the claim counts as one of `INGEST_MAX_ATTEMPTS`. A stop within the grace period finishes the job or releases its lease, and uses no attempt.
+
+---
+
+## Kubernetes
+
+Quarry has no Helm chart or example manifest. A manifest has to respect these facts:
+
+- **Probes:** `/livez` for liveness and `/readyz` for readiness ([Health Probes and Readiness](#health-probes-and-readiness)).
+- **Time to stop:** a termination grace period of at least `SHUTDOWN_DRAIN_DELAY` plus 60 seconds ([Graceful Shutdown](#graceful-shutdown)).
+- **Memory:** it grows with `EXTRACT_CONCURRENCY`, and the binary must be able to run itself for each extraction ([Document Extraction Processes](#document-extraction-processes)).
+- **User and files:** user `10001:10001`, an empty `SERVER_HOST`, and mounted files that this user can read ([Container Image](#container-image), [Files that Settings Name](#files-that-settings-name)).
+- **File system:** uploads above 32 MiB, which need a higher `MAX_UPLOAD_BYTES`, go through `/tmp`. Otherwise a read-only root should work (not tried).
+
+Run [`server check`](#check-the-setup) in a pod to test the settings.
 
 ---
 
