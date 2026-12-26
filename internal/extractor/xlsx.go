@@ -82,18 +82,27 @@ func workbookText(ctx context.Context, data []byte, limit int) (string, *workboo
 	if err != nil {
 		return "", nil, err
 	}
-	tables, err := book.tables(limit, maxWorkbookTables)
+	text, err := book.text(limit)
 	if err != nil {
 		return "", nil, err
 	}
+	return text, book, nil
+}
+
+// text returns the tables of the visible sheets in their stored form.
+func (b *workbook) text(limit int) (string, error) {
+	tables, err := b.tables(limit, maxWorkbookTables)
+	if err != nil {
+		return "", err
+	}
 	if len(tables) == 0 {
-		return "", nil, ErrNoText
+		return "", ErrNoText
 	}
 	text := domain.FormatSheets(tables)
 	if len(text) > limit {
-		return "", nil, ErrContentTooLarge
+		return "", ErrContentTooLarge
 	}
-	return text, book, nil
+	return text, nil
 }
 
 type workbookReader struct {
@@ -194,13 +203,11 @@ func (r *workbookReader) entries(ctx context.Context, main string) ([]sheetEntry
 		case depth == 2 && element.Name.Local == "calcPr":
 			r.stale = xmlTrue(sheetAttr(element, "fullCalcOnLoad"))
 		case depth == 3 && element.Name.Local == "sheet":
-			if len(entries) == maxWorkbookSheets {
-				return &TableError{fmt.Sprintf("the workbook has more than %d sheets; divide it", maxWorkbookSheets)}
+			name, err := checkedSheetName(len(entries), sheetAttr(element, "name"))
+			if err != nil {
+				return err
 			}
-			name, state := strings.Map(noControl, sheetAttr(element, "name")), sheetAttr(element, "state")
-			if len(name) > maxSheetNameBytes {
-				return &TableError{fmt.Sprintf("the name of sheet %d is longer than %d bytes", len(entries)+1, maxSheetNameBytes)}
-			}
+			state := sheetAttr(element, "state")
 			entries = append(entries, sheetEntry{
 				name:   name,
 				id:     docxAttr(element, "id", isDOCXOfficeNamespace),
@@ -275,13 +282,30 @@ func (r *workbookReader) sheet(ctx context.Context, part, name string, position 
 	if err := r.readPart(ctx, part, fmt.Sprintf("sheet %d", position), "worksheet", visitor.visit); err != nil {
 		return err
 	}
-	r.book.sheets = append(r.book.sheets, visitor.sheet)
-	for _, column := range usedColumns(visitor.sheet.rows) {
-		if column < len(visitor.hidden) && visitor.hidden[column] {
-			r.book.hidden.Columns++
+	r.book.add(visitor.sheet, visitor.hidden)
+	return nil
+}
+
+// add keeps a sheet, and counts its columns with a value that are hidden.
+func (b *workbook) add(s sheet, hidden []bool) {
+	b.sheets = append(b.sheets, s)
+	for _, column := range usedColumns(s.rows) {
+		if column < len(hidden) && hidden[column] {
+			b.hidden.Columns++
 		}
 	}
-	return nil
+}
+
+// checkedSheetName returns the name of the sheet that follows count others, or says why the
+// workbook cannot have it.
+func checkedSheetName(count int, name string) (string, error) {
+	if count == maxWorkbookSheets {
+		return "", &TableError{fmt.Sprintf("the workbook has more than %d sheets; divide it", maxWorkbookSheets)}
+	}
+	if name = strings.Map(noControl, name); len(name) > maxSheetNameBytes {
+		return "", &TableError{fmt.Sprintf("the name of sheet %d is longer than %d bytes", count+1, maxSheetNameBytes)}
+	}
+	return name, nil
 }
 
 // theWorkbook names in a refusal what is no sheet.
