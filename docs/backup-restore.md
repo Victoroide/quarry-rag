@@ -313,7 +313,10 @@ The index is not part of the dump. If it survived, it is newer than the restored
 
 4. **Warning:** Compare `affected_documents` with `scanned_documents` before you delete anything. If all or nearly all documents are affected, delete none of them: the index was probably created again under the old name after a loss. Continue with [Lost index](#lost-index).
 
-   Otherwise, delete each listed document that is a later deletion. Delete the others too, and upload their files again under new IDs. Repeat step 3 until it succeeds.
+   Otherwise, treat each listed document in one of two ways, and repeat step 3 until it succeeds:
+
+   - **Later deletion**: Delete it.
+   - **Any other**: First upload its content under a new ID. Delete the listed document when the new one is `completed`, because the deletion also removes the original file and the stored text. The file is in `S3_BUCKET` under the `s3_key` of the document, and a text that was sent as JSON is in the column `documents.content`.
 
 A document can be listed for a few seconds after its upload, until Pinecone shows its new vectors.
 
@@ -433,6 +436,8 @@ In offline mode the stack never opens a bucket, even when `QUARRY_S3_BUCKET` is 
 
 Use another project name, so that the new stack gets its own volume and leaves the old one as it is. If the old stack still runs, also export `QUARRY_SERVER_PORT` with a free port, which wins over `.env.local`. Keep the other settings of `.env.local`, or the restored stack differs from the old one.
 
+**Warning:** With `QUARRY_S3_BUCKET` or Pinecone, the copy uses the same bucket and index as the old stack. A deletion in the copy then removes the file and the vectors of the old stack too. Continue only if you give up the old stack. To try a restore, [practise](#practise-the-restore) with a bucket and an index of their own.
+
 1. Start only the database. The app would create the tables first, and the restore would then fail.
 
    ```sh
@@ -458,6 +463,15 @@ Use another project name, so that the new stack gets its own volume and leaves t
    ```
 
 5. [Check the local stack](#check-a-local-stack), with `-p quarry-restore` after `docker compose`. Do step 10 of the [restore](#restore) only on a stack that keeps its vectors, which is a stack with a model server.
+
+6. Decide which stack stays. `.env.local` still names the old one, so every command without `-p quarry-restore` acts on the old stack, also the one that deletes all documents.
+
+   - **The copy stays**: Add the line `COMPOSE_PROJECT_NAME=quarry-restore` to `.env.local`. The commands of the guides then act on the copy. The old stack keeps its volume.
+   - **The copy goes**: This deletes the database of the copy and nothing of the old stack:
+
+     ```sh
+     docker compose -p quarry-restore -f docker-compose.local.yml --env-file .env.local down -v
+     ```
 
 ### Check a local stack
 
