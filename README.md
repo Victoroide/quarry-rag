@@ -8,7 +8,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/Victoroide/quarry-rag.svg)](https://pkg.go.dev/github.com/Victoroide/quarry-rag)
 [![Release](https://img.shields.io/github/v/release/Victoroide/quarry-rag)](https://github.com/Victoroide/quarry-rag/releases/latest)
 
-Quarry (`quarry-rag`) is a domain-agnostic retrieval-augmented generation (RAG) microservice written in Go. It provides HTTP endpoints for backend applications and distributed services to ingest textual documents (raw JSON or multipart PDF, DOCX, DOC, PPTX, XLSX, CSV, EML files), generate vector embeddings, persist document metadata, and answer natural-language queries grounded in the indexed corpus.
+Quarry (`quarry-rag`) is a domain-agnostic retrieval-augmented generation (RAG) microservice written in Go. It provides HTTP endpoints for backend applications and distributed services to ingest textual documents (raw JSON or multipart files), generate vector embeddings, persist document metadata, and answer natural-language queries grounded in the indexed corpus.
 
 ## Features
 
@@ -132,6 +132,21 @@ curl -X POST localhost:8081/ingest \
   }'
 ```
 
+### Ingest a File or a Folder
+
+Send a file as a multipart form. This one is an Excel workbook:
+
+```sh
+curl -X POST localhost:8081/ingest \
+  -H "X-Service-Token: $QUARRY_SERVICE_TOKEN" \
+  -F "file=@prices.xlsx" \
+  -F "doc_type=price_list"
+```
+
+An e-mail message works the same way, with `-F "file=@offer.eml"`. The [accepted files](docs/api.md#variant-b-multipart-form-upload) also include PDF, DOCX, DOC, PPTX, CSV, TSV, HTML and text. A workbook is read as [tables](docs/api.md#excel-workbooks), sheet by sheet. A message is stored as its headers and text, and the response lists its [attached files](docs/api.md#e-mail-messages), which are not read. To keep a whole folder in step with the service, use [`quarry-folder`](docs/folder.md#first-run).
+
+A file that the service refuses returns 413, 415 or 422 with the reason, and nothing is stored. Examples are an unknown type, an RTF, PostScript or `.xls` file, a text that is not UTF-8, and an encrypted file. The [error codes](docs/api.md#variant-b-multipart-form-upload) list them all. A file that is accepted and then fails, such as a table that becomes too many chunks, stays as a document with `status` `failed` and a `last_error`, as shown next.
+
 ### Check Ingestion Status
 
 Replace `<document_id>` with the identifier returned by ingestion:
@@ -169,7 +184,7 @@ The service reads configuration only from environment variables. [Configuration]
 ## Limitations
 
 - **Request and extraction limits.** Oversized bodies return 413 and extraction-limit failures return 422; see [POST /ingest](docs/api.md#post-ingest), [POST /query](docs/api.md#post-query) and [extraction boundaries](docs/architecture.md#extraction-boundaries).
-- **Scanned PDF pages need optional OCR.** Without an [`OCR_PROVIDER`](docs/configuration.md#environment-variables), Amazon Textract or an Apache Tika server, image-only PDFs return 422 with `no_text`. The [local stack](docs/deployment.md#tika-in-the-local-stack) can include Tika. See [image-only](docs/api.md#image-only-pdf-ocr) and [mixed PDF OCR](docs/api.md#mixed-pdf-ocr).
+- **Scanned PDF pages need optional OCR.** Unless [`OCR_PROVIDER`](docs/configuration.md#environment-variables) names Amazon Textract or an Apache Tika server, image-only PDFs return 422 with `no_text`. The [local stack](docs/deployment.md#tika-in-the-local-stack) can include Tika. See [image-only](docs/api.md#image-only-pdf-ocr) and [mixed PDF OCR](docs/api.md#mixed-pdf-ocr).
 - **PDF layout fidelity depends on the mode.** Plain extraction (`PDF_LAYOUT_MODE=plain`) does not reconstruct table structure or guarantee reading order; enable [PDF layout analysis](docs/api.md#pdf-layout-analysis) (`PDF_LAYOUT_MODE=textract`) when layout matters.
 - **Encrypted DOCX, DOC, PPTX and XLSX files, encrypted messages and Word 6/95 binaries are unsupported.** All return 422 (`encrypted` or `unsupported_version`), and the API accepts no decryption password; convert them before uploading ([Word binary extraction](docs/api.md#word-binary-extraction)).
 - **Hosted-index documents can take a moment to become searchable.** Completion waits up to [`INDEX_VISIBILITY_TIMEOUT`](docs/configuration.md#environment-variables) and completes anyway on timeout, while PostgreSQL vectors have no delay. Deleted documents are excluded immediately ([POST /ingest](docs/api.md#post-ingest), [DELETE /documents/{doc_id}](docs/api.md#delete-documentsdoc_id)).
