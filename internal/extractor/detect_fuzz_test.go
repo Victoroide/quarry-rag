@@ -3,6 +3,7 @@ package extractor
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,11 @@ func FuzzResolveContext(f *testing.F) {
 		f.Add(name, []byte("Subject: a\n\nM\u00e4rz"))
 		f.Add(name, []byte("Subject: a\n\nM\xe4rz\x00"))
 	}
+	for _, name := range []string{"page.png", "page.jpg", "page.tif", "page.pdf", ""} {
+		f.Add(name, realPNG(f, 5, 3))
+		f.Add(name, realJPEG(f, 5, 3))
+		f.Add(name, tiffFile(binary.LittleEndian, sizeEntries(5, 3)))
+	}
 	f.Fuzz(func(t *testing.T, name string, data []byte) {
 		if len(data) > 1<<20 || len(name) > 64<<10 {
 			t.Skip()
@@ -50,7 +56,7 @@ func FuzzResolveContext(f *testing.F) {
 		got, err := resolve()
 		if err == nil {
 			switch got {
-			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeCSV, FileTypeEML, FileTypeODT, FileTypeODS:
+			case FileTypeText, FileTypePDF, FileTypeDOCX, FileTypeDOC, FileTypePPTX, FileTypeXLSX, FileTypeCSV, FileTypeEML, FileTypeODT, FileTypeODS, FileTypePNG, FileTypeJPEG, FileTypeTIFF:
 			default:
 				t.Fatalf("unsupported successful type %q", got)
 			}

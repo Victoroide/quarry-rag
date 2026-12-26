@@ -24,3 +24,12 @@ func TestUploadExtensionsText(t *testing.T) {
 	}
 	require.True(t, strings.HasSuffix(text, " or "+strings.TrimPrefix(UploadExtensions[len(UploadExtensions)-1], ".")))
 }
+
+func TestPictureExtensionsAreLowerCaseWithADotAndNotUploadExtensions(t *testing.T) {
+	for _, extension := range PictureExtensions {
+		require.True(t, strings.HasPrefix(extension, "."), extension)
+		require.Equal(t, strings.ToLower(extension), extension)
+		require.False(t, IsUploadExtension(extension), "the folder program and the MCP server leave pictures out: %s", extension)
+	}
+	require.Equal(t, []string{"png", "jpg", "jpeg", "tif", "tiff"}, PictureFormatNames())
+}

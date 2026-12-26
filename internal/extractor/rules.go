@@ -38,6 +38,11 @@ var currentRules = map[FileType]Rules{
 	FileTypeEML:  {Version: 4, Text: 4},
 	FileTypeODT:  {Version: 4, Text: 4},
 	FileTypeODS:  {Version: 4, Text: 4},
+	// A picture has no text of its own. The text is that of the recognition, joined as for a scanned PDF, also in the
+	// releases before pictures. They cut it as plain text, so pictures start above the number of text too.
+	FileTypePNG:  {Version: 4, Text: 1},
+	FileTypeJPEG: {Version: 4, Text: 1},
+	FileTypeTIFF: {Version: 4, Text: 1},
 }
 
 // CurrentRules returns the numbers for a file type. As in New, any other type

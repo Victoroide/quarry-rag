@@ -22,7 +22,16 @@ const (
 	FileTypeXLSX FileType = "xlsx"
 	FileTypeCSV  FileType = "csv" // A table with any separator, also a .tsv file.
 	FileTypeEML  FileType = "eml"
+	// Pictures of pages. The server reads their size from the header and sends them to text recognition, as a scanned PDF.
+	FileTypePNG  FileType = "png"
+	FileTypeJPEG FileType = "jpeg"
+	FileTypeTIFF FileType = "tiff"
 )
+
+// IsPicture reports whether a file type is a picture of a page.
+func IsPicture(ft FileType) bool {
+	return ft == FileTypePNG || ft == FileTypeJPEG || ft == FileTypeTIFF
+}
 
 // Extractor reads a file and returns its text content.
 type Extractor interface {
@@ -53,6 +62,12 @@ func DetectFileType(filename string) (FileType, error) {
 		return FileTypeODT, nil
 	case ".ods":
 		return FileTypeODS, nil
+	case ".png":
+		return FileTypePNG, nil
+	case ".jpg", ".jpeg":
+		return FileTypeJPEG, nil
+	case ".tif", ".tiff":
+		return FileTypeTIFF, nil
 	default:
 		return "", fmt.Errorf("extractor: unsupported file extension %q", ext)
 	}
@@ -90,6 +105,8 @@ func NewWithStories(ft FileType, doc DOCStories, docx DOCXStories) Extractor {
 		return &odtExtractor{}
 	case FileTypeODS:
 		return &odsExtractor{}
+	case FileTypePNG, FileTypeJPEG, FileTypeTIFF:
+		return pictureExtractor{ft}
 	case FileTypeText:
 		return &textExtractor{}
 	default:
@@ -112,6 +129,12 @@ func ContentTypeFromFileType(ft FileType) string {
 		return odfSpreadsheetMimetype
 	case FileTypePDF:
 		return "application/pdf"
+	case FileTypePNG:
+		return "image/png"
+	case FileTypeJPEG:
+		return "image/jpeg"
+	case FileTypeTIFF:
+		return "image/tiff"
 	case FileTypeDOCX:
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	case FileTypeDOC:

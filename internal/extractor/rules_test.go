@@ -164,11 +164,21 @@ func rulesSlides(t *testing.T) []byte {
 
 func TestRulesVersionOfOtherTypesIsThatOfText(t *testing.T) {
 	require.Equal(t, extractor.RulesVersion(extractor.FileTypeText), extractor.RulesVersion(""))
-	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeCSV, extractor.FileTypeEML, extractor.FileTypeODT, extractor.FileTypeODS} {
+	for _, ft := range []extractor.FileType{extractor.FileTypeText, extractor.FileTypePDF, extractor.FileTypeDOCX, extractor.FileTypeDOC, extractor.FileTypePPTX, extractor.FileTypeCSV, extractor.FileTypeEML, extractor.FileTypeODT, extractor.FileTypeODS, extractor.FileTypePNG, extractor.FileTypeJPEG, extractor.FileTypeTIFF} {
 		rules := extractor.CurrentRules(ft)
 		require.Equal(t, rules.Version, extractor.RulesVersion(ft), ft)
 		require.Positive(t, rules.Text, ft)
 		require.LessOrEqual(t, rules.Text, rules.Version, "%s: a new text is also a new version", ft)
+	}
+}
+
+// A release before pictures cuts the recognized text of one as plain text and stores the number of text.
+func TestAPictureCutAsPlainTextIsOutdated(t *testing.T) {
+	const textBeforePictures = 3
+	for _, ft := range []extractor.FileType{extractor.FileTypePNG, extractor.FileTypeJPEG, extractor.FileTypeTIFF} {
+		rules := extractor.CurrentRules(ft)
+		require.Greater(t, rules.Version, textBeforePictures, ft)
+		require.LessOrEqual(t, rules.Text, textBeforePictures, "%s: the recognized text is the same, so a new cut is enough", ft)
 	}
 }
 

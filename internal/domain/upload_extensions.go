@@ -11,6 +11,20 @@ import (
 // tool names each one in its description; their tests fail without that.
 var UploadExtensions = []string{".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".eml", ".odt", ".ods"}
 
+// PictureExtensions lists the file extensions of pictures of pages, in lower case with the dot. The server takes them only
+// when text recognition is on. They are not in UploadExtensions: the folder program and the MCP server leave out pictures,
+// because most pictures in a folder are not pages.
+var PictureExtensions = []string{".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+
+// PictureFormatNames returns PictureExtensions without their dots, as in "png", "tiff".
+func PictureFormatNames() []string {
+	names := make([]string, len(PictureExtensions))
+	for i, extension := range PictureExtensions {
+		names[i] = strings.TrimPrefix(extension, ".")
+	}
+	return names
+}
+
 // encodedExtensions are those of the files for which a caller can name an encoding.
 var encodedExtensions = []string{".txt", ".md", ".markdown", ".csv", ".tsv"}
 
