@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Victoroide/quarry-rag/internal/textutil"
 )
 
 // wordKind says what a word does in a number that is written in words.
@@ -99,7 +101,7 @@ var numberVocabulary = func() map[string]cardinalWord {
 		shared.shared = true
 		words[word] = shared
 	}
-	for word, month := range monthNames {
+	for word, month := range textutil.MonthNames {
 		words[word] = cardinalWord{kind: wordMonth, value: uint64(month)}
 	}
 	return words

@@ -159,23 +159,6 @@ func (e *excerptNumbers) contains(n textNumber, compact string) bool {
 
 const monthPrefix = "month:"
 
-// monthNames knows the languages of the guides. "may" and "mar" are also words;
-// they can only make a date count as contained.
-var monthNames = map[string]int{
-	"january": 1, "jan": 1, "enero": 1, "ene": 1,
-	"february": 2, "feb": 2, "febrero": 2,
-	"march": 3, "mar": 3, "marzo": 3,
-	"april": 4, "apr": 4, "abril": 4, "abr": 4,
-	"may": 5, "mayo": 5,
-	"june": 6, "jun": 6, "junio": 6,
-	"july": 7, "jul": 7, "julio": 7,
-	"august": 8, "aug": 8, "agosto": 8, "ago": 8,
-	"september": 9, "sept": 9, "sep": 9, "septiembre": 9, "setiembre": 9,
-	"october": 10, "oct": 10, "octubre": 10,
-	"november": 11, "nov": 11, "noviembre": 11,
-	"december": 12, "dec": 12, "diciembre": 12, "dic": 12,
-}
-
 var (
 	listNumber = regexp.MustCompile(`^[\s>#*_+-]*\(?\d{1,3}[.)][*_]*(?:\s|$)`)
 	halfDay    = regexp.MustCompile(`^\s?([aApP])\.?\s?[mM]\b`)
