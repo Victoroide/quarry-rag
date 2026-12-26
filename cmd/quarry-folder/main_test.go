@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Victoroide/quarry-rag/internal/extractor"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -142,7 +143,7 @@ func (s *service) ingest(r *http.Request) (status int, body any) {
 		}
 		s.add(id, collection, r.FormValue("doc_type"), statusProcessing, metadata)
 		i = s.find(id)
-		s.documents[i]["text"], s.documents[i]["file_name"] = string(text), sent["filename"]
+		s.documents[i]["text"], s.documents[i]["file_name"], s.documents[i]["file_type"] = string(text), sent["filename"], fileTypeOf(sent["filename"])
 	}
 	return http.StatusAccepted, map[string]string{"document_id": id, "status": statusProcessing}
 }
@@ -188,13 +189,21 @@ func (s *service) add(id, collection, docType, status string, metadata map[strin
 	})
 }
 
+// fileTypeOf is the type that the service reports for an uploaded file. It reads every other file as text.
+func fileTypeOf(name string) string {
+	if ft, err := extractor.DetectFileType(name); err == nil {
+		return string(ft)
+	}
+	return typeOfText
+}
+
 // store adds the document that an upload of the file would make.
 func (s *service) store(folder uuid.UUID, path, text string) string {
 	digest := sha256.Sum256([]byte(text))
 	m := mark{Folder: folder, Path: path, SHA256: hex.EncodeToString(digest[:])}
 	id := m.documentID("handbook", "document").String()
 	s.add(id, "handbook", "document", statusCompleted, map[string]any{markField: m})
-	s.documents[s.find(id)]["text"] = text
+	s.documents[s.find(id)]["text"], s.documents[s.find(id)]["file_type"] = text, fileTypeOf(path)
 	return id
 }
 

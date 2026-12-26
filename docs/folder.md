@@ -224,7 +224,7 @@ While the service is busy, the program waits and says so.
 - **Digests are checked.** A file that does not match its line is refused, and so is a link.
 - **An ID in use** by another collection is an error. The import changes no document that it finds.
 - **The time limit** is one hour for sending and processing, or `--time-limit`. Documents left over are errors, and the next import continues.
-- **A synchronized folder** recognizes its documents at the new installation, because `folder_sync` is part of the metadata.
+- **A synchronized folder** recognizes its documents at the new installation, because `folder_sync` is part of the metadata. The next `apply` sends the files of a table, workbook or message that the copy holds only as text once more, and they are embedded again.
 
 Whoever can write to the folder decides what the import stores and in which collection. Import only a copy that you trust, and name the collection with `--collection` when others can write to the folder. The import then stops at a copy of another collection.
 

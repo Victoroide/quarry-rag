@@ -28,8 +28,8 @@ type document struct {
 	DocType     string
 	Status      string
 	LastError   string
-	// asText marks a table or a message that a service stored as plain text before it could read
-	// such files, so its file is sent again.
+	// asText marks a table, a workbook or a message that is stored as plain text, because a service
+	// could not read such files yet or an import had no original file, so its file is sent again.
 	asText bool
 	// change is what the metadata needs to follow the settings file, or nil.
 	change *metadataChange
@@ -85,13 +85,25 @@ func (i *inventory) add(d *client.DocumentIncarnationSummary, s settings) {
 	}
 	doc := document{mark: m, ID: d.ID, Incarnation: d.Incarnation, DocType: d.DocType, Status: d.Status}
 	doc.change = changeOf(s.Metadata, m, d.Metadata)
-	// A service that does not read such files calls the text outdated only by its rules for text.
-	extension := path.Ext(m.Path)
-	doc.asText = (domain.IsTableExtension(extension) || strings.EqualFold(extension, ".eml")) && d.FileType != nil && *d.FileType == typeOfText && d.Extraction != nil && d.Extraction.Outdated
+	doc.asText = storedAsText(path.Ext(m.Path), d)
 	if d.LastError != nil {
 		doc.LastError = *d.LastError
 	}
 	i.documents = append(i.documents, doc)
+}
+
+// storedAsText reports whether a document holds as plain text a file that the service reads as a table, a workbook or a
+// message, so the file is sent again. An older service stored a table or a message so, and calls the text outdated, but
+// only by its rules for text. An import of a copy without original files stores the text with no file type at all.
+func storedAsText(extension string, d *client.DocumentIncarnationSummary) bool {
+	tableOrMessage := domain.IsTableExtension(extension) || strings.EqualFold(extension, ".eml")
+	switch {
+	case d.FileType == nil:
+		return tableOrMessage || strings.EqualFold(extension, ".xlsx") || strings.EqualFold(extension, ".ods")
+	case *d.FileType == typeOfText:
+		return tableOrMessage && d.Extraction != nil && d.Extraction.Outdated
+	}
+	return false
 }
 
 // explainListing tells a refused service token from a service in grants mode.
