@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -419,4 +421,31 @@ func TestInTurnsReturnsAnErrorThatEndsTheRun(t *testing.T) {
 	require.Len(t, kept, 1)
 	require.Error(t, kept[1])
 	require.False(t, errors.Is(kept[1], errEndsRun))
+}
+
+func TestImportNamesTheReasonOfARefusedDocumentWhoseFileIsThenRemoved(t *testing.T) {
+	from := newArchive(t)
+	for i, name := range []string{"a.md", "b.pdf"} {
+		from.put(i+1, name, "text of "+name, nil)
+	}
+	copied := t.TempDir()
+	from.run(t, "export", "--collection", "handbook", copied)
+	files, err := filepath.Glob(filepath.Join(copied, filesName, "*-b.pdf"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	var to service
+	to.before = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.ParseMultipartForm(1<<20) != nil || r.MultipartForm.File["file"][0].Filename != "b.pdf" {
+			return false
+		}
+		if removeErr := os.Remove(files[0]); removeErr != nil {
+			t.Error(removeErr)
+		}
+		return refuse(http.MethodPost, "/", http.StatusUnprocessableEntity, `{"error":"extraction","message":"document has no text","code":"no_text"}`)(w, r)
+	}
+	got := to.run(t, "import", copied)
+	require.Equal(t, exitDifferent, got.code, got.stdout+got.stderr)
+	require.Contains(t, got.stdout, "error    b.pdf (422 extraction: document has no text (extraction code no_text); ")
+	require.Contains(t, got.stdout, "1 imported, 0 already there (content not compared), 0 not in the copy, 1 errors.")
+	require.Len(t, to.documents, 1)
 }

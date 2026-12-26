@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1252,23 +1253,33 @@ func removeThen(t *testing.T, dir, name string, answer func(http.ResponseWriter,
 
 func TestApplyNamesTheReasonOfARefusedFileThatIsThenRemoved(t *testing.T) {
 	const refused = `{"error":"extraction","message":"document has no text","code":"no_text"}`
-	for name, stored := range map[string]bool{"new file": false, "new version of a stored file": true} {
+	for name, test := range map[string]struct {
+		file, stored string
+		// state is what the stored document has besides its text.
+		state map[string]any
+	}{
+		"new file":                     {file: "b.pdf"},
+		"new version of a stored file": {file: "b.pdf", stored: "old scan"},
+		"file that failed before":      {"b.pdf", "scan", map[string]any{"status": statusFailed, "last_error": "no text"}},
+		"table that is stored as text": {"b.csv", "scan", map[string]any{"file_type": typeOfText, "extraction": map[string]any{"version": 2, "outdated": true}}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			dir := preparedFolder(t)
 			writeFile(t, dir, "a.md", "text")
-			writeFile(t, dir, "b.pdf", "scan")
+			writeFile(t, dir, test.file, "scan")
 			var s service
-			if stored {
-				s.store(testFolder, "b.pdf", "old scan")
+			if test.stored != "" {
+				id := s.store(testFolder, test.file, test.stored)
+				maps.Copy(s.documents[s.find(id)], test.state)
 			}
-			s.before = removeThen(t, dir, "b.pdf", refuse(http.MethodPost, "/", http.StatusUnprocessableEntity, refused))
+			s.before = removeThen(t, dir, test.file, refuse(http.MethodPost, "/", http.StatusUnprocessableEntity, refused))
 			got := s.run(t, "apply", "--json", dir)
 			require.Equal(t, exitDifferent, got.code, got.stdout+got.stderr)
 			var r report
 			require.NoError(t, json.Unmarshal([]byte(got.stdout), &r))
 			wanted := map[string]int{"upload": 1, "error": 1}
-			if stored {
-				wanted["keep"] = 1 // the old version stays
+			if test.stored != "" {
+				wanted["keep"] = 1 // the stored document stays
 			}
 			require.Equal(t, wanted, nonZero(r.Counts), "the refused file is not counted as uploaded")
 			var kinds []string
@@ -1280,12 +1291,12 @@ func TestApplyNamesTheReasonOfARefusedFileThatIsThenRemoved(t *testing.T) {
 					require.Contains(t, act.Error, "422 extraction: document has no text (extraction code no_text)")
 				}
 			}
-			require.Equal(t, []string{"upload a.md", "error b.pdf"}, kinds)
+			require.Equal(t, []string{"upload a.md", "error " + test.file}, kinds)
 			documents := []string{"a.md=text"}
-			if stored {
-				documents = append(documents, "b.pdf=old scan")
+			if test.stored != "" {
+				documents = append(documents, test.file+"="+test.stored)
 			}
-			require.Equal(t, documents, s.paths(), "the refused file was never stored")
+			require.Equal(t, documents, s.paths(), "the refusal stores nothing")
 		})
 	}
 }
@@ -1299,4 +1310,40 @@ func nonZero(counts map[string]int) map[string]int {
 		}
 	}
 	return found
+}
+
+// After a lost answer, the last comparison shows that the document was stored.
+func TestApplyReportsAFileWithALostAnswerAsUploadedAlsoWhenItIsGone(t *testing.T) {
+	for name, removed := range map[string]bool{"file still there": false, "file gone": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := preparedFolder(t)
+			writeFile(t, dir, "a.md", "text")
+			writeFile(t, dir, "b.md", "other")
+			var s service
+			lose := func(_ http.ResponseWriter, r *http.Request) bool {
+				// The service stores the document, and the answer does not arrive.
+				s.ingest(r)
+				s.documents[s.find(r.FormValue("document_id"))]["status"] = statusCompleted
+				panic(http.ErrAbortHandler)
+			}
+			s.before = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPost || r.ParseMultipartForm(1<<20) != nil || r.MultipartForm.File["file"][0].Filename != "b.md" {
+					return false
+				}
+				if removed {
+					return removeThen(t, dir, "b.md", lose)(w, r)
+				}
+				return lose(w, r)
+			}
+			got := s.run(t, "apply", "--json", dir)
+			var r report
+			require.NoError(t, json.Unmarshal([]byte(got.stdout), &r))
+			// The run keeps the document of a file that disappeared during it, and that alone ends it with a difference.
+			require.Equal(t, map[bool]int{false: exitInStep, true: exitDifferent}[removed], got.code, got.stdout+got.stderr)
+			require.Equal(t, 2, r.Counts["upload"])
+			require.Zero(t, r.Counts["error"])
+			require.Equal(t, map[bool]int{false: 0, true: 1}[removed], r.Counts["keep"])
+			require.Equal(t, []string{"a.md=text", "b.md=other"}, s.paths())
+		})
+	}
 }
