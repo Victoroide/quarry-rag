@@ -66,7 +66,7 @@ func (h *hostedStore) LoadStoredDocument(ctx context.Context, id string) (*pgsto
 }
 
 // StoredVectors fetches the vectors of the loaded document by their IDs. One that belongs to another text is left out.
-func (h *hostedStore) StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[string][]float32, error) {
+func (h *hostedStore) StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[int]domain.Chunk, error) {
 	if h.loaded == nil || h.loaded.ID != id {
 		return nil, fmt.Errorf("document %s is not loaded", id)
 	}
@@ -74,7 +74,7 @@ func (h *hostedStore) StoredVectors(ctx context.Context, id domain.DocumentID, p
 	for _, position := range positions {
 		wanted[position] = true
 	}
-	ids, texts := make([]string, 0, len(positions)), make(map[string]string, len(positions))
+	ids, wantedChunks := make([]string, 0, len(positions)), make(map[string]domain.Chunk, len(positions))
 	for _, chunk := range h.loaded.Chunks {
 		if !wanted[chunk.Index] {
 			continue
@@ -83,9 +83,9 @@ func (h *hostedStore) StoredVectors(ctx context.Context, id domain.DocumentID, p
 		if err != nil {
 			return nil, err
 		}
-		ids, texts[key] = append(ids, key), chunk.Text
+		ids, wantedChunks[key] = append(ids, key), chunk
 	}
-	vectors := make(map[string][]float32, len(ids))
+	vectors := make(map[int]domain.Chunk, len(ids))
 	for page := range slices.Chunk(ids, pcstore.FetchBatchSize) {
 		var fetched map[string]domain.Chunk
 		if err := h.requests.send(ctx, func(ctx context.Context) (err error) {
@@ -95,8 +95,8 @@ func (h *hostedStore) StoredVectors(ctx context.Context, id domain.DocumentID, p
 			return nil, fmt.Errorf("read the vectors of the document: %w", err)
 		}
 		for key, chunk := range fetched {
-			if text, ok := texts[key]; ok && chunk.Text == text && len(chunk.Embedding) == h.dimensions {
-				vectors[text] = chunk.Embedding
+			if want, ok := wantedChunks[key]; ok && chunk.Text == want.Text && len(chunk.Embedding) == h.dimensions {
+				vectors[want.Index] = chunk
 			}
 		}
 	}

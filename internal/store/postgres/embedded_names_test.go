@@ -130,6 +130,8 @@ func TestLoginWithoutTheEmbeddedName(t *testing.T) {
 	requireSQLState(t, err, "42501")
 	require.ErrorIs(t, err, ErrEmbeddedNameDenied)
 	require.ErrorContains(t, err, missing)
+	// The servers read no revisions, so the login of a reindex has one more right.
+	grantExec(t, c, `GRANT SELECT ON hosted_vector_revisions TO `+login)
 	_, err = serving.DocumentRevisions(ctx, "", 10)
 	requireSQLState(t, err, "42501")
 	require.ErrorContains(t, err, missing)

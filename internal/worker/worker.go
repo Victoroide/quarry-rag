@@ -956,6 +956,9 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 			return needed, fmt.Errorf("remove previous vectors: %w", delErr)
 		}
 	}
+	if ic.WithoutSheetLines, err = w.withoutSheetLines(ctx, ic); err != nil {
+		return needed, err
+	}
 	results, err := pipeline.RunIngestionPipeline(ctx, ic, w.stages)
 	if err != nil {
 		if last := len(results) - 1; last >= 0 && results[last].StageID == pipeline.StageEmbed && w.embedding.check != nil {
@@ -963,7 +966,7 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		}
 		return needed, err
 	}
-	job.Document.EmbeddedName = ic.EmbeddedName
+	job.Document.EmbeddedName, job.Document.WithoutSheetLines = ic.EmbeddedName, ic.WithoutSheetLines
 	ok, err := w.store.CompleteJob(ctx, job, ic.Chunks, ic.IndexObservation)
 	if err != nil {
 		return needed, err
@@ -977,6 +980,19 @@ func (w *Worker) run(ctx context.Context, held *lease, job domain.Job, ic *pipel
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("quarry.job.result", "completed"))
 	}
 	return needed, nil
+}
+
+// withoutSheetLines asks before the embeddings of a workbook are paid whether the store can keep the
+// lines of its sheets. A login with rights on single columns has no right on those of a new release.
+func (w *Worker) withoutSheetLines(ctx context.Context, ic *pipeline.IngestContext) (bool, error) {
+	store, ok := w.store.(interface {
+		MayStoreSheetLines(context.Context) (bool, error)
+	})
+	if !ok || !ic.IsWorkbook() {
+		return false, nil
+	}
+	allowed, err := store.MayStoreSheetLines(ctx)
+	return !allowed, err
 }
 
 // detectionOr returns the service that a failed text detection needs. It also reads and writes PostgreSQL, which is

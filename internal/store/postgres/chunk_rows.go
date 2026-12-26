@@ -18,10 +18,16 @@ func replaceChunkRows(ctx context.Context, tx pgx.Tx, id domain.DocumentID, chun
 	}
 	batch := &pgx.Batch{}
 	for _, ch := range chunks {
-		if ch.TableRows != nil {
+		switch {
+		case ch.SheetLine != nil && ch.TableRows != nil:
+			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,table_row_first,table_row_last,sheet_line,sheet_line_chunk) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+				string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount, ch.TableRows.First, ch.TableRows.Last, ch.SheetLine.Text, ch.SheetLine.Chunk)
+		case ch.SheetLine != nil:
+			return fmt.Errorf("chunk %d has the line of a sheet, but no rows", ch.Index)
+		case ch.TableRows != nil:
 			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count,table_row_first,table_row_last) VALUES($1,$2,$3,$4,$5,$6,$7)`,
 				string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount, ch.TableRows.First, ch.TableRows.Last)
-		} else {
+		default:
 			batch.Queue(`INSERT INTO chunks(id,document_id,chunk_index,text,token_count) VALUES($1,$2,$3,$4,$5)`, string(ch.ID), string(id), ch.Index, ch.Text, ch.TokenCount)
 		}
 	}

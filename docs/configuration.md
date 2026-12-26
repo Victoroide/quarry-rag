@@ -626,6 +626,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 | `057_table_rows.sql` | Adds the row numbers of [tables](api.md#csv-and-tsv-files) to `chunks` and `documents`. Locks both tables for a moment; see [migration notes](#migration-notes). |
 | `058_waiting_scans.sql` | Adds `waiting_scans` for the files of [scans with Tika](api.md#scans-with-tika), `removed_scans` for the sizes of removed files, and their triggers. |
 | `059_embedded_name.sql` | Adds `embedded_name` to `documents`, for the name that the vectors of a document hold beside its text. |
+| `060_sheet_lines.sql` | Adds `sheet_line` and `sheet_line_chunk` to `chunks`, for the sheet and the titles that the vectors of [workbooks](api.md#excel-workbooks) hold. |
 
 ### Migration Notes
 
@@ -642,7 +643,7 @@ A failed migration, or a failed vector schema initialization under the same lock
 - **033:** Triggers refuse changes to the active generation and its registered binding while a batch is pending.
 - **034:** Makes grant imports take the same lock. The serving login needs execution of the two new functions; see the [serving-role upgrade](grant-catalog.md#upgrade-an-existing-serving-role).
 
-#### Migrations 039 to 059
+#### Migrations 039 to 060
 
 For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deployment.md#drain-hosted-manifests-before-postgresql).
 
@@ -662,6 +663,9 @@ For 047, 048, 049 and 051, see [drain hosted manifests before PostgreSQL](deploy
 - **057:** Adds one nullable column to `documents` and two to `chunks` without rewriting their rows: 26 milliseconds with 2,000,000 chunks (884 MB). It locks both tables for that moment. It tries for up to 15 seconds and gives way after each 0.2 seconds, so requests wait only as long. A longer transaction has the outcome of 055. An older release can run beside this one, without row numbers for its tables. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant.
 - **058:** Creates two empty tables and a trigger on `documents`. Writes to `documents` wait for a moment, reads do not. First it waits for running writes, with the limit and outcome of 055. Only a login that serves with `OCR_PROVIDER=tika` needs [new privileges](grant-catalog.md#database-roles).
 - **059:** Adds one nullable column to `documents` without reading or rewriting its rows. It locks the table for a moment, and tries and gives way as 057 does. A longer transaction has the outcome of 055. The column stays empty with `EMBEDDING_CONTEXT=none`. An older release can run beside this one, but not its [`make recut` and `make reindex`](deployment.md#going-back) once documents have names. Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant, for `make recut`, `make reindex` and names.
+- **060:** Adds two nullable columns to `chunks` without reading or rewriting its rows. It locks the table for a moment, and tries and gives way as 057 does. A longer transaction has the outcome of 055. An older release can run beside this one and stores workbooks as before, but do not run its [`make recut` and `make reindex`](deployment.md#going-back). Only [rights on single columns](grant-catalog.md#pgvector-and-generation-privileges) need a new grant.
+
+057, 059 and 060 also give way to a running vacuum of the tables that they lock. If it takes longer than 15 seconds, the server stops, and the migration is applied at its next start.
 
 A start has 30 seconds for all its migrations. If the index of 056 needs longer, the server stops, nothing of the index is kept, and the next start begins again with 056. A table with 3,000,000 documents and 2.6 GB took 4 seconds, and 24 seconds with 0.4 processors. For a large table or a slow database, build the index before the upgrade, while the older release runs. Writes do not wait for this build, and the migration keeps the index:
 

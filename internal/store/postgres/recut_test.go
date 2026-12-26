@@ -703,7 +703,8 @@ func TestLoadStoredDocument(t *testing.T) {
 	vectors, err := c.StoredVectors(ctx, id, positions)
 	require.NoError(t, err)
 	require.Len(t, vectors, 2)
-	require.Equal(t, []float32{1, 12, float32(positions[1])}, vectors[doc.Chunks[positions[1]].Text])
+	require.Equal(t, []float32{1, 12, float32(positions[1])}, vectors[positions[1]].Embedding)
+	require.Equal(t, doc.Chunks[positions[1]].Text, vectors[positions[1]].Text)
 
 	pages := `[{"number":1,"state":"complete","sections":[{"page":1,"text":"one"}]},{"number":2,"state":"complete","sections":[{"page":2,"table_id":"t","row_id":"r","text":"two"}]}]`
 	grantExec(t, c, `INSERT INTO document_pdf_extractions(document_id,profile,manifest,coverage,page_results) VALUES($1,$2,'{}','complete',$3)`, string(id), domain.LayoutPDFProfile, pages)

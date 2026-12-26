@@ -209,6 +209,9 @@ func (v Visibility) visibleEvidence(ctx context.Context, source evidenceQueryer,
 	if rights.hits {
 		projection = ", c.table_row_first, c.table_row_last, d.table_rows"
 	}
+	if rights.lines {
+		projection += ", c.sheet_line"
+	}
 	if v.fileNames {
 		projection += fmt.Sprintf(", CASE WHEN octet_length(d.file_name)<=%d THEN d.file_name END", maxQueryFileNameBytes)
 	}
@@ -250,11 +253,14 @@ ORDER BY hit.ord`, args...)
 	for rows.Next() {
 		var ord int
 		var docType, incarnation string
-		var preview, fileName *string
+		var preview, line, fileName *string
 		var first, last, total *int
 		dest := []any{&ord, &docType, &incarnation, &preview}
 		if rights.hits {
 			dest = append(dest, &first, &last, &total)
+		}
+		if rights.lines {
+			dest = append(dest, &line)
 		}
 		if v.fileNames {
 			dest = append(dest, &fileName)
@@ -270,6 +276,10 @@ ORDER BY hit.ord`, args...)
 		candidate.Chunk.TableRows = nil
 		if first != nil && last != nil && total != nil {
 			candidate.Chunk.TableRows = &domain.TableRows{First: *first, Last: *last, Total: *total}
+		}
+		candidate.Chunk.SheetLine = nil
+		if line != nil {
+			candidate.Chunk.SheetLine = &domain.SheetLine{Text: *line}
 		}
 		candidate.FileName = ""
 		if fileName != nil {

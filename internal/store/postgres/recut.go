@@ -39,6 +39,8 @@ type StoredDocument struct {
 	// RowNumbersDenied is set when the login may not both read and write the row numbers of tables. A new cut of a
 	// table would fail after its embeddings are paid, or look like a change in every run.
 	RowNumbersDenied bool
+	// SheetLinesDenied is set when the login may not both read and write the lines of sheets, for the same reason.
+	SheetLinesDenied bool
 	completedAt      *time.Time
 	digest           string
 }
@@ -156,12 +158,16 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	if err != nil {
 		return nil, err
 	}
-	doc.RowNumbersDenied = !rights.hits || !rights.writes
+	doc.RowNumbersDenied, doc.SheetLinesDenied = !rights.hits || !rights.writes, !rights.lineWrites
 	rowColumns := `NULL::integer,NULL::integer`
 	if rights.hits {
 		rowColumns = `table_row_first,table_row_last`
 	}
-	rows, err := tx.Query(ctx, `SELECT replace(id::text,'-',''),chunk_index,text,token_count,`+rowColumns+` FROM chunks WHERE document_id=$1::uuid ORDER BY chunk_index,id`, id)
+	lineColumns := `,NULL::text,NULL::integer`
+	if rights.lines {
+		lineColumns = `,sheet_line,sheet_line_chunk`
+	}
+	rows, err := tx.Query(ctx, `SELECT replace(id::text,'-',''),chunk_index,text,token_count,`+rowColumns+lineColumns+` FROM chunks WHERE document_id=$1::uuid ORDER BY chunk_index,id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load chunks of document %s: %w", id, err)
 	}
@@ -169,11 +175,12 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 	for rows.Next() {
 		chunk := domain.Chunk{DocumentID: doc.ID}
 		var key string
-		var first, last *int
-		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &first, &last); err != nil {
+		var line *string
+		var first, last, head *int
+		if err = rows.Scan(&key, &chunk.Index, &chunk.Text, &chunk.TokenCount, &first, &last, &line, &head); err != nil {
 			return nil, fmt.Errorf("postgres: read chunk of document %s: %w", id, err)
 		}
-		chunk.ID = domain.ChunkID(key)
+		chunk.ID, chunk.SheetLine = domain.ChunkID(key), sheetLine(line, head)
 		if first != nil && last != nil {
 			chunk.TableRows = &domain.TableRows{First: *first, Last: *last}
 		}
@@ -186,32 +193,41 @@ func (c *Client) LoadStoredDocument(ctx context.Context, id string) (*StoredDocu
 // not count, because an embedding input profile changes them without the text. The
 // name that the vectors hold is not in the chunks, so the caller compares it. Stored
 // line boundaries do not count either: no cut records them any more, and they stay as
-// they are. Row numbers that are missing in the store are a change.
+// they are. Row numbers that are missing in the store are a change, and so is another line
+// of a sheet or none.
 func (d *StoredDocument) SameCut(chunks []domain.Chunk) bool {
 	return slices.EqualFunc(d.Chunks, chunks, func(stored, cut domain.Chunk) bool {
 		return stored.Index == cut.Index && stored.Text == cut.Text && stored.TokenCount == cut.TokenCount &&
-			(cut.TableRows == nil || stored.TableRows != nil && *stored.TableRows == *cut.TableRows)
+			(cut.TableRows == nil || stored.TableRows != nil && *stored.TableRows == *cut.TableRows) &&
+			sameSheetLine(stored.SheetLine, cut.SheetLine)
 	})
 }
 
-// StoredVectors returns the vectors of the chunks at the given positions of a
-// document, keyed by the text that each vector was computed for.
-func (c *Client) StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[string][]float32, error) {
-	rows, err := c.Pool.Query(ctx, `SELECT text,embedding::text FROM `+pgx.Identifier{c.vectorTargetTable()}.Sanitize()+`
+func sameSheetLine(a, b *domain.SheetLine) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+// StoredVectors returns the vectors of the chunks at the given positions of a document, with the
+// text of each, keyed by position. Chunks of one text can have several vectors, each with the line
+// of another sheet.
+func (c *Client) StoredVectors(ctx context.Context, id domain.DocumentID, positions []int) (map[int]domain.Chunk, error) {
+	rows, err := c.Pool.Query(ctx, `SELECT chunk_index,text,embedding::text FROM `+pgx.Identifier{c.vectorTargetTable()}.Sanitize()+`
 		WHERE document_id=$1 AND chunk_index=ANY($2)`, string(id), positions)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: read vectors of document %s: %w", id, err)
 	}
 	defer rows.Close()
-	vectors := make(map[string][]float32, len(positions))
+	vectors := make(map[int]domain.Chunk, len(positions))
 	for rows.Next() {
-		var text, literal string
-		if err = rows.Scan(&text, &literal); err != nil {
+		var chunk domain.Chunk
+		var literal string
+		if err = rows.Scan(&chunk.Index, &chunk.Text, &literal); err != nil {
 			return nil, fmt.Errorf("postgres: read vector of document %s: %w", id, err)
 		}
-		if vectors[text], err = parseVectorText(literal); err != nil {
+		if chunk.Embedding, err = parseVectorText(literal); err != nil {
 			return nil, fmt.Errorf("postgres: read vector of document %s: %w", id, err)
 		}
+		vectors[chunk.Index] = chunk
 	}
 	return vectors, rows.Err()
 }
