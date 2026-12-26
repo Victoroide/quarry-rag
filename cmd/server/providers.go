@@ -60,6 +60,7 @@ func newSynthesisProvider(ctx context.Context, cfg *config.Config) (*llm.Ambassa
 			return nil, err
 		}
 		amb.SetGenerator(tracing.WrapGenerator(client, "openai"))
+		amb.SetContextWindows(client)
 	} else {
 		client, err := llm.NewClient(ctx, cfg)
 		if err != nil {

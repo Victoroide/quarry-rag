@@ -20,11 +20,25 @@ type ConverseRoutedResult struct {
 type Ambassador struct {
 	client    Converser
 	generator Generator
+	windows   ContextWindower
 }
 
 // NewAmbassador creates a synthesis caller.
 func NewAmbassador(_ *config.Config) *Ambassador {
 	return &Ambassador{}
+}
+
+// SetContextWindows selects who tells the context window of a model.
+func (a *Ambassador) SetContextWindows(w ContextWindower) { a.windows = w }
+
+// ContextWindow returns the context window of model in tokens, 0 if it is not known, or
+// WindowNotLoaded.
+// With answered, the model has just answered a prompt.
+func (a *Ambassador) ContextWindow(ctx context.Context, model string, answered bool) int {
+	if a.windows == nil {
+		return 0
+	}
+	return a.windows.ContextWindow(ctx, model, answered)
 }
 
 // SetClient injects the underlying Converser implementation.
