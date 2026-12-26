@@ -4,6 +4,16 @@ Notable changes are grouped by release.
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-26
+
+### Changed
+
+- An upload of an RTF or PostScript file, recognized by its first bytes under any name, now returns 415 `unsupported_type` and stores nothing. So does a file named `.mht`, `.mhtml`, `.mbox`, `.xls` or `.ods`, unless it is really a PDF or Office file. The message names the format and what to do. Before, their control codes or coded pictures were stored as text. The guide has a SQL statement that lists the RTF and PostScript files stored before.
+
+### Fixed
+
+- A citation no longer loses the first half of its sentence at the Burmese comma `၊`, at the commas of Balinese and Javanese, or at the leader dot `․`. These marks end no sentence in the chunker, and now none in the citation check, `overlap`, `verified`, `unmatched_numbers` and `citation_coverage`. An excerpt that passes the context budget is not cut at them either, so it can be shorter.
+
 ## [0.17.0] - 2026-12-26
 
 ### Added
